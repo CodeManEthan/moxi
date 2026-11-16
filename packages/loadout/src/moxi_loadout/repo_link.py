@@ -126,9 +126,9 @@ def _report(report, say) -> None:
 
 def state(loadout_dir: str | os.PathLike, *, enabled: bool, seconds: float | None = None):
     """The doctor's row for the link: `off` when the folder is in no git work tree, when
-    repo is absent (with repo, a commit reinstalls) or when the setting is off; `warn`
-    when repo can't be loaded or read, or a piece is unregistered or disabled while the
-    setting is on; else `ok`. With `seconds`, repo's reading of the work tree is waited on
+    repo is absent (with repo, a commit reinstalls; this one alone needs repo) or when the
+    setting is off; `warn` when repo can't be loaded or read, or a piece is unregistered
+    or disabled while the setting is on; else `ok`. With `seconds`, repo's reading of the work tree is waited on
     that long, and a `warn` row says git did not answer past it."""
     from moxi.doctor import Row
 
@@ -140,7 +140,7 @@ def state(loadout_dir: str | os.PathLike, *, enabled: bool, seconds: float | Non
     if link is None and why is None:
         return Row("loadout", name, "off", "the loadout folder is in git, and repo is not "
                    "installed: with repo, a commit reinstalls",
-                   "moxi install loadout --with repo")
+                   "moxi install loadout --with repo", needs="repo")
     if link is None:
         return Row("loadout", name, "warn", why, "moxi doctor")
     if not enabled:

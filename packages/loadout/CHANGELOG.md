@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Three doctor rows that are `off` because a module is not installed now say which in
+  a field of its own, `needs`, which `moxi doctor --json` writes: `projects` (needing
+  projects), `git hook` while repo is absent (needing repo), and `module <name>` for an
+  adopted skill whose module is not installed (needing that module; one installed but
+  broken needs none). Their words are unchanged. loadout needs moxi 0.1.10 or later.
+
 - The page is redrawn around what needs you. Placed comes first: each problem is an
   item and one word (`changed`, `in the way`, `not placed`, `out of date`, `would be
   committed`, `can't be read`), with its section, harnesses and why, and the fix with
