@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The doctor's `Codex extra` row, `off` while the `codex` extra is not installed, now
+  says so in a field of its own: `moxi doctor --json` writes `"needs": "turns[codex]"`
+  on it. Its words are unchanged. turns needs moxi 0.1.10 or later.
+
 - Every setting carries page fields, which `moxi config turns show --json` prints and
   the settings page draws: a plain label, a line where the label can't carry it, the
   unit of each wait and of the start-context limit, six settings shown first under

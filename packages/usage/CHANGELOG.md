@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The doctor's `turns` row, `off` while turns is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "turns"` on it. Its words
+  are unchanged. usage needs moxi 0.1.10 or later.
+
 - Every setting carries page fields, which `moxi config usage show --json` prints and
   the settings page draws: a plain label, a line where the label can't carry it, the
   unit of each wait, age and token count, seven settings shown first (the default

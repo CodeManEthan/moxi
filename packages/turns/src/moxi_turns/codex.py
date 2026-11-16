@@ -1722,14 +1722,16 @@ def launch_args(argv) -> dict:
 
 def rows() -> list[moxi_doctor.Row]:
     """The Codex host's doctor rows. The host is optional: a missing extra or binary is
-    `off`; a missing hook command in an installed turns is a fault."""
+    `off`, and the extra's row then needs `turns[codex]`; a missing hook command in an
+    installed turns is a fault."""
     from .codex_host import EXTRA_IMPORT, codex_host_available
 
     installed = codex_host_available()
     output = [moxi_doctor.Row(
         MODULE, "Codex extra", "ok" if installed else "off",
         f"{EXTRA_IMPORT} is installed" if installed else "the Codex host is not installed",
-        None if installed else "moxi install turns --with codex")]
+        None if installed else "moxi install turns --with codex",
+        needs=None if installed else "turns[codex]")]
     binary = shutil.which(BINARY)
     output.append(moxi_doctor.Row(MODULE, "Codex binary", "ok" if binary else "off",
                                   binary or "codex is not on PATH"))

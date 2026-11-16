@@ -372,6 +372,7 @@ def test_the_host_is_available_when_the_extra_can_be_found(monkeypatch, found):
     assert looked == [codex_host.EXTRA_IMPORT] == ["websockets"]
     extra = next(row for row in codex_module.rows() if row.name == "Codex extra")
     assert extra.state == ("ok" if found else "off")
+    assert extra.needs == (None if found else "turns[codex]")
     assert "codex_host_available" in moxi_turns.__all__
 
 # -- the host as a process ---------------------------------------------------------------

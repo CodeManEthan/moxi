@@ -26,9 +26,9 @@ at what usage's answers rest on:
   many it deleted and kept; `warn` when one could not be deleted, or when the worker
   ceiling runs (by `ceiling.enabled`, or by turns' `guards.run` as turns' guard loader reports
   it) while `ceiling.warn_tokens` or `ceiling.hard_tokens` is 0, so it allows every call.
-* `turns`: `off` when turns is not installed, saying what needs it; else `ok`, naming
-  the events usage registers with turns and what each is for, and the worker ceiling's
-  guard.
+* `turns`: `off`, needing turns, when turns is not installed, saying what needs it; else
+  `ok`, naming the events usage registers with turns and what each is for, and the
+  worker ceiling's guard.
 
 Every other check only reads: the index is opened as it is, and no pass runs.
 """
@@ -546,14 +546,15 @@ TURNS_EVENTS = {
 
 
 def turns_row() -> Row:
-    """`off` when turns is not installed; else `ok`, naming what usage registers."""
+    """`off`, needing turns, when turns is not installed; else `ok`, naming what usage
+    registers."""
     import moxi.modules
 
     if not moxi.modules.available("turns"):
         from .module import OPTIONAL
 
         return Row(MODULE, "turns", "off",
-                   f"turns is not installed: {OPTIONAL['turns']} need turns")
+                   f"turns is not installed: {OPTIONAL['turns']} need turns", needs="turns")
     from .ceiling import GUARD_ID
     from .listeners import LISTENERS
 
