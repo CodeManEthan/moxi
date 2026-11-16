@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The kept doctor run (`/m/ui/api/checks`, the topic `ui.checks`) and the doctor route
+  (`/m/ui/api/doctor`) carry each row's `needs` from `moxi doctor --json`: the module, or
+  `<module>[<extra>]`, an `off` row is about while it is not installed, else null. A
+  value not in that form is kept as null, so it can't carry a path, and goes to the
+  phone as sent; a `checks.json` kept from before reads with null.
+- The doctor's `gateway`, `gateway login` and `gateway audit` rows, when `off` while the
+  `gateway` extra is not installed (by the test `moxi modules` lists it with), now say so
+  in a field of their own: `"needs": "ui[gateway]"`. With the extra they are a switch
+  that is off and carry none. Their words are unchanged. ui needs moxi 0.1.10 or later.
+
 - A check's name reaches the phone with each path that starts a word, or follows `:` or
   `=`, with `/` or `~` cut to its last folder name. The gateway sends a kept row's `name`
   (`/m/ui/api/checks` and the topic `ui.checks`) that way, so Home's Health row on the

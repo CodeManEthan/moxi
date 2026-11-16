@@ -158,3 +158,5 @@ each with its fix to copy, the way to the full list on the modules view, and `Ch
 again`. On the phone it shows the counts and each check's module and name, and no text
 of the check's own. Each path in the name that starts a word, or follows `:` or `=`, with
 `/` or `~` is cut to its last folder name; a path in another form is sent as it is.
+Each kept row also carries `needs`, the part an `off` row is about while it is not
+installed (`projects`, `ui[gateway]`), or null; a value not in that form is kept as null.
