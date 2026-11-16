@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The doctor's `personal-data` row, `off` while the `personal-data` extra is not
+  installed, now says so in a field of its own: `moxi doctor --json` writes
+  `"needs": "secrets[personal-data]"` on it. Its words are unchanged. secrets needs
+  moxi 0.1.10 or later.
+
 - Every setting carries page fields, which `moxi config secrets show --json` prints
   and the settings page draws: a plain label and a line, a can-hurt mark on taking a
   name away from the three lists of private names, and one on adding text to the list

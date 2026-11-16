@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The doctor's `project:<key>` rows, `off` while projects is not installed, now say so
+  in a field of their own: `moxi doctor --json` writes `"needs": "projects"` on them.
+  With a projects that is installed but won't load they carry none. Their words are
+  unchanged. services needs moxi 0.1.10 or later.
+
 - The `adopted` switch table carries page fields, which `moxi config services show
   --json` prints and the settings page draws: a plain label and a line. services needs
   moxi 0.1.9 or later.
