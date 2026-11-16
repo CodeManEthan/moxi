@@ -16,7 +16,8 @@ each. The rows here, in order:
   ignored and that no saved spec's paths cover;
 - the ledger: a `warn` row for each open key the sweep would clear, and each open piece
   key whose piece has no `recorded` flag;
-- projects: whether project keys work, and `moxi install projects` when they don't.
+- projects: whether project keys work, and `moxi install projects` when they don't; the
+  `off` row needs projects while projects is not installed.
 """
 
 from __future__ import annotations
@@ -88,14 +89,16 @@ def rows() -> list[Row]:
 
 def _projects_row() -> Row:
     """Whether a project key works in place of PATH: `off`, naming the install, when
-    projects is absent, broken or doesn't offer the interface repo reads."""
+    projects is absent, broken or doesn't offer the interface repo reads. Only the absent
+    case carries `needs`: a broken projects is installed."""
     from moxi_repo import projects
 
     why = projects.why_off()
     if why is None:
         return Row(MODULE, "projects", "ok", "project keys work in place of PATH (projects "
                    f"offers interface {projects.INTERFACE})")
-    return Row(MODULE, "projects", "off", f"project keys are off: {why}", projects.INSTALL)
+    return Row(MODULE, "projects", "off", f"project keys are off: {why}", projects.INSTALL,
+               needs="projects" if projects.absent() else None)
 
 
 # -- git ----------------------------------------------------------------------------------

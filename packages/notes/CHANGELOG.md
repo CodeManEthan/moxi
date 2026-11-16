@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The doctor's `topics` row, `off` while projects is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "projects"` on it. Its words
+  are unchanged. notes needs moxi 0.1.10 or later.
+
 - Every setting carries page fields, which `moxi config notes show --json` prints
   and the settings page draws: a plain label, a line where the label can't carry it,
   a unit on the largest file and the snapshot interval, and words for each way a

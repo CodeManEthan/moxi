@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The doctor's `projects` row, `off` while projects is not installed, now says so in a
+  field of its own: `moxi doctor --json` writes `"needs": "projects"` on it. The row
+  for a projects that is installed but broken carries none. Its words are unchanged.
+  repo needs moxi 0.1.10 or later.
 - Every setting carries page fields, which `moxi config repo show --json` prints and
   the settings page draws: a plain label, a line where the label can't carry it, and
   words for each git hook mode. repo needs moxi 0.1.9 or later.
