@@ -27,7 +27,7 @@ def last_commit_paths(origin) -> set[str]:
     return {line for line in out.splitlines() if line}
 
 
-def test_a_first_export_commits_and_pushes_the_folder_and_the_marker(tmp_path):
+def test_a_first_export_commits_and_pushes_the_dir_and_the_marker(tmp_path):
     _, origin, _ = world(tmp_path, {"work/api/plan.md": "plan\n",
                                     "work/web/other.md": "web\n"})
     ran = export.run(row("api"))

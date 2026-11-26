@@ -27,8 +27,8 @@ def checkout(origin: str):
     relative to the notes root."""
     root = repo(home() / "code" / "api")
     sh(root, "remote", "add", "origin", origin)
-    folder = api.notes_dir(root).dir.relative_to(api.root()).as_posix()
-    return root, folder
+    rel_dir = api.notes_dir(root).dir.relative_to(api.root()).as_posix()
+    return root, rel_dir
 
 
 def test_notes_offers_interfaces_1_and_2():
@@ -53,17 +53,17 @@ def test_exports_reads_every_row_and_a_bad_one_carries_its_problem(tmp_path, pla
 
 
 def test_export_for_finds_the_row_of_a_checkouts_notes(tmp_path, plain):
-    root, folder = checkout("https://github.com/someone/api.git")
-    world(tmp_path, {f"{folder}/plan.md": "plan\n"})
-    set_row("api", folder=folder, clone=str(tmp_path / "exports" / "api"))
+    root, rel_dir = checkout("https://github.com/someone/api.git")
+    world(tmp_path, {f"{rel_dir}/plan.md": "plan\n"})
+    set_row("api", folder=rel_dir, clone=str(tmp_path / "exports" / "api"))
     assert api.export_for(root).name == "api"
     assert api.export_for(tmp_path) is None
 
 
 def test_export_runs_the_own_row_first_once_and_records_its_project(tmp_path, plain):
-    root, folder = checkout("https://github.com/someone/api.git")
-    world(tmp_path, {f"{folder}/plan.md": "plan\n", "work/web/w.md": "w\n"})
-    set_row("api", folder=folder, clone=str(tmp_path / "exports" / "api"))
+    root, rel_dir = checkout("https://github.com/someone/api.git")
+    world(tmp_path, {f"{rel_dir}/plan.md": "plan\n", "work/web/w.md": "w\n"})
+    set_row("api", folder=rel_dir, clone=str(tmp_path / "exports" / "api"))
     _, web = origin_and_clone(tmp_path, "web")
     set_row("web", folder="work/web", clone=str(web))
     got = api.export(["web", "api", "nope"], own_root=root)

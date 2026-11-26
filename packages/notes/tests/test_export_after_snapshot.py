@@ -40,7 +40,7 @@ def nested_world(tmp_path):
     return root, origin, inner_origin
 
 
-def test_a_path_belongs_to_the_deepest_row_whose_folder_holds_it(tmp_path):
+def test_a_path_belongs_to_the_deepest_row_whose_dir_holds_it(tmp_path):
     nested_world(tmp_path)
     places = settings.read()
     rows = exports.rows(places=places)
@@ -146,7 +146,7 @@ def test_a_refused_pass_leaves_a_record_a_later_pass_clears(tmp_path):
     assert export.RECORD_PREFIX + "api" not in records()
 
 
-def test_a_hand_commit_in_the_folder_is_exported_by_the_next_snapshot_that_touches_it(
+def test_a_hand_commit_in_the_dir_is_exported_by_the_next_snapshot_that_touches_it(
         tmp_path):
     root, origin, _ = world(tmp_path)
     write(root, "work/api/a.md", "a\n")

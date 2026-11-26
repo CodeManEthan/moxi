@@ -21,7 +21,7 @@ def _git(tmp_path, monkeypatch):
     no_projects(monkeypatch)
 
 
-def test_the_folder_is_written_under_notes_with_the_marker_last(tmp_path):
+def test_the_dir_is_written_under_notes_with_the_marker_last(tmp_path):
     root, _, clone = world(tmp_path, {"work/api/plan.md": "plan\n",
                                       "work/api/d/two.md": "two\n",
                                       "work/web/other.md": "web\n"})
@@ -89,7 +89,7 @@ def test_binaries_stay_out_unless_the_row_takes_them(tmp_path):
     assert "notes/shot.png" not in exported(clone)
 
 
-def test_another_rows_folder_inside_is_left_out_uncounted(tmp_path):
+def test_another_rows_dir_inside_is_left_out_uncounted(tmp_path):
     root, _, clone = world(tmp_path, {"work/api/plan.md": "plan\n",
                                       "work/api/sub/inner.md": "inner\n"})
     _, inner_clone = origin_and_clone(tmp_path, "inner")
@@ -120,7 +120,7 @@ def test_windows_names(path, refused):
     assert export.windows_refuses(path) is refused
 
 
-def test_an_unchanged_folder_writes_nothing_and_judges_nothing(tmp_path):
+def test_an_unchanged_dir_writes_nothing_and_judges_nothing(tmp_path):
     _, _, clone = world(tmp_path)
     assert export.write(row("api")).changed is True
     sh(clone, "add", "-A")
@@ -202,7 +202,7 @@ def test_a_clone_off_origins_default_branch_is_refused(tmp_path):
     assert done.state == "refused" and "not origin's default branch" in done.reason
 
 
-def test_a_folder_not_in_the_last_snapshot_is_refused(tmp_path):
+def test_a_dir_not_in_the_last_snapshot_is_refused(tmp_path):
     _, _, clone = world(tmp_path)
     set_row("api", folder="work/none", clone=str(clone))
     done = export.write(row("api"))

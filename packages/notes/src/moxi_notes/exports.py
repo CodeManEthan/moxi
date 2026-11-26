@@ -20,7 +20,7 @@ A row's keys:
 
 A row is refused at set when its name is not a lowercase key or is `list` or `land`; its
 folder is empty and no projects key names it; the folder breaks the folder rule
-(`folder_problem`) or is outside the notes root; its clone is inside the notes root, is
+(`dir_problem`) or is outside the notes root; its clone is inside the notes root, is
 another row's clone, or is not a git work tree's top; or `url` is set and is not an
 `https://` URL. `rows()` reads every row and never refuses one: a row that breaks a rule
 carries `problem`, since a projects row's notes folder can change after the row is set.
@@ -68,7 +68,7 @@ class Row:
     what is wrong with the row, or None."""
 
     name: str
-    folder: str = ""
+    folder: str = ""  # noqa: MX3 -- the row key `folder`, as set
     clone: str = ""
     url: str = ""
     include_binaries: bool | None = None
@@ -176,11 +176,11 @@ def _fields(name: str, value) -> dict:
         raise ValueError("clone is required: the folder of a git clone of the export's "
                          "private repo")
     out["clone"] = os.path.normpath(os.path.expanduser(out["clone"]))
-    folder = out["folder"].strip()
-    if folder[:1] in ("/", "\\", "~") or re.match(r"^[A-Za-z]:", folder):
-        raise ValueError(f"folder {folder!r} is absolute; give it relative to the notes "
+    rel_dir = out["folder"].strip()
+    if rel_dir[:1] in ("/", "\\", "~") or re.match(r"^[A-Za-z]:", rel_dir):
+        raise ValueError(f"folder {rel_dir!r} is absolute; give it relative to the notes "
                          "root, such as work/api")
-    out["folder"] = _plain_folder(folder)
+    out["folder"] = _plain_dir(rel_dir)
     if "include_binaries" in value:
         if not isinstance(value["include_binaries"], bool):
             raise ValueError("include_binaries is true or false")
@@ -196,9 +196,9 @@ def _fields(name: str, value) -> dict:
     return out
 
 
-def _plain_folder(folder: str) -> str:
-    """`folder` with `/` separators and no empty or `.` parts."""
-    parts = [p for p in re.split(r"[\\/]+", folder.strip()) if p not in ("", ".")]
+def _plain_dir(rel_dir: str) -> str:
+    """`rel_dir` with `/` separators and no empty or `.` parts."""
+    parts = [p for p in re.split(r"[\\/]+", rel_dir.strip()) if p not in ("", ".")]
     return "/".join(parts)
 
 
@@ -214,20 +214,20 @@ def name_problem(name: str) -> str | None:
     return None
 
 
-def folder_problem(folder_abs, places) -> str | None:
-    """Why the notes folder `folder_abs` (absolute) breaks the folder rule, or None."""
-    if not resolve.under(folder_abs, places.root):
-        return f"the folder {folder_abs} is outside the notes root {places.root}"
+def dir_problem(row_dir, places) -> str | None:
+    """Why the notes folder `row_dir` (absolute) breaks the folder rule, or None."""
+    if not resolve.under(row_dir, places.root):
+        return f"the folder {row_dir} is outside the notes root {places.root}"
     for label, held in (("the notes root", places.root), ("the base", places.base),
                         ("topics", places.topics), ("the inbox", places.inbox)):
-        if resolve.under(held, folder_abs):
-            what = "is" if resolve.same(held, folder_abs) else "holds"
-            return (f"the folder {folder_abs} {what} {label}, which holds many projects' "
+        if resolve.under(held, row_dir):
+            what = "is" if resolve.same(held, row_dir) else "holds"
+            return (f"the folder {row_dir} {what} {label}, which holds many projects' "
                     "notes")
     return None
 
 
-def _project_folder(name: str):
+def _project_dir(name: str):
     """(the notes folder of the project whose key is `name`, why there is none)."""
     import moxi.modules
 
@@ -252,21 +252,21 @@ def project_notes(project):
     return resolve.notes_root_for(project.root, project.kind, project.key)
 
 
-def folder_of(row: Row, places) -> tuple[Path | None, str | None]:
+def notes_dir_of(row: Row, places) -> tuple[Path | None, str | None]:
     """(the row's notes folder, absolute; why it has none)."""
     if row.folder:
         if ".." in row.folder.split("/"):
             return None, f"folder {row.folder!r} climbs out of the notes root with .."
         return places.root.joinpath(*row.folder.split("/")), None
-    found, why = _project_folder(row.name)
+    found, why = _project_dir(row.name)
     if found is None:
         return None, why or f"projects gives {row.name!r} no notes folder"
     return found, None
 
 
-def relative(folder_abs, places) -> str | None:
-    """`folder_abs` relative to the notes root, `/` separated, or None when outside."""
-    parts = resolve.below(folder_abs, places.root)
+def relative(row_dir, places) -> str | None:
+    """`row_dir` relative to the notes root, `/` separated, or None when outside."""
+    parts = resolve.below(row_dir, places.root)
     return None if parts is None else "/".join(parts)
 
 
@@ -304,10 +304,10 @@ def row_problem(row: Row, places, others) -> str | None:
     problem = name_problem(row.name)
     if problem:
         return problem
-    folder, why = folder_of(row, places)
-    if folder is None:
+    row_dir, why = notes_dir_of(row, places)
+    if row_dir is None:
         return why
-    problem = folder_problem(folder, places)
+    problem = dir_problem(row_dir, places)
     if problem:
         return problem
     if row.url and not row.url.startswith("https://"):
@@ -403,13 +403,13 @@ def _plain(item):
 
 
 def _doc(row: Row) -> str:
-    folder = row.folder or f"the notes folder of project {row.name}"
-    return f"Exports {folder} to the clone {row.clone or '(none)'}."
+    shown = row.folder or f"the notes folder of project {row.name}"
+    return f"Exports {shown} to the clone {row.clone or '(none)'}."
 
 
 TABLE = Table()
 
 
 __all__ = ["NAME", "FILE", "KEYS", "RESERVED", "Row", "Table", "TABLE", "path", "rows",
-           "find", "binaries_default", "takes_binaries", "name_problem", "folder_problem",
-           "folder_of", "project_notes", "relative", "clone_problem", "row_problem"]
+           "find", "binaries_default", "takes_binaries", "name_problem", "dir_problem",
+           "notes_dir_of", "project_notes", "relative", "clone_problem", "row_problem"]

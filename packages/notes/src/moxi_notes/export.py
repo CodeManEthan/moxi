@@ -4,7 +4,7 @@ again and written into the row's clone.
 `write(row)` runs a pass's first five steps for one row of the exports table:
 
 1. It reads the row and the clone. The folder must keep the folder rule
-   (`moxi_notes.exports.folder_problem`), the notes root must be a git work tree's top,
+   (`moxi_notes.exports.dir_problem`), the notes root must be a git work tree's top,
    and the clone must have an `origin` and be on its default branch, so a session's own
    pushed branch is never written over. When `origin`'s default branch is unknown (no
    `refs/remotes/origin/HEAD`), a clone of an empty repo may be on any branch while
@@ -106,14 +106,15 @@ class Refusal(Exception):
 @dataclass
 class Written:
     """What steps 1 to 5 did for one row. `state` is `written`, `last-pushed`, `refused`
-    or `failed`; `left_out` holds `(path, rule)` per file left out, paths relative to the
-    folder; `history` the paths the clone's tip held that the pass took out while the
-    notes folder still holds them; `lines` what the pass has to say beyond its files."""
+    or `failed`; `rel_dir` is the row's folder relative to the notes root; `left_out`
+    holds `(path, rule)` per file left out, paths relative to that folder; `history` the
+    paths the clone's tip held that the pass took out while the notes folder still holds
+    them; `lines` what the pass has to say beyond its files."""
 
     name: str
     state: str
     reason: str = ""
-    folder: str = ""
+    rel_dir: str = ""
     source: str = ""
     files: int = 0
     left_out: list = field(default_factory=list)
@@ -267,14 +268,14 @@ def glob_regex(pattern: str) -> re.Pattern:
     return re.compile("".join(out) + "(?:/.*)?")
 
 
-def other_folders(row, folder_abs, places, rows) -> list[str]:
-    """The folders inside `folder_abs` that are another project's notes folder or another
-    row's folder, each relative to `folder_abs`."""
+def other_dirs(row, row_dir, places, rows) -> list[str]:
+    """The folders inside `row_dir` that are another project's notes folder or another
+    row's folder, each relative to `row_dir`."""
     found: list = []
     for other in rows:
         if other.name == row.name or other.problem:
             continue
-        other_abs, _ = exports.folder_of(other, places)
+        other_abs, _ = exports.notes_dir_of(other, places)
         if other_abs is not None:
             found.append(other_abs)
     import moxi.modules
@@ -292,14 +293,14 @@ def other_folders(row, folder_abs, places, rows) -> list[str]:
                                          f"folders can't be left out: {exc}") from None
     out = set()
     for other_abs in found:
-        parts = resolve.below(other_abs, folder_abs)
+        parts = resolve.below(other_abs, row_dir)
         if parts:
             out.add("/".join(parts))
     return sorted(out)
 
 
-def _inside(path: str, folders) -> bool:
-    return any(path == f or path.startswith(f + "/") for f in folders)
+def _inside(path: str, row_dirs) -> bool:
+    return any(path == f or path.startswith(f + "/") for f in row_dirs)
 
 
 # -- names a system can't hold ----------------------------------------------------------
@@ -313,16 +314,16 @@ def windows_refuses(path: str) -> bool:
     return False
 
 
-def ignores_case(folder) -> bool:
-    """True when the file system holding `folder` treats names that differ only by case
+def ignores_case(probe_dir) -> bool:
+    """True when the file system holding `probe_dir` treats names that differ only by case
     as one."""
     from moxi import files
 
-    probe = Path(folder) / f"moxi-notes-case-{os.getpid()}"
+    probe = Path(probe_dir) / f"moxi-notes-case-{os.getpid()}"
     try:
         files.atomic_write(probe, b"")
         try:
-            return (Path(folder) / probe.name.upper()).exists()
+            return (Path(probe_dir) / probe.name.upper()).exists()
         finally:
             probe.unlink()
     except OSError:
@@ -408,7 +409,7 @@ def _batches(entries, sizes):
         yield batch
 
 
-def _judge(run, entries, folder: str, *, cache: dict, binary: set, take_binaries: bool,
+def _judge(run, entries, rel_dir: str, *, cache: dict, binary: set, take_binaries: bool,
            allow, cap: int, inline_limit: int | None, written: Written) -> _Judged | None:
     """Step 3 over `entries` (already less step 2's rules). Returns None when `inline`
     finds too many to judge."""
@@ -420,7 +421,7 @@ def _judge(run, entries, folder: str, *, cache: dict, binary: set, take_binaries
     for e in entries:
         if not take_binaries and e.blob in binary:
             left.append((e.path, BINARY))
-        elif cache.get(f"{folder}/{e.path}") == e.blob:
+        elif cache.get(f"{rel_dir}/{e.path}") == e.blob:
             keep[e.path] = e.blob
         else:
             pending.append(e)
@@ -439,7 +440,7 @@ def _judge(run, entries, folder: str, *, cache: dict, binary: set, take_binaries
                 if not take_binaries:
                     left.append((e.path, BINARY))
                     continue
-            notes_path = f"{folder}/{e.path}"
+            notes_path = f"{rel_dir}/{e.path}"
             hits = judge.scan(blobs.text(data), notes_path, allow)
             if hits:
                 left.append((e.path, hits[0].rule))
@@ -620,18 +621,18 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
     # Step 1.
     if row.problem:
         raise Refusal("refused", row.problem)
-    folder_abs, why = exports.folder_of(row, places)
-    if folder_abs is None:
+    row_dir, why = exports.notes_dir_of(row, places)
+    if row_dir is None:
         raise Refusal("refused", why)
-    problem = exports.folder_problem(folder_abs, places)
+    problem = exports.dir_problem(row_dir, places)
     if problem:
         raise Refusal("refused", problem)
     found = where(places.root)
     if not found.is_top:
         raise Refusal("refused", f"the notes root {places.root} is no git work tree's top, "
                                  "so it has no snapshots to export")
-    folder = exports.relative(folder_abs, places)
-    written.folder = folder
+    rel_dir = exports.relative(row_dir, places)
+    written.rel_dir = rel_dir
     check_clone(row.clone)
     notes_run = _git(places.root)
     clone_run = _git(row.clone)
@@ -641,11 +642,11 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
     written.source = source
     # Step 2.
     try:
-        entries = list_tree(notes_run, f"{source}:{folder}")
+        entries = list_tree(notes_run, f"{source}:{rel_dir}")
     except Exception:  # noqa: BLE001 - git names no tree there
-        raise Refusal("refused", f"the folder {folder} is not in the notes repo's last "
+        raise Refusal("refused", f"the folder {rel_dir} is not in the notes repo's last "
                                  "snapshot") from None
-    nested = other_folders(row, folder_abs, places, rows)
+    nested = other_dirs(row, row_dir, places, rows)
     globs = [glob_regex(g) for g in row.exclude]
     cap = judge.max_bytes(settings)
     every = set()
@@ -679,7 +680,7 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
         written.lines.append("an input of the judge's fingerprint can't be read, so every "
                              "file is judged again")
     limit = int(settings["export.inline_files"]) if inline else None
-    judged = _judge(notes_run, candidates, folder, cache=cache, binary=binary,
+    judged = _judge(notes_run, candidates, rel_dir, cache=cache, binary=binary,
                     take_binaries=exports.takes_binaries(row, settings), allow=allow,
                     cap=cap, inline_limit=limit, written=written)
     if judged is None:
@@ -700,8 +701,8 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
     written.history = sorted(p for p in tip if p not in keep and p in every)
     changed = _write_tree(row.clone, keep, modes, judged.contents, notes_run, clone_run)
     export_state.update(row.name, fingerprint=fp,
-                        clean={f"{folder}/{p}": b for p, b in keep.items()
-                               if cache.get(f"{folder}/{p}") == b},
+                        clean={f"{rel_dir}/{p}": b for p, b in keep.items()
+                               if cache.get(f"{rel_dir}/{p}") == b},
                         binary=sorted(b for b in binary
                                       if b in {e.blob for e in candidates}))
     written.files = len(keep)
@@ -954,7 +955,7 @@ class Export:
     pushed export's time; `problem` what is wrong with the row, or None."""
 
     name: str
-    folder: str
+    folder: str  # noqa: MX3 -- interface 2's field, named as the row key it shows
     clone: str
     remote: str | None
     repo: str | None
@@ -974,14 +975,14 @@ class Export:
 def describe(row, places) -> Export:
     """`row` (an `exports.Row`) as an `Export`. Never raises for the row's own faults."""
     problem = row.problem
-    folder = row.folder
-    folder_abs, why = exports.folder_of(row, places) if not problem else (None, None)
-    if folder_abs is not None:
-        folder = exports.relative(folder_abs, places) or str(folder_abs)
+    rel_dir = row.folder
+    row_dir, why = exports.notes_dir_of(row, places) if not problem else (None, None)
+    if row_dir is not None:
+        rel_dir = exports.relative(row_dir, places) or str(row_dir)
     elif why and not problem:
         problem = why
     origin = origin_url(row.clone) if row.clone else None
-    return Export(name=row.name, folder=folder, clone=row.clone,
+    return Export(name=row.name, folder=rel_dir, clone=row.clone,
                   remote=strip_credentials(origin) if origin else None,
                   repo=github_repo(origin), url=session_url(row, origin),
                   include_binaries=exports.takes_binaries(row, places.settings),
@@ -1004,8 +1005,8 @@ def project_checkout(row, places):
     except (loaded.api.NotFound, loaded.api.Unreadable):
         return None
     notes = exports.project_notes(project)
-    folder_abs, _ = exports.folder_of(row, places)
-    if notes is None or folder_abs is None or not resolve.same(notes, folder_abs):
+    row_dir, _ = exports.notes_dir_of(row, places)
+    if notes is None or row_dir is None or not resolve.same(notes, row_dir):
         return None
     return project.root
 
@@ -1072,18 +1073,18 @@ def touched_rows(paths, rows, places) -> list:
     """The rows whose export can hold one of `paths`, notes-repo paths `/` separated: a
     path under the row's folder and under no other row's folder inside it. A row with a
     problem is never one."""
-    folders = []
+    row_dirs = []
     for row in rows:
         if row.problem:
             continue
-        folder_abs, _ = exports.folder_of(row, places)
-        folder = exports.relative(folder_abs, places) if folder_abs is not None else None
-        if folder:
-            folders.append((row, folder))
+        row_dir, _ = exports.notes_dir_of(row, places)
+        rel_dir = exports.relative(row_dir, places) if row_dir is not None else None
+        if rel_dir:
+            row_dirs.append((row, rel_dir))
     out = []
-    for row, folder in folders:
-        nested = [other for _, other in folders if other.startswith(folder + "/")]
-        if any(_inside(path, [folder]) and not _inside(path, nested) for path in paths):
+    for row, rel_dir in row_dirs:
+        nested = [other for _, other in row_dirs if other.startswith(rel_dir + "/")]
+        if any(_inside(path, [rel_dir]) and not _inside(path, nested) for path in paths):
             out.append(row)
     return out
 
@@ -1156,8 +1157,8 @@ def row_for(path, rows, places, *, override=None):
     for row in rows:
         if row.problem:
             continue
-        folder_abs, _ = exports.folder_of(row, places)
-        if folder_abs is not None and resolve.same(folder_abs, found):
+        row_dir, _ = exports.notes_dir_of(row, places)
+        if row_dir is not None and resolve.same(row_dir, found):
             return row
     return None
 
@@ -1197,10 +1198,10 @@ def _prepared(ctx, name: str):
         raise Refusal("refused", f"no export row is named {name or ctx.spec}")
     if row.problem:
         raise Refusal("refused", row.problem)
-    folder_abs, why = exports.folder_of(row, places)
-    if folder_abs is None:
+    row_dir, why = exports.notes_dir_of(row, places)
+    if row_dir is None:
         raise Refusal("refused", why)
-    folder = exports.relative(folder_abs, places)
+    rel_dir = exports.relative(row_dir, places)
     settings = places.settings
     found = where(places.root)
     fp = fingerprint(places.root, found.common_dir, settings)
@@ -1218,7 +1219,7 @@ def _prepared(ctx, name: str):
         if change.path == MARKER:
             notes_path = MARKER
         elif change.path.startswith(prefix):
-            notes_path = f"{folder}/{change.path[len(prefix):]}"
+            notes_path = f"{rel_dir}/{change.path[len(prefix):]}"
             if cache.get(notes_path) == change.blob:
                 continue
         else:
@@ -1246,7 +1247,7 @@ def _prepared(ctx, name: str):
 __all__ = ["MARKER", "FORMAT", "NOTES", "UNWRITABLE", "BINARY", "SYMLINK", "SUBMODULE",
            "EXCLUDED", "Refusal", "Written", "write", "fingerprint", "check_clone",
            "github_repo", "strip_credentials", "origin_url", "session_url", "glob_regex",
-           "unwritable", "windows_refuses", "ignores_case", "list_tree", "other_folders",
+           "unwritable", "windows_refuses", "ignores_case", "list_tree", "other_dirs",
            "SPEC_PREFIX", "PREPARE", "COMMIT_WAIT_S", "STATES", "Ran", "export_spec",
            "exit_code", "remote_name", "run", "prepare", "Export", "describe",
            "remote_label", "row_for", "project_checkout", "Exported", "export",
