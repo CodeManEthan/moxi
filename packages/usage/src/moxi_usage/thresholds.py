@@ -1,13 +1,13 @@
-"""Restart-point marks in tokens, per model and population: the equations and nothing guessed.
+"""Restart-point marks in tokens, worked out live from a reader's own calls: the equations and nothing guessed.
 
 The model is Wilson's economic order quantity. Restarting a session costs a cache write of
 its settled context; carrying on costs a cache read of the whole context on every call,
 and the context grows each call. All costs are in units of the base input price, so no
-dollar figure enters anywhere. For one population's measured parameters `s` (the settled
-context), `p` (the prefix a fresh session reads from cache), `g` (the growth per
-call), the model's write multiplier `w` (its own cache-write price over its input price,
-weighed by the row's measured 1-hour share of writes) and its read multiplier `r` (its
-cache-read price over its input price), both from the model table:
+dollar figure enters anywhere. For a reader's own `s` (the settled context), `p` (the
+prefix a fresh start reads from cache), `g` (the growth per call), its model's write
+multiplier `w` (the model's cache-write price over its input price, weighed by the
+reader's 1-hour share of writes) and its read multiplier `r` (its cache-read price over
+its input price), both from the model table:
 
     W       = w(S - P) + rP                 what one restart costs
     N*      = sqrt(2W / (rg))               the restart interval, in calls
@@ -25,23 +25,24 @@ The exact coefficients are used, not the rounded ones. A mark's threshold is the
 whole token count at or above the exact C (`ceil`), so `tokens >= threshold.tokens` on an
 integer count is the same comparison as `tokens >= C` on the real number.
 
-**Unavailable is an answer, not a fallback.** A mark needs a measured row for the model
-and population (`moxi_usage.measure` writes them; a subagent population with no row of
-its own carries the same model's `main` row, marked `fallback: main`), a read multiplier
-from the model table, and parameters that give a restart point. Without all three the
-answer is `unavailable` with the reason, and no mark is computed.
+**The live point.** A reader (a main session, or one of its agents) works its inputs out
+from its own calls (`Fold`, `point`): S, P and the 1-hour share from its own cycle, g
+blended from the shipped starting growth (`STARTING_GROWTH_TOKENS`) and its own
+differences, r and w from its newest model's prices. So a fresh install, with no history
+of any session, warns from its first session.
 
-**A borrowed row.** A model named in `BORROWED_ROW` that has no measured row of its own
-for a population uses the named model's row for that population. Only `s`, `p` and `g`
-come from that row: `r` is the model's own, and `w` is worked out from the model's own
-prices at the borrowed row's 1-hour share of writes. The model's own row wins as soon as
-the measure writes one, and the answer names the lender in `borrowed_from`.
+**Unavailable is an answer, not a fallback.** A mark needs a model the table can price
+with a cache-read price of its own, a call that states its cache read, and inputs that
+give a restart point. Without them the answer is `unavailable` with the reason, and no
+mark is computed.
+
+`threshold(model, mark, population)` and `restart_point()`, which answered from a
+measure of past sessions, are unavailable: that measure is retired, and a session's own
+restart point is `moxi_usage.marks.session_restart_point`.
 
 For a caller on a hook path (the warn-at listener): this module imports only `math` and
-`os`, and reads the measure and the model table at the first call that needs them.
-`threshold(model, mark, population)` answers from the measure and table in effect;
-`stamp()` is a few `stat` calls that change whenever either does, so a caller that keeps
-thresholds per (model, mark) compares stamps and asks again only on a change.
+`os`, and reads the model table at the first call that needs it. `stamp()` is a few
+`stat` calls that change whenever the model table does.
 """
 
 from __future__ import annotations
@@ -63,58 +64,29 @@ OFF = "off"
 #: The most decimal places the k of a multiple `<k>x` may have.
 MULTIPLE_PLACES = 2
 
-#: The populations a measure has rows for: a main session, and a subagent (a workflow's
-#: agents included).
-MAIN = "main"
-SUBAGENT = "subagent"
-POPULATIONS = (MAIN, SUBAGENT)
-#: The `fallback` a subagent row carries when it is the same model's main row.
-FALLBACK_MAIN = MAIN
-
-#: The measure's file, under usage's state directory.
-PARAMS_FILE = "restart-point.json"
-#: The schema of the measure's file this code reads and writes.
-PARAMS_SCHEMA = 1
-
-MEASURE_FIX = "run `moxi usage restart-point --measure`"
-
-#: A model with no measured row of its own uses the named model's row until it has one
-#: (the measure needs 20 files of a population in its window). Drop an entry once the
-#: model is measured.
-BORROWED_ROW = {
-    "claude-fable-5-2": "claude-opus-5-5",
-}
-
-
-class ParamsError(Exception):
-    """The measure's file is there and is not something the equations can read."""
+#: Why interface 1's `threshold` and interface 2's `restart_point` give no answer.
+RETIRED = "the measure of past sessions is retired; ask session_restart_point"
 
 
 class Threshold:
-    """One mark for one model and population, or why there is none.
+    """One mark, or why there is none.
 
-    `model` is the base model the row is keyed by (a bracket suffix and a date suffix
-    taken off), `mark` one of `MARKS` or a multiple `<k>x`, `population` `main` or
-    `subagent`. `tokens` is the threshold, None exactly when the mark is unavailable, and
-    then `reason` says why.
-    `exact` is C as a real number. `fallback` is `main` when a subagent's mark comes from
-    a main row. `borrowed_from` names the model whose row the mark was worked out from,
-    None unless the row was borrowed (`BORROWED_ROW`)."""
+    `model` is the base model (a bracket suffix and a date suffix taken off), `mark` one
+    of `MARKS` or a multiple `<k>x`, `population` None for a reader's live mark. `tokens`
+    is the threshold, None exactly when the mark is unavailable, and then `reason` says
+    why. `exact` is C as a real number."""
 
-    __slots__ = ("model", "mark", "population", "tokens", "reason", "exact", "fallback",
-                 "borrowed_from")
+    __slots__ = ("model", "mark", "population", "tokens", "reason", "exact")
 
-    def __init__(self, model: str | None, mark: str, population: str, tokens: int | None,
-                 reason: str | None = None, exact: float | None = None,
-                 fallback: str | None = None, borrowed_from: str | None = None):
+    def __init__(self, model: str | None, mark: str, population: str | None,
+                 tokens: int | None, reason: str | None = None,
+                 exact: float | None = None):
         self.model = model
         self.mark = mark
         self.population = population
         self.tokens = tokens
         self.reason = reason
         self.exact = exact
-        self.fallback = fallback
-        self.borrowed_from = borrowed_from
 
     @property
     def available(self) -> bool:
@@ -129,10 +101,6 @@ class Threshold:
         else:
             out["tokens"] = self.tokens
             out["exact"] = self.exact
-        if self.fallback is not None:
-            out["fallback"] = self.fallback
-        if self.borrowed_from is not None:
-            out["borrowed_from"] = self.borrowed_from
         return out
 
     def __eq__(self, other: object) -> bool:
@@ -143,6 +111,34 @@ class Threshold:
     def __repr__(self) -> str:
         what = self.tokens if self.tokens is not None else f"unavailable: {self.reason}"
         return f"Threshold({self.model!r}, {self.mark!r}, {self.population!r}, {what})"
+
+
+class RestartPoint:
+    """Interface 2's answer from the measure of past sessions, which is retired: `doc`
+    None, `rows` empty and `problem` the reason (`RETIRED`). `path` is None."""
+
+    __slots__ = ("path", "doc", "problem", "rows")
+
+    def __init__(self, path: str | None = None, doc: dict | None = None,
+                 problem: str | None = RETIRED, rows: tuple = ()):
+        self.path = path
+        self.doc = doc
+        self.problem = problem
+        self.rows = rows
+
+    @property
+    def measured_at(self) -> float | None:
+        return None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"path": self.path, "measured": False, "problem": self.problem, "rows": []}
+
+
+def restart_point(*, env: Mapping[str, str] | None = None, table: Any = None
+                  ) -> RestartPoint:
+    """Interface 2's restart point: unavailable, since the measure of past sessions is
+    retired (`RETIRED`)."""
+    return RestartPoint()
 
 
 # --- the equations ----------------------------------------------------------------------
@@ -178,19 +174,6 @@ def write_multiplier(facts: Any, share_1h: float | None = None
     if five is not None or hour is not None:
         return (five if five is not None else hour) / float(base), None
     return 1.0, None
-
-
-def measured_write_multiplier(model: Any, row: Mapping[str, Any], *, table: Any
-                              ) -> tuple[float | None, str | None]:
-    """w for a measured row of `model`, from the model table `table`, and None; or None
-    and why there is none. The measure stores each row's 1-hour share of cache writes
-    (`write_share_1h`, null when no request stated it), and `w` is worked out from it
-    with the table given, so a price change moves `w` as it moves `r`. A row from before
-    the share was stored has only its `w`, and that is used as it is."""
-    if "write_share_1h" not in row:
-        w = _number(row.get("w"))
-        return (w, None) if w is not None else (None, None)
-    return write_multiplier(table.lookup(model), _number(row.get("write_share_1h")))
 
 
 def restart_cost(s: float, p: float, w: float, r: float) -> float:
@@ -539,7 +522,7 @@ def floor_of(found: Threshold, state: Fold) -> int | None:
 # --- model ids --------------------------------------------------------------------------
 
 def base_model(model: Any) -> str | None:
-    """The id a measured row is keyed by: `claude-opus-5-5[1m]` and
+    """The id a reader's model is priced and named by: `claude-opus-5-5[1m]` and
     `claude-opus-5-5-20260101` are `claude-opus-5-5`. None for no model."""
     if not isinstance(model, str) or not model:
         return None
@@ -559,45 +542,7 @@ def base_model(model: Any) -> str | None:
     return base
 
 
-def population_of(kind: Any) -> str:
-    """The population a file's `kind` samples with: `main`, else `subagent` (a workflow's
-    agents are marked as agents)."""
-    return MAIN if kind == MAIN else SUBAGENT
-
-
-# --- the measure's file -----------------------------------------------------------------
-
-def params_path(env: Mapping[str, str] | None = None) -> Any:
-    """`STATE/usage/restart-point.json`."""
-    from moxi.paths import Layout
-
-    return Layout("usage").state_dir(env) / PARAMS_FILE
-
-
-def load_params(path: Any) -> dict | None:
-    """The measure's document, or None when the file does not exist. A file that is
-    there and does not read as one raises `ParamsError`."""
-    import json
-
-    try:
-        with open(path, encoding="utf-8") as fh:
-            raw = fh.read()
-    except FileNotFoundError:
-        return None
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ParamsError(f"the restart-point measure {path} cannot be read: {exc}") from exc
-    try:
-        doc = json.loads(raw)
-    except ValueError as exc:
-        raise ParamsError(f"the restart-point measure {path} is not JSON: {exc}") from exc
-    if not isinstance(doc, dict):
-        raise ParamsError(f"the restart-point measure {path} is not a JSON object")
-    schema = doc.get("schema")
-    if schema != PARAMS_SCHEMA:
-        raise ParamsError(f"the restart-point measure {path} has schema {schema!r}; this "
-                          f"usage reads {PARAMS_SCHEMA}")
-    return doc
-
+# --- the model table ----------------------------------------------------------------------
 
 def _stat(path: Any) -> tuple | None:
     try:
@@ -613,36 +558,14 @@ def _paths(env: Mapping[str, str] | None) -> tuple:
     from .models import SHIPPED, SNAPSHOT_FILE
 
     layout = Layout("usage")
-    return (layout.state_dir(env) / PARAMS_FILE, layout.data_dir(env) / SNAPSHOT_FILE,
-            layout.config_file(env), SHIPPED)
+    return (layout.data_dir(env) / SNAPSHOT_FILE, layout.config_file(env), SHIPPED)
 
 
 def stamp(env: Mapping[str, str] | None = None) -> tuple:
-    """What the thresholds rest on, as `stat` facts: the measure's file, the model
-    table's snapshot layer, usage's config (its `[[model]]` rows) and the shipped table.
-    Two equal stamps mean every threshold is as it was; the cost is four `stat` calls."""
+    """What the thresholds' prices rest on, as `stat` facts: the model table's snapshot
+    layer, usage's config (its `[[model]]` rows) and the shipped table. Two equal stamps
+    mean every price is as it was; the cost is three `stat` calls."""
     return tuple((str(path), _stat(path)) for path in _paths(env))
-
-
-_params_cached: tuple[tuple, Any] | None = None
-
-
-def params(env: Mapping[str, str] | None = None) -> dict | None:
-    """The measure in effect, read again only when its file changed. Raises
-    `ParamsError` as `load_params` does."""
-    global _params_cached
-    path = params_path(env)
-    key = (str(path), _stat(path))
-    if _params_cached is None or _params_cached[0] != key:
-        try:
-            value: Any = load_params(path)
-        except ParamsError as exc:
-            value = exc
-        _params_cached = (key, value)
-    value = _params_cached[1]
-    if isinstance(value, ParamsError):
-        raise value
-    return value
 
 
 def read_multiplier(model: Any, *, table: Any = None,
@@ -673,121 +596,23 @@ def read_multiplier(model: Any, *, table: Any = None,
     return float(read) / float(base), None
 
 
-# --- the thresholds ---------------------------------------------------------------------
+# --- interface 1 ------------------------------------------------------------------------
 
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    if not math.isfinite(value):
-        return None
-    return float(value)
-
-
-_UNSET: Any = object()
-
-
-def threshold(model: Any, mark: str, population: str = MAIN, *, doc: Any = _UNSET,
-              table: Any = None, env: Mapping[str, str] | None = None) -> Threshold:
-    """The token threshold for `model` at `mark` (a named mark or a multiple `<k>x`) in
-    `population` (`main` or `subagent`), or `unavailable` with its reason.
-
-    `doc` is the measure's document (None for no measure); left out, it is the measure
-    in effect (`params`). `table` is the model table; left out, the table in effect.
-    Both `r` and `w` come from that table (`w` with the row's measured 1-hour share).
-    A model in `BORROWED_ROW` with no row of its own for `population` uses the lender's
-    row for it, and the answer's `borrowed_from` names the lender. A config or model
-    table that cannot be read gives `unavailable` with why."""
-    if multiple(mark) is None:
-        return Threshold(None, mark, population, None, f"{mark!r} is not a mark")
-    if population not in POPULATIONS:
-        return Threshold(None, mark, population, None,
-                         f"{population!r} is not a population ({', '.join(POPULATIONS)})")
+def threshold(model: Any, mark: str, population: str = "main", *, table: Any = None,
+              env: Mapping[str, str] | None = None) -> Threshold:
+    """Interface 1's threshold for `model` at `mark` in `population`, which answered
+    from the measure of past sessions: unavailable, since that measure is retired
+    (`RETIRED`); a `mark` that is not one says so."""
     base = base_model(model)
-    if base is None:
-        return Threshold(None, mark, population, None, "no model is known for the session")
-    if doc is _UNSET:
-        try:
-            doc = params(env)
-        except ParamsError as exc:
-            return Threshold(base, mark, population, None, str(exc))
-    if doc is None:
-        return Threshold(base, mark, population, None,
-                         f"the restart point has not been measured; {MEASURE_FIX}")
-    row = measured_row(doc, base, population)
-    lender = None
-    if row is None and base in BORROWED_ROW:
-        lender = BORROWED_ROW[base]
-        row = measured_row(doc, lender, population)
-        if row is None:
-            return Threshold(base, mark, population, None,
-                             f"the restart-point measure has no {population} row for "
-                             f"{base}, nor for {lender}, whose row it borrows")
-    if row is None:
-        return Threshold(base, mark, population, None,
-                         f"the restart-point measure has no {population} row for {base}")
-    whose = f"{base} (row borrowed from {lender})" if lender else base
-    fallback = row.get("fallback") if row.get("fallback") == FALLBACK_MAIN else None
-    try:
-        if table is None:
-            from .models import table as current
-
-            table = current(env)
-        r, why = read_multiplier(base, table=table)
-    except Exception as exc:                 # a config or table that cannot be read
-        from moxi.config import ConfigError
-
-        if not isinstance(exc, ConfigError):
-            raise
-        return Threshold(base, mark, population, None,
-                         f"the model table cannot be read: {exc}", fallback=fallback)
-    if r is None:
-        return Threshold(base, mark, population, None, why, fallback=fallback)
-    w, why = measured_write_multiplier(base, row, table=table)
-    if why is not None:
-        return Threshold(base, mark, population, None, why, fallback=fallback)
-    s, p, g = _number(row.get("S")), _number(row.get("P")), _number(row.get("g"))
-    if s is None or p is None or g is None or w is None:
-        return Threshold(base, mark, population, None,
-                         f"the measured {population} row for {whose} is incomplete",
-                         fallback=fallback)
-    if g <= 0 or r <= 0 or restart_cost(s, p, w, r) <= 0:
-        return Threshold(base, mark, population, None,
-                         f"the measured {population} row for {whose} gives no restart "
-                         "point", fallback=fallback)
-    exact = mark_exact(s, p, g, w, r, mark)
-    return Threshold(base, mark, population, math.ceil(exact), None, exact, fallback,
-                     lender)
-
-
-def measured_row(doc: Mapping[str, Any], model: str, population: str
-                 ) -> Mapping[str, Any] | None:
-    """The measure's own row for `model` in `population` in `doc`, or None; never a
-    borrowed one."""
-    models = doc.get("models")
-    rows = models.get(model) if isinstance(models, Mapping) else None
-    row = rows.get(population) if isinstance(rows, Mapping) else None
-    return row if isinstance(row, Mapping) else None
-
-
-def all_marks(model: Any, population: str = MAIN, *, doc: Any = _UNSET, table: Any = None,
-              env: Mapping[str, str] | None = None) -> dict[str, Threshold]:
-    """Every mark's `Threshold` for `model` in `population`."""
-    if doc is _UNSET:
-        try:
-            doc = params(env)
-        except ParamsError:
-            doc = _UNSET                     # each threshold names the error
-    return {mark: threshold(model, mark, population, doc=doc, table=table, env=env)
-            for mark in MARKS}
+    if multiple(mark) is None:
+        return Threshold(base, mark, population, None, f"{mark!r} is not a mark")
+    return Threshold(base, mark, population, None, RETIRED)
 
 
 __all__ = ["STARTING_GROWTH_TOKENS", "STARTING_WEIGHT_CALLS", "PREFIX_SHARE",
            "WARM_READ_SHARE", "CYCLE_RATIO", "SETTLE_CALL", "NO_CONTEXT", "NO_MODEL",
-           "NO_READS", "NO_POINT", "Call", "call_of", "Fold", "fold", "Point", "point",
-           "floor_of", "MARK_MULTIPLES", "MARKS", "OFF", "MULTIPLE_PLACES", "cost_multiple", "multiple",
-           "MAIN", "SUBAGENT", "POPULATIONS",
-           "FALLBACK_MAIN", "PARAMS_FILE", "BORROWED_ROW", "measured_row",
-           "PARAMS_SCHEMA", "ParamsError", "Threshold", "write_multiplier",
-           "measured_write_multiplier", "restart_cost",
-           "optimum_calls", "mark_exact", "base_model", "population_of", "params_path",
-           "load_params", "stamp", "params", "read_multiplier", "threshold", "all_marks"]
+           "NO_READS", "NO_POINT", "RETIRED", "Call", "call_of", "Fold", "fold", "Point",
+           "point", "floor_of", "MARK_MULTIPLES", "MARKS", "OFF", "MULTIPLE_PLACES",
+           "cost_multiple", "multiple", "Threshold", "RestartPoint", "restart_point",
+           "write_multiplier", "restart_cost", "optimum_calls", "mark_exact", "base_model",
+           "stamp", "read_multiplier", "threshold"]

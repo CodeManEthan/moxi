@@ -32,10 +32,6 @@ Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
-# The weekly restart-point measure, the command of the announcement's TIMERS.
-[project.scripts]
-moxi-usage-measure = "moxi_usage.measure:main"
-
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
 usage = "moxi_usage.module"

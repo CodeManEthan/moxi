@@ -45,15 +45,16 @@ Context (`moxi_usage.context`):
   not found, and `reason` names the harnesses. It reads through sessions alone, so it
   works without turns.
 
-The restart point (`moxi_usage.measure`, `moxi_usage.thresholds`):
+The restart point (`moxi_usage.thresholds`):
 
-* `restart_point()`: the measured parameters per model and population (`main`,
-  `subagent`) and each warn-at mark's threshold in tokens, as a `RestartPoint`. A mark
-  that cannot be worked out is unavailable with its reason, never guessed.
-* `threshold(model, mark, population="main")`: one mark's `Threshold`; `stamp()`, which
-  changes whenever the measure or the model table does. Under interface 3, `mark` may be
-  a multiple `<k>x` (k a decimal of at most two places, at least 1) besides the named
-  marks, and `cost_multiple(mark)` reads its k, None for anything that is not one.
+* `restart_point()`: the measured parameters per model and population, as a
+  `RestartPoint`. The measure of past sessions is retired, so `doc` is None, `rows` is
+  empty and `problem` says to ask `session_restart_point`.
+* `threshold(model, mark, population="main")`: one mark's `Threshold` from that measure,
+  unavailable with the same reason; `stamp()`, which changes whenever the model table
+  does. Under interface 3, `mark` may be a multiple `<k>x` (k a decimal of at most two
+  places, at least 1) besides the named marks, and `cost_multiple(mark)` reads its k,
+  None for anything that is not one.
 
 A session's own restart point (`moxi_usage.marks`), under interface 4:
 
@@ -127,8 +128,8 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("limits", "Limits", "Row", "Pull"), "limits"),
     **dict.fromkeys(("report", "Report", "ReportError", "KINDS"), "reports"),
     **dict.fromkeys(("context", "Context"), "context"),
-    **dict.fromkeys(("restart_point", "RestartPoint"), "measure"),
-    **dict.fromkeys(("threshold", "Threshold", "stamp", "MARKS"), "thresholds"),
+    **dict.fromkeys(("restart_point", "RestartPoint", "threshold", "Threshold", "stamp",
+                     "MARKS"), "thresholds"),
     **dict.fromkeys(("mark", "MarkState", "PurposeState", "session_restart_point",
                      "SessionPoint"), "marks"),
     **dict.fromkeys(("WARN_AT_ENV", "CROSSING_AT_ENV", "STOP_AT_ENV", "STOP_HANDOFFS_ENV"),

@@ -79,11 +79,11 @@ ANNOUNCES = 1
 CONFIG_CHECK = "moxi_usage.settings:check"
 #: What usage keeps, for `moxi paths usage`, the doctor's checks and `moxi uninstall
 #: --purge`. Each is made by its first write. The index and the model snapshot can be
-#: made again (a rebuild, `moxi usage prices update`); the restart-point measure by
-#: `moxi usage restart-point --measure`. Limits readings, fired marks, the ceiling's
-#: markers and the stop's latches are history no harness file holds whole, so nothing
-#: rebuilds them. The index's
-#: lock is declared beside it so `--purge` takes it with the index.
+#: made again (a rebuild, `moxi usage prices update`). Limits readings, fired marks, the
+#: ceiling's markers and the stop's latches are history no harness file holds whole, so
+#: nothing rebuilds them. The index's lock is declared beside it so `--purge` takes it
+#: with the index. `restart_point` is the file the measure of past sessions wrote; nothing
+#: writes it now, and it stays declared so `--purge` removes one an earlier usage left.
 STORES = {
     "index": {"root": "state", "path": "index.db", "kind": "sqlite", "private": True,
               "retention": "keep", "rebuildable": True, "lazy": True},
@@ -104,15 +104,9 @@ STORES = {
                  "private": True, "retention": "keep", "rebuildable": True, "lazy": True},
 }
 #: usage's own checks: the model table's age and gaps, the token index, Codex's imports,
-#: the restart-point measure, the sweep of fired marks, ceiling markers and stop latches,
-#: and what usage registers with turns.
+#: the sweep of fired marks, ceiling markers and stop latches, and what usage registers
+#: with turns.
 DOCTOR = "moxi_usage.doctor:rows"
-#: The weekly restart-point measure, off until `restart_point.measure_weekly` is turned
-#: on. A timer runs every few minutes or hours, or at set times on set days; this one
-#: runs once a week.
-TIMERS = {"measure": {"command": "moxi-usage-measure", "at": ["04:30"], "days": ["mon"],
-                      "switch": "restart_point.measure_weekly",
-                      "doc": "measure the restart point from the last 21 days"}}
 #: No daemon, so no idle CPU, memory or fd budget; a hook may cost the agent at most twice
 #: the floor, `python -I -c pass`.
 BUDGETS = {"hook_ms": 2.0}

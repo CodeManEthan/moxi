@@ -853,8 +853,6 @@ def test_restart_point_session_refuses_as_context_does(capsys):
     assert "no agent nobody found" in capsys.readouterr().err
     assert cli.main(["restart-point", "--agent", AGENT]) == 2
     assert "give a SESSION id" in capsys.readouterr().err
-    assert cli.main(["restart-point", SESSION, "--measure"]) == 2
-    assert "take no SESSION" in capsys.readouterr().err
 
 
 def test_restart_point_session_says_why_there_is_no_point(capsys):
@@ -1059,8 +1057,10 @@ def same(a, b):
 def test_a_fresh_install_warns_a_main_session_and_an_agent_from_their_first_calls(
         monkeypatch):
     live(monkeypatch)
-    assert not thresholds.params_path().exists()
+    from moxi.paths import Layout
     from moxi_usage import store
+
+    assert not (Layout("usage").state_dir() / "restart-point.json").exists()
 
     assert not store.index_path().exists()
     s = Session()

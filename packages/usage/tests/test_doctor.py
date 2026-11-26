@@ -1,5 +1,5 @@
 """usage's doctor rows: the model table's age and gaps, the token index, Codex's import
-marks, the restart-point measure and turns. Every root is in the test's tmp; `now` is an argument."""
+marks and turns. Every root is in the test's tmp; `now` is an argument."""
 
 import calendar
 import datetime as dt
@@ -66,7 +66,7 @@ def rollout(thread, **kw):
 def test_the_rows_come_in_order_and_each_is_usages():
     found = list(doctor.rows(now=NOW))
     assert [r.name for r in found] == ["models.snapshot", "models.unpriced", "index",
-                                       "codex.imports", "restart_point", "marks", "turns"]
+                                       "codex.imports", "marks", "turns"]
     assert {r.module for r in found} == {"usage"}
 
 
@@ -265,104 +265,6 @@ def test_rollouts_with_the_desktop_originator_alone_are_counted_and_named():
     assert "counted 2 rollouts whose only import mark is the desktop app's" in found.detail
 
 
-# --- restart_point -----------------------------------------------------------------------
-
-def write_measure(*, measured_at="2026-10-28T00:00:00+00:00", models=None):
-    from moxi_usage import thresholds
-
-    path = thresholds.params_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    rows = {"claude-model-x": {"main": {"n": 20, "S": 1.0, "P": 1.0, "g": 1.0, "w": 2.0},
-                               "subagent": {"n": 20, "S": 1.0, "P": 1.0, "g": 1.0, "w": 2.0,
-                                            "fallback": "main"}}}
-    path.write_text(json.dumps({"schema": 1, "measured_at": measured_at,
-                                "models": rows if models is None else models}))
-    return path
-
-
-def test_restart_point_with_nothing_measured_or_seen_is_ok():
-    found = row("restart_point")
-    assert found.state == "ok" and "not measured yet" in found.detail
-
-
-PRICED = '[[model]]\nid = "claude-model-x"\ninput = 4.0\noutput = 20.0\n'
-
-
-def measurable_sessions(count=20, *, entrypoint="cli", first=0):
-    """`count` Claude sessions of 6 requests each, enough for the measure's rules when
-    `count` is 20 or more and they are interactive."""
-    for n in range(first, first + count):
-        t = ClaudeTranscript(Path(sessions.root("claude")),
-                             session_id=f"0190b000-0000-7000-8000-{n:012d}",
-                             entrypoint=entrypoint, start=NOW - 3600)
-        for k in range(1, 7):
-            t.user("go")
-            t.assistant("ok", request_id=f"req_{n}_{k}",
-                        usage=usage(input_tokens=2, cache_read=1000 * k, cache_write=1000,
-                                    output=11))
-        t.write()
-
-
-def test_restart_point_with_a_measurable_model_and_no_measure_warns_naming_it():
-    write_config(PRICED)
-    measurable_sessions()
-    run_pass()
-    found = row("restart_point")
-    assert found.state == "warn" and found.fix == "moxi usage restart-point --measure"
-    assert "has not been measured" in found.detail and "claude-model-x (main)" in found.detail
-
-
-def test_restart_point_does_not_warn_for_what_measuring_again_would_not_give_a_row():
-    """Thin, short and headless populations, and a model the table can't price, are
-    counted in the detail; a measure would give them no row, so they are no warning."""
-    measurable_sessions(19)                               # under 20 files
-    measurable_sessions(20, entrypoint="sdk-cli", first=100)   # headless
-    transcript(sessions.root("claude"), "0190b000-0000-7000-8000-0000000000f1")  # short
-    run_pass()
-    found = row("restart_point")
-    assert found.state == "ok", found.detail
-    assert "not measured yet, and nothing in the token index would give a row" in found.detail
-    assert "1 model and population seen in the last 30 days get no row" in found.detail
-    write_measure(models={})
-    found = row("restart_point")
-    assert found.state == "ok", found.detail
-    assert "every population the measure would give a row has one" in found.detail
-    # Enough interactive files, but the model table doesn't know the model.
-    measurable_sessions(1, first=19)
-    run_pass()
-    found = row("restart_point")
-    assert found.state == "ok", found.detail
-    assert ("1 model of them has no usable input price in the model table (unknown, "
-            "missing or 0), so no write cost" in found.detail)
-    assert "claude-model-x" in found.detail
-
-
-def test_restart_point_with_a_row_for_every_model_seen_is_ok():
-    transcript(sessions.root("claude"))
-    run_pass()
-    write_measure()
-    found = row("restart_point")
-    assert found.state == "ok", found.detail
-    assert "2 days ago: 1 population row for 1 model" in found.detail
-
-
-def test_restart_point_warns_on_a_model_with_no_row_and_on_an_old_measure():
-    write_config(PRICED)
-    measurable_sessions()
-    run_pass()
-    write_measure(measured_at="2026-10-01T00:00:00+00:00", models={})
-    found = row("restart_point")
-    assert found.state == "warn"
-    assert "past 14 days" in found.detail
-    assert "no measured row, so no warn-at mark, for claude-model-x (main)" in found.detail
-
-
-def test_restart_point_warns_on_a_file_it_cannot_read():
-    write_measure().write_text("{")
-    found = row("restart_point")
-    assert found.state == "warn" and "is not JSON" in found.detail
-
-
 # --- turns -------------------------------------------------------------------------------
 
 def test_without_turns_the_row_is_off_and_says_what_needs_it(monkeypatch):
@@ -442,7 +344,7 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
                                       "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFFS"}
     assert set(found.optional) == {"turns", "projects", "ui"}
     assert dict(found.budgets) == {"hook_ms": 2.0}
-    assert set(found.timers) == {"measure"}
+    assert not found.timers
     # each store's path is the one the code writes
     from moxi.paths import Layout
 
@@ -468,7 +370,7 @@ def test_the_cores_doctor_runs_usages_rows_and_its_stores(capsys):
     names = {r["name"]: r["state"] for r in out if r["module"] == "usage"}
     assert code == 0, out
     assert {"models.snapshot", "models.unpriced", "index", "codex.imports",
-            "restart_point", "marks", "turns"} <= set(names)
+            "marks", "turns"} <= set(names)
     assert names["store index"] == names["store readings"] == "ok"
 
 
