@@ -12,6 +12,11 @@
   default, means `codex` on PATH as before. A set program that isn't there refuses the
   host's start and fails the doctor row, naming the key. `CodexHarness`'s `binary` now
   defaults to None, meaning that setting.
+- New setting `codex.ready_wait_s`: how long the Codex window waits for its thread to be
+  ready, in seconds, default 180 as before; it replaces the fixed `READY_WAIT`, and the
+  waiting line names it. A value below 1 is read as 1, with a doctor warning naming the
+  value written and the value used. `WindowSession`'s `ready_wait` now defaults to None,
+  meaning that setting.
 
 ## 0.2.9 (unreleased)
 

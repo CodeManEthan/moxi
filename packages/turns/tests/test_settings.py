@@ -19,7 +19,7 @@ GROUPS = {
     "Sessions": ["start.order", "commands.allow"],
     "Waits": ["guards.max_wait_ms", "stop_handler.wait_ms", "listen.wait_ms",
               "after_tool.wait_ms"],
-    "Codex": ["codex.program"],
+    "Codex": ["codex.program", "codex.ready_wait_s"],
 }
 #: The keys with no sub-head, in the order More names them.
 LOOSE = ["start.limit_chars", "claude.endpoint", "prompt.own_origins",
@@ -63,7 +63,8 @@ def test_show_json_shows_the_guards_and_sessions_first_and_groups_the_waits(caps
 def test_show_json_gives_each_wait_and_the_limit_a_unit(capsys):
     keys = show_json(capsys)
     assert {name: key["unit"] for name, key in keys.items() if key["unit"]} == {
-        **dict.fromkeys(GROUPS["Waits"], "ms"), "start.limit_chars": "characters"}
+        **dict.fromkeys(GROUPS["Waits"], "ms"), "start.limit_chars": "characters",
+        "codex.ready_wait_s": "seconds"}
 
 
 def test_show_json_marks_turning_a_guard_off_and_removing_one_as_able_to_hurt(capsys):

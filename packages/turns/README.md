@@ -210,6 +210,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   "Codex binary" row all run it; one that isn't there refuses the host's start with
   "codex.program names VALUE, which is not a program here", and the row fails with the
   same words. The launcher's own Codex rows run the command its harness file names.
+- `codex.ready_wait_s`: how long the Codex window waits for its thread to be ready, in
+  seconds, read at each wait; its waiting line names it. Default 180. A value below 1 is
+  read as 1, and `moxi doctor turns` warns of it.
 
 `hold.wait_ms` is retired: a file that still sets it is told to set
 `stop_handler.wait_ms` instead. `question_mode.origins` is renamed: a file that still sets
