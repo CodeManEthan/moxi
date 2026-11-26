@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Home's box offers `Cloud` under the run button's caret where cloud is installed: a
+  press sends the place on the line and the box's text to cloud's start for a link, and
+  draws every line cloud gives, then `Open the session` or cloud's refusal. New `POST
+  /api/cloud-start` does it (desk only, never `how="cli"`, nothing in the launch log), and
+  `/api/targets` carries `cloud_offered`.
 - A handoff waits until its seat takes it. A seat's start no longer marks the handoff it
   points to as picked, so the pointer comes back at every start until the handoff is
   taken, given to a launch, or a newer one of the key is. The pointer now ends "then run:
