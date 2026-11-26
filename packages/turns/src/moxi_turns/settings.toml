@@ -3,7 +3,8 @@
 
 # Guards: checks that run before a tool call and may refuse it. A guard runs only when its
 # id or its file is on guards.run, or its module's switch for it reads true. turns' own
-# three guards each have a switch here, asked once at install, all off by default.
+# three guards each have a switch here, asked once at install and off by default; the
+# install suggests the removal and no-nested-agents guards on, and question mode off.
 
 [guards.removal]
 type = "bool"

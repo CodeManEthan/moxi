@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.10 (unreleased)
+
+- `moxi install turns` suggests the removal and no-nested-agents guards on: it asks them
+  `[Y/n]`, so an empty answer turns each on (`QUESTIONS_YES`). Question mode is still
+  asked `[y/N]`. With no one at the keyboard none is asked or set, and each stays off.
+  turns needs `moxi>=0.1.12`, the core that reads `QUESTIONS_YES`.
+
 ## 0.2.9 (unreleased)
 
 - `command_word_index` reads every option of each wrapper that still runs the command,

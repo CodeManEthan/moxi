@@ -39,7 +39,7 @@ SESSION_ENV = {
 }
 SETTINGS = "settings.toml"
 #: The install questions: one per shipped guard, keyed by its switch, each a noun phrase
-#: the installer asks as "turns: <text>? [y/N]".
+#: the installer asks as "turns: <text>? [y/N]", or "[Y/n]" for a key in QUESTIONS_YES.
 QUESTIONS = {
     "guards.removal": "the removal guard (refuse a shell command with a cd, an rm and a "
                       "*, which Claude Code would stop for your approval)",
@@ -48,6 +48,8 @@ QUESTIONS = {
     "guards.question_mode": "question mode (let agents ask you questions only in a turn "
                             "where you typed something about a question)",
 }
+#: The install questions that suggest yes: the removal and no-nested-agents guards.
+QUESTIONS_YES = ("guards.removal", "guards.no_nested_agents")
 SETUP = "moxi_turns.claude_setup:setup"
 #: Removes the Claude Code marketplace SETUP added from turns' placed copy, then the copy.
 TEARDOWN = "moxi_turns.claude_setup:teardown"

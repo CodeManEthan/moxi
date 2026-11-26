@@ -72,8 +72,11 @@ install with no setup run, and many can start at once.
 ## The guards
 
 A guard refuses an agent's tool call before it runs, and the agent reads why. turns ships
-three, each off until you turn it on. `moxi install turns` asks about each; afterwards set
-its switch, for example `moxi config set turns guards.removal true`:
+three, each off until you turn it on. `moxi install turns` asks about each at a terminal,
+suggesting the removal and no-nested-agents guards on (`[Y/n]`, so pressing Enter turns
+each on) and question mode off; with no one at the keyboard it asks nothing and each
+stays off. Afterwards set its switch, for example `moxi config set turns guards.removal
+true`:
 
 - **The removal guard** (`turns.removal`, switch `guards.removal`): refuses a Claude Code
   shell command that Claude Code's own dangerous-removal check would stop for your
