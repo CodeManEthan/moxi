@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The warn-at mark counts a line as said only once its answer is back in turns' hands in
+  time. turns now hands the after-tool event its `deadline`; with less than 50 ms of it
+  left, the listener answers nothing, keeps the notice armed and keeps the waiting lines,
+  so the next call says them instead of the answer being dropped and the notice lost. A
+  crossing's handlers still run once and a stop's latch is still written at once; their
+  lines (the handlers' and the stop text) join the waiting lines when the answer can't go
+  out in time. Waiting lines are kept in the session's marks file beside the fired marks,
+  so a restarted endpoint still sends them, at most 4,000 characters of them, the newest,
+  with one line saying how many older ones were dropped. An event with no `deadline`, from
+  an older turns, is answered as before.
 - The stop. A launch with a stop mark stamps `MOXI_USAGE_STOP_AT` (a multiple `<k>x`) and
   `MOXI_USAGE_STOP_HANDOFFS` (its handoff folder). The warn-at listener's third purpose,
   `stop`, fires the first time the main session's context reaches the mark: it writes a
