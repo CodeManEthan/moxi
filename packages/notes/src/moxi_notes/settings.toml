@@ -111,6 +111,14 @@ line = "Tells an agent when a note it writes spells your home folder or your log
 common = true
 hurts = { when = "off", says = "turns this guard off", confirm = "From its next write, nothing tells an agent that a note it writes spells your home folder or your login, unless turns' guards.run names notes.home-paths." }
 
+[wrap_up.type]
+type = "string"
+default = ""
+doc = "The document type written in the header of each wrap-up a Claude app files into the chats folder: a type of your types file. Empty leaves the type key out, and moxi notes validate reports it missing."
+read = "use"
+label = "Type of a filed wrap-up"
+line = "A type of your types file. Not set: the header has no type."
+
 # Keys an earlier notes read, kept declared so a file that still sets one is told what to
 # do rather than refused as unknown.
 

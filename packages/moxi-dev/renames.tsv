@@ -8364,6 +8364,8 @@ notes	packages/notes/src/moxi_notes/cli.py	if found.refused:	keep	refused	refuse
 notes	packages/notes/src/moxi_notes/cli.py	left_alone = any(reason in ("changed", "read-only") for _, reason in found.left)	keep	changed	changed
 notes	packages/notes/src/moxi_notes/cli.py	left_alone = any(reason in ("changed", "read-only") for _, reason in found.left)	keep	any	any
 notes	packages/notes/src/moxi_notes/connector/__init__.py	start=self.start, stop=self.stop, status=self.status)	keep	start	start
+notes	packages/notes/src/moxi_notes/connector/__init__.py	result = self.api.Result.refused("timeout", wrapup.TIMEOUT)	keep	refused	refused
+notes	packages/notes/src/moxi_notes/connector/__init__.py	return api.Provider(tools=tools, start=self.start, stop=self.stop,	keep	start	start
 notes	packages/notes/src/moxi_notes/connector/pathrules.py	"""One entry a list may offer: `name`, `kind` (`folder` or `file`), `size_bytes`	keep	folder	folder
 notes	packages/notes/src/moxi_notes/connector/pathrules.py	"changed": "The file changed while it was being read. Ask again.",	keep	changed	changed
 notes	packages/notes/src/moxi_notes/connector/pathrules.py	(`changed` otherwise). This narrows a swap between the check and the read; a process	keep	changed	changed
@@ -8442,6 +8444,7 @@ notes	packages/notes/src/moxi_notes/resolve.py	_spellings	kwonly	real	real
 notes	packages/notes/src/moxi_notes/resolve.py	`dir` is a `Path`, or None: no notes directory, no start line, no folder. The resolver	keep	dir	dir
 notes	packages/notes/src/moxi_notes/resolve.py	if any(under(path, ex) for ex in places.exclude):	keep	any	any
 notes	packages/notes/src/moxi_notes/resolve.py	if under(anchor, places.root) or any(under(anchor, ex) for ex in places.exclude):	keep	any	any
+notes	packages/notes/src/moxi_notes/resolve.py	if any(under(answer, reserved) for reserved in (places.topics, places.inbox,	keep	any	any
 notes	packages/notes/src/moxi_notes/settle.py	2. edits whose covering pass ends `refused` or `error`: the committer's record says why,	keep	refused	refused
 notes	packages/notes/src/moxi_notes/settle.py	The push duty. One due time, `push_backoff` after the pass ended, per commit this	use	`push_backoff	`push_backoff_s
 notes	packages/notes/src/moxi_notes/settle.py	attempt these steps make starts within `push_backoff` plus 6 minutes of the commit. This	use	`push_backoff	`push_backoff_s
@@ -8607,6 +8610,19 @@ notes	packages/notes/tests/test_validate.py	code, _, err = moxi_cmd("config", "s
 notes	packages/notes/tests/test_validate.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 notes	packages/notes/tests/test_validate.py	test_vendored_folders_and_git_are_pruned_before_the_walk_descends.spy	name	folder	current_dir
 notes	packages/notes/tests/test_validate.py	types=(doctypes.DocType("t", (glob,), "record"),))	keep	record	record
+notes	packages/notes/src/moxi_notes/connector/chats.py	`-2`, `-3` and on after the slug for a name already taken (`NAME`).	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/connector/chats.py	__all__ = ["DIGEST_CHARS", "FILED_AT_FORMAT", "NAME", "Place", "WRAP_UP_CAP_BYTES",	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/connector/lastwrapup.py	return max(got, key=lambda w: (w.filed, w.rel), default=None)	keep	default	default
+notes	packages/notes/tests/test_connector_section.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+notes	packages/notes/tests/test_connector_wrapup.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+notes	packages/notes/tests/test_connector_wrapup.py	assert _notes(root) == [] and not any(_chats(root).iterdir())	keep	any	any
+notes	packages/notes/tests/test_connector_wrapup.py	gate.set()	keep	set	set
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	extra = sorted(set(args) - known)	keep	set	set
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	if not isinstance(item, Mapping) or set(item) - {"what", "who"}:	keep	set	set
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	return self.result.refused(code, text if text is not None else TEXTS[code])	keep	refused	refused
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	if not any(got[key] for key, _ in LISTS):	keep	any	any
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	if not self.lock.acquire(timeout=max(0.0, deadline - time.monotonic())):	keep	timeout	timeout
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	__all__ = ["ANNOTATIONS", "DESCRIPTION", "LISTS", "NAME", "OUTPUT", "SAME_CALL_MINUTES",	keep	NAME	NAME
 projects	packages/projects/src/moxi_projects/acts.py	"""A `record` for `remove` that keeps its outcome under the request's idempotency key	keep	record	record
 projects	packages/projects/src/moxi_projects/acts.py	"""What `add` did: `project`, the row as written; `notes`, sentences worth showing	use	notes	notes_installed
 projects	packages/projects/src/moxi_projects/acts.py	#: What `remove` gives its `record`: the connection of the write it runs in, and the	keep	record	record

@@ -163,7 +163,7 @@ The connector's own tool, `startup`, gathers a section from each module that giv
 and answers a new chat with them. It takes no input, writes nothing, sends nothing and
 marks no mail read. What it reaches is what those modules hold: question and decision
 texts agents filed, the names of agents that mailed the chat's identity, project keys and
-session names, and what notes shows of the last chat's wrap-up.
+session names, and notes' count of what the last chat's wrap-up left open, with its path.
 
 Each module puts every line it gives through `chat_redact` before the connector sees it,
 and a module whose redaction can't run gives no lines. The connector then cuts each line
@@ -179,6 +179,35 @@ agent filed, or an agent's name, is in front of the model at every start, not on
 the chat calls a read tool. What bounds it is that it is short, redacted and framed, and
 that `startup` itself can change nothing. To keep it out of every chat, withhold it with
 `tools.withheld`, or leave out the line in the app's memory.
+
+notes' `last-wrap-up` section carries the least of a chat's own words: when the newest
+wrap-up of the last 7 days was filed, how many open items and follow-ups it lists, and its
+path for `read_note`. No title and no item reaches a start unasked, but the path does,
+and its file name ends in a slug of the wrap-up's title, up to 48 lower-case letters,
+digits and dashes. So a chat steered into filing a wrap-up can put those few words in
+front of every new chat for 7 days. The section shows only a file whose digest matches
+its body, so a file an agent drops in the chats folder, or a wrap-up edited since it was
+filed, shows nothing; an agent that writes the whole form, digest and all, gets the same
+reach as a steered chat. Such an agent can also hide the real wrap-up from the section:
+it opens at most 20 files, newest first by name. That costs you the section's line,
+nothing more.
+
+### wrap_up
+
+notes' `wrap_up` is a tool that writes, and the read tools' rule that a tool writes
+nothing doesn't bind it; the read tools still only read. It files one note, the chat's
+summary as short lists, into the `chats` folder under the notes root, and does nothing
+else: it overwrites no file, sends nothing and runs nothing. Every field is redacted with
+the chat sets before it is written, and each but the free-text `notes` is made one line,
+so no field can add a header key or a heading. The input is at most 8,000 characters, and
+six wrap-ups an hour is the cap.
+
+What a steered chat gains is that one bounded note: it can file text it read into your
+notes, where an agent or a later chat may read it, after the approval prompt the app
+shows for a tool that isn't read-only, where it shows one. Whether voice mode asks is not
+yet known. Notes are committed by snapshots and may be pushed; notes' own commit gate
+judges the file then, as it judges any note. The call log keeps each wrap-up's path, and
+`tools.withheld` turns `wrap_up` off.
 
 ### What is redacted
 
@@ -316,7 +345,8 @@ other connectors you added. A chat steered by what it read could:
   connectors;
 - write a link or image address carrying the text into its answer, which the app may
   fetch;
-- call more read tools to gather more.
+- call more read tools to gather more;
+- file it into your notes with `wrap_up`, one redacted note at a time.
 
 The connector sees only its own tools; it can't see or stop a call to another connector in
 the same chat. What it does: every answer is scrubbed of invisible characters, nothing
@@ -347,7 +377,8 @@ control beyond `tools.withheld`. With the read tools installed, the grant that s
 `claude-app` also reads your notes and transcripts. The mint gate's known gap (a process
 outside every session can mint a code; "The mint gate" above) was accepted for comms'
 tools, and it is accepted for this wider grant too. Such a process already runs as you and
-can read those files itself, so for that path the tools add no reach. A person who talks
+can read those files itself, so for that path the tools add no reach. The same grant
+files wrap-ups into your notes with `wrap_up`. A person who talks
 you into reading out a code does gain reach: they can read your notes and transcripts,
 redacted, until the grant lapses 30 days after its last refresh or you revoke it. Use a
 code only for a sign-in you started yourself.
@@ -358,7 +389,8 @@ Every request and every sign-in event goes to `STATE/connector/calls/<UTC date>.
 0600, kept 30 days. A row holds the time, the route, the status, the tool, the grant's id,
 the client's id and the first 64 characters of the user agent. A read tool adds counts
 to its row (hits, rows, redactions, whether the answer was cut), and `read_note` adds the
-note's path, so you can see afterwards which notes a chat opened; no row holds the words
+note's path, so you can see afterwards which notes a chat opened; `wrap_up` adds the path
+of the note it filed; no row holds the words
 searched for, the text read or a session id. No row holds a token, a code, an
 `Authorization` header, a query string, a request or answer body, or a message body: the
 writer refuses those fields. Every row a caller without a token can cause is

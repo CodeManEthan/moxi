@@ -111,6 +111,15 @@ serves `startup` only while at least one installed module gives a section, and
 `tools.withheld` can withhold it like any tool. `moxi connector status` has a `startup`
 row naming the sections it reads, or why it isn't served.
 
+At the end of a chat, ask for a wrap-up. notes' `wrap_up` tool, with notes' `connector`
+extra, files a short summary of the chat into your notes: what you decided, what was
+done, what is still open and the follow-ups, as short items, not a transcript. Its
+description tells the app to call it only when you ask, never on its own, and it is
+marked as a tool that writes, so the app asks before calling it unless you set it to
+always allow. The next chat's `startup` shows that the wrap-up was filed, how many items
+it left open, and its path, which `read_note` reads. notes' README says where the note
+lands and what it holds; `tools.withheld` turns `wrap_up` off like any tool.
+
 ## When the address changes
 
 A grant is good only for the address it was made under. If the address changes (a new

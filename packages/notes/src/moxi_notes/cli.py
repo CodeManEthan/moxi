@@ -181,7 +181,7 @@ NO_DIR = {
     "excluded": "no notes directory: this folder is inside one of the folders the "
                 "exclude setting names",
     "reserved": "no notes directory: the folder notes would compute for it falls inside "
-                "the topics or inbox folder",
+                "the topics, inbox or chats folder",
     "none": "no notes directory: notes computes one only for a folder below your home "
             "folder and outside the notes root and the excluded folders (a project or a "
             "git work tree counts from its top)",
