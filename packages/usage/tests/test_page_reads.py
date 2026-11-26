@@ -361,3 +361,138 @@ def test_the_api_answers_what_the_route_does(a_week):
     assert api.readings("claude", "nothing", WEEK, now=NOW) is None
     with pytest.raises(ValueError, match="not a harness with limits"):
         api.readings("opencode", "x", WEEK, now=NOW)
+
+
+# --- what a point costs ---------------------------------------------------------------------
+
+MINUTE = 60.0
+
+
+def codex_requests(*found: tuple[float, int], model: str = "m-a") -> None:
+    """Codex requests, each `(seconds before NOW, output tokens)` and no input, so each
+    costs its output at m-a's $15 a million."""
+    conn = store.open_index()
+    try:
+        source(conn, "/c/spend.jsonl",
+               [request(f"q{n}", NOW - ago, harness="codex", model=model, input_tokens=0,
+                        output=output) for n, (ago, output) in enumerate(found)],
+               lane="codex", harness="codex", session_id="spend", cwd="/w/app")
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def climbing(clock, monkeypatch):
+    """A Codex five-hour window that opened three hours before NOW: climbs of 4, 5 and 3
+    points, then a rise of 1 that makes no climb, the newest reading at 14% ten minutes
+    ago; output spent before the first reading, in each climb, in the tail and after the
+    newest reading; and a Claude request the Codex window does not count."""
+    monkeypatch.setattr(models, "table", lambda *a, **k: table())
+    put(*(five(used, ago * MINUTE) for used, ago in (
+        (1, 170), (5, 140), (7, 110), (10, 80), (12, 50), (13, 20), (14, 10))))
+    codex_requests((175 * MINUTE, 100_000), (150 * MINUTE, 1_200_000),
+                   (100 * MINUTE, 4_500_000), (60 * MINUTE, 600_000), (15 * MINUTE, 400_000),
+                   (5 * MINUTE, 999_999))
+    conn = store.open_index()
+    try:
+        source(conn, "/p/claude.jsonl", [request("cl", NOW - 100 * MINUTE, output=7_000_000)],
+               session_id="claude-one")
+    finally:
+        conn.close()
+
+
+CODEX = {"harness": "codex", "limit_id": "codex", "minutes": str(FIVE)}
+
+
+def test_typical_is_the_window_so_far_over_its_newest_percent(climbing):
+    body = get("/api/per-percent", **CODEX)
+    assert (body["used_percent"], body["left"], body["at"]) == (14.0, 86.0,
+                                                               limits.iso(NOW - 600))
+    assert body["opened"] == limits.iso(NOW - 3 * HOUR)
+    # from the window's start up to the newest reading; not after it, and not Claude's
+    assert body["spent"] == {"output": 6_800_000, "cost": pytest.approx(102.0),
+                             "complete": True}
+    assert body["typical"] == {"output": pytest.approx(6_800_000 / 14),
+                               "cost": pytest.approx(102 / 14), "complete": True}
+    assert body["typical_reason"] is None
+    assert "this machine" in body["note"]
+
+
+def test_climbs_are_cut_at_three_points_and_give_the_range(climbing):
+    body = get("/api/per-percent", **CODEX)
+    assert body["climb_count"] == 3
+    assert [(c["from"], c["to"], c["points"], c["output"]) for c in body["climbs"]] == [
+        (limits.iso(NOW - 170 * MINUTE), limits.iso(NOW - 140 * MINUTE), 4.0, 1_200_000),
+        (limits.iso(NOW - 140 * MINUTE), limits.iso(NOW - 80 * MINUTE), 5.0, 4_500_000),
+        (limits.iso(NOW - 80 * MINUTE), limits.iso(NOW - 20 * MINUTE), 3.0, 600_000)]
+    assert body["low"] == {"output": pytest.approx(200_000), "cost": pytest.approx(3.0),
+                           "complete": True}
+    assert body["high"] == {"output": pytest.approx(900_000), "cost": pytest.approx(13.5),
+                            "complete": True}
+    assert body["range_reason"] is None
+    buys = body["buys"]
+    assert buys["typical"]["output"] == pytest.approx(86 * 6_800_000 / 14)
+    assert (buys["low"]["output"], buys["high"]["cost"]) == (
+        pytest.approx(86 * 200_000), pytest.approx(86 * 13.5))
+
+
+def test_one_climb_gives_no_range_and_says_how_many(clock, monkeypatch):
+    monkeypatch.setattr(models, "table", lambda *a, **k: table())
+    put(five(1, 100 * MINUTE), five(5, 60 * MINUTE), five(6, 10 * MINUTE))
+    codex_requests((80 * MINUTE, 1_000_000))
+    body = get("/api/per-percent", **CODEX)
+    assert body["climb_count"] == 1
+    assert body["low"] == body["high"] == {"output": None, "cost": None, "complete": True}
+    assert body["range_reason"] == ("1 climb of 3 points or more in this window; a range "
+                                    "needs 2")
+    assert body["buys"]["low"]["output"] is None
+    assert body["typical"]["output"] == pytest.approx(1_000_000 / 6)
+
+
+def test_an_unpriced_sum_makes_its_rate_incomplete(climbing):
+    codex_requests((120 * MINUTE, 50_000), model="mystery-9")
+    body = get("/api/per-percent", **CODEX)
+    assert body["climbs"][1]["complete"] is False
+    assert body["climbs"][1]["cost"] == pytest.approx(67.5)
+    assert body["spent"]["complete"] is False and body["typical"]["complete"] is False
+    assert body["low"]["complete"] is False and body["high"]["complete"] is False
+    assert body["buys"]["high"]["complete"] is False
+
+
+def test_a_per_model_cap_has_no_spend(clock, monkeypatch):
+    monkeypatch.setattr(models, "table", lambda *a, **k: table())
+    put(Reading("codex", "codex_other", FIVE, "primary", 20, NOW + 2 * HOUR,
+                NOW - 600, "rollout", "thread-1"),
+        Reading("codex", "codex_other", FIVE, "primary", 10, NOW + 2 * HOUR,
+                NOW - 1200, "rollout", "thread-1"))
+    codex_requests((15 * MINUTE, 1_000_000))
+    body = get("/api/per-percent", harness="codex", limit_id="codex_other",
+               minutes=str(FIVE))
+    assert body["spent"] is None and body["climbs"] == [] and body["climb_count"] == 0
+    assert body["typical"] == {"output": None, "cost": None, "complete": True}
+    assert body["typical_reason"] == body["range_reason"] == (
+        "spend is summed only against the harness's main limit")
+    assert body["left"] == 80.0
+
+
+def test_with_no_index_nothing_is_summed_and_none_is_made(clock):
+    put(five(1, 100 * MINUTE), five(5, 60 * MINUTE))
+    body = get("/api/per-percent", **CODEX)
+    assert body["spent"] is None and "no token index" in body["typical_reason"]
+    assert not store.index_path().exists()
+
+
+def test_a_window_with_no_start_has_no_typical_rate(clock, monkeypatch):
+    monkeypatch.setattr(models, "table", lambda *a, **k: table())
+    codex_requests((15 * MINUTE, 1_000_000))
+    put(five(0, 600))
+    body = get("/api/per-percent", **CODEX)
+    assert (body["spent"], body["typical_reason"]) == (None, "when the window opened is "
+                                                             "unknown")
+
+
+def test_per_percent_is_refused_as_readings_is_and_the_api_answers_the_route(climbing):
+    assert "no fresh reading" in refused("/api/per-percent", harness="claude",
+                                         limit_id=CLAUDE, minutes=str(WEEK))
+    assert api.per_percent("codex", "codex", FIVE, now=NOW).as_dict() == get(
+        "/api/per-percent", **CODEX)

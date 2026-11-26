@@ -257,6 +257,7 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
         "/api/limits": ("read", set(), False),
         "/api/window": ("read", {"harness", "limit_id", "minutes"}, False),
         "/api/readings": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/per-percent": ("read", {"harness", "limit_id", "minutes"}, False),
         "/api/daily": ("read", {"by", *FILTERS}, False),
         "/api/sessions": ("read", {"top", "skip", "sort", "order", "q", *FILTERS}, False),
         "/api/session": ("read", {"session", *FILTERS}, False),
@@ -276,7 +277,8 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
     assert not any(route["confirmed"] for route in routes.values())
     assert routes["/api/session"]["query"]["session"]["required"]
     assert all(key["required"] for key in routes["/api/window"]["query"].values())
-    assert all(key["required"] for key in routes["/api/readings"]["query"].values())
+    for path in ("/api/readings", "/api/per-percent"):
+        assert all(key["required"] for key in routes[path]["query"].values())
     assert routes["/api/requests"]["query"]["session"]["required"]
     assert routes["/api/restart-point"]["query"]["model"]["required"]
     assert not routes["/api/terms"]["query"]["session"]["required"]
@@ -366,7 +368,7 @@ def test_usage_offers_interfaces_1_to_4_and_no_other():
         assert found.api is api
     assert not modules.load("usage", interface=5).ok
     # what interface 4 adds is there to call: the page's reads of a window and a session
-    assert callable(api.readings)
+    assert callable(api.readings) and callable(api.per_percent)
     # what interface 3 adds is there to call: the stop's stamps and the multiple form
     assert (api.STOP_AT_ENV, api.STOP_HANDOFFS_ENV) == ("MOXI_USAGE_STOP_AT",
                                                         "MOXI_USAGE_STOP_HANDOFFS")

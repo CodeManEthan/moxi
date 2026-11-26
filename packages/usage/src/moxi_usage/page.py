@@ -6,6 +6,9 @@
                         started, its period's readings, and the sessions it was used by
     GET  /api/readings  one plan window's current period (`harness=&limit_id=&minutes=`):
                         its readings and its recent, day and window paces
+    GET  /api/per-percent  what a point of a plan window cost on this machine
+                        (`harness=&limit_id=&minutes=`): the typical rate, the range its
+                        climbs ran at, and what the points left buy
     GET  /api/daily     tokens and cost by day or month and model (`by=day|month`)
     GET  /api/sessions  tokens and cost by session, dearest first or by `sort` and
                         `order`, those `q` finds when it is given: the `top` after
@@ -570,6 +573,44 @@ READINGS = {
     "needed_per_hour": _MAYBE_FLOAT,
 }
 
+#: What spent: output tokens, dollars (null when none of it could be priced), and
+#: `complete`, false when any of it was unpriced or a count unreported.
+_SPENT = {"output": _INT, "cost": _WHEN, "complete": _BOOL}
+#: A rate a point, or what the points left buy at it: output tokens and dollars, each
+#: null where it cannot be said, and `complete`, false when a sum it rests on is.
+_RATE = lb.Out("table", items={"output": _MAYBE_FLOAT, "cost": _MAYBE_FLOAT,
+                               "complete": _BOOL})
+#: What a point of one window cost on this machine, `moxi_usage.api.per_percent`'s
+#: answer. `spent` is the harness's requests from the window's start to the newest
+#: reading, null when spend is not summed against this window (a limit that is not the
+#: harness's main one) or there is no index; `typical` is that over the newest percent,
+#: with `typical_reason` when it is null. A climb runs from a reading to the next at least
+#: 3 points higher; `low` and `high` are the lowest and highest rate a point the climbs
+#: ran at, null with `range_reason` under two climbs, and `climb_count` how many there
+#: were. `buys` is what the points `left` buy at each rate. `note` says what the figures
+#: measure. Times are ISO 8601 UTC but `now`.
+PER_PERCENT = {
+    "now": _FLOAT,
+    "harness": _TEXT,
+    "limit_id": _TEXT,
+    "window_minutes": _INT,
+    "opened": _MAYBE,
+    "used_percent": _FLOAT,
+    "at": _TEXT,
+    "spent": lb.Out("table", nullable=True, items=_SPENT),
+    "typical": _RATE,
+    "typical_reason": _MAYBE,
+    "low": _RATE,
+    "high": _RATE,
+    "range_reason": _MAYBE,
+    "climb_count": _INT,
+    "climbs": lb.Out("list", items=lb.Out("table", items={
+        "from": _TEXT, "to": _TEXT, "points": _FLOAT, **_SPENT})),
+    "left": _FLOAT,
+    "buys": lb.Out("table", items={"typical": _RATE, "low": _RATE, "high": _RATE}),
+    "note": _TEXT,
+}
+
 #: Home's Usage row. `limits` is the harness whose main 5-hour and 7-day windows were
 #: read last, with the newest of those readings' times, and each such window that is
 #: `fresh`: `window` is `5h` or `7d`, from its duration; null when no harness has one.
@@ -614,6 +655,8 @@ PAGE = lb.Page(
                  query=_WINDOW_QUERY, returns=OPENED_WINDOW),
         lb.Route("/api/readings", "read", "moxi_usage.pagehandlers:readings",
                  query=_WINDOW_QUERY, returns=READINGS),
+        lb.Route("/api/per-percent", "read", "moxi_usage.pagehandlers:per_percent",
+                 query=_WINDOW_QUERY, returns=PER_PERCENT),
         lb.Route("/api/daily", "read", "moxi_usage.pagehandlers:daily",
                  query={"by": lb.Field("enum", required=False, values=("day", "month")),
                         **FILTERS},
@@ -667,7 +710,8 @@ PAGE = lb.Page(
 __all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "FIND_MAX_CHARS",
            "FIND_MIN_CHARS", "GROUP", "HARNESSES", "INDEX",
            "INDEX_TOPIC", "LANE", "LIMITS", "LIMIT_HARNESSES", "MODELS", "MODEL_ROW",
-           "OPENED_WINDOW", "OVERRIDE", "PACE", "PAGE", "READINGS",
+           "OPENED_WINDOW", "OVERRIDE", "PACE", "PAGE", "PER_PERCENT",
+           "READINGS",
            "PERIOD_ROW", "PRICES", "PROJECTS", "PROJECT_ROW", "PROVENANCE", "RATE",
            "REQUESTS", "REQUEST_ROW", "RESTART_POINT", "ROW_SUMS", "SAVING", "SESSION", "SESSIONS",
            "SESSION_REF", "SESSION_ROW", "SESSION_SORTS",

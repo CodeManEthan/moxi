@@ -277,6 +277,22 @@ class Readings:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class Current:
+    """`current()`'s answer: one window's `fresh` row at `now`, the reading it is from
+    (`last`), its period's readings, the oldest first (`held`), every stored reading of
+    the window under the history cap (`found`), and the settings in force:
+    `history_days` and `recent_minutes` (`limits.projection_minutes`)."""
+
+    now: float
+    row: Row
+    last: Reading
+    held: tuple[Reading, ...]
+    found: tuple[Reading, ...]
+    history_days: float
+    recent_minutes: int
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class Window:
     """`window()`'s answer: one window's `row` at `now` and the readings of the row's
     period (`period`): how many (`count`), the reading the row is from (`last`) and the
@@ -405,13 +421,11 @@ def _window_readings(harness: str, limit_id: str, minutes: int, *, now: float,
     return (found, settings) if found else None
 
 
-def readings(harness: str, limit_id: str, minutes: int, *, now: float | None = None,
-             env: Mapping[str, str] | None = None) -> Readings | None:
-    """One window's current period at `now`, read as `window()` reads it, with its
-    readings, the recent, day and window paces and the rate the rest of it needs
-    (module doc). None where `window()` answers None and when the window's row is not
-    `fresh`: a window whose reset has passed, or whose reading gave no percent, has no
-    current period to read. Raises as `window()` does."""
+def current(harness: str, limit_id: str, minutes: int, *, now: float | None = None,
+            env: Mapping[str, str] | None = None) -> Current | None:
+    """One window's `fresh` row at `now` and the readings it is read from, as `window()`
+    reads them; None where `window()` answers None and when the row is not `fresh`.
+    Raises as `window()` does."""
     now = time.time() if now is None else float(now)
     loaded = _window_readings(harness, limit_id, minutes, now=now, env=env)
     if loaded is None:
@@ -422,11 +436,27 @@ def readings(harness: str, limit_id: str, minutes: int, *, now: float | None = N
     if row.state != FRESH:
         return None
     winner = pick(harness, found, now)
-    held = period(found, winner)
+    return Current(now=now, row=row, last=winner, held=tuple(period(found, winner)),
+                   found=tuple(found), history_days=float(settings["limits.history_days"]),
+                   recent_minutes=recent_minutes)
+
+
+def readings(harness: str, limit_id: str, minutes: int, *, now: float | None = None,
+             env: Mapping[str, str] | None = None) -> Readings | None:
+    """One window's current period at `now`, read as `window()` reads it, with its
+    readings, the recent, day and window paces and the rate the rest of it needs
+    (module doc). None where `window()` answers None and when the window's row is not
+    `fresh`: a window whose reset has passed, or whose reading gave no percent, has no
+    current period to read. Raises as `window()` does."""
+    found = current(harness, limit_id, minutes, now=now, env=env)
+    if found is None:
+        return None
+    now, row, winner, held = found.now, found.row, found.last, found.held
+    recent_minutes = found.recent_minutes
     newest, used = winner.observed_at, float(winner.used_percent)
     level = min(r.observed_at for r in held
                 if r.used_percent is not None and r.used_percent == winner.used_percent)
-    paces = (_recent_pace(found, winner, row, now=now, minutes=recent_minutes),
+    paces = (_recent_pace(found.found, winner, row, now=now, minutes=recent_minutes),
              _day_pace(held, winner, row.opened),
              _window_pace(held, winner, row.opened))
     hours_left = (winner.resets_at - newest) / 3600
@@ -440,7 +470,7 @@ def readings(harness: str, limit_id: str, minutes: int, *, now: float | None = N
                     needed_per_hour=needed)
 
 
-def _recent_pace(found: list[Reading], winner: Reading, row: Row, *, now: float,
+def _recent_pace(found: tuple[Reading, ...], winner: Reading, row: Row, *, now: float,
                  minutes: float) -> Pace:
     """The recent pace: the row's own projection, a line fitted through the period's
     readings of the last `minutes` before `now`. Its `per_hour` is the line's slope, its
@@ -457,7 +487,7 @@ def _recent_pace(found: list[Reading], winner: Reading, row: Row, *, now: float,
                 reason=row.projection)
 
 
-def _day_pace(held: list[Reading], winner: Reading, start: float | None) -> Pace:
+def _day_pace(held: tuple[Reading, ...], winner: Reading, start: float | None) -> Pace:
     """The day pace: from the newest reading at or before a day before the newest
     reading, or from 0 at `start` (when the window opened) with none that old."""
     newest = winner.observed_at
@@ -470,7 +500,7 @@ def _day_pace(held: list[Reading], winner: Reading, start: float | None) -> Pace
     return _from_start("day", start, winner, known)
 
 
-def _window_pace(held: list[Reading], winner: Reading, start: float | None) -> Pace:
+def _window_pace(held: tuple[Reading, ...], winner: Reading, start: float | None) -> Pace:
     """The window pace: from 0 at `start`, when the window opened, to the newest
     reading."""
     known = [r for r in held if r.used_percent is not None
@@ -863,7 +893,8 @@ def iso(epoch: Any) -> Any:
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-__all__ = ["limits", "window", "readings", "Limits", "Window", "Readings", "Pace", "Row",
+__all__ = ["limits", "window", "readings", "current", "Limits", "Window", "Readings", "Pace",
+           "Current", "Row",
            "Pull", "pick", "row_state",
            "project", "period", "opened", "label", "dollars", "harness_rows", "window_row",
            "FRESH", "RESET", "UNAVAILABLE"]

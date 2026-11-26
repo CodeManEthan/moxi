@@ -1029,6 +1029,19 @@ def readings(call: Any) -> dict[str, Any]:
     return found.as_dict()
 
 
+def per_percent(call: Any) -> dict[str, Any]:
+    """`GET /api/per-percent?harness=&limit_id=&minutes=`: what a point of one window
+    cost on this machine, as `api.per_percent` answers it, refused (422) as
+    `/api/readings` is."""
+    try:
+        found = api.per_percent(*_window_asked(call))
+    except _OWN_WORDS as exc:
+        raise lb.Refused(str(exc)) from None
+    if found is None:
+        raise lb.Refused("there is no fresh reading of this window")
+    return found.as_dict()
+
+
 # --- the restart point -----------------------------------------------------------------------
 
 def restart_point(call: Any) -> dict[str, Any]:
@@ -1150,8 +1163,7 @@ async def events(call: Any) -> Any:
     return call.stream(feed.topics)
 
 
-__all__ = ["COST_DAYS", "FACTS_MAX", "MATCHES_MAX", "PERIOD", "PRICES_MAX", "TOPICS", "cost", "daily",
-           "events", "gather_limits", "limits", "models", "prices", "projects", "readings",
-           "requests",
-           "restart_point", "session", "sessions", "start_pass", "status", "terms",
-           "window"]
+__all__ = ["COST_DAYS", "FACTS_MAX", "MATCHES_MAX", "PERIOD", "PRICES_MAX", "TOPICS", "cost",
+           "daily", "events", "gather_limits", "limits", "models", "per_percent", "prices",
+           "projects", "readings", "requests", "restart_point", "session", "sessions",
+           "start_pass", "status", "terms", "window"]

@@ -7,7 +7,7 @@ usage with `interface=2`, so an older usage refuses it and does not answer witho
 Interface 3 is interface 2 plus the stop, marked below: the names of its two stamps,
 `cost_multiple`, and `threshold` at a multiple `<k>x`. A caller that stamps a stop loads
 usage with `interface=3`. Interface 4 is interface 3 plus the reads usage's page makes of
-a window and a session, marked below: `readings`. A caller that reads one loads usage with
+a window and a session, marked below: `readings` and `per_percent`. A caller that reads one loads usage with
 `interface=4`.
 
 Model facts (`moxi_usage.models`):
@@ -44,6 +44,18 @@ Limits (`moxi_usage.limits`):
   percent an hour that would use what is left by the reset. None when the store holds
   no reading of the window, for Claude without turns, and when the window's row is not
   `fresh`. Raises ValueError for a harness with no limits.
+
+Spend against a window (`moxi_usage.spend`):
+
+* Under interface 4, `per_percent(harness, limit_id, minutes, *, now=None, env=None)`:
+  what a point of one window cost on this machine, as `PerPercent`: the window so far
+  over its newest percent (`typical`), the climbs (from a reading to the next at least 3
+  points higher, with what the requests between them spent), the lowest and highest
+  rate a point they ran at (`low`, `high`, which need two climbs), and what the points
+  left buy at each, in output tokens and dollars. Spend is summed only against the
+  harness's main limit, and with an index to read; elsewhere every figure is None and the
+  reasons say why. The plan's percent counts the whole account and the index this
+  machine alone, and the answer says so. None where `readings` answers None.
 
 Context (`moxi_usage.context`):
 
@@ -128,6 +140,7 @@ _HOMES: dict[str, str] = {
                     "limits"),
     **dict.fromkeys(("report", "Report", "ReportError", "KINDS"), "reports"),
     **dict.fromkeys(("context", "Context"), "context"),
+    **dict.fromkeys(("per_percent", "PerPercent"), "spend"),
     **dict.fromkeys(("restart_point", "RestartPoint"), "measure"),
     **dict.fromkeys(("threshold", "Threshold", "stamp", "MARKS"), "thresholds"),
     **dict.fromkeys(("mark", "MarkState", "PurposeState"), "marks"),
