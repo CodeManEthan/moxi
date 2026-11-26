@@ -16,7 +16,9 @@
 
 `dir` prints the notes directory for PATH (default: the working directory) and exits 1
 when there is none; a warning goes to stderr. `snapshot` runs one pass of notes'
-snapshot spec now and prints repo's line. `scan` prints what a snapshot would leave out
+snapshot spec now and prints repo's line; after a commit it runs the export of each row
+the commit touched (`export.after_snapshot`) and prints their lines, its exit code still
+the snapshot's. `scan` prints what a snapshot would leave out
 now and changes nothing; it exits 1 when that is any file, and its `--json` shape is
 `moxi_notes.scan.JSON_SHAPE`, which its help prints. `validate` walks the notes and reports each
 note's frontmatter against the types file; it writes nothing, exits 0 whatever it finds,
@@ -84,7 +86,10 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     verbs.add_parser("snapshot", help="commit a snapshot of the notes repo now",
                      description="Run one pass of notes' snapshot spec through repo's "
                                  "committer now and print its line. It takes no settle "
-                                 "duty: an unpushed commit waits for the next pass.")
+                                 "duty: an unpushed commit waits for the next pass. "
+                                 "After a commit, with export.after_snapshot on, it "
+                                 "exports each row the commit touched and prints their "
+                                 "lines.")
 
     p = verbs.add_parser(
         "scan", help="what a snapshot would leave out now, with rules and lines",
@@ -250,10 +255,11 @@ def _inbox(args, out) -> int:
 
 
 def _snapshot(args, out) -> int:
-    from .snapshot import one_pass
+    from .snapshot import export_after, one_pass
 
-    result, _, _ = one_pass()
+    result, spec, _ = one_pass()
     print(result.line(), file=out if result.exit_code == 0 else sys.stderr)
+    export_after(result, spec, say=lambda line: print(line, file=out))
     return result.exit_code
 
 

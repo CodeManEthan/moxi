@@ -52,6 +52,9 @@ step 1 to the end, so two passes of one row never overlap, runs `write`, then:
    `failed: <reason>`), a line per file left out, and the `history:` line when the pass
    committed taking out files the notes folder still holds. Those counts are kept per
    remote in the row's state, and the time of each pass that pushed as `made`.
+
+`after_snapshot(paths)` runs the pass of each row whose export a snapshot's commit
+touched, when `export.after_snapshot` is on (`moxi_notes.snapshot` calls it).
 """
 
 from __future__ import annotations
@@ -749,7 +752,8 @@ class Ran:
     per file left out, paths relative to the folder (a path the committer dropped outside
     `notes/` keeps its clone path); `history` the files this pass took out that stay in
     the remote's history; `repo` and `url` what a session reaches when the remote holds a
-    pushed export, else None; `line` the one line, `lines` every line after it."""
+    pushed export, else None; `committer_ran` True once repo's committer ran the pass
+    (so its records hold a failure); `line` the one line, `lines` every line after it."""
 
     name: str
     state: str = "failed"
@@ -761,6 +765,7 @@ class Ran:
     history: int = 0
     commit: str | None = None
     pushed: bool = False
+    committer_ran: bool = False
     line: str = ""
     lines: list = field(default_factory=list)
 
@@ -828,6 +833,8 @@ def run(row, *, push: bool = True, inline: bool = False, rows=None, places=None,
     if row.clone and not row.problem:
         _reach(ran, row, origin_url(row.clone))
     ran.line = _head(ran)
+    if ran.state in ("done", "clean"):
+        _clear_record(row.name)
     return ran
 
 
@@ -857,6 +864,7 @@ def _run(row, ran: Ran, *, push, inline, rows, places, windows, fold_case,
     if author:
         ran.state, ran.reason = "refused", author
         return
+    ran.committer_ran = True
     result = commit(spec, wait_s=COMMIT_WAIT_S)
     prefix = NOTES + "/"
     for path, why in result.left:
@@ -1052,6 +1060,76 @@ def export(names=(), *, own_root=None, push: bool = True, inline: bool = False,
     return out
 
 
+# -- after a snapshot -------------------------------------------------------------------
+
+#: The doctor record a pass run after a snapshot leaves when it ends refused or failed
+#: before repo's committer ran: `export.<name>`. A later pass of the row that ends done or
+#: clean clears it.
+RECORD_PREFIX = "export."
+
+
+def touched_rows(paths, rows, places) -> list:
+    """The rows whose export can hold one of `paths`, notes-repo paths `/` separated: a
+    path under the row's folder and under no other row's folder inside it. A row with a
+    problem is never one."""
+    folders = []
+    for row in rows:
+        if row.problem:
+            continue
+        folder_abs, _ = exports.folder_of(row, places)
+        folder = exports.relative(folder_abs, places) if folder_abs is not None else None
+        if folder:
+            folders.append((row, folder))
+    out = []
+    for row, folder in folders:
+        nested = [other for _, other in folders if other.startswith(folder + "/")]
+        if any(_inside(path, [folder]) and not _inside(path, nested) for path in paths):
+            out.append(row)
+    return out
+
+
+def after_snapshot(paths, *, wait_s: float = COMMIT_WAIT_S) -> list[Ran]:
+    """With `export.after_snapshot` on, the pass of each row `touched_rows` gives for
+    `paths`, the paths a snapshot's commit touched, one after another, each waiting up to
+    `wait_s` for the row's lock. A pass that ends refused or failed before repo's
+    committer ran leaves the doctor record `export.<name>`; one the committer ran leaves
+    repo's own records. Never raises: notes' config or the table that can't be read gives
+    no pass."""
+    from moxi.config import ConfigError
+
+    try:
+        places = _settings.read()
+        if not places.settings["export.after_snapshot"]:
+            return []
+        rows = exports.rows(places=places)
+    except ConfigError:
+        return []
+    rans = []
+    for row in touched_rows(list(paths), rows, places):
+        ran = run(row, rows=rows, places=places, wait_s=wait_s)
+        if ran.state in ("refused", "failed") and not ran.committer_ran:
+            _leave_record(row.name, ran)
+        rans.append(ran)
+    return rans
+
+
+def _leave_record(name: str, ran: Ran) -> None:
+    from moxi import doctor
+
+    doctor.record(_settings.MODULE, f"the export of {name} after a snapshot ended "
+                                    f"{ran.state}: {ran.reason}",
+                  key=RECORD_PREFIX + name, fix=f"moxi notes export {name}")
+
+
+def _clear_record(name: str) -> None:
+    from moxi import doctor
+
+    try:
+        doctor.clear(_settings.MODULE, RECORD_PREFIX + name)
+    except OSError:
+        pass
+
+
 def remote_label(remote: str | None) -> str:
     """A remote as `list` shows it: GitHub's `owner/name`, else the host, else the path."""
     if not remote:
@@ -1171,4 +1249,5 @@ __all__ = ["MARKER", "FORMAT", "NOTES", "UNWRITABLE", "BINARY", "SYMLINK", "SUBM
            "unwritable", "windows_refuses", "ignores_case", "list_tree", "other_folders",
            "SPEC_PREFIX", "PREPARE", "COMMIT_WAIT_S", "STATES", "Ran", "export_spec",
            "exit_code", "remote_name", "run", "prepare", "Export", "describe",
-           "remote_label", "row_for", "project_checkout", "Exported", "export"]
+           "remote_label", "row_for", "project_checkout", "Exported", "export",
+           "RECORD_PREFIX", "touched_rows", "after_snapshot"]
