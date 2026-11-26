@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi comms status [--session ID] [--json]` shows one session's mail: the name it
+  holds and its state, how many messages are queued for the name and the oldest one's
+  time, each reply it owes and why, and the last refusal its adapter was given. With no
+  `--session` it is this process's own session; `--session ID` finds the session whose
+  claim file records that launch or harness session id. A gone adapter or a stopped
+  daemon reads unknown where it matters, and the verb still exits 0; it exits 3 when no
+  adapter is known for the session.
 - A session's claim socket answers a new op, `mail`, to any local caller: the replies
   the session owes (each message id, its author, when it was delivered and why it owes:
   the operator's, a director's or a peer's ask) and the last refusal the daemon gave its

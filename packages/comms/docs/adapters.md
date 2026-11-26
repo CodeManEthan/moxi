@@ -161,6 +161,19 @@ a harness.
 10. **The daemon hears about deliveries.** The adapter reports `injected`, with the
    digest's text, and `activity`, with the digest's id when a turn takes it, so
    `moxi comms explain` works for every kind.
+11. **The adapter says what its session owes.** Its claim socket answers `mail` to any
+   local caller: the replies the session owes, from its ledger (each message id, its
+   author, when it was delivered and why it owes), and the daemon's words for the last
+   refusal the adapter was given, with its time. It carries no message body and never
+   the token. `moxi comms status` shows it with the mail queued for the name: for this
+   process's own session, or with `--session ID` for the session whose claim file
+   records that launch or harness session id. A gone adapter's two lines read
+   `unknown: the adapter is gone`, and a stopped daemon's queue `unknown: the comms
+   daemon is not running`; either way the verb exits 0 once it has shown the session,
+   and 3 when no adapter is known for it. `--json` prints `name`, `state`, `kind`,
+   `queued` (`count`, `oldest`; null while the daemon is down), `owed` (null when the
+   holder keeps no ledger or is gone), `last_refusal` (`words`, `at`, or null),
+   `adapter_gone` and `daemon_running`. Times are epoch seconds.
 
 ## The base
 
