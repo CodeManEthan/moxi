@@ -107,7 +107,7 @@ def test_after_setup_every_row_is_ok():
     found = rows()
     assert {name: row.state for name, row in found.items()} == {
         "root": "ok", "snapshot": "ok", "gates": "ok", "filter": "ok", "allowlist": "ok",
-        "topics": "ok"}
+        "topics": "ok", "exports": "off"}
 
 
 # -- snapshot -----------------------------------------------------------------------------
@@ -280,6 +280,65 @@ def test_topics_warns_on_a_missing_dir_and_on_a_git_inside():
     (topics / "gardening").rmdir()
     row = rows()["topics"]
     assert row.state == "warn" and "missing: gardening" in row.detail
+
+
+# -- exports ------------------------------------------------------------------------------
+
+def test_exports_is_off_with_no_rows(monkeypatch):
+    no_projects(monkeypatch)
+    row = rows()["exports"]
+    assert row.state == "off" and "no export rows" in row.detail
+
+
+def test_exports_names_each_row_and_its_last_push(tmp_path, monkeypatch):
+    from moxi_notes import export
+
+    from export_kit import row as export_row
+    from export_kit import world
+
+    no_projects(monkeypatch)
+    world(tmp_path)
+    found = rows()["exports"]
+    assert found.state == "ok" and "1 row: api to " in found.detail
+    assert found.detail.endswith("last pushed never")
+    export.run(export_row("api"))
+    assert "last pushed never" not in rows()["exports"].detail
+
+
+def test_exports_fails_on_a_clone_off_its_default_branch(tmp_path, monkeypatch):
+    from moxi_notes import export
+
+    from export_kit import row as export_row
+    from export_kit import world
+
+    no_projects(monkeypatch)
+    _, _, clone = world(tmp_path)
+    export.run(export_row("api"))
+    sh(clone, "checkout", "-q", "-b", "side")
+    found = rows()["exports"]
+    assert found.state == "fail" and found.detail.startswith("api: origin's default ")
+    assert found.fix == "moxi notes export list"
+
+
+def test_exports_warns_on_history_until_the_remote_is_replaced(tmp_path, monkeypatch):
+    from moxi_notes import export
+
+    from export_kit import origin_and_clone, set_row, world
+    from export_kit import row as export_row
+    from gate_kit import private_names
+
+    no_projects(monkeypatch)
+    world(tmp_path, {"work/api/a.md": "a\n", "work/api/b.md": "met Quillon\n"})
+    export.run(export_row("api"))
+    private_names("quillon")
+    export.run(export_row("api"))
+    found = rows()["exports"]
+    assert found.state == "warn"
+    assert found.detail.startswith("api: 1 files taken out stay in ")
+    assert found.fix == doctor.HISTORY_FIX
+    _, fresh = origin_and_clone(tmp_path, "fresh")
+    set_row("api", folder="work/api", clone=str(fresh))
+    assert rows()["exports"].state == "ok"
 
 
 def test_moxi_doctor_notes_shows_the_rows():

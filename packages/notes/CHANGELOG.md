@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Per-project exports. A row of the new `exports` table (`moxi config set notes
+  exports.NAME '{ folder = "...", clone = "..." }'`) names a notes folder and a clone of
+  a private repo. `moxi notes export [NAME ...] [--all] [--no-push] [--json]` copies the
+  folder as the notes repo's `HEAD` holds it into the clone, less other projects' and
+  rows' folders, `exclude` globs, links, submodules, files over `max_mib`, binary files
+  unless taken, names this system can't hold and every file notes' judge finds a secret
+  in now, judged at its notes-repo path against the notes repo's allowlists. It writes the
+  marker `moxi-notes-export.json` with a judged catalogue of the listed rows, then commits
+  and pushes through repo's committer with the spec `notes/export.<name>`, whose prepare
+  step judges each staged file again. A per-row cache of path and blob ids judged clean,
+  under a fingerprint of the judge's inputs, keeps later passes fast; it also keeps the
+  ids of blobs found binary. A pass that takes out a file the export held prints a
+  `history:` line. `moxi notes export list [--json]` prints every row.
+- Three settings: `export.include_binaries` (false), `export.after_snapshot` (true) and
+  `export.inline_files` (500).
+- After a snapshot pass that committed, the timer, `moxi notes snapshot` and an ended
+  session's pass export each row whose export the commit touched, one after another. The
+  timer and the verb print the exports' lines; the snapshot's result and exit code stand.
+  An export there that ends refused or failed before repo's committer ran leaves the
+  doctor record `export.<name>`, cleared by the row's next export that succeeds.
+- Interface 2: `exports()`, `export_for(root)`, `export(names, *, own_root, push,
+  inline)`, `catalogue()`, `MARKER` and `FORMAT`. notes declares interfaces 1 and 2. A row
+  that is a checkout's own export records the GitHub `owner/name` of the code repo it
+  serves.
+- A doctor row, `exports`: `fail` for a row that breaks a rule or whose clone is off
+  `origin`'s default branch, `warn` while a row's remote holds files an export took out,
+  `off` with no rows.
+
 - With the secrets release whose credentials set finds `sk-` keys and real URL
   passwords, every judge (the snapshot, the pre-commit and push gates, the clean filter)
   refuses a note holding one. A note already committed with one is refused when it is
