@@ -1,0 +1,404 @@
+"""The questions a send puts to the user: `--ask`, `--asks` and `--on`, the gate on a
+message to a person that wants an answer, and the hand-off of a person's reply.
+
+comms records no question itself: a module plugs into `moxi.comms.asks`. Every test here
+plugs in a stub provider, so comms is tested alone.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+from conftest import wait_until, write_config
+
+from moxi_comms import api, asks, sending
+from moxi_comms.claimhold import ClaimServer
+from moxi_comms.mcp import tools as mcp_tools
+
+PLANNER = dict(name="planner")
+BLOCK = ("Questions kept in rounds (answer by id):\nNew, recorded as this message is "
+         "sent:\n- Which branch?")
+
+
+@pytest.fixture
+def backend():
+    """The operator's lane is the local backend's."""
+    return "local"
+
+
+class Stub:
+    """A provider: answers as told, and keeps every call."""
+
+    def __init__(self):
+        self.calls = []
+        self.uses_rounds = True
+        self.refusal = None
+        self.block = BLOCK
+        self.notes = []
+        self.recorded = {"lines": ["recorded as moxi P7"], "failed": None, "commands": []}
+        self.marked = {"lines": ["marked answered: moxi P7"], "failed": None,
+                       "commands": []}
+
+    def prepare(self, request):
+        self.calls.append(("prepare", request))
+        return {"refusal": self.refusal, "uses_rounds": self.uses_rounds,
+                "block": self.block, "notes": list(self.notes), "plan": {"n": 1}}
+
+    def record(self, plan, message_id):
+        self.calls.append(("record", plan, message_id))
+        return self.recorded
+
+    def replied(self, reply):
+        self.calls.append(("replied", reply))
+        return self.marked
+
+    def of(self, kind):
+        return [c for c in self.calls if c[0] == kind]
+
+
+class Entry:
+    name = "stub"
+
+    def __init__(self, target):
+        self.target = target
+
+    def load(self):
+        return self.target
+
+
+@pytest.fixture
+def stub(monkeypatch):
+    found = Stub()
+    monkeypatch.setattr(asks, "_entries", lambda: [Entry(found)])
+    monkeypatch.setattr(asks, "_loaded", [])
+    return found
+
+
+@pytest.fixture
+def no_provider(monkeypatch):
+    monkeypatch.setattr(asks, "_entries", lambda: [])
+    monkeypatch.setattr(asks, "_loaded", [])
+
+
+def operator_env() -> dict:
+    return {"MOXI_COMMS_OPERATOR": "900001"}
+
+
+def posted(rig):
+    return rig.record.history(rig.names_channel)
+
+
+def body_of(msg) -> str:
+    return msg.content.split("\n", 1)[1]
+
+
+def send(rig, to, *flags, posture="once", text="Which branch should I take?"):
+    return rig.send(to, text, *flags, sender=PLANNER, posture=posture,
+                    env={"MOXI_COMMS_GLOBAL": "1"})
+
+
+@pytest.fixture
+def planner(rig):
+    return rig.shim(name="planner", global_=True)
+
+
+def speech_binding(name="operator"):
+    """`name` bound as voice binds the user: the `speech` kind, a person."""
+    return ClaimServer(name, "global", kind="speech", global_=True, arm=True).start()
+
+
+# --------------------------------------------------------------------------- the gate
+
+@pytest.mark.parametrize("posture", ["once", "open", "optional"])
+def test_a_message_to_the_user_that_wants_an_answer_names_its_questions(
+        rig, stub, planner, posture):
+    before = len(posted(rig))
+    code, out = send(rig, "operator", posture=posture)
+    assert code == 3, out
+    assert "operator is a person" in out and "--ask" in out and "--posture none" in out
+    assert "A reply with no --posture is never checked." in out
+    assert out.rstrip().endswith("Nothing was sent.")
+    assert len(posted(rig)) == before
+    (call,) = stub.of("prepare")
+    assert call[1]["ask"] == [] and call[1]["asks"] == []
+    assert call[1]["folder"] == os.getcwd()
+
+
+def test_posture_none_passes_and_asks_nothing(rig, stub, planner):
+    code, out = send(rig, "operator", posture="none")
+    assert code == 0, out
+    assert stub.calls == []
+
+
+def test_an_agent_recipient_is_never_gated(rig, stub, planner):
+    rig.shim(name="reviewer", global_=True)
+    code, out = send(rig, "reviewer")
+    assert code == 0, out
+    assert stub.calls == []
+
+
+def test_the_chat_alone_is_not_the_user(rig, stub, planner):
+    code, out = send(rig, "claude-app", "--new-name")
+    assert code == 0, out
+    assert stub.calls == []
+
+
+def test_the_chat_with_the_user_is_gated(rig, stub, planner):
+    code, out = send(rig, "claude-app,operator", "--new-name")
+    assert code == 3 and "operator is a person" in out, out
+
+
+def test_a_connector_kind_binding_is_the_chat(rig, stub, planner):
+    server = ClaimServer("phone", "global", kind="connector", global_=True,
+                         arm=True).start()
+    try:
+        code, out = send(rig, "phone")
+    finally:
+        server.stop()
+    assert code == 0, out
+    assert stub.calls == []
+
+
+def test_the_user_bound_as_speech_is_gated(rig, stub, planner):
+    server = speech_binding()
+    try:
+        assert wait_until(lambda: "operator" in rig.daemon.bindings)
+        code, out = send(rig, "operator")
+    finally:
+        server.stop()
+    assert code == 3 and "operator is a person" in out, out
+
+
+def test_a_binding_of_another_person_kind_is_gated(rig, stub, planner):
+    server = speech_binding("listener")
+    try:
+        code, out = send(rig, "listener")
+    finally:
+        server.stop()
+    assert code == 3 and "listener is a person" in out, out
+
+
+def test_a_reply_with_no_typed_posture_is_never_checked(rig, stub, planner):
+    code, out = rig.cli(["send", "planner", "which one?", "--posture", "once"],
+                        env=operator_env())
+    assert code == 0, out
+    ask = posted(rig)[-1].id
+    code, out = rig.cli(["reply", ask, "the first"], name="planner",
+                        env={"MOXI_COMMS_GLOBAL": "1"})
+    assert code == 0, out
+    assert stub.of("prepare") == []
+
+
+def test_a_reply_with_a_typed_posture_is_gated(rig, stub, planner):
+    code, out = rig.cli(["send", "planner", "status?", "--posture", "once"],
+                        env=operator_env())
+    assert code == 0, out
+    note = posted(rig)[-1].id
+    code, out = rig.cli(["send", "operator", "which one?", "--reply-to", note,
+                         "--posture", "once"], name="planner",
+                        env={"MOXI_COMMS_GLOBAL": "1"})
+    assert code == 3 and "operator is a person" in out, out
+
+
+def test_no_provider_leaves_the_gate_off_and_refuses_ask(rig, no_provider, planner):
+    code, out = send(rig, "operator")
+    assert code == 0, out
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 2 and "--ask: no module records questions" in out, out
+
+
+def test_the_setting_off_leaves_the_gate_off_and_refuses_ask(rig, stub, planner):
+    write_config(None, '[asks]\nperson_answers = "off"\n')
+    code, out = send(rig, "operator")
+    assert code == 0, out
+    code, out = send(rig, "operator", "--asks", "moxi:P3")
+    assert code == 2 and "--asks: no module records questions" in out, out
+    assert stub.calls == []
+
+
+def test_no_target_posts_with_the_note_and_question_lines(rig, stub, planner):
+    stub.uses_rounds = False
+    code, out = send(rig, "operator")
+    assert code == 0, out
+    assert asks.NO_TARGET_NOTE in out
+    code, out = send(rig, "operator", "--ask", "Which branch?", "--ask", "And when?")
+    assert code == 0, out
+    assert body_of(posted(rig)[-1]).endswith(
+        "\n\nQuestion: Which branch?\nQuestion: And when?")
+    assert BLOCK not in posted(rig)[-1].content
+    assert stub.of("record") == []
+
+
+def test_a_failed_prepare_lets_a_gated_send_through_with_a_note(rig, stub, planner):
+    def broken(request):
+        raise OSError("disk")
+
+    stub.prepare = broken
+    code, out = send(rig, "operator")
+    assert code == 0, out
+    assert "NOTE: the question check didn't run (OSError: disk)" in out
+
+
+# --------------------------------------------------------------------------- naming
+
+def test_ask_is_checked_posted_with_the_block_and_recorded(rig, stub, planner):
+    code, out = send(rig, "operator", "--ask", "Which branch?", "--on", "moxi")
+    assert code == 0, out
+    (prep,) = stub.of("prepare")
+    assert prep[1] == {"sender": "planner", "ask": ["Which branch?"], "asks": [],
+                       "on": "moxi", "folder": os.getcwd()}
+    msg = posted(rig)[-1]
+    assert body_of(msg) == "Which branch should I take?\n\n" + BLOCK
+    (rec,) = stub.of("record")
+    assert rec[1] == {"n": 1} and rec[2] == str(msg.id)
+    lines = out.splitlines()
+    assert lines[0].startswith(f"sent {msg.id}") and lines[1] == "recorded as moxi P7"
+
+
+def test_asks_refs_are_split_and_handed_on(rig, stub, planner):
+    code, out = send(rig, "operator", "--asks", "moxi/cloud:Q2,moxi:P3", "--asks",
+                     "moxi:P4")
+    assert code == 0, out
+    (prep,) = stub.of("prepare")
+    assert prep[1]["asks"] == ["moxi/cloud:Q2", "moxi:P3", "moxi:P4"]
+    assert len(stub.of("record")) == 1
+
+
+def test_a_refusal_of_the_provider_posts_nothing(rig, stub, planner):
+    stub.refusal = "moxi/ui-pages Q7 asked this already and is ruled as C36: x; leave it out"
+    before = len(posted(rig))
+    code, out = send(rig, "operator", "--ask", "Which Sessions prototype is the base?")
+    assert code == 3, out
+    assert "ruled as C36" in out and out.rstrip().endswith("Nothing was sent.")
+    assert len(posted(rig)) == before
+    assert stub.of("record") == []
+
+
+def test_a_sentence_over_one_line_is_refused(rig, stub, planner):
+    code, out = send(rig, "operator", "--ask", "Which?\nAnd when?")
+    assert code == 2 and "runs over more than one line" in out, out
+    assert stub.calls == []
+
+
+def test_a_record_that_fails_after_the_post_says_so_and_exits_1(rig, stub, planner):
+    stub.recorded = {"lines": [], "failed": "the round's log is locked",
+                     "commands": ["moxi rounds ask moxi \"Which branch?\" --from comms:1"]}
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 1, out
+    lines = out.splitlines()
+    assert lines[0].startswith("sent ")
+    assert "NOT recorded: the round's log is locked" in lines
+    assert "moxi rounds ask moxi \"Which branch?\" --from comms:1" in lines
+
+
+def test_check_prepares_and_records_nothing(rig, stub, planner):
+    before = len(posted(rig))
+    code, out = send(rig, "operator", "--ask", "Which branch?", "--check")
+    assert code == 0 and out.startswith("would send"), out
+    assert len(stub.of("prepare")) == 1 and stub.of("record") == []
+    assert len(posted(rig)) == before
+
+
+def test_the_providers_notes_are_said(rig, stub, planner):
+    stub.notes = ["not checked against 2 round logs that couldn't be read"]
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 0 and "not checked against 2 round logs" in out, out
+
+
+# --------------------------------------------------------------------------- persons
+
+def test_a_persons_own_send_is_never_checked(rig, stub, planner):
+    server = speech_binding("listener")
+    try:
+        got = api.send(api.Sender.claim(server), "operator", "which one?",
+                       posture="once")
+    finally:
+        server.stop()
+    assert got.outcome == "sent", got.lines()
+    assert stub.of("prepare") == []
+
+
+def test_a_persons_reply_is_handed_to_the_provider(rig, stub, planner):
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 0, out
+    ask = posted(rig)[-1].id
+    code, out = rig.cli(["reply", ask, "main"], env=operator_env())
+    assert code == 0, out
+    reply = posted(rig)[-1].id
+    (call,) = stub.of("replied")
+    assert call[1] == {"reply_id": str(reply), "referent_id": str(ask), "by": "operator"}
+    assert "marked answered: moxi P7" in out.splitlines()
+
+
+def test_a_failed_mark_never_fails_the_persons_reply(rig, stub, planner):
+    stub.marked = {"lines": [], "failed": "lock held",
+                   "commands": ["moxi rounds rule moxi P7 --text ..."]}
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    ask = posted(rig)[-1].id
+    code, out = rig.cli(["reply", ask, "main"], env=operator_env())
+    assert code == 0, out
+    assert "not marked: lock held" in out.splitlines()
+    assert "moxi rounds rule moxi P7 --text ..." in out.splitlines()
+
+
+def test_an_agents_reply_is_not_handed_on(rig, stub, planner):
+    code, out = rig.cli(["send", "planner", "which one?", "--posture", "once"],
+                        env=operator_env())
+    ask = posted(rig)[-1].id
+    code, out = rig.cli(["reply", ask, "the first"], name="planner",
+                        env={"MOXI_COMMS_GLOBAL": "1"})
+    assert code == 0, out
+    assert stub.of("replied") == []
+
+
+def test_no_reply_is_handed_on_with_the_setting_off(rig, stub, planner):
+    write_config(None, '[asks]\nperson_answers = "off"\n')
+    code, out = rig.cli(["send", "operator", "q", "--posture", "none"], name="planner",
+                        env={"MOXI_COMMS_GLOBAL": "1"})
+    msg = posted(rig)[-1].id
+    code, out = rig.cli(["reply", msg, "fine"], env=operator_env())
+    assert code == 0, out
+    assert stub.calls == []
+
+
+# --------------------------------------------------------------------------- the seam
+
+def test_two_providers_are_none(monkeypatch):
+    monkeypatch.setattr(asks, "_entries", lambda: [Entry(Stub()), Entry(Stub())])
+    monkeypatch.setattr(asks, "_loaded", [])
+    assert asks.provider() is None
+
+
+def test_a_provider_missing_a_function_is_none(monkeypatch):
+    class Half:
+        def prepare(self, request):
+            return {}
+
+    monkeypatch.setattr(asks, "_entries", lambda: [Entry(Half())])
+    monkeypatch.setattr(asks, "_loaded", [])
+    assert asks.provider() is None
+
+
+def test_the_api_takes_ask_asks_and_on(rig, stub, planner):
+    with rig.session_holding(sending.SenderIdentity(qualified="planner", scope="global",
+                                                    name="planner")) as path:
+        got = api.send(api.Sender.socket(path), "operator", "x", posture="once",
+                       ask="Which branch?", asks=["moxi:P3"], on="moxi")
+    assert got.outcome == "sent", got.lines()
+    (prep,) = stub.of("prepare")
+    assert prep[1]["ask"] == ["Which branch?"] and prep[1]["asks"] == ["moxi:P3"]
+    assert prep[1]["on"] == "moxi" and prep[1]["folder"] == os.getcwd()
+    with pytest.raises(TypeError):
+        api.check(api.Sender.socket("x"), "operator", "x", posture="once", ask=[1])
+
+
+def test_the_tools_take_ask_asks_and_on_and_never_the_daemons_cwd():
+    for tool in ("send", "reply"):
+        props = mcp_tools.INPUTS[tool]["properties"]
+        assert props["ask"]["type"] == "array" and props["asks"]["type"] == "array"
+        assert props["on"]["type"] == "string"
+    args = mcp_tools._args({"text": "x", "ask": ["Which?"], "asks": None, "on": "moxi"},
+                           message_id="1")
+    assert args.ask == ["Which?"] and args.asks == [] and args.on == "moxi"
+    assert sending._work_dir_of(args) is None

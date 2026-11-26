@@ -130,6 +130,12 @@ _ID = {"type": "string", "description": "a message id"}
 _EXPIRES = {"type": "string", "description": "30m, 6h, 3d or never"}
 _STRS = {"type": "array", "items": _STR}
 _NULL_STR = {"type": ["string", "null"]}
+#: The questions a send or reply puts to the user.
+_ASK = {"type": "array", "items": _STR,
+        "description": "new questions for the user, each one sentence"}
+_ASKS = {"type": "array", "items": _STR,
+         "description": "questions already recorded, each <round>:Q<n> or <project>:P<n>"}
+_ON = {"type": "string", "description": "where the questions go: a round or a project"}
 
 #: Each tool's `inputSchema`.
 INPUTS: dict[str, dict] = {
@@ -143,6 +149,9 @@ INPUTS: dict[str, dict] = {
         "reply_to": _ID,
         "new": _BOOL,
         "new_name": _BOOL,
+        "ask": _ASK,
+        "asks": _ASKS,
+        "on": _ON,
     }, "required": ["to", "text", "posture"]},
     "reply": {"type": "object", "properties": {
         "message_id": _ID,
@@ -152,6 +161,9 @@ INPUTS: dict[str, dict] = {
                                    "in an open exchange it stays open"},
         "expires": _EXPIRES,
         "interrupt": _BOOL,
+        "ask": _ASK,
+        "asks": _ASKS,
+        "on": _ON,
     }, "required": ["message_id", "text"]},
     "agents": {"type": "object", "properties": {}},
     "whoami": {"type": "object", "properties": {}},
@@ -395,18 +407,23 @@ class Tools:
         async def send(to: list[str] | str, text: str, posture: Posture,
                        expires: str | int | None = None, *, interrupt: bool = False,
                        reply_to: str | int | None = None, new: bool = False,
-                       new_name: bool = False) -> CallToolResult:
+                       new_name: bool = False, ask: list[str] | None = None,
+                       asks: list[str] | None = None,
+                       on: str | None = None) -> CallToolResult:
             return await call(self.send, {
                 "to": to, "text": text, "posture": posture, "expires": expires,
                 "interrupt": interrupt, "reply_to": reply_to, "new": new,
-                "new_name": new_name})
+                "new_name": new_name, "ask": ask, "asks": asks, "on": on})
 
         async def reply(message_id: str | int, text: str, posture: Posture | None = None,
                         expires: str | int | None = None,
-                        *, interrupt: bool = False) -> CallToolResult:
+                        *, interrupt: bool = False, ask: list[str] | None = None,
+                        asks: list[str] | None = None,
+                        on: str | None = None) -> CallToolResult:
             return await call(self.reply, {
                 "message_id": message_id, "text": text, "posture": posture,
-                "expires": expires, "interrupt": interrupt})
+                "expires": expires, "interrupt": interrupt, "ask": ask, "asks": asks,
+                "on": on})
 
         async def agents() -> CallToolResult:
             return await call(self.agents, {})
@@ -431,15 +448,19 @@ def adder(daemon):
     return Tools(daemon).add
 
 
-def _args(params: dict, *, reply_to=None, message_id=None) -> SimpleNamespace:
+def _args(params: dict, *, reply_to=None, message_id=None,
+          work_dir=None) -> SimpleNamespace:
     """The verb's fields for a tool's send or reply, as `api.send` builds them: the
-    tools pass none of the command line's other flags."""
+    tools pass none of the command line's other flags. `work_dir` is the sender's own
+    working folder, from its binding; never the daemon's."""
     return SimpleNamespace(
         text=str(params["text"]), posture=params.get("posture"), cap=None, no_cap=False,
         audience=None, new=bool(params.get("new")), held=False, standing=False,
         new_name=bool(params.get("new_name")), interrupt=bool(params.get("interrupt")),
         expires=params.get("expires"), check=False, reply_to=reply_to,
-        message_id=message_id)
+        message_id=message_id, ask=list(params.get("ask") or ()),
+        asks=list(params.get("asks") or ()), on=params.get("on") or None,
+        folder=work_dir)
 
 
 def _read_refused(e: DaemonError) -> CallToolResult:

@@ -2106,6 +2106,12 @@ class Daemon:
                   # has this exact identity ever been bound (the binding history)? None
                   # when the binding history cannot say; the send's never-bound check reads it
                   "ever_bound": ever}
+        if bound:
+            # The live binding's kind, and whether it is a person's: the send's gate
+            # reads them to tell the chat and a person from an agent.
+            kind = self.kinds.get(r.binding.adapter)
+            answer["kind"] = r.binding.adapter
+            answer["person"] = kind is not None and kind.cache == kinds_mod.CACHE_PERSON
         if ever is False:
             # The identities of this name that were bound, for that refusal to name:
             # never the one asked about, never a retired one. A hint; it resolves
