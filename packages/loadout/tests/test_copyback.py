@@ -4,6 +4,7 @@ the folder's files it writes over kept first, and nothing written when it refuse
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -96,6 +97,37 @@ def test_an_edited_copy_is_copied_into_its_source_and_what_it_writes_over_is_kep
     assert facts()["edited"] is False
 
 
+def test_a_file_taken_out_with_its_parent_comes_back_by_its_way_back_as_run(lo):
+    from moxi import config
+
+    source = lo / "skills" / "review"
+    (source / "refs" / "deep").mkdir(parents=True)
+    (source / "refs" / "a.md").write_text("a\n")
+    (source / "refs" / "deep" / "b.md").write_text("b\n")
+    config.set_value("moxi", "skills.form", "copy", by="test")
+    kit.manifest(lo, '[user]\nskills = ["review"]\n')
+    assert install.install().code == 0
+    copied = kit.claude() / "review"
+    before = tree(source)
+    shutil.rmtree(copied / "refs")
+    (copied / "notes.md").write_text("new notes\n")
+
+    out = copyback.copy_back("skill:review@claude")
+    assert out.code == 0, out.text()
+    assert not (source / "refs").exists()
+    backs = {Path(k["target"]).relative_to(source).as_posix(): k["back"] for k in out.kept}
+    assert sorted(backs) == ["notes.md", "refs/a.md", "refs/deep/b.md"]
+    # Only a file whose folder went with it makes that folder first.
+    assert not backs["notes.md"].startswith("mkdir")
+    assert backs["refs/a.md"].startswith("mkdir")
+    assert backs["refs/deep/b.md"].startswith("mkdir")
+    # Run as printed, by the platform's own shell, each puts its file back: the deeper
+    # one first makes the folders between, and the next finds its folder there already.
+    for rel in ("refs/deep/b.md", "refs/a.md", "notes.md"):
+        subprocess.run(backs[rel], shell=True, check=True)
+    assert tree(source) == before
+
+
 def test_the_next_install_moves_the_copy_aside_and_places_it_again(lo, copied):
     (copied / "SKILL.md").write_text("---\nname: review\ndescription: A skill.\n---\nMine.\n")
     assert copyback.copy_back("skill:review@claude").code == 0
@@ -117,6 +149,9 @@ def test_an_edited_copy_that_equals_its_source_reads_stale_and_install_places_it
     (lo / "skills" / "review" / "SKILL.md").write_text(text)
     row = facts()
     assert (row["state"], row["edited"]) == ("stale", False)
+    # Its reason says what was read, true whether or not a copy-back ran.
+    assert row["reason"] == (f"{copied} was edited, and holds what its source holds; "
+                             "install places it again")
     out = install.install()
     assert out.code == 0, out.text()
     assert facts()["state"] == "ok"

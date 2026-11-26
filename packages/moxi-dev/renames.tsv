@@ -5476,8 +5476,8 @@ loadout	packages/loadout/src/moxi_loadout/planner.py	return ("stale", "its gener
 loadout	packages/loadout/src/moxi_loadout/planner.py	return ({USER} if self.user else set()) | set(self.projects)	keep	set	set
 loadout	packages/loadout/src/moxi_loadout/planner.py	user_skills = set(manifest.user.names("skill"))	keep	set	set
 loadout	packages/loadout/src/moxi_loadout/planner.py	folder (`moxi_loadout.copyback`), reads `stale`: install moves it aside under	keep	stale	stale
-loadout	packages/loadout/src/moxi_loadout/planner.py	#: now (the edit was copied into the folder): `stale`, and install places it again.	keep	stale	stale
-loadout	packages/loadout/src/moxi_loadout/planner.py	return ("stale", f"{step.target} was edited, and the folder holds the edit now; "	keep	stale	stale
+loadout	packages/loadout/src/moxi_loadout/planner.py	#: (copy-back copied the edit into the source, or both were edited alike): `stale`,	keep	stale	stale
+loadout	packages/loadout/src/moxi_loadout/planner.py	return ("stale", f"{step.target} was edited, and holds what its source holds; "	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/preview.py	changes (rows in its scope reading `missing` or `stale`). `kept_in`: the folder the copy	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/preview.py	and r.state in ("missing", "stale") and _in(scope, r))	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/preview.py	files = list(dict.fromkeys(a.entry.file if a.entry else a.record.get("file")	keep	record	record

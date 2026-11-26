@@ -126,7 +126,8 @@ class Want:
     commit: str | None = None   # why git would commit its target, when it would
     ignores: bool = False   # git would commit it, and install covers it with its ignore file
     #: loadout's placement here was edited where it stands, and holds what the source holds
-    #: now (the edit was copied into the folder): `stale`, and install places it again.
+    #: (copy-back copied the edit into the source, or both were edited alike): `stale`,
+    #: and install places it again.
     same_as_source: bool = False
 
     @property
@@ -726,7 +727,7 @@ def state_of(want: Want) -> tuple[str, str, int]:
         return ("modified", f"{want.generated[0]} was edited by hand; edit the source, "
                 f"or install --replace {want.kind}:{want.name}@{want.harness}", REFUSED)
     if want.same_as_source:
-        return ("stale", f"{step.target} was edited, and the folder holds the edit now; "
+        return ("stale", f"{step.target} was edited, and holds what its source holds; "
                 "install places it again", ERROR)
     pending = want.generated is not None and want.generated[2] != "same"
     if pending and step.action == "refuse" and step.cause == "source":

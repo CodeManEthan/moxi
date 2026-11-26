@@ -65,7 +65,8 @@ the folder's.
 Each file of the folder it writes over or takes out is kept first under the core's
 displaced/ folder, as <stamp>/folder/<file name>, until you delete it; the run says
 each copy and the command that puts it back (--json: "kept", each with "back"):
-  cp COPY FILE puts the folder's file back as it was (copy on Windows).
+  cp COPY FILE puts the folder's file back as it was (copy on Windows); for a file
+  taken out with its folder, mkdir -p FOLDER && comes first (mkdir FOLDER 2>nul &).
 Afterwards status reads the row stale, and the next install places the item again,
 moving the harness's copy aside under displaced/ first."""
 

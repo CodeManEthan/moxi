@@ -23,7 +23,10 @@ copy stays until the user deletes it.
   quoted: `cp` (`copy`) for `copied`, `mv` (`move`) for `moved`, and for `replaced`
   `moxi loadout disable <id>` with the row's section first (`moxi loadout global remove`
   for the global file), since loadout's placement stands at the target until the item is
-  off there.
+  off there. A `copied` one whose target's folder the run took out (`copy-back`, where the
+  copy lost a folder of the source) makes that folder first: `mkdir -p <folder> && cp`,
+  and on Windows `mkdir <folder> 2>nul & copy`, since cmd's `mkdir` makes the folders
+  between and refuses one that is there already.
 """
 
 from __future__ import annotations
@@ -58,10 +61,12 @@ class Keeper:
         self._stamp: str | None = None
 
     def copy(self, target: str | os.PathLike, harness: str, data: bytes, *,
-             ident: str | None = None, say=None) -> Path:
+             ident: str | None = None, make: str | os.PathLike | None = None,
+             say=None) -> Path:
         """Keep `data`, the bytes at `target` just before a write goes over them, under
-        `<stamp>/<harness>/`; say so through `say`. Raises `OSError` when the copy can't
-        be made, and then the write must not be made."""
+        `<stamp>/<harness>/`; say so through `say`. `make` names the folder the way back
+        makes first, when the run takes out the target's folder. Raises `OSError` when the
+        copy can't be made, and then the write must not be made."""
         from moxi.files import atomic_write, private_dir
 
         stamp = self._stamp or time.strftime(STAMP, time.gmtime())
@@ -73,7 +78,7 @@ class Keeper:
             dest = harness_dir / f"{name}-{n}"
         atomic_write(dest, data, mode=0o600)
         self._stamp = stamp
-        self._add(target, dest, "copied", ident, None)
+        self._add(target, dest, "copied", ident, None, make)
         if say is not None:
             say(f"kept a copy of {target} at {dest}")
         return dest
@@ -84,22 +89,28 @@ class Keeper:
         section (`user` or a project section), for the way back of a `replaced` one."""
         self._add(target, copy, how, ident, section)
 
-    def _add(self, target, copy, how: str, ident, section) -> None:
+    def _add(self, target, copy, how: str, ident, section, make=None) -> None:
         self.kept.append({"target": os.fspath(target), "copy": os.fspath(copy),
                           "how": how, "id": ident,
-                          "back": back(how, copy, target, ident=ident, section=section)})
+                          "back": back(how, copy, target, ident=ident, section=section,
+                                       make=make)})
 
 
 def back(how: str, copy, target, *, ident: str | None = None,
-         section: str | None = None) -> str:
-    """The command that puts the copy at `copy` back at `target`. See the module's docs."""
+         section: str | None = None, make=None) -> str:
+    """The command that puts the copy at `copy` back at `target`, making the folder
+    `make` first when given (`copied` only). See the module's docs."""
     from moxi_loadout.manifest import USER
 
     windows = _windows()
     q = _quote_windows if windows else shlex.quote
     paths = f"{q(os.fspath(copy))} {q(os.fspath(target))}"
     if how == "copied":
-        return f"copy /y {paths}" if windows else f"cp {paths}"
+        put = f"copy /y {paths}" if windows else f"cp {paths}"
+        if make is None:
+            return put
+        made = q(os.fspath(make))
+        return f"mkdir {made} 2>nul & {put}" if windows else f"mkdir -p {made} && {put}"
     mv = f"move /y {paths}" if windows else f"mv {paths}"
     if how == "moved" or ident is None:
         return mv

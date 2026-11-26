@@ -19,7 +19,7 @@ verb copies what stands there into the item's source in the folder:
 - Before any write, each file of the folder it writes over or takes out is kept under
   the core's `displaced/` folder, as `<stamp>/folder/<file name>`
   (`moxi_loadout.displaced`), and the outcome's `kept` names each copy with the command
-  that puts it back. A copy that can't be made stops the run before anything is written.
+  that puts it back (making its folder first when the copy lost that folder too). A copy that can't be made stops the run before anything is written.
 - Then it writes each file the copy changed or added (with the copy's permission bits),
   takes out each file and empty folder the copy no longer has, and changes nothing else.
 
@@ -258,12 +258,15 @@ def _copy_back(parsed, scope: Scope, loadout_dir, resolver, keeper: displaced.Ke
     todo = changes(theirs, ours)
     if not todo:
         raise Refusal(f"the copy at {target} holds what {source} holds already")
-    paths = {rel: os.path.join(source, rel) if rel else source for rel in theirs.keys()
-             | ours.keys()}
+    paths = {rel: os.path.normpath(os.path.join(source, rel)) if rel else source
+             for rel in theirs.keys() | ours.keys()}
     try:
         for rel in [*todo.write, *todo.drop]:
             if rel in ours:
-                keeper.copy(paths[rel], KEPT_UNDER, ours[rel].data, say=say)
+                # A file taken out with its folder: its way back makes the folder first.
+                up = rel.rpartition("/")[0]
+                make = paths[up] if up in todo.unmake else None
+                keeper.copy(paths[rel], KEPT_UNDER, ours[rel].data, make=make, say=say)
     except OSError as exc:
         raise Refusal(f"a copy of the folder's files couldn't be kept under "
                       f"{displaced.root()} ({exc.strerror or exc})") from None

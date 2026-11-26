@@ -161,12 +161,14 @@ A run names every copy it kept, `kept a copy of <target> at <copy>` (with `--jso
 - a copy loadout wrote before writing the target: `cp <copy> <target>` puts the file back
   as it was. An agent file then reads `modified` again and loadout leaves it; a harness
   file comes back whole, so later changes to it go too, and so does a file of your folder
-  `copy-back` wrote over.
+  `copy-back` wrote over. A file `copy-back` took out together with its folder makes the
+  folder first: `mkdir -p <folder> && cp <copy> <target>`.
 - moved aside with loadout's placed there: turn the item off there first (`moxi loadout
   disable <id> --user` or `--project=<section>`), then `mv <copy> <target>`.
 - moved aside on a removal: `mv <copy> <target>`.
 
-On Windows the commands are `copy` and `move`. `moxi loadout install --help` says the
+On Windows the commands are `copy` and `move`, and the folder is made first with
+`mkdir <folder> 2>nul &`. `moxi loadout install --help` says the
 same.
 
 ## The page

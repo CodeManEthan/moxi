@@ -479,6 +479,18 @@ def test_back_quotes_its_paths_and_speaks_windows_there(monkeypatch):
     assert displaced.back("moved", r"C:\d\a", r"C:\h\a") == r'move /y "C:\d\a" "C:\h\a"'
 
 
+def test_back_makes_the_parent_it_names_first_on_either_platform(monkeypatch):
+    copy, target = "/data/displaced/x/folder/a.md", "/lo/skills/s/my refs/a.md"
+    assert displaced.back("copied", copy, target, make="/lo/skills/s/my refs") == (
+        "mkdir -p '/lo/skills/s/my refs' && "
+        "cp /data/displaced/x/folder/a.md '/lo/skills/s/my refs/a.md'")
+    monkeypatch.setattr(displaced, "_windows", lambda: True)
+    # cmd's mkdir makes the folders between; one that is there already is no failure.
+    assert displaced.back("copied", r"C:\d\a.md", r"C:\s\my refs\a.md",
+                          make=r"C:\s\my refs") == (
+        r'mkdir "C:\s\my refs" 2>nul & copy /y "C:\d\a.md" "C:\s\my refs\a.md"')
+
+
 def _recorded_instructions(lo) -> tuple[Path, str]:
     """OpenCode's `instructions` entry naming the shared global text, recorded as
     loadout's, as only an older install wrote it. Returns `opencode.json` and the entry."""
