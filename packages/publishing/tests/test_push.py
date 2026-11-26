@@ -340,10 +340,103 @@ def test_a_merge_of_a_public_branch_does_not_re_read_it(pub):
     git(pub, "switch", "-q", "main")
     commit(pub, "Main", name="main.md", text="main\n")
     git(pub, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
+    later_names()
+    # With the record equal to the list, only what is new is scanned.
+    git(pub, "config", "moxi-publishing.names-scanned", names_fingerprint())
+    passed(push(pub, "origin", "main"))
+
+
+# -- whole trees once the private names change ----------------------------------------------
+
+def later_names(*allowed: str) -> None:
+    """secrets' list with `laterword` added, and `allowed` allowed."""
     write_config("secrets", '[private_names]\nwords = ["bobsecret", "laterword"]\n'
+                            f"allowed = {json.dumps(list(allowed))}\n"
                             '[author]\nname = "operator"\n'
                             'email = "operator@example.test"\n')
+
+
+def names_fingerprint() -> str:
+    from moxi_secrets import names_fingerprint as fingerprint_now
+
+    return fingerprint_now()
+
+
+def recorded(repo) -> str | None:
+    done = git(repo, "config", "--get", "moxi-publishing.names-scanned", check=False)
+    return done.stdout.strip() or None
+
+
+def test_a_word_added_later_refuses_a_push_until_it_is_taken_out(pub):
+    commit(pub, "Old", name="old.md", text="written by laterword\n")
     passed(push(pub, "origin", "main"))
+    first = recorded(pub)
+    assert first == names_fingerprint()
+    later_names()
+    commit(pub, "Unrelated", name="other.md", text="other\n")
+    done = push(pub, "origin", "main")
+    refused(done, "the private names changed since this repo's last whole-tree scan",
+            "refs/heads/main at", "old.md:1: private-names/private-name",
+            "already public in earlier commits", "private_names.allowed")
+    assert "laterword" not in done.stderr
+    assert recorded(pub) == first
+    refused(push(pub, "origin", "main"), "old.md:1: private-names/private-name")
+    (pub / "old.md").write_text("written by someone\n", encoding="utf-8")
+    git(pub, "commit", "-q", "-am", "Take the name out")
+    passed(push(pub, "origin", "main"))
+    assert recorded(pub) == names_fingerprint() != first
+    assert "laterword" not in recorded(pub)
+
+
+def test_a_word_allowed_lets_the_whole_tree_pass(pub):
+    commit(pub, "Old", name="old.md", text="written by laterword.example\n")
+    passed(push(pub, "origin", "main"))
+    later_names()
+    commit(pub, "Unrelated", name="other.md", text="other\n")
+    refused(push(pub, "origin", "main"), "old.md:1: private-names/private-name")
+    later_names("laterword.example")
+    passed(push(pub, "origin", "main"))
+    assert recorded(pub) == names_fingerprint()
+
+
+def test_every_branch_tip_pushed_is_scanned_whole(pub):
+    git(pub, "switch", "-q", "-c", "topic")
+    commit(pub, "Old", name="old.md", text="written by laterword\n")
+    passed(push(pub, "origin", "topic"))
+    later_names()
+    git(pub, "switch", "-q", "main")
+    commit(pub, "Main", name="main.md", text="main\n")
+    git(pub, "switch", "-q", "topic")
+    commit(pub, "Topic", name="topic.md", text="topic\n")
+    done = push(pub, "origin", "main", "topic")
+    refused(done, "refs/heads/topic at", "old.md:1: private-names/private-name")
+    assert "refs/heads/main at" not in done.stderr
+
+
+def test_a_delete_or_tag_only_push_scans_no_whole_tree(repo, names, remote):
+    public_repo(repo, PIECE, sets=("main=main", "free-ref=refs/tags/docs/*"))
+    commit(repo, "Old", name="old.md", text="written by laterword\n")
+    git(repo, "switch", "-q", "-c", "topic")
+    passed(push(repo, "origin", "main", "topic"))
+    later_names()
+    passed(push(repo, "origin", ":topic"))
+    git(repo, "tag", "docs/one")
+    passed(push(repo, "origin", "docs/one"))
+    assert recorded(repo) != names_fingerprint()
+    refused(push(repo, "origin", "HEAD:refs/heads/again"), "old.md:1:")
+
+
+def test_scan_owed_follows_the_record(pub):
+    from moxi_publishing import push as piece
+
+    assert piece.scan_owed(str(pub)) is True
+    commit(pub, "Add")
+    passed(push(pub, "origin", "main"))
+    assert piece.scan_owed(str(pub)) is False
+    later_names()
+    assert piece.scan_owed(str(pub)) is True
+    write_config("secrets", "[private_names\n")
+    assert piece.scan_owed(str(pub)) is None
 
 
 # -- messages and headers -------------------------------------------------------------------

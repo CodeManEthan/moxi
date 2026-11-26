@@ -126,7 +126,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         "list", help="every repo with clean history, push approval or the public flag",
         description="Every repo repo has indexed that keeps a clean history, has push "
                     "approval, is marked public or is left out of project add: its "
-                    "choices, then each piece's state and settings.")
+                    "choices, whether its next push owes a full scan, then each piece's "
+                    "state and settings.")
     p.add_argument("--json", action="store_true", help="print JSON")
     p = verbs.add_parser(
         "scan", help="scan a commit's whole tree for text a public repo can't hold",
@@ -308,6 +309,9 @@ def _print_listing(repos: list[dict]) -> None:
         print(f"  public: {'yes' if repo['public'] else 'no'}; clean history: "
               f"{'yes' if repo['clean'] else 'no'}; push approval: {approval}"
               + ("; project add: left out" if repo["left_out"] else ""))
+        if repo["full_scan_owed"]:
+            print("  full scan owed at the next push: the private names changed since the "
+                  "last whole-tree scan passed here")
         for piece, state in repo["pieces"].items():
             if state is None:
                 print(f"  {piece}: missing")

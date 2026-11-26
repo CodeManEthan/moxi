@@ -42,6 +42,16 @@ is the repo's own identity (secrets' `author.*`), and a foreign commit is scanne
 any other. For each tag pushed, each tag object of its chain: its headers and message the
 same way. Each ref name goes through secrets' sets at `@ref`.
 
+WHOLE TREES. A file already public is not read again by that scan, so a name added to
+secrets' private-names list later would stay in it unseen. Once everything above passes,
+the piece compares secrets' `names_fingerprint()` with `NAMES_SCANNED_KEY` in the repo's
+git config, the fingerprint the last passing whole-tree scan used. When they differ, or
+there is no record, it scans the whole tree (`content.tree_refusals`, private names and
+all) at the new tip of each branch the push creates or moves; a push that only deletes,
+or only pushes tags, scans none. A hit refuses the push, naming each hit and the ways on,
+and records nothing, so the next push scans again. When every tree passes, the push is
+logged and the fingerprint written to the record. The record holds no name.
+
 In a repo that sets `standing-branch`, a push to the publishing remote (the URL reduces
 by `github_repo` to the OWNER/REPO in `moxi-publishing.github`) that creates or moves
 `main` to commit C passes only when GitHub has, at C, a run of the root `pyproject.toml`'s
@@ -112,6 +122,9 @@ LOG_FILE = "pushes.jsonl"
 #: The paths secrets scans a commit's headers and a ref's name at.
 AUTHOR_PATH = "@author"
 REF_PATH = "@ref"
+#: The fingerprint of secrets' private names that the repo's last passing whole-tree scan
+#: at a push used, in its git config (see WHOLE TREES).
+NAMES_SCANNED_KEY = "moxi-publishing.names-scanned"
 #: How long asking the remote for its refs may take.
 LS_REMOTE_TIMEOUT_S = 10.0
 
@@ -351,6 +364,9 @@ class _Push(_Reader):
         self.word = given_word()
         self.standing = Standing(settings)
         self.commits: list[str] = []
+        #: The fingerprint to record once the push passes: set when whole trees were
+        #: scanned and every one passed.
+        self.names_scanned: str | None = None
 
     def fetch_fix(self) -> str:
         """How to bring the remote's refs here. git passes a push to a bare URL the URL as
@@ -710,6 +726,47 @@ class _Push(_Reader):
                 if kind == "tag":
                     self.judge_tag(f"tag {u.remote_ref}", data)
 
+    # -- whole trees once the private names change ---------------------------------------
+
+    def judge_whole_trees(self) -> None:
+        """The whole tree at each branch tip the push creates or moves, when the private
+        names changed since the last passing whole-tree scan (see WHOLE TREES)."""
+        from moxi_secrets import names_fingerprint
+
+        from moxi_publishing import content
+
+        tips = [(u.remote_ref, u.local_sha) for u in self.updates
+                if u.remote_ref.startswith(_HEADS) and not _zero(u.local_sha)]
+        if not tips:
+            return
+        fingerprint = names_fingerprint()
+        if _recorded(self.git) == fingerprint:
+            return
+        trees: dict[str, str] = {}
+        for ref, sha in tips:
+            tree = self.checked("rev-parse", "--verify", "--end-of-options",
+                                f"{sha}^{{tree}}").decode("ascii").strip()
+            trees.setdefault(tree, f"{ref} at {sha[:12]}")
+        found = []
+        for tree, where in trees.items():
+            found += [f"{where}: {line}" for line in content.tree_refusals(self.git, tree)]
+        if not found:
+            self.names_scanned = fingerprint
+            return
+        from moxi_repo.api import quote_arg
+
+        root = quote_arg(self.ctx.root or ".")
+        self.reasons += [
+            "the private names changed since this repo's last whole-tree scan, so the "
+            "whole tree at each branch tip pushed was scanned, and it holds:",
+            *found,
+            "this text is already public in earlier commits; the push is refused so a new "
+            "tip doesn't publish it again. Take it out in a new commit, or allow it: in "
+            f"the repo's allowlist ({content.PUBLIC_ALLOW}, or {content.PRIVATE_ALLOW} in "
+            "its git folder), or for a name, in secrets' private_names.allowed (moxi "
+            "config set secrets private_names.allowed --add TEXT). moxi publishing scan "
+            f"{root} shows what is left"]
+
     # -- main moves only to a commit CI passed on a standing branch ---------------------
 
     def judge_main(self) -> None:
@@ -750,6 +807,8 @@ class _Push(_Reader):
         self.commits = self.sent(public, chains)
         self.judge_commits(self.commits)
         self.judge_tags(chains)
+        if not self.reasons:
+            self.judge_whole_trees()
 
     def record(self) -> dict:
         import datetime
@@ -848,6 +907,43 @@ def _same(identity: tuple[str, str], own: tuple[str, str]) -> bool:
     return identity[0].casefold() == own[0].casefold()
 
 
+def _recorded(git) -> str | None:
+    """`NAMES_SCANNED_KEY` in the repo `git(*args)` runs in, or None when unset or blank.
+    Raises `content.ScanError` when git config can't be read."""
+    done = git("config", "--get", NAMES_SCANNED_KEY)
+    if done.returncode not in (0, 1):
+        from moxi_publishing.content import ScanError, _first_line
+
+        raise ScanError(f"git config failed: {_first_line(done.stderr)}")
+    value = done.stdout.decode("utf-8", "surrogateescape").strip()
+    return value or None
+
+
+def scan_owed(root: str) -> bool | None:
+    """Whether the next push from the repo at `root` scans whole trees: its record differs
+    from secrets' private names as they are now. None when the list or the repo's git
+    config can't be read."""
+    import subprocess
+
+    from moxi_repo.api import git as _git
+    from moxi_secrets import SetUnavailable, names_fingerprint
+
+    from moxi_publishing.content import ScanError
+
+    try:
+        fingerprint = names_fingerprint()
+        recorded = _recorded(lambda *args: _git(root, *args, binary=True))
+    except (SetUnavailable, ScanError, OSError, subprocess.SubprocessError):
+        return None
+    return recorded != fingerprint
+
+
+def _write_record(git, fingerprint: str) -> None:
+    """Write `fingerprint` to `NAMES_SCANNED_KEY`. A write that fails leaves the old record,
+    so the next push scans again."""
+    git("config", NAMES_SCANNED_KEY, fingerprint)
+
+
 def log_path():
     """The push log."""
     from moxi.paths import Layout
@@ -884,11 +980,16 @@ def pre_push(ctx):
     except (OSError, ValueError) as exc:
         return Outcome.refuse(f"the push log can't be written, so the push is refused: "
                               f"{exc}")
+    if push.names_scanned:
+        try:
+            _write_record(push.git, push.names_scanned)
+        except Exception:  # noqa: BLE001 - the push passed; the next one scans again
+            pass
     return Outcome.ok()
 
 
 __all__ = ["PUSH", "PIECE_ID", "MAIN", "PROTECTED", "WORD_REQUIRED", "FREE_REF",
-           "STANDING_BRANCH", "GITHUB_KEY", "WORD_ENV", "MAX_TAGS", "LOG_FILE", "Standing",
+           "STANDING_BRANCH", "GITHUB_KEY", "NAMES_SCANNED_KEY", "WORD_ENV", "MAX_TAGS", "LOG_FILE", "Standing",
            "given_word",
            "github_repo", "standing_problem", "main_ci", "log_path", "judge_history",
-           "pre_push"]
+           "pre_push", "scan_owed"]
