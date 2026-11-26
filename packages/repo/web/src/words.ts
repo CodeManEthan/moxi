@@ -88,6 +88,13 @@ export function pieceName(id: string): string {
   return at < 0 ? id : id.slice(at + 1);
 }
 
+/** The module a piece id or a spec name belongs to: the part before its first `/`, or
+ * null when it has none. */
+export function moduleOf(id: string): string | null {
+  const at = id.indexOf("/");
+  return at <= 0 ? null : id.slice(0, at);
+}
+
 /** A text's first line. */
 export function firstLine(text: string): string {
   const at = text.indexOf("\n");

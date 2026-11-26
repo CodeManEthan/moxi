@@ -4,7 +4,7 @@ import test from "node:test";
 import { repoItems } from "../src/items-model.ts";
 import {
   autoView, eventsOf, gitLine, openedView, RULES_NONE, RULES_ONLY_PROOF, RULES_PROOF, RULES_SAID, rulesView,
-  todayLines, turnOffView,
+  timerRoute, todayLines, turnOffView,
 } from "../src/opened-model.ts";
 import { AT, event, HOME, offered, piece, problem, record, repo, spec, T, TODAY, UTC } from "./fixtures.mjs";
 
@@ -63,7 +63,7 @@ test("Today: today's open records only, newest first, each in words with its fir
 });
 
 test("an auto-commit: state words, last commit, pushes, last pass only with no item, unsaved", () => {
-  const quiet = spec({ remote: "origin", pushed: [{ branch: "main", sha: "fedcba9876543" }], saved: false });
+  const quiet = spec({ remote: "origin", pushed: [{ branch: "main", sha: "fedcba9876543", at: null }], saved: false });
   const view = autoView(quiet, [], TODAY, UTC);
   assert.equal(view.state, "last commit 18:30, pushed");
   assert.deepEqual(view.lines, ["last commit abc1234 at 18:30", "main pushed fedcba9",
@@ -75,6 +75,27 @@ test("an auto-commit: state words, last commit, pushes, last pass only with no i
   assert.equal(view2.state, "refused since 18:45 · last commit 18:30");
   assert.deepEqual(view2.lines, ["last commit abc1234 at 18:30", "doesn't push"]);
   assert.equal(autoView(spec({ last_commit: null, last_commit_time: null, status: null }), [], TODAY, UTC).state, null);
+});
+
+test("an auto-commit's one line, its timer's route on Services, and its push times", () => {
+  const snap = spec({ doc: "commits and pushes your notes on its own", timer: "notes/snapshot", remote: "origin",
+                      refused_since: T("18:45"), pushed: [{ branch: "main", sha: "fedcba9876543", at: T("13:15") }],
+                      push_failed: [{ branch: "main", error: "over quota", failed_at: T("18:00"), since: T("17:00") }] });
+  const view = autoView(snap, [], TODAY, UTC);
+  assert.equal(view.doc, "commits and pushes your notes on its own");
+  assert.equal(view.timer, "row/notes/snapshot");
+  assert.equal(view.state, "refused since 18:45 · last commit 18:30 · last pushed 13:15");
+  assert.deepEqual(view.lines.slice(0, 2), ["last commit abc1234 at 18:30", "main pushed fedcba9 at 13:15"]);
+  // A spec whose module says neither has no line and no route.
+  const plain = autoView(spec(), [], TODAY, UTC);
+  assert.deepEqual([plain.doc, plain.timer], [null, null]);
+});
+
+test("a timer's route is the Services page's row address", () => {
+  assert.equal(timerRoute("notes/snapshot"), "row/notes/snapshot");
+  assert.equal(timerRoute("services/nightly"), "row/nightly");
+  assert.equal(timerRoute("odd mod/a b"), "row/odd%20mod/a%20b");
+  for (const bad of [null, "snapshot", "a/b/c", "/b", "a/"]) assert.equal(timerRoute(bad), null);
 });
 
 test("Rules: the count, the lines and what follows, none set, with commit-proof alone, unreadable", () => {

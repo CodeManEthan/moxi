@@ -128,17 +128,30 @@ export function factOf(repo: RepoRow, items: readonly Item[]): { fact: string | 
   return { fact: null, heavy: false };
 }
 
+/** When the committer last pushed one of the spec's branches; null when no push time is
+ * known. */
+export function lastPushed(spec: Pick<SpecRow, "pushed">): number | null {
+  const times = spec.pushed.map((row) => row.at).filter((at): at is number => typeof at === "number");
+  return times.length ? Math.max(...times) : null;
+}
+
 /** A spec's news: refused or failed since, else its last commit and whether it's pushed.
- * `pushed` only for a spec with a remote, no branch left unpushed and no push failing. */
-export function specNews(spec: SpecRow, today: string | null, clock: Clock = LOCAL): string | null {
+ * `pushed` only for a spec with a remote, no branch left unpushed and no push failing;
+ * otherwise `last pushed <t>` when a push time is known, after the last commit joined by
+ * `join`. */
+export function specNews(spec: SpecRow, today: string | null, clock: Clock = LOCAL,
+                         { join = ", " }: { join?: string } = {}): string | null {
   const at = (time: number): string => whenWord(time, today, clock);
-  const last = spec.last_commit_time === null ? null : `last commit ${at(spec.last_commit_time)}`;
+  const commit = spec.last_commit_time === null ? null : `last commit ${at(spec.last_commit_time)}`;
+  const pushedAt = lastPushed(spec);
+  const pushed = pushedAt === null ? null : `last pushed ${at(pushedAt)}`;
+  const last = commit !== null && pushed !== null ? `${commit}${join}${pushed}` : commit ?? pushed;
   const head = `Auto-commit ${spec.name}: `;
   if (spec.refused_since !== null) return head + [`refused since ${at(spec.refused_since)}`, last].filter(Boolean).join(" · ");
   if (spec.error_since !== null) return head + [`failed since ${at(spec.error_since)}`, last].filter(Boolean).join(" · ");
-  if (last === null) return null;
-  const pushed = spec.remote !== null && spec.unpushed.length === 0 && spec.push_failed.length === 0;
-  return head + last + (pushed ? ", pushed" : "");
+  if (commit === null) return null;
+  const upToDate = spec.remote !== null && spec.unpushed.length === 0 && spec.push_failed.length === 0;
+  return head + (upToDate ? `${commit}, pushed` : last);
 }
 
 /** The row's news, led by its heaviest: each open `piece` record's break, and each spec's

@@ -33,14 +33,14 @@ export function piece(over = {}) {
 
 export function problem(over = {}) {
   return { state: "fail", detail: "something is wrong", fix: null, code: null, piece: null, event: null,
-           refresh: false, ...over };
+           refresh: false, uninstalled_at: null, ...over };
 }
 
 export function spec(over = {}) {
   return { name: "notes/snapshot", saved: true, problem: null, status: "committed", line: "committed abc1234",
            time: T("18:30"), refused_since: null, refused_passes: null, error_since: null, error_passes: null,
            index_busy_since: null, index_stale: false, last_commit: "abc1234def5678900",
-           last_commit_time: T("18:30"), remote: null, pushed: [], push_failed: [], unpushed: [],
+           last_commit_time: T("18:30"), remote: null, doc: null, timer: null, pushed: [], push_failed: [], unpushed: [],
            run: command("Run"), forget: command("Forget"), ...over };
 }
 

@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+import moxi.files
 import moxi.modules
 import moxi_repo
 from moxi_repo import _records, api, committer, gitconf, shim
@@ -374,6 +375,47 @@ def test_a_piece_whose_module_went_is_reported_and_on_uninstall_removes_it(demo,
     uninstalled("ears")
     assert api.status(repo)[0]["problems"] == []
     assert commit(repo).returncode == 0
+
+
+def test_a_piece_on_uninstall_cant_reach_says_when_its_module_was_uninstalled(
+        demo, ears, monkeypatch, capsys):
+    """Another process holds the repo's lock, so `on_uninstall` leaves the piece; its
+    `no-module` problem carries when the module was uninstalled, and installing the module
+    again forgets the time."""
+    from moxi_repo import _uninstalls
+
+    repo = demo.repo()
+    api.add(repo, ["ears/gate", "demo/lint"])
+    ears.entries({})
+    monkeypatch.setattr(api, "LOCK_WAIT_S", 0.2)
+    monkeypatch.setattr(_uninstalls.time, "time", lambda: 1_700_000_000.0)
+    with moxi.files.lock(gitconf.resolve(repo).own_dir / api.HOOKS_LOCK):
+        uninstalled("ears")
+    assert "ears's pieces and specs there are left as they are" in capsys.readouterr().err
+    assert _uninstalls.read() == {"ears": 1_700_000_000.0}
+    [problem] = api.status(repo)[0]["problems"]
+    assert (problem.code, problem.piece, problem.uninstalled_at) == (
+        "no-module", "ears/gate", 1_700_000_000.0)
+    ears.entries({"gate": "ears_v1:GATE", "watch": "ears_v1:WATCH", "old": "ears_v1:OLD"})
+    installed("ears")
+    assert _uninstalls.read() == {}
+    assert [p for p in api.status(repo)[0]["problems"] if p.code == "no-module"] == []
+
+
+def test_a_piece_whose_module_went_without_the_listener_names_no_time(demo, ears):
+    repo = demo.repo()
+    api.add(repo, ["ears/gate"])
+    ears.entries({})
+    [problem] = api.status(repo)[0]["problems"]
+    assert problem.code == "no-module" and problem.uninstalled_at is None
+
+
+def test_repos_own_uninstall_notes_no_time(demo):
+    from moxi_repo import _uninstalls
+
+    uninstalled("repo")
+    assert _uninstalls.read() == {}
+    assert not _uninstalls.store_path().exists()
 
 
 # -- TEARDOWN ------------------------------------------------------------------------------

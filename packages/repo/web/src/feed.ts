@@ -51,6 +51,9 @@ export interface ProblemRow {
   event: string | null;
   /** Its fix is a refresh of this repo. */
   refresh: boolean;
+  /** A `no-module` problem's: when the piece's module was uninstalled, in epoch seconds;
+   * null when repo noted no time. */
+  uninstalled_at: number | null;
 }
 
 export interface SpecRow {
@@ -71,8 +74,16 @@ export interface SpecRow {
   last_commit: string | null;
   last_commit_time: number | null;
   remote: string | null;
-  pushed: { branch: string; sha: string }[];
-  push_failed: { branch: string; error: string | null; failed_at: number | null }[];
+  /** The one line its module says it does; null when it says none. */
+  doc: string | null;
+  /** The `<module>/<name>` of the timer that runs it, its Services row; null for none. */
+  timer: string | null;
+  /** Each branch's last pushed commit, with when the committer pushed it (null when not
+   * known). */
+  pushed: { branch: string; sha: string; at: number | null }[];
+  /** Each branch whose last push failed: that failure's time, and `since` when its run of
+   * failed pushes began (null when not known). */
+  push_failed: { branch: string; error: string | null; failed_at: number | null; since: number | null }[];
   /** Each branch with commits its remote lacks; `ahead` null when it was never pushed. */
   unpushed: { branch: string; ahead: number | null }[];
   run: Command;

@@ -39,6 +39,28 @@ test("a piece with no module on an event that refuses, its break merged", () => 
   assert.equal(odd.time, null);
 });
 
+test("a piece its module left when it was uninstalled says when, and that time is its since", () => {
+  const went = { ...LEFT, uninstalled_at: T("16:10") };
+  const broke = record({ piece: "inkwell/prose-check", text: "prose-check exited 2", at: AT("17:55") });
+  const item = one(repo({ project: "lumen-docs", problems: [went], records: [broke] }));
+  assert.deepEqual(words(item), {
+    weight: "need", title: "lumen-docs refuses every commit: prose-check has no module",
+    dim: ["inkwell was uninstalled at 16:10 and left its piece", "it broke at 17:55"],
+    fix: { label: "Take the piece out", text: "moxi repo git-hooks remove /r inkwell/prose-check", copy: "moxi repo git-hooks remove /r inkwell/prose-check",
+           refresh: false },
+    time: "since 16:10",
+  });
+  // On another day, the time carries it.
+  const earlier = one(repo({ project: "lumen-docs", problems: [{ ...went, uninstalled_at: T("16:10", "2026-11-16") }] }));
+  assert.equal(earlier.dim[0], "inkwell was uninstalled at Mon 16:10 and left its piece");
+  // On an event that can't refuse, it doesn't run.
+  const after = one(repo({ project: "x", problems: [{ ...went, event: "post-commit" }] }));
+  assert.deepEqual(after.dim, ["inkwell was uninstalled at 16:10 and left its piece, so it doesn't run"]);
+  // A piece id with no module part says what it said before.
+  const bare = one(repo({ project: "x", problems: [{ ...went, piece: "loose" }] }));
+  assert.deepEqual([bare.dim, bare.since, bare.time], [["no installed module declares it"], false, null]);
+});
+
 test("the word for what a missing module refuses follows the event, and a non-refusing event says it doesn't run", () => {
   const on = (eventName) => one(repo({ project: "x", problems: [{ ...LEFT, event: eventName }] }));
   assert.equal(on("pre-push").title, "x refuses every push: prose-check has no module");
@@ -218,7 +240,7 @@ test("a commit record from a pass that committed, with hook lines, is a warning 
 });
 
 test("a failed push is a need with its unpushed commits, its record merged", () => {
-  const pushing = spec({ remote: "origin", push_failed: [{ branch: "main", error: "over quota", failed_at: T("17:00") }],
+  const pushing = spec({ remote: "origin", push_failed: [{ branch: "main", error: "over quota", failed_at: T("17:00"), since: null }],
                          unpushed: [{ branch: "main", ahead: 2 }] });
   const pushRec = record({ kind: "push", spec: "notes/snapshot", branch: "main", text: "push failed: over quota" });
   const item = one(repo({ root: `${HOME}/notes`, specs: [pushing], records: [pushRec] }));
@@ -228,15 +250,30 @@ test("a failed push is a need with its unpushed commits, its record merged", () 
     fix: { label: null, text: "The next pass pushes.", copy: null, refresh: false }, time: "17:00",
   });
   assert.equal(item.record, pushRec);
-  const never = one(repo({ specs: [{ ...pushing, push_failed: [{ branch: "main", error: null, failed_at: null }],
+  const never = one(repo({ specs: [{ ...pushing, push_failed: [{ branch: "main", error: null, failed_at: null, since: null }],
                                      unpushed: [{ branch: "main", ahead: null }] }] }));
   assert.equal(never.title, "Auto-commit notes/snapshot can't push");
   assert.deepEqual(never.dim, ["~/code/atlas-api"]);
 });
 
+test("a failing push says when its run began and when the committer last pushed", () => {
+  const pushing = spec({ remote: "origin", pushed: [{ branch: "main", sha: "fedcba9876543", at: T("13:15") }],
+                         push_failed: [{ branch: "main", error: "over quota", failed_at: T("18:00"), since: T("17:00") }],
+                         unpushed: [{ branch: "main", ahead: 2 }] });
+  const item = one(repo({ root: `${HOME}/notes`, specs: [pushing] }));
+  assert.deepEqual([item.dim, timeWords(item, TODAY, UTC)],
+                   [["~/notes", "2 commits on main not pushed", "last pushed 13:15"], "since 17:00"]);
+  // Another branch's push time is not this branch's.
+  const other = one(repo({ root: `${HOME}/notes`, specs: [{ ...pushing, pushed: [{ branch: "b", sha: "1", at: T("13:15") }] }] }));
+  assert.deepEqual(other.dim, ["~/notes", "2 commits on main not pushed"]);
+  // A run whose start isn't known keeps the latest failure's time, bare.
+  const unknown = one(repo({ specs: [{ ...pushing, push_failed: [{ ...pushing.push_failed[0], since: null }] }] }));
+  assert.equal(timeWords(unknown, TODAY, UTC), "18:00");
+});
+
 test("a refused spec whose push fails too is two things to fix", () => {
   const both = spec({ refused_since: T("18:45"), remote: "origin",
-                      push_failed: [{ branch: "main", error: "over quota", failed_at: T("17:00") }] });
+                      push_failed: [{ branch: "main", error: "over quota", failed_at: T("17:00"), since: null }] });
   assert.deepEqual(repoItems(repo({ specs: [both] }), opts).map((item) => item.source), ["refused", "push"]);
 });
 

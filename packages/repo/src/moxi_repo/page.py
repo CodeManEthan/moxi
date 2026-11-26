@@ -92,7 +92,8 @@ PIECE = lb.Out("table", items={
 
 #: One problem the listing names: `state` is `fail`, `warn` or `ok`, `fix` the command;
 #: `code` its kind, `piece` and `event` its subject, and `refresh` true when its fix is a
-#: refresh of this repo.
+#: refresh of this repo. A `no-module` problem's `uninstalled_at` is when the piece's
+#: module was uninstalled, null when repo noted no time.
 PROBLEM = lb.Out("table", items={
     "state": _TEXT,
     "detail": _SAYS,
@@ -101,12 +102,16 @@ PROBLEM = lb.Out("table", items={
     "piece": _MAYBE,
     "event": _MAYBE,
     "refresh": _FLAG,
+    "uninstalled_at": _WHEN,
 })
 
 #: One committer spec: its last pass (`status` null when none has run), the runs of
 #: refused, error and index-busy passes it is in (each null when it isn't), its author's
-#: last commit, each branch's last pushed commit, each branch whose last push failed, and
-#: each branch with commits its remote lacks (`ahead` null when never pushed).
+#: last commit, each branch's last pushed commit (`at` when the committer pushed it, null
+#: when not known), each branch whose last push failed (`since` when its run of failed
+#: pushes began, null when not known), and each branch with commits its remote lacks
+#: (`ahead` null when never pushed). `doc` is the one line its module says it does, and
+#: `timer` the `<module>/<name>` of the timer that runs it; each null when not said.
 SPEC = lb.Out("table", items={
     "name": _TEXT,
     "saved": lb.Out("bool"),
@@ -123,9 +128,12 @@ SPEC = lb.Out("table", items={
     "last_commit": _MAYBE,
     "last_commit_time": _WHEN,
     "remote": _MAYBE_SAYS,
-    "pushed": lb.Out("list", items=lb.Out("table", items={"branch": _TEXT, "sha": _TEXT})),
+    "doc": _MAYBE_SAYS,
+    "timer": _MAYBE,
+    "pushed": lb.Out("list", items=lb.Out("table", items={
+        "branch": _TEXT, "sha": _TEXT, "at": _WHEN})),
     "push_failed": lb.Out("list", items=lb.Out("table", items={
-        "branch": _TEXT, "error": _MAYBE_SAYS, "failed_at": _WHEN})),
+        "branch": _TEXT, "error": _MAYBE_SAYS, "failed_at": _WHEN, "since": _WHEN})),
     "unpushed": lb.Out("list", items=lb.Out("table", items={
         "branch": _TEXT, "ahead": _COUNT})),
     "run": _COMMAND,

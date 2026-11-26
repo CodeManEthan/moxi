@@ -28,12 +28,15 @@
 //
 // It reads `/api/repos` when it opens, when its tab is shown again, and every 60 seconds
 // while shown.
+//
+// With services installed, an auto-commit whose module names the timer that runs it links
+// to that timer's row on the Services page; without it, no link is drawn.
 
 import { css, html, LitElement, noChange, nothing } from "lit";
 import { Directive, directive, PartType } from "lit/directive.js";
 import type { ElementPart, PartInfo } from "lit/directive.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, navigate, readLater, WaitClock } from "/m/ui/client.js";
+import { api, installed, navigate, readLater, WaitClock } from "/m/ui/client.js";
 
 import {
   actRequest, addRows, answerView, confirmView, folderLine, planFailWords, planPath, refreshCommand, rowAddTitle, transportView,
@@ -78,6 +81,8 @@ const AUTO_COMMIT = "Auto-commit";
 const RULES = "Rules";
 const GIT = "Git";
 const COMMANDS = "Commands";
+/** The link to the timer that runs an auto-commit, on the Services page. */
+const SERVICES = "Services";
 const SETTINGS_LINK = "Settings › repo";
 const ADD = "Add";
 const ADD_A_PIECE = "Add a piece";
@@ -880,9 +885,16 @@ export class RepoPage extends LitElement {
 
   #auto(row: RowView, auto: AutoView) {
     const key = `${row.key}\n${auto.spec.name}`;
+    const timer = auto.timer !== null && installed("services") ? auto.timer : null;
+    // With its one line, the state words go under it.
+    const below = auto.doc !== null;
     return html`<div data-spec=${auto.spec.name}>
-      <div class="line"><span><span>${auto.spec.name}</span>${auto.state !== null
-        ? html`<span class="d" data-line="state"> ${auto.state}</span>` : nothing}</span></div>
+      <div class="line"><span><span>${auto.spec.name}</span>${auto.doc !== null
+        ? html`<span class="d" data-line="doc"> · ${auto.doc}</span>` : nothing}${auto.state !== null && !below
+        ? html`<span class="d" data-line="state"> ${auto.state}</span>` : nothing}</span>${timer !== null
+        ? html`<button type="button" class="act" data-action="services"
+          @click=${() => navigate("services", timer)}>${SERVICES}</button>` : nothing}</div>
+      ${auto.state !== null && below ? html`<span class="sub" data-line="state">${auto.state}</span>` : nothing}
       ${auto.lines.map((line) => html`<span class="sub" data-line="auto">${line}</span>`)}
       ${this.#command(auto.run.label, auto.run, `run:${key}`)}
       ${this.#command(auto.forget.label, auto.forget, `forget:${key}`)}

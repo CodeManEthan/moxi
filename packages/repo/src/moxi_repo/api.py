@@ -101,14 +101,18 @@ class Problem(str):
 
     It also carries what kind of problem it is, for a reader that words it itself: `code`
     (one of `PROBLEM_CODES`), its subject, `piece` and `event` (each None when it has
-    none), and `refresh`, true when its fix is `git-hooks refresh` of this repo."""
+    none), and `refresh`, true when its fix is `git-hooks refresh` of this repo. A
+    `no-module` problem's `uninstalled_at` is when the piece's module was uninstalled, in
+    epoch seconds, as repo's install listener noted it; None when nothing noted one."""
 
     def __new__(cls, detail: str, fix: str | None = None, *, state: str = "fail",
                 how: str = "run", code: str | None = None, piece: str | None = None,
-                event: str | None = None, refresh: bool = False):
+                event: str | None = None, refresh: bool = False,
+                uninstalled_at: float | None = None):
         self = super().__new__(cls, detail if fix is None else f"{detail}; {how}: {fix}")
         self.detail, self.fix, self.state = detail, fix, state
         self.code, self.piece, self.event, self.refresh = code, piece, event, refresh
+        self.uninstalled_at = uninstalled_at
         return self
 
 
@@ -1573,8 +1577,11 @@ def status(path: str | os.PathLike | None = None, *, with_rules: bool = False
 
 def _status_of(repo: Repo, *, in_index: bool, version, good: dict,
                with_rules: bool = False) -> dict:
+    from moxi_repo import _uninstalls
+
     state = _state(repo)
     problems: list[Problem] = []
+    left: dict[str, float] | None = None
     listed = []
     for pid, section in state.pieces.items():
         listed.append({"id": pid, "event": last(section, "event"),
@@ -1584,12 +1591,15 @@ def _status_of(repo: Repo, *, in_index: bool, version, good: dict,
         if pid not in good:
             # Enabled and closed, it refuses every event it runs on.
             closing = enabled(section) and fail_policy(section) == "closed"
+            if left is None:
+                left = _uninstalls.read()
             problems.append(Problem(f"{pid} is registered but no installed module "
                                     "declares it",
                                     f"moxi repo git-hooks remove {_arg(repo.root)} {pid}",
                                     state="fail" if closing else "warn",
                                     how="remove it with", code="no-module", piece=pid,
-                                    event=last(section, "event")))
+                                    event=last(section, "event"),
+                                    uninstalled_at=left.get(module_of(pid))))
         if last(section, "event") not in EVENTS:
             problems.append(Problem(f"{pid} names {last(section, 'event')!r}, not a git "
                                     "event", state="warn", code="not-an-event", piece=pid,

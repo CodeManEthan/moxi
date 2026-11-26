@@ -103,7 +103,8 @@ def _problem(problem: Any) -> dict[str, Any]:
             "detail": getattr(problem, "detail", str(problem)),
             "fix": getattr(problem, "fix", None), "code": getattr(problem, "code", None),
             "piece": getattr(problem, "piece", None), "event": getattr(problem, "event", None),
-            "refresh": bool(getattr(problem, "refresh", False))}
+            "refresh": bool(getattr(problem, "refresh", False)),
+            "uninstalled_at": getattr(problem, "uninstalled_at", None)}
 
 
 def _spec(root: str, item: dict, head: Any) -> dict[str, Any]:
@@ -113,7 +114,9 @@ def _spec(root: str, item: dict, head: Any) -> dict[str, Any]:
     commit = item.get("last_commit") or {}
     name = item["name"]
     failed = item.get("push") or {}
-    remote = (item.get("spec") or {}).get("push")
+    spec = item.get("spec") or {}
+    remote = spec.get("push")
+    pushed_at = item.get("pushed_at") or {}
     return {
         "name": name, "saved": bool(item.get("saved")), "problem": item.get("problem"),
         "status": last.get("status"), "line": last.get("line"), "time": last.get("time"),
@@ -123,11 +126,12 @@ def _spec(root: str, item: dict, head: Any) -> dict[str, Any]:
         "index_busy_since": item.get("index_busy_since"),
         "index_stale": bool(item.get("index_stale")),
         "last_commit": commit.get("sha"), "last_commit_time": commit.get("time"),
-        "remote": remote,
-        "pushed": [{"branch": branch, "sha": sha}
+        "remote": remote, "doc": spec.get("doc"), "timer": spec.get("timer"),
+        "pushed": [{"branch": branch, "sha": sha, "at": pushed_at.get(branch)}
                    for branch, sha in sorted((item.get("pushed") or {}).items())],
         "push_failed": [{"branch": branch, "error": (info or {}).get("error"),
-                         "failed_at": (info or {}).get("failed_at")}
+                         "failed_at": (info or {}).get("failed_at"),
+                         "since": (info or {}).get("since")}
                         for branch, info in sorted(failed.items())],
         "unpushed": ([{"branch": gap["branch"], "ahead": gap["ahead"]}
                       for gap in committer.unpushed(root, remote, failed, head=head())]
