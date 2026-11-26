@@ -116,7 +116,13 @@ jobs:
           version: "0.12.19"
           python-version: "3.12"
       - run: uv sync --locked
-      - run: uv run --locked moxi-dev check --full --package rounds
+      - name: check rounds, its run bounded by what the job's limit leaves
+        # The check's default bound (900 s) ends rounds about halfway on the runner. The
+        # job spends about 5 minutes before the tests start and a few seconds after, so
+        # rounds may run for the rest of the hour and no longer.
+        env:
+          MOXI_TEST_SUITE_BOUND_S: "3240"
+        run: uv run --locked moxi-dev check --full --package rounds
 
   web:
     if: ${{ !github.event.deleted }}

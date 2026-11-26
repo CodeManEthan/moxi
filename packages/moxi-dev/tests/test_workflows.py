@@ -224,6 +224,24 @@ def test_rounds_windows_runs_on_other_s_terms():
     assert steps(rounds)[:-1] == windows_before_check
 
 
+#: What a Windows check job spends outside its tests: checkout, uv, the sync and the
+#: check's own steps before them (about 290 s on the runner), and the steps after.
+WINDOWS_OUTSIDE_TESTS_S = 360
+
+
+def test_rounds_windows_gives_rounds_the_room_its_limit_leaves():
+    """rounds alone runs past the check's default bound on the runner. Its bound is the
+    job's limit less what the job spends outside the tests: the bound never ends a run the
+    limit allows, and the run ends at the bound, with its stacks written, before the
+    limit ends the job."""
+    job = jobs("ci.yml")["rounds-windows"]
+    *_, last = steps(job)
+    bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "(\d+)"$', last, re.MULTILINE)
+    assert bound is not None, last
+    limit_s = int(setting(job, "timeout-minutes")) * 60
+    assert check.SUITE_BOUND_S < int(bound.group(1)) == limit_s - WINDOWS_OUTSIDE_TESTS_S
+
+
 def test_other_s_matrix_is_its_os_alone():
     """GitHub names a leg by its matrix values, and the release gate reads names exactly."""
     matrix = re.search(r"^      matrix:\n((?:        .*\n)+)", jobs("ci.yml")["other"] + "\n",
