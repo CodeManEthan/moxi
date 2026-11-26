@@ -71,6 +71,12 @@ holder releases it. A held slot takes a launch only from its holder, and a start
 holder ends the hold. A missing slot can be held too: the hold reserves the number, and
 stays when the slot is made again.
 
+**How many.** `max_slots` (default 999) is the most slots there may be. A launch that
+finds no slot free, `moxi slots create`, and `moxi slots attach` of a number that isn't a
+slot each refuse (`no-free-slot`) a slot that would pass it, naming the setting. A
+missing slot made again keeps its number, so the cap never stops it. Lowering the cap
+removes no slot: new slots are refused until there are fewer than it allows.
+
 A **job** is a command that outlives its caller. It runs in its own window of session
 `moxi-jobs`, and the window goes when the job ends.
 
@@ -104,6 +110,7 @@ isn't answering yet.
 |---|---|---|
 | `tmux` | `tmux` | the tmux binary. `moxi install slots` writes the absolute path it found here; an absolute path you set is kept |
 | `tmux_conf` | empty | a tmux config file for the slots server. Empty reads your usual one |
+| `max_slots` | 999 | the most slots there may be, from 1 to 999. A value below 1 is read as 1 and one above 999 as 999, and `moxi doctor slots` warns of it |
 
 ## The Python API
 
