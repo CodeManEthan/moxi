@@ -493,12 +493,15 @@ def test_more_refuses_what_it_cannot_answer(roots):
     assert get("/api/more", "")[0] == 400
 
 
-def test_the_list_and_an_opened_session_carry_the_accounts_home_dir(roots, monkeypatch):
+def test_the_list_and_an_opened_session_carry_the_accounts_home_dir(roots, monkeypatch,
+                                                                    tmp_path):
     seed(roots)
-    monkeypatch.setenv("HOME", "/home/alice")
+    home = str(tmp_path / "alice")
+    monkeypatch.setenv("HOME", home)
+    monkeypatch.setenv("USERPROFILE", home)  # what `~` reads on Windows
 
-    assert read("/api/list")["home"] == "/home/alice"
-    assert read("/api/session", f"harness=claude&session={sid(1)}")["home"] == "/home/alice"
+    assert read("/api/list")["home"] == home
+    assert read("/api/session", f"harness=claude&session={sid(1)}")["home"] == home
 
 
 def test_an_opened_session_carries_the_servers_today_as_the_list_does(roots):

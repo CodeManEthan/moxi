@@ -13973,7 +13973,7 @@ sessions	packages/sessions/tests/test_page_list.py	assert set(program) == {"shap
 sessions	packages/sessions/tests/test_page_list.py	assert set(rows(by_id)) >= {sid(2)} and rows(by_id)[sid(2)]["by_program"] is True	keep	set	set
 sessions	packages/sessions/tests/test_page_list.py	for key in ("folder", "started", "by_program", "name", "model", "activity",	keep	folder	folder
 sessions	packages/sessions/tests/test_page_list.py	for key in ("folder", "started", "name", "model", "activity", "prompt", "reply"):	keep	folder	folder
-sessions	packages/sessions/tests/test_page_list.py	monkeypatch.setenv("HOME", "/home/alice")	keep	HOME	HOME
+sessions	packages/sessions/tests/test_page_list.py	monkeypatch.setenv("HOME", home)	keep	HOME	HOME
 sessions	packages/sessions/tests/test_page_list.py	opencode.user("Do the thing.", at=now - 5 * HOUR)	keep	at	at
 sessions	packages/sessions/tests/test_page_list.py	return {"claude": claude_home / "projects", "codex": codex_home / "sessions",	keep	sessions	sessions
 sessions	packages/sessions/tests/test_page_list.py	test_the_filters_narrow_the_list_and_keep_the_counts_exact	name	by_folder	by_work_dir
