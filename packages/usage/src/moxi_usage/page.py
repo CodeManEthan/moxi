@@ -6,8 +6,9 @@
                         started, its period's readings, and the sessions it was used by
     GET  /api/daily     tokens and cost by day or month and model (`by=day|month`)
     GET  /api/sessions  tokens and cost by session, dearest first or by `sort` and
-                        `order`: the `top` after `skip`, how many there are and how many
-                        come after, each with its context and what names it
+                        `order`, those `q` finds when it is given: the `top` after
+                        `skip`, how many there are and how many come after, each with its
+                        context and what names it
     GET  /api/session   one session by agent and model (`session=ID`), with its context
                         and what names it
     GET  /api/projects  tokens and cost by project, or by `cwd` where there is none; by
@@ -33,8 +34,9 @@ poller pulls and publishes the `limits` topic. `/api/window` reads the readings 
 only when it exists, and creates, prunes and pulls nothing. `/api/restart-point` reads
 the measure's file and the model table and writes nothing. The one act starts a pass.
 
-A report route takes the filters `since` and `until` (`YYYY-MM-DD`, both days included),
-`harness`, `project`, `folder` (a folder's whole path: the files
+A report route takes the filters `since` and `until`, each a date (`YYYY-MM-DD`, both days
+included) or a time (ISO 8601 with its offset, `since` included and `until` excluded, so
+`since=<opened>&until=<resets_at>` is one window's period), `harness`, `project`, `folder` (a folder's whole path: the files
 whose `cwd` it is, whatever project key they carry), `model` and `utc`; `project` and
 `folder` each take one key or several, one to a line, and keep the files any of them
 matches. Days are cut in
@@ -86,10 +88,14 @@ USED_MAX = 10
 TOP_MAX = 500
 TOP_DEFAULT = 200
 #: What `/api/sessions` sorts by: a sum of the row, `started` (its first request), `active`
-#: (its first request to its last), `turns`, `subagent_share` or `project` (its project
-#: key, else its `cwd`).
+#: (its first request to its last), `turns`, `subagent_share`, `project` (its project
+#: key, else its `cwd`) or `context` (the whole prompt of its newest request).
 SESSION_SORTS = ("cost", "tokens", "requests", "fresh_input", "cache_write", "cache_read",
-                 "output", "started", "active", "turns", "subagent_share", "project")
+                 "output", "started", "active", "turns", "subagent_share", "project",
+                 "context")
+#: The shortest and the longest text `/api/sessions` finds sessions by (`q`).
+FIND_MIN_CHARS = 2
+FIND_MAX_CHARS = 200
 
 _TEXT = lb.Out("string")
 _MAYBE = lb.Out("string", nullable=True)
@@ -112,14 +118,15 @@ def _named(value: lb.Out) -> lb.Out:
 
 # --- query keys --------------------------------------------------------------------------
 
-_DATE = lb.Field("string", required=False, max=10)
+#: A date (`YYYY-MM-DD`) or a time (ISO 8601 with its offset).
+_BOUND = lb.Field("string", required=False, max=40)
 _ANY = lb.Field("string", required=False, max=4096)
 #: Several project keys or folders, one to a line.
 _PLACES = lb.Field("string", required=False, max=16384)
 #: The filters of every report route but `status` and `cost`.
 FILTERS = {
-    "since": _DATE,
-    "until": _DATE,
+    "since": _BOUND,
+    "until": _BOUND,
     "harness": lb.Field("enum", required=False, values=HARNESSES),
     "project": _PLACES,
     "folder": _PLACES,
@@ -229,8 +236,8 @@ SESSION_ROW = {
     "context": CONTEXT,
     **ROW_SUMS,
 }
-#: `rows` is `[skip, skip + top)` of the sessions in order; `count` is all of them and
-#: `more` those after the rows sent.
+#: `rows` is `[skip, skip + top)` of the sessions in order; `count` is all of them (all
+#: `q` finds, when it is given) and `more` those after the rows sent.
 SESSIONS = _report(SESSION_ROW, top=_INT, skip=_INT, count=_INT, more=_INT)
 
 #: One agent and model of a session: `agent` is `main` for the main file, else the
@@ -572,6 +579,7 @@ PAGE = lb.Page(
                         "skip": lb.Field("int", required=False),
                         "sort": lb.Field("enum", required=False, values=SESSION_SORTS),
                         "order": lb.Field("enum", required=False, values=("asc", "desc")),
+                        "q": lb.Field("string", required=False, max=FIND_MAX_CHARS),
                         **FILTERS},
                  returns=SESSIONS),
         lb.Route("/api/session", "read", "moxi_usage.pagehandlers:session",
@@ -612,7 +620,8 @@ PAGE = lb.Page(
     assets="web",
 )
 
-__all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "GROUP", "HARNESSES", "INDEX",
+__all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "FIND_MAX_CHARS",
+           "FIND_MIN_CHARS", "GROUP", "HARNESSES", "INDEX",
            "INDEX_TOPIC", "LANE", "LIMITS", "LIMIT_HARNESSES", "MODELS", "MODEL_ROW",
            "OPENED_WINDOW", "OVERRIDE", "PAGE",
            "PERIOD_ROW", "PRICES", "PROJECTS", "PROJECT_ROW", "PROVENANCE", "RATE",

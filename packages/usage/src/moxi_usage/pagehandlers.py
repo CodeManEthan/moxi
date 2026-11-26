@@ -3,13 +3,15 @@
 **Reads.** Each read is a plain `def`, run on one of the page server's worker threads,
 and thin over `moxi_usage.api`: it calls `limits()` or `report()`, takes `as_dict()`, and
 cuts the answer to its route's declared shape. It runs no SQL of its own; a session's
-context comes from `moxi_usage.reports.session_contexts`, one read per session sent, and
+context comes from `moxi_usage.reports.session_contexts`, one read per session sent (per
+session of the range when `/api/sessions` sorts by context), and
 one opened window from `moxi_usage.limits.window`, which writes nothing. The restart
 point is `threshold()`'s first mark for a model's main sessions.
 
 **Names.** An answer that names sessions asks the sessions module what names them, once,
-for the sessions it sends: `session_facts` of sessions' interface 5, over the roots this
-process lists. A session it holds takes its name, folder and start from there. One whose
+for the sessions it sends (for every session of the range when `/api/sessions` finds by
+`q`): `session_facts` of sessions' interface 5, in chunks of `FACTS_MAX`, over the roots
+this process lists. A session it holds takes its name, folder and start from there. One whose
 record is gone keeps its figures and takes the folder and the first request's time the
 index holds. When the sessions module cannot be asked, or the call raises, the failure
 is logged once per class, every session of that answer has a null name, start and
@@ -66,7 +68,7 @@ from moxi import aio, modules
 from . import api, reports, store
 from . import limits as plan
 from .limits import dollars
-from .page import HARNESSES, TOP_DEFAULT, USED_MAX, WINDOW
+from .page import FIND_MIN_CHARS, HARNESSES, TOP_DEFAULT, USED_MAX, WINDOW
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
@@ -78,6 +80,8 @@ PERIOD = 60.0
 TOPICS = ("limits", "index")
 #: The days `/api/cost` covers: today and the six before it.
 COST_DAYS = 7
+#: The most `(harness, session)` pairs one call of sessions' `session_facts` takes.
+FACTS_MAX = 200
 
 log = logging.getLogger("moxi.usage.page")
 
@@ -187,14 +191,27 @@ def _places(value: Any) -> list[str] | None:
     return [key for key in value.split("\n") if key] or None
 
 
-def _day(value: Any) -> str | None:
-    # A day the page sends; an empty one leaves that end open.
-    return value or None
+def _bound(value: Any) -> str | None:
+    """A `since` or `until` the page sends: a date, which the report cuts in its zone, or
+    a time, which names its own offset; an empty one leaves that end open. A time with no
+    offset is refused: the zone it would be read in is the page server's, which the page
+    cannot see."""
+    if not value or len(value) <= 10:
+        return value or None
+    try:
+        moment = dt.datetime.fromisoformat(value)
+    except ValueError:
+        raise lb.Refused(f"{value!r} is not a date (YYYY-MM-DD) or a time (ISO 8601 with "
+                         "its offset)") from None
+    if moment.tzinfo is None:
+        raise lb.Refused(f"{value!r} is a time with no offset; give one, as in "
+                         "2026-10-01T09:00:00+02:00")
+    return value
 
 
 def _read(kind: str, query: Mapping[str, Any], **given: Any) -> dict[str, Any]:
     """`report(kind)` over the index as it is, with the route's filters, as a dict."""
-    args = {"since": _day(query.get("since")), "until": _day(query.get("until")),
+    args = {"since": _bound(query.get("since")), "until": _bound(query.get("until")),
             "harness": query.get("harness"), "project": _places(query.get("project")),
             "work_dir": _places(query.get("folder")), "model": query.get("model"),
             "tz": "UTC" if query.get("utc") else None}
@@ -237,8 +254,38 @@ def _origins(keys: list[tuple[str | None, str]]) -> dict[Any, dict[str, Any] | N
         raise lb.Refused(str(exc)) from None
 
 
+_Named = tuple[dict[_Key, Mapping[str, Any]], set[str]]
+
+
+def _names(keys: list[_Key]) -> _Named:
+    """What the sessions module says of `keys`, asked in chunks of `FACTS_MAX`: the item
+    of each pair it holds, and the harnesses whose roots it listed whole. Nothing is asked
+    for no keys. When a call raises, which is logged once per class, nothing is answered
+    for any pair and no harness was listed whole."""
+    items: dict[_Key, Mapping[str, Any]] = {}
+    unlisted: set[str] = set()
+    if not keys:
+        return items, set()
+    try:
+        for n in range(0, len(keys), FACTS_MAX):
+            answer = _session_facts(keys[n:n + FACTS_MAX])
+            unlisted |= {root["harness"] for root in answer["roots"]}
+            for item in answer["sessions"]:
+                items.setdefault((item["harness"], item["session"]), item)
+    except Exception as exc:
+        _log_once(exc, "the sessions of an answer could not be named")
+        return {}, set()
+    return items, set(HARNESSES) - unlisted
+
+
+def _name_keys(pairs: Iterable[_Key]) -> list[_Key]:
+    """The pairs the sessions module can be asked of, each once, in order."""
+    return list(dict.fromkeys((harness, sid) for harness, sid in pairs
+                              if sid is not None and harness in HARNESSES))
+
+
 def _refs(pairs: Iterable[_Key], *, work_dirs: Iterable[_Key] = (),
-          ) -> Callable[..., dict[str, Any]]:
+          named: _Named | None = None) -> Callable[..., dict[str, Any]]:
     """What names the sessions of one answer: a function giving the reference of one
     `(harness, session id)` of `pairs`, with the `cwd` the index gave its row.
 
@@ -250,21 +297,11 @@ def _refs(pairs: Iterable[_Key], *, work_dirs: Iterable[_Key] = (),
     name and start: one of a harness whose root was not listed whole, one with no
     session id, and every pair when the call raises, which is logged once per class.
     A folder the sessions module did not give is the row's `cwd`; `work_dirs` names the
-    pairs that come with no `cwd`, whose folder the index is asked for."""
-    keys = list(dict.fromkeys((harness, sid) for harness, sid in pairs
-                              if sid is not None and harness in HARNESSES))
-    items: dict[_Key, Mapping[str, Any]] = {}
-    looked: set[str] = set()
-    if keys:
-        try:
-            answer = _session_facts(keys)
-            unlisted = {root["harness"] for root in answer["roots"]}
-            for item in answer["sessions"]:
-                items.setdefault((item["harness"], item["session"]), item)
-            looked = set(HARNESSES) - unlisted
-        except Exception as exc:
-            _log_once(exc, "the sessions of an answer could not be named")
-            items, looked = {}, set()
+    pairs that come with no `cwd`, whose folder the index is asked for. `named` is what
+    the sessions module already said of these pairs and maybe more (`_names`), so it is
+    not asked again."""
+    keys = _name_keys(pairs)
+    items, looked = _names(keys) if named is None else named
     gone = {key for key in keys if key not in items and key[0] in looked}
     origins = _origins(sorted(gone | (set(work_dirs) & set(keys))))
 
@@ -330,6 +367,8 @@ def _sort_value(row: Mapping[str, Any], sort: str) -> Any:
         return None if first is None or last is None else last - first
     if sort == "project":
         return row["project"] or row["cwd"]
+    if sort == "context":
+        return None if row["context"] is None else row["context"]["tokens"]
     return row[sort]
 
 
@@ -356,17 +395,56 @@ def _contexts(keys: list[tuple[str | None, str]]) -> dict[tuple[str | None, str]
         raise lb.Refused(str(exc)) from None
 
 
+def _put_contexts(rows: list[dict[str, Any]]) -> None:
+    """Sets each row's `context`, read in one index connection, one read per row with a
+    session id."""
+    found = _contexts([(row["harness"], row["session_id"]) for row in rows
+                       if row["session_id"] is not None])
+    for row in rows:
+        row["context"] = _context(found.get((row["harness"], row["session_id"])))
+
+
+def _finds(row: Mapping[str, Any], needle: str, items: Mapping[_Key, Any]) -> bool:
+    """Whether the session's typed name, its folder or its project key holds `needle`
+    (already casefolded), whatever the case; the folder and the key are the index's."""
+    item = items.get((row["harness"], row["session_id"])) or {}
+    name = item.get("name")
+    texts = (row["cwd"], row["project"], name if isinstance(name, str) else None)
+    return any(needle in text.casefold() for text in texts if text)
+
+
+def _total(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The sums of some sessions' rows, as a report sums its total: the cost of what
+    could be priced, null when none of it could; complete when every row is."""
+    out: dict[str, Any] = {name: sum(row[name] for row in rows) for name in _SUM_NAMES}
+    costs = [row["cost"] for row in rows if row["cost"] is not None]
+    out["cost"] = sum(costs) if costs or not out["unpriced_tokens"] else None
+    out["complete"] = all(row["complete"] for row in rows)
+    paid = [row["harness_cost"] for row in rows if row["harness_cost"] is not None]
+    out["harness_cost"] = sum(paid) if paid else None
+    out["unknown"] = [] if out["cost"] is not None else ["cost"]
+    return out
+
+
 def sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the sessions by cost, the dearest first, or, with `sort`
     (`SESSION_SORTS`), by that value, the most first unless `order` is `asc`; a row with
-    no value (an unpriced cost) last either way, and rows of one value by session id,
-    then harness, either way. `rows` is `top` of them (200 unless asked, at most 500)
-    after the first `skip` (none unless asked); `count` is how many there are and `more`
-    how many come after the rows sent. `skip` is a place in the order as the index stood
-    at this call, so a pass between two calls can move a row. Each row sent carries its
-    session's `context`, read once per row, and what names the session, asked of the
-    sessions module once for all the rows sent; a row with no session id has no context
-    and is named by its folder alone."""
+    no value (an unpriced cost, no context) last either way, and rows of one value by
+    session id, then harness, either way. `rows` is `top` of them (200 unless asked, at
+    most 500) after the first `skip` (none unless asked); `count` is how many there are
+    and `more` how many come after the rows sent. `skip` is a place in the order as the
+    index stood at this call, so a pass between two calls can move a row. Each row sent
+    carries its session's `context` and what names the session, asked of the sessions
+    module for all the rows sent at once; a row with no session id has no context and is
+    named by its folder alone.
+
+    `q` (2 to 200 characters) keeps the sessions whose typed name, folder or project key
+    holds it, whatever the case; the total, the unpriced models and the rules are then
+    those of the sessions it keeps, and `filters` names it. It and the `context` sort
+    need every session of the range, not only the rows sent, so each reads them once per
+    answer: `q` asks the sessions module for every session's name, in chunks of
+    `FACTS_MAX`, and the rows sent are named from that answer; the `context` sort reads
+    every session's context in one index connection, and the rows sent keep it."""
     top, skip = call.query.get("top"), call.query.get("skip")
     top = TOP_DEFAULT if top is None else top
     skip = 0 if skip is None else skip
@@ -374,17 +452,35 @@ def sessions(call: Any) -> dict[str, Any]:
         raise lb.Refused("top is a number of sessions, 1 or more")
     if skip < 0:
         raise lb.Refused("skip is a number of sessions, 0 or more")
+    find = call.query.get("q")
+    if find is not None:
+        find = find.strip()
+        if len(find) < FIND_MIN_CHARS:
+            raise lb.Refused(f"find sessions with {FIND_MIN_CHARS} characters or more")
     answer = _read("sessions", call.query)
-    rows = _sorted([_session_row(row) for row in answer["rows"]],
-                   call.query.get("sort") or "cost", call.query.get("order") or "desc")
+    rows = [_session_row(row) for row in answer["rows"]]
+    named = None
+    if find is not None:
+        named = _names(_name_keys((row["harness"], row["session_id"]) for row in rows))
+        needle = find.casefold()
+        rows = [row for row in rows if _finds(row, needle, named[0])]
+    sort = call.query.get("sort") or "cost"
+    if sort == "context":
+        _put_contexts(rows)
+    rows = _sorted(rows, sort, call.query.get("order") or "desc")
     sent = rows[skip:skip + top]
-    found = _contexts([(row["harness"], row["session_id"]) for row in sent
-                       if row["session_id"] is not None])
-    ref = _refs((row["harness"], row["session_id"]) for row in sent)
+    if sort != "context":
+        _put_contexts(sent)
+    ref = _refs(((row["harness"], row["session_id"]) for row in sent), named=named)
     for row in sent:
-        row["context"] = _context(found.get((row["harness"], row["session_id"])))
         row.update(ref(row["harness"], row["session_id"], row["cwd"]))
-    return {**_report(answer, sent), "top": top, "skip": skip, "count": len(rows),
+    out = _report(answer, sent)
+    if find is not None:
+        out["total"] = _total(rows)
+        out["filters"].append({"name": "q", "value": find})
+        out["unpriced_models"] = sorted({name for row in rows for name in row["unpriced_models"]})
+        out["rules"] = sorted({name for row in rows for name in row["rules"]})
+    return {**out, "top": top, "skip": skip, "count": len(rows),
             "more": max(0, len(rows) - skip - len(sent))}
 
 
@@ -1035,7 +1131,7 @@ async def events(call: Any) -> Any:
     return call.stream(feed.topics)
 
 
-__all__ = ["COST_DAYS", "MATCHES_MAX", "PERIOD", "PRICES_MAX", "TOPICS", "cost", "daily",
+__all__ = ["COST_DAYS", "FACTS_MAX", "MATCHES_MAX", "PERIOD", "PRICES_MAX", "TOPICS", "cost", "daily",
            "events", "gather_limits", "limits", "models", "prices", "projects", "requests",
            "restart_point", "session", "sessions", "start_pass", "status", "terms",
            "window"]

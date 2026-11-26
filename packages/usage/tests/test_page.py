@@ -257,7 +257,7 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
         "/api/limits": ("read", set(), False),
         "/api/window": ("read", {"harness", "limit_id", "minutes"}, False),
         "/api/daily": ("read", {"by", *FILTERS}, False),
-        "/api/sessions": ("read", {"top", "skip", "sort", "order", *FILTERS}, False),
+        "/api/sessions": ("read", {"top", "skip", "sort", "order", "q", *FILTERS}, False),
         "/api/session": ("read", {"session", *FILTERS}, False),
         "/api/projects": ("read", {"by", *FILTERS}, False),
         "/api/models": ("read", FILTERS, False),
