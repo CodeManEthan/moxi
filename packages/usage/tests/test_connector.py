@@ -6,7 +6,9 @@ the real stores."""
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -365,3 +367,199 @@ def test_a_daily_read_that_raises_gives_read_failed(env, monkeypatch, caplog):
     today = answer.today_part(env, NOW)
     assert today["index"]["state"] == "read-failed" and today["cost_usd"] is None
     assert "could not be read" in caplog.text
+
+
+# --- the whole answer and its text ----------------------------------------------------
+
+jsonschema = pytest.importorskip("jsonschema")
+
+EXAMPLE_TEXT = """\
+Usage on this machine, from Moxi usage's records. Times are UTC+02:00.
+Claude, read 1 min ago: 5-hour 38% used, resets 18:05, in 1 h 45 min. Weekly 64% used, \
+resets Fri 15 May 11:00, in 2 d 18 h 40 min. Use since that reading, this chat's \
+included, isn't counted.
+Codex, read 11 h 10 min ago, so it may be behind: 5-hour has reset since, at 09:40, and \
+hasn't been read since. Weekly 22% used, resets Sat 16 May 13:00, in 3 d 20 h 40 min.
+Today, 12 May: about $23.41 at API prices, an estimate. The index was brought up to date \
+just now."""
+
+
+def test_the_worked_example_validates_and_reads_as_the_design_gives_it(env):
+    example_readings()
+    example_index()
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    value = found.structured
+    assert value["now"] == "2026-05-12T14:20:00Z" and value["limits_off"] is None
+    assert len(value["limits"]) == 4 and found.rows == 4
+    assert (value["today"]["cost_usd"], value["today"]["requests"]) == (23.41, 1812)
+    assert "sessions" not in value
+    assert found.text == EXAMPLE_TEXT
+    assert found.index_pass == "not-needed"
+
+
+def test_an_empty_home_gets_a_plain_answer(env):
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    assert found.text.splitlines()[1:] == [
+        "Claude: no 5-hour reading in the last 8 days. No weekly reading in the last 8 "
+        "days.",
+        "Codex: no 5-hour reading in the last 8 days. No weekly reading in the last 8 "
+        "days.",
+        "Today, 12 May: usage has no token index yet, so there's no cost figure. moxi "
+        "usage index builds it."]
+
+
+def test_without_turns_the_text_says_where_claudes_limits_come_from(env, turns):
+    turns.available = False
+    text = answer.build(env, now=NOW).text
+    assert ("Claude's limits are read through Moxi's turns module, which isn't installed "
+            "here.") in text
+
+
+@pytest.mark.parametrize("used, reset, said", [
+    (40.0, None, "5-hour has reset; its newest reading gives no new reset time yet."),
+    (None, 3600, "5-hour has no percent in its reading; it resets at 17:20."),
+    (None, None, "5-hour has no percent in its reading."),
+])
+def test_each_rows_case_has_its_sentence(env, used, reset, said):
+    put(codex(used, 300, None if reset is None else NOW + reset, NOW - 30))
+    assert f"Codex, read just now: {said}" in answer.build(env, now=NOW, tz=PLUS_2).text
+
+
+def test_a_fill_before_the_reset_is_said(env):
+    reset = NOW + 7200
+    put(codex(40.0, 300, reset, NOW - 1200), codex(60.0, 300, reset, NOW - 600),
+        codex(80.0, 300, reset, NOW - 1))
+    assert ", in 2 h; fills at this rate at 16:" in answer.build(
+        env, now=NOW, tz=PLUS_2).text
+
+
+def test_another_limit_is_named_by_its_id_and_a_row_read_apart_says_its_age(env):
+    put(claude(38.0, 300, NOW + 3600, NOW - 30),
+        claude(71.9, 10080, NOW + 86400, NOW - 3000, limit_id="opus"))
+    text = answer.build(env, now=NOW, tz=PLUS_2).text
+    assert ("Weekly opus 71% used, resets Wed 13 May 16:20, in 1 d (read 50 min ago, so "
+            "it may be behind).") in text
+
+
+@pytest.mark.parametrize("state, said", [
+    ("old-version", "usage's index is from an older usage. moxi usage index brings it up."),
+    ("too-new", "usage's index was written by a newer usage than the one serving this "
+                "tool."),
+])
+def test_an_index_another_usage_wrote_is_said(env, state, said):
+    index_rows([request("r1", NOW - 60)])
+    conn = store.open_index()
+    conn.execute(f"PRAGMA user_version = "
+                 f"{store.INDEX_VERSION - 1 if state == 'old-version' else 999}")
+    conn.close()
+    assert f"Today, 12 May: {said}" in answer.build(env, now=NOW, tz=PLUS_2).text
+
+
+def test_a_readings_store_too_new_is_said(env):
+    conn = readings.open_store()
+    conn.execute("PRAGMA user_version = 999")
+    conn.close()
+    found = answer.build(env, now=NOW)
+    assert found.structured["limits"] is None and found.rows == 0
+    assert ("usage's readings were written by a newer usage than the one serving this "
+            "tool.") in found.text
+
+
+def test_an_old_index_and_nothing_today_are_said(env):
+    index_rows([request("old", NOW - 3 * 86400)], last_pass=NOW - 11100)
+    assert ("Today, 12 May: nothing has been used. The index was last brought up to date "
+            "3 h 5 min ago, so today's figure may be short.") in answer.build(
+        env, now=NOW, tz=PLUS_2).text
+
+
+def test_an_incomplete_day_says_at_least(env):
+    index_rows([request("r1", NOW - 60, input_tokens=2_000_000),
+                request("r2", NOW - 30, model="no-such-model")])
+    assert "at least $2.00 at API prices" in answer.build(env, now=NOW).text
+
+
+def test_a_config_error_is_raised_before_anything_is_read(env, monkeypatch):
+    write_config("limits = [unclosed")
+    monkeypatch.setattr(answer, "limits_part", lambda *a: pytest.fail("read"))
+    with pytest.raises(ConfigError):
+        answer.build(env, now=NOW)
+
+
+def test_the_texts_times_follow_the_zone_handed_in_and_the_value_stays_utc(env):
+    example_readings()
+    example_index()
+    plus = answer.build(env, now=NOW, tz=PLUS_2)
+    utc = answer.build(env, now=NOW, tz=UTC)
+    assert plus.text.splitlines()[0].endswith("Times are UTC+02:00.")
+    assert utc.text.splitlines()[0].endswith("Times are UTC+00:00.")
+    assert "resets 18:05" in plus.text and "resets 16:05" in utc.text
+    assert "at 09:40" in plus.text and "at 07:40" in utc.text
+    assert plus.structured["limits"] == utc.structured["limits"]
+    for value in _strings(plus.structured):
+        if re.fullmatch(r"\d{4}-.*T.*", value):
+            assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)
+
+
+def test_the_machines_zone_is_named_by_default(env):
+    first = answer.build(env, now=NOW).text.splitlines()[0]
+    offset = answer.offset_text(dt.datetime.fromtimestamp(NOW).astimezone().utcoffset())
+    assert first.endswith(f"Times are this machine's, UTC{offset}.")
+
+
+# --- the strings rule -----------------------------------------------------------------
+
+#: What may never reach the answer: a home path, a project path, a session title, a
+#: model id and a made-up token.
+TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+PLANTED = ("/home/someone/private", "/srv/projects/acme-secret", "Fix the payroll leak",
+           "model-xyz-secret", TOKEN)
+FIXED = {"claude", "codex", "fresh", "reset", "unavailable", "5h", "7d", "other",
+         *answer.WHYS, *answer.INDEX_STATES, *answer.PASSES}
+PATTERNS = [re.compile(p) for p in (
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", r"\d{4}-\d{2}-\d{2}", r"[+-]\d{2}:\d{2}",
+    r"[a-z0-9_]{1,32}", r"\d+m")]
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, inner in value.items():
+            yield key
+            yield from _strings(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from _strings(inner)
+
+
+def test_no_text_from_records_reaches_the_answer(env, monkeypatch):
+    mixed = " ".join(PLANTED)
+    extra = json.dumps({"note": mixed, "balance": mixed})
+    put(claude(38.0, 300, NOW + 3600, NOW - 30, session_id=mixed, extra=extra),
+        codex(20.0, 300, NOW + 3600, NOW - 30, session_id=mixed, plan_type=mixed,
+              extra=extra),
+        codex(5.0, 10080, NOW + 86400, NOW - 30, limit_id=PLANTED[1], extra=extra),
+        codex(None, 10080, None, NOW - 30, limit_id="spend", plan_type=mixed))
+    index_rows([request("r1", NOW - 60, model=PLANTED[3]),
+                request("r2", NOW - 50, model="m-flat")],
+               path=f"{PLANTED[0]}/{TOKEN}.jsonl", session_id=mixed, cwd=PLANTED[1],
+               title=mixed, project=mixed)
+    real = limits._read_rollout
+
+    def listing_fails(*a, **kw):
+        return [*real(*a, **kw),
+                f"the Codex rollouts under {PLANTED[0]}/.codex can't be listed: {TOKEN}"]
+
+    monkeypatch.setattr(limits, "_read_rollout", listing_fails)
+    found = answer.build(env, now=NOW)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    whole = found.text + json.dumps(found.structured)
+    for planted in PLANTED:
+        assert planted not in whole
+    for piece in ("someone", "acme", "payroll", "xyz", TOKEN[:8]):
+        assert piece not in whole
+    for value in _strings(found.structured):
+        assert value in FIXED or value in answer.OUTPUT["properties"] or any(
+            p.fullmatch(value) for p in PATTERNS), value
