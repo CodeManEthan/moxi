@@ -923,6 +923,84 @@ def _head(ran: Ran) -> str:
     return f"exported {ran.name}: {ran.files} files, {len(ran.left_out)} left out, {tail}"
 
 
+# -- the rows as a reader sees them -----------------------------------------------------
+
+@dataclass(frozen=True)
+class Export:
+    """One row as a reader sees it. `folder` is relative to the notes root (a projects
+    row's as projects gives it now, or as set when it can't be found); `remote` the
+    clone's `origin` URL with any credentials taken out; `repo` its GitHub `owner/name`;
+    `url` the HTTPS URL a session clones an own-server export from; `made` the last
+    pushed export's time; `problem` what is wrong with the row, or None."""
+
+    name: str
+    folder: str
+    clone: str
+    remote: str | None
+    repo: str | None
+    url: str | None
+    include_binaries: bool
+    exclude: tuple[str, ...]
+    listed: bool
+    made: str | None
+    problem: str | None
+
+    def as_dict(self) -> dict:
+        out = dict(self.__dict__)
+        out["exclude"] = list(self.exclude)
+        return out
+
+
+def describe(row, places) -> Export:
+    """`row` (an `exports.Row`) as an `Export`. Never raises for the row's own faults."""
+    problem = row.problem
+    folder = row.folder
+    folder_abs, why = exports.folder_of(row, places) if not problem else (None, None)
+    if folder_abs is not None:
+        folder = exports.relative(folder_abs, places) or str(folder_abs)
+    elif why and not problem:
+        problem = why
+    origin = origin_url(row.clone) if row.clone else None
+    return Export(name=row.name, folder=folder, clone=row.clone,
+                  remote=strip_credentials(origin) if origin else None,
+                  repo=github_repo(origin), url=session_url(row, origin),
+                  include_binaries=exports.takes_binaries(row, places.settings),
+                  exclude=tuple(row.exclude), listed=row.listed,
+                  made=export_state.read(row.name)["made"], problem=problem)
+
+
+def remote_label(remote: str | None) -> str:
+    """A remote as `list` shows it: GitHub's `owner/name`, else the host, else the path."""
+    if not remote:
+        return "no origin"
+    repo = github_repo(remote)
+    if repo:
+        return repo
+    found = re.match(r"^[a-z][a-z0-9+.-]*://(?:[^@/]+@)?([^/:]+)", remote)
+    if found:
+        return found.group(1)
+    found = re.match(r"^(?:[^@/]+@)?([^/:]+):", remote)
+    if found and len(found.group(1)) > 1:
+        return found.group(1)
+    return remote
+
+
+def row_for(path, rows, places, *, override=None):
+    """The row whose folder is the notes directory notes gives for `path`, or None."""
+    from .resolve import notes_dir
+
+    found = notes_dir(path, override=override).dir
+    if found is None:
+        return None
+    for row in rows:
+        if row.problem:
+            continue
+        folder_abs, _ = exports.folder_of(row, places)
+        if folder_abs is not None and resolve.same(folder_abs, found):
+            return row
+    return None
+
+
 def prepare(ctx):
     """The export's prepare step for a `moxi_repo` `PrepareContext` of the spec
     `notes/export.<name>`; a `Prepared`. It refuses the pass when it can judge nothing:
@@ -1009,4 +1087,5 @@ __all__ = ["MARKER", "FORMAT", "NOTES", "UNWRITABLE", "BINARY", "SYMLINK", "SUBM
            "github_repo", "strip_credentials", "origin_url", "session_url", "glob_regex",
            "unwritable", "windows_refuses", "ignores_case", "list_tree", "other_folders",
            "SPEC_PREFIX", "PREPARE", "COMMIT_WAIT_S", "STATES", "Ran", "export_spec",
-           "exit_code", "remote_name", "run", "prepare"]
+           "exit_code", "remote_name", "run", "prepare", "Export", "describe",
+           "remote_label", "row_for"]
