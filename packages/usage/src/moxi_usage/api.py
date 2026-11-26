@@ -7,7 +7,7 @@ usage with `interface=2`, so an older usage refuses it and does not answer witho
 Interface 3 is interface 2 plus the stop, marked below: the names of its two stamps,
 `cost_multiple`, and `threshold` at a multiple `<k>x`. A caller that stamps a stop loads
 usage with `interface=3`. Interface 4 is interface 3 plus the reads usage's page makes of
-a window and a session, marked below: `readings` and `per_percent`. A caller that reads one loads usage with
+a window and a session, marked below: `readings`, `per_percent` and `periods`. A caller that reads one loads usage with
 `interface=4`.
 
 Model facts (`moxi_usage.models`):
@@ -56,6 +56,15 @@ Spend against a window (`moxi_usage.spend`):
   harness's main limit, and with an index to read; elsewhere every figure is None and the
   reasons say why. The plan's percent counts the whole account and the index this
   machine alone, and the answer says so. None where `readings` answers None.
+* Under interface 4, `periods(harness, limit_id, minutes, *, count=13, now=None,
+  env=None)`: the last `count` (1 to 53) periods of one window, the current first, cut at
+  its start and stepped back by its duration, as `Periods`: each harness's cost, output
+  and requests in each period, whole and up to the same elapsed point as the current
+  one, so an earlier window compares like with like with this one so far; the last
+  percent the store holds of each; each harness's median over the closed periods
+  (`usual`, which needs three); and `projected`, true when a period ended before the
+  window's oldest stored reading. None where `readings` answers None and when the
+  window's start is unknown; ValueError for a `count` outside 1 to 53.
 
 Context (`moxi_usage.context`):
 
@@ -140,7 +149,7 @@ _HOMES: dict[str, str] = {
                     "limits"),
     **dict.fromkeys(("report", "Report", "ReportError", "KINDS"), "reports"),
     **dict.fromkeys(("context", "Context"), "context"),
-    **dict.fromkeys(("per_percent", "PerPercent"), "spend"),
+    **dict.fromkeys(("per_percent", "PerPercent", "periods", "Periods"), "spend"),
     **dict.fromkeys(("restart_point", "RestartPoint"), "measure"),
     **dict.fromkeys(("threshold", "Threshold", "stamp", "MARKS"), "thresholds"),
     **dict.fromkeys(("mark", "MarkState", "PurposeState"), "marks"),

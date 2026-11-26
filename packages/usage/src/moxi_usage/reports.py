@@ -25,7 +25,8 @@ tz)` that returns a `Report`:
   version. It counts no tokens, so the sections below are about the others.
 
 Beside the reports, `session_context` and `session_contexts` read how full a session's
-context was at its newest request, one session at a time.
+context was at its newest request, one session at a time, and `harness_sums` sums each
+harness's requests over several spans of time in one connection.
 
 **What a report reads.** Only the requests that hold their key's claim (`won = 1`), joined
 to their files, through the `requests_won_ts` index for a time range (the `session`
@@ -885,6 +886,38 @@ def session_contexts(keys: Iterable[tuple[str | None, str]], *,
         for harness, session_id in wanted:
             out[harness, session_id] = session_context(conn, harness, session_id,
                                                        table=current)
+    finally:
+        conn.close()
+    return out
+
+
+def harness_sums(spans: Iterable[tuple[float, float]], *,
+                 env: Mapping[str, str] | None = None, table: Table | None = None,
+                 ) -> list[dict[str, dict[str, Any]]] | None:
+    """Each harness's claimed requests in each span `(since, until)` of epoch seconds,
+    `since` included and `until` excluded, from the index as it is, in one connection:
+    one dict per span, by harness (every one of `HARNESSES`, with nothing in it summed to
+    0), each a report row's sums with `cost` and `complete` (`as_dict()` form: an unknown
+    cost is left out and named in `unknown`). None when there is no index at this
+    usage's version; raises `moxi.store.StoreTooNew` for one a newer usage wrote."""
+    from . import store
+
+    wanted = list(spans)
+    if not readable(env):
+        return None
+    current = _table(table)
+    conn = store.connect(env=env, create=False)
+    try:
+        out = []
+        for since, until in wanted:
+            rows: dict[tuple, _Row] = {}
+            if until > since:
+                query = _query(since, until, None, None, None, None)
+                rows, _ = _fold(grouped(conn, query, {"harness": "f.harness"}, current),
+                                lambda k, e: (k["harness"],),
+                                lambda k, e: {"harness": k["harness"]})
+            out.append({name: _json((rows.get((name,)) or _Row({"harness": name})).done())
+                        for name in HARNESSES})
     finally:
         conn.close()
     return out

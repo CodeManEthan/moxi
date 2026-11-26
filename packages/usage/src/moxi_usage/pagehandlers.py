@@ -1042,6 +1042,24 @@ def per_percent(call: Any) -> dict[str, Any]:
     return found.as_dict()
 
 
+def periods(call: Any) -> dict[str, Any]:
+    """`GET /api/periods?harness=&limit_id=&minutes=&count=`: the last `count` periods of
+    one window (13 unless asked, 1 to 53), as `api.periods` answers them. Refused (422)
+    as `/api/readings` is, and for a window whose start is unknown."""
+    count = call.query.get("count")
+    count = 13 if count is None else count
+    if count < 1:
+        raise lb.Refused("count is a number of periods, 1 or more")
+    try:
+        found = api.periods(*_window_asked(call), count=count)
+    except _OWN_WORDS as exc:
+        raise lb.Refused(str(exc)) from None
+    if found is None:
+        raise lb.Refused("there is no fresh reading of this window, or when it opened is "
+                         "unknown")
+    return found.as_dict()
+
+
 # --- the restart point -----------------------------------------------------------------------
 
 def restart_point(call: Any) -> dict[str, Any]:
@@ -1164,6 +1182,6 @@ async def events(call: Any) -> Any:
 
 
 __all__ = ["COST_DAYS", "FACTS_MAX", "MATCHES_MAX", "PERIOD", "PRICES_MAX", "TOPICS", "cost",
-           "daily", "events", "gather_limits", "limits", "models", "per_percent", "prices",
-           "projects", "readings", "requests", "restart_point", "session", "sessions",
+           "daily", "events", "gather_limits", "limits", "models", "per_percent", "periods",
+           "prices", "projects", "readings", "requests", "restart_point", "session", "sessions",
            "start_pass", "status", "terms", "window"]

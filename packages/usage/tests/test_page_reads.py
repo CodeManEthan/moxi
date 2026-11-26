@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_usage import api, limits, models, readings, store
+from moxi_usage import api, limits, models, readings, spend, store
 from moxi_usage.readings import Reading
 
 from test_page import (T0, ask, fresh_handlers, get, many, names, ref, refs_of,  # noqa: F401
@@ -496,3 +496,94 @@ def test_per_percent_is_refused_as_readings_is_and_the_api_answers_the_route(cli
                                          limit_id=CLAUDE, minutes=str(WEEK))
     assert api.per_percent("codex", "codex", FIVE, now=NOW).as_dict() == get(
         "/api/per-percent", **CODEX)
+
+
+# --- a window's periods ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def stepped(clock, monkeypatch):
+    """A Codex five-hour window that opened three hours before NOW, with a reading of the
+    period before it, and Codex output in it and in the four before it: before and after
+    each earlier period's point three hours in, and a Claude request in the last one."""
+    monkeypatch.setattr(models, "table", lambda *a, **k: table())
+    put(five(20, 600), five(30, 300),
+        Reading("codex", "codex", FIVE, "primary", 50, NOW - 3 * HOUR, NOW - 4 * HOUR,
+                "rollout", "thread-1"))
+    codex_requests((2 * HOUR, 100_000), (7 * HOUR, 200_000), (4 * HOUR, 300_000),
+                   (12 * HOUR, 400_000), (17 * HOUR, 500_000))
+    conn = store.open_index()
+    try:
+        source(conn, "/p/claude.jsonl", [request("cl", NOW - 6 * HOUR, input_tokens=0,
+                                                 output=1_000_000)], session_id="claude-one")
+    finally:
+        conn.close()
+
+
+def by(found, harness="codex"):
+    return next(item for item in found if item["harness"] == harness)
+
+
+def test_periods_step_back_from_the_windows_start_the_current_first(stepped):
+    body = get("/api/periods", **CODEX, count="5")
+    assert [(p["opened"], p["resets_at"], p["open"]) for p in body["periods"]] == [
+        (limits.iso(NOW - (3 + 5 * k) * HOUR), limits.iso(NOW + (2 - 5 * k) * HOUR), k == 0)
+        for k in range(5)]
+    assert [by(p["by_harness"])["output"] for p in body["periods"]] == [
+        100_000, 500_000, 400_000, 500_000, 0]
+    assert by(body["periods"][1]["by_harness"], "claude")["output"] == 1_000_000
+    assert by(body["periods"][1]["by_harness"])["cost"] == pytest.approx(7.5)
+    assert [p["used_percent"] for p in body["periods"]] == [30.0, 50.0, None, None, None]
+    assert body["history_days"] == 8.0 and body["reason"] is None
+
+
+def test_each_earlier_period_is_summed_up_to_this_ones_elapsed_point(stepped):
+    body = get("/api/periods", **CODEX, count="5")
+    assert body["elapsed_s"] == 3 * HOUR
+    assert [by(p["to_elapsed"])["output"] for p in body["periods"]] == [
+        100_000, 200_000, 400_000, 500_000, 0]
+
+
+def test_usual_is_the_median_of_the_closed_periods_and_needs_three(stepped):
+    usual = by(get("/api/periods", **CODEX, count="5")["usual"])
+    assert usual == {"harness": "codex", "cost": pytest.approx(6.75),
+                     "output": pytest.approx(450_000),
+                     "cost_to_elapsed": pytest.approx(4.5),
+                     "output_to_elapsed": pytest.approx(300_000)}
+    assert get("/api/periods", **CODEX, count="3")["usual"] is None
+
+
+def test_a_period_before_the_oldest_reading_is_projected(stepped):
+    assert get("/api/periods", **CODEX, count="2")["projected"] is False
+    assert get("/api/periods", **CODEX, count="3")["projected"] is True
+    assert len(get("/api/periods", **CODEX)["periods"]) == 13
+
+
+def test_periods_of_a_per_model_cap_sum_nothing(clock):
+    put(Reading("codex", "codex_other", FIVE, "primary", 20, NOW + 2 * HOUR, NOW - 600,
+                "rollout", "thread-1"),
+        Reading("codex", "codex_other", FIVE, "primary", 10, NOW + 2 * HOUR, NOW - 1200,
+                "rollout", "thread-1"))
+    body = get("/api/periods", harness="codex", limit_id="codex_other", minutes=str(FIVE))
+    assert body["usual"] is None and body["reason"] == (
+        "spend is summed only against the harness's main limit")
+    assert all(p["by_harness"] is None and p["to_elapsed"] is None
+               for p in body["periods"])
+
+
+def test_periods_are_refused_with_no_start_or_a_count_out_of_range(stepped, clock):
+    from moxi_usage import page
+
+    assert "1 or more" in refused("/api/periods", **CODEX, count="0")
+    status, _ = ask_status("/api/periods", **CODEX, count="54")
+    assert status == 400
+    assert page.PERIODS_MAX == spend.PERIODS_MAX
+    with pytest.raises(ValueError, match="1 to 53"):
+        api.periods("codex", "codex", FIVE, count=54, now=NOW)
+    assert api.periods("codex", "codex", FIVE, count=4, now=NOW).as_dict() == get(
+        "/api/periods", **CODEX, count="4")
+
+
+def test_a_window_with_no_start_has_no_periods(clock):
+    put(five(0, 600))
+    assert "when it opened is unknown" in refused("/api/periods", **CODEX)

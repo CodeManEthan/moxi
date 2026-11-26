@@ -35,6 +35,16 @@ included, to its last, excluded, as a report's `since` and `until` cut them, so 
 share no request. A sum holding unpriced tokens is not `complete`, and its cost is at
 least what it shows; a rate resting on it is not complete either.
 
+`periods(harness, limit_id, minutes, *, count=13, now=None, env=None)` answers the last
+`count` periods of one window, the current one first, cut at its start (`opened`) and
+stepped back by the window's duration (`Periods`). Each period carries every harness's
+requests in it (`by_harness`) and up to the same elapsed point as the current period
+(`to_elapsed`), so an earlier window's cost compares like with like with this one's so
+far, and the last percent the store still holds of it. A period that ended before the
+window's oldest stored reading is `projected`: its cut is stepped back from today's and
+was not read. `usual` is each harness's median over the closed periods, which needs three. For a
+limit that is not the harness's main one, nothing is summed and `reason` says why.
+
 Nothing here writes: the readings store and the index are read as they are.
 """
 
@@ -50,6 +60,11 @@ from .readings import Reading
 
 #: The least rise, in points, that makes a climb.
 CLIMB_POINTS = 3.0
+#: How many periods `periods` answers unless asked, and the most it answers.
+PERIODS_DEFAULT = 13
+PERIODS_MAX = 53
+#: How many closed periods a usual figure needs.
+USUAL_MIN = 3
 #: What the figures measure, said in each answer.
 NOTE = ("the plan's percent counts the whole account (other machines and the apps) and the "
         "token index this machine's requests alone: this is what a point costs in this "
@@ -142,6 +157,63 @@ class PerPercent:
                 "note": NOTE}
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Period:
+    """One period of a window: its start and reset (epoch seconds), whether it is the
+    current one (`is_open`), each harness's sums over all of it (`by_harness`) and up to
+    the current period's elapsed point (`to_elapsed`), each by harness name and None where
+    spend is not summed, and the last percent the store holds of it, or None."""
+
+    opened: float
+    resets_at: float
+    is_open: bool
+    by_harness: Mapping[str, Mapping[str, Any]] | None
+    to_elapsed: Mapping[str, Mapping[str, Any]] | None
+    used_percent: float | None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"opened": plan.iso(self.opened), "resets_at": plan.iso(self.resets_at),
+                "open": self.is_open, "by_harness": _sums_list(self.by_harness),
+                "to_elapsed": _sums_list(self.to_elapsed),
+                "used_percent": self.used_percent}
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Periods:
+    """`periods()`'s answer (module doc): the periods, the current first; `elapsed_s`,
+    how far into the current period `now` is; `usual`, each harness's median cost and
+    output over the closed periods, whole and to the elapsed point (None with fewer than
+    `USUAL_MIN` closed periods, or where spend is not summed); `reason`, why nothing is
+    summed; `history_days`, the days of readings the store keeps; and `projected`, true
+    when a period ended before the window's oldest stored reading."""
+
+    now: float
+    harness: str
+    limit_id: str
+    window_minutes: int
+    elapsed_s: float
+    periods: tuple[Period, ...]
+    usual: Mapping[str, Mapping[str, float | None]] | None
+    reason: str | None
+    history_days: float
+    projected: bool
+
+    def as_dict(self) -> dict[str, Any]:
+        """JSON-ready, the answer of `/api/periods`: times as ISO 8601 UTC but `now`."""
+        return {"now": self.now, "harness": self.harness, "limit_id": self.limit_id,
+                "window_minutes": self.window_minutes, "elapsed_s": self.elapsed_s,
+                "periods": [found.as_dict() for found in self.periods],
+                "usual": None if self.usual is None else [
+                    {"harness": name, **values} for name, values in self.usual.items()],
+                "reason": self.reason, "history_days": self.history_days,
+                "projected": self.projected}
+
+
+def _sums_list(found: Mapping[str, Mapping[str, Any]] | None) -> list[dict[str, Any]] | None:
+    return None if found is None else [{"harness": name, **values}
+                                       for name, values in found.items()]
+
+
 # --- the reads ------------------------------------------------------------------------
 
 def per_percent(harness: str, limit_id: str, minutes: int, *, now: float | None = None,
@@ -194,6 +266,96 @@ def per_percent(harness: str, limit_id: str, minutes: int, *, now: float | None 
                       used_percent=used, observed_at=winner.observed_at, spent=spent,
                       typical=typical, typical_reason=typical_reason, low=low, high=high,
                       range_reason=range_reason, climbs=climbs, left=left, buys=buys)
+
+
+def periods(harness: str, limit_id: str, minutes: int, *, count: int = PERIODS_DEFAULT,
+            now: float | None = None, env: Mapping[str, str] | None = None,
+            ) -> Periods | None:
+    """The last `count` periods of one window (module doc). None where `per_percent`
+    answers None, and when the window's start is unknown, since no period can be cut
+    without it. Raises ValueError for a `count` outside 1 to `PERIODS_MAX`, and as
+    `per_percent` does."""
+    if isinstance(count, bool) or not isinstance(count, int) or not (
+            1 <= count <= PERIODS_MAX):
+        raise ValueError(f"count is a number of periods, 1 to {PERIODS_MAX}")
+    found = plan.current(harness, limit_id, minutes, now=now, env=env)
+    if found is None or found.row.opened is None:
+        return None
+    now, winner = found.now, found.last
+    duration = int(winner.window_minutes) * 60
+    opened = float(found.row.opened)
+    elapsed = min(now, float(winner.resets_at)) - opened
+    starts = [opened - k * duration for k in range(count)]
+    reason = None if limit_id == plan.MAIN_LIMIT[harness] else NOT_MAIN
+    whole = to_elapsed = None
+    if reason is None:
+        from . import reports
+
+        sums = reports.harness_sums(
+            [span for start in starts
+             for span in ((start, start + duration), (start, start + elapsed))], env=env)
+        if sums is None:
+            reason = NO_INDEX
+        else:
+            whole = [_cut(item) for item in sums[0::2]]
+            to_elapsed = [_cut(item) for item in sums[1::2]]
+    oldest = min(r.observed_at for r in found.found)
+    out = tuple(Period(opened=start, resets_at=start + duration, is_open=k == 0,
+                       by_harness=None if whole is None else whole[k],
+                       to_elapsed=None if to_elapsed is None else to_elapsed[k],
+                       used_percent=_last_percent(found.found, start + duration, duration))
+                for k, start in enumerate(starts))
+    usual = None if whole is None else _usual(whole[1:], to_elapsed[1:])
+    return Periods(now=now, harness=harness, limit_id=limit_id,
+                   window_minutes=int(winner.window_minutes), elapsed_s=elapsed,
+                   periods=out, usual=usual, reason=reason,
+                   history_days=found.history_days,
+                   projected=any(start + duration <= oldest for start in starts))
+
+
+def _cut(by: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Each harness's sums as a period carries them: cost (None when unknown), output,
+    requests and complete."""
+    return {name: {"cost": float(row["cost"]) if _number(row.get("cost")) else None,
+                   "output": int(row.get("output") or 0),
+                   "requests": int(row.get("requests") or 0),
+                   "complete": bool(row.get("complete", True))}
+            for name, row in by.items()}
+
+
+def _last_percent(found: Sequence[Reading], resets_at: float, duration: float) -> float | None:
+    """The percent of the last stored reading of the period that resets at `resets_at`:
+    a reading whose reset lies within half the duration of it."""
+    held = [r for r in found if r.resets_at is not None and r.used_percent is not None
+            and abs(r.resets_at - resets_at) <= duration / 2]
+    if not held:
+        return None
+    return float(max(held, key=lambda r: r.observed_at).used_percent)
+
+
+def _usual(whole: Sequence[Mapping[str, Mapping[str, Any]]],
+           to_elapsed: Sequence[Mapping[str, Mapping[str, Any]]],
+           ) -> dict[str, dict[str, float | None]] | None:
+    """Each harness's median cost and output over the closed periods, whole and to the
+    elapsed point; None with fewer than `USUAL_MIN` of them. A median of costs is over
+    the periods whose cost is known, None with fewer than `USUAL_MIN` of those."""
+    if len(whole) < USUAL_MIN:
+        return None
+    out = {}
+    for name in whole[0]:
+        out[name] = {"cost": _median([p[name]["cost"] for p in whole]),
+                     "output": _median([p[name]["output"] for p in whole]),
+                     "cost_to_elapsed": _median([p[name]["cost"] for p in to_elapsed]),
+                     "output_to_elapsed": _median([p[name]["output"] for p in to_elapsed])}
+    return out
+
+
+def _median(values: Sequence[float | None]) -> float | None:
+    known = sorted(float(value) for value in values if value is not None)
+    if len(known) < USUAL_MIN:
+        return None
+    middle = len(known) // 2
+    return known[middle] if len(known) % 2 else (known[middle - 1] + known[middle]) / 2
 
 
 def _climbs(known: Sequence[Reading]) -> list[tuple[Reading, Reading]]:
@@ -282,5 +444,6 @@ def _number(value: Any) -> bool:
             and math.isfinite(value))
 
 
-__all__ = ["CLIMB_POINTS", "NOTE", "Climb", "PerPercent", "Rate", "Spent", "Summer",
-           "per_percent"]
+__all__ = ["CLIMB_POINTS", "NOTE", "PERIODS_DEFAULT", "PERIODS_MAX", "USUAL_MIN", "Climb",
+           "PerPercent", "Period", "Periods", "Rate", "Spent", "Summer", "per_percent",
+           "periods"]

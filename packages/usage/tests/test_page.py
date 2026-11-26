@@ -258,6 +258,7 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
         "/api/window": ("read", {"harness", "limit_id", "minutes"}, False),
         "/api/readings": ("read", {"harness", "limit_id", "minutes"}, False),
         "/api/per-percent": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/periods": ("read", {"harness", "limit_id", "minutes", "count"}, False),
         "/api/daily": ("read", {"by", *FILTERS}, False),
         "/api/sessions": ("read", {"top", "skip", "sort", "order", "q", *FILTERS}, False),
         "/api/session": ("read", {"session", *FILTERS}, False),
@@ -368,7 +369,7 @@ def test_usage_offers_interfaces_1_to_4_and_no_other():
         assert found.api is api
     assert not modules.load("usage", interface=5).ok
     # what interface 4 adds is there to call: the page's reads of a window and a session
-    assert callable(api.readings) and callable(api.per_percent)
+    assert callable(api.readings) and callable(api.per_percent) and callable(api.periods)
     # what interface 3 adds is there to call: the stop's stamps and the multiple form
     assert (api.STOP_AT_ENV, api.STOP_HANDOFFS_ENV) == ("MOXI_USAGE_STOP_AT",
                                                         "MOXI_USAGE_STOP_HANDOFFS")

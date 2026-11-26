@@ -9,6 +9,9 @@
     GET  /api/per-percent  what a point of a plan window cost on this machine
                         (`harness=&limit_id=&minutes=`): the typical rate, the range its
                         climbs ran at, and what the points left buy
+    GET  /api/periods   the last `count` periods of a plan window (`harness=&limit_id=&
+                        minutes=&count=`), each harness's spend in each, whole and up to
+                        the current period's elapsed point
     GET  /api/daily     tokens and cost by day or month and model (`by=day|month`)
     GET  /api/sessions  tokens and cost by session, dearest first or by `sort` and
                         `order`, those `q` finds when it is given: the `top` after
@@ -87,6 +90,8 @@ lb = _ui.api.loopback
 HARNESSES = ("claude", "codex", "opencode")
 #: The harnesses that have plan windows.
 LIMIT_HARNESSES = ("claude", "codex")
+#: The most periods `/api/periods` answers; it answers 13 unless asked.
+PERIODS_MAX = 53
 #: The most sessions `/api/window` lists under a window's total.
 USED_MAX = 10
 #: The most rows `/api/sessions` sends, and how many it sends unless asked.
@@ -611,6 +616,35 @@ PER_PERCENT = {
     "note": _TEXT,
 }
 
+#: One harness's sums over a span: dollars (null when none of it could be priced),
+#: output tokens, requests, and `complete`.
+_HARNESS_SUMS = lb.Out("list", nullable=True, items=lb.Out("table", items={
+    "harness": _TEXT, "cost": _WHEN, "output": _INT, "requests": _INT, "complete": _BOOL}))
+#: The last periods of one window, `moxi_usage.api.periods`'s answer, the current one
+#: first, cut at its start and stepped back by the window's duration. Each period carries
+#: every harness's sums over all of it (`by_harness`) and up to the same elapsed point as
+#: the current one (`to_elapsed`, `elapsed_s` into it), both null where spend is not
+#: summed (`reason` says why), and the last percent the store holds of it, null for one
+#: the store no longer keeps. `usual` is each harness's median over the closed periods,
+#: null with fewer than three; `projected` is true when a period ended before the
+#: window's oldest stored reading. Times are ISO 8601 UTC but `now`.
+PERIODS = {
+    "now": _FLOAT,
+    "harness": _TEXT,
+    "limit_id": _TEXT,
+    "window_minutes": _INT,
+    "elapsed_s": _FLOAT,
+    "periods": lb.Out("list", items=lb.Out("table", items={
+        "opened": _TEXT, "resets_at": _TEXT, "open": _BOOL, "by_harness": _HARNESS_SUMS,
+        "to_elapsed": _HARNESS_SUMS, "used_percent": _MAYBE_FLOAT})),
+    "usual": lb.Out("list", nullable=True, items=lb.Out("table", items={
+        "harness": _TEXT, "cost": _MAYBE_FLOAT, "output": _MAYBE_FLOAT,
+        "cost_to_elapsed": _MAYBE_FLOAT, "output_to_elapsed": _MAYBE_FLOAT})),
+    "reason": _MAYBE,
+    "history_days": _FLOAT,
+    "projected": _BOOL,
+}
+
 #: Home's Usage row. `limits` is the harness whose main 5-hour and 7-day windows were
 #: read last, with the newest of those readings' times, and each such window that is
 #: `fresh`: `window` is `5h` or `7d`, from its duration; null when no harness has one.
@@ -657,6 +691,10 @@ PAGE = lb.Page(
                  query=_WINDOW_QUERY, returns=READINGS),
         lb.Route("/api/per-percent", "read", "moxi_usage.pagehandlers:per_percent",
                  query=_WINDOW_QUERY, returns=PER_PERCENT),
+        lb.Route("/api/periods", "read", "moxi_usage.pagehandlers:periods",
+                 query={**_WINDOW_QUERY,
+                        "count": lb.Field("int", required=False, max=PERIODS_MAX)},
+                 returns=PERIODS),
         lb.Route("/api/daily", "read", "moxi_usage.pagehandlers:daily",
                  query={"by": lb.Field("enum", required=False, values=("day", "month")),
                         **FILTERS},
@@ -710,8 +748,8 @@ PAGE = lb.Page(
 __all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "FIND_MAX_CHARS",
            "FIND_MIN_CHARS", "GROUP", "HARNESSES", "INDEX",
            "INDEX_TOPIC", "LANE", "LIMITS", "LIMIT_HARNESSES", "MODELS", "MODEL_ROW",
-           "OPENED_WINDOW", "OVERRIDE", "PACE", "PAGE", "PER_PERCENT",
-           "READINGS",
+           "OPENED_WINDOW", "OVERRIDE", "PACE", "PAGE", "PERIODS", "PERIODS_MAX",
+           "PER_PERCENT", "READINGS",
            "PERIOD_ROW", "PRICES", "PROJECTS", "PROJECT_ROW", "PROVENANCE", "RATE",
            "REQUESTS", "REQUEST_ROW", "RESTART_POINT", "ROW_SUMS", "SAVING", "SESSION", "SESSIONS",
            "SESSION_REF", "SESSION_ROW", "SESSION_SORTS",
