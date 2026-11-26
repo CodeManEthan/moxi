@@ -175,14 +175,14 @@ def _record(reg) -> SlotsError | None:
 
 
 def _verdict(number: int, path, window_id: str, pane_id: str,
-             failure: SlotsError | None) -> Placed:
+             failure: SlotsError | None, *, made_new: bool = False) -> Placed:
     """Wait for the exec verdict, outside the module lock; then raise a registry
     failure from the critical section, or return where the launch went."""
     verdict = launchfile.wait(path, pane_id)
     if failure is not None:
         raise failure
     return Placed(number, pane_id, window_id, verdict.exec, verdict.line,
-                  verdict.dead_status)
+                  verdict.dead_status, made_new=made_new)
 
 
 def start(slot: int | str | None, argv: Sequence[str], *, env: Mapping[str, str],
@@ -195,7 +195,8 @@ def start(slot: int | str | None, argv: Sequence[str], *, env: Mapping[str, str]
     `slot=None, create=True`: the lowest registered slot that takes the launch, either
     launchable or missing with no hold but the caller's (made again, keeping its name,
     hold and last launch, with a new run window); a new number only when none does, and
-    only under `max_slots` (else refused `no-free-slot`).
+    only under `max_slots` (else refused `no-free-slot`); `Placed.made_new` says a new
+    number was made.
     `slot=None` alone: the lowest launchable slot, else refused `no-free-slot`; it never
     makes a session, so it skips missing slots. A number
     or name: that slot only, never created here; refused `no-slot`, `missing`,
@@ -217,7 +218,7 @@ def start(slot: int | str | None, argv: Sequence[str], *, env: Mapping[str, str]
         reg = registry.read()
         seen = panes.read()
         listing = panes.join(reg, seen)
-        made = False
+        made = made_new = False
         if slot is None:
             found = next((s for s in listing.slots if _takes(s, hold, create=create)),
                          None)
@@ -238,7 +239,7 @@ def start(slot: int | str | None, argv: Sequence[str], *, env: Mapping[str, str]
                                                   "and none takes a launch")
                 make_session(number)
                 reg.rows[number] = Row(time.time())
-                made = True
+                made = made_new = True
                 seen = panes.read()
             else:
                 raise Refused("no-free-slot", "no slot is free; `moxi slots create` makes "
@@ -256,7 +257,7 @@ def start(slot: int | str | None, argv: Sequence[str], *, env: Mapping[str, str]
                 registry.write(reg)
             raise
         failure = _record(reg)
-    return _verdict(number, path, window_id, pane_id, failure)
+    return _verdict(number, path, window_id, pane_id, failure, made_new=made_new)
 
 
 def respawn(slot: int | str, argv: Sequence[str], *, env: Mapping[str, str],

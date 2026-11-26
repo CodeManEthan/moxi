@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A slot launch that names no slot, when slots made a new slot for it because none was
+  free, says so on its line ("made slot N: no slot was free"), records a `slot-made`
+  event with the number, and carries `slot_made: true` (false otherwise) on
+  `LaunchResult`, in `resume --json` and `fork --json`, and in the page's answer for
+  that launch; the page's follow line and Home's started line say it too. The `slots`
+  extra needs moxi-slots 0.1.2, whose `Placed.made_new` this reads.
 - A handoff waits until its seat takes it. A seat's start no longer marks the handoff it
   points to as picked, so the pointer comes back at every start until the handoff is
   taken, given to a launch, or a newer one of the key is. The pointer now ends "then run:

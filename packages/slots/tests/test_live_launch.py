@@ -63,7 +63,7 @@ def test_start_places_a_launch_in_the_lowest_launchable_slot(server, base, tmp_p
     placed = go(None, "sleep", "60", env=base, cwd=tmp_path, label="first",
                 meta={"session": "s-1"})
     assert (placed.slot, placed.exec, placed.exec_line) == (1, "started", "exec")
-    assert placed.dead_status is None
+    assert placed.dead_status is None and placed.made_new is False
     assert pane_field(placed.pane_id, "@moxi_slot_run") == "on"
     assert pane_field(placed.pane_id, "remain-on-exit") == "on"
     assert pane_field(placed.pane_id, "window_name") == "first"
@@ -159,7 +159,9 @@ def test_a_start_that_would_pass_max_slots_is_refused_and_makes_nothing(server, 
     assert sorted(registry.read().rows) == [1, 2]
     assert slots.show(3) is None and launch_files() == []
     record("max_slots", 3)
-    assert go(None, "sleep", "60", env=base, cwd=tmp_path, create=True).slot == 3
+    made = go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
+    assert (made.slot, made.made_new) == (3, True)
+    assert made.to_json()["made_new"] is True
 
 
 def test_a_missing_slot_is_made_again_at_the_cap(server, base, tmp_path):
@@ -168,13 +170,13 @@ def test_a_missing_slot_is_made_again_at_the_cap(server, base, tmp_path):
     go(1, "sleep", "60", env=base, cwd=tmp_path)
     tmux.call("kill-session", "-t", "=slot-2")
     placed = go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
-    assert (placed.slot, placed.exec) == (2, "started")
+    assert (placed.slot, placed.exec, placed.made_new) == (2, "started", False)
     assert sorted(registry.read().rows) == [1, 2]
 
 
 def test_start_with_create_makes_the_first_slot(server, base, tmp_path):
     placed = go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
-    assert (placed.slot, placed.exec) == (1, "started")
+    assert (placed.slot, placed.exec, placed.made_new) == (1, "started", True)
     assert slots.show(1).state == OCCUPIED
 
 

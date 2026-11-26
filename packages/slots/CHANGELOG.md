@@ -11,6 +11,10 @@
   nearest end, not as unset, and `moxi doctor` gives a `max_slots` warning row naming
   the value written and the value used.
 
+- `Placed` gains `made_new`, a keyword-only bool: true when the start added a new slot
+  number for the launch, false when it took a registered slot (made again when it was
+  missing) and for every `respawn`. `to_json()` carries it.
+
 ## 0.1.1 (unreleased)
 
 - The registry moves to version 2 at the first change this version makes (a hold, a
