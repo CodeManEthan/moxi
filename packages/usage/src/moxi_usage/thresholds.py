@@ -121,8 +121,9 @@ class Threshold:
         return self.tokens is not None
 
     def as_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"model": self.model, "mark": self.mark,
-                               "population": self.population}
+        out: dict[str, Any] = {"model": self.model, "mark": self.mark}
+        if self.population is not None:
+            out["population"] = self.population
         if self.tokens is None:
             out["reason"] = self.reason
         else:
@@ -237,6 +238,302 @@ def mark_exact(s: float, p: float, g: float, w: float, r: float, mark: str) -> f
         raise ValueError(f"{mark!r} is not a mark")
     restart = restart_cost(s, p, w, r)
     return s + g * at * optimum_calls(restart, r, g)
+
+
+# --- the live point ---------------------------------------------------------------------
+
+#: g0, the starting growth in tokens a call: a reader's growth before it has calls of its
+#: own. Measured over 21 days of interactive and headless main sessions on Claude Code
+#: and Codex, and Claude Code agents, in November 2026: main sessions grew 1,425 tokens a
+#: call on Claude Code and 1,575 on Codex, agents 2,484 on Claude Code. A threefold error
+#: in it moves the median firing point by about 2%.
+STARTING_GROWTH_TOKENS = 1500
+#: How many of a reader's own calls the starting growth counts as, in the blend
+#: `g = (weight x g0 + the reader's differences) / (weight + their number)`. Measured on
+#: the same sample: a weight of 3, 10 or 30 calls fires a mark within 1% of the same
+#: context, and the growth over a session's first 10 calls runs at about 2.4 times its
+#: growth over the whole session.
+STARTING_WEIGHT_CALLS = 10
+#: P, the shared prefix, as a share of a cycle's first context when that call missed the
+#: cache. Measured on the same sample: a first call that read the cache warm read a median
+#: 55% of its context on Claude Code main sessions and 56% on agents, so a half errs
+#: toward an earlier mark there; on Codex, whose warm first calls read about 25%, a cold
+#: first call's mark comes 7 to 9% early.
+PREFIX_SHARE = 0.5
+#: A cycle's first call read the cache warm when its cache read is at least this share of
+#: its context. On the same sample the first calls' read share splits in two, with none
+#: between a tenth and a fifth.
+WARM_READ_SHARE = 0.1
+#: A call whose context is below this share of the call before starts a new cycle (a
+#: compaction, or a clear that keeps the session id).
+CYCLE_RATIO = 0.6
+#: S is the context of a cycle's call of this number, where a fresh start settles.
+SETTLE_CALL = 4
+
+NO_CONTEXT = "this session has no call with a context yet"
+NO_MODEL = "no model is known for the session"
+NO_READS = "this session's calls report no cache reads"
+NO_POINT = "this session's calls give no restart point"
+
+
+class Call:
+    """One request of a reader, as the live point reads it: `context` (the whole prompt,
+    above 0), `cache_read`, `write_5m` and `write_1h` (each None when the harness did not
+    state it) and `model` (None when unnamed)."""
+
+    __slots__ = ("context", "cache_read", "write_5m", "write_1h", "model")
+
+    def __init__(self, context: int, cache_read: int | None = None,
+                 write_5m: int | None = None, write_1h: int | None = None,
+                 model: str | None = None):
+        self.context = context
+        self.cache_read = cache_read
+        self.write_5m = write_5m
+        self.write_1h = write_1h
+        self.model = model
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Call):
+            return NotImplemented
+        return all(getattr(self, name) == getattr(other, name) for name in self.__slots__)
+
+    def __repr__(self) -> str:
+        return "Call(" + ", ".join(f"{name}={getattr(self, name)!r}"
+                                   for name in self.__slots__) + ")"
+
+
+def _count(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def call_of(request: Any) -> Call | None:
+    """The `Call` of one of sessions' `Request` records, or None when its context is
+    unknown or not above 0."""
+    context = _count(getattr(request, "input_tokens", None))
+    if not context:
+        return None
+    model = getattr(request, "model", None)
+    if not isinstance(model, str) or not model:
+        model = getattr(request, "response_model", None)
+    return Call(context, _count(getattr(request, "cache_read_input_tokens", None)),
+                _count(getattr(request, "cache_creation_5m_input_tokens", None)),
+                _count(getattr(request, "cache_creation_1h_input_tokens", None)),
+                model if isinstance(model, str) and model else None)
+
+
+class Fold:
+    """A reader's calls folded one by one: the running form of `point`.
+
+    A cycle starts at the first call, and again at any call whose context is below
+    `CYCLE_RATIO` of the call before. Per cycle, P is the first call's cache read when it
+    read at least `WARM_READ_SHARE` of its context, else `PREFIX_SHARE` of that context,
+    and never more than S; S is the context of the cycle's call `SETTLE_CALL`, and before
+    it the newest call's. Across cycles, the differences between consecutive calls are
+    summed, every pair counted but one that starts a cycle. The 1-hour share of cache
+    writes is set by the first call that writes to the cache and states both lifetimes,
+    and stays; until then it is 0. `model` is the newest named model, and `reads_stated`
+    whether any call stated its cache read."""
+
+    __slots__ = ("calls", "cycle", "cycle_calls", "prefix", "settled", "last_context",
+                 "diff_sum", "diff_count", "share_1h", "model", "reads_stated")
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.cycle = 0
+        self.cycle_calls = 0
+        self.prefix = 0.0
+        self.settled = 0
+        self.last_context = 0
+        self.diff_sum = 0
+        self.diff_count = 0
+        self.share_1h: float | None = None
+        self.model: str | None = None
+        self.reads_stated = False
+
+    def add(self, call: Call) -> bool:
+        """Fold one call. True when it starts a new cycle."""
+        context = call.context
+        starts = self.calls == 0 or context < CYCLE_RATIO * self.last_context
+        if starts:
+            self.cycle += 1
+            self.cycle_calls = 0
+            read = call.cache_read
+            warm = read is not None and read >= WARM_READ_SHARE * context
+            self.prefix = float(read) if warm else PREFIX_SHARE * context
+        else:
+            self.diff_sum += context - self.last_context
+            self.diff_count += 1
+        self.calls += 1
+        self.cycle_calls += 1
+        if self.cycle_calls <= SETTLE_CALL:
+            self.settled = context
+        self.last_context = context
+        if call.cache_read is not None:
+            self.reads_stated = True
+        if call.model:
+            self.model = call.model
+        if self.share_1h is None and call.write_5m is not None and call.write_1h is not None:
+            written = call.write_5m + call.write_1h
+            if written > 0:
+                self.share_1h = call.write_1h / written
+        return starts
+
+    @property
+    def is_settled(self) -> bool:
+        """True from the cycle's call `SETTLE_CALL` on: S no longer moves."""
+        return self.cycle_calls >= SETTLE_CALL
+
+    @property
+    def s(self) -> int:
+        return self.settled
+
+    @property
+    def p(self) -> float:
+        return min(self.prefix, float(self.settled))
+
+    def growth(self, starting: float = STARTING_GROWTH_TOKENS) -> float:
+        """g, the blend of the starting growth and the reader's own differences."""
+        return ((STARTING_WEIGHT_CALLS * starting + self.diff_sum)
+                / (STARTING_WEIGHT_CALLS + self.diff_count))
+
+    def copy(self) -> Fold:
+        twin = Fold()
+        for name in self.__slots__:
+            setattr(twin, name, getattr(self, name))
+        return twin
+
+
+def fold(calls: Any) -> Fold:
+    """Every call of `calls`, in order, folded."""
+    state = Fold()
+    for call in calls:
+        state.add(call)
+    return state
+
+
+class Point:
+    """A reader's restart point: its inputs and each mark's `Threshold`.
+
+    `reason` is None when the inputs give marks; otherwise every mark is unavailable with
+    it, and the inputs that could not be had are None. `context` is the newest call's,
+    `calls` the calls folded, `cycle` the cycle's number from 1 and `cycle_calls` its
+    calls so far; `s`, `p` and `g` in tokens, `g_calls` the differences g counts besides
+    the starting growth, `w` and `r` the multipliers, `n_star` the restart interval in
+    calls."""
+
+    __slots__ = ("model", "context", "calls", "cycle", "cycle_calls", "s", "p", "g",
+                 "g_calls", "w", "r", "n_star", "marks", "reason")
+
+    def __init__(self, **values: Any):
+        for name in self.__slots__:
+            setattr(self, name, values.get(name))
+
+    @property
+    def available(self) -> bool:
+        return self.reason is None
+
+    def as_dict(self) -> dict[str, Any]:
+        """`{model, context_tokens, calls, cycle, S, P, g, g_calls, starting_growth, w, r,
+        n_star, marks}`, each mark `{tokens, exact}` or `{reason}`, and `reason` when the
+        point is unavailable. An input that could not be had is null."""
+        out: dict[str, Any] = {"model": self.model, "context_tokens": self.context,
+                               "calls": self.calls, "cycle": self.cycle, "S": self.s,
+                               "P": self.p, "g": self.g, "g_calls": self.g_calls,
+                               "starting_growth": STARTING_GROWTH_TOKENS, "w": self.w,
+                               "r": self.r, "n_star": self.n_star,
+                               "marks": {mark: _mark_dict(found)
+                                         for mark, found in self.marks.items()}}
+        if self.reason is not None:
+            out["reason"] = self.reason
+        return out
+
+
+def _mark_dict(found: Threshold) -> dict[str, Any]:
+    if found.tokens is None:
+        return {"reason": found.reason}
+    return {"tokens": found.tokens, "exact": found.exact}
+
+
+def _inputs(state: Fold, table: Any) -> tuple[dict[str, Any], str | None]:
+    """The point's inputs from a fold, and None; or what could be had and why there is
+    no point."""
+    values: dict[str, Any] = {"calls": state.calls, "cycle": state.cycle,
+                              "cycle_calls": state.cycle_calls,
+                              "context": state.last_context or None}
+    if state.calls == 0:
+        return values, NO_CONTEXT
+    base = base_model(state.model)
+    values["model"] = base
+    if base is None:
+        return values, NO_MODEL
+    try:
+        r, why = read_multiplier(base, table=table)
+        if r is None:
+            return values, why
+        w, why = write_multiplier(table.lookup(base), state.share_1h)
+    except Exception as exc:                 # a config or table that cannot be read
+        from moxi.config import ConfigError
+
+        if not isinstance(exc, ConfigError):
+            raise
+        return values, f"the model table cannot be read: {exc}"
+    if w is None:
+        return values, why
+    s, p, g = state.s, state.p, state.growth()
+    values.update(s=s, p=p, g=g, g_calls=state.diff_count, w=w, r=r)
+    if not state.reads_stated:
+        return values, NO_READS
+    restart = restart_cost(s, p, w, r)
+    if g <= 0 or r <= 0 or restart <= 0:
+        return values, NO_POINT
+    values["n_star"] = optimum_calls(restart, r, g)
+    return values, None
+
+
+def point(state: Fold, *, table: Any = None, marks: Any = MARKS,
+          env: Mapping[str, str] | None = None) -> Point:
+    """The restart point a fold gives: each of `marks` (named marks or multiples `<k>x`)
+    as a `Threshold`, or unavailable with the reason. `table` is the model table; left
+    out, the table in effect."""
+    if table is None and state.calls:
+        try:
+            from .models import table as current
+
+            table = current(env)
+        except Exception as exc:             # a config that cannot be read
+            from moxi.config import ConfigError
+
+            if not isinstance(exc, ConfigError):
+                raise
+            reason = f"the model table cannot be read: {exc}"
+            return Point(calls=state.calls, cycle=state.cycle,
+                         cycle_calls=state.cycle_calls, context=state.last_context,
+                         model=base_model(state.model), reason=reason,
+                         marks={mark: Threshold(base_model(state.model), mark, None, None,
+                                                reason) for mark in marks})
+    values, reason = _inputs(state, table)
+    model = values.get("model")
+    found: dict[str, Threshold] = {}
+    for mark in marks:
+        if multiple(mark) is None:
+            found[mark] = Threshold(model, mark, None, None, f"{mark!r} is not a mark")
+        elif reason is not None:
+            found[mark] = Threshold(model, mark, None, None, reason)
+        else:
+            exact = mark_exact(values["s"], values["p"], values["g"], values["w"],
+                               values["r"], mark)
+            found[mark] = Threshold(model, mark, None, math.ceil(exact), None, exact)
+    return Point(**values, marks=found, reason=reason)
+
+
+def floor_of(found: Threshold, state: Fold) -> int | None:
+    """The mark's threshold worked out at a quarter of the fold's g, halfway from S to
+    the mark, in whole tokens rounded down; None when the mark is unavailable."""
+    if found.exact is None:
+        return None
+    return math.floor(state.s + (found.exact - state.s) / 2.0)
 
 
 # --- model ids --------------------------------------------------------------------------
@@ -484,7 +781,10 @@ def all_marks(model: Any, population: str = MAIN, *, doc: Any = _UNSET, table: A
             for mark in MARKS}
 
 
-__all__ = ["MARK_MULTIPLES", "MARKS", "OFF", "MULTIPLE_PLACES", "cost_multiple", "multiple",
+__all__ = ["STARTING_GROWTH_TOKENS", "STARTING_WEIGHT_CALLS", "PREFIX_SHARE",
+           "WARM_READ_SHARE", "CYCLE_RATIO", "SETTLE_CALL", "NO_CONTEXT", "NO_MODEL",
+           "NO_READS", "NO_POINT", "Call", "call_of", "Fold", "fold", "Point", "point",
+           "floor_of", "MARK_MULTIPLES", "MARKS", "OFF", "MULTIPLE_PLACES", "cost_multiple", "multiple",
            "MAIN", "SUBAGENT", "POPULATIONS",
            "FALLBACK_MAIN", "PARAMS_FILE", "BORROWED_ROW", "measured_row",
            "PARAMS_SCHEMA", "ParamsError", "Threshold", "write_multiplier",
