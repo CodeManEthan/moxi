@@ -22,6 +22,8 @@ OPTIONAL = {
                "the read tools redact with every chat set without this extra.",
 }
 GATED = {}
+#: The exports table, kept in `exports.toml` beside the config file (`moxi_notes.exports`).
+CONFIG_TABLES = {"exports": "moxi_notes.exports:TABLE"}
 #: The one variable notes reads from a session's environment, never from its own API's.
 SESSION_ENV = {"MOXI_NOTES_DIR": "the session's notes directory, set by the launcher's "
                                  "notes_dir row"}
