@@ -834,11 +834,12 @@ class PresetsBusy(Refused):
 @dataclass(frozen=True)
 class Saved:
     """What a save left: the preset as the file now holds it, whether the file changed,
-    and the warnings the preset meets."""
+    whether the save made it (`is_new`), and the warnings the preset meets."""
 
     preset: Preset
     changed: bool
     warnings: tuple[Problem, ...] = ()
+    is_new: bool = False
 
 
 class _Unchanged(Exception):
@@ -921,7 +922,7 @@ def save(kind: str, name: str, values: Mapping[str, object],
                                     available=avail)
             if any(problem.level == ERROR for problem in problems):
                 raise Unsaved(problems)
-            kept[:] = [preset, problems]
+            kept[:] = [preset, problems, held is None]
             if held is not None and not renamed and _same_table(held.values, new):
                 raise _Unchanged
             if held is not None:
@@ -929,7 +930,7 @@ def save(kind: str, name: str, values: Mapping[str, object],
             else:
                 _add_table(doc, kind, name, origin, typed, cleared)
     except _Unchanged:
-        return Saved(kept[0], changed=False, warnings=tuple(kept[1]))
+        return Saved(kept[0], changed=False, warnings=tuple(kept[1]), is_new=False)
     except files.LockTimeout as exc:
         raise PresetsBusy(exc.holder) from None
     except ValueError as exc:
@@ -937,7 +938,7 @@ def save(kind: str, name: str, values: Mapping[str, object],
             raise
         raise ConfigError(file, None, f"is not valid TOML ({exc})",
                           "correct the file's TOML syntax") from None
-    return Saved(kept[0], changed=True, warnings=tuple(kept[1]))
+    return Saved(kept[0], changed=True, warnings=tuple(kept[1]), is_new=kept[2])
 
 
 def remove(kind: str, name: str, *, was: Mapping[str, object] | None = None,
