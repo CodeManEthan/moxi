@@ -17,6 +17,7 @@ repository holds all of them.
 | `packages/cache` | `moxi-cache` | The prompt cache clock: when a session's cache goes cold, with a watcher and a status line segment |
 | `packages/comms` | `moxi-comms` | Messages between agent sessions, delivered into their turns |
 | `packages/connector` | `moxi-connector` | An MCP server for the Claude apps: its sign-in, its address, and the tools other modules provide |
+| `packages/fleet` | `moxi-fleet` | A fleet lead: a session over the other agents, given its role, its task paths and the Moxi modules installed, at every start |
 | `packages/launcher` | `moxi-launcher` | Launch Claude Code and Codex sessions from presets: in this terminal, headless or in a tmux slot |
 | `packages/loadout` | `moxi-loadout` | Your own skills, agents and settings, placed for Claude Code, Codex and OpenCode |
 | `packages/memory` | `moxi-memory` | Search past sessions: a keyword index of every harness's transcripts, read where the harness keeps them |

@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from moxi_launcher import fleet_role
+from moxi_fleet import role
 
 TAGGED = ("cache", "comms", "launcher", "memory", "rounds")
 PATHS = ("New work", "Round", "Launch", "Decisions", "Status")
@@ -35,19 +35,19 @@ def path_line(text: str, name: str) -> str:
 
 
 def stand_in(name: str) -> str:
-    [path] = [p for p in fleet_role.data()["path"] if p["name"] == name]
+    [path] = [p for p in role.data()["path"] if p["name"] == name]
     return path["stand_in"]
 
 
 def test_the_data_tags_the_five_modules():
-    assert fleet_role.tagged() == frozenset(TAGGED)
+    assert role.tagged() == frozenset(TAGGED)
 
 
 @pytest.mark.parametrize("present", list(subsets()),
                          ids=lambda s: "+".join(sorted(s)) or "none")
 @pytest.mark.parametrize("owner", ["", OWNER])
 def test_every_set_of_modules_gives_whole_text(present, owner):
-    text = fleet_role.render(present, launcher_owner=owner)
+    text = role.render(present, launcher_owner=owner)
     for line in RULED:
         assert line in text
     assert "Paths:" in text
@@ -55,7 +55,7 @@ def test_every_set_of_modules_gives_whole_text(present, owner):
         assert path_line(text, name)
     for paragraph in text.split("\n\n"):
         for line in paragraph.splitlines():
-            if line != fleet_role.PATHS_HEADING:
+            if line != role.PATHS_HEADING:
                 assert line.rstrip().endswith("."), line
     assert "()" not in text and "( " not in text and " )" not in text
     assert not re.search(r"[.,;:!?] *[.,;:!?]", text.replace("...", ""))
@@ -77,24 +77,24 @@ def test_every_set_of_modules_gives_whole_text(present, owner):
 
 
 def test_command_items_are_joined_from_the_present_ones():
-    text = fleet_role.render({"comms", "rounds"})
+    text = role.render({"comms", "rounds"})
     assert "Find who owns it first (`moxi comms agents`, `moxi rounds list`)." in text
     assert "(`moxi comms cache <name>`)" not in text   # it needs cache as well
-    text = fleet_role.render({"comms", "cache", "memory"})
+    text = role.render({"comms", "cache", "memory"})
     assert "has expired (`moxi comms cache <name>`)." in text
     assert "check what is already decided (`moxi memory search`)." in text
     assert "Ask only what nothing answers." in text
 
 
 def test_with_every_module_the_role_and_paths_fit_3000_characters_with_the_longest_owner():
-    longest = "o" * fleet_role.OWNER_MAX_CHARS
-    text = fleet_role.render(TAGGED, launcher_owner=longest)
+    longest = "o" * role.OWNER_MAX_CHARS
+    text = role.render(TAGGED, launcher_owner=longest)
     assert longest in text
     assert len(text) <= 3000
 
 
 def test_an_owner_too_long_or_on_two_lines_is_refused():
     with pytest.raises(ValueError, match="at most 64 characters"):
-        fleet_role.render(TAGGED, launcher_owner="o" * (fleet_role.OWNER_MAX_CHARS + 1))
+        role.render(TAGGED, launcher_owner="o" * (role.OWNER_MAX_CHARS + 1))
     with pytest.raises(ValueError, match="one line"):
-        fleet_role.render(TAGGED, launcher_owner="a\nb")
+        role.render(TAGGED, launcher_owner="a\nb")

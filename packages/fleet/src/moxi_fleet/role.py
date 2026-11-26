@@ -1,6 +1,6 @@
 """The fleet lead's role and task paths, rendered for the modules installed.
 
-The text is data, `fleet_role.toml` beside this file: paragraphs of the role, then the
+The text is data, `role.toml` beside this file: paragraphs of the role, then the
 five task paths, each made of units (whole sentences) that may need modules, may carry
 command items that need modules, and may have a stand-in. `render` turns a set of
 installed module names into whole text: a unit whose needs are missing is left out or
@@ -19,7 +19,7 @@ from collections.abc import Collection, Mapping
 from functools import cache
 
 #: The data file, in this package.
-DATA = "fleet_role.toml"
+DATA = "role.toml"
 #: Where a unit's command items go in its text.
 ITEMS = "{items}"
 #: Where the launcher's owner's name goes in a unit's text.
@@ -34,7 +34,7 @@ PATHS_HEADING = "Paths:"
 
 @cache
 def data() -> Mapping:
-    """The parsed `fleet_role.toml`, read once per process."""
+    """The parsed `role.toml`, read once per process."""
     raw = importlib.resources.files(__package__).joinpath(DATA).read_bytes()
     return tomllib.loads(raw.decode("utf-8"))
 

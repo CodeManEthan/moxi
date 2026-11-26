@@ -2,6 +2,7 @@
 
 ## 0.1.11 (unreleased)
 
+- The catalogue lists fleet, the fleet lead, marked `unreleased`. Its version is 8.
 - `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the
   core's `displaced/<stamp>/<harness>/`, the way a replace moves an occupant aside (one
   rename, or a checked copy across volumes), and returns where it went.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The contract check counts the core's `catalogue` among the core modules another module
+  may import, so a module can read the catalogue's names (`catalogue.load()`).
 - `moxi-dev check` bounds each package's test run at 900 s of wall clock, or the
   seconds `MOXI_TEST_SUITE_BOUND_S` gives. A run past it is ended with every process
   under it (the process group on Linux and macOS, a job on Windows), and the check

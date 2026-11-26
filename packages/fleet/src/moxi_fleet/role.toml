@@ -1,4 +1,4 @@
-# The fleet lead's role and its five task paths, as data that `fleet_role.py` renders
+# The fleet lead's role and its five task paths, as data that `role.py` renders
 # for the set of modules installed.
 #
 # `[[role]]` is a paragraph and `[[path]]` a task path; each holds `[[...unit]]`s,

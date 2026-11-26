@@ -113,11 +113,11 @@ TEST_PREFIX_ENV = "MOXI_TEST_"
 #: The entry-point group a module announces itself in (as `moxi.modules.GROUP`).
 GROUP = "moxi.modules"
 #: The core modules another module may import (the core's table of what it holds). The
-#: core's other modules (install, uninstall, run, catalogue, strays, home and the
-#: underscored ones) are its own.
+#: core's other modules (install, uninstall, run, strays, home and the underscored ones)
+#: are its own.
 CORE_MODULES = frozenset({"names", "paths", "config", "modules", "cli", "files", "store",
                           "proc", "log", "exit", "aio", "ipc", "units", "doctor", "place",
-                          "terminal", "render", "harnessfile"})
+                          "terminal", "render", "harnessfile", "catalogue"})
 #: Where the core keeps its vendored copies of released libraries, which no check reads.
 VENDORED = "src/moxi/_vendor/"
 #: The core's one console script.

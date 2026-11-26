@@ -9,8 +9,8 @@ import pytest
 from moxi import cli as moxi_cli
 from moxi import modules
 
-from moxi_launcher import fleet_role, fleet_tools
-from moxi_launcher.fleet_tools import Tool, Tools
+from moxi_fleet import belt, role
+from moxi_fleet.belt import Tool, Tools
 
 #: A flag the text names on its own, after the command that takes it, and that command.
 LONE_FLAGS = {
@@ -31,7 +31,7 @@ WAITING_WHY = "waits on moxi launcher declare and run's --declaration, not in th
 def full_text() -> str:
     every = Tools(present=(Tool("alpha", "A made-up module."),), broken=("beta",),
                   missing=("gamma",))
-    return fleet_role.render(fleet_role.tagged()) + "\n\n" + fleet_tools.lines(every)
+    return role.render(role.tagged()) + "\n\n" + belt.lines(every)
 
 
 def commands(text: str) -> dict[tuple[str, ...], set[str]]:
@@ -80,7 +80,7 @@ def test_the_text_names_the_commands_it_should():
     pytest.param(w, marks=pytest.mark.xfail(strict=True, reason=WAITING_WHY))
     if w in WAITING else w for w in sorted(COMMANDS)], ids=" ".join)
 def test_each_command_takes_help_and_its_flags(words, capsys):
-    missing = sorted(m for m in fleet_role.tagged() if not modules.present(m))
+    missing = sorted(m for m in role.tagged() if not modules.present(m))
     if missing:
         pytest.skip(f"needs every module the text names; missing {', '.join(missing)}")
     shown = output(capsys, [*words, "--help"])

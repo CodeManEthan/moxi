@@ -10,8 +10,8 @@ import sys
 from moxi import catalogue, modules
 from moxi.modules import Entry, Found
 
-from moxi_launcher import fleet_tools
-from moxi_launcher.fleet_tools import Tool, Tools
+from moxi_fleet import belt
+from moxi_fleet.belt import Tool, Tools
 
 
 def test_the_broken_line_comes_first_and_the_not_installed_line_last():
@@ -19,9 +19,9 @@ def test_the_broken_line_comes_first_and_the_not_installed_line_last():
                            Tool("beta", "Does a second thing", ("moxi-b1", "moxi-b2")),
                            Tool("gamma", "Does a third.")),
                   broken=("delta",), missing=("epsilon", "zeta"))
-    assert fleet_tools.lines(tools).splitlines() == [
+    assert belt.lines(tools).splitlines() == [
         "Broken: delta (`moxi doctor`).",
-        fleet_tools.HEADER,
+        belt.HEADER,
         "- alpha: Does the first thing. Skill: moxi-alpha.",
         "- beta: Does a second thing. Skills: moxi-b1, moxi-b2.",
         "- gamma: Does a third.",
@@ -31,8 +31,8 @@ def test_the_broken_line_comes_first_and_the_not_installed_line_last():
 
 def test_a_part_with_nothing_to_say_is_left_out():
     only = Tools(present=(Tool("alpha", "Does a thing."),), broken=(), missing=())
-    assert fleet_tools.lines(only) == f"{fleet_tools.HEADER}\n- alpha: Does a thing."
-    assert fleet_tools.lines(Tools((), (), ())) == ""
+    assert belt.lines(only) == f"{belt.HEADER}\n- alpha: Does a thing."
+    assert belt.lines(Tools((), (), ())) == ""
 
 
 def test_read_takes_each_announcement_and_the_catalogue_and_never_loads(monkeypatch):
@@ -54,12 +54,12 @@ def test_read_takes_each_announcement_and_the_catalogue_and_never_loads(monkeypa
         catalogue.Entry(n, f"moxi-{n}", f"{n} line") for n in ("zeta", "alpha", "delta",
                                                                "epsilon")), "shipped")
     monkeypatch.setattr(catalogue, "load", lambda env=None: listed)
-    assert fleet_tools.read() == Tools(present=(Tool("alpha", "Alpha's own line."),),
+    assert belt.read() == Tools(present=(Tool("alpha", "Alpha's own line."),),
                                        broken=("delta",), missing=("epsilon", "zeta"))
 
 
 def test_the_real_list_names_each_present_module_by_its_summary_and_skills():
-    tools = fleet_tools.read()
+    tools = belt.read()
     names = [t.name for t in tools.present]
     assert names == sorted(names)
     for tool in tools.present:
@@ -75,8 +75,8 @@ def test_building_the_list_imports_no_module_api():
     code = (
         "import json, sys\n"
         "from moxi import modules\n"
-        "from moxi_launcher import fleet_tools\n"
-        "fleet_tools.text()\n"
+        "from moxi_fleet import belt\n"
+        "belt.text()\n"
         "found = [modules.announced(e.name) for e in modules.installed()]\n"
         "print(json.dumps(sorted(f.name for f in found if f.api_name in sys.modules\n"
         "                        and f.api_name != f.package)))\n")
