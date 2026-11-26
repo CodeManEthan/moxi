@@ -11,12 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
+import moxi.store
 from moxi.config import ConfigError
-from moxi_usage import limits, readings
+from moxi_sessions import api as sessions
+from moxi_usage import limits, models, readings, reports, store
 from moxi_usage.connector import answer
 from moxi_usage.readings import Reading
 
-from conftest import write_config
+from conftest import doc, write_config
 
 UTC = dt.UTC
 
@@ -79,6 +81,57 @@ def example_readings():
         claude(64.5, 10080, at("2026-05-15T09:00:00"), claude_at),
         codex(51.0, 300, at("2026-05-12T07:40:00"), codex_at),
         codex(22.0, 10080, at("2026-05-16T11:00:00"), codex_at))
+
+
+#: One model at $1 a million input tokens, so a request's input in millions is its cost.
+MODELS = {"m-flat": {"input": 1.0, "output": 1.0, "provider": "other"}}
+
+
+@pytest.fixture(autouse=True)
+def prices(monkeypatch):
+    """The reports price with a table of the test's own."""
+    table = models.Table(doc(MODELS))
+    monkeypatch.setattr(models, "table", lambda *a, **kw: table)
+    return table
+
+
+def request(rid, ts, *, model="m-flat", input_tokens=1000, harness="claude"):
+    return sessions.Request(harness=harness, request_id=rid, time=ts, model=model,
+                            input_tokens=input_tokens, cache_read_input_tokens=0,
+                            cache_creation_input_tokens=0,
+                            cache_creation_1h_input_tokens=0, output_tokens=0)
+
+
+def index_rows(found, *, path="/home/you/work/app/one.jsonl", harness="claude",
+               session_id="s1", last_pass=NOW - 2, **fields):
+    """One source's requests written as the pass writes them, and the last pass's time."""
+    conn = store.open_index()
+    try:
+        rows = [store.request_row(r, lane=harness, path=path) for r in found]
+        times = [r.ts for r in rows if r.ts is not None]
+        touched: set[int] = set()
+        with moxi.store.transaction(conn):
+            file_id = store.upsert_file(
+                conn, lane=harness, path=path, touched=touched, harness=harness, rank=0,
+                kind="main", read_at=1.0, session_id=session_id, size=100,
+                first_ts=min(times, default=None), last_ts=max(times, default=None),
+                **fields)
+            store.upsert_requests(conn, file_id, rows, touched=touched)
+            store.claim(conn, touched)
+            if last_pass is not None:
+                store.set_meta(conn, store.META_LAST_PASS, repr(last_pass))
+    finally:
+        conn.close()
+
+
+def example_index():
+    """The worked example's day at UTC+02:00: $23.41 over 1812 requests, with one
+    request of the day before, local time, that doesn't count."""
+    start = at("2026-05-11T22:00:00")
+    found = [request(f"r{n}", start + 3600 + n, input_tokens=10_000) for n in range(1811)]
+    found.append(request("big", NOW - 600, input_tokens=5_300_000))
+    found.append(request("yesterday", start - 60, input_tokens=9_000_000))
+    index_rows(found)
 
 
 def rows_of(found):
@@ -224,3 +277,91 @@ def test_an_unknown_window_has_no_window_name():
                                         used_percent=5.0, resets_at=NOW + 60,
                                         observed_at=NOW), NOW)
     assert other["window"] == "60m"
+
+
+# --- today's part ---------------------------------------------------------------------
+
+def test_todays_cost_is_the_local_days_sum_with_its_bounds(env):
+    example_index()
+    today = answer.today_part(env, NOW, tz=PLUS_2)
+    assert today == {
+        "day": "2026-05-12", "utc_offset": "+02:00",
+        "starts_at": "2026-05-11T22:00:00Z", "ends_at": "2026-05-12T22:00:00Z",
+        "cost_usd": 23.41, "complete": True, "unpriced_tokens": 0, "requests": 1812,
+        "index": {"state": "ok", "last_pass_at": "2026-05-12T14:19:58Z", "age_s": 2,
+                  "pass": "not-needed"}}
+
+
+def test_the_day_is_cut_in_the_machines_zone_by_default(env):
+    today = answer.today_part(env, NOW)
+    local = dt.datetime.fromtimestamp(NOW).astimezone()
+    assert today["day"] == local.date().isoformat()
+    assert today["utc_offset"] == answer.offset_text(local.utcoffset())
+
+
+@pytest.mark.parametrize("age, done", [(600, "not-needed"), (601, "not-run")])
+def test_with_no_pass_step_an_index_past_600_s_says_not_run(env, age, done):
+    index_rows([request("r1", NOW - 60)], last_pass=NOW - age)
+    index = answer.today_part(env, NOW, tz=PLUS_2)["index"]
+    assert (index["age_s"], index["pass"]) == (age, done)
+
+
+def test_a_pass_step_runs_before_the_read_on_a_readable_index_only(env):
+    called = []
+
+    def step(given_env, now):
+        called.append((given_env, now))
+        return "ran"
+
+    assert answer.today_part(env, NOW, pass_step=step)["index"]["pass"] == "not-run"
+    assert called == []
+    index_rows([request("r1", NOW - 60)])
+    assert answer.today_part(env, NOW, pass_step=step)["index"]["pass"] == "ran"
+    assert called == [(env, NOW)]
+
+
+def test_no_index_gives_none_and_builds_nothing(env):
+    today = answer.today_part(env, NOW)
+    assert (today["cost_usd"], today["requests"], today["complete"]) == (None, None, None)
+    assert today["index"] == {"state": "none", "last_pass_at": None, "age_s": None,
+                              "pass": "not-run"}
+    assert not store.index_path(env).exists()
+
+
+def test_no_request_today_gives_no_cost_and_none_used(env):
+    index_rows([request("old", NOW - 3 * 86400)])
+    today = answer.today_part(env, NOW, tz=PLUS_2)
+    assert (today["cost_usd"], today["requests"], today["complete"]) == (None, 0, None)
+    assert today["index"]["state"] == "ok"
+
+
+def test_an_unpriced_model_makes_today_incomplete(env):
+    index_rows([request("r1", NOW - 60, input_tokens=2_000_000),
+                request("r2", NOW - 30, model="no-such-model", input_tokens=500)])
+    today = answer.today_part(env, NOW, tz=PLUS_2)
+    assert (today["cost_usd"], today["complete"], today["unpriced_tokens"],
+            today["requests"]) == (2.0, False, 500, 2)
+
+
+@pytest.mark.parametrize("version, state", [(-1, "old-version"), (999, "too-new")])
+def test_an_index_another_usage_wrote_gives_its_state(env, version, state):
+    index_rows([request("r1", NOW - 60)])
+    conn = store.open_index()
+    target = store.INDEX_VERSION - 1 if version < 0 else version
+    conn.execute(f"PRAGMA user_version = {target}")
+    conn.close()
+    today = answer.today_part(env, NOW)
+    assert today["index"]["state"] == state
+    assert (today["cost_usd"], today["index"]["pass"]) == (None, "not-run")
+
+
+def test_a_daily_read_that_raises_gives_read_failed(env, monkeypatch, caplog):
+    index_rows([request("r1", NOW - 60)])
+
+    def broken(*_a, **_kw):
+        raise RuntimeError("/home/you/work/app is gone")
+
+    monkeypatch.setattr(reports, "read", broken)
+    today = answer.today_part(env, NOW)
+    assert today["index"]["state"] == "read-failed" and today["cost_usd"] is None
+    assert "could not be read" in caplog.text

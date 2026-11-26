@@ -11,6 +11,12 @@ notes, no exception, path, title or model id reaches it.
   which never asks a harness for a new reading. A row's state is usage's own
   (`windows.row_state`); its `why` is worked out from the row's data, never from usage's
   reason text.
+* `today_part(env, now, tz=..., pass_step=...)` gives today's estimated cost from the
+  `daily` report over the index as it is, the day cut in the zone `tz` names (the
+  machine's own when None, as `reports` cuts days), with the index's state and age. A
+  pass step, when one is given, runs before the read and names what it did; with none,
+  `pass` is `not-needed` for an index brought up to date in the last `STALE_S` seconds,
+  else `not-run`.
 """
 
 from __future__ import annotations
@@ -19,13 +25,14 @@ import datetime as dt
 import logging
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from moxi.config import ConfigError
 from moxi.store import StoreTooNew
 
 from .. import limits as limits_mod
+from .. import reports, store
 from ..windows import CLAUDE, CODEX, FRESH, LABELS, RESET
 
 log = logging.getLogger("moxi.usage.connector")
@@ -48,6 +55,20 @@ WHYS = (WHY_RESET, WHY_RESET_NO_TIME, WHY_NO_READING, WHY_NO_TURNS, WHY_NO_PERCE
 #: Why a part could not be read.
 TOO_NEW = "too-new"
 READ_FAILED = "read-failed"
+
+#: The index's states.
+INDEX_OK = "ok"
+INDEX_NONE = "none"
+INDEX_OLD = "old-version"
+INDEX_STATES = (INDEX_OK, INDEX_NONE, INDEX_OLD, TOO_NEW, READ_FAILED)
+#: What the pass step did.
+PASS_RAN = "ran"
+PASS_CUT = "cut"
+PASS_BUSY = "busy"
+PASS_NOT_NEEDED = "not-needed"
+PASS_NOT_RUN = "not-run"
+PASS_FAILED = "failed"
+PASSES = (PASS_RAN, PASS_CUT, PASS_BUSY, PASS_NOT_NEEDED, PASS_NOT_RUN, PASS_FAILED)
 
 
 # --- values as they go out ------------------------------------------------------------
@@ -76,6 +97,26 @@ def utc(epoch: Any) -> str | None:
 def whole_s(span: float) -> int:
     """A span in whole seconds, rounded down, never below 0."""
     return max(math.floor(span), 0)
+
+
+def money(value: float) -> float:
+    """US dollars to the cent."""
+    return round(value, 2)
+
+
+def offset_text(offset: dt.timedelta | None) -> str:
+    """A UTC offset as `+02:00`."""
+    total = 0 if offset is None else int(offset.total_seconds())
+    sign = "-" if total < 0 else "+"
+    total = abs(total)
+    return f"{sign}{total // 3600:02d}:{total % 3600 // 60:02d}"
+
+
+def local_moment(now: float, tz: dt.tzinfo | None) -> dt.datetime:
+    """`now` as an aware time in the zone `tz` names, the machine's own when None."""
+    if tz is None:
+        return dt.datetime.fromtimestamp(now).astimezone()
+    return dt.datetime.fromtimestamp(now, tz)
 
 
 def limit_id(value: Any) -> str:
@@ -150,6 +191,80 @@ def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
     }
 
 
-__all__ = ["HARNESSES", "LIMIT_ID", "OTHER_LIMIT", "READ_FAILED", "STALE_S", "TOO_NEW",
-           "WHYS", "limit_id", "limit_row", "limits_part", "number", "utc", "whole_s",
-           "why"]
+# --- today's part ---------------------------------------------------------------------
+
+def index_state(env: Mapping[str, str] | None) -> str:
+    """The index's state, from `reports.readable`: `ok` at this usage's version, `none`
+    with no index, `old-version` for one an older usage wrote, `too-new` for one a newer
+    usage wrote, `read-failed` for anything else, which is logged. Nothing is created."""
+    try:
+        if reports.readable(env):
+            return INDEX_OK
+    except ConfigError:
+        raise
+    except StoreTooNew:
+        return TOO_NEW
+    except Exception:  # noqa: BLE001 - logged, and the answer says only the code
+        log.warning("refresh_usage: the index could not be read", exc_info=True)
+        return READ_FAILED
+    return INDEX_OLD if store.index_path(env).exists() else INDEX_NONE
+
+
+def today_part(env: Mapping[str, str] | None, now: float, *,
+               tz: dt.tzinfo | None = None,
+               pass_step: Callable[[Mapping[str, str] | None, float], str] | None = None,
+               ) -> dict[str, Any]:
+    """Today's cost on this machine. The day is `now`'s in the zone `tz` names (the
+    machine's when None). `pass_step(env, now)` runs only on an index at this usage's
+    version, before the read, and answers one of `PASSES`. `moxi.config.ConfigError` is
+    raised."""
+    moment = local_moment(now, tz)
+    day = moment.date()
+    zone = reports.Zone(tz)
+    out: dict[str, Any] = {
+        "day": day.isoformat(),
+        "utc_offset": offset_text(moment.utcoffset()),
+        "starts_at": utc(zone.start_of(day)),
+        "ends_at": utc(zone.start_of(day + dt.timedelta(days=1))),
+        "cost_usd": None, "complete": None, "unpriced_tokens": None, "requests": None,
+    }
+    state = index_state(env)
+    index: dict[str, Any] = {"state": state, "last_pass_at": None, "age_s": None,
+                             "pass": PASS_NOT_RUN}
+    out["index"] = index
+    if state != INDEX_OK:
+        return out
+    done = pass_step(env, now) if pass_step is not None else None
+    try:
+        found = reports.read("daily", since=day.isoformat(), until=day.isoformat(),
+                             tz=tz, env=env)
+    except ConfigError:
+        raise
+    except StoreTooNew:
+        index["state"] = TOO_NEW
+        return out
+    except Exception:  # noqa: BLE001 - logged, and the answer says only the code
+        log.warning("refresh_usage: today's cost could not be read", exc_info=True)
+        index["state"] = READ_FAILED
+        return out
+    last = number(found.index.get("last_pass"))
+    if last is not None and utc(last) is not None:
+        index["last_pass_at"] = utc(last)
+        index["age_s"] = whole_s(now - last)
+    if done is None:
+        fresh = index["age_s"] is not None and index["age_s"] <= STALE_S
+        done = PASS_NOT_NEEDED if fresh else PASS_NOT_RUN
+    index["pass"] = done
+    rows = [row for row in found.rows if row.get("day") == out["day"]]
+    out["requests"] = sum(int(row.get("requests") or 0) for row in rows)
+    out["unpriced_tokens"] = sum(int(row.get("unpriced_tokens") or 0) for row in rows)
+    if rows:
+        out["cost_usd"] = money(sum(number(row.get("cost")) or 0.0 for row in rows))
+        out["complete"] = all(row.get("complete") is True for row in rows)
+    return out
+
+
+__all__ = ["HARNESSES", "INDEX_STATES", "LIMIT_ID", "OTHER_LIMIT", "PASSES", "READ_FAILED",
+           "STALE_S", "TOO_NEW", "WHYS", "index_state", "limit_id", "limit_row",
+           "limits_part", "local_moment", "money", "number", "offset_text", "today_part",
+           "utc", "whole_s", "why"]
