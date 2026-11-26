@@ -1,0 +1,191 @@
+"""The `chats` folder and what makes a file in it a wrap-up: the pieces `wrap_up` files
+with and the `last-wrap-up` section reads with.
+
+The folder is `chats` under notes' base folder (`moxi_notes.settings.CHATS`), beside
+`topics` and `inbox`; the resolver reserves it, so no session's computed notes folder
+lands there. A wrap-up's name is `<YYYY-MM-DD>-<HHMM>Z-<slug>.md`, the time in UTC, with
+`-2`, `-3` and on after the slug for a name already taken (`NAME`).
+
+A name is only where a read starts: anything can write a file of that name. A file
+**checks out** as a wrap-up (`check`) when its header carries `filed_at` (UTC ISO 8601)
+and `digest`, and the digest computed again from its body matches. The digest
+(`digest`) is the sha256 of everything after the header's closing `---` line, as UTF-8,
+each line ending read as `\\n`, cut to its first 16 hex characters. The body holds no
+time, so one input gives one digest, and an edit to the body changes it.
+
+Every file opened here is judged by the read tools' path rules (`pathrules`): the notes
+root only, no dot part, no secret path, a plain file of one link, read through the
+descriptor that was judged.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from .. import frontmatter as _fm
+from .. import settings as _settings
+from . import pathrules
+from .pathrules import Refused
+
+#: A wrap-up's file name: the date, the hour and minute in UTC, and the slug.
+NAME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})Z-[a-z0-9-]{1,60}\.md$")
+#: The largest file opened as a wrap-up; `wrap_up`'s bounds keep one near 10 KB.
+WRAP_UP_CAP_BYTES = 64 << 10
+#: How a header's `filed_at` is written.
+FILED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+#: The digest's length in hex characters.
+DIGEST_CHARS = 16
+
+
+def name_time(name: str) -> datetime | None:
+    """The UTC minute a wrap-up's file name begins with, or None when `name` doesn't have
+    the form."""
+    found = NAME.match(name)
+    if found is None:
+        return None
+    try:
+        return datetime(*map(int, found.groups()), tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def filed_at(value: object) -> datetime | None:
+    """A header's `filed_at` as a UTC time, or None when it isn't one."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, FILED_AT_FORMAT).replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def digest(body: str) -> str:
+    """The digest of a wrap-up's body: sha256 over UTF-8 with line endings read as `\\n`,
+    its first 16 hex characters."""
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:DIGEST_CHARS]
+
+
+@dataclass(frozen=True)
+class WrapUp:
+    """A file that checks out: `rel`, its path relative to the notes root; `filed`, its
+    header's `filed_at`; `fields`, its header; `body`, the text after the header."""
+
+    rel: str
+    filed: datetime
+    fields: dict
+    body: str
+
+
+def check(rel: str, text: str) -> WrapUp | None:
+    """`text`, the file at `rel`, as a wrap-up, or None when it doesn't check out."""
+    header = _fm.parse(text)
+    if not header.present or not header.ok:
+        return None
+    filed = filed_at(header.get("filed_at"))
+    stated = header.get("digest")
+    if filed is None or not isinstance(stated, str):
+        return None
+    body = "".join(text.splitlines(keepends=True)[header.end:])
+    if digest(body) != stated:
+        return None
+    return WrapUp(rel, filed, dict(header.fields), body)
+
+
+@dataclass(frozen=True)
+class Place:
+    """The chats folder: `root_dir`, the resolved notes root; `rel`, the folder relative
+    to it with `/` between parts; `path`, where it resolves."""
+
+    root_dir: str
+    rel: str
+    path: str
+
+
+def place(root_dir: str) -> Place:
+    """The chats folder under the resolved notes root `root_dir`, whether or not it
+    exists. `Refused` (`write-failed`'s cases: `outside-root` or `blocked`) when it
+    resolves outside the root or a part of it is one the read tools keep out of the chat.
+    Raises `RedactionOff`."""
+    chats = os.path.realpath(_settings.read().chats)
+    if not chats.startswith(root_dir.rstrip(os.sep) + os.sep):
+        raise Refused("outside-root")
+    parts = tuple(p for p in os.path.relpath(chats, root_dir).split(os.sep)
+                  if p and p != ".")
+    if pathrules.blocked(parts):
+        raise Refused("blocked")
+    return Place(root_dir, "/".join(parts), chats)
+
+
+def candidates(chats_path: str, *, since: datetime, until: datetime) -> list[str]:
+    """The names in the chats folder that have a wrap-up's form and whose time is from
+    `since` to `until`, newest first by name. A folder that can't be listed has none."""
+    try:
+        with os.scandir(chats_path) as found:
+            names = [item.name for item in found]
+    except OSError:
+        return []
+    kept = []
+    for name in names:
+        at = name_time(name)
+        if at is not None and since <= at <= until:
+            kept.append(name)
+    return sorted(kept, reverse=True)
+
+
+def open_checked(where: Place, name: str) -> WrapUp | None:
+    """The wrap-up `name` in the chats folder, judged and read by the read tools' path
+    rules, or None when a rule refuses it or it doesn't check out. Raises
+    `RedactionOff`."""
+    rel = f"{where.rel}/{name}" if where.rel else name
+    try:
+        judged = pathrules.judge_file(where.root_dir, rel, cap_bytes=WRAP_UP_CAP_BYTES)
+        data = pathrules.read_judged(judged.resolved, judged.st,
+                                     cap_bytes=WRAP_UP_CAP_BYTES)
+    except Refused:
+        return None
+    return check(judged.rel, pathrules.decode(data))
+
+
+def recent(where: Place, now: datetime, *, back: timedelta, at_most: int
+           ) -> list[WrapUp]:
+    """The wrap-ups filed from `back` before `now` to a minute after it: of the names of
+    that form and time, at most `at_most` opened, newest first by name, and those that
+    check out with a `filed_at` in the window kept. Raises `RedactionOff`."""
+    since, until = now - back, now + timedelta(minutes=1)
+    out = []
+    names = candidates(where.path, since=since - timedelta(minutes=1), until=until)
+    for name in names[:at_most]:
+        got = open_checked(where, name)
+        if got is not None and since <= got.filed <= until:
+            out.append(got)
+    return out
+
+
+def heading_items(body: str) -> dict[str, int]:
+    """How many `- ` items each `## ` list of a wrap-up's body holds, by heading, up to
+    the `Notes` heading, which is always last and is free text. A heading seen twice
+    keeps its first count."""
+    counts: dict[str, int] = {}
+    current = None
+    for line in body.replace("\r\n", "\n").split("\n"):
+        if line.startswith("## "):
+            current = line[3:].strip()
+            if current == "Notes":
+                break
+            if current in counts:
+                current = None
+            else:
+                counts[current] = 0
+        elif current is not None and line.startswith("- "):
+            counts[current] += 1
+    return counts
+
+
+__all__ = ["DIGEST_CHARS", "FILED_AT_FORMAT", "NAME", "Place", "WRAP_UP_CAP_BYTES",
+           "WrapUp", "candidates", "check", "digest", "filed_at", "heading_items",
+           "name_time", "open_checked", "place", "recent"]

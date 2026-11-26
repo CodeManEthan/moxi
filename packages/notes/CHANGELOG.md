@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `wrap_up` in the Claude apps files a chat's summary, when the user asks, as one note in
+  a new `chats` folder under the base folder: what was decided, done and left open, and
+  the follow-ups, as short items, redacted before they are written. A taken name is
+  never overwritten, the same summary within 15 minutes files once, six an hour is the
+  cap, and nothing is put in place past 15 seconds. The header's `type` comes from a new
+  setting, `wrap_up.type`, empty by default.
+- The resolver reserves `chats` beside `topics` and `inbox`: no session's computed notes
+  folder lands there.
+- notes gives the connector's `startup` tool its `last-wrap-up` section: when the newest
+  wrap-up of the last 7 days was filed, how many open items and follow-ups it lists, and
+  its path, shown only for a file whose digest proves it is `wrap_up`'s own. The provider
+  loads the connector's interface 2, and without it serves its tools and no section; the
+  `connector` extra now needs connector 0.1.1.
 - With the secrets release whose credentials set finds `sk-` keys and real URL
   passwords, every judge (the snapshot, the pre-commit and push gates, the clean filter)
   refuses a note holding one. A note already committed with one is refused when it is

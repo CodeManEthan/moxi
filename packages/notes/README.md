@@ -404,6 +404,7 @@ at the next read.
 | `snapshot.author_name` | `moxi notes` | the name on snapshot commits |
 | `snapshot.author_email` | `""` | the email on snapshot commits; empty means one per machine at `moxi.invalid` |
 | `snapshot.timer` | `false` | also snapshot every 15 minutes outside sessions |
+| `wrap_up.type` | `""` | the `type` in the header of a wrap-up a Claude app files; empty leaves it out |
 | `guard.home_paths` | `false` | the home-paths guard: tell an agent when a note it writes spells your home folder or login; off, nothing warns |
 
 ## Uninstall
@@ -414,8 +415,10 @@ touched.
 
 ## In the Claude apps
 
-With its `connector` and `secrets` extras, notes serves three read-only tools to the
-Claude apps through the connector, Moxi's public MCP host:
+With its `connector` and `secrets` extras, notes serves the Claude apps through the
+connector, Moxi's public MCP host: three read-only tools, `wrap_up`, which files a chat's
+summary into your notes when you ask, and the `last-wrap-up` section of the connector's
+`startup` tool:
 
 ```sh
 moxi install notes --with connector,secrets
@@ -426,7 +429,9 @@ and python-stdnum, the validators secrets' personal-data set runs with. secrets 
 one of notes' dependencies, so with `connector` alone the tools redact with every chat
 set; the `secrets` extra names the personal-data set and adds nothing more. While secrets
 or one of its chat sets can't run (python-stdnum removed, say), every tool refuses
-`redaction-off` and the `notes redaction` row of `moxi doctor connector` says why.
+`redaction-off` and the `notes redaction` row of `moxi doctor connector` says why. The
+section needs connector 0.1.1, which the `connector` extra brings; with an older
+connector, notes serves its tools and gives no section.
 
 The tools read only your notes root, the `root` setting, read at each call. Every path
 they take or give is relative to it.
@@ -480,6 +485,59 @@ is refused `too-large`.
 `list_notes` never offers an entry `read_note` would refuse for its name or kind; those
 are counted in `hidden`. No refusal text names the path it refuses.
 
+**`wrap_up`** files a short summary of the chat as one note, and only it writes. Its
+description tells the app to call it only when you ask for a wrap-up or a summary, never
+on its own, and its hints say it isn't read-only, so a Claude app asks before calling it
+unless you set it to always allow. Inputs:
+
+- `request` (required, up to 300 characters): your words asking for it, kept in the note;
+- `title` (required, up to 120): what the chat was about;
+- `decided`, `done` and `open`: lists of up to 12 items of up to 300 characters each;
+- `follow_ups`: up to 12 of `what` (up to 300) and `who` (up to 64, optional);
+- `projects`: up to 5 project keys, kept as given;
+- `notes` (up to 1,000): anything else.
+
+At least one of the four lists must hold an item, and the whole input is at most 8,000
+characters, so it stays a summary, not a transcript. Every string goes through the chat
+redaction before anything is written, and each field but `notes` is made one line first.
+With projects installed, a key projects doesn't know is named in one line of the note;
+without projects, no key is checked.
+
+The note lands in the **`chats` folder** under your base folder (the root, plus `prefix`
+when set; `home/chats` with prefix `home`), one folder for every project, named
+`<YYYY-MM-DD>-<HHMM>Z-<slug>.md` for the time the call began, in UTC, and a slug of the
+title; a name already taken gets `-2`, `-3` and on, and no file is ever overwritten. Its
+header holds the usual keys (`description` is the title, `tags` is `[wrap-up]`, `project`
+the first key), then `projects`, `filed_at`, `filed_by` (the sign-in's label) and
+`digest`, a hash of the body; its body holds the title, your request, then the lists
+under `Decided`, `Done`, `Open`, `Follow-ups` and `Notes`, an empty one left out. The
+resolver reserves `chats` as it does `topics` and `inbox`: no session's computed notes
+folder lands there.
+
+The header's `type` comes from the setting `wrap_up.type`, empty by default, since the
+types are your own vocabulary. While it is empty the header has no `type`. Set it to a
+type of your types file whose homes cover the chats folder, and `moxi notes validate`
+checks wrap-ups as that type; it still reports `projects`, `filed_at`, `filed_by` and
+`digest` as unknown keys, which a types file can't declare.
+
+The same summary sent again within 15 minutes (the same digest) answers the first note's
+path with `already_filed` and writes nothing, so a retried call files once. Six wrap-ups
+in the last hour refuse the next one `too-many`. The note is put in place only before 15
+seconds from the call's start; past that nothing is written and the call refuses
+`too-late`. A `timeout` from the limit below means it most likely wasn't filed, and
+calling again files it once. The answer gives the note's `path`, which `read_note` takes,
+the `counts` of each list, `redactions` and `already_filed`.
+
+**The `last-wrap-up` section.** Each new chat's `startup` shows the newest wrap-up of the
+last 7 days: when it was filed, how many open items and follow-ups it lists, and its path
+for `read_note`, with no title and no item. A file counts only when it checks out as
+`wrap_up`'s own: directly in the chats folder, with `filed_at` and a `digest` that
+matches its body. A note you or an agent wrote or edited there by hand is skipped, and
+the next older wrap-up is shown. Counting toward the hourly cap and the same-call check
+takes the same proof, so a file only named like a wrap-up does neither. The section opens
+at most 20 files, newest first by name, so twenty newer files named like wrap-ups hide
+the real one until they age out of the 7 days.
+
 **Redaction.** Every text an answer holds goes through secrets' `chat_redact`, which
 redacts with its chat sets (`credentials`, `broad` and `personal-data`) in strict mode,
 before any cut. Paths aren't redacted, since a path the redaction would change is never
@@ -490,7 +548,9 @@ to 5 seconds and then refuses `busy`, and a call still running at 20 seconds ref
 `timeout`. Refusals: `no-root` (the root is missing or isn't a folder), `bad-path`,
 `blocked`, `outside-root`, `not-found`, `not-a-file`, `not-a-folder`, `not-text`,
 `too-large`, `changed`, `past-end` (a `from_line` past the last line), `bad-words`,
-`unscanned`, `redaction-off`, `busy` and `timeout`.
+`unscanned`, `redaction-off`, `busy` and `timeout`; and for `wrap_up`, `bad-input` (the
+text names the field and its bound), `empty`, `too-many`, `too-late` and `write-failed`.
+A `wrap_up` refusal writes nothing.
 
 **Status.** `moxi connector status` and `moxi doctor connector` show a `notes root` row
 (the root, or why it can't be read) and a `notes redaction` row (whether the chat sets
@@ -500,9 +560,10 @@ back unscanned).
 **The call log** records `entries` and `hidden` for `list_notes`; `note` (the path
 relative to the root), `from_line`, `lines` and `redactions` for `read_note`; and
 `words` (how many), `hits`, `files_read`, `confirmed`, `unscanned` and `cut` for
-`search_notes`; each with `refusal`. `note` is the one field that names what was read, so
-you can see afterwards which notes a chat opened. It never holds the words searched for
-or text read.
+`search_notes`; `note`, `items`, `redactions` and `already_filed` for `wrap_up`; each
+with `refusal`. `note` is the one field that names what was read or filed, so you can see
+afterwards which notes a chat opened or wrote. It never holds the words searched for or
+text read or filed.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't
 catch, is in the connector's
