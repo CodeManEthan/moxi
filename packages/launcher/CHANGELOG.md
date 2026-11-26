@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Home's button menu ends in `Preview`: it previews the launch the button would start and
+  shows the page's whole preview under the box, with `Launch` while the preview holds a
+  ticket and the request is unchanged. The page and Home draw the preview from one file,
+  `web/src/preview.ts`.
+- A brief your `[defaults]` or the applied preset writes inline is named on a line under
+  Home's box, with `Send it too`, which sends it with a launch from an empty box.
+
 - A handoff waits until its seat takes it. A seat's start no longer marks the handoff it
   points to as picked, so the pointer comes back at every start until the handoff is
   taken, given to a launch, or a newer one of the key is. The pointer now ends "then run:

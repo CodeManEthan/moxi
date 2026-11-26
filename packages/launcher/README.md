@@ -919,7 +919,12 @@ terminal, and the choice is not kept from one visit to the next. A launch from t
 whatever `[defaults]` or the preset sets for `target` and `slot`; every other row is
 filled from the preset and `[defaults]` as the page's form is. The first turn is what
 Home shows: the text in the box, and a handoff on its line under the box. A brief your
-`[defaults]` or the preset set does not go with a launch from the box; a handoff they
+`[defaults]` or the preset writes inline does not go with a launch from the box unless you
+ask: a dim line under the box names it (`Seat planner's brief is not sent`) with `Send it
+too`. Once chosen, a launch with an empty box sends that brief, and text in the box or a
+brief file goes in its place, since a launch sends one brief; `Don't send it` takes the
+choice back, and it holds while the same preset is applied. Standing instructions written
+inline always go. A handoff they
 name shows on that line, with `Clear`, and goes with the launch unless you clear it. A
 `Clear` covers the next launch only: once it starts or its command is copied, or you pick
 a preset, the handoff shows again and goes. A handoff from the `+` stays when you pick a
@@ -937,6 +942,16 @@ slot or headless launch is
 previewed and handed to a detached job as on the page, and a line under the box says
 where it started, or why it failed or was refused. A terminal launch is not run: its
 command is copied for you to paste.
+
+`Preview`, the last entry of the button's menu, previews the launch the button would
+start where it points, without starting it, and shows the page's whole preview under the
+box: every reason it would be refused, the harness and where it runs, the command, the
+environment stamps, the first turn, the rows not applied or left out, the warnings, and
+for your terminal the command to copy. While nothing refuses it and it runs in a slot or
+headless, `Launch` under the preview starts it with the preview's ticket, as the page's
+does, and the line under the box follows it as after a press. Once the box, the place,
+the preset, an option or where it runs changes, the preview says so in place of `Launch`.
+A press of the button, or another preview, takes it away.
 
 `Options` beside the chip opens a panel with the form's other rows, in groups, with a
 find field. Each row you change there is named on a `Changed` line under the box, with
