@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,10 @@ from moxi_dev import check
 from test_release import METADATA, release_files
 
 pytestmark = pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
+
+#: The suite's own Python, the one the check's version request must reach (below).
+SUITE_PYTHON = Path(sys._base_executable).resolve()
+SUITE_VERSION = f"{sys.version_info.major}.{sys.version_info.minor}"
 
 TOOLS = '["pytest==9.1.1", "pytest-xdist==3.8.0"]'
 
@@ -56,6 +61,13 @@ def workspace(tmp_path, monkeypatch, uv_env):
     # settings go there; HOME and the XDG homes stay the fenced ones.
     for var in ("UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "UV_PYTHON_DOWNLOADS"):
         monkeypatch.setenv(var, uv_env[var])
+    # The check asks uv for its Python by number (`--python 3.12`), which passes over the
+    # run's UV_PYTHON. uv answers a number from its install folder, the run's own and
+    # empty, or from a base interpreter on PATH, never a virtual environment's. So the
+    # suite's base interpreter goes first on PATH: the sync runs the suite's Python, not
+    # whatever 3.12 the account has, and finds one where the account has none on PATH.
+    monkeypatch.setenv("PATH", os.pathsep.join([str(SUITE_PYTHON.parent),
+                                                os.environ.get("PATH", "")]))
     monkeypatch.setenv("MOXI_TEST_WORKERS", "2")
     root = tmp_path / "w"
     root.mkdir()
@@ -80,6 +92,9 @@ def last_line(capsys) -> str:
     return capsys.readouterr().out.strip().splitlines()[-1]
 
 
+@pytest.mark.skipif(SUITE_VERSION != check.PYTHON,
+                    reason=f"the check syncs Python {check.PYTHON}; this suite runs "
+                           f"{SUITE_VERSION}, and the run installs no Python")
 def test_the_check_syncs_its_own_env_and_runs_the_picked_suites(workspace, capsys,
                                                                 monkeypatch):
     # Inherited, this would make `-n auto` serial; the suites still run under workers.
