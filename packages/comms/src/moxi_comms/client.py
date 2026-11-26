@@ -22,6 +22,7 @@ disconnected; the CLI takes a single shot and reports honestly when the daemon i
 from __future__ import annotations
 
 import itertools
+import os
 import random
 import threading
 import time
@@ -247,7 +248,8 @@ class DaemonClient:
     # ------------------------------------------------------------------ the methods
     def bind(self, *, name=None, scope=None, global_=False, project=None,
              adapter="claude-shim", session_id=None, projects_root=None,
-             turned=None, report=None, endpoint=None, claim=None) -> dict:
+             turned=None, report=None, endpoint=None, claim=None,
+             work_dir=None) -> dict:
         """`bind`: the result's `identity`, `token` and `high`.
 
         `session_id`, `projects_root` and `turned` are the claude-shim's: which live
@@ -257,7 +259,8 @@ class DaemonClient:
         `HarnessAdapter.session_report`). They are left off when there is nothing to
         say. `endpoint` is a Claude adapter's word on whether its session has a turns
         endpoint yet; None sends nothing. `claim` is the adapter's claim key, which the
-        session's tool token maps to (`mcp_token`); None sends nothing."""
+        session's tool token maps to (`mcp_token`); None sends nothing. `work_dir` is
+        the session's working folder at launch, sent as `folder`; None sends nothing."""
         params = {key: value for key, value in dict(report or {}).items()
                   if key in REPORT_FIELDS}
         if session_id:
@@ -270,6 +273,8 @@ class DaemonClient:
             params["endpoint"] = bool(endpoint)
         if claim is not None:
             params["claim"] = claim
+        if work_dir:
+            params["folder"] = str(work_dir)
         params.update(name=name, scope=scope, project=project, adapter=adapter)
         params["global"] = global_
         return self.call("bind", params)
@@ -352,3 +357,12 @@ def backoff_delays(rng=None):
         jitter = 1.0 + rng.uniform(-constants.BACKOFF_JITTER, constants.BACKOFF_JITTER)
         yield min(delay, constants.BACKOFF_MAX) * jitter
         delay = min(delay * constants.BACKOFF_FACTOR, constants.BACKOFF_MAX)
+
+
+def own_work_dir() -> str | None:
+    """This process's working folder, absolute, as an adapter's `bind` sends it: the
+    folder its session was launched in. None when it can't be read (removed since)."""
+    try:
+        return os.path.abspath(os.getcwd())
+    except OSError:
+        return None

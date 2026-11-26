@@ -316,6 +316,11 @@ class Binding:
     #: holds the mail until it finds one.
     endpoint: bool | None = None
     endpoint_since: float | None = None
+    #: The folder the binding's session was launched in, an absolute path, as its
+    #: adapter named it (`folder`) on the register that made this binding, and only
+    #: there. None when it named none. comms' tools hand it to a module that keeps
+    #: questions as the sender's own folder; it never leaves the daemon otherwise.
+    work_dir: str | None = None
     #: How many releases have begun for this binding, counted under the lock before a
     #: release reads the queue. A send's gate read notes it as the read begins: a send
     #: that would queue a row after a release that began since reads once more
@@ -833,6 +838,13 @@ class Daemon:
                     return b.qualified, b.token_hash.hex()
         return None
 
+    def binding_work_dir(self, qualified: str) -> str | None:
+        """The folder the live binding of `qualified` registered from (`Binding.work_dir`),
+        or None: no live binding, or its register named none."""
+        with self._lock:
+            b = self.bindings.get(qualified)
+            return b.work_dir if b is not None else None
+
     def _mcp_endpoint_query(self, frame: dict) -> dict:
         """`mcp_endpoint`: whether this daemon serves comms' tools, at which URL, and
         why not when it doesn't; `held`, whether the supervisor holds the port it serves
@@ -1213,6 +1225,9 @@ class Daemon:
             # binding's own connection by construction. With it, the shim's evidence for
             # `fresh`; an id another live binding holds is refused.
             self._take_session(binding, frame, at=binding.bound_at, register=True)
+            work_dir = frame.get("folder")
+            if isinstance(work_dir, str) and work_dir and os.path.isabs(work_dir):
+                binding.work_dir = work_dir
             token = secrets.token_urlsafe(32)
             binding.token_hash = hashlib.sha256(token.encode()).digest()
             self.bindings[q] = binding
@@ -2106,6 +2121,12 @@ class Daemon:
                   # has this exact identity ever been bound (the binding history)? None
                   # when the binding history cannot say; the send's never-bound check reads it
                   "ever_bound": ever}
+        if bound:
+            # The live binding's kind, and whether it is a person's: the send's gate
+            # reads them to tell the chat and a person from an agent.
+            kind = self.kinds.get(r.binding.adapter)
+            answer["kind"] = r.binding.adapter
+            answer["person"] = kind is not None and kind.cache == kinds_mod.CACHE_PERSON
         if ever is False:
             # The identities of this name that were bound, for that refusal to name:
             # never the one asked about, never a retired one. A hint; it resolves

@@ -162,6 +162,7 @@ meets.
 |---|---|
 | `moxi comms send <name> --posture none\|optional\|once\|open "text"` | message one or more names (comma-separated) |
 | `moxi comms reply <message-id> "text"` | answer a message |
+| `moxi comms send ... --ask "<sentence>" [--asks REF,...] [--on ROUND\|PROJECT]` | put questions to the user that a module keeps (also on `reply`) |
 | `moxi comms remove <message-id>` | take back a message you sent from whoever hasn't had it yet |
 | `moxi comms agents` | who you can message (`--seats`: bindings and waiting mail; `--json`: one row per address, as comms' browser panel lists them) |
 | `moxi comms history <name>` | an identity's record |
@@ -220,6 +221,27 @@ hasn't reached the recipient by then; the default is `[delivery] expiry`, 24 hou
 posting and then stop: it prints `would send <N> message(s) to <names>`, any `held:`
 lines and every NOTE the post would print, or the send's own refusal with its exit code,
 and sends nothing).
+
+A message that wants the user's answer names its questions: `--ask "<sentence>"`, once
+for each new question, one line each, or `--asks <ref>,...` for questions already
+recorded (`<round>:Q<n>` or `<project>:P<n>`), on `moxi comms send` and `moxi comms
+reply`, with `--on ROUND|PROJECT` to say where they go. comms records none of them
+itself. A module that keeps questions plugs into the `moxi.comms.asks` entry-point group
+(Moxi rounds does): it checks them before the post, adds them after your text, and
+records them once the message is posted. A record that fails after the post says `NOT
+recorded`, prints the command that records it by hand, and the send exits 1. Without
+`--on`, the questions go to the project of the folder you send from; through comms'
+tools, the folder the session was launched in, which its adapter names when it binds.
+While such a module is installed and `[asks] person_answers` is `require` (the default),
+a send or reply to a person other than the chat (the operator, or a binding of a person
+kind) whose `--posture` is `once`, `open` or `optional` and that names no question is
+refused where its project keeps questions. Elsewhere it posts, with a line saying nothing
+was recorded, and each `--ask` sentence goes as a `Question:` line. A reply with no
+`--posture` is never checked, nor is a person's own send, and a person's reply is handed
+to the module after it posts. Without such a module, or with `person_answers = "off"`,
+`--ask` and `--asks` are refused and nothing is checked. While one answers, comms'
+context block, the `send` and `reply` tools' descriptions and `moxi comms send --help`
+carry the line that teaches the options.
 
 No message reaches an agent live while its prompt cache is cold, because a message that
 wakes an agent on an expired cache writes all of its context to cache again at full

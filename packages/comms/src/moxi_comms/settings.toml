@@ -117,6 +117,15 @@ env = "MOXI_COMMS_DELIVERY_EXPIRY"
 label = "Drop an undelivered message after"
 line = "When the send names no expiry: a whole number with s, m, h or d (30m, 6h, 3d), or never."
 
+[asks.person_answers]
+type = "enum"
+values = ["require", "off"]
+default = "require"
+doc = "Whether a message to a person that wants an answer (posture once, open or optional) must name its questions with --ask or --asks, while a module records questions: require refuses one that names none; off sends it as it is and refuses --ask."
+read = "use"
+label = "Messages to a person name their questions"
+line = "require: a message that wants an answer names its questions; off: it needn't, and --ask is refused."
+
 [mcp.enabled]
 type = "bool"
 default = true

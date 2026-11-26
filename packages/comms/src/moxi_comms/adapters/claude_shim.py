@@ -94,7 +94,7 @@ from .. import (attribution, cache, claimfile, constants, delivered,
 from ..claimhold import ClaimHolder
 from ..attribution import TIER_CHOSEN, TIER_OPERATOR, VERIFIED
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
-                      backoff_delays)
+                      backoff_delays, own_work_dir)
 from ..directors import standing_of
 from ..scoping import GLOBAL, project_key, qualify
 from . import binding
@@ -495,7 +495,7 @@ class ClaudeShim:
                  project=None, injector=None, socket_path=None, status_sink=None,
                  autoreconnect: bool = False, backoff=None, directors=(),
                  clock=time.time, session_id=None, owed_query=None,
-                 projects_root=None,
+                 projects_root=None, work_dir=None,
                  claim_key=None, claim_socket=None, claim_roots=None,
                  listen_claims: bool = False, claim_proc=None, policy_directors=()):
         #: The live Claude session behind this shim, the latest it has been told. It
@@ -519,6 +519,11 @@ class ClaudeShim:
             str(projects_root) if projects_root is not None
             else cache.projects_root(os.environ))
         self.turned = False
+        #: The folder the session was launched in: this shim's own working folder, since
+        #: Claude Code spawns it there. It rides `register`, for comms' tools to hand to a
+        #: module that keeps questions as the sender's folder.
+        self.work_dir: str | None = (str(work_dir) if work_dir is not None
+                                     else own_work_dir())
         #: Whether the session has a turns endpoint this shim delivers through, as its
         #: adapter last found it. None for a shim with no such state (the `--inject-file`
         #: seam, a test's shim): nothing is reported. The Claude adapter sets it, and it
@@ -788,7 +793,7 @@ class ClaudeShim:
                                adapter="claude-shim", session_id=session_id,
                                projects_root=projects_root,
                                turned=turned, endpoint=endpoint,
-                               claim=self.claims.key)
+                               claim=self.claims.key, work_dir=self.work_dir)
 
         owed_ready = None
 
