@@ -1,5 +1,6 @@
 """`moxi loadout push`: the settings, the patch reader, the result's words, the refusals
-without repo or secrets, and real pushes to a bare remote beside a work tree.
+without repo or secrets, real pushes to a bare remote beside a work tree, and interface 1
+(`push`, `push_state`, `reads`) with the doctor's push row.
 
 The pushes run the real repo committer and secrets scan, so those rows are skipped where
 either isn't installed, and they are `slow`: each builds real git repos. A planted
@@ -17,7 +18,7 @@ from pathlib import Path
 import loadout_kit as kit
 import pytest
 
-from moxi_loadout import cli, push, pushscan, settings
+from moxi_loadout import api, cli, doctor, push, pushscan, settings
 
 GLOBS = ("packages/loadout/src/moxi_loadout/push.py",
          "packages/loadout/src/moxi_loadout/pushscan.py",
@@ -279,3 +280,77 @@ def test_a_missing_remote_and_a_detached_head_are_refused(world):
     config.set_value("loadout", "push.remote", "origin", by="test")
     run(world.work, "checkout", "-q", "--detach")
     assert "HEAD is detached" in push.push().line()
+
+
+# -- interface 1 and the doctor's row -------------------------------------------------------
+
+def test_the_announcement_offers_interface_1():
+    import moxi.modules
+
+    found = moxi.modules.load("loadout", interface=1)
+    assert found.ok and found.api is api
+    assert callable(found.api.push) and callable(found.api.push_state)
+
+
+@pytest.mark.parametrize("mode", ["managed", "if-absent"])
+def test_reads_lists_the_shared_file_then_the_harness_part(mode, tmp_path):
+    loadout_dir = kit.configure(tmp_path / "loadout-folder")
+    kit.manifest(loadout_dir, f'[global]\nmode = "{mode}"\n')
+    assert api.reads("claude") == []
+    (loadout_dir / "global.md").write_text("Shared.\n", encoding="utf-8")
+    (loadout_dir / "global.claude.md").write_text("Claude.\n", encoding="utf-8")
+    assert api.reads("claude") == [loadout_dir / "global.md", loadout_dir / "global.claude.md"]
+    assert api.reads("codex") == [loadout_dir / "global.md"]
+    assert api.reads("no-such-harness") == []
+
+
+def test_reads_lists_nothing_while_the_global_mode_is_off(tmp_path):
+    loadout_dir = kit.configure(tmp_path / "loadout-folder")
+    (loadout_dir / "global.md").write_text("Shared.\n", encoding="utf-8")
+    assert api.reads("claude") == []
+    kit.manifest(loadout_dir, '[global]\nmode = "off"\n')
+    assert api.reads("claude") == []
+
+
+def test_the_push_row_is_off_without_secrets_naming_the_install_line(tmp_path, monkeypatch):
+    from moxi import modules
+
+    kit.configure(tmp_path / "loadout-folder")
+    real = modules.available
+    monkeypatch.setattr(modules, "available", lambda name: name != "secrets" and real(name))
+    state = api.push_state()
+    assert not state.enabled and state.missing == ("secrets",)
+    row = doctor.push_row(state)
+    assert (row.state, row.fix, row.needs) == ("off", "moxi install loadout --with secrets",
+                                               "secrets")
+
+
+def test_the_push_row_is_off_outside_a_git_work_tree(tmp_path):
+    pytest.importorskip("moxi_repo")
+    pytest.importorskip("moxi_secrets")
+    kit.configure(tmp_path / "loadout-folder")
+    row = doctor.push_row(api.push_state())
+    assert row.state == "off" and "is in no git work tree" in row.detail
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_the_push_state_reads_never_pushed_then_ahead_then_the_last_refusal(world):
+    state = api.push_state()
+    assert state.enabled and not state.pushed_before and state.last is None
+    assert state.line() == "never pushed to origin main"
+    assert doctor.push_row(state)[2:5] == ("ok", "never pushed to origin main",
+                                           "moxi loadout push")
+    assert api.push().status == "pushed"
+    assert api.push_state().line().startswith("origin main has every commit; the last push")
+    (world.loadout_dir / "skill.md").write_text("one\n", encoding="utf-8")
+    commit_by_hand(world.work, "one")
+    assert api.push_state().ahead == 1
+    (world.loadout_dir / "skill.md").write_text(f"key {token(19)}\n", encoding="utf-8")
+    commit_by_hand(world.work, "two")
+    assert api.push().status == "refused"
+    state = api.push_state()
+    assert state.ahead == 2 and state.last.status == "refused"
+    row = doctor.push_row(state)
+    assert row.state == "warn" and "skill.md line 1 credentials/github-pat" in row.detail
+    assert "push" in {r.name for r in doctor.rows()}

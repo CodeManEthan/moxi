@@ -3,12 +3,14 @@
 loadout places the user's own skills, agent files, hooks, permission rules, MCP servers
 and global instruction file for each harness (Claude Code, Codex and OpenCode), from one
 folder the user keeps and its manifest, `loadout.toml`. Skills and agent files go through
-the core's one placer, `moxi.place`. It offers no API to other modules.
+the core's one placer, `moxi.place`. With repo and secrets, `moxi loadout push` commits
+and pushes the folder after a secrets scan. Its API, interface 1, is the push, the push's
+state and the global text files a harness reads (`moxi_loadout.api`).
 """
 
 ANNOUNCES = 1
-INTERFACES = frozenset()
-API = None
+INTERFACES = frozenset({1})
+API = "moxi_loadout.api"
 #: The verb `moxi loadout`: install, status, add, remove, enable, disable, list, take,
 #: move-aside, global and push.
 CLI = "moxi_loadout.cli:main"
@@ -64,8 +66,8 @@ COMPONENTS = {
                                               "doc": "the key of the opened project"}}},
 }
 #: loadout's doctor rows: the manifest, each harness's items and entries not ok, the
-#: global file, hook programs, the projects link, the git hook link to repo, Codex's
-#: switches, modules gone.
+#: global file, hook programs, the projects link, the git hook link to repo, the push,
+#: Codex's switches, modules gone.
 DOCTOR = "moxi_loadout.doctor:rows"
 #: The loadout folder is the user's data, often a git clone (0755), so it is not private
 #: and never rebuilt. The ledger records what loadout placed and wrote. Generated agent

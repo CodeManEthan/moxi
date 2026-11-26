@@ -81,8 +81,8 @@ and `moxi loadout status` says what has drifted.
     pieces out.
 11. `status`, `add`, `remove`, `enable`, `disable` and `list` show or change the manifest,
     each with `--json`, and `moxi doctor` shows loadout's rows: the manifest, entries
-    not ok, the global file, hook programs, the projects link, the git hook pieces and
-    Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
+    not ok, the global file, hook programs, the projects link, the git hook pieces, the
+    push and Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
     only, in that section alone: the section's `disabled` switches it off for each other
     harness, so `enable` and `disable` change it later, and `remove` takes those switches
     out with the item. A plain `add` is for every harness. The line `add` prints names the
@@ -98,6 +98,79 @@ and `moxi loadout status` says what has drifted.
     it, keeping the original under `displaced/` first. `moxi loadout move-aside PATH`
     moves one under `displaced/` and prints the command that puts it back; a move across
     volumes that copies it whole but removes it only partly says so, naming the copy.
+13. With repo and secrets installed, `moxi loadout push` commits the folder and pushes
+    its branch, after secrets scans every line it would send (see "The push" below).
+
+## The push
+
+`moxi loadout push [--json]` sends the loadout folder to its remote, so another machine
+or a cloud session can clone it. It runs only when you run it; nothing pushes on a timer.
+It needs repo (the committer) and secrets (the scan): `moxi install loadout --with
+repo,secrets`. Without either it refuses, naming the line that adds what is missing.
+
+With the folder in a git work tree and a branch checked out, it:
+
+1. reads that branch's tip on the remote `push.remote` (default `origin`) and fetches
+   it. A remote it can't read fails the push (`failed: not pushed: can't read origin's
+   tip: ...`), since it can't tell what would go out;
+2. scans the added lines of every commit the remote lacks (on a first push, every
+   commit), your own commits included, with the secrets sets `push.sets` (default
+   `credentials` and `private-names`, the sets notes' gates judge);
+3. commits the folder's changes through repo's committer, whose prepare step scans what
+   it staged with the same sets, then, in a second pass, pushes the branch;
+4. prints one line: `pushed N commits to origin main`, `clean: origin main has every
+   commit`, `refused: not pushed: ...` with each hit, or `failed: not pushed: ...` with
+   the reason. It exits 0 for pushed or clean, 3 refused and 1 failed. `--json` gives the
+   whole result, and the last one is kept in `STATE/loadout/push.json`.
+
+A hit refuses the push; nothing is sent, and nothing is rewritten, since the folder is
+your own text and a redacted copy would differ from the file on disk. The refusal names
+each hit's commit (its first 12 characters, or `staged` for a change not yet
+committed), path, line and rule, never the matched text, and then says what to do:
+
+- **A staged hit**: fix the file and run the push again.
+- **A hit in a commit**: the commit still holds the secret after you fix the file, and
+  the push would send it. Rewrite that commit (`git rebase -i <commit>~1` and edit it,
+  or `git commit --amend` when it is the newest), and revoke the secret if it was real.
+- **A hit that is no secret**: keep it in the repo's private allowlist,
+  `<common git dir>/secrets-allow-private`, which git never tracks. The refusal prints
+  the line to add for each hit: path, rule and fingerprint (`sha256:` and 16 hex digits
+  of the match), then a date and why, tab-separated.
+
+The push reads secrets' allowlist files as notes' judges do: the public `.secrets-allow`
+at the work tree's top (credentials lines only, about values already public) and the
+private file above. One that can't be read is read as empty, which only takes
+allowances away, and the push says why. A set that can't run, such as a private-names
+list that can't be read, fails the push, so nothing unscanned goes out.
+
+The committer runs the spec `loadout/push`, built at each push and not saved in the
+repo's git config, so `moxi repo commit` never pushes the folder without the scan; `moxi
+repo specs` still lists it with its last result. Its commits are by `loadout`, with an
+email of this machine's own at `moxi.invalid`. A push you make with git itself is not
+scanned, and neither is a commit made by hand in the moment between the scan and the
+push.
+
+`moxi doctor loadout`'s `push` row reads the push without reaching the remote: `off`
+without repo or secrets or with the folder in no git work tree, `ok` saying never
+pushed, how many commits ahead of the remote, or that the remote has every commit, and
+`warn` when the last push was refused or failed, with its line.
+
+The push runs where repo's committer runs. repo calls Windows and macOS untested, and
+so the push is untested there too.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `push.remote` | `origin` | the git remote the push sends the folder's branch to |
+| `push.sets` | `["credentials", "private-names"]` | the secrets sets that scan what it sends |
+
+## The API
+
+Other modules reach loadout through `moxi.modules.load("loadout", interface=1)`.
+Interface 1 is `push()`, which runs the push and returns its result; `push_state()`, the
+doctor's reading of it (on, or off with what is missing; never pushed; commits ahead of
+the remote; the last result); and `reads(harness)`, the global text files that harness
+reads through loadout (the shared file, then its part), empty while the global mode is
+`off`. `moxi_loadout.api` has the details.
 
 ## Install
 
@@ -115,7 +188,8 @@ moxi install loadout
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds loadout beside it, runs its setup and offers its optional extras: `projects`
-(project sections by key), `repo` (reinstall on commit) and `ui` (the page). The
+(project sections by key), `repo` (reinstall on commit; with secrets, the push),
+`secrets` (with repo, the push's scan) and `ui` (the page). The
 repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers
 the `moxi` command and lists the other modules.
 

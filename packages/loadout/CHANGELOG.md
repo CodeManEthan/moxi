@@ -13,6 +13,11 @@
   `failed`, exiting 0, 0, 3 or 1, and keeps the last result in `STATE/loadout/push.json`.
   It needs repo and secrets: the new `secrets` extra beside `repo`, and without either
   the push refuses with the `moxi install loadout --with ...` line that adds it.
+- loadout has an API, interface 1 (`moxi_loadout.api`): `push()`, `push_state()` (on, or
+  off with what is missing; never pushed; commits ahead of the remote; the last result)
+  and `reads(harness)` (the global text files a harness reads through loadout).
+  `moxi doctor loadout` gains a `push` row from `push_state()`: `off` without repo or
+  secrets, `warn` after a refused or failed push.
 - `moxi loadout status` lists, after its rows and under `not loadout's:`, each entry of
   a harness's skills or agents folder that no placement holds (not loadout's, not any
   module's, not tracked by git, not a dotted name), as information that changes no exit

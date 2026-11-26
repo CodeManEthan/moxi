@@ -24,10 +24,14 @@ tree and a branch checked out:
    first pass, having no remote, also clears the committer's record of any other
    branch's failed `loadout/push` push, so the second pushes the checked-out branch
    alone.
-4. It returns a `Result` and keeps it in `STATE/loadout/push.json`: `pushed` with the
+4. It returns a `Result` and keeps it in `STATE/loadout/push.json` (`last()`): `pushed` with the
    commit count, `clean` (nothing to push), `refused` with each hit's commit, path, line
    and rule, or `failed` with the reason. Exit 0 for pushed or clean, 3 refused, 1
    failed, as `moxi repo commit` uses them.
+
+`push_state()` reads how the push stands without reaching the remote, for the doctor and
+for other modules: on, or off with what is missing; never pushed; how many commits ahead
+of the remote-tracking ref; and the last result.
 
 A refusal never names the matched text. Each hit carries the commit it is in (or
 `staged`) and secrets' fingerprint of the match, which an allowlist line takes; the
@@ -204,6 +208,113 @@ def author() -> tuple[str, str]:
     from moxi import paths
 
     return "loadout", f"loadout+{paths.device_id()[:8]}@moxi.invalid"
+
+
+# -- the push's state ------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PushState:
+    """How the push stands, read without reaching the remote.
+
+    `enabled` is true when repo and secrets are installed and load, and the loadout folder
+    is in a git work tree; else `why` says what is missing and `fix` the command that
+    helps (`missing` names the modules not installed). `remote` and `branch` are what it
+    pushes to; `pushed_before` is whether this clone has a remote-tracking ref of that
+    branch, which a fetch or a push leaves; `ahead` is how many commits `HEAD` has that
+    the ref lacks (None when there is no ref or git can't say); `last` is the last push's
+    result, or None. `problem` says what git couldn't read, or None.
+    """
+
+    enabled: bool
+    why: str | None = None
+    fix: str | None = None
+    missing: tuple[str, ...] = ()
+    remote: str | None = None
+    branch: str | None = None
+    pushed_before: bool = False
+    ahead: int | None = None
+    last: Result | None = None
+    problem: str | None = None
+
+    def line(self) -> str:
+        """The state in one line."""
+        if not self.enabled:
+            return f"off: {self.why}"
+        where = f"{self.remote} {self.branch}" if self.branch else str(self.remote)
+        if self.problem:
+            head = f"on, and {self.problem}"
+        elif not self.pushed_before:
+            head = f"never pushed to {where}"
+        elif self.ahead:
+            head = f"{_commits(self.ahead)} ahead of {where}"
+        else:
+            head = f"{where} has every commit"
+        if self.last is not None:
+            head += f"; the last push ({_when(self.last.at)}): {self.last.line()}"
+        return head
+
+    def as_dict(self) -> dict:
+        return {"enabled": self.enabled, "why": self.why, "fix": self.fix,
+                "missing": list(self.missing), "remote": self.remote, "branch": self.branch,
+                "pushed_before": self.pushed_before, "ahead": self.ahead,
+                "last": None if self.last is None else self.last.as_dict(),
+                "problem": self.problem, "line": self.line()}
+
+
+def _when(at: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+
+
+def push_state(*, timeout_s: float = 3.0) -> PushState:
+    """The push's state; each git call may take `timeout_s` seconds. Never raises for a
+    reading it can name."""
+    import subprocess
+
+    from moxi.config import ConfigError
+
+    from moxi_loadout import repo_link, settings
+
+    try:
+        machine = settings.read()
+    except ConfigError as exc:
+        return PushState(enabled=False, why=f"loadout's config can't be read: {exc}",
+                         fix="moxi config loadout")
+    apis, missing, broken = links()
+    if missing:
+        return PushState(enabled=False, why=missing_words(missing),
+                         fix=install_line(missing), missing=tuple(missing))
+    if broken:
+        return PushState(enabled=False, why="; ".join(broken), fix="moxi doctor")
+    loadout_dir = machine.source
+    if not repo_link.in_work_tree(loadout_dir):
+        return PushState(enabled=False,
+                         why=f"the loadout folder {loadout_dir} is in no git work tree")
+    remote, last_result = machine.push_remote, last()
+    git = _Git(apis["repo"], loadout_dir)
+    try:
+        code, out, err = git.text("symbolic-ref", "-q", "HEAD", timeout_s=timeout_s)
+        ref = out.strip()
+        if code != 0 or not ref.startswith("refs/heads/"):
+            return PushState(enabled=True, remote=remote, last=last_result,
+                             problem="HEAD is detached")
+        branch = ref[len("refs/heads/"):]
+        tracking = f"refs/remotes/{remote}/{branch}"
+        code, _, _ = git.text("rev-parse", "-q", "--verify", tracking, timeout_s=timeout_s)
+        if code != 0:
+            return PushState(enabled=True, remote=remote, branch=branch, last=last_result)
+        code, out, err = git.text("rev-list", "--count", f"{tracking}..HEAD",
+                                  timeout_s=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        return PushState(enabled=True, remote=remote, last=last_result,
+                         problem=f"git did not answer in {exc.timeout:g} s")
+    except OSError as exc:
+        return PushState(enabled=True, remote=remote, last=last_result,
+                         problem=f"git couldn't run ({exc})")
+    ahead = int(out.strip()) if code == 0 and out.strip().isdigit() else None
+    return PushState(enabled=True, remote=remote, branch=branch, pushed_before=True, ahead=ahead,
+                     last=last_result,
+                     problem=None if ahead is not None else
+                     f"git can't count the commits ahead: {_last_line(err, code)}")
 
 
 # -- the push -------------------------------------------------------------------------------
@@ -430,5 +541,5 @@ def _allowlist(secrets, top: str, common: str) -> tuple[object, tuple[str, ...]]
     return secrets.Allowlist(), (f"the allowlist reads as empty: {why}",)
 
 
-__all__ = ["SPEC", "NEEDS", "STATUSES", "EXIT_CODES", "Result", "links", "install_line",
-           "missing_words", "author", "push", "last"]
+__all__ = ["SPEC", "NEEDS", "STATUSES", "EXIT_CODES", "Result", "PushState", "links",
+           "install_line", "missing_words", "author", "push", "push_state", "last"]
