@@ -488,7 +488,7 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_its_name_or
         # By the find field: a folder's name, then an id; a session a program started
         # weeks ago is found by its id too.
         field = view.get_by_label("Find a session")
-        expect(field).to_have_attribute("placeholder", "Find a session by its id or folder")
+        expect(field).to_have_attribute("placeholder", "Find a session by its name, id or folder")
         field.fill("scratch")
         expect(count_line(view)).to_have_text(f"4 of {ALL} sessions")
         field.fill(sid(RELEASE))
