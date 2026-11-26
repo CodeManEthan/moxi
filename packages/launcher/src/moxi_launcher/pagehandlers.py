@@ -200,7 +200,7 @@ UNREADABLE = ("the launcher could not read this session's state ({}); the page s
               "has the details")
 #: The catalog rows whose text a preset's values never send: a brief or standing
 #: instructions written inline.
-WITHHELD = ("brief", "instructions")
+WITHHELD = presets.INLINE_TEXT
 #: The run event detail keys never sent: a notice's whole text, which the run's other
 #: events already describe; a pane's id, which a run is never sent with; and the path of a
 #: saved screen, which the detail's text can't mark as a path.
@@ -256,20 +256,10 @@ def spelled(value: object) -> str | None:
     return str(value)
 
 
-def _spelled_items(value: object) -> list[str] | None:
-    if not isinstance(value, (list, tuple)) or not value:
-        return None
-    return [str(item) for item in value]
-
-
 def _value_of(row: catalog.Row | None, value: object) -> tuple[str | None, list[str] | None]:
-    """`(value, items)` for one value of `row`: a list row's items, any other's spelling.
-    A switch with an optional value that is off spells nothing."""
-    if isinstance(value, (list, tuple)):
-        return None, _spelled_items(value)
-    if row is not None and row.optional_value and value is False:
-        return None, None
-    return spelled(value), None
+    """`(value, items)` for one value of `row`: a list row's items, any other's spelling
+    (`presets.spelling`). A switch with an optional value that is off spells nothing."""
+    return presets.spelling(row, value)
 
 
 # -- /api/catalog ---------------------------------------------------------------------------
