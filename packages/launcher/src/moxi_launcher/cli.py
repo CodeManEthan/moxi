@@ -444,6 +444,7 @@ def _presets_check(args: argparse.Namespace, presets) -> int:
 def _presets_set(args: argparse.Namespace, presets) -> int:
     values = dict(row.split("=", 1) for row in args.rows)
     unset = list(dict.fromkeys(args.unset or ()))
+    _set_rows_ok(values, unset)
     saved = presets.save(args.kind, args.name, values, unset)
     where = saved.preset.where
     outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"
@@ -464,6 +465,21 @@ def _presets_set(args: argparse.Namespace, presets) -> int:
     for problem in saved.warnings:
         print(f"{problem} [{problem.code}]", file=sys.stderr)
     return codes.OK
+
+
+def _set_rows_ok(values: dict[str, str], unset: list[str]) -> None:
+    """Refuse, in the command's words, a row given both as ROW=VALUE and to `--unset`, and
+    a ROW= with no value. `presets.save` refuses both too, in the page's words."""
+    from .catalog import BadValue
+
+    for row in unset:
+        if row in values:
+            raise BadValue(row, f"{row} is both set and given to --unset",
+                           f"give {row}=VALUE or --unset {row}, not both")
+    for row, value in values.items():
+        if value == "":
+            raise BadValue(row, f"{row}= gives no value, and a preset holds no empty value",
+                           f"--unset {row} leaves it to the layers under the preset")
 
 
 def _presets_remove(args: argparse.Namespace, presets) -> int:

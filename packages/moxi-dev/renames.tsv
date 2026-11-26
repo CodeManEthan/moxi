@@ -18505,3 +18505,10 @@ launcher	packages/launcher/tests/test_preset_write.py	assert saved.changed and s
 launcher	packages/launcher/tests/test_preset_write.py	assert set(presets.read().seats) == {"a", "b"}	keep	set	set
 launcher	packages/launcher/tests/test_preset_write.py	assert set(found.seats) == {"coder", "reviewer"} and set(found.projects) == {"moxi"}	keep	set	set
 launcher	packages/launcher/tests/test_preset_write.py	assert set(presets.read().seats) == {"planner", "coder"}	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	_, _, err = run(["presets", "set", "seat", "planner", "model=x", "--unset", "model"],	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	_, _, err = run(["presets", "set", "seat", "planner", "model="], capsys)	keep	set	set
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "bad-value"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["problem"] == "model is both set and cleared"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["hint"] == "clear model to leave it to the layers under the preset"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "dotted-preset"	keep	refused	refused
+launcher	packages/launcher/tests/test_preset_write.py	assert set(presets.read().seats) == {"reviewer"}	keep	set	set

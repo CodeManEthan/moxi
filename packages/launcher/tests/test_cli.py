@@ -741,6 +741,18 @@ def test_presets_set_and_remove_refusals_write_nothing(argv, code, short, capsys
     assert presets.path().read_text() == PRESETS
 
 
+def test_presets_set_refuses_in_the_commands_words(capsys):
+    write_presets(PRESETS)
+    _, _, err = run(["presets", "set", "seat", "planner", "model=x", "--unset", "model"],
+                    capsys)
+    assert "model is both set and given to --unset" in err
+    assert "give model=VALUE or --unset model, not both" in err
+    _, _, err = run(["presets", "set", "seat", "planner", "model="], capsys)
+    assert "model= gives no value" in err
+    assert "--unset model leaves it to the layers under the preset" in err
+    assert presets.path().read_text() == PRESETS
+
+
 def test_presets_remove_takes_the_preset_out(capsys):
     write_presets(PRESETS)
     code, out, _ = run(["presets", "remove", "seat", "planner"], capsys)

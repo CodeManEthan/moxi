@@ -280,7 +280,11 @@ left as it was; warnings are printed with the saved preset. The write is one loc
 of `presets.toml` (its lock is `presets.toml.lock`) that keeps every other byte: a
 changed key keeps its place and trailing comment, a new key goes after the table's last
 key, an unset key goes with its line, and a removed table's comments under its last key
-stay above the next table's header.
+stay above the next table's header. A preset written as dotted keys (`seat.NAME.model =
+...` at the top, or `NAME.model = ...` under `[seat]`) is edited as those keys, a new
+one written beside its first; renaming it, or unsetting its every row, is refused
+`dotted-preset`, since that can't be done in its place: write it as a `[seat.NAME]` table
+first.
 
 The page server writes a preset the same way: `POST /api/preset` takes the preset's
 `kind` and `name`, the rows set (`values`, spelled as a launch request spells them) and

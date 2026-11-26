@@ -810,6 +810,20 @@ class PresetExists(Refused):
                          "pick another name, or edit that one")
 
 
+class DottedPreset(Refused):
+    """A rename of a preset the file writes as dotted keys (`seat.NAME.model = ...`, or
+    `NAME.model = ...` under `[seat]`, or `seat.NAME = {...}`), or the clearing of its
+    every row when that would take it out of the file: neither can be done in its
+    place."""
+
+    code = "dotted-preset"
+
+    def __init__(self, where: str, what: str):
+        super().__init__(None, f"{where} is written with dotted keys, not as a [{where}] "
+                               f"table, so it can't be {what} in its place",
+                         f"write it as a [{where}] table, then save again")
+
+
 class Unsaved(Refused):
     """A save whose table fails its check at level `error`: nothing is written.
     `problems` is every problem the table meets; it refuses, and exits, as the first
@@ -874,6 +888,12 @@ def save(kind: str, name: str, values: Mapping[str, object],
     `preset-changed` naming the rows that differ. An inline brief or instructions, and a
     row `was` gives as `UNSPELLED`, is compared by whether it is there, since its text is
     never sent.
+
+    A preset the file writes as dotted keys (`seat.NAME.model = ...`, or `NAME.model =
+    ...` under `[seat]`) is edited as those keys, in their place: a new key goes beside
+    the preset's first key, written the same way. Renaming one, or clearing its every
+    row when that would take it out of the file, is refused `dotted-preset`, since it
+    can't be done in its place; Start from copies its keys into the new table.
 
     The new table is checked as `check` checks a preset; an error refuses the save
     (`Unsaved`) and nothing is written; the warnings come back. The write is one
@@ -949,7 +969,8 @@ def remove(kind: str, name: str, *, was: Mapping[str, object] | None = None,
            env: Mapping[str, str] | None = None) -> Preset:
     """Take the `[<kind>.<name>]` table out of the file whole, keeping every other byte,
     and return the preset as it was. The comments under its last key stay where they
-    were, since they sit above the next table's header. `was`, when given, refuses
+    were, since they sit above the next table's header; a preset written as dotted keys
+    goes with its key lines, every comment between them kept. `was`, when given, refuses
     `preset-changed` as `save` does. A preset the file lacks refuses `no-preset`. The
     edit, the lock and the errors are `save`'s."""
     _known_kind(kind)
@@ -1104,6 +1125,24 @@ def _same(old: object, new: object) -> bool:
     return type(old) is type(new) and old == new
 
 
+def _dotted(doc, kind: str, name: str) -> bool:
+    """Whether the document writes `[<kind>.<name>]`, in whole or in part, as dotted keys:
+    `<kind>.<name>.<key> = ...` at the top, or `<name>.<key> = ...` under `[<kind>]`.
+    tomlkit keeps each such line as its own entry, so the preset is edited through the
+    document's view of it, not one entry of a body."""
+    for key, item in doc.body:
+        if key is None or key.key != kind or not hasattr(item, "value"):
+            continue
+        body = getattr(item.value, "body", None)
+        if not isinstance(body, list):
+            continue
+        for child, _ in body:
+            if child is not None and child.key == name and (key.is_dotted()
+                                                            or child.is_dotted()):
+                return True
+    return False
+
+
 def _located(doc, kind: str, name: str):
     """`(at, container, index)`: where the document's `[<kind>.<name>]` sits, at `index`
     in the body of the `<kind>` table that holds it, that table being entry `at` of the
@@ -1122,7 +1161,25 @@ def _edit_table(doc, kind: str, source: str, name: str, held: Mapping[str, objec
                 typed: Mapping[str, object], cleared: Sequence[str]) -> None:
     """Change the table `[<kind>.<source>]` in its place: renamed to `name`, each cleared
     key removed with its line, each value set that differs from the file's (a key the
-    table holds keeps its place and comment; a new one goes after its last key)."""
+    table holds keeps its place and comment; a new one goes after its last key). A table
+    written as dotted keys is edited through the document's view of it; renaming it, or
+    clearing its every row when that would take it out of the file, refuses
+    `DottedPreset`."""
+    if _dotted(doc, kind, source):
+        where = f"{kind}.{source}"
+        if source != name:
+            raise DottedPreset(where, "renamed")
+        view = doc[kind][source]
+        inline = type(view).__name__ == "InlineTable"
+        if not inline and not typed and all(key in cleared for key in held):
+            raise DottedPreset(where, "left with no rows")
+        for key in cleared:
+            if key in held:
+                del view[key]
+        for key, value in typed.items():
+            if key not in held or not _same(held[key], value):
+                view[key] = value
+        return
     _, container, index = _located(doc, kind, source)
     table = container.body[index][1]
     if source != name:
@@ -1146,11 +1203,10 @@ def _add_table(doc, kind: str, name: str, origin: Preset | None,
 
     body: dict[str, object] = {}
     if origin is not None:
-        _, container, index = _located(doc, origin.kind, origin.name)
-        source = container.body[index][1]
+        own = _own_items(doc, origin.kind, origin.name)
         for key in origin.values:
             if key not in cleared and key not in typed:
-                body[key] = copy.deepcopy(source.value.item(key))
+                body[key] = copy.deepcopy(own.item(key))
     body.update(typed)
     tables = [item for key, item in doc.body
               if key is not None and not key.is_dotted() and key.key == kind]
@@ -1160,6 +1216,17 @@ def _add_table(doc, kind: str, name: str, origin: Preset | None,
         doc.append(kind, {name: body})
 
 
+def _own_items(doc, kind: str, name: str):
+    """The tomlkit container of `[<kind>.<name>]`'s own keys, as the file writes them, in
+    whichever form it is written."""
+    if _dotted(doc, kind, name):
+        view = doc[kind][name]
+        held = getattr(view, "_internal_container", None)
+        return view.value if held is None else held
+    _, container, index = _located(doc, kind, name)
+    return container.body[index][1].value
+
+
 def _drop_table(doc, kind: str, name: str) -> None:
     """Take `[<kind>.<name>]` out of the document. The comments after its last key, with
     what follows them, stay where they were, since they sit above the next table's
@@ -1167,7 +1234,11 @@ def _drop_table(doc, kind: str, name: str) -> None:
     header of its own unless its body holds more than tables, so they go: before the next
     table of that body, as text ahead of its header; else after the table before it in
     that body; else, the body holding no other table, in the document's body in place of
-    the `<kind>` table."""
+    the `<kind>` table. A table written as dotted keys goes with its key lines, every
+    other line between them kept."""
+    if _dotted(doc, kind, name):
+        del doc[kind][name]
+        return
     at, container, index = _located(doc, kind, name)
     owner = doc.body[at][1]
     tail = _tail(container.body[index][1])

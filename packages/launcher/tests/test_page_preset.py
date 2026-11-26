@@ -132,6 +132,32 @@ def test_the_checks_error_refuses_with_its_row_and_every_problem():
     assert text() == FILE
 
 
+def test_a_row_both_set_and_cleared_or_empty_is_refused_in_the_pages_words():
+    write(FILE)
+    said = save({"kind": "seat", "name": "planner", "values": {"model": "haiku"},
+                 "cleared": ["model"]})
+    assert said["refused"]["code"] == "bad-value"
+    assert said["refused"]["problem"] == "model is both set and cleared"
+    said = save({"kind": "seat", "name": "planner", "values": {"model": ""}})
+    assert said["refused"]["hint"] == "clear model to leave it to the layers under the preset"
+    assert "--unset" not in repr(said) and text() == FILE
+
+
+def test_a_preset_written_as_dotted_keys_is_saved_and_a_rename_of_it_refused():
+    dotted = 'seat.coder.harness = "claude"\n\n[defaults]\nmodel = "opus"\n'
+    write(dotted)
+    was, rows = read_back("seat", "coder")
+    said = save({"kind": "seat", "name": "coder", "values": {"effort": "low"}, "was": was,
+                 "was_rows": rows})
+    assert said["refused"] is None and said["changed"] is True
+    assert text() == dotted.replace('"claude"\n', '"claude"\nseat.coder.effort = "low"\n')
+    was, rows = read_back("seat", "coder")
+    said = save({"kind": "seat", "name": "builder", "old_name": "coder", "was": was,
+                 "was_rows": rows})
+    assert said["refused"]["code"] == "dotted-preset"
+    assert presets.read().get("seat", "coder").values["effort"] == "low"
+
+
 def test_warnings_come_back_with_the_saved_preset():
     write(FILE)
     said = save({"kind": "seat", "name": "coder", "values": {"identity": "coder"}})

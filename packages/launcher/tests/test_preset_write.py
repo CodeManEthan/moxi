@@ -78,6 +78,15 @@ def test_a_value_the_same_as_the_layers_under_it_is_written():
     assert dict(presets.read().get("seat", "coder").values) == {"model": "opus"}
 
 
+def test_a_value_the_same_as_the_layers_under_it_is_written_into_a_preset_held():
+    write(FILE)
+    save("seat", "planner", {"model": "opus"})
+    assert text() == FILE.replace('model = "sonnet"', 'model = "opus"')
+    save("project", "moxi", {"model": "opus"})
+    assert text().endswith('search = true\nmodel = "opus"\n')
+    assert presets.read().get("project", "moxi").values["model"] == "opus"
+
+
 def test_a_missing_file_is_made_with_the_one_table():
     saved = save("project", "web", {"cwd": "/work/web"})
     assert saved.changed
@@ -151,6 +160,17 @@ def test_start_from_copies_the_other_tables_own_keys_and_not_its_layers():
     assert "brief = '''\nplan the \"next\" step,\n  then stop\n'''" in added
     assert "# the planner runs on claude" in added
     assert 'model = "opus"' not in added
+
+
+def test_start_from_copies_no_row_of_defaults_the_source_lacks():
+    lean = FILE.replace('model = "sonnet"\n', "")
+    write(lean)
+    saved = save("seat", "helper", {"effort": "low"}, create=True,
+                 start_from="seat.planner")
+    assert "model" not in saved.preset.values
+    added = text()[len(lean):]
+    assert added.startswith("\n[seat.helper]\n") and "model" not in added
+    assert "model" not in presets.read().get("seat", "helper").values
 
 
 def test_a_new_preset_without_start_from_starts_with_no_rows():
@@ -374,3 +394,52 @@ def test_remove_of_a_last_table_keeps_the_comments_under_it():
     presets.remove("seat", "reviewer")
     assert text() == spread.replace('[seat.reviewer]\neffort = "low"\n', "")
     assert set(presets.read().seats) == {"planner", "coder"}
+
+
+# -- a preset written as dotted keys --------------------------------------------------------
+
+DOTTED = """\
+# Seats written as dotted keys.
+seat.coder.harness = "claude"
+# between the coder's keys
+seat.coder.effort = "high"  # the coder's effort
+seat.reviewer.model = "sonnet"
+
+[defaults]
+model = "opus"
+"""
+
+
+def test_a_preset_written_as_dotted_keys_is_saved_in_its_place():
+    write(DOTTED)
+    saved = save("seat", "coder", {"model": "haiku"}, cleared=["effort"])
+    assert saved.changed
+    assert text() == DOTTED.replace(
+        'seat.coder.harness = "claude"\n',
+        'seat.coder.harness = "claude"\nseat.coder.model = "haiku"\n').replace(
+        'seat.coder.effort = "high"  # the coder\'s effort\n', "")
+    assert dict(presets.read().get("seat", "coder").values) == {"harness": "claude",
+                                                                "model": "haiku"}
+    save("seat", "helper", {"model": "haiku"}, create=True, start_from="seat.reviewer")
+    assert dict(presets.read().get("seat", "helper").values) == {"model": "haiku"}
+
+
+def test_a_dotted_preset_renamed_or_left_with_no_rows_is_refused_and_writes_nothing():
+    write(DOTTED)
+    for kw in ({"old_name": "coder"}, {"cleared": ["harness", "effort"]}):
+        name = "builder" if "old_name" in kw else "coder"
+        with pytest.raises(presets.DottedPreset) as caught:
+            save("seat", name, **kw)
+        assert caught.value.code == "dotted-preset"
+        assert "seat.coder is written with dotted keys" in caught.value.problem
+        assert caught.value.hint == "write it as a [seat.coder] table, then save again"
+        assert text() == DOTTED
+
+
+def test_remove_of_a_preset_written_as_dotted_keys_takes_its_lines_and_keeps_the_rest():
+    write(DOTTED)
+    removed = presets.remove("seat", "coder")
+    assert dict(removed.values) == {"harness": "claude", "effort": "high"}
+    assert text() == DOTTED.replace('seat.coder.harness = "claude"\n', "").replace(
+        'seat.coder.effort = "high"  # the coder\'s effort\n', "")
+    assert set(presets.read().seats) == {"reviewer"}
