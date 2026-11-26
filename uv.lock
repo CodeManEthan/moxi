@@ -834,6 +834,7 @@ codex = [
 ]
 connector = [
     { name = "moxi-connector" },
+    { name = "moxi-secrets", extra = ["personal-data"] },
     { name = "python-stdnum" },
 ]
 secrets = [
@@ -864,6 +865,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-cache", marker = "extra == 'cache'", editable = "packages/cache" },
+    { name = "moxi-comms", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/comms" },
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-services", marker = "extra == 'services'", editable = "packages/services" },

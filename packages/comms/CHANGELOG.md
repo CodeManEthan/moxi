@@ -7,8 +7,8 @@
   it, how old the oldest is and who sent them, with no message text or id. It reads the
   mail the connector's binding already holds and marks nothing read. The line goes
   through secrets' chat redaction: a new `secrets` extra brings secrets with its
-  personal-data set, and the `connector` extra brings that set's python-stdnum, so the
-  install line is `moxi-comms[connector,secrets]`. While the redaction can't run the
+  personal-data set, and the `connector` extra brings that extra and python-stdnum, so
+  `moxi install comms --with connector` alone gives the section. While the redaction can't run the
   section is off and `moxi connector status` says why. A connector that offers only its interface 1 gets comms'
   tools as before, with no section.
 - A `project-facts` component for the Projects page: the opened project's lead and

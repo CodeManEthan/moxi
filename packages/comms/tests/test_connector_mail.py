@@ -149,6 +149,29 @@ def test_the_redaction_is_secrets_chat_redact_through_moxi_modules(monkeypatch):
     assert chat_redact is None and "absent" in why
 
 
+def test_the_connector_extra_alone_brings_secrets_and_its_chat_sets():
+    from importlib import metadata
+
+    from packaging.requirements import Requirement
+
+    def brought(extra, seen=frozenset()):
+        out = {}
+        for text in metadata.requires("moxi-comms") or []:
+            req = Requirement(text)
+            if req.marker is None or not req.marker.evaluate({"extra": extra}):
+                continue
+            if req.name == "moxi-comms":
+                for inner in req.extras - seen:
+                    out.update(brought(inner, seen | {extra}))
+            else:
+                out[req.name] = req.extras
+        return out
+
+    got = brought("connector")
+    assert "moxi-connector" in got and "python-stdnum" in got
+    assert "personal-data" in got.get("moxi-secrets", set())
+
+
 # --------------------------------------------------------------------------- with comms
 
 @pytest.fixture

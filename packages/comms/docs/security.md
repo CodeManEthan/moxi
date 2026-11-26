@@ -192,7 +192,8 @@ from the internet through the connector, behind its sign-in.
 - The connector's `startup` tool, which a new chat calls first, carries one line from
   comms: that name, how many messages wait for it, how old the oldest is and who sent
   them. It holds no message text and no id, marks nothing read, and passes through
-  secrets' chat redaction first; while that redaction can't run, comms gives no line.
+  secrets' chat redaction first, which the `connector` extra brings; while that
+  redaction can't run, comms gives no line.
 
 The connector's own `docs/security.md` covers its sign-in, its tokens and its call log.
 
