@@ -17,6 +17,14 @@
   waiting line names it. A value below 1 is read as 1, with a doctor warning naming the
   value written and the value used. `WindowSession`'s `ready_wait` now defaults to None,
   meaning that setting.
+- The removal guard covers Codex's `Bash` and OpenCode's `bash` shell calls too. On
+  those two its reason drops Claude Code's approval stop, which they don't have, and
+  says why the command is still refused: with nobody watching, a `*` after a change of
+  folder can delete files in a folder nobody checked. The fixes it names are the same.
+- The no-nested-agents guard covers Codex's `collaborationspawn_agent`, the name Codex
+  0.153.0's hook gives a subagent spawn, beside `spawn_agent`, so the Codex host's
+  matcher names both; before, no spawn on that Codex reached the guard. It covers
+  OpenCode's `task` from a child session too.
 
 ## 0.2.9 (unreleased)
 

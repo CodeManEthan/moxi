@@ -86,11 +86,15 @@ true`:
   (`<<'EOF'`) fed to `cat`, `tee`, `python3 -` or `node -`, so file content can go there.
   Claude Code's other removal stops (your working directory or a directory above it, a
   path it can't read, a shell's `-c` script) can be refused by a guard of your own at the
-  ask step, below.
+  ask step, below. The same rule covers Codex's shell call (`Bash`) and OpenCode's
+  (`bash`). Neither has an approval stop, so there the reason says why the command is
+  still refused: with nobody watching, a `*` after a change of folder can delete files in
+  a folder nobody checked.
 - **The no-nested-agents guard** (`turns.no-nested-agents`, switch
   `guards.no_nested_agents`): refuses a subagent's call to start a subagent of its own
-  (Claude Code's `Agent` and `Task`, Codex's `spawn_agent`), and tells it to report to
-  its parent instead.
+  (Claude Code's `Agent` and `Task`; Codex's `collaborationspawn_agent`, the name Codex
+  0.153.0's hook gives a spawn, and `spawn_agent`; OpenCode's `task` from a child
+  session), and tells it to report to its parent instead.
 - **Question mode** (`turns.question-mode`, switch `guards.question_mode`): lets Claude
   Code's `AskUserQuestion` run only in a turn where you typed something that mentions a
   question, and never from a subagent. A prompt that asks to go through open questions

@@ -22,7 +22,8 @@ from conftest import end_endpoint, write_config
 from moxi_turns import codex_hooks, listeners
 from moxi_turns.codex import CodexHarness
 from moxi_turns.endpoint import Endpoint
-from moxi_turns.guards import Allow, Deny, Found, Guard, Loaded, On, Prompt
+from moxi_turns.guards import (NO_NESTED_AGENTS_DENY, Allow, Deny, Found, Guard, Loaded, On,
+                               Prompt, removal)
 from moxi_turns.guards.run import GuardRunner, break_deny, break_line, glob_regex
 from test_codex_host import FakeAppServer, FakeClient
 
@@ -350,13 +351,36 @@ def test_the_guard_list_in_turns_config_sets_the_matcher_and_the_pings_wait(turn
     endpoint, harness, _ = host(turns_env)
     try:
         [group] = _registered(harness)["groups"]["PreToolUse"]
-        assert group["matcher"] == "spawn_agent"
+        assert group["matcher"] == "spawn_agent|collaborationspawn_agent"
+        assert codex_selects(group["matcher"], "collaborationspawn_agent")
+        assert codex_selects(group["matcher"], "spawn_agent")
         assert group["hooks"][0]["command"].endswith("--wait-s 2.2 PreToolUse")
         # A later ready reads a larger wait, but no guard's bound passes the ping's.
         write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\n'
                                 'max_wait_ms = 9000\n')
         harness.guards_ready()
         assert harness._guard_settings()[1] == 1200
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_the_shipped_guards_refuse_a_subagents_spawn_by_either_name_and_its_rm(
+        monkeypatch, turns_env):
+    write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\nremoval = true\n')
+    endpoint, harness, _ = host(turns_env)
+    try:
+        [group] = _registered(harness)["groups"]["PreToolUse"]
+        assert group["matcher"] == "Bash|spawn_agent|collaborationspawn_agent"
+        spawn = {"task_name": "t", "fork_turns": "all", "message": "gAAAA-sealed"}
+        for tool in ("collaborationspawn_agent", "spawn_agent"):
+            out = ping(monkeypatch, harness, "PreToolUse",
+                       pre(tool, spawn, agent_id="sub-1", agent_type="default"))
+            assert denied(out) == NO_NESTED_AGENTS_DENY, tool
+            assert ping(monkeypatch, harness, "PreToolUse", pre(tool, spawn)) is None, tool
+        out = ping(monkeypatch, harness, "PreToolUse",
+                   pre("Bash", {"command": "cd t && rm -rf *"}))
+        assert denied(out) == removal.REASON_T_UNWATCHED
+        assert ping(monkeypatch, harness, "PreToolUse", pre("Bash", {"command": "ls"})) is None
     finally:
         end_endpoint(endpoint)
 
