@@ -939,3 +939,8 @@ def test_a_junctions_target_reads_as_the_path_it_was_made_from(tmp_path):
 def test_a_path_that_is_no_link_raises():
     with pytest.raises(OSError):
         paths.link_target(__file__)
+
+
+def test_the_link_reader_and_uname_are_public_names():
+    # Other modules call both; a star import and the API reader take __all__.
+    assert "link_target" in paths.__all__ and "uname" in paths.__all__

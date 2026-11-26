@@ -735,4 +735,4 @@ def terminal_record(env: Mapping[str, str] | None = None) -> Path:
 __all__ = ["CONFIG_FILE", "LOCATORS", "HOME_ENV", "DEVICE_ENV", "DEVICE_ID", "SOCKET_MAX",
            "ANCHOR_HOME_ENV", "TERMINAL_RECORD", "Layout", "NoAnchor", "core", "core_lock",
            "device_id", "device_label", "socket_path", "script", "python", "home",
-           "claude_home", "which", "anchor_dir", "terminal_record"]
+           "claude_home", "which", "anchor_dir", "terminal_record", "uname", "link_target"]

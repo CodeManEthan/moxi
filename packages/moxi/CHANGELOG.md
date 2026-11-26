@@ -8,6 +8,7 @@
   moved" and replaced it on every run, wherever the account can make symlinks (Developer
   Mode, an administrator, CI). The placer and `moxi uninstall` read a link's target
   through it.
+- `moxi.paths.__all__` lists `link_target` and `uname`, which other modules call.
 - On Windows `moxi run` hands the command the gate's stdin, stdout and stderr when they
   are a file or a pipe, and a gate run from a terminal shares its console with the
   command. The command started with no window of its own, so it read and wrote a hidden
