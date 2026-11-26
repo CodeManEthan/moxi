@@ -47,6 +47,21 @@
 // is never run here: its command is copied. The lines stay until the next press or an
 // edit of the box.
 //
+// `Preview`, the last entry of the button's menu, sends the request a press would send to
+// where the button points to `/api/preview` and draws the whole answer under the box with
+// the launcher's panel's renderer (`preview.ts`): refusals, the command, the environment
+// stamps, the first turn, the rows not applied or left out, the warnings, and a terminal
+// launch's command to copy. While the answer holds a ticket and the request is still the one
+// previewed it ends in `Launch`, which launches with that ticket and leaves the lines a press
+// leaves; once the request changes, a line says so in its place. A press, another preview
+// or a launch takes the preview away.
+//
+// A brief the applied preset or `[defaults]` writes inline, which `/api/form` withholds, is
+// named on a dim line under the box, `Seat planner's brief is not sent`, with `Send it too`.
+// Chosen, a launch with an empty box sends that brief, and the line says the box's text or
+// a brief file goes in its place when one is there; `Don't send it` takes the choice back.
+// The choice holds while the same preset is applied.
+//
 // `Options`, beside the chip, opens a panel at the window's right edge, drawn here and
 // fixed to the window, with the box and the button still in use beside it. The piece tells
 // Home the panel's width with `moxi-home-side` when it opens and 0 when it closes or the
@@ -157,16 +172,16 @@ import {
 import type { Last, LastKey } from "./fill-model.ts";
 import {
   choiceKey, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS, formPath, NO_PRESET, parseCatalog, parseForm,
-  parsePasts, parsePresets, same,
+  parsePasts, parsePresets, parsePreview, same,
 } from "./panel.ts";
-import type { Catalog, Choice, Form, LaunchBody, Past, Preset } from "./panel.ts";
+import type { Catalog, Choice, Form, LaunchBody, Past, Preset, Preview } from "./panel.ts";
 import {
   afterPick, atLoad, lastQuery, NO_PRESET_ROW, PRESET, presetFace, presetMenu, presetOff, presetPlace, sameChoice,
 } from "./preset-model.ts";
 import {
   afterNoAnswer, aroundPage, buttonWords, chipFace, chipMenu, copied, dangerSentences, edited, followed, following, handoffAtCopy,
   handoffAtLaunch, handoffAtPreset, handoffOf, hasEffort, IDLE,
-  inFlight, launched,
+  inFlight, launched, notesOf,
   LAUNCHER_PAGE, launchRequest, openWhere, parsePlaces, parseTargets, pickValues, placed, placeRows, PRESSED, previewed, runMenu,
   placeTime, resumeSent, runOf, SCRATCH, SCRATCH_PICK, SCRATCH_SAYS, SLOTS_UNREAD, STARTING, stopped, takesScratch,
   TARGETS_FRESH_MS, tilde, typedFolder, valueOf, whereFace,
@@ -187,6 +202,9 @@ import {
   withoutPiece, withPiece, WRITTEN,
 } from "./name-model.ts";
 import type { Draft, NameContext, Named, Piece } from "./name-model.ts";
+import { copyView, PREVIEW_STYLES, previewView } from "./preview.ts";
+import { inlineBrief, PREVIEW_STALE, previewEntry, PREVIEWING, sentRows } from "./preview-model.ts";
+import type { InlineBrief } from "./preview-model.ts";
 
 const TAG = "moxi-launcher-prompt";
 /** The id of the card under a recent, which names the recent it is for. */
@@ -388,6 +406,12 @@ const STYLES = css`
   .said .dim { color: var(--moxi-text-dim); }
   .said a { color: inherit; }
   .said code { display: block; margin-top: 4px; font: 13px/1.5 var(--moxi-font-mono); user-select: all; }
+  .shown { margin: 10px 2px 0; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+  .shown p { margin: 0; }
+  .shown .dim { color: var(--moxi-text-dim); }
+  .shown .problem { color: var(--moxi-error); }
+  .shown .copy .row { display: flex; width: auto; padding: 0; }
+  .shown .copy .row:hover { background: none; }
   .again { display: flex; align-items: baseline; margin: 10px 2px 0; color: var(--moxi-text-dim); font-size: 14px;
             line-height: 20px; white-space: nowrap; }
   .again > .k { flex: none; margin-right: 10px; }
@@ -438,8 +462,17 @@ const STYLES = css`
   }
 `;
 
+/** A preview drawn under the box: the answer, the request it was made for, where the
+ * button said it runs, and the press it belongs to. */
+interface Shown {
+  preview: Preview;
+  body: LaunchBody;
+  run: Run;
+  mine: number;
+}
+
 export class LauncherPrompt extends LitElement {
-  static styles = STYLES;
+  static styles = [STYLES, PREVIEW_STYLES];
 
   static properties = {
     brief: { state: true },
@@ -475,6 +508,10 @@ export class LauncherPrompt extends LitElement {
     handoff: { state: true },
     fileField: { state: true },
     pasts: { state: true },
+    shown: { state: true },
+    previewSaid: { state: true },
+    copiedShown: { state: true },
+    sendFor: { state: true },
   };
 
   /** The box's text. */
@@ -548,6 +585,18 @@ export class LauncherPrompt extends LitElement {
   fileField: "" | "brief" | "handoff" = "";
   /** The past sessions the `+` menu read when it opened; null until that read answers. */
   pasts: Past[] | null = null;
+  /** The preview `Preview` in the button's menu drew under the box; null for none, or while
+   * one is read. */
+  shown: Shown | null = null;
+  /** While a preview is read, `Previewing…`; after one that failed, why; else "". */
+  previewSaid = "";
+  /** What a copy of the preview's command did: its key once copied, `!<key>` when the
+   * browser refused. */
+  copiedShown = "";
+  /** The preset whose inline brief `Send it too` sends, by its key; null for none. */
+  sendFor: string | null = null;
+  /** The press `previewSaid` belongs to. */
+  #saidMine = 0;
   #pastsAsked = 0;
   /** Who the page server launches as, by `/api/places`; "" until it is read. */
   #actor = "";
@@ -1102,7 +1151,9 @@ export class LauncherPrompt extends LitElement {
       ${this.#handoffLine()}
       ${this.#changed()}
       ${this.#presetLine()}
+      ${this.#briefLine()}
       ${this.#said()}
+      ${this.#previewPart()}
       ${this.#recentLine()}
       ${this.panel ? this.#panel() : nothing}
     </div>`;
@@ -1973,7 +2024,7 @@ export class LauncherPrompt extends LitElement {
     // What the button says at the press is what is sent, whatever a later read says.
     const shown = runOf(this.targets, this.picked);
     const body = launchRequest(this.fields, this.#form, this.set, shown, this.baseFields, this.#formChoice,
-                               Object.keys(this.#fill));
+                               Object.keys(this.#fill), sentRows(this.#inline));
     // A brief file is the first turn in place of the box's text, which then stays.
     this.#sentFile = this.briefFile === "" ? null : this.briefFile;
     this.#sent = this.#sentFile === null ? this.brief : null;
@@ -2108,7 +2159,16 @@ export class LauncherPrompt extends LitElement {
       ${menu.slots.map((row) => this.#runRow(row))}
       ${menu.slots.length > 0 ? html`<hr>` : nothing}
       ${menu.others.map((row) => this.#runRow(row))}
+      <hr>${this.#previewRow(run)}
     </div>`;
+  }
+
+  /** The menu's last entry, `Preview`, drawn dim while the button can't launch. */
+  #previewRow(run: Run) {
+    const entry = previewEntry(run);
+    const inner = html`<span aria-hidden="true"></span><span>${entry.lead}</span><span class="d">${entry.words}</span>`;
+    if (!entry.able || !this.#able) return html`<div class="row taken" data-act="preview">${inner}</div>`;
+    return html`<button type="button" class="row" data-act="preview" @click=${() => void this.#preview(run)}>${inner}</button>`;
   }
 
   #runRow(row: RunRow) {
@@ -2118,6 +2178,99 @@ export class LauncherPrompt extends LitElement {
     if (pick === null) return html`<div class="row taken" data-run=${row.lead}>${inner}</div>`;
     return html`<button type="button" class="row" data-run=${row.lead}
       data-current=${row.current ? "true" : "false"} @click=${() => this.#pickRun(pick)}>${inner}</button>`;
+  }
+
+  /** The request the button would send for `run`, the brief kept as the line under the box
+   * says. */
+  #request(run: Run): LaunchBody {
+    return launchRequest(this.fields, this.#form, this.set, run, this.baseFields, this.#formChoice,
+                         Object.keys(this.#fill), sentRows(this.#inline));
+  }
+
+  /** `Preview` in the button's menu: the request the button would send to `run`, previewed,
+   * and the answer drawn under the box. Like a press, it takes the lines of the last launch
+   * away; a press or an edit after it takes the preview away. */
+  async #preview(run: Run): Promise<void> {
+    if (inFlight(this.flight) || !this.#able) return;
+    const mine = (this.#pressed += 1);
+    this.#stopFollow();
+    this.menu = "";
+    this.flight = IDLE;
+    this.shown = null;
+    this.previewSaid = PREVIEWING;
+    this.#saidMine = mine;
+    this.copiedShown = "";
+    const body = this.#request(run);
+    const answer = await api("launcher", "api/preview", body);
+    if (mine !== this.#pressed) return;
+    const preview = answer.status === 200 ? parsePreview(answer.data) : null;
+    this.previewSaid = preview !== null ? "" : `The preview failed: ${unreadWhy(answer, null)}.`;
+    this.shown = preview === null ? null : { preview, body, run, mine };
+  }
+
+  /** `Launch` under a preview: the request previewed, launched with its ticket, its lines
+   * under the box as a press leaves them. */
+  async #launchShown(): Promise<void> {
+    const shown = this.shown;
+    const ticket = shown?.preview.ticket ?? null;
+    if (shown === null || ticket === null || inFlight(this.flight) || shown.mine !== this.#pressed) return;
+    const mine = (this.#pressed += 1);
+    this.#sentFile = this.briefFile === "" ? null : this.briefFile;
+    this.#sent = this.#sentFile === null ? this.brief : null;
+    this.#sentHandoff = this.handoff;
+    this.#sentOn = turnedOn(this.fields as PanelField[], this.options);
+    this.flight = PRESSED;
+    const notes = notesOf(shown.preview);
+    const sent = launched(await api("launcher", "api/launch", { ...shown.body, ticket }), shown.run, notes);
+    if (mine !== this.#pressed) return;
+    if (sent.copy !== null) {
+      await this.#copy(mine, sent.copy, notes);
+      return;
+    }
+    this.flight = sent.flight;
+    if (following(this.flight)) this.#follow(mine);
+  }
+
+  async #copyShown(command: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(command);
+      this.copiedShown = "preview";
+    } catch {
+      this.copiedShown = "!preview";
+    }
+  }
+
+  /** The preview under the box, while it belongs to the latest press: `Launch` while it has
+   * a ticket and the request is still the one previewed. */
+  #previewPart() {
+    const shown = this.shown;
+    if (shown === null || shown.mine !== this.#pressed) {
+      return this.previewSaid === "" || this.#saidMine !== this.#pressed ? nothing
+        : html`<div class="shown"><p class=${this.previewSaid === PREVIEWING ? "dim" : "problem"}
+          data-line=${this.previewSaid === PREVIEWING ? "previewing" : "preview-failed"}>${this.previewSaid}</p></div>`;
+    }
+    const stale = this.targets === null || JSON.stringify(this.#request(runOf(this.targets, this.picked)))
+      !== JSON.stringify(shown.body);
+    return html`<div class="shown">${previewView(shown.preview, {
+      stale: stale ? PREVIEW_STALE : null, launching: inFlight(this.flight), onLaunch: () => void this.#launchShown(),
+      copy: (command) => copyView(command, "preview", this.copiedShown, () => void this.#copyShown(command)),
+    })}</div>`;
+  }
+
+  /** The brief the applied preset or `[defaults]` writes inline, as the line under the box
+   * names it; null for none. */
+  get #inline(): InlineBrief | null {
+    if (!sameChoice(this.#formChoice, this.preset)) return null;
+    return inlineBrief(this.#form, this.fields, this.preset, this.sendFor === choiceKey(this.preset), this.brief,
+                       this.briefFile);
+  }
+
+  #briefLine() {
+    const line = this.#inline;
+    if (line === null) return nothing;
+    return html`<div class="changed" data-line="inline-brief"><span>${line.text}</span><button type="button"
+      data-act=${line.sending ? "dont-send" : "send-too"}
+      @click=${() => { this.sendFor = line.sending ? null : choiceKey(this.preset); }}>${line.act}</button></div>`;
   }
 
   /** A line's text, with the launcher's page a link where the line names it. */

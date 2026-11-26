@@ -630,12 +630,15 @@ export const BUILT_IN_TOOLS = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", 
  * with. It says it starts off the user's usual permissions exactly when one of its
  * permission rows does, against `base` (see `offPosture`): the same harness's form read
  * with no preset, which is `fields` when none is applied. `filled` names the rows of `set`
- * filled from the last launch, which the request names in its own `filled`.
+ * filled from the last launch, which the request names in its own `filled`. `send` names
+ * the withheld first-turn rows the user chose to send (`Send it too`): such a row left
+ * empty goes in neither list, so the launch takes the text the layers give it; a brief
+ * file set through the `+` still leaves the brief out.
  */
 export function launchRequest(fields: readonly FieldDescriptor[], form: Form | null,
                               set: Readonly<Record<string, FormValue>>, run: Run,
                               base: readonly FieldDescriptor[] = fields, choice: Choice = NO_PRESET,
-                              filled: readonly string[] = []): LaunchBody {
+                              filled: readonly string[] = [], send: readonly string[] = []): LaunchBody {
   const values = formValues(fields, set);
   const slotted = "slot" in values;
   for (const name of PLACED) delete values[name];
@@ -644,7 +647,8 @@ export function launchRequest(fields: readonly FieldDescriptor[], form: Form | n
   const turn: Record<string, string | null> = { brief: box, brief_file: file, handoff: handoffOf(fields, set) };
   for (const name of FIRST_TURN) if (name in values) values[name] = turn[name] ?? null;
   const withheld = new Set((form?.rows ?? []).filter((row) => row.withheld).map((row) => row.name));
-  const kept = new Set([...withheld].filter((name) => !(FIRST_TURN as readonly string[]).includes(name)));
+  const kept = new Set([...withheld].filter((name) => !(FIRST_TURN as readonly string[]).includes(name)
+    || (name === "brief" && file === null && send.includes(name))));
   const request = requestOf(fields, values, withheld, kept);
   request.values.target = run.target;
   if (run.target === "slot" && run.named && run.slot !== null) request.values.slot = String(run.slot);
