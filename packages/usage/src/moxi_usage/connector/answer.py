@@ -17,6 +17,14 @@ notes, no exception, path, title or model id reaches it.
   pass step, when one is given, runs before the read and names what it did; with none,
   `pass` is `not-needed` for an index brought up to date in the last `STALE_S` seconds,
   else `not-run`.
+* `pass_step(env, now, lock=..., cancel=...)` is the tool's pass step: on an index whose
+  last pass is more than `STALE_S` seconds old it runs usage's index pass from this
+  machine's harness files, in this process with no worker pool and no wait for another
+  pass's lock, under `lock` taken without blocking. A pass that can't start because one
+  is already running, in another thread or another process, is `busy`, never `failed`;
+  `failed` is only for a pass that started and raised. A pass `cancel` cuts keeps what
+  it wrote and leaves the last-pass time, and is `cut`. It never asks a harness for a
+  new reading.
 * `text(value, now=..., tz=..., history_days=...)` writes the text part, to be read
   aloud, from the structured value alone. A time in it is in the zone `tz` names (the
   machine's when None), 24-hour, a time on today's local day alone and another day's
@@ -33,13 +41,16 @@ import datetime as dt
 import logging
 import math
 import re
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from moxi.config import ConfigError
+from moxi.files import LockTimeout
 from moxi.store import StoreTooNew
 
+from .. import index as index_mod
 from .. import limits as limits_mod
 from .. import reports, store
 from .. import settings as settings_mod
@@ -282,6 +293,51 @@ def index_state(env: Mapping[str, str] | None) -> str:
     return INDEX_OLD if store.index_path(env).exists() else INDEX_NONE
 
 
+def last_pass(env: Mapping[str, str] | None) -> float | None:
+    """When the last finished pass ended, from the index's `meta`, or None with none. The
+    index is opened as it is, never created or moved; a read that fails raises."""
+    conn = store.connect(env=env, create=False)
+    try:
+        raw = store.get_meta(conn, store.META_LAST_PASS)
+    finally:
+        conn.close()
+    try:
+        return None if raw is None else number(float(raw))
+    except ValueError:
+        return None
+
+
+def pass_step(env: Mapping[str, str] | None, now: float, *, lock: threading.Lock,
+              cancel: Callable[[], bool]) -> str:
+    """Bring the index up to date before today's cost is read, and say what was done (one
+    of `PASSES`). Called on an index at this usage's version only (`today_part`).
+
+    `not-needed` when the last pass ended `STALE_S` seconds or less before `now`. Else
+    `lock` is taken without blocking (`busy` when held), and `index.pass_` runs with
+    `wait=0` (`busy` when another process holds the index's lock), `workers=1` and
+    `cancel`: `cut` when it was cancelled, `ran` when it finished, `failed`, logged, for
+    anything else it raised. A last-pass time that can't be read counts as none."""
+    try:
+        last = last_pass(env)
+    except Exception:  # noqa: BLE001 - logged; the pass decides whether the index reads
+        log.warning("refresh_usage: the last pass's time could not be read", exc_info=True)
+        last = None
+    if last is not None and now - last <= STALE_S:
+        return PASS_NOT_NEEDED
+    if not lock.acquire(blocking=False):
+        return PASS_BUSY
+    try:
+        found = index_mod.pass_(env=env, wait=0, workers=1, cancel=cancel)
+    except LockTimeout:
+        return PASS_BUSY
+    except Exception:  # noqa: BLE001 - logged, and the answer says only the code
+        log.warning("refresh_usage: the index pass failed", exc_info=True)
+        return PASS_FAILED
+    finally:
+        lock.release()
+    return PASS_CUT if found.cancelled else PASS_RAN
+
+
 def today_part(env: Mapping[str, str] | None, now: float, *,
                tz: dt.tzinfo | None = None,
                pass_step: Callable[[Mapping[str, str] | None, float], str] | None = None,
@@ -350,6 +406,13 @@ _INDEX_WORDS = {
     INDEX_OLD: "usage's index is from an older usage. moxi usage index brings it up.",
     TOO_NEW: "usage's index was written by a newer usage than the one serving this tool.",
     READ_FAILED: f"today's cost couldn't be read; {_DOCTOR}.",
+}
+#: What the pass step did, as today's line says it before the index's age; `ran`,
+#: `not-needed` and `not-run` need no sentence of their own.
+_PASS_WORDS = {
+    PASS_CUT: "The pass bringing the index up to date was cut off before it finished.",
+    PASS_BUSY: "Another pass was bringing the index up to date, so it was read as it is.",
+    PASS_FAILED: f"The pass bringing the index up to date failed; {_DOCTOR}.",
 }
 _LIMITS_OFF_WORDS = {
     TOO_NEW: "usage's readings were written by a newer usage than the one serving this "
@@ -461,7 +524,8 @@ def harness_text(harness: str, rows: list[Mapping[str, Any]], clock: _Clock, *,
 
 
 def today_text(today: Mapping[str, Any]) -> str:
-    """Today's line: the cost, then how old the index behind it is."""
+    """Today's line: the cost, then what the pass step did when that needs saying, then
+    how old the index behind it is."""
     day = dt.date.fromisoformat(today["day"])
     head = f"Today, {day.day} {day:%b}: "
     index = today["index"]
@@ -475,6 +539,8 @@ def today_text(today: Mapping[str, Any]) -> str:
     else:
         said = (f"at least ${cost_usd:.2f} at API prices, an estimate: some of today's use "
                 "has no price or an unreported token count.")
+    if index["pass"] in _PASS_WORDS:
+        said += " " + _PASS_WORDS[index["pass"]]
     age = index["age_s"]
     if age is None:
         said += " The index has no finished pass yet, so today's figure may be short."
@@ -542,6 +608,6 @@ def build(env: Mapping[str, str] | None, *, now: float, tz: dt.tzinfo | None = N
 __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "row_text",
            "harness_text", "today_text", "parse_utc",
            "HARNESSES", "INDEX_STATES", "LIMIT_ID", "OTHER_LIMIT", "PASSES", "READ_FAILED",
-           "STALE_S", "TOO_NEW", "WHYS", "index_state", "limit_id", "limit_row",
-           "limits_part", "local_moment", "money", "number", "offset_text", "today_part",
-           "utc", "whole_s", "why"]
+           "STALE_S", "TOO_NEW", "WHYS", "index_state", "last_pass", "limit_id",
+           "limit_row", "limits_part", "local_moment", "money", "number", "offset_text",
+           "pass_step", "today_part", "utc", "whole_s", "why"]

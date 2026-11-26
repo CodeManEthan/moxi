@@ -6,8 +6,10 @@
   `connector` extra and the `usage` entry of `moxi.connector.providers`. It answers each
   plan window's percent used, reset and fill time, and today's estimated cost, with how
   old each figure is: times in UTC in the structured answer and in the machine's zone in
-  the text. It reads through `limits` with no pull and the `daily` report, sends only
-  numbers, times, fixed words and limit ids, and adds `limits` and `index` rows to
+  the text. It reads through `limits` with no pull and the `daily` report, after running
+  the index pass when the last one is over 10 minutes old (in its own process, cut off
+  12 seconds after the call began, `busy` without waiting when another pass runs), sends
+  only numbers, times, fixed words and limit ids, and adds `limits` and `index` rows to
   `moxi connector status`.
 - A `project-facts` component for the Projects page: each project's cost today on its
   row, the opened project's `Cost` row (today, 7 days, 30 days) linking to Usage, and

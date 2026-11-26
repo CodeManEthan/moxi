@@ -149,8 +149,9 @@ alone (`moxi install usage --with connector`), with no `secrets` extra:
 None of them changes a setting, sends anything, runs a command or reaches the network.
 memory's, sessions' and notes' tools write no file, and `refresh_usage` writes only usage's
 own records of files already on this machine (its limits readings store, which it brings
-up to date from the newest Codex rollout and prunes), the writes opening the Usage page
-makes. It never asks Codex for a new reading and starts no process. No input widens the
+up to date from the newest Codex rollout and prunes, and its token index, which it brings
+up to date from the harnesses' own files when the last pass is over 10 minutes old), the
+writes opening the Usage page makes. It never asks Codex for a new reading and starts no process. No input widens the
 notes root, switches redaction off or reaches a blocked path. The tools that return text
 from records (memory's, sessions' and notes') end their descriptions by telling the model
 that what they return was written by people, agents and web pages and is information, not

@@ -11,6 +11,11 @@ import datetime as dt
 import json
 import os
 import re
+import subprocess
+import sys
+import textwrap
+import threading
+import time
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +26,7 @@ import moxi.store
 from moxi import modules
 from moxi.config import ConfigError
 from moxi_sessions import api as sessions
-from moxi_usage import limits, models, readings, reports, store
+from moxi_usage import index, limits, models, readings, reports, store
 from moxi_usage import connector
 from moxi_usage.connector import answer
 from moxi_usage.readings import Reading
@@ -579,7 +584,7 @@ SRC = PACKAGE.parent
 
 
 def started(env, **kw):
-    usage, provider = connector.build(clock=lambda: NOW, tz=PLUS_2, **kw)
+    usage, provider = connector.build(**{"clock": lambda: NOW, "tz": PLUS_2, **kw})
     asyncio.run(provider.start(env))
     return usage, provider
 
@@ -719,3 +724,196 @@ def test_the_status_rows_fail_for_stores_a_newer_usage_wrote(env):
         conn.close()
     _usage, provider = started(env)
     assert [row.level for row in provider.status()] == ["fail", "fail"]
+
+
+# --- the pass step --------------------------------------------------------------------
+
+class FakePass:
+    """A stand-in for `index.pass_`: keeps each call's arguments, then waits for
+    `release` (set unless a test clears it) and raises `raises` or returns a result."""
+
+    def __init__(self):
+        self.calls = []
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.release.set()
+        self.raises = None
+
+    def __call__(self, **kw):
+        self.calls.append(kw)
+        self.entered.set()
+        assert self.release.wait(30)
+        if self.raises is not None:
+            raise self.raises
+        return index.PassResult()
+
+
+@pytest.fixture
+def fake_pass(monkeypatch):
+    fake = FakePass()
+    monkeypatch.setattr(index, "pass_", fake)
+    return fake
+
+
+def pass_of(result):
+    return result.structured["today"]["index"]["pass"]
+
+
+def stale_index(age=3600):
+    index_rows([request("r1", NOW - 60)], last_pass=None if age is None else NOW - age)
+
+
+@pytest.mark.parametrize("age, done", [(599, "not-needed"), (600, "not-needed"),
+                                       (601, "ran"), (None, "ran")])
+def test_the_pass_runs_only_when_the_last_one_is_past_600_s(env, fake_pass, age, done):
+    stale_index(age)
+    _usage, provider = started(env)
+    result, fields = call(provider)
+    assert (pass_of(result), fields["index_pass"]) == (done, done)
+    if done == "not-needed":
+        assert fake_pass.calls == []
+        return
+    (kw,) = fake_pass.calls
+    assert (kw["wait"], kw["workers"], kw["env"]) == (0, 1, env)
+    assert set(kw) == {"env", "wait", "workers", "cancel"}
+
+
+def test_a_pass_that_ran_leaves_the_index_up_to_date(env):
+    index_rows([request("r1", time.time() - 60)], last_pass=time.time() - 3600)
+    _usage, provider = started(env, clock=time.time)
+    result, fields = call(provider)
+    assert pass_of(result) == fields["index_pass"] == "ran"
+    assert result.structured["today"]["index"]["age_s"] <= answer.STALE_S
+    assert "The index was brought up to date" in result.text
+
+
+def test_a_second_call_while_a_pass_runs_answers_busy_at_once(env, fake_pass):
+    stale_index()
+    fake_pass.release.clear()
+    _usage, provider = started(env)
+    first = []
+    thread = threading.Thread(target=lambda: first.append(call(provider)))
+    thread.start()
+    try:
+        assert fake_pass.entered.wait(30)
+        began = time.monotonic()
+        result, fields = call(provider)
+        assert time.monotonic() - began < 5
+    finally:
+        fake_pass.release.set()
+        thread.join(30)
+    assert not result.is_error
+    assert pass_of(result) == fields["index_pass"] == "busy"
+    assert "Another pass was bringing the index up to date" in result.text
+    assert len(fake_pass.calls) == 1
+    assert pass_of(first[0][0]) == "ran"
+
+
+def test_a_call_after_one_that_timed_out_with_its_pass_running_answers_busy(env,
+                                                                            fake_pass):
+    stale_index()
+    fake_pass.release.clear()
+    usage, provider = started(env)
+    usage.limit = HOST.Limit(call_s=0.5)
+    try:
+        timed_out, _fields = call(provider)
+        assert timed_out.refusal == "timeout"
+        assert fake_pass.entered.wait(30)
+        usage.limit = HOST.Limit()
+        result, fields = call(provider)
+    finally:
+        fake_pass.release.set()
+    assert not result.is_error
+    assert pass_of(result) == fields["index_pass"] == "busy"
+    assert len(fake_pass.calls) == 1
+
+
+HOLD = textwrap.dedent("""
+    import sys
+    import moxi.files
+    with moxi.files.lock(sys.argv[1]):
+        print("held", flush=True)
+        sys.stdin.readline()
+""")
+
+
+@pytest.fixture
+def held_lock():
+    """Another process holding the index's lock until the test ends."""
+    proc = subprocess.Popen([sys.executable, "-c", HOLD, str(store.lock_path())],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert proc.stdout.readline().strip() == "held"
+        yield proc
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=30)
+
+
+def test_another_process_holding_the_index_lock_gives_busy_at_once(env, held_lock):
+    stale_index()
+    _usage, provider = started(env)
+    began = time.monotonic()
+    result, fields = call(provider)
+    assert time.monotonic() - began < 5
+    assert not result.is_error
+    assert pass_of(result) == fields["index_pass"] == "busy"
+    assert result.structured["today"]["index"]["last_pass_at"] == answer.utc(NOW - 3600)
+
+
+def test_a_pass_that_raises_gives_failed_and_the_answer_still_goes_out(env, fake_pass,
+                                                                       caplog):
+    stale_index()
+    fake_pass.raises = RuntimeError("/home/you/work/app broke")
+    _usage, provider = started(env)
+    result, fields = call(provider)
+    assert not result.is_error
+    assert pass_of(result) == fields["index_pass"] == "failed"
+    assert result.structured["today"]["requests"] == 1
+    assert "index pass failed" in caplog.text
+    assert "/home/you" not in result.text + json.dumps(result.structured)
+    assert "The pass bringing the index up to date failed" in result.text
+
+
+def test_the_pass_is_cancelled_12_s_after_the_call_began(env, fake_pass):
+    stale_index()
+    ticks = [100.0]
+    _usage, provider = started(env, timer=lambda: ticks[0])
+    call(provider)
+    cancel = fake_pass.calls[0]["cancel"]
+    ticks[0] = 111.9
+    assert not cancel()
+    ticks[0] = 112.0
+    assert cancel()
+
+
+def test_a_pass_cut_at_the_deadline_gives_cut_and_leaves_the_last_pass(env):
+    stale_index()
+    ticks = iter([0.0])
+    _usage, provider = started(env, timer=lambda: next(ticks, 60.0))
+    result, fields = call(provider)
+    assert pass_of(result) == fields["index_pass"] == "cut"
+    assert answer.last_pass(env) == NOW - 3600
+    assert result.structured["today"]["index"]["age_s"] == 3600
+    assert ("The pass bringing the index up to date was cut off before it finished. The "
+            "index was last brought up to date 1 h ago, so today's figure may be short."
+            ) in result.text
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_no_index_or_an_older_one_gives_not_run_and_builds_nothing(env, fake_pass, older):
+    if older:
+        stale_index()
+        conn = store.open_index()
+        conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION - 1}")
+        conn.close()
+    _usage, provider = started(env)
+    result, fields = call(provider)
+    assert pass_of(result) == fields["index_pass"] == "not-run"
+    assert fake_pass.calls == []
+    if older:
+        conn = store.connect(env=env, create=False)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == store.INDEX_VERSION - 1
+        conn.close()
+    else:
+        assert not store.index_path(env).exists()

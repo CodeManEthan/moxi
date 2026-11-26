@@ -12,10 +12,13 @@ usage names the host's package. When that load fails, importing this package rai
 
 * The answer is built in `answer` from usage's own functions; it sends only numbers,
   times, fixed words and ids that match their patterns, so nothing needs redacting.
+* Before today's cost is read, a call brings usage's index up to date from this
+  machine's harness files when its last pass is more than 10 minutes old
+  (`answer.pass_step`), and cancels that pass `PASS_CUT_S` seconds after the call began.
 * At most two calls run at once, each in a thread of its own, ended at 20 seconds: the
   host's `Limit`, one for the provider. The provider also holds `pass_lock`, the lock
-  an index pass started from the tool is taken under, without blocking, so a second
-  call never waits on a pass another call runs.
+  the pass is taken under, without blocking, so a call never waits on a pass another
+  call runs, even one whose call timed out while its pass goes on: it answers `busy`.
 * `start(env)` keeps the environment usage's config and stores are read with, and never
   raises. Until it runs the provider holds no environment: the tool refuses
   `not-started` and the status rows say they aren't checked yet, so nothing reads with
@@ -48,8 +51,9 @@ TITLE = "Refresh and read usage"
 DESCRIPTION = (
     "Where Moxi usage stands now on this machine: each plan window of Claude and Codex "
     "(percent used, when it resets, when it fills at the recent rate), today's estimated "
-    "cost at API prices, and how old each figure is. A Claude window is read from Claude "
-    "Code sessions, so use since its last reading, this chat's included, isn't counted. "
+    "cost at API prices, and how old each figure is. It brings usage's own records up to "
+    "date from this machine's files first. A Claude window is read from Claude Code "
+    "sessions, so use since its last reading, this chat's included, isn't counted. "
     "Times in the structured result are UTC; the text gives them in the person's time "
     "zone and names it.")
 INPUT = {"type": "object", "properties": {}, "additionalProperties": False}
@@ -59,6 +63,8 @@ ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint":
 NOT_STARTED = "usage's tool hasn't started yet; try again in a moment."
 CONFIG_OFF = ("usage's settings can't be read, so nothing was read. moxi doctor usage "
               "says why.")
+#: Seconds from a call's start after which its index pass is cancelled.
+PASS_CUT_S = 12.0
 #: A status row's text before `start`.
 UNCHECKED = "not checked yet: the provider hasn't started"
 
@@ -75,17 +81,19 @@ def _interface():
 
 
 class Usage:
-    """The provider's state for one connector process. `clock` gives each call's `now`
-    and `tz` the zone the text and the day are in, the machine's when None (a test hands
-    in its own)."""
+    """The provider's state for one connector process. `clock` gives each call's `now`,
+    `timer` the monotonic seconds a call's pass is cut off by, and `tz` the zone the text
+    and the day are in, the machine's when None (a test hands in its own)."""
 
     def __init__(self, api, *, clock: Callable[[], float] = time.time,
+                 timer: Callable[[], float] = time.monotonic,
                  tz: dt.tzinfo | None = None):
         self.api = api
         self.limit = api.Limit()
         self.pass_lock = threading.Lock()
         self.env: dict[str, str] | None = None
         self.clock = clock
+        self.timer = timer
         self.tz = tz
 
     async def start(self, env: Mapping[str, str]) -> None:
@@ -98,14 +106,18 @@ class Usage:
         return [self.api.StatusRow(*limits_row(self.env, now=self.clock())),
                 self.api.StatusRow(*index_row(self.env, now=self.clock()))]
 
-    def work(self, log: dict[str, Any]) -> Any:
-        """One call's answer, its call-log fields put in `log`."""
+    def work(self, log: dict[str, Any], *, began: float) -> Any:
+        """One call's answer, its call-log fields put in `log`. `began` is the call's
+        start by `timer`; its pass is cancelled `PASS_CUT_S` seconds after it."""
         env = self.env
         log.update(rows=0, index_pass=None)
         if env is None:
             return self.api.Result.refused("not-started", NOT_STARTED)
+        deadline = began + PASS_CUT_S
+        step = functools.partial(answer.pass_step, lock=self.pass_lock,
+                                 cancel=lambda: self.timer() >= deadline)
         try:
-            found = answer.build(env, now=self.clock(), tz=self.tz)
+            found = answer.build(env, now=self.clock(), tz=self.tz, pass_step=step)
         except ConfigError:
             return self.api.Result.refused("usage-config", CONFIG_OFF)
         log.update(rows=found.rows, index_pass=found.index_pass)
@@ -113,7 +125,8 @@ class Usage:
 
     async def refresh_usage(self, args: Mapping[str, Any], ctx) -> Any:
         log: dict[str, Any] = {}
-        result = await self.limit.run(functools.partial(self.work, log))
+        began = self.timer()
+        result = await self.limit.run(functools.partial(self.work, log, began=began))
         ctx.log(refusal=result.refusal, **log)
         return result
 
@@ -176,8 +189,6 @@ def index_row(env: Mapping[str, str] | None, *, now: float) -> tuple[str, str, s
     """The `index` status row: `ok` with the last pass's age; `warn` before `start`, with
     no index or one an older usage wrote, naming `moxi usage index`; `fail` for one a
     newer usage wrote or one that can't be read. Nothing is created and no pass runs."""
-    from .. import doctor, store
-
     if env is None:
         return ("index", "warn", UNCHECKED)
     try:
@@ -191,16 +202,10 @@ def index_row(env: Mapping[str, str] | None, *, now: float) -> tuple[str, str, s
                                  "brings it up")
     if state == answer.TOO_NEW:
         return ("index", "fail", "the index was written by a newer usage")
-    found = doctor.open_index(env)
-    if found.conn is None:
-        return ("index", "fail", found.problem or "the index can't be read")
     try:
-        raw = store.get_meta(found.conn, store.META_LAST_PASS)
-        last = None if raw is None else answer.number(float(raw))
+        last = answer.last_pass(env)
     except Exception as exc:  # noqa: BLE001 - the row reports it
         return ("index", "fail", f"the index can't be read: {exc}")
-    finally:
-        found.close()
     if last is None:
         return ("index", "warn", "no pass has finished; moxi usage index runs one")
     return ("index", "ok", f"last pass {_age(now - last)}")
@@ -216,4 +221,4 @@ def build(api=None, **kw):
 USAGE, PROVIDER = build()
 
 __all__ = ["ANNOTATIONS", "DESCRIPTION", "INPUT", "INTERFACE", "MODULE", "NAME",
-           "PROVIDER", "TITLE", "USAGE", "Usage", "build", "index_row", "limits_row"]
+           "PASS_CUT_S", "PROVIDER", "TITLE", "USAGE", "Usage", "build", "index_row", "limits_row"]

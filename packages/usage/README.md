@@ -725,8 +725,14 @@ this machine:
   has reset since its reading says so;
 - today's estimated cost at API prices, as the `daily` report gives it, with the day's
   bounds, whether every model in it was priced, and how long ago the index behind it was
-  brought up to date. The tool runs no index pass: it reads the index as it is, and says
-  so when the index is over 10 minutes old.
+  brought up to date. When the index's last pass is over 10 minutes old, the tool first
+  runs usage's index pass, as the Usage page does, from this machine's harness files only.
+  The pass runs in the connector's own process with no worker processes, and is cut off
+  12 seconds after the call began: a cut pass keeps what it read, and the answer says
+  today's figure may be short. When another pass is already running, in the Usage page,
+  `moxi usage index` or another call, the tool doesn't wait for it: it reads the index as
+  it is and says so. There is no pass when there is no index yet or an older usage wrote
+  it; `moxi usage index` builds or brings it up.
 
 A Claude window is read from Claude Code sessions, so use since its last reading, the
 chat's own included, isn't counted. The structured answer gives every time in UTC; the
@@ -736,7 +742,8 @@ this machine's local day.
 What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
 limits readings store (creating it on first use), copies in the readings the newest Codex
 rollout holds that the store lacks, and prunes readings past `limits.history_days` once an
-hour. These are usage's own records of files already on the machine. It never asks Codex
+hour. When the pass above runs, it writes the token index, as opening the Usage page
+does. These are usage's own records of files already on the machine. It never asks Codex
 for a new reading and starts no process, so it reaches nothing off the machine.
 
 What it sends: only numbers, times, fixed words and a limit's id (1 to 32 lowercase
