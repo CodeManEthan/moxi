@@ -985,6 +985,11 @@ cache = [
 comms = [
     { name = "moxi-comms" },
 ]
+connector = [
+    { name = "moxi-connector" },
+    { name = "moxi-secrets", extra = ["personal-data"] },
+    { name = "python-stdnum" },
+]
 memory = [
     { name = "moxi-memory" },
 ]
@@ -993,6 +998,9 @@ notes = [
 ]
 projects = [
     { name = "moxi-projects" },
+]
+secrets = [
+    { name = "moxi-secrets", extra = ["personal-data"] },
 ]
 sessions = [
     { name = "moxi-sessions" },
@@ -1023,17 +1031,21 @@ requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-cache", marker = "extra == 'cache'", editable = "packages/cache" },
     { name = "moxi-comms", marker = "extra == 'comms'", editable = "packages/comms" },
+    { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
+    { name = "moxi-launcher", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/launcher" },
     { name = "moxi-memory", marker = "extra == 'memory'", editable = "packages/memory" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
+    { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-sessions", marker = "extra == 'sessions'", editable = "packages/sessions" },
     { name = "moxi-slots", marker = "extra == 'slots'", editable = "packages/slots" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
     { name = "moxi-usage", marker = "extra == 'usage'", editable = "packages/usage" },
     { name = "psutil", specifier = ">=5.9" },
+    { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "memory"]
+provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "memory", "connector", "secrets"]
 
 [package.metadata.requires-dev]
 dev = [

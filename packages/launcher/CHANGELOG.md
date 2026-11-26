@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New `connector` extra: the launcher gives the `work` section of the connector's
+  `startup` tool, which tells a new chat in the Claude apps which agent sessions run now,
+  in which projects, each line through secrets' chat redaction. It serves no tools. The
+  extra brings the new `secrets` extra with it; while secrets can't redact the section
+  is off and the provider's `redaction` row says why. See "In the Claude apps" in the
+  README.
 - A handoff waits until its seat takes it. A seat's start no longer marks the handoff it
   points to as picked, so the pointer comes back at every start until the handoff is
   taken, given to a launch, or a newer one of the key is. The pointer now ends "then run:
