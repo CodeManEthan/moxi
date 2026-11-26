@@ -105,15 +105,18 @@ One lock guards what is kept. It is never held while a file or a database is rea
 **A session's name alone.** `Catalog.facts(entry)` reads what names a session, a `Facts`:
 the head's `folder` and `started`, and `name` by the rule `Details.name` states. It is for
 a caller that shows no row: it reads the head and one turn, the last, and no turn before
-it. A Codex or an OpenCode session has no name, so no turn of one is read.
+it. A Codex or an OpenCode session has no name, so no turn of one is read. A list's
+`find` asks it for the name of every Claude Code session its id and folder did not
+match.
 
 The names it reads are kept apart from the last-turn facts, for at most `NAME_MAX`
 sessions, least recently used dropped, each reused while the file's size and mtime are
-the ones it was read at. What is kept is a name or None and no other text. A kept read is
-served only to a caller that wants no more than it holds: a session's kept last-turn
-facts give its name with no further read, and a kept name is never served as last-turn
-facts, so `details` reads the last turn of a session that was only named and its row
-loses nothing to the cheaper read.
+the ones it was read at. `NAME_MAX` is set far above the sessions a machine is likely to
+hold, so a second find reads no name the first one read. What is kept is a name or None
+and no other text. A kept read is served only to a caller that wants no more than it
+holds: a session's kept last-turn facts give its name with no further read, and a kept
+name is never served as last-turn facts, so `details` reads the last turn of a session
+that was only named and its row loses nothing to the cheaper read.
 """
 
 from __future__ import annotations
@@ -164,8 +167,9 @@ PROGRAM_ENTRYPOINT = "sdk"
 YOU = "you"
 AGENT = "agent"
 
-#: How many sessions' names a catalog keeps, apart from their last-turn facts.
-NAME_MAX = 5000
+#: How many sessions' names a catalog keeps, apart from their last-turn facts. A find
+#: asks for every Claude Code session's name, so a machine's sessions fit with room.
+NAME_MAX = 50_000
 
 
 # --- what a catalog hands out ---------------------------------------------------------------

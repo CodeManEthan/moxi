@@ -309,7 +309,7 @@ harness that is not one, and never for a session that cannot be read.
 
 It reads each root's listing (and every Codex rollout's first line, once), then, of each
 session it answers, the first lines and one turn, the last; it reads no turn of a Codex
-or an OpenCode session, which have no name. It keeps a name or None for at most 5,000
+or an OpenCode session, which have no name. It keeps a name or None for at most 50,000
 sessions in the reading process's memory, for as long as the file's size and mtime
 stand, and no other text of the turn. A session a list has already read is named with
 no further read. A list reads the last turn of a session that was only named, so a row

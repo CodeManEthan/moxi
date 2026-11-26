@@ -343,5 +343,5 @@ def test_only_the_most_recently_used_names_are_kept(roots):
     assert cat.name_reads == 4
 
 
-def test_a_catalog_keeps_five_thousand_names_unless_told():
-    assert NAME_MAX == 5000 and Catalog()._name_max == NAME_MAX
+def test_a_catalog_keeps_fifty_thousand_names_unless_told():
+    assert NAME_MAX == 50_000 and Catalog()._name_max == NAME_MAX
