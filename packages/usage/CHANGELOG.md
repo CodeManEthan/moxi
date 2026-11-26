@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- The restart point is worked out live, in each session, from its own calls: the main
+  session and each of its agents take S, P, g, w and r from their own requests as they
+  come, g blending a shipped starting growth of 1,500 tokens (counted as 10 calls) with
+  the reader's own. So a fresh install warns from its first session, and every reader is
+  warned at its own point. The starting growth, its weight and the prefix share are
+  constants in `thresholds.py`, not settings. A mark is unavailable, with the reason, when
+  the model table can't price the model or no call states its cache read.
+- The warn-at listener reads each reader's new requests from a cursor and folds each one
+  once, catches up on a long file over several calls without firing, and re-arms a fired
+  mark below the threshold it fired at. Its floor is now halfway from S to the lowest
+  armed mark, and 0 while catching up, before a cycle's fourth call and from a compaction
+  or a clear until the next read after it; turns 0.2.9 begins a read of its own for such a
+  `ready`.
+- `moxi usage restart-point SESSION [--agent ID] [--harness H] [--json]` prints a
+  session's own restart point: its numbers, the restart interval and each mark. Without
+  SESSION it prints how a restart point is worked out. `marks SESSION` shows the same
+  live thresholds the listener fires on. Interface 4 is interface 3 plus
+  `session_restart_point` and its `SessionPoint`.
+- The measure of past sessions is retired: `restart-point --measure` and `--days`, the
+  `moxi-usage-measure` timer, the doctor's `restart_point` row, the population rows and
+  the borrow table are gone. The settings `restart_point.days`,
+  `restart_point.interactive_only`, `restart_point.interactive_originators` and
+  `restart_point.measure_weekly` are retired: a config that still sets one keeps working,
+  `moxi config check` lists it, and `moxi config set` refuses it.
+  `STATE/usage/restart-point.json` is no longer written or read; you may delete it, and
+  `moxi uninstall --purge` still removes it. Interface 1's `threshold(...)` answers
+  unavailable with "the measure of past sessions is retired; ask session_restart_point",
+  interface 2's `restart_point()` has no document and no rows, and `Threshold` no longer
+  carries `fallback` or `borrowed_from`.
+- `GET /api/restart-point` takes `harness`, `session` and an optional `agent` in place of
+  `model`, and answers `{harness, session, model, marks, reason}`: the session's restart
+  point worked out from its own requests in the index (every request of its file, a
+  fork's carried-over ones included), `marks` a `{mark, tokens, reason}` each for 1x, 1.5x
+  and 2x. The opened session's line shows all three, `115k · 1.5x 220k · 2x 292k for this
+  session`, and `past it`, `past 1.5x` or `past 2x` for the highest one the session has
+  reached.
 - A `project-facts` component for the Projects page: each project's cost today on its
   row, the opened project's `Cost` row (today, 7 days, 30 days) linking to Usage, and
   each folder in no project with its 7-day cost. Usage takes the address
