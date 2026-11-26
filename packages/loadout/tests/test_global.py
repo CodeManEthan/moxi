@@ -90,6 +90,23 @@ def test_a_block_saved_with_crlf_line_endings_is_not_edited(lo):
     assert not path.exists()
 
 
+def test_a_block_updated_in_a_crlf_file_keeps_the_files_line_endings(lo):
+    mode(lo, "managed")
+    path = harness.global_file("codex")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"mine\r\nand more\r\n")
+    assert install.install().code == 0
+    (lo / "global.md").write_bytes(b"Be briefer.\nAnd kinder.\n")
+    out = install.install()
+    assert out.code == 0, out.text()
+    held = path.read_bytes()
+    assert held.startswith(b"mine\r\nand more\r\n\r\n"), held
+    assert b"Be briefer.\r\nAnd kinder." in held
+    assert b"\n" not in held.replace(b"\r\n", b""), held
+    assert cli.main(["global", "remove"]) == 0
+    assert path.read_bytes() == b"mine\r\nand more\r\n"
+
+
 def test_if_absent_places_where_there_is_none_and_leaves_an_existing_file(lo):
     codex = harness.global_file("codex")
     codex.parent.mkdir(parents=True)

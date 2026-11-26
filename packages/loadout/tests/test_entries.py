@@ -294,6 +294,20 @@ def test_codex_rules_file_edited_by_hand_is_modified(lo):
     assert states(out)[("permissions", "*", "codex")] == "modified"
 
 
+def test_codex_rules_file_saved_with_crlf_line_endings_is_not_edited(lo):
+    """Windows editors and git's autocrlf save LF as CRLF; the text is the same."""
+    write(lo, '[user]\npermissions = ["git-reads"]\n' + PERMS)
+    install.install()
+    path = harness.rules_file()
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert states(out)[("permissions", "*", "codex")] == "ok"
+    write(lo, '[user]\npermissions = []\n' + PERMS)
+    assert install.install().code == 0
+    assert not path.exists()
+
+
 @pytest.mark.parametrize("given", ["permissions:git-reads@codex", "permissions:git-reads@*"])
 def test_replace_by_any_permissions_id_takes_the_edited_rules_file_back(lo, given):
     write(lo, '[user]\npermissions = ["git-reads"]\n' + PERMS)

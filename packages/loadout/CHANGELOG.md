@@ -6,6 +6,12 @@
   editor or git's autocrlf turns LF into CRLF without the text changing, and loadout read
   the block as "edited since loadout wrote it", so every later install left it and the
   run ended refused.
+- Codex's rules file saved with CRLF line endings is loadout's still too, for the same
+  reason: it no longer reads as edited, so install leaves it as it is and removes it
+  when no item writes rules.
+- A global block written into a file whose every line ends in CRLF is written in CRLF,
+  and taking it out leaves the file's own endings. It went in as LF, so the file was
+  left with mixed line endings, and taking it out left stray line breaks.
 - The page no longer reads a link someone put over loadout's copy of a folder as an
   edit of the copy. On Windows a skill folder is placed as a copy, so a link to another
   skill there showed as loadout's copy edited; it is in the way, as a link over
