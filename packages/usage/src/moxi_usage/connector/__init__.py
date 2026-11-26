@@ -1,2 +1,219 @@
 """usage's provider for the connector, the public MCP host: `refresh_usage`, where usage
-stands now, in the Claude apps. The answer itself is built in `answer`."""
+stands now on this machine, in the Claude apps. Offered through one entry point:
+
+    [project.entry-points."moxi.connector.providers"]
+    usage = "moxi_usage.connector:PROVIDER"
+
+Only the host loads this package, and nothing else in usage imports it. It uses nothing
+of the host but its interface 1, `moxi_connector.provider`, reached through
+`moxi.modules.load("connector", interface=1)` (`_interface`); no import statement in
+usage names the host's package. When that load fails, importing this package raises
+`ImportError` with the reason.
+
+* The answer is built in `answer` from usage's own functions; it sends only numbers,
+  times, fixed words and ids that match their patterns, so nothing needs redacting.
+* At most two calls run at once, each in a thread of its own, ended at 20 seconds: the
+  host's `Limit`, one for the provider. The provider also holds `pass_lock`, the lock
+  an index pass started from the tool is taken under, without blocking, so a second
+  call never waits on a pass another call runs.
+* `start(env)` keeps the environment usage's config and stores are read with, and never
+  raises. Until it runs the provider holds no environment: the tool refuses
+  `not-started` and the status rows say they aren't checked yet, so nothing reads with
+  the environment of the process that imported it.
+* The tool refuses `usage-config`, reading nothing, when usage's config can't be read.
+* `status()` gives the `limits` row and the `index` row. Neither creates or writes a
+  store, and neither runs a pass.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import functools
+import threading
+import time
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from moxi import modules
+from moxi.config import ConfigError
+
+from . import answer
+
+#: The host's module name and the interface this provider is written against.
+MODULE = "connector"
+INTERFACE = 1
+
+NAME = "refresh_usage"
+TITLE = "Refresh and read usage"
+DESCRIPTION = (
+    "Where Moxi usage stands now on this machine: each plan window of Claude and Codex "
+    "(percent used, when it resets, when it fills at the recent rate), today's estimated "
+    "cost at API prices, and how old each figure is. A Claude window is read from Claude "
+    "Code sessions, so use since its last reading, this chat's included, isn't counted. "
+    "Times in the structured result are UTC; the text gives them in the person's time "
+    "zone and names it.")
+INPUT = {"type": "object", "properties": {}, "additionalProperties": False}
+ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
+               "openWorldHint": False}
+
+NOT_STARTED = "usage's tool hasn't started yet; try again in a moment."
+CONFIG_OFF = ("usage's settings can't be read, so nothing was read. moxi doctor usage "
+              "says why.")
+#: A status row's text before `start`.
+UNCHECKED = "not checked yet: the provider hasn't started"
+
+
+def _interface():
+    """The host's provider interface. Only the host loads this package, so the host is
+    installed whenever this runs; a host that is missing, broken or lacks interface 1
+    raises `ImportError`."""
+    found = modules.load(MODULE, interface=INTERFACE)
+    if not found.ok or found.api is None:
+        raise ImportError(f"usage's connector provider needs the connector module, "
+                          f"interface {INTERFACE}: {found.reason or found.state}")
+    return found.api
+
+
+class Usage:
+    """The provider's state for one connector process. `clock` gives each call's `now`
+    and `tz` the zone the text and the day are in, the machine's when None (a test hands
+    in its own)."""
+
+    def __init__(self, api, *, clock: Callable[[], float] = time.time,
+                 tz: dt.tzinfo | None = None):
+        self.api = api
+        self.limit = api.Limit()
+        self.pass_lock = threading.Lock()
+        self.env: dict[str, str] | None = None
+        self.clock = clock
+        self.tz = tz
+
+    async def start(self, env: Mapping[str, str]) -> None:
+        self.env = dict(env)
+
+    async def stop(self) -> None:
+        return None
+
+    def status(self):
+        return [self.api.StatusRow(*limits_row(self.env, now=self.clock())),
+                self.api.StatusRow(*index_row(self.env, now=self.clock()))]
+
+    def work(self, log: dict[str, Any]) -> Any:
+        """One call's answer, its call-log fields put in `log`."""
+        env = self.env
+        log.update(rows=0, index_pass=None)
+        if env is None:
+            return self.api.Result.refused("not-started", NOT_STARTED)
+        try:
+            found = answer.build(env, now=self.clock(), tz=self.tz)
+        except ConfigError:
+            return self.api.Result.refused("usage-config", CONFIG_OFF)
+        log.update(rows=found.rows, index_pass=found.index_pass)
+        return self.api.Result(text=found.text, structured=found.structured)
+
+    async def refresh_usage(self, args: Mapping[str, Any], ctx) -> Any:
+        log: dict[str, Any] = {}
+        result = await self.limit.run(functools.partial(self.work, log))
+        ctx.log(refusal=result.refusal, **log)
+        return result
+
+    def provider(self):
+        api = self.api
+        tool = api.Tool(NAME, DESCRIPTION, INPUT, self.refresh_usage,
+                        output_schema=answer.OUTPUT, annotations=dict(ANNOTATIONS),
+                        title=TITLE)
+        return api.Provider(tools=(tool,), start=self.start, stop=self.stop,
+                            status=self.status)
+
+
+def _age(seconds: float) -> str:
+    return answer.ago(answer.whole_s(seconds))
+
+
+def limits_row(env: Mapping[str, str] | None, *, now: float) -> tuple[str, str, str]:
+    """The `limits` status row: `ok` with the newest reading's age per harness; `warn`
+    before `start`, with no readings store yet or with turns absent (no Claude limits);
+    `fail` when the store can't be read or a newer usage wrote it. The store is read as
+    it is, never created, and no rollout is read."""
+    import sqlite3
+
+    import moxi.store
+
+    from .. import readings
+
+    if env is None:
+        return ("limits", "warn", UNCHECKED)
+    warns = [] if modules.available("turns") else [
+        "no Claude limits: turns isn't installed"]
+    path = readings.path(env)
+    if not path.exists():
+        return ("limits", "warn", "; ".join(["no readings store yet", *warns]))
+    try:
+        conn = moxi.store.connect(path, create=False)
+    except (moxi.store.StoreError, sqlite3.Error, OSError) as exc:
+        return ("limits", "fail", f"the readings store can't be opened: {exc}")
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > len(readings.STEPS):
+            return ("limits", "fail", "the readings store was written by a newer usage")
+        newest = (dict(conn.execute("SELECT harness, MAX(observed_at) FROM readings "
+                                    "GROUP BY harness").fetchall())
+                  if version == len(readings.STEPS) else {})
+    except sqlite3.Error as exc:
+        return ("limits", "fail", f"the readings store can't be read: {exc}")
+    finally:
+        conn.close()
+    said = [f"{harness} read {_age(now - newest[harness])}"
+            for harness in answer.HARNESSES
+            if answer.number(newest.get(harness)) is not None]
+    if not said:
+        warns.insert(0, "no reading yet")
+    text = "; ".join([*said, *warns])
+    return ("limits", "warn" if warns else "ok", text)
+
+
+def index_row(env: Mapping[str, str] | None, *, now: float) -> tuple[str, str, str]:
+    """The `index` status row: `ok` with the last pass's age; `warn` before `start`, with
+    no index or one an older usage wrote, naming `moxi usage index`; `fail` for one a
+    newer usage wrote or one that can't be read. Nothing is created and no pass runs."""
+    from .. import doctor, store
+
+    if env is None:
+        return ("index", "warn", UNCHECKED)
+    try:
+        state = answer.index_state(env)
+    except ConfigError:
+        return ("index", "fail", "usage's config can't be read; the tool refuses")
+    if state == answer.INDEX_NONE:
+        return ("index", "warn", "no token index yet; moxi usage index builds it")
+    if state == answer.INDEX_OLD:
+        return ("index", "warn", "the index is from an older usage; moxi usage index "
+                                 "brings it up")
+    if state == answer.TOO_NEW:
+        return ("index", "fail", "the index was written by a newer usage")
+    found = doctor.open_index(env)
+    if found.conn is None:
+        return ("index", "fail", found.problem or "the index can't be read")
+    try:
+        raw = store.get_meta(found.conn, store.META_LAST_PASS)
+        last = None if raw is None else answer.number(float(raw))
+    except Exception as exc:  # noqa: BLE001 - the row reports it
+        return ("index", "fail", f"the index can't be read: {exc}")
+    finally:
+        found.close()
+    if last is None:
+        return ("index", "warn", "no pass has finished; moxi usage index runs one")
+    return ("index", "ok", f"last pass {_age(now - last)}")
+
+
+def build(api=None, **kw):
+    """A provider over the interface `api` (the host's, by default):
+    `(Usage, Provider)`."""
+    usage = Usage(api or _interface(), **kw)
+    return usage, usage.provider()
+
+
+USAGE, PROVIDER = build()
+
+__all__ = ["ANNOTATIONS", "DESCRIPTION", "INPUT", "INTERFACE", "MODULE", "NAME",
+           "PROVIDER", "TITLE", "USAGE", "Usage", "build", "index_row", "limits_row"]

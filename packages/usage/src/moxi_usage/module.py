@@ -16,6 +16,7 @@ OPTIONAL = {
                 "and --project keep one project across worktrees and harnesses",
     "ui": "the usage page, with its limits and cost blocks and its row on Home, in the "
           "browser UI shell",
+    "connector": "refresh_usage in the Claude apps, through the connector's MCP host",
 }
 GATED = {}
 #: The launcher stamps these per launch; usage reads them in the session's listener.

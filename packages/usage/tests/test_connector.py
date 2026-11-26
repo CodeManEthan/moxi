@@ -5,18 +5,24 @@ the real stores."""
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import datetime as dt
 import json
 import os
 import re
+from importlib import metadata
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import moxi.store
+from moxi import modules
 from moxi.config import ConfigError
 from moxi_sessions import api as sessions
 from moxi_usage import limits, models, readings, reports, store
+from moxi_usage import connector
 from moxi_usage.connector import answer
 from moxi_usage.readings import Reading
 
@@ -563,3 +569,153 @@ def test_no_text_from_records_reaches_the_answer(env, monkeypatch):
     for value in _strings(found.structured):
         assert value in FIXED or value in answer.OUTPUT["properties"] or any(
             p.fullmatch(value) for p in PATTERNS), value
+
+
+# --- the provider ---------------------------------------------------------------------
+
+HOST = modules.load("connector", interface=1).api
+PACKAGE = Path(connector.__file__).parent
+SRC = PACKAGE.parent
+
+
+def started(env, **kw):
+    usage, provider = connector.build(clock=lambda: NOW, tz=PLUS_2, **kw)
+    asyncio.run(provider.start(env))
+    return usage, provider
+
+
+def call(provider):
+    (tool,) = provider.tools
+    ctx = HOST.Ctx(None, None, "request-1")
+    result = asyncio.run(tool.call({}, ctx))
+    return result, ctx._fields
+
+
+def test_the_entry_is_named_for_the_module_and_loads_the_provider():
+    entries = [e for e in metadata.entry_points(group="moxi.connector.providers")
+               if e.name == "usage"]
+    assert [e.value for e in entries] == ["moxi_usage.connector:PROVIDER"]
+    assert entries[0].dist.name == "moxi-usage"
+    assert isinstance(entries[0].load(), HOST.Provider)
+
+
+def _imports(path):
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            yield from ((a.name, 0) for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            yield (node.module or "", node.level)
+            if node.level and node.module is None:
+                yield from ((a.name, node.level) for a in node.names)
+
+
+def test_no_import_in_usage_names_the_host():
+    for path in SRC.rglob("*.py"):
+        for name, _level in _imports(path):
+            assert not name.startswith("moxi_connector"), path
+
+
+def test_nothing_else_in_usage_imports_the_provider():
+    for path in SRC.rglob("*.py"):
+        if PACKAGE in path.parents:
+            continue
+        for name, level in _imports(path):
+            parts = name.split(".")
+            assert name != "moxi_usage.connector" and not name.startswith(
+                "moxi_usage.connector."), path
+            assert not (level and parts[0] == "connector"), path
+
+
+def test_the_tool_is_one_read_only_tool_with_no_input():
+    (tool,) = connector.PROVIDER.tools
+    assert (tool.name, tool.title) == ("refresh_usage", "Refresh and read usage")
+    assert tool.annotations == {"readOnlyHint": True, "destructiveHint": False,
+                                "idempotentHint": True, "openWorldHint": False}
+    assert tool.input_schema == {"type": "object", "properties": {},
+                                 "additionalProperties": False}
+    assert tool.output_schema is answer.OUTPUT
+
+
+def test_a_call_before_start_refuses_not_started(env):
+    _usage, provider = connector.build(clock=lambda: NOW)
+    result, fields = call(provider)
+    assert (result.is_error, result.refusal) == (True, "not-started")
+    assert fields["refusal"] == "not-started"
+    assert [row.text for row in provider.status()] == [connector.UNCHECKED] * 2
+
+
+def test_a_call_answers_the_whole_answer_and_logs_its_fields(env):
+    example_readings()
+    example_index()
+    _usage, provider = started(env)
+    result, fields = call(provider)
+    assert not result.is_error
+    assert result.text == EXAMPLE_TEXT
+    jsonschema.validate(result.structured, answer.OUTPUT)
+    assert fields == {"refusal": None, "rows": 4, "index_pass": "not-needed"}
+    assert HOST.refused_field(fields) is None
+    assert not set(fields) & HOST.HOST_FIELDS
+
+
+def test_a_config_usage_cant_read_refuses_usage_config(env):
+    write_config("limits = [unclosed")
+    _usage, provider = started(env)
+    result, fields = call(provider)
+    assert (result.refusal, fields["refusal"], fields["rows"]) == (
+        "usage-config", "usage-config", 0)
+    assert "/" not in result.text and "unclosed" not in result.text
+
+
+def test_the_tool_reads_with_the_environment_it_started_with(env, tmp_path):
+    other = {**{k: v for k, v in env.items() if not k.startswith("MOXI_USAGE_")},
+             "MOXI_USAGE_HOME": str(tmp_path / "elsewhere")}
+    example_readings()
+    _usage, provider = started(other)
+    result, _fields = call(provider)
+    assert {row["why"] for row in result.structured["limits"]} == {"no-reading"}
+
+
+def test_the_provider_holds_a_pass_lock_of_its_own():
+    usage, _provider = connector.build()
+    assert usage.pass_lock.acquire(blocking=False)
+    usage.pass_lock.release()
+
+
+def _files_under(root):
+    return sorted(p for p in Path(root).rglob("*"))
+
+
+def test_the_status_rows_on_an_empty_home_create_no_file(env, tmp_path):
+    before = _files_under(tmp_path)
+    _usage, provider = started(env)
+    rows = provider.status()
+    assert [(row.name, row.level) for row in rows] == [("limits", "warn"),
+                                                        ("index", "warn")]
+    assert rows[0].text == "no readings store yet"
+    assert "moxi usage index" in rows[1].text
+    assert _files_under(tmp_path) == before
+
+
+def test_the_status_rows_say_each_age(env, turns):
+    example_readings()
+    example_index()
+    _usage, provider = started(env)
+    limits_row, index_row = provider.status()
+    assert (limits_row.level, limits_row.text) == (
+        "ok", "claude read 1 min ago; codex read 11 h 10 min ago")
+    assert (index_row.level, index_row.text) == ("ok", "last pass just now")
+    turns.available = False
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(modules, "available", lambda name: name != "turns")
+        limits_row = provider.status()[0]
+    assert limits_row.level == "warn" and "turns isn't installed" in limits_row.text
+
+
+def test_the_status_rows_fail_for_stores_a_newer_usage_wrote(env):
+    example_readings()
+    example_index()
+    for conn in (readings.open_store(), store.open_index()):
+        conn.execute("PRAGMA user_version = 999")
+        conn.close()
+    _usage, provider = started(env)
+    assert [row.level for row in provider.status()] == ["fail", "fail"]

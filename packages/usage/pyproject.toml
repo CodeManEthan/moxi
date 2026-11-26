@@ -26,6 +26,9 @@ turns = ["moxi-turns>=0.2.8,<0.3"]
 projects = ["moxi-projects>=0.1,<0.2"]
 # The browser UI shell: with it, the usage page and its limits and cost blocks show there.
 ui = ["moxi-ui>=0.2.8,<0.3"]
+# refresh_usage in the Claude apps, through the public MCP host. usage reaches the host
+# only through moxi.modules.load("connector", interface=1).
+connector = ["moxi-connector>=0.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -39,6 +42,10 @@ moxi-usage-measure = "moxi_usage.measure:main"
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
 usage = "moxi_usage.module"
+
+# usage's tool on the connector, which only the host loads.
+[project.entry-points."moxi.connector.providers"]
+usage = "moxi_usage.connector:PROVIDER"
 
 # usage's rows for turns' session events: the warn-at mark and the limits readings.
 [project.entry-points."moxi.turns.listeners"]
