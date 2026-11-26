@@ -14,6 +14,11 @@ const UTC = {
 const TODAY = "2026-11-08";
 const at = (text) => Date.parse(`${text.replace(" ", "T")}:00Z`) / 1000;
 const words = (parts) => parts.map((part) => part.text).join("");
+// A restart point's answer with its three marks at `tokens` (null for none).
+const restartPoint = (tokens) => ({
+  harness: "claude", session: "s-1", model: "m-opus", reason: null,
+  marks: ["1x", "1.5x", "2x"].map((mark, i) => ({ mark, tokens: tokens[i], reason: tokens[i] === null ? "none" : null })),
+});
 // The chart's words measured at a fixed width per character, as no face draws them.
 const perChar = (px) => (text) => text.length * px;
 const CHAR_5 = perChar(5);
@@ -49,7 +54,7 @@ test("an opened session reads its list's days, the filters and its row's harness
     terms: "api/terms?by=agent&session=s+1&harness=claude",
     session: "api/session?session=s+1&harness=claude",
   });
-  assert.equal(restartPath("m-opus[1m]"), "api/restart-point?model=m-opus%5B1m%5D");
+  assert.equal(restartPath("claude", "s 1"), "api/restart-point?harness=claude&session=s+1");
 });
 
 test("the requests line counts them, gives their first and last times and the dearest with its turn", () => {
@@ -116,12 +121,18 @@ test("the session line gives harness, newest model and start, each absent when u
   assert.equal(newestModel([request(1, null), request(2, null, { model: "m-b" }), request(3, null, { model: null })]), "m-b");
 });
 
-test("the restart point is a dim line, past it in the text colour at or over it, absent with no measure", () => {
-  const point = { model: "m-opus", tokens: 101_000, reason: null };
-  assert.deepEqual(restartLine(point, "m-opus", 50_000), [{ text: "101k tokens for m-opus", dim: true }]);
-  assert.deepEqual(restartLine(point, "m-opus", 101_000),
-                   [{ text: "101k tokens for m-opus", dim: true }, { text: " · this session is past it", dim: false }]);
-  assert.equal(restartLine({ model: "m-opus", tokens: null, reason: "no measure" }, "m-opus", 1), null);
+test("the restart point gives its three marks dim, past it in the text colour naming the highest passed, absent with none", () => {
+  const point = restartPoint([115_000, 220_000, 292_000]);
+  const marks = "115k · 1.5x 220k · 2x 292k for this session";
+  assert.deepEqual(restartLine(point, 50_000), [{ text: marks, dim: true }]);
+  assert.deepEqual(restartLine(point, null), [{ text: marks, dim: true }]);
+  const past = (context) => restartLine(point, context).slice(1);
+  assert.deepEqual(past(115_000), [{ text: " · past it", dim: false }]);
+  assert.deepEqual(past(219_999), [{ text: " · past it", dim: false }]);
+  assert.deepEqual(past(220_000), [{ text: " · past 1.5x", dim: false }]);
+  assert.deepEqual(past(400_000), [{ text: " · past 2x", dim: false }]);
+  const none = { ...restartPoint([null, null, null]), reason: "the model table has no price for m-x" };
+  assert.equal(restartLine(none, 1), null);
 });
 
 test("a read still out shows one Reading in place of the first line it fills, and lines come in order", () => {
@@ -139,10 +150,10 @@ test("a read still out shows one Reading in place of the first line it fills, an
                    ["requests", "context", "chart:", "reading:terms", "subagents", "session", "reading:restart"]);
   assert.deepEqual(model.sessions, { harness: "claude", id: "s-1" });
   const done = openedSession({ harness: "claude", id: "s-1", requests, terms: out, session,
-                               restart: { value: { model: "m-opus", tokens: 100_000, reason: null }, loading: false },
+                               restart: { value: restartPoint([100_000, 190_000, 250_000]), loading: false },
                                today: TODAY }, UTC);
   assert.equal(words(done.items.find((item) => item.key === "restart").parts),
-               "100k tokens for m-opus · this session is past it");
+               "100k · 1.5x 190k · 2x 250k for this session · past it");
   // The session's requests line is its main agent's, and says so.
   assert.equal(words(done.items.find((item) => item.key === "requests").parts),
                "2 requests by the main agent from 12:45 to 13:00 · the dearest $0.02 at 13:00");

@@ -3,7 +3,7 @@
 // `/api/terms?by=agent` and `/api/session`, each with the query its row was read with plus
 // the session, so its figures add up to the row; a session the address named is read over
 // no range and under no filter, so its row shows the session's whole figures. The restart
-// point is read for the model of the session's newest request once the requests answer.
+// point is read with them, for the session's main reader over all its requests.
 // A line whose fact no answer carries is not in the model; a read still out puts one
 // `Reading…` in the place of the first line it fills.
 
@@ -23,7 +23,7 @@ import { fmtCost, readout, REQUEST_CLASSES, requestNotes, TERM_CLASSES, tierPric
 
 export const OPEN_IN_SESSIONS = "Open in Sessions";
 export const COPY_ID = "Copy id";
-export const PAST_IT = "this session is past it";
+export const PAST_IT = "past it";
 export const LABELS = {
   requests: "Requests", context: "Context", went: "Went to", subagents: "Subagents", session: "Session",
   restart: "Restart point",
@@ -55,9 +55,9 @@ export function openedPaths(id: string, keys: Keys): OpenedPaths {
   };
 }
 
-/** The restart point's read for one model. */
-export function restartPath(model: string): string {
-  return `api/restart-point?${new URLSearchParams([["model", model]]).toString()}`;
+/** The restart point's read for one session's main reader. */
+export function restartPath(harness: string, id: string): string {
+  return `api/restart-point?${new URLSearchParams([["harness", harness], ["session", id]]).toString()}`;
 }
 
 /** The model of the session's newest request, as the index holds it; null with none. */
@@ -212,12 +212,20 @@ export function sessionLine(harness: string, model: string | null, started: numb
   return parts;
 }
 
-/** `101k tokens for opus`, then ` · this session is past it` in the text colour when the
- * last request's context is at or over it; null when the measure gives no point. */
-export function restartLine(point: RestartPoint, model: string, context: number | null): Part[] | null {
-  if (point.tokens === null) return null;
-  const parts = [dim(`${kWords(point.tokens)} tokens for ${model}`)];
-  if (context !== null && context >= point.tokens) parts.push(plain(` · ${PAST_IT}`));
+/** The first mark, which the line gives without its name. */
+const FIRST_MARK = "1x";
+
+/** `115k · 1.5x 220k · 2x 292k for this session`, then, in the text colour, ` · past it`
+ * when the last request's context is at or over the first mark, or ` · past 2x` naming
+ * the highest later mark it is at or over; null when the point gives no first mark. */
+export function restartLine(point: RestartPoint, context: number | null): Part[] | null {
+  const marks = point.marks.flatMap((mark) => (mark.tokens === null ? [] : [{ name: mark.mark, tokens: mark.tokens }]));
+  if (marks.length === 0 || marks[0].name !== FIRST_MARK) return null;
+  const words = marks.map((mark, i) => (i === 0 ? kWords(mark.tokens) : `${mark.name} ${kWords(mark.tokens)}`));
+  const parts = [dim(`${words.join(" · ")} for this session`)];
+  const passed = context === null ? [] : marks.filter((mark) => context >= mark.tokens);
+  const top = passed[passed.length - 1];
+  if (top !== undefined) parts.push(plain(` · ${top.name === FIRST_MARK ? PAST_IT : `past ${top.name}`}`));
   return parts;
 }
 
@@ -269,11 +277,11 @@ export function openedSession(facts: OpenedFacts, clock: Clock = LOCAL): OpenedS
                                 facts.effort ?? null));
   }
   const restart = facts.restart;
-  if (restart !== null && model !== null) {
+  if (restart !== null) {
     if (restart.value === null) {
       if (restart.loading) reading("restart");
     } else {
-      line("restart", restartLine(restart.value, model, lastContext(session, rows)));
+      line("restart", restartLine(restart.value, lastContext(session, rows)));
     }
   }
   const notes = requests === null ? [] : requestNotes(rows, requests.total);
