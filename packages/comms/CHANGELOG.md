@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A session's claim socket answers a new op, `mail`, to any local caller: the replies
+  the session owes (each message id, its author, when it was delivered and why it owes:
+  the operator's, a director's or a peer's ask) and the last refusal the daemon gave its
+  adapter, with its time. It carries ids, names and times, never a message body or the
+  token. Every adapter, the Claude shim, `moxi-comms-codex` and `moxi-comms-opencode`,
+  keeps its last refusal in its claim holder, and each answers its owed replies from its
+  ledger; a module's own binding keeps no ledger and answers `owed` null.
 - With launcher, an opened agent's `Session` line names the model and effort its launch
   was started with (`planner · claude · opus · high`). Without launcher, or while its read
   fails, neither shows.
