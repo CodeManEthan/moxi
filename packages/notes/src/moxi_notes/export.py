@@ -1,0 +1,719 @@
+"""The export writer: one row's notes folder, as the notes repo's `HEAD` holds it, judged
+again and written into the row's clone.
+
+`write(row)` runs a pass's first five steps for one row of the exports table:
+
+1. It reads the row and the clone. The folder must keep the folder rule
+   (`moxi_notes.exports.folder_problem`), the notes root must be a git work tree's top,
+   and the clone must have an `origin` and be on its default branch, so a session's own
+   pushed branch is never written over. When `origin`'s default branch is unknown (no
+   `refs/remotes/origin/HEAD`), a clone of an empty repo, with no `origin` branch at all,
+   may be on any branch; otherwise the pass is refused with the fix.
+2. It lists the folder's files from the notes repo's `HEAD` tree, less every folder
+   inside it that is another project's notes folder or another row's folder (not counted:
+   they are not this project's notes), and leaves out with a rule: the row's `exclude`
+   globs (`notes/excluded`), symbolic links (`notes/symlink`) and submodules
+   (`notes/submodule`), files over `max_mib` (`notes/too-large`) and, unless the row
+   takes them, binary files (`notes/binary`).
+3. It judges what changed with notes' own judge, at each file's notes-repo path and
+   against the notes repo's two allowlists. A file with a finding is left out with its
+   rule, never its text. A file is not judged again while the fingerprint is the same and
+   the row's cache holds its path and blob id as judged clean. The fingerprint covers
+   every input the judge reads: notes' and secrets' versions, a digest of the private
+   names list, `max_mib` and a digest of each allowlist file. One that can't be read makes
+   it unknown, and every file is judged again. A set that can't run refuses the pass.
+4. It writes the clone's work tree to equal the result: each new or changed file written
+   under `notes/`, every other file removed (`.git` aside). A name this system can't hold
+   (one Windows refuses, or one that differs from another only by case on a file system
+   that ignores case) is left out as `notes/unwritable-name`.
+5. It rebuilds the catalogue from every listed row, judges each of its values and the
+   marker at the marker's own path, and writes the marker last. A catalogue row with a
+   finding is left out of it; a finding in the marker's own fields refuses the pass. The
+   marker is written again only when the files, the counts or the catalogue (made times
+   aside) changed, so a pass with nothing new commits nothing.
+
+With `inline`, a row with more than `export.inline_files` files to judge is not judged
+and the pass ends `last-pushed`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import export_state, exports, judge, resolve
+from . import settings as _settings
+
+#: The marker's file name at the export repo's top.
+MARKER = "moxi-notes-export.json"
+#: The marker's format version this notes writes.
+FORMAT = 1
+#: The export repo's folder that holds the notes.
+NOTES = "notes"
+
+UNWRITABLE = "notes/unwritable-name"
+BINARY = "notes/binary"
+SYMLINK = "notes/symlink"
+SUBMODULE = "notes/submodule"
+EXCLUDED = "notes/excluded"
+#: git's binary test reads this many bytes for a NUL.
+BINARY_PROBE = 8000
+#: The most bytes of blobs read from git at once.
+READ_BATCH_BYTES = 64 * 1024 * 1024
+
+_WINDOWS_NAMES = re.compile(r"^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$",
+                            re.IGNORECASE)
+_WINDOWS_CHARS = re.compile(r'[<>:"|?*\\\x00-\x1f]')
+_GITHUB = re.compile(r"^(?:https://(?:[^@/]+@)?github\.com/|git@github\.com:|"
+                     r"ssh://git@github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)"
+                     r"(?:\.git)?/?$")
+
+
+class Refusal(Exception):
+    """A pass that can't go on: `state` is `refused` or `failed`, `reason` says why."""
+
+    def __init__(self, state: str, reason: str):
+        super().__init__(reason)
+        self.state, self.reason = state, reason
+
+
+@dataclass
+class Written:
+    """What steps 1 to 5 did for one row. `state` is `written`, `last-pushed`, `refused`
+    or `failed`; `left_out` holds `(path, rule)` per file left out, paths relative to the
+    folder; `history` the paths the clone's tip held that the pass took out while the
+    notes folder still holds them; `lines` what the pass has to say beyond its files."""
+
+    name: str
+    state: str
+    reason: str = ""
+    folder: str = ""
+    source: str = ""
+    files: int = 0
+    left_out: list = field(default_factory=list)
+    history: list = field(default_factory=list)
+    changed: bool = False
+    lines: list = field(default_factory=list)
+    to_judge: int = 0
+
+
+# -- small reads ------------------------------------------------------------------------
+
+def _git(root):
+    from moxi_repo.api import git
+
+    return lambda *args, **kw: git(root, *args, **kw)
+
+
+def _out(run, *args: str, stdin_data: bytes | None = None) -> bytes:
+    from . import blobs
+
+    return blobs.run(run, *args, stdin_data=stdin_data)
+
+
+def _try(run, *args: str) -> str | None:
+    done = run(*args)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def strip_credentials(url: str) -> str:
+    """`url` with any `user:password@` taken out of an `https://` or `http://` URL."""
+    return re.sub(r"^(https?://)[^@/]+@", r"\1", url)
+
+
+def github_repo(url: str | None) -> str | None:
+    """The `owner/name` of a GitHub remote URL, or None."""
+    if not url:
+        return None
+    found = _GITHUB.match(url.strip())
+    return f"{found.group(1)}/{found.group(2)}" if found else None
+
+
+def origin_url(checkout) -> str | None:
+    """The `origin` remote's URL of the git checkout `checkout`, or None. One local
+    read."""
+    try:
+        return _try(_git(checkout), "config", "--get", "remote.origin.url")
+    except OSError:
+        return None
+
+
+def session_url(row, origin: str | None) -> str | None:
+    """The HTTPS URL a session clones an own-server export from, credentials out; None
+    for a GitHub export or when there is none."""
+    if github_repo(origin):
+        return None
+    url = row.url or (origin if origin and origin.startswith("https://") else "")
+    return strip_credentials(url) if url else None
+
+
+# -- the fingerprint --------------------------------------------------------------------
+
+def _version(dist: str) -> str | None:
+    from importlib import metadata
+
+    try:
+        return metadata.version(dist)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _file_digest(path: str) -> str | None:
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return None
+
+
+def _names_digest() -> str:
+    """A digest of the private names list, never its text. Raises `SetUnavailable`."""
+    import moxi_secrets
+
+    names = moxi_secrets.private_names()
+    parts = [list(getattr(names, slot)) if isinstance(getattr(names, slot), tuple)
+             else getattr(names, slot) for slot in names.__slots__]
+    return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
+
+
+def fingerprint(root, common_dir, settings) -> str | None:
+    """One digest of every input the judge reads, or None when one can't be read.
+    Raises `SetUnavailable` when the private names list won't load."""
+    inputs = {
+        "notes": _version("moxi-notes"),
+        "secrets": _version("moxi-secrets"),
+        "names": _names_digest(),
+        "max_mib": settings["max_mib"],
+        "public": _file_digest(os.path.join(os.fspath(root), judge.PUBLIC)),
+        "private": _file_digest(os.path.join(os.fspath(common_dir), judge.PRIVATE)),
+    }
+    if any(value is None for value in inputs.values()):
+        return None
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+# -- the folder's files -----------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Entry:
+    path: str
+    mode: str
+    kind: str
+    blob: str
+    size: int | None
+
+
+def list_tree(run, treeish: str) -> list[Entry]:
+    """Every entry of `git ls-tree -r -l -z <treeish>`. Raises `blobs.GitError`."""
+    out = []
+    for item in _out(run, "ls-tree", "-r", "-l", "-z", treeish).split(b"\0"):
+        if not item:
+            continue
+        meta, _, name = item.partition(b"\t")
+        mode, kind, blob, size = meta.decode("ascii").split(None, 3)
+        out.append(Entry(os.fsdecode(name), mode, kind, blob,
+                         int(size) if size.strip().isdigit() else None))
+    return out
+
+
+def glob_regex(pattern: str) -> re.Pattern:
+    """A glob under the folder as a regex: `**` any run of folders, `*` and `?` within
+    one name."""
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out) + "(?:/.*)?")
+
+
+def other_folders(row, folder_abs, places, rows) -> list[str]:
+    """The folders inside `folder_abs` that are another project's notes folder or another
+    row's folder, each relative to `folder_abs`."""
+    found: list = []
+    for other in rows:
+        if other.name == row.name or other.problem:
+            continue
+        other_abs, _ = exports.folder_of(other, places)
+        if other_abs is not None:
+            found.append(other_abs)
+    import moxi.modules
+
+    if moxi.modules.available("projects"):
+        loaded = moxi.modules.load("projects", interface=1)
+        if loaded.ok:
+            try:
+                for project in loaded.api.list_projects():
+                    notes = exports.project_notes(project)
+                    if notes is not None:
+                        found.append(notes)
+            except loaded.api.Unreadable as exc:
+                raise Refusal("refused", f"projects can't be read, so other projects' "
+                                         f"folders can't be left out: {exc}") from None
+    out = set()
+    for other_abs in found:
+        parts = resolve.below(other_abs, folder_abs)
+        if parts:
+            out.add("/".join(parts))
+    return sorted(out)
+
+
+def _inside(path: str, folders) -> bool:
+    return any(path == f or path.startswith(f + "/") for f in folders)
+
+
+# -- names a system can't hold ----------------------------------------------------------
+
+def windows_refuses(path: str) -> bool:
+    """True when Windows can't hold one of `path`'s names."""
+    for part in path.split("/"):
+        if (_WINDOWS_CHARS.search(part) or part.endswith((" ", "."))
+                or _WINDOWS_NAMES.match(part)):
+            return True
+    return False
+
+
+def ignores_case(folder) -> bool:
+    """True when the file system holding `folder` treats names that differ only by case
+    as one."""
+    from moxi import files
+
+    probe = Path(folder) / f"moxi-notes-case-{os.getpid()}"
+    try:
+        files.atomic_write(probe, b"")
+        try:
+            return (Path(folder) / probe.name.upper()).exists()
+        finally:
+            probe.unlink()
+    except OSError:
+        return os.name == "nt" or os.uname().sysname == "Darwin"
+
+
+def unwritable(paths, *, windows: bool, fold_case: bool) -> set[str]:
+    """The paths of `paths` this system can't write: a name Windows refuses (`windows`),
+    and with `fold_case` each path whose spelling of a folder or name differs only by case
+    from one an earlier path (in sorted order) took."""
+    out = set()
+    spelled: dict[str, str] = {}
+    for path in sorted(paths):
+        if windows and windows_refuses(path):
+            out.add(path)
+            continue
+        if not fold_case:
+            continue
+        parts = path.split("/")
+        clash = False
+        for i in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:i])
+            seen = spelled.get(prefix.casefold())
+            if seen is not None and seen != prefix:
+                clash = True
+                break
+        if clash:
+            out.add(path)
+            continue
+        for i in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:i])
+            spelled.setdefault(prefix.casefold(), prefix)
+    return out
+
+
+# -- step 1 -----------------------------------------------------------------------------
+
+def check_clone(clone: str) -> str:
+    """The branch the clone is on. Raises `Refusal` when it has no `origin` or isn't on
+    `origin`'s default branch."""
+    run = _git(clone)
+    if _try(run, "config", "--get", "remote.origin.url") is None:
+        raise Refusal("refused", f"the clone {clone} has no origin remote; clone the "
+                                 "export's private repo there")
+    head = _try(run, "symbolic-ref", "-q", "HEAD")
+    if not head or not head.startswith("refs/heads/"):
+        raise Refusal("refused", f"the clone {clone} is on no branch; check out origin's "
+                                 "default branch")
+    branch = head[len("refs/heads/"):]
+    default = _try(run, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+    if default:
+        want = default[len("refs/remotes/origin/"):]
+        if want != branch:
+            raise Refusal("refused", f"the clone {clone} is on {branch}, not origin's "
+                                     f"default branch {want}; check out {want}")
+        return branch
+    remote = _try(run, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/")
+    if remote:
+        raise Refusal("refused", f"origin's default branch is unknown in the clone "
+                                 f"{clone}; run git remote set-head origin --auto there")
+    return branch
+
+
+# -- the pass ---------------------------------------------------------------------------
+
+@dataclass
+class _Judged:
+    keep: dict           # path -> blob, the files to export
+    left: list           # (path, rule)
+    contents: dict       # blob -> bytes, the blobs read
+
+
+def _batches(entries, sizes):
+    batch, total = [], 0
+    for e in entries:
+        size = sizes.get(e.blob, 0)
+        if batch and total + size > READ_BATCH_BYTES:
+            yield batch
+            batch, total = [], 0
+        batch.append(e)
+        total += size
+    if batch:
+        yield batch
+
+
+def _judge(run, entries, folder: str, *, cache: dict, binary: set, take_binaries: bool,
+           allow, cap: int, inline_limit: int | None, written: Written) -> _Judged | None:
+    """Step 3 over `entries` (already less step 2's rules). Returns None when `inline`
+    finds too many to judge."""
+    from . import blobs
+
+    keep: dict = {}
+    left: list = []
+    pending = []
+    for e in entries:
+        if not take_binaries and e.blob in binary:
+            left.append((e.path, BINARY))
+        elif cache.get(f"{folder}/{e.path}") == e.blob:
+            keep[e.path] = e.blob
+        else:
+            pending.append(e)
+    written.to_judge = len(pending)
+    if inline_limit is not None and len(pending) > inline_limit:
+        return None
+    contents: dict = {}
+    sizes = {e.blob: e.size or 0 for e in pending}
+    for batch in _batches(pending, sizes):
+        got = blobs.contents(run, [e.blob for e in batch])
+        for e in batch:
+            data = got.get(e.blob, b"")
+            is_binary = b"\0" in data[:BINARY_PROBE]
+            if is_binary:
+                binary.add(e.blob)
+                if not take_binaries:
+                    left.append((e.path, BINARY))
+                    continue
+            notes_path = f"{folder}/{e.path}"
+            hits = judge.scan(blobs.text(data), notes_path, allow)
+            if hits:
+                left.append((e.path, hits[0].rule))
+                continue
+            cache[notes_path] = e.blob
+            keep[e.path] = e.blob
+            contents[e.blob] = data
+    return _Judged(keep, left, contents)
+
+
+def _catalogue(places, rows, allow, written: Written) -> list[dict]:
+    """Step 5's catalogue: every listed row, each value judged at the marker's path."""
+    out = []
+    for row in rows:
+        if not row.listed or row.problem:
+            continue
+        state = export_state.read(row.name)
+        origin = origin_url(row.clone)
+        entry = {"name": row.name, "repo": github_repo(origin),
+                 "url": session_url(row, origin), "project": state["project"],
+                 "made": state["made"]}
+        bad = None
+        for key in ("name", "repo", "url", "project"):
+            value = entry[key]
+            if value:
+                hits = judge.scan(value, MARKER, allow)
+                if hits:
+                    bad = (key, hits[0].rule)
+                    break
+        if bad:
+            written.lines.append(f"catalogue: row {row.name} left out: its {bad[0]} holds "
+                                 f"{bad[1]}")
+            continue
+        out.append(entry)
+    return out
+
+
+def _same_marker(old: dict | None, new: dict) -> bool:
+    if old is None:
+        return False
+
+    def plain(marker):
+        out = {k: v for k, v in marker.items() if k not in ("made", "source")}
+        out["catalogue"] = [{k: v for k, v in row.items() if k != "made"}
+                            for row in marker.get("catalogue") or ()
+                            if isinstance(row, dict)]
+        return out
+
+    return plain(old) == plain(new)
+
+
+def _read_marker(clone: str) -> dict | None:
+    try:
+        data = json.loads(Path(clone, MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _tracked(clone_run) -> dict[str, str]:
+    """The clone's index: path -> blob id."""
+    out = {}
+    for item in _out(clone_run, "ls-files", "-s", "-z").split(b"\0"):
+        if not item:
+            continue
+        meta, _, name = item.partition(b"\t")
+        out[os.fsdecode(name)] = meta.decode("ascii").split()[1]
+    return out
+
+
+def _modified(clone_run) -> set[str]:
+    data = _out(clone_run, "diff-files", "--name-only", "-z")
+    return {os.fsdecode(x) for x in data.split(b"\0") if x}
+
+
+def _tip_paths(clone_run) -> set[str]:
+    if _try(clone_run, "rev-parse", "-q", "--verify", "HEAD^{commit}") is None:
+        return set()
+    data = _out(clone_run, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", NOTES)
+    prefix = NOTES + "/"
+    return {os.fsdecode(x)[len(prefix):] for x in data.split(b"\0")
+            if x and os.fsdecode(x).startswith(prefix)}
+
+
+def _write_tree(clone: str, keep: dict, modes: dict, contents: dict, notes_run,
+                clone_run) -> bool:
+    """Step 4: the clone's work tree made to equal `keep` (plus the marker, left as it
+    is). True when anything was written or removed."""
+    from moxi import files
+
+    from . import blobs
+
+    changed = False
+    want = {f"{NOTES}/{p}" for p in keep} | {MARKER}
+    top = Path(clone)
+    for here, dirs, names in os.walk(top, topdown=True):
+        rel_here = os.path.relpath(here, top).replace(os.sep, "/")
+        rel_here = "" if rel_here == "." else rel_here + "/"
+        if not rel_here:
+            dirs[:] = [d for d in dirs if d != ".git"]
+            names = [n for n in names if n != ".git"]
+        for d in list(dirs):
+            full = Path(here, d)
+            if full.is_symlink():
+                full.unlink()
+                dirs.remove(d)
+                changed = True
+        for n in names:
+            if rel_here + n not in want:
+                Path(here, n).unlink()
+                changed = True
+    for here, dirs, names in os.walk(top, topdown=False):
+        if Path(here) == top or ".git" in Path(here).relative_to(top).parts[:1]:
+            continue
+        if not os.listdir(here):
+            os.rmdir(here)
+    tracked = _tracked(clone_run)
+    modified = _modified(clone_run)
+    need = []
+    for path, blob in sorted(keep.items()):
+        target = f"{NOTES}/{path}"
+        full = top.joinpath(*target.split("/"))
+        if (tracked.get(target) == blob and target not in modified
+                and full.is_file() and not full.is_symlink()):
+            continue
+        need.append((path, blob, full))
+    missing = [blob for _, blob, _ in need if blob not in contents]
+    if missing:
+        contents = dict(contents)
+        contents.update(blobs.contents(notes_run, missing))
+    for path, blob, full in need:
+        parent = full.parent
+        for anc in reversed([parent, *parent.parents]):
+            if anc == top or top not in anc.parents:
+                continue
+            if anc.is_symlink() or (anc.exists() and not anc.is_dir()):
+                anc.unlink()
+        parent.mkdir(parents=True, exist_ok=True)
+        if full.is_dir() and not full.is_symlink():
+            import shutil
+
+            shutil.rmtree(full)
+        files.atomic_write(full, contents[blob],
+                           mode=0o755 if modes.get(path) == "100755" else 0o644)
+        changed = True
+    return changed
+
+
+def write(row, *, rows=None, places=None, inline: bool = False,
+          windows: bool | None = None, fold_case: bool | None = None) -> Written:
+    """Steps 1 to 5 for `row` (an `exports.Row`). Never raises for the row's own
+    failure: a `Written` in state `refused` or `failed` says why."""
+    from moxi_secrets import SetUnavailable
+
+    from . import blobs
+
+    written = Written(name=row.name, state="written")
+    try:
+        _write(row, written, rows=rows, places=places, inline=inline, windows=windows,
+               fold_case=fold_case)
+    except Refusal as exc:
+        written.state, written.reason = exc.state, exc.reason
+    except SetUnavailable as exc:
+        written.state, written.reason = "refused", f"a set notes judges with can't run: {exc}"
+    except blobs.GitError as exc:
+        written.state, written.reason = "failed", f"git: {exc}"
+    except OSError as exc:
+        written.state, written.reason = "failed", f"{exc.filename or 'a file'}: {exc.strerror}"
+    return written
+
+
+def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -> None:
+    from .setup import where
+
+    places = places or _settings.read()
+    settings = places.settings
+    rows = exports.rows(places=places) if rows is None else rows
+    # Step 1.
+    if row.problem:
+        raise Refusal("refused", row.problem)
+    folder_abs, why = exports.folder_of(row, places)
+    if folder_abs is None:
+        raise Refusal("refused", why)
+    problem = exports.folder_problem(folder_abs, places)
+    if problem:
+        raise Refusal("refused", problem)
+    found = where(places.root)
+    if not found.is_top:
+        raise Refusal("refused", f"the notes root {places.root} is no git work tree's top, "
+                                 "so it has no snapshots to export")
+    folder = exports.relative(folder_abs, places)
+    written.folder = folder
+    check_clone(row.clone)
+    notes_run = _git(places.root)
+    clone_run = _git(row.clone)
+    source = _try(notes_run, "rev-parse", "-q", "--verify", "HEAD^{commit}")
+    if not source:
+        raise Refusal("refused", "the notes repo has no commit yet; take a snapshot first")
+    written.source = source
+    # Step 2.
+    try:
+        entries = list_tree(notes_run, f"{source}:{folder}")
+    except Exception:  # noqa: BLE001 - git names no tree there
+        raise Refusal("refused", f"the folder {folder} is not in the notes repo's last "
+                                 "snapshot") from None
+    nested = other_folders(row, folder_abs, places, rows)
+    globs = [glob_regex(g) for g in row.exclude]
+    cap = judge.max_bytes(settings)
+    every = set()
+    left: list = []
+    candidates = []
+    modes = {}
+    for e in entries:
+        if _inside(e.path, nested):
+            continue
+        every.add(e.path)
+        if any(g.fullmatch(e.path) for g in globs):
+            left.append((e.path, EXCLUDED))
+        elif e.mode == "120000":
+            left.append((e.path, SYMLINK))
+        elif e.mode == "160000" or e.kind != "blob":
+            left.append((e.path, SUBMODULE))
+        elif e.size is not None and e.size > cap:
+            left.append((e.path, judge.TOO_LARGE))
+        else:
+            candidates.append(e)
+            modes[e.path] = e.mode
+    # Step 3.
+    fp = fingerprint(places.root, found.common_dir, settings)
+    state = export_state.read(row.name)
+    cache = dict(state["clean"]) if fp is not None and state["fingerprint"] == fp else {}
+    binary = set(state["binary"])
+    allow, problem = judge.allowlist(places.root, found.common_dir)
+    if problem:
+        written.lines.append(f"judged with no allowances, since {problem}")
+    if fp is None:
+        written.lines.append("an input of the judge's fingerprint can't be read, so every "
+                             "file is judged again")
+    limit = int(settings["export.inline_files"]) if inline else None
+    judged = _judge(notes_run, candidates, folder, cache=cache, binary=binary,
+                    take_binaries=exports.takes_binaries(row, settings), allow=allow,
+                    cap=cap, inline_limit=limit, written=written)
+    if judged is None:
+        written.state = "last-pushed"
+        written.reason = (f"{written.to_judge} files to judge, over export.inline_files; "
+                          f"run moxi notes export {row.name}")
+        return
+    left += judged.left
+    keep = judged.keep
+    # Step 4.
+    bad = unwritable(keep, windows=os.name == "nt" if windows is None else windows,
+                     fold_case=ignores_case(Path(row.clone, ".git")) if fold_case is None
+                     else fold_case)
+    for path in sorted(bad):
+        left.append((path, UNWRITABLE))
+        del keep[path]
+    tip = _tip_paths(clone_run)
+    written.history = sorted(p for p in tip if p not in keep and p in every)
+    changed = _write_tree(row.clone, keep, modes, judged.contents, notes_run, clone_run)
+    export_state.update(row.name, fingerprint=fp,
+                        clean={f"{folder}/{p}": b for p, b in keep.items()
+                               if cache.get(f"{folder}/{p}") == b},
+                        binary=sorted(b for b in binary
+                                      if b in {e.blob for e in candidates}))
+    written.files = len(keep)
+    written.left_out = sorted(left)
+    # Step 5.
+    catalogue = _catalogue(places, rows, allow, written)
+    marker = {"format": FORMAT, "name": row.name, "made": _now(), "source": source,
+              "files": len(keep), "left_out": len(left),
+              "include_binaries": exports.takes_binaries(row, settings),
+              "catalogue": catalogue}
+    for key in ("name",):
+        hits = judge.scan(marker[key], MARKER, allow)
+        if hits:
+            raise Refusal("refused", f"the marker's {key} holds {hits[0].rule}; rename the "
+                                     "row")
+    text = json.dumps(marker, indent=1) + "\n"
+    hits = judge.scan(text, MARKER, allow)
+    if hits:
+        raise Refusal("refused", f"the marker holds {hits[0].rule} line {hits[0].line}")
+    export_state.save_catalogue(catalogue)
+    if changed or not _same_marker(_read_marker(row.clone), marker):
+        from moxi import files
+
+        files.atomic_write(Path(row.clone, MARKER), text.encode("utf-8"))
+        changed = True
+    written.changed = changed
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+__all__ = ["MARKER", "FORMAT", "NOTES", "UNWRITABLE", "BINARY", "SYMLINK", "SUBMODULE",
+           "EXCLUDED", "Refusal", "Written", "write", "fingerprint", "check_clone",
+           "github_repo", "strip_credentials", "origin_url", "session_url", "glob_regex",
+           "unwritable", "windows_refuses", "ignores_case", "list_tree", "other_folders"]
