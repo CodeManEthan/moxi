@@ -42,7 +42,8 @@ the child sends it under the session's recall sender (`moxi_memory.recall_send.s
 to the session's live comms name, else the one the recall started under (`start_name`),
 until comms takes it (`deliver`): a send comms refuses is tried again every
 `RESEND_FAST_S` for `RESEND_FAST_FOR_S`, then every `RESEND_SLOW_S`, with no last try,
-each refusal's reason kept on the line. The line goes `back` once comms takes it. An
+each refusal's reason kept on the line. The line goes `back` once comms takes it, with
+comms' id for the message on the line and on the round's entry. An
 answer of `NOTHING` sends nothing. Before each try the line is read again under the lock,
 and a line a person discarded is left alone; a try comms took while the discard was made
 is noted on the line, not undone.
@@ -57,7 +58,8 @@ as above, the record left as the bound set it; any other end is acked, the line 
 the bound's state. At the wait's last limit it stops, the line kept for a taker.
 
 A route (`Route`) asks turns for the rounds; `moxi_memory.recall_route` holds the
-subagent route's.
+subagent route's. A route that keeps more on a settled round's entry (the headless
+route's request id and cost) gives it by `round_fields`.
 
 Standard library at import; turns' result values are imported at use.
 """
@@ -202,6 +204,16 @@ def _newest_text(line: dict) -> str:
     return ""
 
 
+def _with_message_id(line: dict, text: str, message_id: str | None) -> list:
+    """The line's rounds, the newest whose text is `text` carrying `message_id`."""
+    rounds = [dict(e) if isinstance(e, dict) else e for e in line.get("rounds") or []]
+    for entry in reversed(rounds):
+        if isinstance(entry, dict) and entry.get("text") == text:
+            entry["message_id"] = message_id
+            break
+    return rounds
+
+
 def start_name(recall) -> str | None:
     """The session's comms name as it stood when the recall started, from its line or
     its record: where the answer goes once the session's binding has ended."""
@@ -230,7 +242,8 @@ def deliver(recall, *, send=None, sleep=time.sleep, clock=time.time,
             _refresh(recall)
             tries = int(recall.line.get("send_tries") or 0)
             if sent.taken:
-                fields = {"sent_at": now, "message_id": sent.message_id}
+                fields = {"sent_at": now, "message_id": sent.message_id,
+                          "rounds": _with_message_id(recall.line, text, sent.message_id)}
                 if recall.line.get("state") == recalls.SENDING:
                     fields["state"] = recalls.BACK
                 recall.write(**fields)
@@ -293,6 +306,13 @@ def settle_late(recall, round_number: int, end, route: Route, *, now: float | No
     return str(recall.line.get("state"))
 
 
+def round_fields(route) -> dict:
+    """What `route` keeps on a settled round's entry beyond its text (the headless
+    route's request id and cost); nothing for a route that keeps none."""
+    fields = getattr(route, "round_fields", None)
+    return dict(fields()) if fields is not None else {}
+
+
 def _reason(end) -> tuple[str, str]:
     text = str(getattr(end, "reason", "") or "gone")
     return text.split(":")[0].split()[0] if text.strip() else "gone", text
@@ -316,7 +336,8 @@ def settle(recall, round_number: int, end, route: Route, *, now: float | None = 
             got = False
         elif isinstance(end, Ended):
             answer = end.answer or ""
-            rounds.append({"round": round_number, "text": answer, "at": now})
+            rounds.append({"round": round_number, "text": answer, "at": now,
+                           **round_fields(route)})
             state = recall.record.get("state")
             fields = {"answered": True}
             if state in (records.STARTING, records.RUNNING):
@@ -334,7 +355,7 @@ def settle(recall, round_number: int, end, route: Route, *, now: float | None = 
                              state=recalls.LOST, reason=reason, error=error)
             else:
                 rounds.append({"round": round_number, "lost": reason, "error": error,
-                               "at": now})
+                               "at": now, **round_fields(route)})
                 recall.write(state=recalls.BACK, rounds=rounds)
             got = False
         try:
@@ -495,4 +516,4 @@ __all__ = ["ROUND_MARGIN_S", "END_WAIT_MARGIN_S", "LATE_WAIT_S", "RESEND_FAST_S"
            "RESEND_FAST_FOR_S", "RESEND_SLOW_S", "GONE", "PAST_BOUND", "UNSETTLED", "NOTHING",
            "END_LINE", "CONTINUE", "Route", "ref", "round_bound_s", "ends_stream",
            "continue_text", "why_stop", "is_last", "by_comms", "has_points", "start_name",
-           "deliver", "note_bound", "settle_late", "settle", "KEPT", "open_round", "note_fork", "lose_hurried", "run"]
+           "deliver", "note_bound", "settle_late", "round_fields", "settle", "KEPT", "open_round", "note_fork", "lose_hurried", "run"]

@@ -11,7 +11,9 @@
   reindex` reads again (or a generation at schema 1 that memory's next write brings up
   to date); those of compressed Codex rollouts, which no reindex reads; and how many
   sessions wait on a folder that didn't answer, which each walk reads again. The chat's
-  `search_memory` leaves out every row with no writer.
+  `search_memory` leaves out every row with no writer. It says when the generation was
+  made before memory kept delivered messages, so holds none for the sessions it read
+  until `moxi memory reindex`.
 - ingest: each harness's last catch-up walk, the sources changed since it (behind, the
   same count as `moxi memory status`'s backlog), the compressed Codex rollouts memory
   can't read, and a request waiting for the writer lock. A request queued behind a
@@ -52,7 +54,9 @@
   launcher can say, how its exit came out and its age, which memory leaves running; and
   the recalls whose child never ran or whose fork's id never came. `warn` for each of
   those. With the subconscious on in a live session it also says that a recall fork's
-  permission asks are refused.
+  permission asks are refused. Last, the chat recall: off, or on with the reason none
+  can start (`warn`) and the fence record's outcome for the `claude` the launcher would
+  start, a failed part named (`warn`).
 
 No row writes anything: the index is opened to read, and the state store only when it
 is there.
@@ -91,7 +95,7 @@ def rows() -> Iterator[Row]:
               ("sessions", _sessions, ()), ("links", _links, ()),
               ("retention", _retention, (harnesses,)),
               ("subconscious",
-               partial(_subconscious, config_in_error=config is None), ()))
+               partial(_subconscious, config_in_error=config is None, config=config), ()))
     for name, check, args in checks:
         try:
             yield check(*args)
@@ -130,6 +134,7 @@ def _index() -> Row:
         kept = index.meta_get(conn, "kept")
         replaced = index.meta_get(conn, REPLACED_KEY)
         stored = index.stored_redact_version(conn)
+        delivered = index.keeps_delivered(conn)
         try:     # a state store that can't be read is the sessions row's to say
             alias = ("st" if r.attach_state("st") and state_mod.has_waiting(conn, "st")
                      else None)
@@ -150,6 +155,10 @@ def _index() -> Row:
                      f"secrets' redact version {now} catches; run `{REINDEX}` once to "
                      "redact them again")
         state = "warn"
+    if not delivered:
+        from .status import DELIVERED_BEHIND
+
+        parts.append(DELIVERED_BEHIND)
     if unwritten is None:
         parts.append("its rows record no writer until memory next writes to the index")
     else:
@@ -450,6 +459,7 @@ UNTAKEN_GRACE_S = 30.0
 SUBCONSCIOUS_LIST = "moxi memory subconscious list"
 SUBCONSCIOUS_DISCARD = "moxi memory subconscious discard RECALL_ID"
 EXIT_SESSION = "moxi launcher exit-session SESSION_ID"
+CHAT_ON = "moxi config set memory subconscious.chat.enabled true"
 
 
 def _age(seconds: float) -> str:
@@ -608,7 +618,33 @@ def _config_losses(lines: list[dict]) -> list[dict]:
     return out
 
 
-def _subconscious(*, config_in_error: bool, now: float | None = None) -> Row:
+def _chat(config) -> tuple[str, bool]:
+    """The chat recall's part of the subconscious row, and whether it warns: off, or on
+    with the reason none can start (its start checks, as the connector's `recall` tool
+    asks them) and the fence record's outcome for the `claude` the launcher would start."""
+    from . import recall_chat
+
+    if not config["subconscious.chat.enabled"]:
+        return (f"the chat recall is off ({CHAT_ON} turns it on)", False)
+    skip, ctx = recall_chat.checked(config)
+    if skip is not None and skip.reason != recall_chat.FENCE:
+        return (f"the chat recall is on, but none can start: {skip.reason}"
+                f"{f' ({skip.detail})' if skip.detail else ''}", True)
+    verdict = ctx.verdict
+    outcome = verdict.outcome if verdict is not None else None
+    if outcome is None:
+        fence = ("the fence isn't probed yet for the claude the launcher would start; the "
+                 "first chat recall probes it")
+    elif outcome.passed:
+        fence = f"the fence passed for claude {outcome.version or '(no version)'}"
+    else:
+        return (f"the chat recall is on, but none can start: the fence failed for claude "
+                f"{outcome.version or '(no version)'}, part {outcome.part}: "
+                f"{outcome.detail}; it stands until claude changes", True)
+    return (f"the chat recall is on; {fence}", False)
+
+
+def _subconscious(*, config_in_error: bool, config=None, now: float | None = None) -> Row:
     import time
 
     from . import recall_take, recalls
@@ -678,6 +714,10 @@ def _subconscious(*, config_in_error: bool, now: float | None = None) -> Row:
         parts.append(never_ran)
     if not parts:
         parts.append("on in no live session")
+    if config is not None:
+        chat, chat_warn = _chat(config)
+        parts.append(chat)
+        warn = warn or chat_warn
     fix = CONFIG if config_in_error and warn else (SUBCONSCIOUS_LIST if warn else None)
     return Row(MODULE, "subconscious", "warn" if warn else "ok", "; ".join(parts), fix)
 
