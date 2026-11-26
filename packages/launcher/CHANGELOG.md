@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The `lead_fleet` row (`--lead-fleet`, off by default, needs turns and fleet) stamps
+  `MOXI_FLEET_LEAD=1`, the variable fleet's API names, so fleet's start row makes the
+  session the fleet lead. A relaunch and a resume keep it; a fork drops it. A new extra,
+  `fleet`, installs moxi-fleet; without fleet the row is not offered. The page draws the
+  row under the seat's Role.
 - Interface 4, for a caller that runs its own headless agents: a `LaunchRequest`'s
   `stamps` (a fork's rule), kept in the launch's values; `continue_headless`, a headless
   resume that replays the stored values and stamps, launched by `by` (the caller's
