@@ -13184,6 +13184,7 @@ sessions	packages/sessions/src/moxi_sessions/catalog.py	seen: set[tuple[str, str
 sessions	packages/sessions/src/moxi_sessions/catalog.py	the head's `folder` and `started`, and `name` by the rule `Details.name` states. It is for	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/catalog.py	unknown = set()	keep	set	set
 sessions	packages/sessions/src/moxi_sessions/catalog.py	who = YOU if record.injected is False else None	keep	injected	injected
+sessions	packages/sessions/src/moxi_sessions/catalog.py	`find` asks it for the name of every Claude Code session its id and folder did not	keep	find	find
 sessions	packages/sessions/src/moxi_sessions/claude.py	REFUSED = "refused"	keep	refused	refused
 sessions	packages/sessions/src/moxi_sessions/claude.py	_build	kwonly	final	final
 sessions	packages/sessions/src/moxi_sessions/claude.py	_build	name	at	position
@@ -13400,6 +13401,13 @@ sessions	packages/sessions/src/moxi_sessions/lists.py	sessions is in `projects` 
 sessions	packages/sessions/src/moxi_sessions/lists.py	loose.append({"folder": where, "at": _newest_at(found), "week": week})	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/lists.py	loose.sort(key=lambda row: (-(row["at"] or -1.0), row["folder"]))	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/lists.py	return {"projects": projects, "folders": loose[:limit],	keep	folders	folders
+sessions	packages/sessions/src/moxi_sessions/lists.py	names that folder) and `find` (the session's id starts with the text, or the last	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/lists.py	yet, once for the catalog's life. For its names, `find` also asks the catalog for the	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/lists.py	"""Whether `find`'s text, `needle`, finds the entry: its id starts with it, or the last	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/lists.py	name = cat.facts(entry).name	keep	draft	draft
+sessions	packages/sessions/src/moxi_sessions/lists.py	name = cat.facts(entry).name	keep	stale	stale
+sessions	packages/sessions/src/moxi_sessions/lists.py	name = cat.facts(entry).name	keep	turn_open	turn_open
+sessions	packages/sessions/src/moxi_sessions/lists.py	if f.find is not None and not _found(cat, entry, where, f.find):	keep	find	find
 sessions	packages/sessions/src/moxi_sessions/locate.py	"""The source to read of what `find` found: the first that isn't compressed, else the	keep	find	find
 sessions	packages/sessions/src/moxi_sessions/locate.py	`find`, which looks at names and, for OpenCode, one row, never a whole transcript; only	keep	find	find
 sessions	packages/sessions/src/moxi_sessions/locate.py	offline = _offline([found for found in asked if not found.found], set(asked_dirs))	keep	set	set
@@ -13468,6 +13476,10 @@ sessions	packages/sessions/src/moxi_sessions/page.py	starts with or the last seg
 sessions	packages/sessions/src/moxi_sessions/page.py	"folder": _PATH, "at": _MAYBE_FLOAT, "week": _INT})),	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/page.py	* `folders`: `{folder, at, week}` for each folder that no project holds and where a	keep	folders	folders
 sessions	packages/sessions/src/moxi_sessions/page.py	`projects`, `folders` and `more`. `state` is `up`; `off` when projects is not installed or	keep	folders	folders
+sessions	packages/sessions/src/moxi_sessions/page.py	but for the slashes at its end); `find`, text of 2 characters or more that a session's	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	it. `/api/folders` takes them all but `folder`. `folder`, `find` and `/api/folders` read	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	it. `/api/folders` takes them all but `folder`. `folder`, `find` and `/api/folders` read	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/page.py	`/api/projects`, and no other request. `find` also reads the last turn of each Claude	keep	find	find
 sessions	packages/sessions/src/moxi_sessions/pagehandlers.py	"until": _seconds(query, "until"), "find": query.get("find")}	keep	find	find
 sessions	packages/sessions/src/moxi_sessions/pagehandlers.py	**The list.** `listing`, `more`, `session` and `folders` read through the process's one	keep	folders	folders
 sessions	packages/sessions/src/moxi_sessions/pagehandlers.py	-	name	folders	work_dirs
@@ -14026,6 +14038,18 @@ sessions	packages/sessions/tests/test_lists.py	{"folder": "/work/proj-a", "count
 sessions	packages/sessions/tests/test_lists.py	{"folder": "/work/proj-a", "count": 3, "changed": NOW - 10},	keep	folder	folder
 sessions	packages/sessions/tests/test_lists.py	{"folder": "/work/proj-b", "count": 1, "changed": NOW - 20}], "more": 0}	keep	folder	folder
 sessions	packages/sessions/tests/test_lists.py	{"group": FOUND}, {"group": RECENT, "find": "proj"},	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	found = group(find("export"), FOUND)	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert ids(group(find("LING EX"), FOUND)["rows"]) == [sid(1)]	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert ids(group(find("kestrel"), FOUND)["rows"]) == [sid(2)]	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("thing")["total"] == 0          # what was typed at the prompt is not a name	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert ids(group(find("renamed"), FOUND)["rows"]) == [sid(1)]	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("given at")["total"] == 0       # the row's name is the later one	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("made up")["total"] == 0        # a title the harness made up is no name	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("named nowhere")["total"] == 0	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("opencode title")["total"] == 0  # whose hand wrote it is not known	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert list_work_dirs(cat, find="builder-3 pass")["folders"] == [	keep	folders	folders
+sessions	packages/sessions/tests/test_lists.py	{"folder": "/work/proj-1", "count": 1, "changed": NOW - 3 * HOUR}]	keep	changed	changed
+sessions	packages/sessions/tests/test_lists.py	{"folder": "/work/proj-1", "count": 1, "changed": NOW - 3 * HOUR}]	keep	folder	folder
 sessions	packages/sessions/tests/test_names.py	-	name	test_a_codex_session_has_its_folder_and_start_and_no_name	test_a_codex_session_has_its_work_dir_and_start_and_no_name
 sessions	packages/sessions/tests/test_names.py	-	name	test_a_failed_head_read_leaves_the_folder_and_start_unread	test_a_failed_head_read_leaves_the_work_dir_and_start_unread
 sessions	packages/sessions/tests/test_names.py	-	name	test_a_typed_name_comes_with_the_folder_and_the_start	test_a_typed_name_comes_with_the_work_dir_and_the_start
@@ -14131,6 +14155,9 @@ sessions	packages/sessions/tests/test_page_list.py	opencode.user("Do the thing."
 sessions	packages/sessions/tests/test_page_list.py	return {"claude": claude_home / "projects", "codex": codex_home / "sessions",	keep	sessions	sessions
 sessions	packages/sessions/tests/test_page_list.py	test_the_filters_narrow_the_list_and_keep_the_counts_exact	name	by_folder	by_work_dir
 sessions	packages/sessions/tests/test_page_list.py	test_two_folder_requests_at_once_read_each_head_once.ask	name	folder	work_dir
+sessions	packages/sessions/tests/test_page_list.py	assert read("/api/folders", "find=" + quote("the tests"))["folders"] == [	keep	folders	folders
+sessions	packages/sessions/tests/test_page_list.py	{"folder": "/work/proj-a", "count": 1, "changed": rows(by_name)[sid(1)]["changed"]}]	keep	changed	changed
+sessions	packages/sessions/tests/test_page_list.py	{"folder": "/work/proj-a", "count": 1, "changed": rows(by_name)[sid(1)]["changed"]}]	keep	folder	folder
 sessions	packages/sessions/tests/test_page_projects.py	assert (answer["projects"], answer["folders"], answer["more"]) == ([], [], 0)	keep	folders	folders
 sessions	packages/sessions/tests/test_page_projects.py	assert [(f["folder"], f["week"]) for f in answer["folders"]] == [	keep	folder	folder
 sessions	packages/sessions/tests/test_page_projects.py	assert [(f["folder"], f["week"]) for f in answer["folders"]] == [	keep	folders	folders

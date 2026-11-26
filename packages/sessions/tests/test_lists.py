@@ -303,7 +303,7 @@ def test_find_matches_the_name_a_row_shows_and_no_other_title(roots):
     assert find("opencode title")["total"] == 0  # whose hand wrote it is not known
 
 
-def test_a_name_is_read_only_where_the_id_and_folder_did_not_match_and_once(roots):
+def test_a_name_is_read_only_where_the_id_and_work_dir_did_not_match_and_once(roots):
     named(roots, 1, NOW - 10, "atlas work", cwd="/work/atlas")
     named(roots, 2, NOW - 20, "kestrel work", cwd="/work/kestrel")
     cat = catalog(roots)
@@ -315,7 +315,7 @@ def test_a_name_is_read_only_where_the_id_and_folder_did_not_match_and_once(root
     assert cat.name_reads == 1                  # kept, or read with the row it shows
 
 
-def test_more_and_the_folders_find_by_the_name_too(roots):
+def test_more_and_the_work_dirs_find_by_the_name_too(roots):
     for n in range(1, 41):
         named(roots, n, NOW - n * HOUR, f"builder-{n} pass", cwd=f"/work/proj-{n % 2}")
     cat = catalog(roots)
