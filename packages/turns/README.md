@@ -141,14 +141,21 @@ then it runs when Claude Code is about to ask you to approve a call, and it can 
 that ask (Claude Code denies the call and the agent reads why) but never approve one.
 Only Claude Code has an ask step.
 
-Each time a Claude Code session's endpoint hands its runner the guard table, it records
-which guards the table held in `guards-seen.json` under turns' state directory: whether
-the removal guard was in it, whether the no-nested-agents guard was, and whether any guard
-runs at the ask step. The record holds no guard's text, and the last session to load a
-table writes it, except while turns' config doesn't read: that table is empty for want of
-the list, so the record before it stands. A launch names its path to the runner in `MOXI_TURNS_GUARDS_SEEN`; a
-user-scope install finds it through `guards_seen` in the plugin's `endpoint.json`, which
-`moxi install turns` writes.
+Each time a Claude Code session's endpoint hands its runner the guard table, and each time
+a Codex host loads its guards, it records what is configured on in `guards-seen.json` under
+turns' state directory: whether the removal guard is on, whether the no-nested-agents guard
+is, and whether a guard that is on runs at the ask step. It records what you turned on, not
+what loaded: a guard that is on but didn't load still counts as on. Where it can't tell
+(the guard's switch doesn't read, or a guard that is on didn't load so its step is
+unknown), the record keeps its last value, on when there is none; only turning a guard off
+writes it off. Nothing is written while turns' config doesn't read, so the record before it
+stands. The record holds no guard's text. A launch names its path to the runner in
+`MOXI_TURNS_GUARDS_SEEN`; a user-scope install finds it through `guards_seen` in the
+plugin's `endpoint.json`, which `moxi install turns` writes.
+
+A guard of three, removal, no-nested-agents and any guard at the ask step, that is on but
+can't check a call never lets it through: a judge of theirs that doesn't import refuses the
+calls it covers, whatever its `on_error`.
 
 Until the endpoint has sent a session its first table, Claude Code's runner can't ask any
 guard, so it refuses at once what those guards could have refused, and says the guard table

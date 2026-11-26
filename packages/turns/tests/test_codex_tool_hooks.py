@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import sys
 import threading
@@ -383,6 +384,38 @@ def test_the_shipped_guards_refuse_a_subagents_spawn_by_either_name_and_its_rm(
         assert ping(monkeypatch, harness, "PreToolUse", pre("Bash", {"command": "ls"})) is None
     finally:
         end_endpoint(endpoint)
+
+
+def test_a_claude_endpoint_and_a_codex_host_write_the_same_record(turns_env):
+    from claude_runner import FakeRunner, pipe_pair
+    from moxi_turns import protocol
+    from moxi_turns.claude_endpoint import ClaudeHarness
+    from moxi_turns.guards import seen
+
+    write_config(turns_env, "[guards]\nremoval = true\n")
+
+    def facts():
+        record = seen.read_record()
+        assert record is not None
+        seen.record_path().unlink()
+        return {k: record[k] for k in seen.FACTS}
+
+    endpoint, harness, _ = host(turns_env)
+    end_endpoint(endpoint)
+    by_host = facts()
+    rd, w = pipe_pair()
+    claude = ClaudeHarness(w, pid=os.getpid(), cwd="/work")
+    ep = Endpoint(claude, registry=listeners.Registry())
+    try:
+        ep.prepare()
+        claude.serve(str(ep.dir / protocol.MOD_SOCK))
+        assert claude.first_line()
+        FakeRunner(rd).wait_first()
+    finally:
+        ep.stop("the test ended")
+        w.close()
+    assert facts() == by_host == {"removal": True, "no_nested_agents": False,
+                                  "ask_step": False}
 
 
 # -- PreToolUse --------------------------------------------------------------------------

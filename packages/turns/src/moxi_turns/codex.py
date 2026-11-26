@@ -389,6 +389,7 @@ class CodexHarness(Harness):
             self.guards = GuardRunner(self.name, env=endpoint.env,
                                       settings=self._guard_settings)
         self.guards.reload()
+        self.guards.record_facts()
         if self._guard_wait_ms is None:
             # turns' config did not read (or a runner was handed in): the default bound.
             self._guard_wait_ms = MAX_WAIT_MS
@@ -431,6 +432,7 @@ class CodexHarness(Harness):
         if self.guards is None:
             return []
         self.guards.reload()
+        self.guards.record_facts()
         return self.guards.take_notes()
 
     def prompt_seen(self, turn_id, text: str | None, origin: str | None = None) -> None:

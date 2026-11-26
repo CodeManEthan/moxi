@@ -25,6 +25,19 @@
   0.153.0's hook gives a subagent spawn, beside `spawn_agent`, so the Codex host's
   matcher names both; before, no spawn on that Codex reached the guard. It covers
   OpenCode's `task` from a child session too.
+- The record of the last table (`guards-seen.json`) says what is configured on, not what
+  loaded: a guard that is on but didn't load is recorded on, and where it can't be told
+  (a switch that doesn't read, a guard that didn't load so its step is unknown) the last
+  value stands, on with no record. Only a guard turned off writes its fact off. The Codex
+  host now writes it too, at attach and each `ready`. `guards.seen.facts_of` is replaced
+  by `facts`, `stand_in` and `stand_ins`, and `write_record` takes the facts.
+- Each of the three facts has a stand-in: the guard's cover rule as an entry that refuses
+  with no judge, applied where the guard is on but didn't load or turns' config didn't
+  read (`guards.seen.stand_ins`).
+- `GuardRunner` takes `watched`: false gives the removal, no-nested-agents and ask-step
+  guards' entries `on_error = "deny"`. In every mode, a judge of those three that doesn't
+  import refuses the calls it covers, and its start-context line says they are refused.
+  `record_facts` writes the record when turns' config read.
 
 ## 0.2.9 (unreleased)
 

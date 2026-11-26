@@ -851,7 +851,7 @@ def test_a_config_that_wont_read_leaves_the_last_record_standing(turns_env, tmp_
     from moxi_turns.guards import seen
 
     path = tmp_path / "guards-seen.json"
-    seen.write_record([{"id": "turns.removal", "step": "call"}], path=path, now=5.0)
+    seen.write_record({"removal": True}, path=path, now=5.0)
 
     def unreadable():
         raise ValueError("turns.toml does not parse")
@@ -875,13 +875,211 @@ def test_a_config_that_wont_read_leaves_the_last_record_standing(turns_env, tmp_
         runner.close()
 
 
-def test_facts_of_reads_ids_and_steps_alone():
-    from moxi_turns.guards import seen
+import moxi_turns.guards as turns_guards  # noqa: E402 - beside the record's tests
+from moxi_turns.guards import seen  # noqa: E402
 
-    assert seen.facts_of([]) == dict.fromkeys(seen.FACTS, False)
-    assert seen.facts_of([{"id": "turns.removal", "step": "call"},
-                          {"id": "x.y", "step": "ask"}]) == {
-        "removal": True, "no_nested_agents": False, "ask_step": True}
+SHIPPED = {g.name: Found(f"turns.{g.name}", g, "module", module="turns")
+           for g in turns_guards.GUARDS}
+ALL_ON = dict.fromkeys(seen.FACTS, True)
+ALL_OFF = dict.fromkeys(seen.FACTS, False)
+
+
+def ask_found(name="prompt", **kw) -> Found:
+    g = Guard(name=name, calls={"claude": ("*",)}, deny="no", step="ask", **kw)
+    return Found(f"file:t.{name}", g, "toml", path="/g/t.toml")
+
+
+def facts_and_stand_in(loaded, last, *, config_ok=True):
+    got = seen.facts(loaded, last, config_ok=config_ok)
+    return got, seen.stand_in(got, loaded, config_ok=config_ok)
+
+
+def test_facts_follow_what_is_configured_on_and_loaded_guards_are_backed():
+    loaded = Loaded(on=(On(SHIPPED["removal"], ("switch",)),
+                        On(SHIPPED["no-nested-agents"], ("list",)),
+                        On(ask_found(), ("list",))))
+    assert facts_and_stand_in(loaded, ALL_OFF) == (ALL_ON, [])
+    assert facts_and_stand_in(Loaded(off=tuple(SHIPPED.values())), ALL_ON) == (ALL_OFF, [])
+
+
+def test_removal_switched_off_writes_removal_false_whatever_the_record():
+    loaded = Loaded(off=(SHIPPED["removal"],))
+    assert seen.facts(loaded, ALL_ON, config_ok=True)["removal"] is False
+
+
+@pytest.mark.parametrize("problem", [
+    Problem("turns.removal", "shape", "calls is wrong", on=True),
+    Problem("turns.removal", "load", "guards.run names turns.removal, but ...", on=True)])
+def test_removal_on_whose_guard_fails_is_true_and_stands_in(problem):
+    loaded = Loaded(problems=(problem,))
+    for last in (None, ALL_OFF):
+        got, standing = facts_and_stand_in(loaded, last)
+        assert got["removal"] is True and standing == ["removal"]
+
+
+def test_removal_on_whose_match_doesnt_compile_stands_in():
+    bad = replace(SHIPPED["removal"].guard, match={"command": "("})
+    loaded = Loaded(on=(On(Found("turns.removal", bad, "module", module="turns"),
+                           ("switch",)),))
+    got, standing = facts_and_stand_in(loaded, ALL_OFF)
+    assert got["removal"] is True and standing == ["removal"]
+
+
+@pytest.mark.parametrize("problem", [
+    Problem("turns.removal", "switch", "switch turns guards.removal reads off: bad"),
+    Problem("turns", "load", "its guards do not load: ImportError: x")])
+def test_removal_that_cant_be_told_keeps_the_record_and_is_true_with_none(problem):
+    loaded = Loaded(off=(SHIPPED["removal"],) if problem.kind == "switch" else (),
+                    problems=(problem,))
+    assert facts_and_stand_in(loaded, {**ALL_ON, "removal": False})[0]["removal"] is False
+    got, standing = facts_and_stand_in(loaded, None)
+    assert got["removal"] is True and "removal" in standing
+    got, standing = facts_and_stand_in(loaded, ALL_ON)
+    assert got["removal"] is True and "removal" in standing
+
+
+def test_an_ask_step_file_that_doesnt_load_keeps_ask_step_and_stands_in():
+    loaded = Loaded(problems=(Problem("/g/ask.py", "load", "the file does not load: x",
+                                      on=True),))
+    for last in (None, {**ALL_OFF, "ask_step": True}):
+        got, standing = facts_and_stand_in(loaded, last)
+        assert got["ask_step"] is True and standing == ["ask_step"]
+    got, standing = facts_and_stand_in(loaded, ALL_OFF)
+    assert got["ask_step"] is False and standing == []
+
+
+def test_a_loaded_ask_step_guard_beside_a_broken_one_is_true_and_not_backed():
+    loaded = Loaded(on=(On(ask_found(), ("list",)),),
+                    problems=(Problem("/g/other.py", "load", "x", on=True),))
+    got, standing = facts_and_stand_in(loaded, ALL_OFF)
+    assert got["ask_step"] is True and standing == ["ask_step"]
+
+
+def test_a_shipped_call_step_guard_that_fails_says_nothing_of_the_ask_step():
+    loaded = Loaded(problems=(Problem("turns.removal", "shape", "x", on=True),))
+    assert facts_and_stand_in(loaded, ALL_OFF)[0]["ask_step"] is False
+
+
+def test_a_config_that_doesnt_read_takes_the_record_and_stands_in_for_each_true_fact():
+    last = {**ALL_ON, "no_nested_agents": False}
+    got, standing = facts_and_stand_in(Loaded(), last, config_ok=False)
+    assert got == last and standing == ["removal", "ask_step"]
+    assert facts_and_stand_in(Loaded(), None, config_ok=False) == (ALL_ON, list(seen.FACTS))
+
+
+@pytest.mark.parametrize("harness,shell,spawns", [
+    ("claude", "Bash", ("Agent", "Task")),
+    ("codex", "Bash", ("spawn_agent", "collaborationspawn_agent")),
+    ("opencode", "bash", ("task",))])
+def test_the_stand_ins_refuse_by_the_cover_rules_on_each_harness(harness, shell, spawns):
+    entries = seen.stand_ins(ALL_ON, Loaded(), harness, config_ok=False)
+    assert [e.id for e in entries] == ["stand-in:removal", "stand-in:no_nested_agents"]
+    assert all(e.on_error == "deny" and not e.judge and e.step == "call" for e in entries)
+    rm = decide(entries, shell, None, {"command": "rm -rf build"})
+    assert rm.verdict == "deny" and rm.deny == seen.STAND_IN_REASONS["removal"]
+    assert decide(entries, shell, None, {"command": "ls"}).verdict == "next"
+    for tool in spawns:
+        sub = decide(entries, tool, "sub-1", {"message": "go"})
+        assert sub.deny == seen.STAND_IN_REASONS["no_nested_agents"], tool
+        assert decide(entries, tool, None, {"message": "go"}).verdict == "next", tool
+
+
+def test_no_stand_in_for_a_backed_or_false_fact():
+    loaded = Loaded(on=(On(SHIPPED["removal"], ("switch",)),),
+                    off=(SHIPPED["no-nested-agents"],))
+    assert seen.stand_ins(seen.facts(loaded, None, config_ok=True), loaded, "codex",
+                          config_ok=True) == []
+
+
+def test_each_stand_in_reason_says_the_table_or_the_guard_didnt_load_and_what_to_do():
+    for fact, reason in seen.STAND_IN_REASONS.items():
+        assert reason.startswith("turns' guard table, or ") and "didn't load" in reason
+        assert "operator" not in reason and "/home/" not in reason, fact
+
+
+def test_the_runner_keeps_the_facts_and_writes_them_only_when_the_config_read(
+        turns_env, tmp_path):
+    path = tmp_path / "guards-seen.json"
+    seen.write_record({**ALL_OFF, "removal": True}, path=path, now=5.0)
+    problems = (Problem("turns.no-nested-agents", "shape", "x", on=True),)
+    runner = GuardRunner("codex", settings=lambda: ([], 3000), seen_path=path,
+                         load=lambda on: Loaded(on=(On(SHIPPED["removal"], ("switch",)),),
+                                                problems=problems))
+    try:
+        assert runner.facts == ALL_ON                 # before the first load
+        runner.reload()
+        assert runner.facts == {**ALL_OFF, "removal": True, "no_nested_agents": True}
+        assert runner.stand_in == ["no_nested_agents"]
+        assert runner.record_facts() is True
+        assert {k: seen.read_record(path)[k] for k in seen.FACTS} == runner.facts
+        assert runner.take_notes() == [load_line("turns.no-nested-agents", "x",
+                                                 refused=True)]
+    finally:
+        runner.close()
+
+    def unreadable():
+        raise ValueError("turns.toml does not parse")
+    broken = GuardRunner("codex", settings=unreadable, seen_path=path,
+                         load=lambda on: Loaded())
+    try:
+        before = seen.read_record(path)
+        broken.reload()
+        assert broken.facts == {**ALL_OFF, "removal": True, "no_nested_agents": True}
+        assert broken.stand_in == ["removal", "no_nested_agents"]
+        assert broken.record_facts() is False
+        assert seen.read_record(path) == before         # the good write above stands
+    finally:
+        broken.close()
+
+
+# -- the three guards: unwatched, and a judge that doesn't import ---------------------------
+
+def unwatched_runner(*founds: Found, watched: bool, harness="claude") -> GuardRunner:
+    runner = GuardRunner(harness, settings=lambda: ([], 3000), watched=watched,
+                         load=lambda on: Loaded(on=tuple(On(f, ("list",)) for f in founds)),
+                         record=lambda *a: None, clear=lambda k: None)
+    runner.reload()
+    return runner
+
+
+def test_unwatched_the_three_guards_entries_carry_deny_and_others_keep_theirs():
+    founds = (SHIPPED["removal"], SHIPPED["no-nested-agents"],
+              ask_found(on_error="allow"), judged("mine", lambda c: None))
+    for watched, want in ((True, "allow"), (False, "deny")):
+        runner = unwatched_runner(*founds, watched=watched)
+        try:
+            by = {e.id: e.on_error for e in runner.entries}
+            assert by["turns.removal"] == want and by["file:t.prompt"] == want
+            assert by["turns.no-nested-agents"] == ("allow" if watched else "deny")
+            assert by["t.mine"] == "allow"
+        finally:
+            runner.close()
+
+
+@pytest.mark.parametrize("watched", [True, False])
+def test_a_judge_of_the_three_that_doesnt_import_refuses_in_both_modes(watched):
+    gone = Found("turns.removal", replace(SHIPPED["removal"].guard,
+                                          judge="no_such_guard_module_x:fn"),
+                 "module", module="turns")
+    other = Found("t.other", Guard(name="other", calls={"claude": ("Bash",)},
+                                   judge="no_such_guard_module_y:fn"), "module", module="t")
+    runner = unwatched_runner(gone, other, watched=watched)
+    try:
+        call = ToolCall("claude", "s-1", None, "Bash", "tu-1", {"command": "cd t && rm *"})
+        got = runner.ask(call, ["turns.removal", "t.other"])
+        assert got.deny is not None and got.deny.startswith(
+            break_deny("turns.removal", "its module did not load")[:-1])
+        assert [b.denied for b in got.breaks] == [True, False]
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and len(runner._notes) < 2:
+            time.sleep(0.01)
+        notes = runner.take_notes()
+        assert any(n.startswith("[turns] guard turns.removal could not load")
+                   and n.endswith("are refused until it loads.") for n in notes)
+        assert any(n.startswith("[turns] guard t.other could not load")
+                   and n.endswith("run unchecked.") for n in notes)
+    finally:
+        runner.close()
 
 
 def test_read_record_takes_only_a_whole_record(turns_env, tmp_path):
@@ -893,7 +1091,7 @@ def test_read_record_takes_only_a_whole_record(turns_env, tmp_path):
     assert seen.read_record(path) is None
     path.write_text('{"removal": true, "no_nested_agents": false}')
     assert seen.read_record(path) is None
-    seen.write_record([{"id": "turns.no-nested-agents", "step": "call"}], path=path, now=5.0)
+    seen.write_record({"no_nested_agents": True}, path=path, now=5.0)
     assert seen.read_record(path) == {"at": 5.0, "removal": False,
                                       "no_nested_agents": True, "ask_step": False}
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]

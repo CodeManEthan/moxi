@@ -68,8 +68,9 @@ and hands the runner Claude's table, in the first line and in a `guards` line be
 process and asks `/ask/guard` only for calls judge guards cover; the endpoint runs those
 judges (`moxi_turns.guards.run`). A guard on the list that did not load is named once in
 a `ready`'s start context. Each table handed over also writes the record of the last table
-(`moxi_turns.guards.seen`), which the runner reads to refuse what those guards could refuse
-before a table comes; a record that can't be written costs one log line, never the line.
+(`moxi_turns.guards.seen`), the three facts of what is configured on, which the runner
+reads to refuse what those guards could refuse before a table comes; a record that can't
+be written costs one log line, never the line.
 
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
 follows each change. The runner asks `/ask/after-tool` after a call ran, naming the rows
@@ -244,6 +245,8 @@ class ClaudeHarness(Harness):
             self.guards = GuardRunner(self.name, env=endpoint.env)
         if self.seen_path is None:
             self.seen_path = guards_seen.record_path(endpoint.env)
+        if self.guards.seen_path is None:
+            self.guards.seen_path = self.seen_path
 
     def serve(self, path: str) -> None:
         """Listen on `mod.sock` at `path`."""
@@ -263,19 +266,12 @@ class ClaudeHarness(Harness):
             "floors": ep.floors.values()})
 
     def _table(self) -> list[dict[str, Any]]:
-        """Load the table again and record it (`guards.seen`). Returns it in the leg's
-        form. A table made while turns' config didn't read is not recorded: its emptiness
-        says nothing of what the list holds, and the record before it stands. Never raises
-        for the record."""
+        """Load the table again and record its facts (`guards.seen`): what is configured
+        on. Returns it in the leg's form. A table made while turns' config didn't read is
+        not recorded: nothing says what the list holds, and the record before it stands.
+        Never raises for the record."""
         table = self.guards.reload()
-        if not self.guards.config_ok:
-            log.warning("the record of the guard table was not written: turns' config "
-                        "does not read")
-            return table
-        try:
-            guards_seen.write_record(table, path=self.seen_path)
-        except OSError as exc:
-            log.warning("the record of the guard table was not written: %s", exc)
+        self.guards.record_facts()
         return table
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
