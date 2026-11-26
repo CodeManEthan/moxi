@@ -95,9 +95,13 @@ Floors (`Floors`): each after-tool row's floor function is read at each `ready` 
 each call of its row's listener, on whatever event, bounded by `after_tool.wait_ms`. A
 floor that raises, overruns or answers something other than an int reads 0, logged once
 per endpoint. While one read of a row is still running inside its bound a second one
-shares it; one running past its bound reads 0 and starts no other thread. A row with no
-floor reads 0, which means "always call". A harness that gates the main loop's calls by
-the floors is told each time a value changes.
+shares it; one running past its bound reads 0 and starts no other thread. A `ready` whose
+source is `compact` or `clear` (`CYCLE_READY_SOURCES`) is the exception: it always begins
+a read of its own, carrying that event, even while another read runs, so the floor
+function sees it, and the row reads 0 until that read answers. A row keeps the value of
+the newest read begun for it: an older read that finishes later never overwrites it. A
+row with no floor reads 0, which means "always call". A harness that gates the main
+loop's calls by the floors is told each time a value changes.
 """
 
 from __future__ import annotations
@@ -1006,6 +1010,12 @@ class AfterTool:
             self._cond.notify_all()
 
 
+#: The sources of a `ready` that always begin a floor read of their own: a compaction or a
+#: clear can change what a floor function answers, and a read already running for an
+#: earlier call began before it.
+CYCLE_READY_SOURCES = ("compact", "clear")
+
+
 class _Read:
     """One floor read in flight: its thread, its bound and, once done, its value."""
 
@@ -1047,29 +1057,36 @@ class Floors:
         rid = self._by_listener.get(id(listener))
         if rid is None:
             return
-        read = self._begin(rid, event)
-        self._set({rid: self._finish(rid, read)})
+        read, late = self._begin(rid, event)
+        self._set({rid: (read, self._finish(rid, read, late=late))})
 
     def refresh(self, event: SessionEvent) -> None:
         """Read every floor again (a `ready`), together, under one bound."""
         reads = {rid: self._begin(rid, event) for rid in self._by_listener.values()}
         if reads:
-            self._set({rid: self._finish(rid, read) for rid, read in reads.items()})
+            self._set({rid: (read, self._finish(rid, read, late=late))
+                       for rid, (read, late) in reads.items()})
 
-    def _begin(self, rid: str, event: SessionEvent) -> _Read | None:
-        """The read of `rid` to wait for: the one already running inside its bound, else
-        a new one; None when one runs past its bound (it reads 0)."""
+    def _begin(self, rid: str, event: SessionEvent) -> tuple[_Read, bool]:
+        """The read of `rid` to wait for, and whether it already runs past its bound (it
+        then reads 0): the one already running inside its bound, else a new one. A
+        `compact` or `clear` `ready` always begins a new one, and the row reads 0 until
+        it answers."""
         now = self._clock()
+        own = (event.event == "ready"
+               and getattr(event, "source", None) in CYCLE_READY_SOURCES)
         with self._lock:
             running = self._reads.get(rid)
-            if running is not None and not running.done.is_set():
-                return running if running.deadline > now else None
+            if not own and running is not None and not running.done.is_set():
+                return running, running.deadline <= now
             read = self._reads[rid] = _Read(now + self.wait_s)
+        if own:
+            self._set({rid: (read, 0)})
         listener = self.rows[rid]
         threading.Thread(target=self._read, args=(rid, listener, replace(
             event, env=dict(event.env)), read), daemon=True,
             name=f"turns-floor-{listener.module}").start()
-        return read
+        return read, False
 
     def _read(self, rid: str, listener: Listener, event: SessionEvent, read: _Read) -> None:
         try:
@@ -1083,8 +1100,8 @@ class Floors:
         read.value = max(0, value)
         read.done.set()
 
-    def _finish(self, rid: str, read: _Read | None) -> int:
-        if read is None:
+    def _finish(self, rid: str, read: _Read, *, late: bool) -> int:
+        if late:
             self._say(rid, "late", "is still running from an earlier read")
             return 0
         if not read.done.wait(max(0.0, read.deadline - self._clock())):
@@ -1092,8 +1109,12 @@ class Floors:
             return 0
         return read.value
 
-    def _set(self, new: dict[str, int]) -> None:
+    def _set(self, new: dict[str, tuple[_Read, int]]) -> None:
+        """Take each row's value from its read, unless a newer read has begun for the row
+        since."""
         with self._lock:
+            new = {rid: value for rid, (read, value) in new.items()
+                   if self._reads.get(rid) is read}
             changed = builtins.any(self._values.get(rid) != v for rid, v in new.items())
             self._values.update(new)
             if changed and self._send is not None:
@@ -1114,4 +1135,5 @@ __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
            "AFTER_WORKERS", "AFTER_TOOL", "START_CEILINGS", "DEFAULT_CEILING", "Listener",
            "Broken", "Notice", "Registry", "Entry", "Plan", "SessionEvent", "After",
            "default_order", "start_ceiling", "load", "plan", "is_file_entry", "cut",
-           "share_out", "ask", "after_rows", "AfterTool", "Floors", "prompt_wait_ms"]
+           "share_out", "ask", "after_rows", "AfterTool", "Floors", "CYCLE_READY_SOURCES",
+           "prompt_wait_ms"]

@@ -1241,3 +1241,134 @@ def test_a_call_that_finds_the_reader_busy_answers_only_the_waiting_lines():
     assert line == f"subagent agent-a0190b00… {own}"
     assert reader.fold.calls == 4                  # nothing read, nothing folded
     assert mark.on_tool(s.event()) == notice(130_000)
+
+
+# --- the floor across skipped calls and cycle starts --------------------------------------
+
+def _ready(source, env=None):
+    return SimpleNamespace(event="ready", source=source, harness="claude",
+                           session_id=SESSION, agent_id=None,
+                           env={"MOXI_USAGE_WARN_AT": "1x"} if env is None else env)
+
+
+def _table():
+    from moxi_usage import models
+
+    return models.table()
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_skipped_calls_fewer_than_three_times_the_weight_keep_the_mark_over_the_floor(
+        seed, monkeypatch):
+    import random
+
+    live(monkeypatch)
+    rng = random.Random(seed)
+    table = _table()
+    state = thresholds.Fold()
+    context = rng.randint(20_000, 60_000)
+    state.add(thresholds.Call(context, cache_read=context // 2, model=MODEL))
+    for _ in range(3 + rng.randint(0, 60)):        # settled, with n counted pairs
+        context += rng.choice((rng.randint(0, 3_000), rng.randint(0, 20_000)))
+        state.add(thresholds.Call(context, cache_read=context // 2, model=MODEL))
+    found = thresholds.point(state, table=table)
+    floors = {m: thresholds.floor_of(each, state) for m, each in found.marks.items()}
+    n = state.diff_count
+    skipped = state.copy()
+    for _ in range(rng.randint(1, 3 * (thresholds.STARTING_WEIGHT_CALLS + n) - 1)):
+        context += rng.randint(0, int(state.growth() / 4))     # small calls
+        skipped.add(thresholds.Call(context, cache_read=context // 2, model=MODEL))
+        now = thresholds.point(skipped, table=table)
+        assert skipped.s == state.s and skipped.p == state.p
+        for m, low in floors.items():
+            assert now.marks[m].tokens >= low, (m, skipped.calls)
+
+
+def test_past_the_bound_calls_that_stop_growing_can_bring_the_mark_under_the_floor(
+        monkeypatch):
+    live(monkeypatch)
+    table = _table()
+    state = thresholds.fold(thresholds.Call(S + 2_000 * k, cache_read=P, model=MODEL)
+                            for k in range(10))
+    low = thresholds.floor_of(thresholds.point(state, table=table).marks["2x"], state)
+    for _ in range(4 * (thresholds.STARTING_WEIGHT_CALLS + state.diff_count)):
+        state.add(thresholds.Call(state.last_context, cache_read=P, model=MODEL))
+    assert thresholds.point(state, table=table).marks["2x"].tokens < low
+
+
+@pytest.mark.parametrize("source", ["compact", "clear"])
+def test_a_compact_or_clear_ready_reads_0_until_a_step_begun_after_it(source):
+    s = Session()
+    s.settle()
+    assert mark.floor(s.event()) == FLOOR_1X
+    assert mark.floor(_ready("startup")) == FLOOR_1X     # another ready changes nothing
+    assert mark.floor(_ready(source)) == 0
+    assert mark.floor(s.event()) == 0                    # no step since
+    assert mark.floor(_ready("resume")) == 0
+    s.context(S, read=P)                                 # the context did not shrink
+    mark.on_tool(s.event())
+    assert reader_of().fold.cycle == 1
+    assert mark.floor(s.event()) == FLOOR_1X             # the old floor returns
+
+
+def test_a_step_already_running_at_the_ready_does_not_lift_it(monkeypatch):
+    s = Session()
+    s.settle()
+    inside, go = threading.Event(), threading.Event()
+    real_read = mark._read
+
+    def held_read(*args, **kw):
+        inside.set()
+        assert go.wait(10)
+        return real_read(*args, **kw)
+
+    monkeypatch.setattr(mark, "_read", held_read)
+    s.context(S, read=P)
+    step = threading.Thread(target=mark.on_tool, args=(s.event(),))
+    step.start()
+    assert inside.wait(10)
+    assert mark.floor(_ready("compact")) == 0
+    go.set()
+    step.join(10)
+    assert reader_of().fold.calls == 5
+    assert mark.floor(s.event()) == 0                    # it began before the ready
+    mark.on_tool(s.event())
+    assert mark.floor(s.event()) == FLOOR_1X
+
+
+def test_a_new_cycle_found_after_the_ready_holds_the_floor_at_0_to_its_fourth_call():
+    s = Session()
+    s.settle()
+    s.t.compaction(pre_tokens=S)
+    assert mark.floor(_ready("compact")) == 0
+    for k in range(4):
+        s.context(12_000 + 1_000 * k, read=6_000)
+        mark.on_tool(s.event())
+        assert reader_of().fold.cycle == 2
+        if k < 3:
+            assert mark.floor(s.event()) == 0
+    state = reader_of().fold
+    expected = math.floor(state.s + (thresholds.mark_exact(state.s, state.p, G, 1.0, 0.05,
+                                                           "1x") - state.s) / 2)
+    assert mark.floor(s.event()) == expected < FLOOR_1X
+
+
+def test_a_compaction_with_no_ready_is_folded_at_the_first_call_at_the_old_floor():
+    s = Session()
+    s.settle()
+    old_floor = mark.floor(s.event())
+    assert old_floor == FLOOR_1X
+    s.t.compaction(pre_tokens=S)
+    tokens, said = 12_000, []
+    while not said:
+        s.context(tokens, read=6_000)
+        if tokens >= mark.floor(s.event()):              # turns skips the calls below it
+            line = mark.on_tool(s.event())
+            said.append((tokens, line))
+        tokens += 4_000
+    state = reader_of().fold
+    new_mark = thresholds.point(state).marks["1x"].tokens
+    assert state.cycle == 2 and new_mark < old_floor
+    at, line = said[0]
+    assert at >= old_floor and line == notice(at)         # late by at most the gap
+    assert at - new_mark <= old_floor - new_mark + 4_000

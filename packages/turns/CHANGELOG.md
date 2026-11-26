@@ -2,6 +2,11 @@
 
 ## 0.2.9 (unreleased)
 
+- A `ready` whose source is `compact` or `clear` always begins a floor read of its own,
+  carrying that event, even while a read begun for an earlier call still runs, so the
+  floor function sees the compaction or clear; the row reads 0 until that read answers.
+  A row keeps the value of the newest read begun for it: an older read that finishes
+  later no longer overwrites it.
 - `command_word_index` reads every option of each wrapper that still runs the command,
   short and long, as the tool's own manual gives it, with a value in the next word or
   after `=`: `sudo`'s `-B`/`--bell`, `-N`/`--no-update`, `-T`/`--command-timeout`,
