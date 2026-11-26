@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.12 (unreleased)
+
+- A module's announcement may name `QUESTIONS_YES`: the `QUESTIONS` keys whose install
+  question suggests yes. `moxi install` asks those `[Y/n]`, where an empty answer, `y` or
+  `yes` turns the key on and anything else turns it off with the line that turns it on.
+  A key `QUESTIONS_YES` names that `QUESTIONS` doesn't makes the announcement broken.
+  `moxi.modules.Found` gains `questions_yes`.
+- An install with no one at the keyboard (no terminal on standard input, or the agent test
+  names a harness) no longer sets an install question's key off or records it: nothing is
+  written or recorded, the defaults apply, and the install ends with one line for all its
+  modules, "N install choices left at their defaults (no one at the keyboard); review
+  them on the Settings page, or set one with: moxi config set MODULE KEY true". A later
+  install at a terminal asks them. A key an earlier install recorded stays recorded.
+
 ## 0.1.11 (unreleased)
 
 - `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the

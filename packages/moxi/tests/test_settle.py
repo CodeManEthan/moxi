@@ -97,6 +97,9 @@ def w(site, tmp_path, monkeypatch):
     console_script(scripts, "moxi-demo-relay")
     monkeypatch.setenv("MOXI_DEMO_DEVICE", "oldbox")
     monkeypatch.setattr(_settle, "_state", _settle._Signals())
+    # The agent test would see the harness running the tests; each test that wants one
+    # names it.
+    monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: None)
     saved = {s: signal.getsignal(s) for s in _settle.signals()}
     root = tmp_path / "units"
     root.mkdir()
@@ -1355,15 +1358,76 @@ def test_a_yes_sets_the_key_true(w, capsys, monkeypatch):
     assert set(recorded_questions()["demo"]) == {"guard.push"}
 
 
-def test_nobody_at_the_keyboard_sets_the_key_off_with_its_line(w, capsys, monkeypatch):
-    qmodule(w, {"guard.push": "Guard pushes to main"})
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
+@pytest.mark.parametrize("absent", ["no terminal", "an agent's terminal"])
+def test_with_no_one_at_the_keyboard_nothing_is_written_or_recorded(
+        w, capsys, monkeypatch, absent):
+    qmodule(w, {"guard.push": "Guard pushes to main", "guard.force": "Guard force pushes"},
+            QUESTIONS_YES="('guard.push',)")
+    if absent == "no terminal":
+        monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
+    else:
+        at_terminal(monkeypatch)
+        monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
+        monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: "claude")
+    assert _settle.keyboard() is False
+    before = config_text()
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert config_text() == before and value("guard.push") == (False, "default")
+    assert recorded_questions().get("demo", {}) == {}
+    assert "is off" not in out and "install choice" not in out
+    found = moxi.modules.load("demo")
+    assert _settle.unanswered("demo", found) == ["guard.push", "guard.force"]
+    # A later install at a terminal asks them, since nothing recorded them.
+    monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: None)
+    asked = at_terminal(monkeypatch, "", "")
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert asked == ["demo: Guard pushes to main? [Y/n] ", "demo: Guard force pushes? [y/N] "]
+    assert value("guard.push") == (True, "file") and value("guard.force") == (False, "file")
+    assert _settle.unanswered("demo", found) == []
+
+
+def test_a_suggested_yes_is_asked_y_n_and_an_empty_answer_turns_it_on(
+        w, capsys, monkeypatch):
+    qmodule(w, {"guard.push": "Guard pushes to main"}, QUESTIONS_YES="('guard.push',)")
+    asked = at_terminal(monkeypatch, "")
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert asked == ["demo: Guard pushes to main? [Y/n] "]
+    assert value("guard.push") == (True, "file") and "is off" not in out
+    assert set(recorded_questions()["demo"]) == {"guard.push"}
+
+
+def test_a_suggested_yes_answered_n_is_off_with_its_line(w, capsys, monkeypatch):
+    qmodule(w, {"guard.push": "Guard pushes to main"}, QUESTIONS_YES="('guard.push',)")
+    at_terminal(monkeypatch, "n")
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
     assert value("guard.push") == (False, "file")
     assert ("demo: Guard pushes to main is off; turn it on with: moxi config set demo "
             "guard.push true") in out
     assert set(recorded_questions()["demo"]) == {"guard.push"}
+
+
+def test_a_recorded_key_is_not_asked_with_a_suggested_yes(w, capsys, monkeypatch):
+    qmodule(w, {"guard.push": "Guard pushes to main"}, QUESTIONS_YES="('guard.push',)")
+    at_terminal(monkeypatch, "n")
+    settle(w, capsys, monkeypatch)
+    asked = at_terminal(monkeypatch)
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0 and asked == [] and value("guard.push") == (False, "file")
+
+
+def test_the_left_line_counts_every_module_s_unanswered_questions(w, capsys, monkeypatch):
+    qmodule(w, {"guard.push": "Guard pushes to main", "guard.force": "Guard force pushes"})
+    config.set_value("demo", "guard.force", value=True, by="test")
+    assert _settle.left_main(["demo", "nosuch"]) == 0
+    assert capsys.readouterr().out.strip() == "1"
+    assert _settle.left_line(1).startswith("1 install choice left at their defaults (no one "
+                                           "at the keyboard); review them on the Settings "
+                                           "page, or set one with: moxi config set ")
+    assert _settle.left_line(3).startswith("3 install choices left at their defaults")
 
 
 def test_an_upgrade_asks_only_the_key_it_adds_and_never_resets_one(w, capsys, monkeypatch):
@@ -1445,12 +1509,13 @@ def test_a_crash_between_the_setting_and_its_record_keeps_the_answer_written(
 def test_a_key_that_is_not_switch_shaped_is_not_asked_and_exits_1(
         w, capsys, monkeypatch, key, why):
     qmodule(w, {key: "A question", "guard.push": "Guard pushes to main"})
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
+    asked = at_terminal(monkeypatch, "n")
     code, out = settle(w, capsys, monkeypatch)
     assert code == 1
     assert f"demo: install question {key} not asked: {why}" in out
     assert key not in recorded_questions().get("demo", {})
-    # The good key is still asked (off, with nobody at the keyboard) and recorded.
+    # The good key is still asked and recorded.
+    assert asked == ["demo: Guard pushes to main? [y/N] "]
     assert set(recorded_questions()["demo"]) == {"guard.push"}
 
 
@@ -1498,6 +1563,7 @@ def test_a_question_s_setting_and_record_are_one_held_span(w, capsys, monkeypatc
                 "guard.force": "Guard force pushes"})
     _settle.install_handlers()
     real = config.set_value
+    at_terminal(monkeypatch, "n", "n")
 
     def set_then_signal(*a, **k):
         done = real(*a, **k)
@@ -1517,6 +1583,7 @@ def test_every_listener_hears_the_install_last_its_own_module_s_included(
     qmodule(ear, {"guard.push": "Guard pushes to main"}, DAEMONS=ONE)
     config.set_value("demo", "relay.enabled", value=True, by="test")
     listen(ear, other=True)
+    at_terminal(monkeypatch, "n")
     code, out = settle(ear, capsys, monkeypatch)
     assert code == 0, out
     events = [e for e in heard(ear) if e["event"] == "install"]
@@ -1599,6 +1666,7 @@ def test_a_refused_unit_or_a_relative_legacy_link_still_runs_the_later_steps(
         linked_legacy(ear, relative=True)
         qmodule(ear, {"guard.push": "Guard pushes to main"}, DAEMONS=ONE)
     listen(ear)
+    at_terminal(monkeypatch, "n")
     code, out = settle(ear, capsys, monkeypatch)
     assert code == 1, out
     assert [e["who"] for e in heard(ear)] == ["demo"]
