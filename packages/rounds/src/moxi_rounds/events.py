@@ -165,6 +165,9 @@ TYPES = _types(
     # A finding or a waiting item moved to a new state.
     EventType("finding.marked", ("id", "state", "commits", "record")),
     EventType("wait.marked", ("id", "state", "commits", "record")),
+    # The lead marked a waiting item agents' work, filed wrongly as the operator's: its
+    # key (`id`) and the pointer to where the lead wrote why. The item stays open.
+    EventType("wait.misfiled", ("id", "record"), required=("id", "record")),
     # The lead settled a minor decision that is not the operator's to rule: its key
     # (`id`), what was chosen of it (`accept` or `reject`), the pointer, and `by`, the
     # role, `lead`. It is never the operator's ruling.

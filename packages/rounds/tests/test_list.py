@@ -345,6 +345,9 @@ parked questions, not put to the operator:
 open waiting items:
   none
 
+waiting items marked misfiled: agents' work, not the operator's:
+  none
+
 decisions not yet ruled:
   none
 
@@ -368,7 +371,7 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
     found = data(capsys, "--waiting")
 
     assert list(found) == ["computed", "project", "open", "parked", "waits",
-                           "decisions", "not_shown", "builds", "unreadable",
+                           "misfiled", "decisions", "not_shown", "builds", "unreadable",
                            "no_folder"]
     assert found["computed"] == NOW and found["project"] is None
     assert [(one["holder"], one["id"]) for one in found["open"]] == [
@@ -453,6 +456,9 @@ parked questions, not put to the operator:
   none
 
 open waiting items:
+  none
+
+waiting items marked misfiled: agents' work, not the operator's:
   none
 
 decisions not yet ruled:

@@ -10258,6 +10258,7 @@ rounds	packages/rounds/src/moxi_rounds/listing.py	waiting	name	no_folder	unplace
 rounds	packages/rounds/src/moxi_rounds/listing.py	which is read then with the open builds `opened` gives, or with `seen` where the	keep	opened	opened
 rounds	packages/rounds/src/moxi_rounds/listing.py	which is read then with the open builds `opened` gives; and where a question of	keep	opened	opened
 rounds	packages/rounds/src/moxi_rounds/listing.py	((other.round, other.stage, other.relation) for other in one.shares),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/listing.py	lines.append(f"    once done: {waits.mark_line(row.round, row.id)}")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/log.py	"""The log of the project whose rounds folder is `folder`."""	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/log.py	"""The log of the project whose rounds folder is `folder`."""	use	`folder`	`rounds_dir`
 rounds	packages/rounds/src/moxi_rounds/log.py	"""The log of the round whose folder is `folder`."""	keep	folder	folder
@@ -10815,6 +10816,13 @@ rounds	packages/rounds/src/moxi_rounds/waits.py	if not find(view).open:	keep	fin
 rounds	packages/rounds/src/moxi_rounds/waits.py	return write.Entry(MARKED, {"id": key, "state": DONE, "record": pointer})	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/waits.py	write.Where(home.project, home.folder, slug), actor=by,	use	actor=	by=
 rounds	packages/rounds/src/moxi_rounds/waits.py	write.Where(home.project, home.folder, slug), actor=by,	use	home.folder	home.rounds_dir
+rounds	packages/rounds/src/moxi_rounds/waits.py	operator lists it apart, never among the operator's jobs, and `show` and the round note	keep	show	show
+rounds	packages/rounds/src/moxi_rounds/waits.py	**{**was.__dict__, "misfiled": event.get("record"),	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/waits.py	with `record` the pointer to where the lead wrote why.	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/waits.py	one = find(view)	keep	find	find
+rounds	packages/rounds/src/moxi_rounds/waits.py	if find(view).misfiled is not None:	keep	find	find
+rounds	packages/rounds/src/moxi_rounds/waits.py	return write.Entry(MISFILED, {"id": key, "record": record})	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/waits.py	and any(verdict.n == one.raised	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/write.py	"Where", "Entry", "View", "Written", "Gate", "record", "look", "watching"]	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/write.py	"Where", "Entry", "View", "Written", "Gate", "record", "watching"]	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/write.py	"Where", "Entry", "View", "Written", "Gate", "record"]	keep	record	record
@@ -12642,6 +12650,9 @@ rounds	packages/rounds/tests/test_waits.py	test_show_the_note_and_the_api_hold_e
 rounds	packages/rounds/tests/test_waits.py	test_the_lead_may_not_drop_a_round_whose_waiting_item_is_open	name	folder	round_dir
 rounds	packages/rounds/tests/test_waits.py	test_verdict_prints_each_waiting_item_with_the_command_that_ends_it	name	folder	round_dir
 rounds	packages/rounds/tests/test_waits.py	verify	name	folder	round_dir
+rounds	packages/rounds/tests/test_waits.py	assert {key: event[key] for key in ("type", "id", "record", "actor")} == {	keep	record	record
+rounds	packages/rounds/tests/test_waits.py	"type": "wait.misfiled", "id": "B1.W1", "record": MISFILED_AT,	keep	record	record
+rounds	packages/rounds/tests/test_waits.py	assert not any("B1.W1" in line for line in closing.waits(folded(round_dir)))	keep	any	any
 rounds	packages/rounds/tests/test_write.py	@pytest.mark.parametrize("which", ["round", "project"])	keep	round	round
 rounds	packages/rounds/tests/test_write.py	SHOWN = {"ids": ["S1"], "record": "comms:12"}	keep	record	record
 rounds	packages/rounds/tests/test_write.py	path = where.round_log if which == "round" else where.project_log	keep	round	round
@@ -18490,7 +18501,10 @@ rounds	packages/rounds/src/moxi_rounds/checklist.py	return any(items(settings, o
 rounds	packages/rounds/src/moxi_rounds/checklist.py	and not any(one.project.casefold() == repo.casefold() for one in found)):	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/checklist.py	gone = set(said["gone"])	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/cli.py	help="for a flow with no design step, the checklist items that "	keep	help	help
+rounds	packages/rounds/src/moxi_rounds/cli.py	help="the lead's repair of a waiting item, B<n>.W<k>, that is "	keep	help	help
+rounds	packages/rounds/src/moxi_rounds/cli.py	done = waits.misfile(args.target, args.id, record=args.record, by=_actor(args))	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/events.py	("description", "flow", "steps", "parent", "inherits", "record", "lead",	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/events.py	EventType("wait.misfiled", ("id", "record"), required=("id", "record")),	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/freezing.py	if any(checklist.items(settings, project) for project in projects):	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/guards.py	name=NAME, calls=CALLS, who="any", judge="moxi_rounds.watching:judge",	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/settings.py	if any(ord(char) < 32 or ord(char) == 127 for char in pattern):	keep	any	any

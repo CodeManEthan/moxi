@@ -714,8 +714,12 @@ def wait_line(one: dict) -> str:
 
 def wait_facts(one: dict) -> list[str]:
     """What is known of a waiting item beyond its line: the report that declared it,
-    and how it was marked done or the command that marks it."""
+    the lead's mark that it is agents' work, if any, and how it was marked done or the
+    command that marks it."""
     said = [waits.origin_line(one)]
+    if waits.is_misfiled(one):
+        said.append(f"{waits.AGENTS_WORK}   record: {one['misfiled']}   by: "
+                    f"{one['misfiled_by']}   at: {one['misfiled_at']}")
     if one["state"] == waits.DONE:
         said.append(f"done: {one['done_at']} by {one['done_by']}   record: "
                     f"{one['record']}")

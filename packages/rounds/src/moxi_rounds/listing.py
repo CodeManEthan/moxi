@@ -16,7 +16,7 @@ since nothing says which it belongs in.
 **What waits on the operator** (`waiting`): across every project, or in one, each open
 question with its options and whether it has a current prepared answer, each parked
 question with what it waits for, each open waiting item of an
-open round, each major decision of one not yet ruled (labelled the operator's to rule
+open round (one the lead marked misfiled listed apart, as agents' work), each major decision of one not yet ruled (labelled the operator's to rule
 only where it is put to the operator, `decisions.not_put`) and each minor one that is
 the operator's, each project's rulings not yet shown to the operator, and each open
 build of its rounds that is idle, gone, empty or unclear, that shares commits with
@@ -394,10 +394,18 @@ class WaitRow:
         return {"round": self.round, "id": self.id, **dict(self.body)}
 
 
-def _waits(project: Project) -> Sequence:
+def _wait_rows(project: Project) -> list[WaitRow]:
     return [WaitRow(summary.name, item.id, item.body) for summary in project.rounds
             if summary.unreadable is None and summary.status == states.OPEN
             for item in summary.of(index.WAIT)]
+
+
+def _waits(project: Project) -> Sequence:
+    return [row for row in _wait_rows(project) if not waits.is_misfiled(row.body)]
+
+
+def _misfiled(project: Project) -> Sequence:
+    return [row for row in _wait_rows(project) if waits.is_misfiled(row.body)]
 
 
 def _wait_lines(rows: Sequence, now: str) -> list[str]:
@@ -405,8 +413,10 @@ def _wait_lines(rows: Sequence, now: str) -> list[str]:
     for row in rows:
         body = row.body
         lines += [f"  {row.round} {row.id}: {body.get('text')}",
-                  f"    {waits.origin_line(body)}   age: {age(body.get('at'), now)}",
-                  f"    once done: {waits.mark_line(row.round, row.id)}"]
+                  f"    {waits.origin_line(body)}   age: {age(body.get('at'), now)}"]
+        if waits.is_misfiled(body):
+            lines.append(f"    {waits.AGENTS_WORK}   record: {body['misfiled']}")
+        lines.append(f"    once done: {waits.mark_line(row.round, row.id)}")
     return lines
 
 
@@ -455,6 +465,8 @@ WAITING: tuple[Kind, ...] = (
     Kind("parked", "parked questions, not put to the operator", _questions_in(questions.PARKED),
          _entries_data, _question_lines),
     Kind("waits", "open waiting items", _waits, _builds_data, _wait_lines),
+    Kind("misfiled", "waiting items marked misfiled: agents' work, not the operator's",
+         _misfiled, _builds_data, _wait_lines),
     Kind("decisions", "decisions not yet ruled", _decisions, _entries_data,
          _decision_lines),
     Kind("not_shown", "rulings not yet shown to the operator", _lists, _lists_data, _list_lines),

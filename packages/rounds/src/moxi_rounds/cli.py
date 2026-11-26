@@ -31,6 +31,7 @@
     moxi rounds mark ROUND B<n>.L<k> --fixed --commit SHA [--commit SHA]...
                      --no-behaviour-change [--as NAME]
     moxi rounds mark ROUND B<n>.W<k>|B<n>.M<k> --done --record PTR [--as NAME]
+    moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR [--as NAME]
     moxi rounds mark ROUND B<n>.M<k> --accept|--reject|--major --record PTR [--as NAME]
     moxi rounds mark ROUND thread:NAME --close|--accept-risk --record PTR [--as NAME]
     moxi rounds mark ROUND C<n>[,C<n>...] --shown --record PTR [--as NAME]
@@ -121,7 +122,12 @@ the operator, is an open waiting item of the round, `B<n>.W<k>`, from the moment
 report is recorded. It holds the round's close and is listed by `list --waiting` until
 `mark ROUND B<n>.W<k> --done --record PTR` names what shows it done, PTR a pointer
 or the id of a commit the build's repo holds. A later report of the same build may list
-the item again with the same sentence; it is the same item. Each
+the item again with the same sentence; it is the same item. A waiting item is work only
+the operator can do; an agent's own work is a finding, and `verdict` says so under any
+report that lists a waiting item. Once the build whose report filed agents' work as a
+waiting item has ended, the lead repairs it with `mark ROUND B<n>.W<k> --misfiled
+--record PTR`: it stays open and holds the close until `--done`, and is listed as agents'
+work, never among the operator's. Each
 `[[decision]]`, an as-built choice the operator would notice, is a record of the round,
 `B<n>.M<k>`, with the options `accept` and `reject`. One the close waits for the
 operator to rule (the flow has an unskipped `ratify` step, the project's `ratify`
@@ -798,8 +804,8 @@ def _declare_mark(verbs) -> None:
     said = ("Change a record in a way that is not the operator's ruling: make a "
             "question of a round hold up more stages, reopen a parked one, make a "
             "stage wait for more stages, mark a minor finding of a build fixed, mark "
-            "a waiting item done, settle a minor decision that is not the operator's "
-            "or make a decision major, move a round up to a heavier flow, decide a "
+            "a waiting item done or misfiled, settle a minor decision that is not the "
+            "operator's or make a decision major, move a round up to a heavier flow, decide a "
             "thread of the design's "
             "verification, size a worker's brief, say that rulings were shown to the "
             "operator as recorded, with a pointer to where, or repair a record: "
@@ -815,7 +821,8 @@ def _declare_mark(verbs) -> None:
                              "stage, B<n>; with --fixed, a build's finding, "
                              "B<n>.L<k>; with --done, a waiting item, "
                              "B<n>.W<k>, or a rejected decision's fix, "
-                             "B<n>.M<k>; with --accept, --reject or --major, a "
+                             "B<n>.M<k>; with --misfiled, a waiting item, "
+                             "B<n>.W<k>; with --accept, --reject or --major, a "
                              "decision, B<n>.M<k>; with --close or --accept-risk, a "
                              "thread "
                              "of the design's verification, thread:NAME, the name "
@@ -854,6 +861,12 @@ def _declare_mark(verbs) -> None:
                       help="a waiting item is done: the work a build's report said "
                            "waits on the operator; needs --record, a pointer or "
                            "the id of a commit the build's repo holds")
+    form.add_argument("--misfiled", action="store_true",
+                      help="the lead's repair of a waiting item, B<n>.W<k>, that is "
+                           "agents' work filed as the operator's: it stays open and "
+                           "holds the close until --done, and is listed as agents' "
+                           "work; only once the build whose report declared it has "
+                           "ended; needs --record")
     form.add_argument("--accept", action="store_true",
                       help="the lead's settlement of a minor decision that is not the "
                            "operator's to rule: accepted as built; needs --record")
@@ -915,6 +928,7 @@ def _declare_mark(verbs) -> None:
     parser.add_argument("--record", metavar="PTR",
                         help="with --done, a pointer to the report, commit or "
                              "message that shows the waiting item done; "
+                             "with --misfiled, a pointer to where the lead wrote why; "
                              "with --close or --accept-risk, a pointer to where the "
                              "lead wrote why, one token: comms:<digits>, "
                              "<session>@<UTC time>, an https:// URL, file:<path "
@@ -960,6 +974,8 @@ def _mark(args, out) -> int:
         return _mark_fixed(args, out)
     if args.done:
         return _mark_done(args, out)
+    if args.misfiled:
+        return _mark_misfiled(args, out)
     if args.shown:
         return _mark_shown(args, out)
     if args.close or args.accept_risk:
@@ -1063,6 +1079,22 @@ def _mark_done(args, out) -> int:
                if done.found else "")
     print(f"{done.name} {one.key}: {one.state}   record: {one.record}{already}",
           file=out)
+    _warn_of(done.failed, args.prog, args.verb)
+    return codes.OK
+
+
+def _mark_misfiled(args, out) -> int:
+    """`mark B<n>.W<k> --misfiled`: the lead's repair of a waiting item that is
+    agents' work."""
+    from . import waits
+
+    done = waits.misfile(args.target, args.id, record=args.record, by=_actor(args))
+    one = done.wait
+    already = (f"   (misfiled already, {one.misfiled_at} by {one.misfiled_by}: nothing "
+               "was written)" if done.found else "")
+    print(f"{done.name} {one.key}: {one.state}, {waits.AGENTS_WORK}   record: "
+          f"{one.misfiled}{already}", file=out)
+    print(f"it still holds the close: {waits.mark_line(done.name, one.key)}", file=out)
     _warn_of(done.failed, args.prog, args.verb)
     return codes.OK
 
@@ -1330,6 +1362,8 @@ def _verdict(args, out) -> int:
             print(f"waiting item {wait.key}, open: {wait.text}", file=out)
             print(f"  waits on the operator; once done: "
                   f"{waits.mark_line(done.name, wait.key)}", file=out)
+        if done.event.get("waits"):
+            print(waits.NOTE, file=out)
         if done.waits:
             print(f"finish of {one.stage} waits for:", file=out)
             for line in done.waits:

@@ -111,7 +111,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 28
+DERIVED = 29
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
@@ -166,8 +166,8 @@ def _stages(folded: state.State):
 
 
 def _waits(folded: state.State):
-    # The waiting items' module marks one done through the write path, which updates
-    # the index: it too is loaded when a log is first read.
+    # The waiting items' module marks one done or misfiled through the write path,
+    # which updates the index: it too is loaded when a log is first read.
     from . import waits
     return waits.items(folded)
 
