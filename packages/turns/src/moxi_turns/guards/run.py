@@ -54,7 +54,9 @@ the bypass-prompt guard) are judged harder than the rest:
 At each load the runner also works out the record's three facts (`guards.seen.facts`, from
 what is configured on, the last record standing in where that can't be told) and the facts
 whose stand-ins apply (`stand_in`), and `record_facts` writes the record when turns'
-config read.
+config read. On Codex and OpenCode the table ends with the stand-ins' entries
+(`guards.seen.stand_ins`), so a guard that is on refuses what it covers even when it, or
+turns' config, didn't load; Claude's runner applies its own copies of those rules instead.
 
 Threads here are daemon threads, so a hung judge never holds the endpoint's exit.
 """
@@ -431,6 +433,10 @@ class GuardRunner:
         last = seen.read_record(self._seen_path())
         self.facts = seen.facts(loaded, last, config_ok=self.config_ok)
         self.stand_in = seen.stand_in(self.facts, loaded, config_ok=self.config_ok)
+        if self.harness != "claude":
+            # Claude's runner applies its own copies of the cover rules, by `stand_in`.
+            entries.extend(seen.stand_ins(self.facts, loaded, self.harness,
+                                          config_ok=self.config_ok))
         for module, ms in loaded.import_ms.items():
             if ms > IMPORT_WARN_MS:
                 log.warning("guards: module %s's guards took %.1f ms to import (over %.0f)",

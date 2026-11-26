@@ -38,6 +38,13 @@
   guards' entries `on_error = "deny"`. In every mode, a judge of those three that doesn't
   import refuses the calls it covers, and its start-context line says they are refused.
   `record_facts` writes the record when turns' config read.
+- The Codex host's table holds the stand-ins beside the loaded guards (only the
+  stand-ins, by the record, when turns' config doesn't read at a `ready`), and its
+  `PreToolUse` hook and matcher are built from that table, so the hook exists even when
+  nothing loaded. A host with no window runs its guards unwatched, and its
+  `--refuse-unanswered` rule carries the removal, no-nested-agents and ask-step entries
+  and the stand-ins; a host with a window carries only the guards that declared
+  `on_error = "deny"`, as before.
 
 ## 0.2.9 (unreleased)
 

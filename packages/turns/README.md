@@ -157,6 +157,14 @@ A guard of three, removal, no-nested-agents and any guard at the ask step, that 
 can't check a call never lets it through: a judge of theirs that doesn't import refuses the
 calls it covers, whatever its `on_error`.
 
+A Codex session under turns' host is judged by the host. When removal or no-nested-agents
+is on but didn't load, or turns' config doesn't read (the record then says what is on),
+the host refuses what that guard covers without it, with a reason that says the guard
+table or the guard didn't load and what to do. The host's hook covers those calls even
+when nothing loaded. A host with no window, where nobody watches, refuses a call those
+guards cover when a judge doesn't answer in time, or when the host itself can't answer;
+a host with a window follows each guard's `on_error`, as before.
+
 Until the endpoint has sent a session its first table, Claude Code's runner can't ask any
 guard, so it refuses at once what those guards could have refused, and says the guard table
 didn't load and what to do:

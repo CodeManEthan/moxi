@@ -98,7 +98,7 @@ class PathClient(FakeClient):
         return result
 
 
-def host(turns_env, *, guards=None, registry=None, client=PathClient):
+def host(turns_env, *, guards=None, registry=None, client=PathClient, before_open=None):
     harness = None
     made = []
 
@@ -111,7 +111,10 @@ def host(turns_env, *, guards=None, registry=None, client=PathClient):
                            client_factory=clients, app_server_factory=ArgvAppServer,
                            guards=guards)
     endpoint = Endpoint(harness, session_id=None,
-                        registry=registry or listeners.Registry()).open()
+                        registry=registry or listeners.Registry())
+    if before_open is not None:
+        before_open(harness)
+    endpoint.open()
     harness.start()
     return endpoint, harness, made[0]
 
@@ -593,6 +596,117 @@ def test_the_refuse_table_holds_only_the_guards_that_declared_deny(turns_env):
         assert "--refuse-unanswered" not in registered_ping(harness)
     finally:
         end_endpoint(endpoint)
+
+
+# -- stand-ins and the windowless host's refuse rule ---------------------------------------
+
+def refuse_rows(harness) -> list[dict]:
+    words = registered_ping(harness)
+    if "--refuse-unanswered" not in words:
+        return []
+    return json.loads(words[words.index("--refuse-unanswered") + 1])
+
+
+SPAWN = {"task_name": "t", "fork_turns": "all", "message": "gAAAA-sealed"}
+
+
+def test_a_host_whose_config_doesnt_read_refuses_by_the_record_with_a_hook(
+        monkeypatch, turns_env):
+    from moxi_turns.guards import seen
+
+    # The endpoint read the config at its start; it breaks before the host loads guards.
+    # A host that looks up codex.program then refuses to start, so this one is handed its
+    # program, as a ready's reload would find the config broken.
+    def break_config(harness):
+        harness.binary = "codex"
+        write_config(turns_env, "[guards\n")
+    endpoint, harness, _ = host(turns_env, before_open=break_config)
+    try:
+        assert harness.guards.config_ok is False
+        assert [e.id for e in harness.guards.entries] == [
+            "stand-in:removal", "stand-in:no_nested_agents"]
+        [group] = _registered(harness)["groups"]["PreToolUse"]
+        assert group["matcher"] == "Bash|spawn_agent|collaborationspawn_agent"
+        out = ping(monkeypatch, harness, "PreToolUse",
+                   pre("Bash", {"command": "rm -rf build"}))
+        assert denied(out) == seen.STAND_IN_REASONS["removal"]
+        for tool in ("collaborationspawn_agent", "spawn_agent"):
+            out = ping(monkeypatch, harness, "PreToolUse", pre(tool, SPAWN, agent_id="sub-1"))
+            assert denied(out) == seen.STAND_IN_REASONS["no_nested_agents"], tool
+            assert ping(monkeypatch, harness, "PreToolUse", pre(tool, SPAWN)) is None, tool
+        assert ping(monkeypatch, harness, "PreToolUse", pre("Bash", {"command": "ls"})) is None
+        # No window: a dead host refuses what the stand-ins cover.
+        rows = refuse_rows(harness)
+        assert [r["calls"] for r in rows] == [["Bash"],
+                                              ["spawn_agent", "collaborationspawn_agent"]]
+        table = json.dumps(rows)
+        assert codex_hooks.refuses(table, pre("Bash", {"command": "rm x"}))
+        assert codex_hooks.refuses(table, pre("collaborationspawn_agent", SPAWN,
+                                              agent_id="sub-1"))
+        assert not codex_hooks.refuses(table, pre("Bash", {"command": "ls"}))
+        # The config didn't read, so the record was not written.
+        assert seen.read_record() is None
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_windowless_host_carries_the_three_at_deny_in_its_refuse_rule(turns_env):
+    write_config(turns_env, '[guards]\nremoval = true\nrun = ["turns.no-nested-agents"]\n')
+    endpoint, harness, _ = host(turns_env)
+    try:
+        assert harness.guards.watched is False
+        by = {e.id: e.on_error for e in harness.guards.entries}
+        assert by == {"turns.removal": "deny", "turns.no-nested-agents": "deny"}
+        assert [r["calls"] for r in refuse_rows(harness)] == [
+            ["Bash"], ["spawn_agent", "collaborationspawn_agent"]]
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_config_that_breaks_after_launch_falls_back_to_stand_ins_the_matcher_names(
+        monkeypatch, turns_env):
+    from moxi_turns.guards import seen
+
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    endpoint, harness, _ = host(turns_env)
+    try:
+        [group] = _registered(harness)["groups"]["PreToolUse"]
+        assert group["matcher"] == "Bash"
+        write_config(turns_env, "[guards\n")
+        harness.guards_ready()
+        assert [e.id for e in harness.guards.entries] == ["stand-in:removal"]
+        out = ping(monkeypatch, harness, "PreToolUse",
+                   pre("Bash", {"command": "rm -rf build"}))
+        assert denied(out) == seen.STAND_IN_REASONS["removal"]
+    finally:
+        end_endpoint(endpoint)
+
+
+def windowed_host(turns_env, *, config=None):
+    harness = CodexHarness(turns_env, window=True, ping=["/env/bin/moxi-turns-ping"],
+                           client_factory=lambda **kw: PathClient(harness, **kw),
+                           app_server_factory=ArgvAppServer)
+    endpoint = Endpoint(harness, session_id=None, registry=listeners.Registry())
+    if config is not None:
+        harness.binary = "codex"
+        write_config(turns_env, config)
+    endpoint.prepare()                    # attaches: the launch's hooks, no window yet
+    return endpoint, harness
+
+
+def test_a_windowed_host_keeps_today_s_refuse_rule_and_still_holds_the_stand_ins(
+        turns_env):
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    endpoint, harness = windowed_host(turns_env)
+    assert harness.guards.watched is True
+    assert {e.id: e.on_error for e in harness.guards.entries} == {"turns.removal": "allow"}
+    assert refuse_rows(harness) == []
+
+    endpoint, harness = windowed_host(turns_env, config="[guards\n")
+    assert [e.id for e in harness.guards.entries] == ["stand-in:removal"]
+    [group] = _registered(harness)["groups"]["PreToolUse"]
+    assert group["matcher"] == "Bash"
+    assert refuse_rows(harness) == []
 
 
 def test_a_dead_host_refuses_a_call_a_deny_guard_covers_and_passes_the_rest(

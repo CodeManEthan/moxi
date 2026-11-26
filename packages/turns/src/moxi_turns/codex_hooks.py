@@ -28,9 +28,10 @@ carries no origin and no delivery, so a delivery whose text Codex changed never 
 the person's. The host also says whether the prompt opens its turn: the first prompt
 naming a turn opens it, a later one naming the same turn joins it.
 
-The tool hooks. ``PreToolUse`` is in the launch's hook list only when a guard that is on
-covers Codex, with a ``matcher`` built from every such guard's Codex patterns
-(``matcher``), so Codex starts the ping only for those tools; ``PostToolUse`` only when an
+The tool hooks. ``PreToolUse`` is in the launch's hook list only when the host's table
+covers Codex (a guard that is on, or a stand-in of one that didn't load), with a
+``matcher`` built from every such entry's Codex patterns (``matcher``), so Codex starts
+the ping only for those tools; ``PostToolUse`` only when an
 installed listener row names ``after-tool``, for every tool. Both lists are fixed for the
 launch: a guard turned on later covers Codex calls from the next launch on, and one
 turned off stops at the next ``ready``. The ping forwards the tool's name, input and
@@ -42,7 +43,9 @@ so parallel subagents' calls are judged together.
 
 A guard that declared ``on_error = "deny"`` holds when the host can't answer. The
 ``PreToolUse`` command carries ``--refuse-unanswered``, the cover rule (patterns, ``who``,
-``match``) of every such guard at launch, fixed for the launch like the matcher. A ping
+``match``) of every entry the host hands ``refuse_table`` at launch, fixed for the launch
+like the matcher: a host with no window hands it the removal, no-nested-agents and
+ask-step entries (``on_error = "deny"`` there) and the stand-ins too. A ping
 that gets no answer (no host, a host fault, or its wait passed) refuses the call when one
 of those rows covers it, by the rule the host matches with, and prints nothing otherwise,
 so the call runs. A call or a table it can't read refuses. A deny guard turned off later
