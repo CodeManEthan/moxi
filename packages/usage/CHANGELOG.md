@@ -8,10 +8,11 @@
   signed number of the same 64 bits, so reuse compares it as before.
 - On Windows the worker ceiling's path rule let no hand-off through: a path under a
   hand-off or work root was tested with `/` only. It reads paths by this system's rules
-  (on Windows `\` divides and case doesn't count). A directory or `git add --` path in
-  a Bash command may be written in Git Bash's drive form (`/c/Users/...`), which is read
-  as the drive path it names; it was resolved as a folder `c` on the current drive and
-  refused, so an agent on Git Bash was refused its own hand-off commit.
+  (on Windows `\` divides and case doesn't count). A directory, a `git add --` path or
+  a listed command's `<handoff>` path in a Bash command may be written in Git Bash's
+  drive form (`/c/Users/...`), which is read as the drive path it names; it was resolved
+  as a folder `c` on the current drive and refused, so an agent on Git Bash was refused
+  its own hand-off commit.
 - A `project-facts` component for the Projects page: each project's cost today on its
   row, the opened project's `Cost` row (today, 7 days, 30 days) linking to Usage, and
   each folder in no project with its 7-day cost. Usage takes the address

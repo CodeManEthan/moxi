@@ -56,9 +56,9 @@ inside its root both as the shell or git reads it (as typed, joined to its base,
 `..` taken off lexically) and fully resolved (the real path of the path as typed and of
 that lexical form). If any reading falls outside, the call is refused. `cd` and git's
 pathspecs read `..` lexically, while `git -C` and the file tools follow links, so a path
-must pass both readings. On Windows a `<dir>` or `add --` path in Git Bash's drive form
-(`/c/Users/...`) is read as the drive path it names (`C:/Users/...`), as Git Bash and the
-git it starts read it; a backslash outside quotes is still refused by the lexer.
+must pass both readings. On Windows a `<dir>`, an `add --` path or a `<handoff>` word's
+path in Git Bash's drive form (`/c/Users/...`) is read as the drive path it names
+(`C:/Users/...`), as Git Bash and the programs it starts read it; a backslash outside quotes is still refused by the lexer.
 
 **The lexer.** The shell text is read by turns' shell reader (`read_shell`), and `lex`
 refuses every control operator but the one `&&` after `cd <dir>`, every redirection, `$`
@@ -530,7 +530,7 @@ def _bash(command: object, cwd: object, work_roots: object, commands: object,
 
     def is_handoff(word: str) -> bool:
         try:
-            _handoff_file(word, runs_in, handoff_roots)
+            _handoff_file(_drive_form(word), runs_in, handoff_roots)
         except Refused:
             return False
         return True

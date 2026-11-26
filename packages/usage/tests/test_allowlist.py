@@ -612,6 +612,15 @@ def test_a_hand_off_through_git_bash_may_spell_its_paths_in_the_drive_form(tmp_p
     assert bash(f"git -C {msys(repo)} add -- {msys(repo / 'notes' / 'h.md')}") == (True, "")
     ok, reason = bash(f"cd {msys(tmp_path)} && git status --short")
     assert not ok and "outside the working directory and every work root" in reason
+    relaunch = ("moxi launcher relaunch --self --handoff "
+                + msys(repo / "notes" / "h.md"))
+    assert allowed("Bash", {"command": relaunch}, str(cwd), handoff_roots=[str(repo)],
+                   work_roots=[str(work)], commands=(RELAUNCH,),
+                   home=str(tmp_path / "home")) == (True, "")
+    outside = "moxi launcher relaunch --self --handoff " + msys(tmp_path / "h.md")
+    assert not allowed("Bash", {"command": outside}, str(cwd), handoff_roots=[str(repo)],
+                       work_roots=[str(work)], commands=(RELAUNCH,),
+                       home=str(tmp_path / "home"))[0]
 
 
 #: A command whose last word is a hand-off file's path.
