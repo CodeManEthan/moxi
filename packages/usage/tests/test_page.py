@@ -359,16 +359,17 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_4_and_no_other():
+def test_usage_offers_interfaces_1_2_3_and_5_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4}
-    for interface in (1, 2, 3, 4):
+    assert module.INTERFACES == {1, 2, 3, 5}
+    for interface in (1, 2, 3, 5):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=5).ok
-    # what interface 4 adds is there to call: the page's reads of a window and a session
+    for interface in (4, 6):
+        assert not modules.load("usage", interface=interface).ok
+    # what interface 5 adds is there to call: the page's reads of a window and a session
     assert callable(api.readings) and callable(api.per_percent) and callable(api.periods)
     # what interface 3 adds is there to call: the stop's stamps and the multiple form
     assert (api.STOP_AT_ENV, api.STOP_HANDOFFS_ENV) == ("MOXI_USAGE_STOP_AT",

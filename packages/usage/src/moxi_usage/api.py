@@ -1,4 +1,5 @@
-"""usage's interfaces 1 to 4, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1, 2, 3 and 5, the module other Moxi modules import
+(`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -6,9 +7,9 @@ limits row. The names are the same under both; a caller that reads one of the fo
 usage with `interface=2`, so an older usage refuses it and does not answer without them.
 Interface 3 is interface 2 plus the stop, marked below: the names of its two stamps,
 `cost_multiple`, and `threshold` at a multiple `<k>x`. A caller that stamps a stop loads
-usage with `interface=3`. Interface 4 is interface 3 plus the reads usage's page makes of
-a window and a session, marked below: `readings`, `per_percent` and `periods`. A caller that reads one loads usage with
-`interface=4`.
+usage with `interface=3`. Interface 5 is interface 3 plus the reads usage's page makes of
+a window and a session, marked below: `readings`, `per_percent` and `periods`; usage
+offers no interface 4. A caller that reads one loads usage with `interface=5`.
 
 Model facts (`moxi_usage.models`):
 
@@ -34,7 +35,7 @@ Limits (`moxi_usage.limits`):
   `limits.codex_pull_after_s` is refreshed through turns when turns is installed. Returns
   `Limits`, whose `pull` says what the pull did. What a reading did not say, and every
   fact of a window with no reading, is `UNKNOWN`; the state's reason says which.
-* Under interface 4, `readings(harness, limit_id, minutes, *, now=None, env=None)`: one
+* Under interface 5, `readings(harness, limit_id, minutes, *, now=None, env=None)`: one
   window's current period, picked as `limits()` picks its row, from the readings store
   as it is (nothing is created, pruned or pulled), as `Readings`: the newest reading's
   percent and time, the period's readings, when the window reached the newest percent,
@@ -47,7 +48,7 @@ Limits (`moxi_usage.limits`):
 
 Spend against a window (`moxi_usage.spend`):
 
-* Under interface 4, `per_percent(harness, limit_id, minutes, *, now=None, env=None)`:
+* Under interface 5, `per_percent(harness, limit_id, minutes, *, now=None, env=None)`:
   what a point of one window cost on this machine, as `PerPercent`: the window so far
   over its newest percent (`typical`), the climbs (from a reading to the next at least 3
   points higher, with what the requests between them spent), the lowest and highest
@@ -56,7 +57,7 @@ Spend against a window (`moxi_usage.spend`):
   harness's main limit, and with an index to read; elsewhere every figure is None and the
   reasons say why. The plan's percent counts the whole account and the index this
   machine alone, and the answer says so. None where `readings` answers None.
-* Under interface 4, `periods(harness, limit_id, minutes, *, count=13, now=None,
+* Under interface 5, `periods(harness, limit_id, minutes, *, count=13, now=None,
   env=None)`: the last `count` (1 to 53) periods of one window, the current first, cut at
   its start and stepped back by its duration, as `Periods`: each harness's cost, output
   and requests in each period, whole and up to the same elapsed point as the current
