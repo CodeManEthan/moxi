@@ -85,6 +85,9 @@
   ones, and lets every other call run. `moxi_turns.opencode_plugin.write_settings`
   writes the `moxi-turns-guards.json` beside it that names the ping and the record.
   turns doesn't place it in OpenCode.
+- The after-tool event carries `deadline`: the `time.monotonic()` time by which its
+  rows' answers must be back, the ask's arrival plus `after_tool.wait_ms`. A listener may
+  read it to send only what will arrive in time; one that doesn't is unchanged.
 
 ## 0.2.9 (unreleased)
 

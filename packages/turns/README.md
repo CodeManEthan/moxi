@@ -252,7 +252,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
 - `guards.max_wait_ms`: the most any guard may take on one tool call, in milliseconds.
   Default 3000.
 - `after_tool.wait_ms`: how long the after-tool listeners may take on one tool call,
-  together, in milliseconds. Default 300.
+  together, in milliseconds. Default 300. An answer later than that is dropped whole; the
+  event each listener gets says when that is (`deadline`, a `time.monotonic()` time), so
+  a listener can hold back what it would lose.
 - `prompt.own_origins`: the prompt origins that count as yours, which question mode and
   every prompt listener read (a `prompt` event's `own`). Default `["composer", "bridge"]`:
   `composer` is a prompt typed at this terminal, `bridge` one sent from the Claude apps
