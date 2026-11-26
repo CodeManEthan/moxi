@@ -2,6 +2,9 @@
 
 ## 0.2.9 (unreleased)
 
+- `start.order`'s default gains `fleet` last: `["launcher", "comms", "notes", "memory",
+  "fleet"]`. fleet's start row answers only a fleet lead's session, and an entry with
+  nothing to say takes no start room, so no other session's start context changes.
 - An entry on the start list with nothing to say takes no start room: `share_out` splits
   `start.limit_chars` equally over the entries that answered, as if a silent entry weren't
   on the list, so a start row that answers only in some sessions costs the others no room.
