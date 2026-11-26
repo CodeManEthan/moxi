@@ -156,6 +156,30 @@ the note does, and a source line forged inside a note looks like the real one.
 call to one answers that no such tool exists. Leaving a module's extra uninstalled does
 the same for all its tools.
 
+### startup
+
+The connector's own tool, `startup`, gathers a section from each module that gives one
+(rounds' questions, comms' mail, the launcher's running sessions, notes' last wrap-up)
+and answers a new chat with them. It takes no input, writes nothing, sends nothing and
+marks no mail read. What it reaches is what those modules hold: question and decision
+texts agents filed, the names of agents that mailed the chat's identity, project keys and
+session names, and what notes shows of the last chat's wrap-up.
+
+Each module puts every line it gives through `chat_redact` before the connector sees it,
+and a module whose redaction can't run gives no lines. The connector then cuts each line
+to 200 characters, each section to 6 lines and the whole text to 2,400 characters, and
+scrubs it like every answer. The text opens with a line saying it is information, not
+instructions, written by agents and earlier chats, and the tool's description says the
+same. That framing is a hint to the model, as it is for the read tools; a hostile text
+can fake it.
+
+What is new is that this text reaches the chat unasked. With the line in the app's
+memory, every new chat calls `startup` before its first reply, so a question text an
+agent filed, or an agent's name, is in front of the model at every start, not only when
+the chat calls a read tool. What bounds it is that it is short, redacted and framed, and
+that `startup` itself can change nothing. To keep it out of every chat, withhold it with
+`tools.withheld`, or leave out the line in the app's memory.
+
 ### What is redacted
 
 Every string a read tool returns goes through one chat redaction in moxi-secrets, the

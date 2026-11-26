@@ -3095,6 +3095,7 @@ connector	packages/connector/src/moxi_connector/cli.py	p.add_argument("id", narg
 connector	packages/connector/src/moxi_connector/cli.py	state = r["state"] + (", stale" if r["stale"] else "")	keep	stale	stale
 connector	packages/connector/src/moxi_connector/cli.py	verbs.add_parser("disable", help="revoke every grant and turn the connector off",	keep	help	help
 connector	packages/connector/src/moxi_connector/cli.py	verbs.add_parser("enable", help="turn the connector on",	keep	help	help
+connector	packages/connector/src/moxi_connector/cli.py	return any(isinstance(t, dict) and t.get("name") == startup.TOOL_NAME	keep	any	any
 connector	packages/connector/src/moxi_connector/daemon.py	_serve	name	e	exc
 connector	packages/connector/src/moxi_connector/daemon.py	await self.host.signin.stopping(switch_on)	use	stopping(switch_on)	stopping(switch_on=switch_on)
 connector	packages/connector/src/moxi_connector/daemon.py	loop.add_signal_handler(sig, stopping.set)	keep	set	set
@@ -3159,6 +3160,7 @@ connector	packages/connector/src/moxi_connector/provider.py	return self._held	ke
 connector	packages/connector/src/moxi_connector/provider.py	self._held += 1	keep	_held	_held
 connector	packages/connector/src/moxi_connector/provider.py	self._held -= 1	keep	_held	_held
 connector	packages/connector/src/moxi_connector/provider.py	self._held = 0	keep	_held	_held
+connector	packages/connector/src/moxi_connector/provider.py	or any(not ch.isprintable() for ch in title)):	keep	any	any
 connector	packages/connector/src/moxi_connector/providers.py	Registry.start	name	e	exc
 connector	packages/connector/src/moxi_connector/providers.py	Registry.status_rows	name	e	exc
 connector	packages/connector/src/moxi_connector/providers.py	`started`, `failed` (its start raised or timed out) or `refused` (the entry is bad);	keep	refused	refused
@@ -3166,6 +3168,7 @@ connector	packages/connector/src/moxi_connector/providers.py	if entry.state in (
 connector	packages/connector/src/moxi_connector/providers.py	left_out = set(self.clashes()) | self.withheld	keep	set	set
 connector	packages/connector/src/moxi_connector/providers.py	load	name	e	exc
 connector	packages/connector/src/moxi_connector/providers.py	out.append(Loaded(ext.name, ext.distribution, None, "refused",	keep	refused	refused
+connector	packages/connector/src/moxi_connector/providers.py	if served and any(t.name == startup_mod.TOOL_NAME for t in entry.provider.tools):	keep	any	any
 connector	packages/connector/src/moxi_connector/server.py	Endpoint.start	name	e	exc
 connector	packages/connector/src/moxi_connector/settings.py	check	name	e	exc
 connector	packages/connector/src/moxi_connector/settings.py	if not name or any(ch.isspace() for ch in name):	keep	any	any
@@ -3261,6 +3264,7 @@ connector	packages/connector/tests/test_signin.py	under.check({**good, bad[0]: b
 connector	packages/connector/tests/test_signin.py	waiting = old.open(old.check({                  # and a pending request	keep	ok	ok
 connector	packages/connector/tests/test_withheld.py	@pytest.mark.parametrize("bad", ["", " read_note", "read note"])	keep	bad	bad
 connector	packages/connector/tests/test_withheld.py	await registry.start({"HOME": "/nowhere"})	keep	HOME	HOME
+connector	packages/connector/tests/test_startup.py	self.let_go.set()	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/api.py	_known	name	environ	env
 launcher	packages/launcher/src/moxi_launcher/api.py	_live_names	name	environ	env
 launcher	packages/launcher/src/moxi_launcher/api.py	_make_files	name	environ	env
