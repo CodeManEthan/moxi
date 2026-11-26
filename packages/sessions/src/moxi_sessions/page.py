@@ -54,7 +54,7 @@ The filters, each optional, are the same on `/api/list` and `/api/more`: `harnes
 number; `folder`, an absolute path a session's own record names (compared as written,
 but for the slashes at its end); `find`, text of 2 characters or more that a session's
 id starts with, or that the last segment of its folder or the row's `name` (the name
-typed for it in the harness) contains, without regard to case; never what was said in
+typed for it in the harness) contains, without regard to case; not what was said in
 it. `/api/folders` takes them all but `folder`. `folder`, `find` and `/api/folders` read
 the head of every session not read yet, once for the server's life; so does
 `/api/projects`, and no other request. `find` also reads the last turn of each Claude

@@ -247,7 +247,8 @@ stderr. A session whose subagents folder could not be listed has no subagent cou
 
 Filters: `harness`, `since` and `until` on the last change, `folder` (the folder the
 session's own record names, with or without a slash at its end) and `find` (the start of an id, or part of the folder's last
-segment). `sessions_more` answers the next rows of a group from the place an answer gave,
+segment or of the name typed for the session in Claude Code, in any case; not what was
+said in the session). `sessions_more` answers the next rows of a group from the place an answer gave,
 `sessions_newest` the same sessions as one run with no groups (what `moxi sessions list`
 prints), `session_dirs` the folders with how many sessions each holds, and
 `session_opened` one session's row with its last reply, the eight subagents that changed last and the
@@ -261,7 +262,8 @@ changed in the last hour or on one of the seven days it returns, whether a row s
 session or not. It reads the last turn of each session its rows show. Every Codex
 rollout's first line is read once, whatever its age, since that line says whether
 another thread spawned it. Asking by `folder` or `find`, or for the folders, reads every
-session's first lines once. What was read is kept in the reading process's memory for as
+session's first lines once; `find` also reads the last turn of each Claude Code session
+its id and folder don't match, for the session's name, once until the file changes. What was read is kept in the reading process's memory for as
 long as it runs and read again only when a file changed; nothing is written to disk. So the page server answers from what it
 has read, and a module that calls `sessions_list` from another process pays its own first
 reads. The functions take no cache from their caller, and `recent_s` left out is the
@@ -480,7 +482,9 @@ one line. One-line rows are expected: on the machine this was built on, 50 of th
 rows of a week's sessions started in a terminal had a second line.
 
 Above the list, the find field takes a session id or the start of one, or part of a
-folder's name, from two characters on, and its matches replace the groups. Under it are
+folder's name or of the name the session was given in Claude Code (the one its row
+shows), in any case, from two characters on, and its matches replace the groups. It does
+not look through what was said in a session. Under it are
 three filters: Folder (the folders the sessions ran in, which you can narrow by typing),
 Harness (the harnesses that have sessions) and When (today, the last 7 or 30 days, or a
 range of days), and the count: `62 sessions`, or `15 of 62 sessions` once something
