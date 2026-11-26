@@ -300,8 +300,11 @@ def waiting(state: states.State) -> Iterator[tuple[str, Mapping]]:
     the sentence, where it came from, what it holds up, the recorded state, who asked it
     and when; then, each only when the question has it, what a parked one waits for,
     the options it offers now as `{"key", "text"}` in the order they were added, the
-    newest answer prepared for it as `prepared_data` gives it, and the record it was
-    moved here from with what it held up there.
+    newest answer prepared for it as `prepared_data` gives it, the record it was
+    moved here from with what it held up there, the mark that the operator answered it
+    (`answered`) or replied in a way that may answer it (`replied`), each as
+    `mark_data` gives it, and the pointers to the messages that put it to the operator
+    (`put`).
 
     A parked question's state is the recorded one. When it waits for a stage of its own
     round and that stage is finished, the body says `reached`; whether another round it
@@ -329,7 +332,21 @@ def waiting(state: states.State) -> Iterator[tuple[str, Mapping]]:
             body["moved_from"] = question.moved_from
         if question.held is not None:
             body["held"] = stored(question.held)
+        if question.answered is not None:
+            body["answered"] = mark_data(question.answered)
+        if question.replied is not None:
+            body["replied"] = mark_data(question.replied)
+        if question.put:
+            body["put"] = list(question.put)
         yield question.id, body
+
+
+def mark_data(mark: states.Mark) -> dict:
+    """A question's answered or replied mark as data: the pointer to the operator's
+    words (`record`), the words when no message carries them, who was `told` (None for
+    nobody), and who wrote the mark and when."""
+    return {"record": mark.record, "words": mark.words, "told": mark.told,
+            "by": mark.by, "at": mark.at}
 
 
 def listed(body: Mapping, *, on_closed: Callable[[str], bool] | None = None) -> str | None:
@@ -354,4 +371,4 @@ __all__ = ["asker",
            "finished_stages", "left_stages", "unrecorded", "stages_said", "is_closed",
            "reached", "current", "PreparedNow", "prepared_now", "prepared_data",
            "OTHER_OPTIONS", "prepared_lines", "shown_as", "called",
-           "waiting", "listed"]
+           "waiting", "mark_data", "listed"]

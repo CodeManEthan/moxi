@@ -4,13 +4,17 @@ back, telling a question's asker of its ruling, and the page's acts that do thes
 
 from __future__ import annotations
 
+import json
+import sqlite3
+
 import pytest
 from test_page_acts import (  # noqa: F401 -- the kit is a fixture
     PROJECT, ROUND, SAID, kit)
 from test_page_answers import (  # noqa: F401 -- the fixtures
     OTHER, Comms, comms, draft, events_of, rounds, send)
 
-from moxi_rounds import answering, asking, cli, marking, pageacts, questions, ruling
+from moxi_rounds import (answering, asking, cli, folders, index, marking, pageacts, paths,
+                         questions, ruling)
 from moxi_rounds.errors import BadArgument, Refused
 from moxi_rounds.pageacts import ANSWERED_BY, EACH, RECORDED, REFUSED, WORDS
 
@@ -185,6 +189,60 @@ def test_one_message_per_name_for_several_questions():
 
     assert told == {"a": "x", "b": "x", "c": "y"}
     assert [text for _m, _n, _to, text in sent.sent] == ["a,b", "c"]
+
+
+def _indexed(holder, item):
+    """The body the index keeps for `item` of `holder`."""
+    project, _sep, slug = holder.partition("/")
+    home = folders.home(project)
+    summary = index.read(home.project, home.rounds_dir, slug or None)
+    return next(one.body for one in summary.of(index.QUESTION) if one.id == item)
+
+
+def test_the_index_keeps_the_answered_mark_of_a_rounds_question(asked, comms):
+    answering.mark_answered(ROUND, "Q4", record=OPERATOR_SAID, by="comms", comms=comms,
+                            words="yes, signed")
+
+    kept = _indexed(ROUND, "Q4")["answered"]
+    assert (kept["record"], kept["words"], kept["told"], kept["by"]) == (
+        OPERATOR_SAID, "yes, signed", "asker-1", "comms")
+
+
+def test_the_index_keeps_the_replied_mark_of_a_lists_question(asked):
+    answering.write_marks(PROJECT, [{"id": "P2", "record": OPERATOR_SAID, "told": None}],
+                          answered=False, by="comms")
+
+    body = _indexed(PROJECT, "P2")
+    assert (body["replied"]["record"], body["replied"]["told"]) == (OPERATOR_SAID, None)
+    assert "answered" not in body
+
+
+def test_a_question_with_no_mark_has_none_in_the_index(asked):
+    assert not {"answered", "replied", "put"} & set(_indexed(ROUND, "Q4"))
+
+
+def test_a_ruling_takes_the_mark_out_of_the_index(asked, comms):
+    answering.mark_answered(ROUND, "Q4", record=OPERATOR_SAID, by="comms", comms=comms)
+
+    marking.reopen(ROUND, "Q4", by="asker-1")
+
+    assert "answered" not in _indexed(ROUND, "Q4")
+
+
+def test_a_row_made_before_the_marks_were_kept_reads_them_from_the_log(asked, comms):
+    answering.mark_answered(ROUND, "Q4", record=OPERATOR_SAID, by="comms", comms=comms)
+    conn = sqlite3.connect(paths.index_file())
+    with conn:
+        for item_id, body in conn.execute(
+                "SELECT id, body FROM items WHERE kind = 'question'").fetchall():
+            body = json.loads(body)
+            body.pop("answered", None)
+            conn.execute("UPDATE items SET body = ? WHERE id = ?",
+                         (json.dumps(body), item_id))
+        conn.execute("UPDATE logs SET derived = ?", (index.DERIVED - 1,))
+    conn.close()
+
+    assert _indexed(ROUND, "Q4")["answered"]["record"] == OPERATOR_SAID
 
 
 # -- taking the mark back --------------------------------------------------------------------

@@ -9,7 +9,8 @@ from test_page_acts import (  # noqa: F401 -- the kit is a fixture
     ENDED, PROJECT, ROUND, kit)
 from test_page_answers import OTHER, Comms, rounds  # noqa: F401 -- the fixtures
 
-from moxi_rounds import answering, asks, folders, log, questions, ruling, telling
+from moxi_rounds import (answering, asks, folders, index, log, questions, ruling,
+                         telling)
 
 SENDER = "asker-1"
 
@@ -45,20 +46,20 @@ def test_a_round_on_names_that_rounds_lacks_refuses_the_send(rounds):
     assert "no-such-round is not a round rounds has" in answer["refusal"]
 
 
-def test_the_senders_folder_finds_its_project(rounds, git_repo):
+def test_the_senders_own_dir_finds_its_project(rounds, git_repo):
     answer = asks.prepare(request(folder=str(git_repo.root), ask=["Is the export signed?"]))
 
     assert answer["refusal"] is None and answer["plan"]["target"] == PROJECT
 
 
-def test_a_folder_in_no_project_keeps_no_questions(rounds, tmp_path):
+def test_a_sender_dir_in_no_project_keeps_no_questions(rounds, tmp_path):
     answer = asks.prepare(request(folder=str(tmp_path / "elsewhere"), ask=["Is it?"]))
 
     assert answer == {"refusal": None, "uses_rounds": False, "block": "", "notes": [],
                       "plan": None}
 
 
-def test_no_on_and_no_folder_keeps_no_questions(rounds):
+def test_no_on_and_no_sender_dir_keeps_no_questions(rounds):
     assert asks.prepare(request(ask=["Is it?"]))["uses_rounds"] is False
 
 
@@ -154,6 +155,10 @@ def test_record_puts_each_ref_with_the_message(rounds):
     asks.record(plan, "4243")
 
     assert question(ROUND, "Q1").put == ("comms:4243",)
+    home = folders.home(PROJECT)
+    kept = index.read(home.project, home.rounds_dir, ROUND.partition("/")[2])
+    assert next(one.body["put"] for one in kept.of(index.QUESTION)
+                if one.id == "Q1") == ["comms:4243"]
 
 
 def test_a_record_that_fails_gives_the_command(rounds, monkeypatch):

@@ -10476,6 +10476,8 @@ rounds	packages/rounds/src/moxi_rounds/questions.py	reached	name	closed	on_close
 rounds	packages/rounds/src/moxi_rounds/questions.py	return any(event["type"] == "round.closed" for event in events)	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/questions.py	return f"{letter}{max(numbers, default=0) + 1}"	keep	default	default
 rounds	packages/rounds/src/moxi_rounds/questions.py	return set(old) <= set(new)	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/questions.py	words (`record`), the words when no message carries them, who was `told` (None for	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/questions.py	return {"record": mark.record, "words": mark.words, "told": mark.told,	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/queue_ci.py	if any(run.get("conclusion") == CANCELLED for run in runs):	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/queue_ci.py	return Local(argv, code, round(time.monotonic() - began, 1), str(self.local_log))	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/queue_ci.py	if any(run.get("conclusion") == CANCELLED for run in runs):	keep	any	any
@@ -18720,6 +18722,11 @@ rounds	packages/rounds/tests/test_answering.py	assert f"--record {found.answered
 rounds	packages/rounds/tests/test_answering.py	assert commands and not any("$" in line or "`" in line for line in commands)	keep	any	any
 rounds	packages/rounds/tests/test_answering.py	assert receipt["record"] == SAID	keep	record	record
 rounds	packages/rounds/tests/test_answering.py	assert receipt["record"].startswith(f"page:connector/{one.act}@")	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	assert (kept["record"], kept["words"], kept["told"], kept["by"]) == (	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	answering.write_marks(PROJECT, [{"id": "P2", "record": OPERATOR_SAID, "told": None}],	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	assert (body["replied"]["record"], body["replied"]["told"]) == (OPERATOR_SAID, None)	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	assert not {"answered", "replied", "put"} & set(_indexed(ROUND, "Q4"))	keep	set	set
+rounds	packages/rounds/tests/test_answering.py	assert _indexed(ROUND, "Q4")["answered"]["record"] == OPERATOR_SAID	keep	record	record
 rounds	packages/rounds/tests/test_asks.py	return {"sender": SENDER, "ask": [], "asks": [], "on": None, "folder": None, **more}	keep	folder	folder
 rounds	packages/rounds/tests/test_asks.py	assert found.answered.record == "comms:5002" and found.answered.told == SENDER	keep	record	record
 rounds	packages/rounds/tests/test_asks.py	assert found.answered is None and found.replied.record == "comms:5004"	keep	record	record

@@ -141,8 +141,8 @@ def _matched(sentence: str, found: Iterable[_Log]) -> str | None:
     return None
 
 
-def _target(on: str | None, folder: str | None, settings) -> tuple[str | None,
-                                                                  str | None]:
+def _target(on: str | None, sender_dir: str | None, settings) -> tuple[str | None,
+                                                                      str | None]:
     """The target and a refusal: `(name, None)` for a target that keeps questions,
     `(None, None)` for none, `(None, why)` for an `on` that can't be used."""
     if on:
@@ -161,10 +161,10 @@ def _target(on: str | None, folder: str | None, settings) -> tuple[str | None,
         if not Path(home.rounds_dir).is_dir():
             return None, f"{home.project} has no rounds folder, so it keeps no questions"
         return home.project, None
-    if not folder:
+    if not sender_dir:
         return None, None
     try:
-        project = folders.project_at(folder)
+        project = folders.project_at(sender_dir)
         if project is None:
             return None, None
         home = folders.home(project, settings)
