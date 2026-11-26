@@ -60,6 +60,7 @@ class Agents:
     entries: tuple = ()
     complete: bool = True
     at: float = NOW
+    judged: bool = True
 
 
 @dataclass(frozen=True)
@@ -265,6 +266,49 @@ def test_the_subagent_words_say_what_keep_warm_is(keep_warm, words):
     agents = Agents((Agent("a", "subagent", "running", final=False),))
     detail = judge(agents=agents, keep_warm=keep_warm).first.detail
     assert detail.endswith(words)
+
+
+@pytest.mark.parametrize("keep_warm", [True, False, None])
+def test_a_list_turns_could_not_judge_says_so_and_never_blames_keep_warm(keep_warm):
+    agents = Agents((Agent("a", "subagent", "waiting", final=False, description="probe"),
+                     Agent("b", "subagent", "running", final=False)), judged=False)
+    reading = judge(agents=agents, keep_warm=keep_warm)
+    hold = reading.first
+    assert (hold.word, hold.case) == ("subagents", quiet.UNJUDGED)
+    assert hold.detail == (
+        '2 listed as working: "probe" (subagent, waiting); "b" (subagent, running). turns '
+        "could not judge whether the 1 waiting subagent is stale (its endpoint knows no "
+        "transcript for the session), so they count as working, and trying again won't "
+        "change that")
+    assert "keep-warm" not in hold.detail
+
+
+def test_an_unjudged_mark_with_no_unjudged_entry_keeps_the_usual_words():
+    agents = Agents((Agent("b", "subagent", "running", final=False),), judged=False)
+    hold = judge(agents=agents, keep_warm=True).first
+    assert hold.case is None and hold.detail.endswith("keep-warm should have kept it warm")
+
+
+def test_a_list_read_in_part_holds_with_its_own_case():
+    hold = judge(agents=Agents(complete=False)).first
+    assert (hold.word, hold.case) == ("subagents", quiet.INCOMPLETE)
+
+
+def test_an_entry_turns_judged_stale_holds_nothing_and_is_named_as_passed():
+    stale = Agent("a", "subagent", "idle", final=False, description="probe",
+                  last_write_at=NOW - 7200)
+    idle = Agent("b", "subagent", "idle", final=False)     # idle by Claude: never judged
+    reading = judge(agents=Agents((stale, idle)))
+    assert reading.quiet and reading.passed_stale == [stale]
+    assert quiet.passed_detail(stale) == {"id": "a", "description": "probe",
+                                          "last_write_at": quiet._utc(NOW - 7200),
+                                          "why": "judged stale by turns"}
+
+
+def test_an_agents_value_from_an_older_turns_reads_judged():
+    from types import SimpleNamespace
+
+    assert quiet.judged(SimpleNamespace(entries=(), complete=True)) is True
 
 
 @pytest.mark.parametrize("seconds, words", [(0, "0 s"), (119, "119 s"), (120, "2 min"),
@@ -519,7 +563,7 @@ def test_the_fields_the_read_uses_are_turns_and_slots_own():
     assert {"turn_number", "turn_open", "turn", "draft", "stale"} <= names[results.Facts]
     assert {"opening", "command", "started_at"} <= names[results.OpenTurn]
     assert {"kind", "state", "final", "description", "last_write_at"} <= names[results.Agent]
-    assert {"entries", "complete"} <= names[results.Agents]
+    assert {"entries", "complete", "judged"} <= names[results.Agents]
     assert {"turn_number", "deliveries", "command"} <= names[results.TurnStarted]
     assert {"turn_number"} <= names[results.TurnEnded]
     assert {"reason"} <= names[results.Gone]

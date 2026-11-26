@@ -64,9 +64,13 @@ handoff written since the session began, checked as a self arm's is but against 
 target's launch and session; with neither it is refused `handoff`. The quiet read must
 pass now, or the call ends `held` (exit 75) with nothing written; its words name each
 live subagent (`quiet.agents_words`), and say whether keep-warm is on for the session.
-A call held only by Claude subagents listed `waiting`, on a session whose turns endpoint
-doesn't judge them (`stale-agents`), is refused `old-endpoint` instead, since trying
-again won't help. The run records the cache kind the call read (`first.CACHE_EVENT`),
+A call held only by Claude subagents listed `waiting` that turns did not judge is refused
+instead, since trying again won't help: `old-endpoint` when the session's turns endpoint
+doesn't offer the judgment (`stale-agents`), `unjudged` when it offers it but could not
+run it on this list (`Agents.judged` false). An entry turns judged stale reads `idle` and
+holds nothing: the call goes past it with no flag, and the run records each one it went
+past as a `passed-stale` event (`quiet.passed_detail`), which `--status` lists; a self
+run's job records the ones its wait went past the same way. The run records the cache kind the call read (`first.CACHE_EVENT`),
 which the first turn's words come from. The call then follows the run for
 `relaunch.follow_s` and prints its outcome; past that it exits 75 naming `--status`. A relaunch that came back says the identity, the slot, the
 new session, the posture, the model and whether comms has bound the name within 60 s, or
@@ -493,6 +497,8 @@ def call_director(which: str, *, handoff: str | None = None, dry_run: bool = Fal
                 gone=lambda j: job.gone(j, slots_api=api), run_id=run_id)
             store.add_run_event(c, run.run_id, first.CACHE_EVENT,
                                 {"kind": getattr(cached, "kind", None)})
+            for entry in reading.passed_stale:
+                store.add_run_event(c, run.run_id, PASSED_STALE, quiet.passed_detail(entry))
             failed = start_job(c, run, "relaunch", api, env)
             if failed is not None:
                 return failed
@@ -606,14 +612,18 @@ def not_warm(row: store.LaunchRow, session_id: str, cache: Any) -> Any | None:
 
 #: The turns capability of an endpoint that judges which `waiting` subagents are stale.
 STALE_AGENTS = "stale-agents"
+#: The run event naming an entry turns judged stale that the relaunch went past.
+PASSED_STALE = "passed-stale"
 
 
 def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None:
-    """Refuse `old-endpoint` a call held first by subagents that are all Claude subagents
-    listed `waiting`, on a session whose turns endpoint doesn't judge them
-    (`STALE_AGENTS`): it can't tell a stale one from a working one, so trying again won't
-    help. Only a list read whole counts; one read in part keeps the held words, since the
-    next read may pass. The launcher judges no entry itself."""
+    """Refuse a call held first by subagents that are all Claude subagents listed
+    `waiting` that turns did not judge: `old-endpoint` on a session whose turns endpoint
+    doesn't offer the judgment (`STALE_AGENTS`), `unjudged` on one whose endpoint offers it
+    but could not run it on this list (`quiet.judged`). Either way it can't tell a stale
+    one from a working one, so trying again won't help. Only a list read whole counts; one
+    read in part keeps the held words, since the next read may pass. The launcher judges
+    no entry itself."""
     hold = reading.first
     if (hold is None or hold.word != "subagents" or reading.agents is None
             or not reading.agents.complete):
@@ -625,8 +635,16 @@ def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None
         judges = STALE_AGENTS in session.capabilities
     except Exception:  # noqa: BLE001  (capabilities not read: the held words stand)
         return
+    count = f"{len(live)} waiting subagent{'s' if len(live) != 1 else ''}"
     if judges:
-        return
+        if hold.case != quiet.UNJUDGED:
+            return
+        raise Refused("unjudged",
+                      f"session {session_id}'s turns endpoint could not judge its {count} "
+                      "(it knows no transcript for the session), so it can't tell a stale "
+                      "one from a working one, and trying again won't change that",
+                      "send this to the launcher's owner; don't wake the session or ask "
+                      "anyone to")
     raise Refused("old-endpoint",
                   f"session {session_id}'s turns endpoint started before the stale-subagent "
                   f"judgment was installed, so it can't tell its {len(live)} waiting "

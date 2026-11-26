@@ -31,18 +31,18 @@ def me() -> str:
 
 
 def agent(kind="subagent", state="running", *, final=False, description=None,
-          last_write_at=None):
-    return SimpleNamespace(id="a1", kind=kind, state=state, final=final,
+          last_write_at=None, agent_id="a1"):
+    return SimpleNamespace(id=agent_id, kind=kind, state=state, final=final,
                            description=description, last_write_at=last_write_at)
 
 
 class FakeSession:
     def __init__(self, *, session_id=SID, capabilities=("exit",), turn_open=False,
-                 number=4, agents=(), complete=True):
+                 number=4, agents=(), complete=True, judged=True):
         self.session_id, self.endpoint_pid, self.pid = session_id, os.getpid(), os.getppid()
         self.capabilities = frozenset(capabilities)
         self.turn_open, self.number = turn_open, number
-        self.entries, self.complete = list(agents), complete
+        self.entries, self.complete, self.judged = list(agents), complete, judged
         self.closed = 0
 
     def facts(self):
@@ -50,7 +50,8 @@ class FakeSession:
                                draft=False, stale=False)
 
     def agents(self):
-        return SimpleNamespace(complete=self.complete, entries=self.entries)
+        return SimpleNamespace(complete=self.complete, entries=self.entries,
+                               judged=self.judged)
 
     def close(self):
         self.closed += 1
@@ -1296,6 +1297,63 @@ def test_an_endpoint_that_does_not_judge_held_by_waiting_subagents_is_refused(
         "message so it can stop them and relaunch itself; a relaunch then starts its new "
         "session on an endpoint that judges")
     nothing_written(conn, slots_api)
+
+
+@pytest.mark.parametrize("entries", [
+    [agent(state="waiting")],
+    [agent(state="waiting"), agent(state="waiting", agent_id="a2"), agent(kind="shell")],
+])
+def test_a_judging_endpoint_that_could_not_judge_its_waiting_subagents_is_refused(
+        conn, entries):
+    slots_api = FakeSlots()
+    with pytest.raises(relaunch.Refused) as caught:
+        call(conn, session=judging(agents=entries, judged=False), slots_api=slots_api)
+    refused = caught.value
+    count = sum(1 for a in entries if a.kind == "subagent")
+    assert refused.code == "unjudged" and refused.exit_code == 3
+    assert refused.problem == (
+        f"session {SID}'s turns endpoint could not judge its {count} waiting subagent"
+        f"{'s' if count != 1 else ''} (it knows no transcript for the session), so it "
+        "can't tell a stale one from a working one, and trying again won't change that")
+    assert "send this to the launcher's owner" in refused.hint
+    assert "keep-warm" not in refused.problem + refused.hint
+    nothing_written(conn, slots_api)
+
+
+def test_an_unjudged_list_beside_a_running_subagent_holds_with_honest_words(tmp_path):
+    conn = store.connect(tmp_path / "warm.db")
+    try:
+        launched(conn, keep_warm="on")
+        session = judging(agents=[agent(state="waiting"),
+                                  agent(state="running", agent_id="a2")], judged=False)
+        result = call(conn, session=session)
+        assert result.exit_code == 75 and result.data["word"] == "subagents"
+        assert "turns could not judge whether the 1 waiting subagent is stale" \
+            in result.data["detail"]
+        assert "keep-warm" not in result.lines[0]
+    finally:
+        conn.close()
+
+
+def passed(conn, run):
+    return [e.detail for e in store.run_events(conn, run.run_id)
+            if e.kind == relaunch.PASSED_STALE]
+
+
+def test_a_subagent_turns_judged_stale_is_passed_with_no_flag_and_recorded(conn):
+    wrote = datetime.now(timezone.utc).timestamp() - 2 * 3600
+    session = judging(agents=[agent(state="idle", description="probe", last_write_at=wrote),
+                              agent(state="idle", agent_id="a2"),
+                              agent(kind="shell", state="running", agent_id="b1")])
+    result = call(conn, session=session, follow=False)
+    assert result.exit_code == 0 and result.data["outcome"] == "started"
+    [run] = runs(conn)
+    assert passed(conn, run) == [{"id": "a1", "description": "probe",
+                                  "last_write_at": relaunch.quiet._utc(wrote),
+                                  "why": "judged stale by turns"}]
+    shown = relaunch.status(run.run_id, conn=conn, slots_api=FakeSlots())
+    assert any("passed-stale id a1, description probe" in line
+               and "why judged stale by turns" in line for line in shown.lines)
 
 
 def test_a_list_read_in_part_of_waiting_subagents_is_held_not_refused(conn):
