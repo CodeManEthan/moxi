@@ -111,6 +111,9 @@ TYPES = _types(
     # answer this one: its `id`, the pointer to the reply (`record`) and who was
     # `told` to pair it. The question stays in the operator's list.
     EventType("question.replied", ("id", "record", "told"), required=("id", "record")),
+    # A message put a question already recorded to the user: the question's `id` and
+    # the pointer to the message (`record`). The question changes in no other way.
+    EventType("question.put", ("id", "record"), required=("id", "record")),
     # A stage joined the plan: its id, the repo and branch it builds on or the child
     # round it stands for, the stages it comes after, and its slices.
     EventType("stage.declared",

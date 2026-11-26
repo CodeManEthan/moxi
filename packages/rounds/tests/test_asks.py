@@ -1,0 +1,213 @@
+"""rounds' member of comms' `moxi.comms.asks`: the target a send's questions go to, the
+refs and sentences checked before the post, the block, what is recorded after it, and the
+marks a person's reply leaves."""
+
+from __future__ import annotations
+
+import pytest
+from test_page_acts import (  # noqa: F401 -- the kit is a fixture
+    ENDED, PROJECT, ROUND, kit)
+from test_page_answers import OTHER, Comms, rounds  # noqa: F401 -- the fixtures
+
+from moxi_rounds import answering, asks, folders, log, questions, ruling, telling
+
+SENDER = "asker-1"
+
+
+def request(**more) -> dict:
+    return {"sender": SENDER, "ask": [], "asks": [], "on": None, "folder": None, **more}
+
+
+def question(holder, item):
+    _name, held, _lead = answering.read(holder, None)
+    return questions.find(held, item)
+
+
+@pytest.fixture
+def told(monkeypatch):
+    comms = Comms()
+    monkeypatch.setattr(telling, "comms_api", lambda: comms)
+    return comms
+
+
+# -- the target ------------------------------------------------------------------------------
+
+def test_a_send_that_names_no_question_says_whether_the_target_keeps_them(rounds):
+    answer = asks.prepare(request(on=ROUND))
+
+    assert answer["refusal"] is None and answer["uses_rounds"] is True
+    assert answer["block"] == ""
+
+
+def test_a_round_on_names_that_rounds_lacks_refuses_the_send(rounds):
+    answer = asks.prepare(request(on=f"{PROJECT}/no-such-round", ask=["Is it?"]))
+
+    assert "no-such-round is not a round rounds has" in answer["refusal"]
+
+
+def test_the_senders_folder_finds_its_project(rounds, git_repo):
+    answer = asks.prepare(request(folder=str(git_repo.root), ask=["Is the export signed?"]))
+
+    assert answer["refusal"] is None and answer["plan"]["target"] == PROJECT
+
+
+def test_a_folder_in_no_project_keeps_no_questions(rounds, tmp_path):
+    answer = asks.prepare(request(folder=str(tmp_path / "elsewhere"), ask=["Is it?"]))
+
+    assert answer == {"refusal": None, "uses_rounds": False, "block": "", "notes": [],
+                      "plan": None}
+
+
+def test_no_on_and_no_folder_keeps_no_questions(rounds):
+    assert asks.prepare(request(ask=["Is it?"]))["uses_rounds"] is False
+
+
+# -- refs ------------------------------------------------------------------------------------
+
+def test_an_open_ref_is_put_in_the_block_with_its_options(rounds):
+    answer = asks.prepare(request(on=ROUND, asks=[f"{ROUND}:Q1"]))
+
+    assert answer["refusal"] is None
+    lines = answer["block"].splitlines()
+    assert lines[0] == asks.KEPT
+    assert lines[1] == f"{ROUND} Q1: When does the export run?"
+    assert lines[2].startswith("  a) ")
+    assert answer["plan"]["asks"] == [[ROUND, "Q1"]]
+
+
+def test_a_ruled_ref_refuses_the_send(rounds):
+    ruling.rule(ROUND, item="Q2", text="A year.", record="comms:55", by="atlas-lead")
+
+    answer = asks.prepare(request(on=ROUND, asks=[f"{ROUND}:Q2"]))
+
+    assert f"{ROUND} Q2 is ruled as C2: A year.; leave it out" in answer["refusal"]
+
+
+def test_a_ref_marked_answered_refuses_the_send(rounds):
+    answering.mark_answered(ROUND, "Q2", record="comms:55", by="comms", comms=None)
+
+    answer = asks.prepare(request(on=ROUND, asks=[f"{ROUND}:Q2"]))
+
+    assert "the user answered it (comms:55)" in answer["refusal"]
+
+
+@pytest.mark.parametrize("ref", ["Q1", f"{ROUND}:P1", f"{PROJECT}:Q1", f"{ROUND}:Q9"])
+def test_a_ref_that_names_no_question_refuses_the_send(rounds, ref):
+    assert asks.prepare(request(on=ROUND, asks=[ref]))["refusal"]
+
+
+# -- a question asked again ------------------------------------------------------------------
+
+def test_a_sentence_open_elsewhere_in_the_project_refuses_naming_its_ref(rounds):
+    answer = asks.prepare(request(on=OTHER, ask=["when does the export run"]))
+
+    assert answer["refusal"] == (f"already open as {ROUND} Q1; send it with --asks "
+                                 f"{ROUND}:Q1")
+
+
+def test_a_sentence_closed_in_a_dropped_round_refuses_naming_what_closed_it(rounds):
+    answer = asks.prepare(request(on=PROJECT, ask=["Is the ledger closed  monthly ?"]))
+
+    assert answer["refusal"] == (f"{ENDED} Q1 asked this already and was withdrawn; "
+                                 "leave it out")
+
+
+def test_a_sentence_reworded_passes(rounds):
+    answer = asks.prepare(request(on=PROJECT, ask=["Is the ledger closed each month?"]))
+
+    assert answer["refusal"] is None
+    assert answer["block"].splitlines() == [asks.NEW, "- Is the ledger closed each month?"]
+
+
+def test_a_log_that_cant_be_read_is_left_out_and_said(rounds):
+    round_log = log.round_log(folders.home(PROJECT).round_dir(ENDED.partition("/")[2]))
+    round_log.write_text("not a log\n", encoding="utf-8")
+
+    answer = asks.prepare(request(on=ROUND, ask=["Is the ledger closed monthly?"]))
+
+    assert answer["refusal"] is None
+    assert answer["notes"] == ["not checked against 1 round log that couldn't be read"]
+
+
+def test_a_round_that_takes_no_new_work_refuses_before_the_post(rounds):
+    answer = asks.prepare(request(on=ENDED, ask=["Is a new ledger opened?"]))
+
+    assert answer["refusal"]
+
+
+# -- after the post --------------------------------------------------------------------------
+
+def test_record_asks_each_new_question_from_the_message_holding_no_stage(rounds):
+    plan = asks.prepare(request(on=ROUND, ask=["Is the export signed?"]))["plan"]
+
+    answer = asks.record(plan, "4242")
+
+    assert answer["failed"] is None
+    assert answer["lines"] == [f"recorded as {ROUND} Q4"]
+    found = question(ROUND, "Q4")
+    assert (found.origin, found.by, found.blocks) == ("comms:4242", SENDER, questions.NONE)
+
+
+def test_record_puts_each_ref_with_the_message(rounds):
+    plan = asks.prepare(request(on=ROUND, asks=[f"{ROUND}:Q1"]))["plan"]
+
+    asks.record(plan, "4243")
+
+    assert question(ROUND, "Q1").put == ("comms:4243",)
+
+
+def test_a_record_that_fails_gives_the_command(rounds, monkeypatch):
+    plan = asks.prepare(request(on=PROJECT, ask=["Is the export signed?"]))["plan"]
+    from moxi_rounds import asking
+    from moxi_rounds.errors import Locked
+
+    def busy(*_args, **_kwargs):
+        raise Locked("the round's lock", "another act", 5.0)
+
+    monkeypatch.setattr(asking, "ask", busy)
+
+    answer = asks.record(plan, "4244")
+
+    assert answer["failed"]
+    assert answer["commands"] == [f"moxi rounds ask {PROJECT} 'Is the export signed?' "
+                                  "--from comms:4244"]
+
+
+# -- a person's reply ------------------------------------------------------------------------
+
+def test_a_reply_to_a_message_that_put_one_question_marks_it_answered(rounds, told):
+    asks.record(asks.prepare(request(on=ROUND, ask=["Is the export signed?"]))["plan"],
+                "5001")
+
+    answer = asks.replied({"reply_id": "5002", "referent_id": "5001", "by": "you"})
+
+    found = question(ROUND, "Q4")
+    assert found.answered.record == "comms:5002" and found.answered.told == SENDER
+    assert answer["lines"] == [f"{ROUND} Q4 marked answered; {SENDER} told"]
+    [message] = told.to(SENDER)
+    assert f"--record comms:5002" in message
+
+
+def test_a_reply_to_a_message_that_put_several_marks_each_replied(rounds, told):
+    asks.record(asks.prepare(request(on=ROUND, ask=["Is the export signed?"],
+                                     asks=[f"{ROUND}:Q1"]))["plan"], "5003")
+
+    asks.replied({"reply_id": "5004", "referent_id": "5003", "by": "you"})
+
+    for item in ("Q1", "Q4"):
+        found = question(ROUND, item)
+        assert found.answered is None and found.replied.record == "comms:5004"
+    # Q1 was asked by atlas-lead and Q4 by the sender: one message each.
+    assert len(told.to(SENDER)) == 1 and len(told.to("atlas-lead")) == 1
+
+
+def test_a_reply_to_a_message_that_put_nothing_marks_nothing(rounds, told):
+    answer = asks.replied({"reply_id": "5006", "referent_id": "5005", "by": "you"})
+
+    assert answer == {"lines": [], "failed": None, "commands": []}
+    assert told.sent == []
+
+
+def test_the_provider_has_the_three_functions():
+    assert all(callable(getattr(asks.PROVIDER, name))
+               for name in ("prepare", "record", "replied"))

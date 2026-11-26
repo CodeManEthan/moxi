@@ -52,6 +52,11 @@ rounds = "moxi_rounds.projects_link"
 [project.entry-points."moxi.turns.listeners"]
 rounds = "moxi_rounds.listeners"
 
+# comms hands this the questions a send names, and a person's reply, before and after
+# the post; rounds records them. comms never imports rounds.
+[project.entry-points."moxi.comms.asks"]
+rounds = "moxi_rounds.asks:PROVIDER"
+
 # The watched-paths guard, run by turns before a covered write while its switch is on.
 [project.entry-points."moxi.turns.guards"]
 rounds = "moxi_rounds.guards"

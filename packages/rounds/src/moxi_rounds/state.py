@@ -291,6 +291,8 @@ class Question:
     #: The newest mark that the operator replied in a way that may answer it, not yet
     #: paired, or None. Any later change of its state, or an answered mark, ends it.
     replied: Mark | None = None
+    #: The pointers to the messages that put it to the user by ref, oldest first.
+    put: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -814,6 +816,15 @@ def _question_replied(state: State, event: dict) -> None:
     _marked(state, event, answered=False)
 
 
+def _question_put(state: State, event: dict) -> None:
+    """A message put the question the event names to the user."""
+    for place, question in enumerate(state.questions):
+        if question.id == event.get("id") and isinstance(event.get("record"), str):
+            state.questions[place] = replace(question,
+                                             put=(*question.put, event["record"]))
+            return
+
+
 def _change(state: State, event: dict, *, question_id: str | None,
             ruling: str | None, verdict: bool = False) -> None:
     """Apply to the question `question_id` what `event` says of it, and add the change
@@ -1080,6 +1091,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "question.changed": _question_changed,
     "question.answered": _question_answered,
     "question.replied": _question_replied,
+    "question.put": _question_put,
     "stage.declared": _stage_declared,
     "stage.changed": _stage_changed,
     "ruling.recorded": _ruling_recorded,
