@@ -3,8 +3,7 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 
 import {
-  answered, caseOf, expired, factOf, joinRunning, KEEP_WARM_PATH, keepWarmTitle, NO_PRESSES, NOT_KEPT, parseRunning,
-  pressBody, pressed, pressNote, PRESS_WAIT_MS, RUNNING_PATH, runningLine, stampOf, valueCame, waitsWords, whereText,
+  caseOf, factOf, joinRunning, parseRunning, RUNNING_PATH, runningLine, stampOf, waitsWords, whereText,
 } from "../src/launched-model.ts";
 
 // Times in UTC as `HH:MM`, so the words are the same in any zone.
@@ -55,33 +54,35 @@ test("the join: by session id, else by identity; bound rows only; one entry to o
     entry("r-kw", { identity: "builder-2@kestrel-web" }),
   ]);
   const got = joinRunning(value, rows, when);
-  assert.deepEqual([...got.entries()].map(([qualified, launched]) => [qualified, launched.request_id]).sort(), [
-    ["builder-1", "r-b1"], ["builder-2@kestrel-web", "r-kw"], ["planner", "r-planner"], ["reviewer", "r-reviewer"],
+  assert.deepEqual([...got.entries()].map(([qualified, launched]) => [qualified, launched.session.name]).sort(), [
+    ["builder-1", "r-b1-session"], ["builder-2@kestrel-web", "r-kw-session"], ["planner", "r-planner-session"],
+    ["reviewer", "r-reviewer-session"],
   ]);
   assert.equal(joinRunning(running([], { state: "error", detail: "no" }), rows, when).size, 0);
   assert.equal(joinRunning(null, rows, when).size, 0);
 });
 
-test("launcher's words: where, the three cases, the fact with est., the lead, the title", () => {
+test("launcher's words: where, the three cases, the fact with est., the lead", () => {
   const one = (fields) => joinRunning(running([entry("r1", { identity: "a", ...fields })]), [bound("a")], when).get("a");
   const loud = one({ waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } });
-  assert.deepEqual([loud.where, loud.fact, loud.uncovered, loud.waits, loud.coverable, loud.title], [
-    "slot 4 · atlas-api", { text: "goes cold at 19:22", heavy: true }, true, "waiting on 2 agents", true,
-    "Sends a short turn before each cold time while it waits, at most 3 in a row.",
+  assert.deepEqual([loud.where, loud.fact, loud.uncovered, loud.waits], [
+    "slot 4 · atlas-api", { text: "goes cold at 19:22", heavy: true }, true, "waiting on 2 agents",
   ]);
-  // The loud case rises with coverable null and draws no act.
+  // What launcher says a press would do is not read: the loud row is the same without it.
+  assert.deepEqual(one({ waits: { kind: "agents", count: 2 } }), loud);
+  assert.equal("coverable" in loud || "title" in loud || "request_id" in loud, false);
   const bare = one({ waits: { kind: "subagents", count: 1 }, cache: { state: "warm", until: iso("19:22"), estimated: true } });
-  assert.deepEqual([bare.fact.text, bare.uncovered, bare.waits, bare.coverable, bare.title],
-                   ["goes cold at 19:22, est.", true, "waiting on 1 subagent", false, null]);
+  assert.deepEqual([bare.fact.text, bare.uncovered, bare.waits],
+                   ["goes cold at 19:22, est.", true, "waiting on 1 subagent"]);
   const covered = one({ waits: { kind: "agents", count: 1 }, covered: true });
   assert.deepEqual([covered.fact, covered.uncovered, covered.waits, covered.cache.kept],
                    [{ text: "kept warm while 1 agent works", heavy: false }, false, null, "kept warm while 1 agent works"]);
   assert.equal(one({ waits: { kind: "subagents", count: 2 }, covered: true }).fact.text, "kept warm while 2 subagents run");
   assert.equal(one({ waits: { kind: "holds", count: 1 }, covered: true }).fact.text, "kept warm while 1 hold is open");
   assert.equal(one({ waits: { kind: "holds", count: 2 }, covered: true }).fact.text, "kept warm while 2 holds are open");
-  // A session at its cap with only holds open is loud, and a press would cover it.
-  const held = one({ waits: { kind: "holds", count: 1 }, coverable: { cap: 10 } });
-  assert.deepEqual([held.uncovered, held.waits, held.coverable], [true, "waiting on 1 open hold", true]);
+  // A session at its cap with only holds open is loud.
+  const held = one({ waits: { kind: "holds", count: 1 } });
+  assert.deepEqual([held.uncovered, held.waits], [true, "waiting on 1 open hold"]);
   assert.deepEqual(one({}).fact, { text: "warm until 19:22", heavy: false });
   assert.equal(one({ cache: { state: "warm", until: null, estimated: true } }).fact.text, "warm, est.");
   assert.deepEqual(one({ cache: { state: "cold", until: iso("18:35"), estimated: false } }).fact, { text: "cold", heavy: false });
@@ -122,33 +123,12 @@ test("the model and effort the launch was started with: present, null, or anythi
   assert.equal(unmatched.size, 0);
 });
 
-test("Keep warm's words, path and wait are launcher's own", async () => {
-  assert.equal(PRESS_WAIT_MS, 20_000);
-  assert.equal(KEEP_WARM_PATH, "api/keep-warm");
+test("the words are launcher's own", async () => {
   assert.equal(RUNNING_PATH, "api/running");
-  assert.equal(NOT_KEPT, "Not kept warm: ");
-  const answers = [
-    { status: 200, data: { refused: null } },
-    { status: 200, data: { refused: { problem: "it is not waiting" } } },
-    { status: 200, data: { refused: { problem: "" } } },
-    { status: 200, data: "x" },
-    { status: 0, data: null },
-    { status: 502, data: null },
-  ];
-  assert.deepEqual(answers.map(pressNote), [
-    null, "Not kept warm: it is not waiting", "Not kept warm: the answer could not be read",
-    "Not kept warm: the answer could not be read", "Not kept warm: no answer from the shell",
-    "Not kept warm: the shell answered 502",
-  ]);
-  assert.deepEqual(pressBody("r1"), { request_id: "r1" });
   // Held equal to launcher's model, where its source sits beside comms' in the repository.
   const theirs = new URL("../../../launcher/web/src/running-model.ts", import.meta.url);
   if (!existsSync(theirs)) return;
   const launcher = await import(theirs.href);
-  assert.equal(PRESS_WAIT_MS, launcher.PRESS_WAIT_MS);
-  assert.equal(KEEP_WARM_PATH, launcher.KEEP_WARM_PATH);
-  assert.deepEqual(answers.map(pressNote), answers.map(launcher.pressNote));
-  assert.equal(keepWarmTitle(3), launcher.keepWarmTitle(3));
   // The cases, the facts (worded by launcher's clock) and the leads, over the same entries.
   const clock = (at) => launcher.clock(new Date(at * 1000).toISOString());
   const entries = [entry("a"), uncovered("b"), uncovered("c", { covered: true }), uncovered("d", { coverable: null }),
@@ -165,26 +145,6 @@ test("Keep warm's words, path and wait are launcher's own", async () => {
     assert.equal(waitsWords(parsed), launcher.leadOf(their), one.request_id);
     assert.equal(whereText(parsed.where), launcher.whereText(their.where), one.request_id);
   }
-});
-
-test("a press waits for the answer and the next value, or 20 s; a refusal's note lasts until the next value", () => {
-  let presses = pressed(NO_PRESSES, "r1");
-  assert.deepEqual(presses, { waiting: { r1: false }, notes: {} });
-  // A value before the answer keeps it waiting while the act is still drawn.
-  const still = running([uncovered("r1")]);
-  presses = valueCame(presses, parseRunning(still));
-  assert.deepEqual(presses.waiting, { r1: false });
-  presses = answered(presses, "r1", "Not kept warm: it is not waiting");
-  assert.deepEqual(presses, { waiting: { r1: true }, notes: { r1: "Not kept warm: it is not waiting" } });
-  presses = valueCame(presses, parseRunning(still));
-  assert.deepEqual(presses, NO_PRESSES);
-  // An act no longer drawn stops the wait; the 20 s stop it too and keep the note.
-  presses = valueCame(pressed(NO_PRESSES, "r2"), parseRunning(running([uncovered("r2", { covered: true })])));
-  assert.deepEqual(presses.waiting, {});
-  presses = expired(answered(pressed(NO_PRESSES, "r3"), "r3", "Not kept warm: no answer from the shell"), "r3");
-  assert.deepEqual(presses, { waiting: {}, notes: { r3: "Not kept warm: no answer from the shell" } });
-  // Pressing again clears the old note.
-  assert.deepEqual(pressed(presses, "r3"), { waiting: { r3: false }, notes: {} });
 });
 
 test("launcher's read that failed is a line; a 404 is none", () => {
