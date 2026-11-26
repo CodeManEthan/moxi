@@ -61,8 +61,15 @@ def test_a_read_writes_the_working_folder_and_a_blank_one_keeps_it(conn):
     assert table.row(conn, "claude", "s1").cwd == "/home/you/alpha"
     table.write_read(conn, "claude", "s1", newest=160.0, cwd="", now=161.0)
     assert table.row(conn, "claude", "s1").cwd == "/home/you/alpha"
-    table.write_read(conn, "claude", "s1", newest=170.0, cwd="/home/you/beta", now=171.0)
-    assert table.row(conn, "claude", "s1").cwd == "/home/you/beta"
+    table.write_read(conn, "claude", "s1", newest=170.0, cwd="/home/you/beta-wt",
+                     main_cwd="/home/you/beta", now=171.0)
+    row = table.row(conn, "claude", "s1")
+    assert (row.cwd, row.main_cwd) == ("/home/you/beta-wt", "/home/you/beta")
+    table.write_read(conn, "claude", "s1", newest=180.0, now=181.0)
+    assert table.row(conn, "claude", "s1").main_cwd == "/home/you/beta"
+    table.write_read(conn, "claude", "s1", newest=190.0, cwd="/home/you/beta", now=191.0)
+    row = table.row(conn, "claude", "s1")
+    assert (row.cwd, row.main_cwd) == ("/home/you/beta", None)
 
 
 def test_a_store_from_before_the_working_folder_gains_the_column():

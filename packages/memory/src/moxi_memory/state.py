@@ -66,8 +66,10 @@ PROGRESS_STEPS = 1000
 #: asked the launcher for the session's kind (or found no launcher to ask). The two
 #: partial indexes hold only the rows the start lists may show, ordered by `newest`;
 #: the fourth step remakes them to leave out the `fork` kind as well as `scratch`. The
-#: fifth step adds `cwd`, the session's working folder as its transcript gives it; a row
-#: written before the step has none until a child reads the session again.
+#: fifth step adds `cwd`, the session's working folder as its transcript gives it, and
+#: `main_cwd`, the same place in the main work tree when that folder is in a linked
+#: worktree; a row written before the step has neither until a child reads the session
+#: again.
 SCHEMA = (
     """
     CREATE TABLE sessions (
@@ -125,6 +127,7 @@ SCHEMA = (
     """,
     """
     ALTER TABLE sessions ADD COLUMN cwd TEXT;
+    ALTER TABLE sessions ADD COLUMN main_cwd TEXT;
     """,
 )
 

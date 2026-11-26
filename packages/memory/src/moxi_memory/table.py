@@ -4,8 +4,9 @@ A row holds the harness, the session id, the identity (comms' qualified name, or
 the project label, the launch kind (or none), whether that kind is settled, the time of
 the newest record memory read (before any read, the time a listener first wrote the
 row), the time of the row's last write, and the session's working folder as its
-transcript gives it (none until an ingest child reads it). Subagent sessions get no
-row.
+transcript gives it, with the same place in the main work tree when the folder is in a
+linked worktree (`labels.main_tree_cwd`; none until an ingest child reads it). Subagent
+sessions get no row.
 
 Who writes what:
 
@@ -16,7 +17,7 @@ Who writes what:
 - An ingest child writes each session it reads with `write_read`: the label and the
   launch kind only when the row has none, the newest record's time, whether the kind
   is settled (once settled, it stays settled), and the working folder the transcript
-  gives, which replaces the stored one.
+  gives with its main work tree place, which replace the stored ones.
 - A relabel writes a re-derived label with `relabel`, and nothing else.
 - A rebuild removes the rows of sessions it found no transcript for with `remove_unseen`,
   except a row written after the rebuild started.
@@ -61,6 +62,7 @@ class Row(NamedTuple):
     newest: float
     written: float
     cwd: str | None = None
+    main_cwd: str | None = None
 
 
 class Listed(NamedTuple):
@@ -73,7 +75,8 @@ class Listed(NamedTuple):
     identity: str | None
 
 
-_COLUMNS = "harness, session_id, identity, label, kind, settled, newest, written, cwd"
+_COLUMNS = ("harness, session_id, identity, label, kind, settled, newest, written, cwd, "
+            "main_cwd")
 
 
 def _now(now: float | None) -> float:
@@ -93,9 +96,9 @@ def row(conn: sqlite3.Connection, harness: str, session_id: str) -> Row | None:
 
 
 def _row(values) -> Row:
-    h, s, identity, label, kind, settled, newest, written, cwd = values
+    h, s, identity, label, kind, settled, newest, written, cwd, main_cwd = values
     return Row(h, s, identity, label, kind, bool(settled), float(newest), float(written),
-               cwd)
+               cwd, main_cwd)
 
 
 # -- the listener's writes ------------------------------------------------------------
@@ -157,29 +160,32 @@ def write_late_identity(conn: sqlite3.Connection, harness: str, session_id: str,
 def write_read(conn: sqlite3.Connection, harness: str, session_id: str, *,
                newest: float, label: str | None = None, kind: str | None = None,
                settled: bool = False, cwd: str | None = None,
-               now: float | None = None) -> None:
+               main_cwd: str | None = None, now: float | None = None) -> None:
     """An ingest child's write for a main session it read.
 
     The row is made when there is none. `label` and `kind` are written only where the row
     holds none, so a stored label or kind is kept. The newest time becomes `newest` when
     that is later than the stored one. `settled=True` settles the kind; a row once
     settled stays settled, so `settled=False` never unsettles it. `cwd`, the working
-    folder the transcript gives, replaces the stored one; a blank or missing `cwd` keeps
-    it.
+    folder the transcript gives, replaces the stored one, and `main_cwd` (its place in
+    the main work tree, or None) is written with it; a blank or missing `cwd` keeps
+    both.
     """
     now = _now(now)
     conn.execute(
         "INSERT INTO sessions (harness, session_id, label, kind, settled, newest, written, "
-        "cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "cwd, main_cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (harness, session_id) DO UPDATE SET "
         "label = COALESCE(sessions.label, excluded.label), "
         "kind = COALESCE(sessions.kind, excluded.kind), "
         "settled = MAX(sessions.settled, excluded.settled), "
         "newest = MAX(sessions.newest, excluded.newest), "
         "written = excluded.written, "
+        "main_cwd = CASE WHEN excluded.cwd IS NULL THEN sessions.main_cwd "
+        "ELSE excluded.main_cwd END, "
         "cwd = COALESCE(excluded.cwd, sessions.cwd)",
         (harness, session_id, _text(label), _text(kind), 1 if settled else 0,
-         float(newest), now, _text(cwd)))
+         float(newest), now, _text(cwd), _text(main_cwd) if _text(cwd) else None))
 
 
 def relabel(conn: sqlite3.Connection, harness: str, session_id: str, label: str, *,
