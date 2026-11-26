@@ -415,24 +415,31 @@ export interface Slot {
 }
 
 /** Where a launch runs: a slot (by number, or a new one with `slot` null), the user's own
- * terminal, or the background. `named` says the user picked that slot by its number, so
- * the launch asks for it; a slot that is only the default is not asked for. */
+ * terminal, the background, or the cloud. `named` says the user picked that slot by its
+ * number, so the launch asks for it; a slot that is only the default is not asked for. A
+ * cloud session is no launch: cloud starts it, for a link the user opens on claude.ai. */
 export type Run =
   | { target: "slot"; slot: number | null; named: boolean }
   | { target: "terminal" }
-  | { target: "headless" };
+  | { target: "headless" }
+  | { target: "cloud" };
+
+/** Where a launch the launcher runs may run: every `Run` but the cloud. */
+export type LaunchRun = Exclude<Run, { target: "cloud" }>;
 
 /** The value of `/api/targets`: the slots in number order, and the choice a launch starts
- * with. `unread` says slots is there and its slots could not be read. */
+ * with. `unread` says slots is there and its slots could not be read; `cloud` that a
+ * session may be started in the cloud. */
 export interface Targets {
   slots: Slot[];
-  default: Run;
+  default: LaunchRun;
   unread: boolean;
+  cloud: boolean;
 }
 
 /** What the button offers when the slots can't be used or read: no slot, and the command
  * to copy as the choice. */
-export const NO_TARGETS: Targets = { slots: [], default: { target: "terminal" }, unread: false };
+export const NO_TARGETS: Targets = { slots: [], default: { target: "terminal" }, unread: false, cloud: false };
 
 /** The same offer where slots is there and its slots could not be read. */
 export const UNREAD_TARGETS: Targets = { ...NO_TARGETS, unread: true };
@@ -442,8 +449,13 @@ export const SLOTS_UNREAD = "The slots can't be read right now. Your terminal an
 
 /** `/api/targets`' value. Anything that isn't one, or says the read failed, reads as no
  * slots, unread where the answer says so. The default is a slot only where the answer
- * says a new one can be made. */
+ * says a new one can be made. The cloud is offered only where the answer says so. */
 export function parseTargets(data: unknown): Targets {
+  const cloud = isTable(data) && data.cloud_offered === true;
+  return { ...slotTargets(data), cloud };
+}
+
+function slotTargets(data: unknown): Targets {
   if (isTable(data) && data.unread === true) return UNREAD_TARGETS;
   if (!isTable(data) || data.state !== "up" || !Array.isArray(data.slots)) return NO_TARGETS;
   const slots: Slot[] = [];
@@ -460,9 +472,9 @@ export function parseTargets(data: unknown): Targets {
   }
   slots.sort((a, b) => a.number - b.number);
   const first = isTable(data.default) ? data.default : {};
-  if (first.target !== "slot" || data.new_slot !== true) return { slots, default: { target: "terminal" }, unread: false };
+  if (first.target !== "slot" || data.new_slot !== true) return { ...NO_TARGETS, slots };
   const free = slots.find((slot) => slot.choosable && slot.number === first.slot);
-  return { slots, default: { target: "slot", slot: free ? free.number : null, named: false }, unread: false };
+  return { ...NO_TARGETS, slots, default: { target: "slot", slot: free ? free.number : null, named: false } };
 }
 
 /** What the button offers after a request for `/api/targets` got no answer to read. The
@@ -476,19 +488,39 @@ function sameRun(a: Run, b: Run): boolean {
   return a.target === b.target && (a.target !== "slot" || (b.target === "slot" && a.slot === b.slot));
 }
 
+/** What the Cloud row says. */
+export const CLOUD_SAYS = "a Claude Code session on claude.ai, started from a link";
+/** Why the Cloud row is dim: Scratch on the line, or a brief file set. */
+export const CLOUD_NO_SCRATCH = "needs a project or a folder in a git checkout";
+export const CLOUD_NO_FILE = "starts from the text in the box; clear the brief file first";
+
+/** Why the Cloud row can't be picked now, as its row says it, the two cases the page can
+ * tell without asking: Scratch on the line (a throwaway folder is no git checkout) and a
+ * brief file set (a cloud session starts from the box's text); null when it can. Any
+ * other place is sent, and cloud answers it. */
+export function cloudDim(pick: Pick | null, briefFile: string | null): string | null {
+  if (pick?.kind === "scratch") return CLOUD_NO_SCRATCH;
+  if (briefFile !== null && briefFile !== "") return CLOUD_NO_FILE;
+  return null;
+}
+
 /** Where the launch runs now: the user's pick while the listing still offers it, else the
- * default. With no pick (null) it is always the default, so nothing carries over. */
-export function runOf(targets: Targets, picked: Run | null): Run {
+ * default. With no pick (null) it is always the default, so nothing carries over. Cloud is
+ * offered while the listing says so and `dim` (`cloudDim`'s answer) is null; the pick is
+ * held, so Cloud comes back once the place or the file that dimmed it goes. */
+export function runOf(targets: Targets, picked: Run | null, dim: string | null = null): Run {
   if (picked === null) return targets.default;
+  if (picked.target === "cloud") return targets.cloud && dim === null ? picked : targets.default;
   if (picked.target !== "slot") return picked;
   return targets.slots.some((slot) => slot.number === picked.slot && slot.choosable) ? picked : targets.default;
 }
 
 /** Where a launch runs, as the words after its verb: `in slot 3`, `in a new slot`, `in your
- * terminal` or `headless`. */
+ * terminal`, `headless` or `in the cloud`. */
 export function runWords(run: Run): string {
   if (run.target === "terminal") return "in your terminal";
   if (run.target === "headless") return "headless";
+  if (run.target === "cloud") return "in the cloud";
   return run.slot === null ? "in a new slot" : `in slot ${run.slot}`;
 }
 
@@ -498,7 +530,7 @@ export function buttonWords(run: Run): string {
 }
 
 /** One row of the button's menu. `run` is what a pick of it sets, null for a slot that
- * can't be launched in now. */
+ * can't be launched in now, or for Cloud while it is dim. */
 export interface RunRow {
   lead: string;
   words: string;
@@ -530,9 +562,11 @@ export function slotWords(slot: Slot, hour: Clock = HOUR): string {
  * The menu for the listing and the choice made now. Each slot in number order, clickable
  * while a launch may name it. `A new slot` is offered only while no slot can be chosen: a
  * launch that names no slot takes the lowest such one, so with one there the row would
- * not do what it says. Then the terminal and the background, which need no slot.
+ * not do what it says. Then the terminal and the background, which need no slot, and
+ * Cloud where the listing offers it: dim, with `dim` as its words, while `cloudDim` says
+ * why it can't be picked.
  */
-export function runMenu(targets: Targets, run: Run, hour: Clock = HOUR): RunMenu {
+export function runMenu(targets: Targets, run: Run, hour: Clock = HOUR, dim: string | null = null): RunMenu {
   const slots: RunRow[] = targets.slots.map((slot) => ({
     lead: `Slot ${slot.number}`, words: slotWords(slot, hour),
     run: slot.choosable ? { target: "slot", slot: slot.number, named: true } : null,
@@ -546,6 +580,8 @@ export function runMenu(targets: Targets, run: Run, hour: Clock = HOUR): RunMenu
       current: run.target === "terminal" },
     { lead: "Headless", words: "no terminal, runs in the background", run: { target: "headless" },
       current: run.target === "headless" },
+    ...(targets.cloud ? [{ lead: "Cloud", words: dim ?? CLOUD_SAYS, run: dim === null ? { target: "cloud" } as Run : null,
+                           current: run.target === "cloud" }] : []),
   ] };
 }
 
@@ -705,14 +741,16 @@ export function dangerSentences(field: FieldDescriptor, value: string): [string,
 // --- the launch, and the lines under the box -----------------------------------------------
 
 /** One line under the box. `name` says which line it is, for the page to mark it; `dim`
- * is a note, `problem` what stopped the launch. `command` is a command drawn under the
- * line for the user to copy by hand. */
+ * is a note, `warning` in the warning colour, `problem` what stopped the launch. `command`
+ * is a command drawn under the line for the user to copy by hand; `link` a link the user
+ * opens, drawn as `Open the session` after the line's text and under it to copy by hand. */
 export interface Line {
   name: "starting" | "started" | "failed" | "refused" | "used" | "late" | "stopped" | "copied" | "not-copied"
-    | "warning" | "left-out";
-  tone: "plain" | "dim" | "problem";
+    | "warning" | "left-out" | "cloud" | "cloud-ready";
+  tone: "plain" | "dim" | "warning" | "problem";
   text: string;
   command?: string;
+  link?: string;
 }
 
 /**
@@ -956,4 +994,82 @@ export function resumeSent(result: ApiResult): { flight: Flight; copy: string | 
     default:
       return { copy: null, flight: resumeFailed(outcome.text) };
   }
+}
+
+// --- a session started in the cloud ---------------------------------------------------------
+
+/** The dim line under the box while Cloud is picked. */
+export const CLOUD_NOTE = "A cloud session gets the place and the text in the box. Its permission mode is picked on claude.ai when you open the link.";
+/** The line under the box while cloud gets the session ready. */
+export const CLOUD_STARTING = "Getting the cloud session ready…";
+/** The words of the link to the session. */
+export const OPEN_SESSION = "Open the session";
+export const CLOUD_FAILED = "The cloud start failed: ";
+
+/** The press of the button set to Cloud: the button goes off, and a line says cloud is at work. */
+export const CLOUD_PRESSED: Flight = { ...PRESSED, lines: [{ name: "starting", tone: "plain", text: CLOUD_STARTING }] };
+
+/** A cloud start as `/api/cloud-start` takes it. */
+export interface CloudRequest {
+  project?: string;
+  cwd?: string;
+  scratch?: boolean;
+  task?: string;
+}
+
+/** What a cloud start sends: the place the line names, as a launch request carries it
+ * (`pickValues`), and the box's text (`brief` in `set`) as the task; an empty box sends
+ * none. Nothing else the piece sets goes with it. */
+export function cloudRequest(pick: Pick, set: Readonly<Record<string, FormValue>>): CloudRequest {
+  const place = pickValues(pick);
+  const body: CloudRequest = {};
+  if (typeof place.project === "string" && place.project !== "") body.project = place.project;
+  if (typeof place.cwd === "string" && place.cwd !== "") body.cwd = place.cwd;
+  if (place.scratch === "true") body.scratch = true;
+  if (typeof set.brief === "string" && set.brief !== "") body.task = set.brief;
+  return body;
+}
+
+/** A cloud line's tone, by its state: `done` plain, `skipped` and `not-checked` dim,
+ * `warning` in the warning colour; a state cloud adds later is plain. */
+function cloudTone(state: string): Line["tone"] {
+  if (state === "skipped" || state === "not-checked") return "dim";
+  return state === "warning" ? "warning" : "plain";
+}
+
+/** The words after a cloud session is ready, before its link. */
+export function readyWords(project: string | null): string {
+  return `Ready${project === null ? "" : ` for ${project}`}. Open it to start the session on claude.ai, where you pick its mode and send the task.`;
+}
+
+/**
+ * Reads `/api/cloud-start`'s answer: every line cloud gave, in its order, as `moxi cloud
+ * start` prints it (`<piece>: <text>`), then the link to open, or the refusal. The box
+ * keeps its text, since the session starts only once its link is opened and the task sent
+ * there. A link that is not https is not drawn.
+ */
+export function cloudStarted(result: ApiResult): Flight {
+  const data = result.status === 200 && isTable(result.data) ? result.data : null;
+  if (data === null) return ended([{ name: "failed", tone: "problem", text: `${CLOUD_FAILED}${unanswered(result)}` }]);
+  const lines: Line[] = [];
+  for (const row of Array.isArray(data.lines) ? data.lines : []) {
+    if (!isTable(row)) continue;
+    const piece = typeof row.piece === "string" ? row.piece : "";
+    const text = typeof row.text === "string" ? row.text : "";
+    lines.push({ name: "cloud", tone: cloudTone(typeof row.state === "string" ? row.state : ""),
+                 text: piece === "" ? text : `${piece}: ${text}` });
+  }
+  const refused = data.refused;
+  if (isTable(refused)) {
+    const problem = typeof refused.problem === "string" ? refused.problem : "";
+    const hint = typeof refused.hint === "string" ? refused.hint : "";
+    const code = typeof refused.code === "string" ? refused.code : undefined;
+    return ended([...lines, { name: "refused", tone: "problem", text: refusalWords({ code, problem, hint }) }]);
+  }
+  const link = typeof data.link === "string" && /^https:\/\//.test(data.link) ? data.link : null;
+  if (link === null) {
+    return ended([...lines, { name: "failed", tone: "problem", text: `${CLOUD_FAILED}cloud gave no link to open` }]);
+  }
+  const project = typeof data.project === "string" && data.project !== "" ? data.project : null;
+  return ended([...lines, { name: "cloud-ready", tone: "plain", text: readyWords(project), link }]);
 }

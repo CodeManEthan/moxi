@@ -12,10 +12,10 @@ from test_page import get, post
 
 from moxi_launcher import pagehandlers, slots
 
-PROJECT_LINE = SimpleNamespace(piece="project", state="done", text="project: shop, on GitHub")
+PROJECT_LINE = SimpleNamespace(piece="project", state="done", text="shop, on GitHub")
 LOADOUT_LINE = SimpleNamespace(piece="loadout", state="warning",
-                               text="loadout: not pushed since its last change")
-MEMORY_LINE = SimpleNamespace(piece="memory", state="skipped", text="memory: not installed")
+                               text="not pushed since its last change")
+MEMORY_LINE = SimpleNamespace(piece="memory", state="skipped", text="not installed")
 LINK = "https://claude.ai/code/new?environment=env_1"
 
 
@@ -111,9 +111,9 @@ def test_a_project_starts_by_its_key_for_a_link(cloud):
     said = cloud_start({"project": "shop", "task": "fix the cart"})
     assert cloud.calls == [{"key": "shop", "task": "fix the cart", "how": "link"}]
     assert said == {"refused": None, "link": LINK, "project": "shop", "lines": [
-        {"piece": "project", "state": "done", "text": "project: shop, on GitHub"},
-        {"piece": "loadout", "state": "warning", "text": "loadout: not pushed since its last change"},
-        {"piece": "memory", "state": "skipped", "text": "memory: not installed"}]}
+        {"piece": "project", "state": "done", "text": "shop, on GitHub"},
+        {"piece": "loadout", "state": "warning", "text": "not pushed since its last change"},
+        {"piece": "memory", "state": "skipped", "text": "not installed"}]}
 
 
 def test_a_folder_starts_by_its_root_with_home_expanded(cloud):
@@ -141,10 +141,10 @@ def test_a_how_in_the_body_is_refused_before_cloud_is_asked(cloud):
 
 
 def test_a_line_missing_a_field_reads_it_as_empty(cloud):
-    cloud.answer = started(lines=[SimpleNamespace(piece="project", text="project: shop"),
+    cloud.answer = started(lines=[SimpleNamespace(piece="project", text="shop"),
                                   SimpleNamespace(piece=3, state="done", text=None)])
     assert cloud_start({"project": "shop"})["lines"] == [
-        {"piece": "project", "state": "", "text": "project: shop"},
+        {"piece": "project", "state": "", "text": "shop"},
         {"piece": "", "state": "done", "text": ""}]
 
 
@@ -159,7 +159,7 @@ def test_clouds_refusal_comes_after_its_lines_with_no_link(cloud):
         "refused": {"code": "cloud-refused", "row": None,
                     "problem": "origin: not on GitHub, so a cloud session can't clone it",
                     "hint": ""},
-        "lines": [{"piece": "project", "state": "done", "text": "project: shop, on GitHub"}],
+        "lines": [{"piece": "project", "state": "done", "text": "shop, on GitHub"}],
         "link": None, "project": "shop"}
 
 

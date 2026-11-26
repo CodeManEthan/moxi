@@ -3,7 +3,8 @@ import test from "node:test";
 
 import { fieldsFor, filledFields, NO_PRESET, parseCatalog, parseForm, parsePreview } from "../src/panel.ts";
 import {
-  briefFileOf, buttonWords, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, copied, edited, FIRST_TURN, RESUMING, resumeSent, followed, following, HOME_REFUSALS, IDLE, inFlight, launched, LAUNCHED, launchRequest, notesOf, NO_TARGETS,
+  briefFileOf, buttonWords, CLOUD_NO_FILE, CLOUD_NO_SCRATCH, CLOUD_PRESSED, CLOUD_SAYS, CLOUD_STARTING, cloudDim, cloudRequest,
+  cloudStarted, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, copied, edited, FIRST_TURN, RESUMING, resumeSent, followed, following, HOME_REFUSALS, IDLE, inFlight, launched, LAUNCHED, launchRequest, notesOf, NO_TARGETS,
   afterNoAnswer, aroundPage, parseTargets, PRESSED, UNREAD_TARGETS, previewed, runMenu, runOf, slotWords, startedWords, stopped,
   chipFace, chipMenu, firstOpen, folderFace, formValues, harnessName, hasEffort, HOME, openWhere, parsePlaces, pickOf, pickValues, placed, placeRows,
   placeTime, projectKeys, samePick, SCRATCH_PICK, takesScratch, tilde, typedFolder, valueOf, whereFace, withProjects,
@@ -926,4 +927,110 @@ test("a resume refused, used already, copied as a command or unanswered gives th
   assert.equal(command.copy, "moxi launcher resume 5f6e");
   const gone = resumeSent({ status: 0, data: null });
   assert.deepEqual([back(gone.flight), texts(gone.flight)], [true, ["The resume failed: no answer from the shell"]]);
+});
+
+// --- a session started in the cloud -----------------------------------------------------------
+
+const CLOUD = { target: "cloud" };
+const SHOP = { kind: "project", key: "shop" };
+const WITH_CLOUD = { ...TARGETS, cloud_offered: true };
+
+test("the listing offers the cloud only where it says so, slots read or not", () => {
+  assert.equal(parseTargets(WITH_CLOUD).cloud, true);
+  assert.equal(parseTargets(TARGETS).cloud, false);
+  assert.equal(parseTargets({ ...TARGETS, cloud_offered: "yes" }).cloud, false);
+  assert.equal(parseTargets(null).cloud, false);
+  assert.equal(NO_TARGETS.cloud, false);
+  assert.deepEqual(parseTargets({ ...NO_SLOTS, unread: true, cloud_offered: true }), { ...UNREAD_TARGETS, cloud: true });
+  // The default is never the cloud.
+  assert.deepEqual(parseTargets(WITH_CLOUD).default, SLOT_2);
+});
+
+test("the menu has a Cloud row after Headless only while the listing offers it", () => {
+  assert.equal(runMenu(parseTargets(TARGETS), SLOT_2, clock).others.some((row) => row.lead === "Cloud"), false);
+  const menu = runMenu(parseTargets(WITH_CLOUD), SLOT_2, clock);
+  assert.deepEqual(menu.others.map((row) => row.lead), ["Your terminal", "Headless", "Cloud"]);
+  assert.deepEqual(menu.others[2], { lead: "Cloud", words: CLOUD_SAYS, run: CLOUD, current: false });
+  assert.equal(runMenu(parseTargets(WITH_CLOUD), CLOUD, clock).others[2].current, true);
+});
+
+test("the Cloud row is dim with its reason while Scratch is on the line or a brief file is set", () => {
+  assert.equal(cloudDim(SHOP, null), null);
+  assert.equal(cloudDim({ kind: "folder", path: "~/shop" }, ""), null);
+  assert.equal(cloudDim(SCRATCH_PICK, null), CLOUD_NO_SCRATCH);
+  assert.equal(cloudDim(SHOP, "/work/brief.md"), CLOUD_NO_FILE);
+  assert.equal(CLOUD_NO_SCRATCH, "needs a project or a folder in a git checkout");
+  assert.equal(CLOUD_NO_FILE, "starts from the text in the box; clear the brief file first");
+  for (const why of [CLOUD_NO_SCRATCH, CLOUD_NO_FILE]) {
+    const row = runMenu(parseTargets(WITH_CLOUD), SLOT_2, clock, why).others[2];
+    assert.deepEqual([row.lead, row.words, row.run], ["Cloud", why, null]);
+  }
+});
+
+test("a Cloud pick falls back to the default while it is dim or not offered, and comes back after", () => {
+  const targets = parseTargets(WITH_CLOUD);
+  assert.deepEqual(runOf(targets, CLOUD), CLOUD);
+  assert.deepEqual(runOf(targets, CLOUD, cloudDim(SCRATCH_PICK, null)), SLOT_2);
+  assert.deepEqual(runOf(targets, CLOUD, cloudDim(SHOP, "/work/brief.md")), SLOT_2);
+  // The pick is held: a project back on the line brings Cloud back.
+  assert.deepEqual(runOf(targets, CLOUD, cloudDim(SHOP, null)), CLOUD);
+  assert.deepEqual(runOf(parseTargets(TARGETS), CLOUD), SLOT_2);
+});
+
+test("the button says a cloud start", () => {
+  assert.equal(buttonWords(CLOUD), "Launch in the cloud");
+});
+
+test("a cloud start sends the place and the box's text, and nothing else", () => {
+  const set = { brief: "fix the cart", model: "opus", permission_mode: "plan", handoff: "/work/h.md" };
+  assert.deepEqual(cloudRequest(SHOP, set), { project: "shop", task: "fix the cart" });
+  assert.deepEqual(cloudRequest({ kind: "folder", path: "~/shop" }, set), { cwd: "~/shop", task: "fix the cart" });
+  assert.deepEqual(cloudRequest(SHOP, { brief: null }), { project: "shop" });
+  assert.deepEqual(cloudRequest(SHOP, { brief: "" }), { project: "shop" });
+  assert.deepEqual(cloudRequest(SCRATCH_PICK, {}), { scratch: true });
+});
+
+const cloudLine = (piece, state, text) => ({ piece, state, text });
+const LINES = [cloudLine("project", "done", "shop"), cloudLine("loadout", "warning", "not pushed since its last change"),
+               cloudLine("memory", "skipped", "not installed"), cloudLine("origin", "not-checked", "offline"),
+               cloudLine("", "done", "a line with no piece")];
+const LINK = "https://claude.ai/code/new?environment=env_1";
+
+test("a started cloud session draws every line in order by its state, then the link", () => {
+  assert.deepEqual(CLOUD_PRESSED.lines.map((line) => line.text), [CLOUD_STARTING]);
+  assert.equal(inFlight(CLOUD_PRESSED), true);
+  const flight = cloudStarted({ status: 200, data: { refused: null, lines: LINES, link: LINK, project: "shop" } });
+  assert.equal(inFlight(flight), false);
+  assert.equal(flight.started, false);
+  assert.deepEqual(flight.lines.map((line) => [line.name, line.tone, line.text]), [
+    ["cloud", "plain", "project: shop"],
+    ["cloud", "warning", "loadout: not pushed since its last change"],
+    ["cloud", "dim", "memory: not installed"],
+    ["cloud", "dim", "origin: offline"],
+    ["cloud", "plain", "a line with no piece"],
+    ["cloud-ready", "plain",
+     "Ready for shop. Open it to start the session on claude.ai, where you pick its mode and send the task."],
+  ]);
+  assert.equal(flight.lines[5].link, LINK);
+});
+
+test("a cloud refusal draws after the lines cloud gave, its problem alone with no hint", () => {
+  const refused = { code: "cloud-refused", row: null, problem: "origin: not on GitHub", hint: "" };
+  const flight = cloudStarted({ status: 200, data: { refused, lines: LINES.slice(0, 1), link: null, project: "shop" } });
+  assert.deepEqual(flight.lines.map((line) => [line.name, line.tone, line.text]), [
+    ["cloud", "plain", "project: shop"], ["refused", "problem", "origin: not on GitHub"]]);
+  assert.equal(flight.lines.some((line) => line.link !== undefined), false);
+  const own = { code: "no-cloud", row: null, problem: "cloud is not installed", hint: "moxi install cloud" };
+  assert.deepEqual(cloudStarted({ status: 200, data: { refused: own, lines: [], link: null, project: null } }).lines
+    .map((line) => line.text), ["cloud is not installed. moxi install cloud"]);
+});
+
+test("a cloud answer with no https link, or no answer, is a failure line", () => {
+  for (const link of [null, "javascript:alert(1)", "http://claude.ai/x"]) {
+    const flight = cloudStarted({ status: 200, data: { refused: null, lines: [], link, project: "shop" } });
+    assert.deepEqual(flight.lines.map((line) => [line.name, line.tone]), [["failed", "problem"]]);
+  }
+  assert.match(cloudStarted({ status: 0, data: null }).lines[0].text, /^The cloud start failed: no answer from the shell/);
+  const ready = cloudStarted({ status: 200, data: { refused: null, lines: [], link: LINK, project: null } });
+  assert.match(ready.lines[0].text, /^Ready\. Open it/);
 });
