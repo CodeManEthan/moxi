@@ -104,7 +104,6 @@ import contextlib
 import logging
 import os
 import random
-import shutil
 import threading
 import time
 from collections.abc import Mapping
@@ -255,7 +254,7 @@ class CodexHarness(Harness):
 
     def __init__(self, cwd, *, instructions: str | None = None, env=None,
                  window: bool = True, options=None, verify=None,
-                 binary: str = BINARY, ping=None, client_factory=None,
+                 binary: str | None = None, ping=None, client_factory=None,
                  app_server_factory=None, window_factory=None,
                  verify_wait: float = VERIFY_WAIT, backoff_factory=None,
                  resume: str | None = None, guards: GuardRunner | None = None,
@@ -285,6 +284,8 @@ class CodexHarness(Harness):
         if env is not None:
             self.env.update({str(key): str(value) for key, value in env.items()})
         self.window_requested = window
+        #: The Codex program the app-server and the window run: found at `attach` by
+        #: `codex.program` (`codex_appserver.program`) when None.
         self.binary = binary
         self.ping = ping
         self._client_factory = client_factory
@@ -401,8 +402,11 @@ class CodexHarness(Harness):
             after_tool=bool(endpoint.floors.rows), after_wait_s=endpoint.after_tool_wait_s,
         )
 
-        from .codex_appserver import AppServer, listen_argv
+        from .codex_appserver import AppServer, listen_argv, program
 
+        if self.binary is None:
+            # A set codex.program that isn't there refuses the launch here.
+            self.binary = program(self.env) or BINARY
         argv = listen_argv(self.app_socket, self.binary) + flags
         factory = self._app_server_factory or AppServer
         self.app_server = factory(
@@ -1819,7 +1823,8 @@ def launch_args(argv) -> dict:
 
 def rows() -> list[moxi_doctor.Row]:
     """The Codex host's doctor rows. The host is optional: a missing extra or binary is
-    `off`; a missing hook command in an installed turns is a fault."""
+    `off`; a missing hook command in an installed turns is a fault, and so is a
+    `codex.program` that names no program here."""
     from .codex_host import EXTRA_IMPORT, codex_host_available
 
     installed = codex_host_available()
@@ -1827,9 +1832,16 @@ def rows() -> list[moxi_doctor.Row]:
         MODULE, "Codex extra", "ok" if installed else "off",
         f"{EXTRA_IMPORT} is installed" if installed else "the Codex host is not installed",
         None if installed else "moxi install turns --with codex")]
-    binary = shutil.which(BINARY)
-    output.append(moxi_doctor.Row(MODULE, "Codex binary", "ok" if binary else "off",
-                                  binary or "codex is not on PATH"))
+    from .codex_appserver import program
+
+    try:
+        binary = program()
+    except Exception as exc:  # noqa: BLE001 - the row names why the program wasn't found
+        output.append(moxi_doctor.Row(MODULE, "Codex binary", "fail",
+                                      str(exc).strip() or type(exc).__name__))
+    else:
+        output.append(moxi_doctor.Row(MODULE, "Codex binary", "ok" if binary else "off",
+                                      binary or "codex is not on PATH"))
     try:
         ping = script("moxi-turns-ping")
     except FileNotFoundError as exc:

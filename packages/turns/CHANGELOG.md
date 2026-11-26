@@ -6,6 +6,12 @@
   `[Y/n]`, so an empty answer turns each on (`QUESTIONS_YES`). Question mode is still
   asked `[y/N]`. With no one at the keyboard none is asked or set, and each stays off.
   turns needs `moxi>=0.1.12`, the core that reads `QUESTIONS_YES`.
+- New setting `codex.program`: the Codex program the Codex host, its window, the
+  rate-limit pull (`codex_rate_limits`) and the doctor's "Codex binary" row run, read at
+  each use. A bare name is looked up on PATH, a full path used as it is; empty, the
+  default, means `codex` on PATH as before. A set program that isn't there refuses the
+  host's start and fails the doctor row, naming the key. `CodexHarness`'s `binary` now
+  defaults to None, meaning that setting.
 
 ## 0.2.9 (unreleased)
 

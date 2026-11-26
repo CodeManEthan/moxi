@@ -204,6 +204,12 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   then it carries no origin.
 - `question_mode.prose_words`: words that ask for prose: a prompt holding one gets no
   question-mode reminder. Default `["prose", "pros"]`.
+- `codex.program`: the Codex program turns' Codex host runs, read at each use: a name
+  looked up on PATH (with Windows' `PATHEXT`) or a full path. Empty (the default) means
+  `codex` on PATH. The host, its window, the rate-limit pull and `moxi doctor turns`'s
+  "Codex binary" row all run it; one that isn't there refuses the host's start with
+  "codex.program names VALUE, which is not a program here", and the row fails with the
+  same words. The launcher's own Codex rows run the command its harness file names.
 
 `hold.wait_ms` is retired: a file that still sets it is told to set
 `stop_handler.wait_ms` instead. `question_mode.origins` is renamed: a file that still sets
@@ -317,10 +323,10 @@ the other modules give them.
 ## Requirements
 
 - Linux and Python 3.12 or later.
-- `moxi`, Moxi's core, 0.1.6 or later.
+- `moxi`, Moxi's core, 0.1.12 or later.
 - The `ui` extra adds `moxi-ui`, the browser UI shell, for the panel.
-- The `codex` extra adds `websockets`, which the Codex host needs; it also needs `codex`
-  on PATH. The host's entry is installed either way; `turns.codex_host_available()` says
+- The `codex` extra adds `websockets`, which the Codex host needs; it also needs the
+  Codex program, `codex` on PATH or the one `codex.program` names. The host's entry is installed either way; `turns.codex_host_available()` says
   whether the extra is there.
 - Claude Code sessions need Claude Code with the two plugins loaded. The plugins are
   TypeScript hook modules (`hooks/register.ts`) that Claude Code loads itself. They have

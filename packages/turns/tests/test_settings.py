@@ -12,13 +12,14 @@ from moxi.config import COMMON_MAX, Schema
 COMMON = ["guards.removal", "guards.no_nested_agents", "guards.question_mode", "guards.run",
           "start.order", "commands.allow"]
 #: The sub-heads and the keys under each, in schema order: Guards and Sessions hold the
-#: keys shown first, in that order; Waits is behind More.
+#: keys shown first, in that order; Waits and Codex are behind More.
 GROUPS = {
     "Guards": ["guards.removal", "guards.no_nested_agents", "guards.question_mode",
                "guards.run"],
     "Sessions": ["start.order", "commands.allow"],
     "Waits": ["guards.max_wait_ms", "stop_handler.wait_ms", "listen.wait_ms",
               "after_tool.wait_ms"],
+    "Codex": ["codex.program"],
 }
 #: The keys with no sub-head, in the order More names them.
 LOOSE = ["start.limit_chars", "claude.endpoint", "prompt.own_origins",
@@ -53,7 +54,7 @@ def test_show_json_shows_the_guards_and_sessions_first_and_groups_the_waits(caps
     first = [key["group"] for key in keys.values() if key["common"]]
     assert list(dict.fromkeys(first)) == ["Guards", "Sessions"]
     assert {key["group"] for key in keys.values() if not key["common"] and key["group"]} == {
-        "Waits"}
+        "Waits", "Codex"}
     for group, names in GROUPS.items():
         assert [name for name, key in keys.items() if key["group"] == group] == names
     assert [name for name, key in keys.items() if not key["group"]] == LOOSE

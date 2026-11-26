@@ -130,6 +130,15 @@ read = "use"
 label = "The endpoint"
 line = "The command the Claude plugin spawns. Empty, it is this environment's moxi-turns-endpoint."
 
+[codex.program]
+type = "string"
+default = ""
+doc = "The Codex program turns' Codex host runs. Empty: codex on your PATH."
+read = "use"
+label = "The Codex program"
+line = "A name looked up on your PATH, or a full path. Empty, it is codex on your PATH."
+group = "Codex"
+
 [prompt.own_origins]
 type = "list"
 items = "str"
