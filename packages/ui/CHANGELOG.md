@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `/m/ui/client.js` defines `<moxi-ui-meter>`, a small bar with its used part, a tick and
+  a label beside it, and `<moxi-ui-spark>`, a sparkline with a dot on its last value. The
+  README's "The meter and the spark" has their attributes.
 - `/m/ui/client.js` defines `<moxi-ui-tabs>` with its `<moxi-ui-tab>` children, a strip
   of fixed and closable tabs with an action slot after them and an end slot, the arrow
   keys with Home and End, and sideways scrolling when the tabs don't fit; it sends

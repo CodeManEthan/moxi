@@ -259,8 +259,9 @@ export interface RailMark {
  *   focus, wrapping at the ends, and Home and End go to the first and the last; moving
  *   selects nothing. Once a tab closed with the focus in it is gone, the focus goes to the
  *   tab in its place, else the new last one.
- * - the tabs scroll sideways when they don't fit, a wheel over them scrolls them, and the
- *   strip scrolls to show the selected tab and the tab the focus moves to. It is
+ * - the tabs scroll sideways when they don't fit, the edge with tabs out of sight fades, a
+ *   wheel over them scrolls them, and the strip scrolls to show the selected tab and the
+ *   tab the focus moves to. It is
  *   `--moxi-tabs-height` (40px) tall.
  */
 export interface TabsElement extends HTMLElement {
@@ -273,6 +274,31 @@ export interface TabElement extends HTMLElement {
 export interface TabEvent {
     key: string | null;
 }
+/**
+ * `<moxi-ui-meter>`, a small bar with its used part, a tick and a label beside it, defined
+ * by this script. It draws what its attributes carry:
+ *
+ * - `value` of `max` (100 when unset) is the used part, held to the bar; unset, the bar is
+ *   empty. `tick` is a mark across the bar on the same scale, such as how much of a
+ *   window's time has passed, in `--moxi-text` edged in `--moxi-bg`; unset, none is drawn.
+ * - `tone`: `warn`, `error` or `faint` draws the used part in `--moxi-warn`,
+ *   `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`.
+ * - its own children are the label, drawn after the bar, dim and small, cut with an
+ *   ellipsis. The bar is a `meter` to assistive tech, named by `label`, else by that text.
+ * - the bar is `--moxi-meter-width` (72px) by `--moxi-meter-height` (6px).
+ */
+export interface MeterElement extends HTMLElement {
+}
+/**
+ * `<moxi-ui-spark>`, a sparkline, defined by this script: `values`, numbers separated by
+ * commas or spaces, drawn evenly from left to right with a dot on the last. An entry that
+ * is not a number is a gap in the line. `min` and `max` fix the scale, else it is the
+ * values' own; a value past either is held to it. `label` names it as an image; without
+ * one it is hidden from assistive tech. It is `--moxi-spark-width` (70px) by
+ * `--moxi-spark-height` (18px).
+ */
+export interface SparkElement extends HTMLElement {
+}
 declare global {
     interface HTMLElementTagNameMap {
         "moxi-ui-form": FormElement;
@@ -281,6 +307,8 @@ declare global {
         "moxi-ui-mark": MarkElement;
         "moxi-ui-tabs": TabsElement;
         "moxi-ui-tab": TabElement;
+        "moxi-ui-meter": MeterElement;
+        "moxi-ui-spark": SparkElement;
     }
 }
 /** Whether this page came through the gateway, on the phone. A component hides there what

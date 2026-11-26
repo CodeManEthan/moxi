@@ -14,7 +14,8 @@
 // gone, the focus goes to the tab that took its place.
 //
 // The tabs scroll sideways when they don't fit, closable tabs first shrinking to their
-// narrowest; the `action` slot stays just after them and the `end` slot at the right end.
+// narrowest, and the edge with tabs out of sight fades; the `action` slot stays just after
+// them and the `end` slot at the right end.
 // The strip scrolls to show the selected tab, and the tab the focus moves to, and a wheel
 // turned over the tabs scrolls them sideways.
 
@@ -61,6 +62,13 @@ const STRIP_CSS = `
          border-bottom: 1px solid var(--moxi-border); }
 .list { display: flex; align-items: stretch; flex: 0 1 auto; min-width: 0; gap: 2px; overflow-x: auto;
         overflow-y: hidden; scrollbar-width: thin; }
+/* Where tabs are scrolled out of sight, the edge on that side fades. A mask reads only
+   alpha: the fade runs from an opaque token to transparent. */
+.list { --fade: 28px; --solid: var(--moxi-bg); }
+.list.more-after { mask-image: linear-gradient(to right, var(--solid) calc(100% - var(--fade)), transparent); }
+.list.more-before { mask-image: linear-gradient(to left, var(--solid) calc(100% - var(--fade)), transparent); }
+.list.more-before.more-after { mask-image: linear-gradient(to right, transparent, var(--solid) var(--fade),
+                                                           var(--solid) calc(100% - var(--fade)), transparent); }
 .action { display: flex; align-items: center; flex: none; }
 .action.empty, .end.empty { display: none; }
 .end { display: flex; align-items: center; flex: none; margin-left: auto; padding-left: 16px; }
@@ -231,7 +239,11 @@ export function defineTabs(): void {
       this.addEventListener("click", (event) => this.#click(event));
       this.addEventListener("keydown", (event) => this.#key(event));
       this.#list.addEventListener("wheel", (event) => this.#wheel(event), { passive: false });
-      new ResizeObserver(() => this.#show(this.#selected())).observe(this.#list);
+      this.#list.addEventListener("scroll", () => this.#edges());
+      new ResizeObserver(() => {
+        this.#show(this.#selected());
+        this.#edges();
+      }).observe(this.#list);
     }
 
     connectedCallback(): void {
@@ -324,6 +336,15 @@ export function defineTabs(): void {
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
       event.preventDefault();
       scroll.scrollLeft += event.deltaY;
+    }
+
+    /** Marks the sides with tabs scrolled out of sight, which fade. */
+    #edges(): void {
+      const list = this.#list;
+      const before = list.scrollLeft > 0.5;
+      const after = list.scrollLeft + list.clientWidth < list.scrollWidth - 0.5;
+      list.classList.toggle("more-before", before);
+      list.classList.toggle("more-after", after);
     }
 
     #focus(tab: HTMLElement): void {

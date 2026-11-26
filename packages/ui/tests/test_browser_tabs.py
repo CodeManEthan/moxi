@@ -257,11 +257,15 @@ def test_tabs_that_dont_fit_scroll_and_the_action_and_end_slots_stay_in_view(ui_
     assert _scroller(ui_page).evaluate("(node) => node.scrollWidth > node.clientWidth")
     assert _shows(ui_page, "t-0")
     assert not _shows(ui_page, "t-13")
+    # The edge with tabs out of sight fades.
+    expect(_scroller(ui_page)).to_have_class(re.compile(r"^(?=.*\bmore-after\b)(?!.*\bmore-before\b)"))
     # End moves the focus to the last tab and scrolls it into view.
     ui_page.get_by_role("tab", name="View 0").focus()
     ui_page.keyboard.press("End")
     assert _focused(ui_page) == "t-13"
     assert _shows(ui_page, "t-13")
+    expect(_scroller(ui_page)).to_have_class(re.compile(r"^(?=.*\bmore-before\b)(?!.*\bmore-after\b)"))
+    assert "linear-gradient" in _style(_scroller(ui_page), "mask-image")
     ui_page.keyboard.press("Home")
     assert _shows(ui_page, "t-0")
     assert _scroller(ui_page).evaluate("(node) => node.scrollLeft") == 0
@@ -269,6 +273,7 @@ def test_tabs_that_dont_fit_scroll_and_the_action_and_end_slots_stay_in_view(ui_
     ui_page.locator("#t-0").evaluate("(node) => node.removeAttribute('selected')")
     ui_page.locator("#t-10").evaluate("(node) => node.setAttribute('selected', '')")
     assert _shows(ui_page, "t-10")
+    expect(_scroller(ui_page)).to_have_class(re.compile(r"^(?=.*\bmore-before\b)(?=.*\bmore-after\b)"))
     # The action slot stays in view just after the tabs, whatever their scroll.
     action, view = _box(ui_page.get_by_role("button", name="+ Open…")), _box(_scroller(ui_page))
     assert view["x"] + view["width"] <= action["x"] < end["x"]

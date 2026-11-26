@@ -175,8 +175,42 @@ closes.
   right arrows move the focus along the tabs, wrapping at the ends, and Home and End go to
   the first and the last; moving the focus selects nothing. Once a tab closed with the
   focus in it is gone, the focus goes to the tab in its place, else the new last one.
-- **Overflow.** Tabs that don't fit scroll sideways. The strip scrolls to show the selected
-  tab and the tab the focus moves to, and a wheel turned over the tabs scrolls them.
+- **Overflow.** Tabs that don't fit scroll sideways, and the edge with tabs out of sight
+  fades. The strip scrolls to show the selected tab and the tab the focus moves to, and a
+  wheel turned over the tabs scrolls them.
+
+## The meter and the spark
+
+`<moxi-ui-meter>` is a small bar: its used part, a tick across it and a label beside it.
+`<moxi-ui-spark>` is a sparkline: a small line of values over time with a dot on the last.
+`/m/ui/client.js` defines both, so a page places them with attributes and bundles nothing.
+Each draws what its attributes carry and reads nothing, in the theme's colours only.
+
+```html
+<moxi-ui-meter value="62" tick="70" label="62% used, 70% of the week gone">62% used</moxi-ui-meter>
+<moxi-ui-spark values="3120 2890 3410 4178" label="Cost by window, last four"></moxi-ui-spark>
+```
+
+| `<moxi-ui-meter>` | draws |
+|---|---|
+| `value` | The used part, `value` of `max`, held to the bar. Unset or not a number, the bar is empty and reports no value. |
+| `max` | The bar's whole: 100 when unset, not a number or not above 0. |
+| `tick` | A mark across the bar on the same scale, such as how much of a window's time has gone, in `--moxi-text` edged in `--moxi-bg`. Unset, none is drawn. |
+| `tone` | `warn`, `error` or `faint` draws the used part in `--moxi-warn`, `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`. The bar's ground is `--moxi-border`. |
+| `label` | The bar's accessible name. Unset, the label's text names it. |
+| its children | The label, after the bar: small, dim, cut with an ellipsis. |
+
+The bar is a `meter` to assistive tech, from 0 to `max`, and `--moxi-meter-width` (72px)
+by `--moxi-meter-height` (6px).
+
+| `<moxi-ui-spark>` | draws |
+|---|---|
+| `values` | Numbers separated by commas or spaces, spread evenly from the left edge to the right, with a dot in `--moxi-text` on the last number. An entry that is not a number (`-`) is a gap in the line; a value alone between gaps is a small dot. One value alone sits at the right. |
+| `min`, `max` | The scale's bottom and top, each the values' own when unset; a value past either is held to it. With the two the same, the line sits halfway up. |
+| `label` | Its accessible name, as an image. Unset, it is hidden from assistive tech. |
+
+The line is `--moxi-text-dim`, and the spark is `--moxi-spark-width` (70px) by
+`--moxi-spark-height` (18px).
 
 ## Confirmed acts in a page
 
