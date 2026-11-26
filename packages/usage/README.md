@@ -661,8 +661,11 @@ The page server's reads, each a `GET` under `/api`:
 |---|---|---|
 | `limits` | none | each plan window now, from the stored readings, with `opened` |
 | `window` | `harness`, `limit_id`, `minutes` | one fresh window: when it opened, the first and last reading of its period with the session the last came from, and the sessions that used it |
+| `readings` | `harness`, `limit_id`, `minutes` | one fresh window's current period: its readings, oldest first, the newest percent and when it was reached, three paces (`recent`, `day`, `window`) and the percent an hour that would use what is left by the reset |
+| `per-percent` | `harness`, `limit_id`, `minutes` | what a point of one fresh window cost on this machine: typical, the lowest and the highest rate over its climbs, and what the points left buy at each, in output tokens and dollars |
+| `periods` | `harness`, `limit_id`, `minutes`, `count` (1 to 53, 13 unless asked) | the last periods of one fresh window, the current first: each harness's cost, output and requests over each, whole and up to the point the current one has reached, the last percent of each, and each harness's usual |
 | `daily` | `by` (`day`, `month`), filters | tokens and cost by day or month and model |
-| `sessions` | `top` (1 to 500, 200 unless asked), `skip`, `sort`, `order` (`asc`, `desc`), filters | sessions, dearest first unless `sort` names another column: the `top` after `skip`, `count` of them all, `more` after those sent, each with its `context`, `turns`, `subagent_share` and what names it |
+| `sessions` | `top` (1 to 500, 200 unless asked), `skip`, `sort`, `order` (`asc`, `desc`), `q`, filters | sessions, dearest first unless `sort` names another column: the `top` after `skip`, `count` of them all, `more` after those sent, each with its `context`, `turns`, `subagent_share` and what names it |
 | `session` | `session`, filters | one session by agent and model, with its `context` and what names it (`ref`) |
 | `projects` | `by` (`project`, `folder`), filters | tokens and cost by project, or by folder alone, with the account's `home` folder |
 | `models` | filters | tokens and cost by model, with where each price came from |
@@ -674,8 +677,10 @@ The page server's reads, each a `GET` under `/api`:
 | `cost` | none | today and the six days before it, by day and model |
 | `summary` | none | Home's row: `{now, limits, cost}`, the main windows of the harness read last (`harness`, `observed_at`, `windows` of `window`, `used_percent`, `resets_at`, `full_at`) and today's cost (`day`, `dollars`, `complete`), each null when there is none |
 
-The filters are `since`, `until` (dates, both included), `harness`, `project`, `folder`,
-`model` and `utc`. `folder` is a folder's whole path and keeps the sessions run in it,
+The filters are `since`, `until`, `harness`, `project`, `folder`, `model` and `utc`.
+`since` and `until` each take a date (`YYYY-MM-DD`, the whole day included) or a time
+(ISO 8601 with its offset, such as `2026-10-01T09:00:00+02:00`), which cuts at that
+instant, `since` included and `until` not; a time with no offset is refused. `folder` is a folder's whole path and keeps the sessions run in it,
 whatever project they were recorded under; a folder above matches nothing under it.
 Every answer but `prices` and `restart-point` carries `today`, the page server's local
 date. `POST /api/pass` starts a pass, and `GET /api/events` is the stream, with the
@@ -685,12 +690,42 @@ topics `limits` and `index`.
 app-server: the stream's poller pulls and publishes the `limits` topic. `window` and `restart-point` write nothing: `window` opens
 the readings store only when it exists, and `restart-point` reads the measure's file and
 the model table. A session's `context` is the whole prompt of the newest request of its
-main file and the window it ran against, null when that is not known. Its `turns` is how
+main file and the window it ran against, null when that is not known, and `resume`, what
+a cold resume would pay to write that context to the cache again: `{dollars, write, model,
+reason}`, the tokens at the cache-write price of the newest request's model, at that
+request's time and in its tier. `write` is `1h`, the 1-hour price, when more than half
+of the main file's cache writes were at the hour, else `5m`; `dollars` is null with a
+`reason` when the model has no such price. Its `turns` is how
 many distinct turns its main file's requests carry, whatever the range, 0 when none
 says its turn; its `subagent_share` is the part of its cost in the range that its
 subagents ran up, from 0 to 1. `window`'s sessions
 are given for the harness's main limit when its start is known and there is an index to
 read, else null.
+
+`sessions` sorts by any sum of its rows, or `started`, `active`, `turns`,
+`subagent_share`, `project` or `context` (the whole prompt of the newest request), a row
+with no value last either way. `q`, 2 to 200 characters, keeps the sessions whose typed
+name, folder or project key holds it, whatever the case; the total, the unpriced models
+and the rules are then those of the sessions it keeps, and `filters` names it. `q` and the
+`context` sort work over every session of the range, not only the rows sent.
+
+`readings`, `per-percent` and `periods` read one window, picked as `window` picks it, and
+refuse (422) one with no fresh reading. They write nothing and make no pull. Each pace of
+`readings` says where it runs from: `recent` is the row's projection over the last
+`limits.projection_minutes`, run from now; `day` and `window` are the rise over the last
+day and since the window opened, run forward from the newest reading, since no reading
+says where the window stands after it. Each gives its rate an hour, where it lands at the
+reset, when it fills if that comes first, and the reason for a figure it can't give.
+`per-percent` cuts the window's readings into climbs, from a reading to the next at least
+3 points higher, and sums the harness's requests between them from the index; `typical`
+is the window so far over its newest percent, and `low` and `high` need two climbs. The
+plan's percent counts the whole account and the index this machine alone, and the answer
+says so. Spend is summed only against a harness's main limit, and only with an index to
+read; elsewhere the figures are null with the reason. `periods` steps back from the
+window's start by its duration; `usual` is each harness's median over the closed periods,
+null under three, and `projected` marks a period that ended before the oldest stored
+reading, whose cut is worked out rather than read. `periods` also refuses a window whose
+start is unknown.
 
 Wherever an answer names a session it carries `harness`, `session_id`, `name`, `folder`,
 `started` and `known`. The page server asks the sessions module for them once per answer,
@@ -775,11 +810,21 @@ row.opened                                     # when the window started, or Non
 api.report("daily", folder="/work/app")        # the sessions run in one folder
 api.report("projects", by="folder")            # by folder alone, whatever the project
 api.report("terms").total["saving"]            # what caching saved, or None
+
+# interface 5: modules.load("usage", interface=5)
+api.readings("codex", "codex", 300)            # a window's period and paces, or None
+api.per_percent("codex", "codex", 300)         # what a point of it cost here, or None
+api.periods("codex", "codex", 300, count=13)   # its last periods, or None
+api.session_resume(session_id)                 # Resume: dollars, write, model, reason
 ```
 
-usage offers interfaces 1 and 2. Interface 2 is interface 1 plus those four: a limits
-row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
-on a `terms` total. A module that needs one of them loads usage with `interface=2`.
+usage offers interfaces 1, 2, 3 and 5. Interface 2 is interface 1 plus those four: a
+limits row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and
+`saving` on a `terms` total. Interface 3 is interface 2 plus the stop's stamp names,
+`cost_multiple` and a mark at a multiple `<k>x`. Interface 5 is interface 3 plus the
+page's reads: `readings`, `per_percent`, `periods` and `session_resume`, each answering as
+its route does; usage offers no interface 4. A module that needs one of them loads usage
+with the interface that brings it.
 
 Every result has `as_dict()` for JSON: an unknown fact is left out and named in the
 object's `"unknown"` list.

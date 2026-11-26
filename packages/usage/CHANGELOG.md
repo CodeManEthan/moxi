@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- New reads of a window for the page: `/api/readings` (the current period's readings, the
+  newest percent, the recent, day and window paces and the percent an hour that would use
+  the rest by the reset), `/api/per-percent` (what a point of the window cost on this
+  machine, typical and over its climbs, and what the points left buy) and `/api/periods`
+  (the window's last periods, each harness's spend over each, whole and up to the point
+  the current one has reached, with each harness's usual). Each refuses a window with no
+  fresh reading, writes nothing and makes no pull.
+- A session's `context` carries `resume`: what a cold resume would pay to write the
+  context to the cache again, at the 1-hour write price when more than half of the main
+  file's cache writes were at the hour, else the 5-minute one, null with its reason when
+  the model has no such price.
+- `/api/sessions` finds sessions by `q` (a typed name, folder or project key, 2 to 200
+  characters) and sorts by `context`, both over every session of the range. `since` and
+  `until` take a time with its offset as well as a date. The sessions module is asked for
+  names in chunks of 200, so an answer of more than 200 rows is named too.
+- Interface 5 is interface 3 plus `readings`, `per_percent`, `periods` and
+  `session_resume`, each answering as its route does. usage offers interfaces 1, 2, 3
+  and 5.
+
 - A `project-facts` component for the Projects page: each project's cost today on its
   row, the opened project's `Cost` row (today, 7 days, 30 days) linking to Usage, and
   each folder in no project with its 7-day cost. Usage takes the address
