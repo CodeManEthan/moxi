@@ -276,3 +276,14 @@ read = "use"
 label = "Naming rule lines"
 line = "Printed by moxi launcher declare before an agent launches another, as written."
 group = "Declare"
+
+[declare_guard.enabled]
+type = "bool"
+default = false
+doc = "Run the declare guard: refuse an agent's moxi launcher run that carries no --declaration, and name moxi launcher declare, the step that gives one. Read at each session's start. Where comms is not installed it lets every launch through."
+read = "use"
+needs = "turns"
+label = "Declare guard"
+line = "Refuses an agent's launch that has no --declaration, and names the step that gives one."
+group = "Declare"
+hurts = { when = "on", says = "turns this guard on", confirm = "From each session's next start, an agent's moxi launcher run without --declaration is refused, naming moxi launcher declare." }
