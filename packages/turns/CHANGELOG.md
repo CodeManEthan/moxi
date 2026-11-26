@@ -2,6 +2,23 @@
 
 ## 0.2.9 (unreleased)
 
+- The stale judgment survives a plugin reload. The runner keeps a session record in its
+  plugin state (`session`: the session id and the `transcript_path` of the last ready
+  that named them), and a runner loaded again in a running session, which gets no
+  SessionStart, sends that path on its `session` report when the record is this
+  session's. A ready of another session starts the record over; writers merge into it
+  through `keepInSession`. The runner is version 0.3.4, so `moxi install turns` updates
+  an install at user scope.
+- A Claude endpoint that still knows no transcript when its agent list holds a `waiting`
+  subagent (its runner never kept the path, as on the first reload after an install)
+  looks for `projects/<any>/<session id>.jsonl` under Claude Code's folder, once per
+  session id, and judges by it only when exactly one file matches. New
+  `claude_endpoint.find_record`.
+- `Agents` gains `judged`: false when the endpoint offers `stale-agents` but could not
+  judge the list (it holds a `waiting` subagent and no transcript is known), so each such
+  entry keeps the harness's status. True otherwise; an older endpoint sends none and the
+  library reads it true. The socket protocol's `agents` value carries it.
+
 - `command_word_index` reads every option of each wrapper that still runs the command,
   short and long, as the tool's own manual gives it, with a value in the next word or
   after `=`: `sudo`'s `-B`/`--bell`, `-N`/`--no-update`, `-T`/`--command-timeout`,

@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- A relaunch goes past a subagent turns judged stale, with no flag: such an entry is
+  listed `idle` with its last write, and holds nothing. The run records each one it went
+  past as a `passed-stale` event (`id`, `description`, `last_write_at`, `why`), at a
+  director's call and in a self relaunch's wait, once per entry per run; `--status` and
+  `show` list them with the run's other events. New `quiet.passed_stale`,
+  `quiet.passed_detail` and `Reading.passed_stale`.
+- A director's call held only by waiting subagents that turns' endpoint offers to judge
+  but could not (`Agents.judged` false: it knows no transcript for the session) is
+  refused `unjudged`, exit 3, since trying again won't help; `old-endpoint` stays for an
+  endpoint with no judgment. A list turns could not judge holds with words that say so,
+  and never with the keep-warm line. `quiet.Hold` gains `case` (`incomplete`,
+  `unjudged`), and `quiet.judged(agents)` reads the mark, true from an older turns.
+- Every relaunch refusal and held call names a next step, and none is to wake the
+  session or ask anyone to. A director's held call reads `held: <word>: <detail>;
+  nothing was done. Next: <step>` (it used to end "try again later"), with the step by
+  the hold's word and case (`relaunch.held_next`, `HELD_NEXT`), and `--json` carries
+  `next`. A run that ended `held` or `not-exited` says its next step on its `--status`
+  line (`relaunch.run_next`). Where the caller can't fix it (`old-endpoint`,
+  `unjudged`, `no-slots`, `no-exit`, a launch never claimed or served by another
+  endpoint, a read that keeps failing), the step is to send the words, with the session
+  or run id, to the launcher's owner (`relaunch.OWNER`; `OWNER_DOCTOR` adds `moxi
+  doctor`'s output). `not-director` says to ask a director. The subagents words say
+  "Don't message it or end its shells: either wakes it".
+
 - A handoff waits until its seat takes it. A seat's start no longer marks the handoff it
   points to as picked, so the pointer comes back at every start until the handoff is
   taken, given to a launch, or a newer one of the key is. The pointer now ends "then run:
