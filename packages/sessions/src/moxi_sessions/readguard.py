@@ -375,7 +375,7 @@ def _values(word: str) -> Iterator[str]:
     """The word, and the value of a `--name=value` or `NAME=value` word; for each that
     holds a substitution (a NUL), also the text after each one, up to the next, when that
     starts like an absolute path (`$(x)/<path>`, `$(x)$HOME/<path>`,
-    `$(x)/<path>$(y)`)."""
+    `$(x)/<path>$(y)`, and on Windows `$(x)C:/<path>`)."""
     found = [word]
     name, eq, value = word.partition("=")
     if eq and value and not _divided(name):
@@ -383,7 +383,7 @@ def _values(word: str) -> Iterator[str]:
     for each in found:
         yield each
         for piece in each.split("\0")[1:]:
-            if piece.startswith(_TAIL_STARTS):
+            if piece.startswith(_TAIL_STARTS) or _isabs(piece):
                 yield piece
 
 

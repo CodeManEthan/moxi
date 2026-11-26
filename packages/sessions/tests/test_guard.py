@@ -158,13 +158,13 @@ def test_claude_bash_words_naming_a_root_path_are_refused(home):
 
 
 def test_a_substitution_in_double_quotes_is_read_as_commands(home):
-    t = transcript(home)
+    t = word(transcript(home))
     for command in (f'echo "$(cat {t})"', f'x="$(cat {t})"'):
         assert refused("Bash", {"command": command}, home), command
 
 
 def test_text_after_a_substitution_that_starts_a_path_is_judged(home):
-    t = transcript(home)
+    t = word(transcript(home))
     for command in (f"cat $(x){t}", "ls `x`~/.claude/projects", "ls $(x)$HOME/.claude/projects",
                     f"python3 tool.py --file=$(x){t}"):
         assert refused("Bash", {"command": command}, home), command
@@ -172,7 +172,7 @@ def test_text_after_a_substitution_that_starts_a_path_is_judged(home):
 
 
 def test_text_between_two_substitutions_that_starts_a_path_is_judged(home):
-    t = transcript(home)
+    t = word(transcript(home))
     for command in (f"cat $(true){t}$(true)", f"cat x$(true){t}$(true)y",
                     f"cat $(a)$(b){t}", f"y=$(a){t}$(b)"):
         assert refused("Bash", {"command": command}, home), command
@@ -181,7 +181,7 @@ def test_text_between_two_substitutions_that_starts_a_path_is_judged(home):
 
 
 def test_each_word_bash_splits_a_default_into_is_judged(home):
-    t = transcript(home)
+    t = word(transcript(home))
     for command in (f"cat ${{x:- {t} }}", f"cat ${{x:- {t} }}cmd", f"cat ${{x:-{t}}}",
                     f"cat ${{y:+ a {t} }}", f"cat < ${{x:- {t} }}",
                     f"cat ${{x:- a ${{y:- {t} }} }}", f"cat ${{x:- ${{y:-{t}}}}}"):
@@ -191,7 +191,7 @@ def test_each_word_bash_splits_a_default_into_is_judged(home):
 
 
 def test_a_quote_inside_a_value_s_double_quotes_ends_no_command(home):
-    t = transcript(home)
+    t = word(transcript(home))
     for command in (f"echo ${{x:-\"it's\"}}; cat {t}", f'echo ${{HOME:-"}}"}}; cat {t}'):
         assert refused("Bash", {"command": command}, home), command
 
@@ -217,7 +217,7 @@ def test_a_path_cut_at_a_substitution_is_judged_by_the_text_before_it(home):
 
 
 def test_every_script_handed_to_a_shell_is_judged_in_its_own_dialect(home):
-    t = transcript(home)
+    t = word(transcript(home))
     for command in (f"bash <<< 'cat {t}'", f"echo 'cat {t}' | sh",
                     f"bash <<'EOF'\ncat {t}\nEOF", f"cat <<'EOF' | bash\ncat {t}\nEOF",
                     f"pwsh -Command 'Get-Content {t}'", f"powershell.exe -c 'gc {t}'",
@@ -234,7 +234,7 @@ def test_every_script_handed_to_a_shell_is_judged_in_its_own_dialect(home):
 
 
 def test_a_script_past_the_depth_is_judged_by_its_words(home):
-    t = transcript(home)
+    t = word(transcript(home))
     deep = f"cat {t}"
     for _ in range(readguard.DEPTH):
         deep = f"bash -c {shlex.quote(deep)}"
