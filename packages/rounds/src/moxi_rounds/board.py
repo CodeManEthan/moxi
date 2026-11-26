@@ -208,13 +208,6 @@ class Items:
                 + len(self.jobs))
 
 
-def is_job(item_id: str) -> bool:
-    """Whether a waiting item's id is a job for the operator (`B1.W1`), not the fix a
-    rejected decision owes (`B1.M1`), which is the lead's."""
-    found = waits.KEY.fullmatch(str(item_id))
-    return found is not None and found.group(2).startswith("W")
-
-
 def items_of(waiting: Mapping, name: str) -> Items:
     """The round `name`'s items in `waiting`, the board's value of what waits on the
     operator. A decision row that says why it is not put to the operator (`not_put`)
@@ -227,12 +220,12 @@ def items_of(waiting: Mapping, name: str) -> Items:
         decisions=tuple(one["id"] for one in waiting.get("decisions", ())
                         if one.get("holder") == name and one.get("not_put") is None),
         jobs=tuple(one["id"] for one in waiting.get("waits", ())
-                   if one.get("round") == name and is_job(one["id"])))
+                   if one.get("round") == name and waits.is_job(one["id"])))
 
 
 def fixes_owed(state: states.State) -> tuple[waits.Wait, ...]:
     """The fixes a rejected decision owes that are not marked done, the lead's."""
-    return tuple(one for one in waits.open_of(state) if not is_job(one.key))
+    return tuple(one for one in waits.open_of(state) if not waits.is_job(one.key))
 
 
 # -- the cells ---------------------------------------------------------------------------
@@ -880,7 +873,7 @@ def event_step(event: Mapping) -> tuple[str | None, str | None]:
     if kind == "brief.sized":
         return (steps.VERIFY_BUILD if event.get("verify") else steps.BUILD), stage
     if kind == "wait.marked" and isinstance(event.get("id"), str) \
-            and not is_job(event["id"]):
+            and not waits.is_job(event["id"]):
         return CLOSE, None
     made = EVENT_STEPS.get(str(kind))
     if made in (CLOSE, steps.DESIGN, steps.VERIFIES, steps.QUESTIONS, steps.RATIFY,
@@ -1276,7 +1269,7 @@ def passage(round_dir: Path | str, pointer: str | None, question_id: str, *,
 
 __all__ = ["ROUND_PART", "STAGE_PART", "END_PART", "CLOSE", "STATES", "YOURS", "NONE",
            "DONE", "FAILED", "OWED", "WAITING", "CHILD", "TODO", "BY", "GROUPS", "STUCK",
-           "WRAPPING", "MOVING", "Part", "part", "step_of", "Items", "items_of", "is_job",
+           "WRAPPING", "MOVING", "Part", "part", "step_of", "Items", "items_of",
            "fixes_owed", "columns", "cell", "close_cell", "cells", "lead_stage", "lines",
            "group", "phrase", "round_value", "ordered", "acts", "ACT_WORDS", "act_words",
            "strip", "tenth_act", "EVENT_STEPS", "event_step", "events_of", "record",

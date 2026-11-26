@@ -9,7 +9,7 @@
 
 import type {
   Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round, Shown,
-  Unreadable,
+  Since, Unreadable,
 } from "./feed.ts";
 
 // --- times ---------------------------------------------------------------------------------
@@ -921,6 +921,21 @@ export function holdsWords(item: { blocks?: string[]; blocks_word?: string | nul
   return "";
 }
 
+/** The rulings made since a question was asked, in words: `Ruled since it was asked:
+ * ui-pages C36, C38 (and 4 more).`, a holder named once for rulings of it in a row;
+ * empty when none was. */
+export function sinceWords(since: Since | null | undefined): string {
+  if (!since || !since.count) return "";
+  let last: string | null = null;
+  const said = since.newest.map((one) => {
+    const named = one.holder === last ? one.id : `${slugOf(one.holder)} ${one.id}`;
+    last = one.holder;
+    return named;
+  });
+  const more = since.count - said.length;
+  return `Ruled since it was asked: ${said.join(", ")}${more > 0 ? ` (and ${more} more)` : ""}.`;
+}
+
 export function itemView(record: RecordValue, ctx: Context): ItemView {
   const item = record.item ?? ({} as NonNullable<RecordValue["item"]>);
   const kind = (record.what ?? "question") as ItemKind;
@@ -931,6 +946,9 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
   let passage: ItemView["passage"] = null;
   if (kind === "question") {
     lines.push([holdsWords(item), asked("asked")].filter(Boolean).join("; ") + ".");
+    if (item.replied) lines.push(`You replied (${item.replied.record}); not yet paired.`);
+    const since = sinceWords(item.since);
+    if (since) lines.push(since);
     options = (item.options ?? []).map((one) => ({ key: one.key, text: one.text }));
     if (record.passage && item.from) passage = { from: `From ${pointerPath(item.from)}`, text: passageText(record.passage) };
   } else if (kind === "decision") {

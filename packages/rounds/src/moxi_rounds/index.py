@@ -52,7 +52,8 @@ from pathlib import Path
 
 from moxi import store
 
-from . import builds, decisions, folders, log, paths, questions, readback, state, versions
+from . import (builds, decisions, folders, log, paths, questions, readback, since, state,
+               versions)
 from .errors import NoLog, Unreadable
 
 #: The schema, one step per version of it (`moxi.store.migrate`). A step is never
@@ -111,7 +112,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 30
+DERIVED = 31
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
@@ -142,6 +143,9 @@ BUILD = "build"
 #: round's flow puts no decision to the operator (`not_ratified`), None when it does.
 WAIT = "wait"
 DECISION = "decision"
+#: And each ruling that stands, a read-back and a taking back aside: the rulings an
+#: open question shows as made since it was asked (`since`).
+STANDING = "standing"
 
 
 def _step(folded: state.State):
@@ -177,7 +181,7 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     READ_BACK: readback.read_backs, STAGE: _stages, VERSION: versions.newest,
     PENDING: versions.waiting, VERDICT: versions.verdicts,
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
-    DECISION: decisions.items}
+    DECISION: decisions.items, STANDING: since.standing}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -627,7 +631,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "RULING", "READ_BACK", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
-           "BUILD",
+           "BUILD", "WAIT", "DECISION", "STANDING",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "landings", "usable",
            "disagreements"]

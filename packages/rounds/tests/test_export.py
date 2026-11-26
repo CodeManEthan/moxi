@@ -286,7 +286,8 @@ def test_a_bare_question_is_exported_bare(rounds, capsys):
     ask(by="scout", origin="comms:11", at=T1)
 
     assert entries() == [{"holder": A, "id": "Q1", "text": SAID, "from": "comms:11",
-                          "blocks": "all", "state": "open", "by": "scout", "at": T1}]
+                          "blocks": "all", "state": "open", "by": "scout", "at": T1,
+                          "since": {"count": 0, "newest": []}}]
     section = printed(capsys, A, "--questions").split("## Open\n")[1].split("\n## ")[0]
     assert section.strip().splitlines() == [
         f"### {A} Q1: {SAID}", "", "- from: comms:11", "- blocks: all",
@@ -303,7 +304,7 @@ def test_a_question_with_options_is_exported_with_them_in_the_order_added(
     assert entry["options"] == [{"key": "b", "text": "both follow the settings"},
                                 {"key": "a", "text": "prose yes, parsed rows no"},
                                 {"key": "c", "text": "neither does"}]
-    assert set(entry) == BARE | {"options"}
+    assert set(entry) == BARE | {"options", "since"}
     assert ("- options:\n  - b: both follow the settings\n"
             "  - a: prose yes, parsed rows no\n  - c: neither does\n"
             ) in printed(capsys, A, "--questions")
@@ -331,7 +332,7 @@ def test_a_prepared_question_is_exported_with_its_newest_answer(rounds, tmp_path
 
     [entry] = entries()
 
-    assert set(entry) == BARE | {"options", "prepared"}
+    assert set(entry) == BARE | {"options", "prepared", "since"}
     assert entry["prepared"] == {
         "by": "builder-1", "model": "a-model", "recommend": "a", "sure": "medium",
         "why": "prose is what a person reads", "flips": "a parsed row read aloud",
@@ -642,7 +643,10 @@ def test_every_export_ends_with_the_rulings_not_yet_shown_which_are_no_entries(
             "holder": A, "id": "C1", "text": RULED, "rules": None,
             "record": "comms:12", "supersedes": None, "revokes": None, "at": T2}
         assert all(entry["id"].startswith(("Q", "P")) for entry in found["entries"])
-        assert RULED not in json.dumps(found["entries"])
+        # A ruling made since a question was asked rides on it; no ruling is an entry.
+        assert RULED not in json.dumps([
+            {key: value for key, value in entry.items() if key != "since"}
+            for entry in found["entries"]])
         last = markdown.split("\n## ")[-1]
         assert last.startswith("Rulings not yet shown to the operator\n")
         assert f"not yet shown, through {T4}\n" in last

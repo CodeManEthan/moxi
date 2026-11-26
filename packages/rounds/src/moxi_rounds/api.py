@@ -95,10 +95,14 @@ def round_data(name: str) -> dict:
 
 def waiting() -> dict:
     """What waits on the operator, across every project: `{"computed", "project",
-    "open", "parked", "waits", "decisions", "not_shown", "builds", "unreadable",
-    "no_folder"}`.
-    `open` and `parked` hold the questions, each as the entry a questions export
-    gives it; `waits` each open waiting item of an open round, with its round;
+    "open", "answered", "parked", "waits", "misfiled", "decisions", "not_shown",
+    "builds", "unreadable", "no_folder"}`.
+    `open`, `answered` and `parked` hold the questions, each as the entry a questions
+    export gives it: `open` those put to the operator, each with `since`, the rulings
+    made since it was asked (`{"count", "newest"}`), and `replied` where a reply of the
+    operator's may answer it; `answered` the open ones marked answered, an agent's to
+    word, each with its `answered` mark. `waits` each open waiting item of an open
+    round, with its round, and `misfiled` those the lead marked agents' work;
     `decisions` each major decision of an open round not yet ruled, as its entry;
     `not_shown` holds, for each project that has any, its rulings not yet shown to
     the operator; `builds` each open build to look at. `unreadable` names each log that can't

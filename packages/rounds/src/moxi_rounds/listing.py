@@ -14,15 +14,23 @@ log can't be read is listed as unreadable, in either listing,
 since nothing says which it belongs in.
 
 **What waits on the operator** (`waiting`): across every project, or in one, each open
-question with its options and whether it has a current prepared answer, each parked
-question with what it waits for, each open waiting item of an
-open round (one the lead marked misfiled listed apart, as agents' work), each major decision of one not yet ruled (labelled the operator's to rule
-only where it is put to the operator, `decisions.not_put`) and each minor one that is
-the operator's, each project's rulings not yet shown to the operator, and each open
-build of its rounds that is idle, gone, empty or unclear, that shares commits with
-another, or that git could not read. The question rows are the ones a project's
-questions export holds, from the same function, so the two never differ. A waiting
-item is no question, and is in no export.
+question with its options, whether it has a current prepared answer, the rulings made
+since it was asked (`since`) and a reply of the operator's not yet paired with it; each
+open question marked answered, an agent's to word; each parked question with what it
+waits for; each open waiting item of an open round (one the lead marked misfiled listed
+apart); each major decision of one not yet ruled (the operator's to rule only where it
+is put to the operator, `decisions.not_put`) and each minor one that is the operator's;
+each project's rulings not yet shown to the operator; and each open build of its rounds
+that is idle, gone, empty or unclear, that shares commits with another, or that git
+could not read. The question rows are the ones a project's questions export holds, from
+the same function, so the two never differ. A waiting item is no question, and is in no
+export.
+
+Its lines list the operator's own items first, under "Waiting on you": open questions
+not marked answered, decisions put to the operator, jobs (waiting items `B<n>.W<k>` not
+marked misfiled) and rulings to read back. Everything else is agents' work, under "Owed
+by agents, not you". **The summary** (`summary`) counts only the operator's items, by
+kind and by project, in one line.
 
 **The numbers** (`numbers`): the numbers of every closed round, or of one project's,
 summed key by key, read from what each round's closing event holds as the index keeps
@@ -36,7 +44,9 @@ each round's `seen`), and it is not read again.
 
 **A later kind of record** joins a listing in one place. A count of the rounds listing
 is a row of `COUNTS`. A kind of row that waits on the operator is a row of `WAITING`:
-what one project gives, how the rows read as data, and how they read as lines.
+what one project gives, how the rows read as data, and how they read as lines; where
+its lines are listed is a part of `SECTIONS`, and a kind of the operator's own that is
+counted is a row of `COUNTED`.
 """
 
 from __future__ import annotations
@@ -290,12 +300,10 @@ def rounds_as_text(listing: Rounds) -> str:
 @dataclass(frozen=True)
 class Kind:
     """One kind of row that waits on the operator: the `key` its rows have as data,
-    the `title` they are listed under, what one project gives (`rows`), the rows as
-    data (`data`), and the rows as lines, given the second the listing is computed in
-    (`lines`)."""
+    what one project gives (`rows`), the rows as data (`data`), and the rows as lines,
+    given the second the listing is computed in (`lines`)."""
 
     key: str
-    title: str
     rows: Callable[[Project], Sequence]
     data: Callable[[Sequence], list]
     lines: Callable[[Sequence, str], list[str]]
@@ -303,7 +311,13 @@ class Kind:
 
 def _questions_in(state: str) -> Callable[[Project], Sequence]:
     return lambda project: [entry for entry in project.rows.entries
-                            if entry.state == state and not entry.decision]
+                            if entry.state == state and not entry.decision
+                            and not entry.is_answered]
+
+
+def _answered(project: Project) -> Sequence:
+    return [entry for entry in project.rows.entries
+            if entry.state == questions.OPEN and entry.is_answered]
 
 
 def _decisions(project: Project) -> Sequence:
@@ -344,7 +358,8 @@ def _question_lines(entries: Sequence, now: str) -> list[str]:
                    else f", where it held up {questions.said(entry.held)}")
             said.append(f"moved from: {entry.moved_from}{was}")
         lines += [f"  {entry.holder} {entry.id}: {entry.text}",
-                  f"    {'   '.join(said)}"]
+                  f"    {'   '.join(said)}",
+                  *(f"    {line}" for line in export.mark_lines(entry))]
     return lines
 
 
@@ -457,21 +472,54 @@ def _to_look_at(one) -> bool:
             or one.status.state in LOOK_AT)
 
 
-#: The kinds of row that wait on the operator, in the order they are listed. The two
-#: kinds of question are the rows a project's questions export holds.
+#: The kinds of row that wait on the operator, as data. The three kinds of question
+#: are the rows a project's questions export holds: `open` the ones put to the
+#: operator, `answered` the ones marked answered, an agent's to word.
 WAITING: tuple[Kind, ...] = (
-    Kind("open", "open questions", _questions_in(questions.OPEN), _entries_data,
-         _question_lines),
-    Kind("parked", "parked questions, not put to the operator", _questions_in(questions.PARKED),
-         _entries_data, _question_lines),
-    Kind("waits", "open waiting items", _waits, _builds_data, _wait_lines),
-    Kind("misfiled", "waiting items marked misfiled: agents' work, not the operator's",
-         _misfiled, _builds_data, _wait_lines),
-    Kind("decisions", "decisions not yet ruled", _decisions, _entries_data,
-         _decision_lines),
-    Kind("not_shown", "rulings not yet shown to the operator", _lists, _lists_data, _list_lines),
-    Kind("builds", "builds idle, gone, empty, unclear, sharing or not read",
-         _builds_to_look_at, _builds_data, _build_lines))
+    Kind("open", _questions_in(questions.OPEN), _entries_data, _question_lines),
+    Kind("answered", _answered, _entries_data, _question_lines),
+    Kind("parked", _questions_in(questions.PARKED), _entries_data, _question_lines),
+    Kind("waits", _waits, _builds_data, _wait_lines),
+    Kind("misfiled", _misfiled, _builds_data, _wait_lines),
+    Kind("decisions", _decisions, _entries_data, _decision_lines),
+    Kind("not_shown", _lists, _lists_data, _list_lines),
+    Kind("builds", _builds_to_look_at, _builds_data, _build_lines))
+
+
+def _job(row) -> bool:
+    return waits.is_job(row.id)
+
+
+def _fix(row) -> bool:
+    return not waits.is_job(row.id)
+
+
+def _put(entry) -> bool:
+    return entry.not_put is None
+
+
+def _not_put(entry) -> bool:
+    return entry.not_put is not None
+
+
+#: How the lines list them: the operator's items first, under `YOURS`, then agents'
+#: work under `AGENTS`. Each part is `(key, title, keep)`: the kind's key, what its rows
+#: are listed under, and which of its rows go there (all when None).
+YOURS = "Waiting on you"
+AGENTS = "Owed by agents, not you"
+SECTIONS: tuple[tuple[str, tuple[tuple[str, str, Callable | None], ...]], ...] = (
+    (YOURS, (
+        ("open", "open questions", None),
+        ("decisions", "decisions to rule", _put),
+        ("waits", "jobs: waiting items only you can do", _job),
+        ("not_shown", "rulings to read back", None))),
+    (AGENTS, (
+        ("answered", "questions you answered, to word and record", None),
+        ("waits", "fixes a rejected decision owes", _fix),
+        ("misfiled", "waiting items marked misfiled: agents' work", None),
+        ("decisions", "decisions not put to you", _not_put),
+        ("parked", "parked questions, not put to you", None),
+        ("builds", "builds idle, gone, empty, unclear, sharing or not read", None))))
 
 
 @dataclass(frozen=True)
@@ -532,15 +580,107 @@ def waiting(project: str | None = None, *, settings=None,
 
 
 def waiting_as_text(listing: Waiting) -> str:
-    """What waits on the operator as lines, ending in a line break."""
+    """What waits on the operator as lines, ending in a line break: the operator's items
+    under `YOURS`, then agents' work under `AGENTS`, as `SECTIONS` lays them out."""
     kinds = {kind.key: kind for kind in WAITING}
+    found = dict(listing.found)
     where = "" if listing.project is None else f" in {listing.project}"
     lines = [f"waiting on the operator{where}, computed {listing.computed}"]
-    for key, rows in listing.found:
-        lines += ["", f"{kinds[key].title}:"]
-        lines += kinds[key].lines(rows, listing.computed) if rows else ["  none"]
+    for heading, parts in SECTIONS:
+        lines += ["", f"{heading}:"]
+        for key, title, keep in parts:
+            rows = [row for row in found[key] if keep is None or keep(row)]
+            lines += ["", f"{title}:"]
+            lines += kinds[key].lines(rows, listing.computed) if rows else ["  none"]
     trouble = _trouble(listing.unreadable, listing.unplaced)
     return "\n".join([*lines, *([""] if trouble else []), *trouble]) + "\n"
+
+
+# -- the summary of what waits on the operator ---------------------------------------------
+
+#: The operator's kinds of item a summary counts, in order: the key of its count, the
+#: kind of row it counts, which of those rows (all when None), and its word for one and
+#: for many.
+COUNTED: tuple[tuple[str, str, Callable | None, str, str], ...] = (
+    ("questions", "open", None, "question", "questions"),
+    ("decisions", "decisions", _put, "decision", "decisions"),
+    ("jobs", "waits", _job, "job", "jobs"),
+    ("read_back", "not_shown", None, "ruling to read back", "rulings to read back"))
+
+
+def _project_of(key: str, row) -> str:
+    if key == "not_shown":
+        return row.project
+    holder = row.round if key == "waits" else row.holder
+    return holder.partition("/")[0]
+
+
+@dataclass(frozen=True)
+class Summary:
+    """What waits on the operator, counted: `counts` by kind of `COUNTED`, `projects`
+    the count of each project that has any, most first, and what `Waiting` says could
+    not be read."""
+
+    computed: str
+    project: str | None
+    counts: tuple[tuple[str, int], ...]
+    projects: tuple[tuple[str, int], ...]
+    unreadable: tuple[str, ...] = ()
+    unplaced: tuple[str, ...] = ()
+
+    @property
+    def total(self) -> int:
+        return sum(count for _key, count in self.counts)
+
+    def data(self) -> dict:
+        return {"computed": self.computed, "project": self.project,
+                "counts": dict(self.counts), "total": self.total,
+                "projects": dict(self.projects), "unreadable": list(self.unreadable),
+                "no_folder": list(self.unplaced)}
+
+
+def summary(listing: Waiting) -> Summary:
+    """What waits on the operator in `listing`, counted: only the operator's own items,
+    questions not marked answered, decisions put to the operator, jobs and rulings to
+    read back. Agents' work is not counted."""
+    found = dict(listing.found)
+    counts, by_project = [], {}
+    for key, kind, keep, _one, _many in COUNTED:
+        rows = [row for row in found[kind] if keep is None or keep(row)]
+        if kind == "not_shown":
+            # A project's list of rulings not yet shown is one row; each ruling counts.
+            rows = [back for back in rows for _row in back.rows]
+        counts.append((key, len(rows)))
+        for row in rows:
+            name = _project_of(kind, row)
+            by_project[name] = by_project.get(name, 0) + 1
+    projects = sorted(by_project.items(), key=lambda one: (-one[1], one[0]))
+    return Summary(listing.computed, listing.project, tuple(counts), tuple(projects),
+                   listing.unreadable, listing.unplaced)
+
+
+def summary_as_text(counted: Summary) -> str:
+    """The summary as one line, ending in a line break, and a line more when logs or
+    rounds folders could not be read: `Waiting on you: 5 questions, 2 decisions, 1 job,
+    3 rulings to read back (moxi 9, cloud-x 2).`, or `Nothing waits on you.`"""
+    if counted.total == 0:
+        lines = ["Nothing waits on you."]
+    else:
+        words = {key: (one, many) for key, _kind, _keep, one, many in COUNTED}
+        said = ", ".join(f"{count} {words[key][0] if count == 1 else words[key][1]}"
+                         for key, count in counted.counts if count)
+        where = ", ".join(f"{name} {count}" for name, count in counted.projects)
+        lines = [f"{YOURS}: {said} ({where})."]
+    if counted.unreadable:
+        many = len(counted.unreadable)
+        lines.append(f"{many} round log{'' if many == 1 else 's'} couldn't be read, so "
+                     "this may be short.")
+    if counted.unplaced:
+        many = len(counted.unplaced)
+        whose = ("1 project's rounds folder" if many == 1
+                 else f"{many} projects' rounds folders")
+        lines.append(f"{whose} couldn't be worked out, so this may be short.")
+    return "\n".join(lines) + "\n"
 
 
 def age(at: str | None, now: str) -> str:
@@ -637,7 +777,7 @@ def numbers_as_text(listing: Numbers) -> str:
 
 # -- both listings -----------------------------------------------------------------------
 
-def as_json(listing: Rounds | Waiting | Numbers) -> str:
+def as_json(listing: Rounds | Waiting | Summary | Numbers) -> str:
     """A listing as JSON text, ending in a line break."""
     return json.dumps(listing.data(), indent=2, ensure_ascii=False) + "\n"
 
@@ -732,5 +872,7 @@ def _error(error: RoundsError) -> dict:
 
 __all__ = ["Project", "Projects", "projects", "COUNTS", "Round", "Rounds", "rounds",
            "rounds_as_text", "Kind",
-           "WAITING", "Waiting", "waiting", "waiting_as_text", "Numbers", "numbers",
+           "WAITING", "YOURS", "AGENTS", "SECTIONS", "Waiting", "waiting",
+           "waiting_as_text", "COUNTED", "Summary", "summary", "summary_as_text",
+           "Numbers", "numbers",
            "numbers_as_text", "age", "as_json"]

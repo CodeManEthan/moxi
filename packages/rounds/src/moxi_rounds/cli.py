@@ -51,7 +51,7 @@
     moxi rounds next --schema design|build|step|majors|retro|answer
     moxi rounds show ROUND [--json]
     moxi rounds list [PROJECT] [--closed] [--json]
-    moxi rounds list [PROJECT] --waiting [--json]
+    moxi rounds list [PROJECT] --waiting [--summary] [--json]
     moxi rounds list [PROJECT] --numbers [--json]
     moxi rounds list ROUND --questions [--view docket|ratify] [--json] [--out DIR]
     moxi rounds list PROJECT --questions [--json] [--out DIR]
@@ -270,11 +270,13 @@ waits for, its stages and builds with their checks, verdicts, findings, waiting 
 and decisions, its questions by state, its rulings and whether each was shown to the
 operator, its history and, once it has ended, its numbers. `list` with no flag lists the open
 rounds, each with its flow, its step and its counts, and with `--closed` the rounds
-that have ended; `list --waiting` lists what waits on the operator: the open and the
-parked questions, the open waiting items, the unruled major decisions and the minor ones
-that are the operator's, the builds to look at and the rulings not yet shown to the
-operator; `list --numbers` sums the numbers of the closed rounds. Each is of every
-project, or of the one named, and `--json` gives it as data. `show` and `list` record
+that have ended; `list --waiting` lists what waits on the operator, the operator's own
+items first (open questions, decisions put to the operator, jobs and rulings to read
+back) and then agents' work (questions marked answered, owed fixes, misfiled waiting
+items, decisions not put to the operator, parked questions and builds to look at), and
+with `--summary` counts the operator's items in one line; `list --numbers` sums the
+numbers of the closed rounds. Each is of every project, or of the one named, and
+`--json` gives it as data. `show` and `list` record
 nothing. A verb that writes takes `--as NAME`, who is doing it; without it that is the
 user the command runs as.
 
@@ -2105,10 +2107,13 @@ def _declare_list(verbs) -> None:
             "rounds of every project, or of the one named, each with its flow, the "
             "step it is at, how many questions it has open and parked and how many of "
             "its rulings were not yet shown to the operator; with --closed, the rounds that "
-            "have ended. With --waiting: every open question, every parked one, the "
-            "open waiting items, the unruled major decisions and the minor ones "
-            "that are the operator's, the builds to look at "
-            "and the rulings not yet shown to the operator. With --numbers: the numbers of the "
+            "have ended. With --waiting: what waits on you first, the open questions "
+            "with the rulings made since each was asked, the decisions put to you, "
+            "the jobs and the rulings to read back; then agents' work, the questions "
+            "you answered that are to be worded, the owed fixes, the misfiled waiting "
+            "items, the decisions not put to you, the parked questions and the builds "
+            "to look at; with --summary, one line that counts what waits on you. "
+            "With --numbers: the numbers of the "
             "closed rounds, summed. With --questions: the questions of one round or "
             "one project written out, the open ones, then the parked ones, then the "
             "rulings not yet shown; a round's in two views, its docket and its "
@@ -2120,6 +2125,9 @@ def _declare_list(verbs) -> None:
                              "<project>/<slug>, whose questions are listed")
     parser.add_argument("--waiting", action="store_true",
                         help="list what waits on the operator")
+    parser.add_argument("--summary", action="store_true",
+                        help="with --waiting, print one line that counts what waits on "
+                             "you, by kind and by project, and nothing else")
     parser.add_argument("--closed", action="store_true",
                         help="list the rounds that have ended, not the open ones")
     parser.add_argument("--numbers", action="store_true",
@@ -2150,13 +2158,20 @@ def _list(args, out) -> int:
     if len(kinds) > 1:
         raise BadArgument(f"{' and '.join(kinds)} are each a listing of their own",
                           "give one of them")
+    if args.summary and not args.waiting:
+        raise BadArgument("--summary counts what waits on you",
+                          "add --waiting, or leave --summary out")
     if args.questions:
         return _list_questions(args, out)
     for flag, given in (("--view", args.view), ("--out", args.out)):
         if given is not None:
             raise BadArgument(f"{flag} is for the questions of one round or one "
                               "project", f"add --questions, or leave {flag} out")
-    if args.waiting:
+    if args.summary:
+        # Counts only: no build is listed, so git is not read.
+        found = listing.summary(listing.waiting(args.name, read_git=False))
+        as_text = listing.summary_as_text
+    elif args.waiting:
         found = listing.waiting(args.name)
         as_text = listing.waiting_as_text
     elif args.numbers:

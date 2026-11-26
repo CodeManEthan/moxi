@@ -203,7 +203,7 @@ def test_list_waiting_holds_each_open_waiting_item_with_its_round(built, capsys)
     assert main(["list", "--waiting", "--json"]) == 0
     found = json.loads(capsys.readouterr().out)
 
-    assert f"open waiting items:\n  {ROUND} B1.W1: {PAGE}\n" in out
+    assert f"jobs: waiting items only you can do:\n  {ROUND} B1.W1: {PAGE}\n" in out
     assert f"once done: moxi rounds mark {ROUND} B1.W1 --done --record PTR" in out
     [row] = found["waits"]
     assert {key: row[key] for key in ("round", "id", "stage", "text", "report", "by")} == {
@@ -397,10 +397,11 @@ def test_a_misfiled_wait_is_listed_apart_as_agents_work_and_never_as_a_job(built
     assert [(row["id"], row["misfiled"]) for row in found["misfiled"]] == [
         ("B1.W1", MISFILED_AT)]
     assert board.items_of(found, ROUND).jobs == ("B1.W2",)
-    agents = out.split("waiting items marked misfiled: agents' work, not the operator's:")
-    assert f"{ROUND} B1.W1" not in agents[0]
-    assert f"{ROUND} B1.W1: {PAGE}" in agents[1]
-    assert f"misfiled: agents' work   record: {MISFILED_AT}" in agents[1]
+    yours, agents = out.split("Owed by agents, not you:")
+    assert f"{ROUND} B1.W1" not in yours
+    misfiled = agents.split("waiting items marked misfiled: agents' work:")[1]
+    assert f"{ROUND} B1.W1: {PAGE}" in misfiled
+    assert f"misfiled: agents' work   record: {MISFILED_AT}" in misfiled
 
 
 def test_show_and_the_note_say_a_misfiled_wait_is_agents_work(built, capsys):

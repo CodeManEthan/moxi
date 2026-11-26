@@ -197,6 +197,13 @@ def items(state: states.State) -> Iterator[tuple[str, Mapping]]:
         yield one.key, body
 
 
+def is_job(item_id: str) -> bool:
+    """Whether a waiting item's id is a job for the operator (`B1.W1`), not the fix a
+    rejected decision owes (`B1.M1`), which is the lead's."""
+    found = KEY.fullmatch(str(item_id))
+    return found is not None and found.group(2).startswith("W")
+
+
 def is_misfiled(one: Mapping) -> bool:
     """Whether a waiting item, as its data or index body gives it, is marked agents'
     work."""
@@ -401,4 +408,4 @@ def _commit(state: states.State, key: str, given: str) -> str | Unmet:
 
 __all__ = ["MARKED", "MISFILED", "NOTE", "AGENTS_WORK", "OPEN", "DONE", "COMMIT", "KEY",
            "Wait", "of_round", "of_build", "open_of", "items", "is_misfiled",
-           "origin_line", "mark_line", "Done", "done", "misfile"]
+           "is_job", "origin_line", "mark_line", "Done", "done", "misfile"]
