@@ -105,7 +105,8 @@ def status(call: Any) -> dict[str, Any]:
         outcome = _status()
     except Exception as exc:  # noqa: BLE001 - a read says what failed, it never raises
         return {"problem": _problem(exc, "the status"), "rows": [], "lines": [],
-                "notes": [], "counts": {}, "exit": 1, "kept": []}
+                "notes": [], "counts": {}, "exit": 1, "kept": [],
+                "reinstall_failed": None, "strays": []}
     return {"problem": None, **outcome.as_json()}
 
 
@@ -313,7 +314,7 @@ def replace_preview(call: Any) -> dict[str, Any]:
                                                  git_seconds=doctor.PLACE_GIT_SECONDS)
     except Exception as exc:  # noqa: BLE001 - a read says what failed, it never raises
         return {"problem": _problem(exc, "the replace preview"), "case": None,
-                "target": None, "kept_in": None, "tracked": False, "others": 0,
+                "target": None, "kept_in": None, "others": 0,
                 "label": "file", "diff": "", "lines": 0, "skipped": []}
     return {"problem": None, **answer}
 
@@ -506,8 +507,9 @@ def _job(body: Mapping[str, Any]) -> str:
 
 
 def replace(call: Any) -> Any:
-    """`POST /api/replace`: `moxi loadout install --replace ID [--user | --project P]`, as
-    the job the body names."""
+    """`POST /api/replace`: `moxi loadout install --replace ID --accept-diff [--user |
+    --project P]`, as the job the body names. The page shows what the Replace moves
+    aside before it is pressed, so the job takes a different occupant without asking."""
     from moxi_loadout.install import _is_path
 
     value, body = call.body["replace"], call.body
@@ -515,7 +517,8 @@ def replace(call: Any) -> Any:
         raise lb.Refused("loadout: name what to replace: a path or <kind>:<name>@<harness>")
     if _is_path(value) and not os.path.isabs(value):
         raise lb.Refused(f"loadout: --replace {value}: name a path absolutely")
-    return _start(["install", f"--replace={value}", *_one_section(body)], key=_job(body))
+    return _start(["install", f"--replace={value}", "--accept-diff", *_one_section(body)],
+                  key=_job(body))
 
 
 def copy_back(call: Any) -> Any:
