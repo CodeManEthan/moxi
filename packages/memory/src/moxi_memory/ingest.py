@@ -122,6 +122,10 @@ and reads that harness once more before it decides (`Ingest.walk_again`). A comp
 Codex rollout, which sessions never reads, never waits: its rows keep no writer.
 `writerless` tells the rows with no writer apart by which of these holds.
 
+**An imported index.** While config `import.from` is set, the index came from a
+project's export (`moxi_memory.importer`), and a child does nothing: it records no
+request, takes no lock and reads no transcript.
+
 A failure that stops a child (config memory can't use, a redaction set that can't run) is
 left as the doctor record `ingest`, which the next child that finishes clears.
 """
@@ -177,8 +181,11 @@ class Report:
     compressed: int = 0
     dropped: int | None = None
     kept: int | None = None
+    imported: bool = False
 
     def line(self) -> str:
+        if self.imported:
+            return "the index came from an export (config import.from); nothing done"
         if self.busy:
             return "another ingest is running; nothing done"
         if self.idle:
@@ -1692,7 +1699,8 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
     `all`, `rebuild` or `relabel` for a request; `waiting` to run the request waiting.
 
     A held writer lock gives a busy report at once; a request stays recorded for the
-    holder to start. After it frees the lock, the child starts the next child with
+    holder to start. While config `import.from` is set (the index came from an export),
+    it does nothing and records nothing. After it frees the lock, the child starts the next child with
     `then(args)` (by default `moxi_memory.start.spawn`): the waiting request's, or after
     a rebuild that finished with none waiting, one walk.
     """
@@ -1701,6 +1709,10 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
     if mode not in (*TRIGGERS, *state.KINDS, WAITING):
         raise ValueError(f"{mode!r} is not a mode of the ingest child")
     config = settings.read(env) if config is None else config
+    from .importer import imported_from
+
+    if imported_from(config) is not None:
+        return Report(mode, imported=True)
     kind = mode if mode in state.KINDS and (asked or mode not in TRIGGERS) else None
     if kind is not None:
         sc = state.connect(env)

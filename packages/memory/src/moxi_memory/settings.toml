@@ -42,6 +42,12 @@ default = ["credentials", "broad", "private-names"]
 doc = "The secrets sets every text of an export is redacted with again before it is written. A hit is redacted, not refused; a set that can't run stops the export."
 read = "use"
 
+[import.from]
+type = "path"
+default = ""
+doc = "The export folder moxi memory import built the index from. While it is set, the ingest child reads no transcripts of this machine, whatever starts it; unset it to index transcripts again."
+read = "use"
+
 [reminder.enabled]
 type = "bool"
 default = true

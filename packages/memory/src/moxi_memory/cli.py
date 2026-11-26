@@ -6,6 +6,7 @@
     moxi memory reindex [--relabel]
     moxi memory status [--json]
     moxi memory export [--root DIR] [--to DIR] [--no-push]
+    moxi memory import DIR
     moxi memory subconscious list [--session ID] [--json]
     moxi memory subconscious recall TOPIC [--json]
     moxi memory subconscious discard RECALL_ID
@@ -38,6 +39,10 @@ folder still exists.
 folder (`moxi_memory.export`), then commits and pushes it through repo's committer
 when repo is installed (`--no-push` writes the files only): every line it prints, then
 exit 0, or 1 when it was refused or its commit or push failed.
+
+`import` builds the index from an export folder instead of from transcripts and turns
+ingest off (`moxi_memory.importer`): its line, then exit 0, or 1 when it was refused.
+While the index came from an export, `ingest` and `reindex` say so and exit 1.
 
 `subconscious` holds the subconscious's verbs (`moxi_memory.recall_cli`).
 
@@ -231,9 +236,24 @@ def _asked(what: str, go, out) -> None:
     print(f"watch it with: {WATCH}", file=out)
 
 
+def _imported_line(out) -> bool:
+    """Print why ingest is off and return True when the index came from an export."""
+    from . import importer, settings
+
+    source = importer.imported_from(settings.read())
+    if source is None:
+        return False
+    print(f"the index came from the export in {source}, so memory reads no transcripts "
+          f"here; unset config {importer.FROM_KEY} (moxi config unset memory "
+          f"{importer.FROM_KEY}) to index them again", file=out)
+    return True
+
+
 def _ingest(args, out, prog: str) -> int:
     from . import start
 
+    if _imported_line(out):
+        return codes.ERROR
     if args.all:
         _asked("a read of every source from its start", start.start_all, out)
     else:
@@ -244,6 +264,8 @@ def _ingest(args, out, prog: str) -> int:
 def _reindex(args, out, prog: str) -> int:
     from . import start
 
+    if _imported_line(out):
+        return codes.ERROR
     behind = _redact_behind()
     if behind is not None:
         stored, now = behind
@@ -402,6 +424,15 @@ def _export(args, out, prog: str) -> int:
     return done.code
 
 
+def _import(args, out, prog: str) -> int:
+    from . import importer
+
+    done = importer.import_export(args.folder)
+    for line in done.lines:
+        print(line, file=out)
+    return done.code
+
+
 def _subconscious(args, out, prog: str) -> int:
     from . import recall_cli
 
@@ -409,7 +440,7 @@ def _subconscious(args, out, prog: str) -> int:
 
 
 _VERBS = {"search": _search, "ingest": _ingest, "reindex": _reindex, "status": _status,
-          "export": _export, "subconscious": _subconscious}
+          "export": _export, "import": _import, "subconscious": _subconscious}
 
 
 def _parser(prog: str) -> argparse.ArgumentParser:
@@ -478,6 +509,13 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                    help="the export folder (default: the root's in config export.dirs)")
     p.add_argument("--no-push", action="store_true",
                    help="write the files only; commit and push nothing")
+
+    p = verbs.add_parser("import", help="build the index from a project's export",
+                         description="Build the index from an export folder (one "
+                                     "moxi memory export wrote) instead of from "
+                                     "transcripts, switch to it, and turn ingest off "
+                                     "while config import.from names the folder.")
+    p.add_argument("folder", metavar="DIR", help="the export folder")
 
     from . import recall_cli
 

@@ -23,6 +23,7 @@ def test_every_key_has_its_default():
     assert read["redact.sets"] == ["credentials", "broad"]
     assert read["export.dirs"] == {}
     assert read["export.sets"] == ["credentials", "broad", "private-names"]
+    assert read["import.from"] is None
     assert read["reminder.enabled"] is True
     assert read["ingest.timer.enabled"] is False
     assert read["subconscious.trigger"] == "user"
@@ -43,7 +44,7 @@ def test_every_key_is_read_at_its_use_and_none_from_the_env():
     keys = [key for key in schema.keys.values()]
     assert {key.name for key in keys} == {
         "harnesses", "index.include_subagents", "index.tail_chars", "redact.sets",
-        "export.dirs", "export.sets", "reminder.enabled", "ingest.timer.enabled", "subconscious.trigger",
+        "export.dirs", "export.sets", "import.from", "reminder.enabled", "ingest.timer.enabled", "subconscious.trigger",
         "subconscious.scope", "subconscious.limit_s", "subconscious.max_tools",
         "subconscious.max_rounds", "subconscious.max_points", "subconscious.prefetch_hits",
         "subconscious.on_demand_per_prompt", "subconscious.fork_commands"}
@@ -110,4 +111,4 @@ def test_the_announcement_names_the_schema_and_its_check():
     assert module.SETTINGS == "settings.toml"
     assert module.CONFIG_CHECK == "moxi_memory.settings:check_text"
     assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets",
-                                     "notes"}
+                                     "notes", "repo"}

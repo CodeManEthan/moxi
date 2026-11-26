@@ -1,5 +1,6 @@
-"""The export of one project's sessions: which sessions it takes, what it writes, the
-rewrite of only what changed, the filter, and its refusals."""
+"""The export of one project's sessions (which sessions it takes, what it writes, the
+rewrite of only what changed, the filter, the commit and push, its refusals) and the
+import that builds an index from it."""
 
 import json
 import os
@@ -361,3 +362,83 @@ def test_without_repo_the_export_writes_and_says_to_commit(world, monkeypatch):
     assert done.ok and done.commit is None
     assert done.lines[-1] == (f"memory export: not committed: {export.REPO_INSTALL} turns "
                               f"it on; commit and push {world['out']} yourself")
+
+
+# -- the import ------------------------------------------------------------------------------
+
+def fresh_machine():
+    """Forget this machine's index and session table, as on a machine with neither."""
+    import shutil
+
+    from moxi_memory import settings
+
+    shutil.rmtree(settings.cache_dir() / "index", ignore_errors=True)
+    for path in settings.state_dir().glob("state.db*"):
+        path.unlink()
+
+
+def test_an_import_builds_a_searchable_index_and_turns_ingest_off(world):
+    from moxi_memory import api, importer, settings
+
+    mine = session(world["a"], "the zebrafish pipeline broke")
+    session(world["b"], "the zebrafish in the other project")
+    run()
+    assert export.export(world["a"], to=world["out"], push=False).sessions == 1
+    fresh_machine()
+    done = importer.import_export(world["out"])
+    assert done.ok and done.sessions == 1 and done.rows >= 2 and done.root_name == "api"
+    assert "ingest stays off" in done.lines[0]
+    assert str(settings.read()["import.from"]) == str(world["out"])
+    hits = api.search("zebrafish").hits
+    assert {h.session_id for h in hits} == {mine.session_id}
+    assert api.search("zebrafish", project="api").hits
+    with state.connect() as sc:
+        row = table.row(sc, "claude", mine.session_id)
+    assert row.settled and row.label == "api"
+    report = run(config=settings.read())
+    assert report.imported and "import.from" in report.line()
+    assert {h.session_id for h in api.search("zebrafish").hits} == {mine.session_id}
+
+
+def test_the_cli_import_and_a_refused_ingest(world, capsys):
+    session(world["a"], "work")
+    run()
+    export.export(world["a"], to=world["out"], push=False)
+    fresh_machine()
+    assert main(["import", str(world["out"])]) == 0
+    assert capsys.readouterr().out.startswith("memory import: 1 session")
+    assert main(["ingest"]) == 1 and main(["reindex"]) == 1
+    assert "moxi config unset memory import.from" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"format": 2}, "export format 2"),
+    ({"redact_version": 999}, "redact version 999"),
+    ({"export_redact_version": 999}, "redact version 999"),
+    ({"redact_version": "3"}, "no redact_version"),
+])
+def test_an_export_it_cant_read_is_refused(world, change, why):
+    from moxi_memory import importer
+
+    session(world["a"], "work")
+    run()
+    export.export(world["a"], to=world["out"], push=False)
+    path = world["out"] / export.MANIFEST
+    path.write_text(json.dumps({**json.loads(path.read_text()), **change}))
+    done = importer.import_export(world["out"])
+    assert not done.ok and why in done.refused
+
+
+def test_a_bad_line_stops_the_import_and_leaves_the_index(world):
+    from moxi_memory import api, importer
+
+    t = session(world["a"], "the walrus memo")
+    run()
+    export.export(world["a"], to=world["out"], push=False)
+    with (world["out"] / "sessions" / f"{t.session_id}.jsonl").open("a") as fh:
+        fh.write('{"tier": 1, "key": "x"}\n')
+    done = importer.import_export(world["out"])
+    assert not done.ok and "line" in done.refused and "no harness" in done.refused
+    assert api.search("walrus").hits
+    assert importer.imported_from(__import__("moxi_memory").settings.read()) is None
+    assert not importer.import_export(world["tmp"]).ok
