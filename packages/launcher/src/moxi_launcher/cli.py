@@ -2,7 +2,7 @@
 launched.
 
     moxi launcher run [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
-                      [catalog flags] [-- extra]
+                      [--declaration ID] [catalog flags] [-- extra]
     moxi launcher preview [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
                           [catalog flags] [--json]
     moxi launcher declare NAME --owner OWNER --kind lead|one-off [--json]
@@ -110,6 +110,7 @@ _OTHER_ERRORS = {
     "Busy": ("busy", "try again in a moment"),
     "TooLarge": ("too-large", "shorten it"),
     "SessionTaken": ("session-taken", "launch without a session id, and one is minted"),
+    "DeclarationUsed": ("declaration-used", "run moxi launcher declare again"),
     "NoKey": ("no-key", "launch the session as a seat, or give it a comms name"),
     "HandoffUnreadable": ("unreadable", "check the handoff's path"),
     "RunOpen": ("run-open", "that run must end first; moxi launcher relaunch --status {run} "
@@ -191,7 +192,8 @@ def _request(args: argparse.Namespace):
                              typed=dict(parsed.values), extra=tuple(parsed.extra),
                              tail=parsed.tail,
                              off_posture=args.off_posture, left_out=left_out,
-                             cwd=os.getcwd())
+                             cwd=os.getcwd(),
+                             declaration=getattr(args, "declaration", None))
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
@@ -792,6 +794,9 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                            description="Launch a session from at most one preset and the "
                                        "flags typed. Flags after -- go to the harness last.")
     _launch_flags(run)
+    run.add_argument("--declaration", metavar="ID",
+                     help="the id moxi launcher declare printed for this launch; a launch "
+                          "takes one declaration, for the name it takes")
 
     preview = verbs.add_parser("preview", help="print what a launch would run",
                                allow_abbrev=False, epilog=LAUNCH_EPILOG,

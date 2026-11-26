@@ -388,6 +388,16 @@ class SessionTaken(store.StoreError):
         super().__init__(f"session id {session_id} already belongs to launch {request_id}")
 
 
+class DeclarationUsed(store.StoreError):
+    """A launch's declaration is unknown or another launch used it."""
+
+    exit_code = exits.REFUSED
+
+    def __init__(self, declaration: str):
+        self.declaration = declaration
+        super().__init__(f"declaration {declaration} is unknown or another launch used it")
+
+
 class SessionLive(store.StoreError):
     """A resume met another launch of the same session that is still starting or whose
     process runs: two resumes of one session never both launch. `holder` is that launch's
@@ -615,6 +625,9 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
            handoff_key: str | None = None, relaunch_of: str | None = None,
            resume_of: str | None = None, base_env: Mapping[str, str | None] | None = None,
            fork_of: str | None = None, starting_s: float | None = None,
+           declaration: str | None = None,
+           declaration_check: Callable[[Declaration | None], BaseException | None]
+           | None = None,
            at: str | None = None) -> Inserted:
     """Write a launch's row in state `spawning`, before anything is started.
 
@@ -635,6 +648,13 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
 
     `fork_of` is the session id a fork launch copies (`moxi launcher fork`); the fork's
     own session id is minted for it, like any new launch's.
+
+    `declaration` is the id of the declaration the launch uses (`run --declaration`). The
+    same transaction reads it and hands it, or None when there is none, to
+    `declaration_check`, which returns the refusal to raise, or None; then it writes the
+    row with the declaration and marks the declaration used by this launch. A declaration
+    some other launch used, even one that won the race since the check, raises
+    `DeclarationUsed`. Nothing is written when either refuses.
 
     `env` holds the stamped literals only, never a secret; `base_env` the child's values
     for the recorded names (`compose.common.base_env`), recorded so a replay can start
@@ -671,7 +691,7 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
         "pid_started": None, "endpoint": None, "state": "spawning", "reason": None,
         "updated_at": at,
         "base_env_json": None if base_env is None else _encode(dict(base_env)),
-        "fork_of": fork_of, "declaration": None,
+        "fork_of": fork_of, "declaration": declaration,
     }
     conn.execute("PRAGMA synchronous = FULL")
     try:
@@ -690,9 +710,18 @@ def insert(conn: sqlite3.Connection, *, request_id: str, by: str, harness: str,
                         how = _running(held, parse_time(at), starting_s or 0.0)
                         if how is not None:
                             raise SessionLive(session_id, held, how)
+            if declaration is not None and declaration_check is not None:
+                refused = declaration_check(get_declaration(conn, declaration))
+                if refused is not None:
+                    raise refused
             conn.execute(f"INSERT INTO launches ({', '.join(COLUMNS)}) "
                          f"VALUES ({', '.join('?' * len(COLUMNS))})",
                          [row[name] for name in COLUMNS])
+            if declaration is not None and conn.execute(
+                    "UPDATE declarations SET request_id = ?, used_at = ? "
+                    "WHERE declaration_id = ? AND request_id IS NULL",
+                    (request_id, at, declaration)).rowcount != 1:
+                raise DeclarationUsed(declaration)
             if session_id and (harness == "claude" or resume_of is not None):
                 conn.execute("INSERT INTO session_ids (session_id, request_id, source, "
                              "seen_at) VALUES (?, ?, ?, ?)",
@@ -2166,7 +2195,7 @@ def table_lines(name: str, *, limit: int | None = None, before: str | datetime |
 
 
 __all__ = ["CAP", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS", "DETAIL_CAP",
-           "Declaration", "add_declaration", "declarations_log", "get_declaration",
+           "Declaration", "DeclarationUsed", "add_declaration", "declarations_log", "get_declaration",
            "launched", "new_declaration_id", "ENTRY_COLUMNS", "ENTRY_KINDS", "ENTRY_OUTCOMES",
            "ENTRY_STATES", "EXIT_COLUMNS", "EntryOpen", "HOLDER_PREFIX", "ParkEntry",
            "add_entry", "close_entry", "entries_log", "entries_of", "get_entry",
