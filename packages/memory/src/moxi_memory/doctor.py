@@ -28,6 +28,13 @@
   config no longer names.
 - sets: memory's redaction sets load in secrets. `fail` when one can't run: every child
   stops on it.
+- export: each project of config `export.dirs` with its export folder, and the sets an
+  export redacts with. `fail` when a set can't run (every export stops on it); `warn` for
+  a folder that isn't there, or, with repo installed, isn't the top of a git clone with
+  an `origin` to push to, and when repo isn't installed (an export writes its files and
+  the user commits and pushes them). While the index came from an export (config
+  `import.from`), the row says so: ingest is off. `off` with no project set and no
+  import.
 - start: memory is on turns' start list for each harness it reads, and its listener rows
   import. `warn` when it is off the list (no start line, no lists); `fail` when a row
   doesn't import.
@@ -89,6 +96,7 @@ def rows() -> Iterator[Row]:
     harnesses = tuple(config["harnesses"]) if config else settings.HARNESSES
     checks = (("index", _index, ()), ("ingest", _ingest, (harnesses,)),
               ("folders", _roots_row, (harnesses,)), ("sets", _sets, (config,)),
+              ("export", _export, (config,)),
               ("start", _start, (harnesses,)),
               ("sessions", _sessions, ()), ("links", _links, ()),
               ("retention", _retention, (harnesses,)),
@@ -344,6 +352,67 @@ def _sets(config) -> Row:
         return Row(MODULE, "sets", "fail", f"a redaction set can't run: {exc}; every "
                    "ingest stops on it", "moxi doctor secrets")
     return Row(MODULE, "sets", "ok", f"{', '.join(sets)} load in secrets")
+
+
+# -- export -----------------------------------------------------------------------------
+
+def _export(config) -> Row:
+    import os
+
+    import moxi_secrets
+
+    from . import export, importer, links
+
+    if config is None:
+        return Row(MODULE, "export", "off", "memory's config can't be read", CONFIG)
+    source = importer.imported_from(config)
+    dirs = dict(config["export.dirs"])
+    if source is not None:
+        return Row(MODULE, "export", "ok", f"the index came from the export in {source}; "
+                   "memory reads no transcripts here while config import.from is set",
+                   f"moxi config unset memory {importer.FROM_KEY}")
+    if not dirs:
+        return Row(MODULE, "export", "off", "no project has an export folder (config "
+                   "export.dirs)")
+    sets = tuple(config["export.sets"])
+    try:
+        moxi_secrets.redact("memory doctor", sets)
+    except moxi_secrets.SetUnavailable as exc:
+        return Row(MODULE, "export", "fail", f"an export set can't run: {exc}; every "
+                   "export stops on it", "moxi doctor secrets")
+    repo = links.repo()
+    problems, parts = [], []
+    for root, folder in sorted(dirs.items()):
+        place = os.path.realpath(os.path.expanduser(folder))
+        parts.append(f"{root} to {folder}")
+        if not os.path.isdir(place):
+            problems.append(f"{folder} isn't there: clone the project's private export "
+                            "repo there")
+        elif repo.ready and os.path.realpath(export.git_top(place) or "") != place:
+            problems.append(f"{folder} isn't the top of a git clone")
+        elif repo.ready and not _has_origin(place):
+            problems.append(f"{folder} has no {export.REMOTE} remote to push to")
+    text = f"{_plural(len(dirs), 'project')} ({'; '.join(parts)}), redacted with " \
+           f"{', '.join(sets)}"
+    if not repo.ready:
+        problems.append(f"repo isn't linked ({repo.reason}): an export writes its files "
+                        f"and you commit and push them ({export.REPO_INSTALL})")
+    if problems:
+        return Row(MODULE, "export", "warn", f"{text}; " + "; ".join(problems))
+    return Row(MODULE, "export", "ok", text + "; each pushed through repo's committer")
+
+
+def _has_origin(folder: str) -> bool:
+    import subprocess
+
+    from . import export
+
+    try:
+        done = subprocess.run(["git", "-C", folder, "remote", "get-url", export.REMOTE],
+                              capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0 and bool(done.stdout.strip())
 
 
 # -- start ------------------------------------------------------------------------------

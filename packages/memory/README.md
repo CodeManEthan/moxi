@@ -39,12 +39,16 @@ moxi doctor memory
 | `moxi memory ingest [--all]` | ask for a catch-up walk in the background, or with `--all` a read of every transcript from its start, and return at once |
 | `moxi memory reindex [--relabel]` | ask for a rebuild of the index in the background, and return at once (below) |
 | `moxi memory status [--json]` | print the index's state (below) |
+| `moxi memory export [--root DIR] [--to DIR] [--no-push]` | write one project's past sessions, redacted again, to its export folder, and commit and push it (below) |
+| `moxi memory import DIR` | build the index from a project's export instead of from transcripts (below) |
 | `moxi memory subconscious list [--session ID] [--json]` | print the subconscious's log of recalls (below) |
 | `moxi memory subconscious recall TOPIC [--json]` | start a recall on TOPIC, from an agent's shell in an on-demand session (below) |
 | `moxi memory subconscious discard RECALL_ID` | end a recall's line whose answer memory still holds to send (below) |
 
-Exit codes: 0 a search that ran, with or without a hit, an ingest or rebuild asked for, and a
-status with an index; 1 no index, or one that can't be read; 2 bad arguments or a setting
+Exit codes: 0 a search that ran, with or without a hit, an ingest or rebuild asked for, a
+status with an index, and an export or import done; 1 no index, or one that can't be read,
+an export or import refused, an export whose commit or push failed, and an ingest or
+reindex while the index came from an export; 2 bad arguments or a setting
 memory can't use; 3 a `subconscious recall` or `subconscious discard` refused, with the
 reason.
 
@@ -201,8 +205,73 @@ count by launch kind and by whether a session has an identity, or that memory's 
 store, which holds the session table, can't be read (the index line is apart from it).
 For an index made before memory kept delivered messages (below), a `delivered messages:`
 line says it holds none for the sessions it had read and names `moxi memory reindex`;
-`--json` gives `keeps_delivered` false. With no index, or one that can't be read, it says so, still prints the rebuild and session lines, names `moxi memory
+`--json` gives `keeps_delivered` false. An index built by `moxi memory import` adds an
+`imported:` line naming the export folder (`imported_from` in `--json`). With no index, or one that can't be read, it says so, still prints the rebuild and session lines, names `moxi memory
 reindex` unless a rebuild is running, and exits 1. `--json` prints the same as one object.
+
+### Export and import
+
+A project's past sessions can go where its transcripts can't, such as a cloud session,
+through an export: the sessions of that one project, redacted again, kept in a private git
+repo of their own.
+
+`moxi memory export` writes the sessions whose working folder was inside the project's
+root. The root is `--root`, or the top of the git work tree the command runs in; a linked
+worktree stands for its main work tree. The folder is `--to`, or the root's entry in
+`export.dirs`, a folder you keep as a clone of a private repo, one repo per project (a
+private GitHub repo, or your own git server):
+
+```sh
+moxi config set memory export.dirs '{ "~/code/api" = "~/code/api-memory" }'
+moxi memory export --root ~/code/api
+```
+
+Which sessions:
+
+- Only a session whose recorded working folder is the root or inside it. A project label
+  never picks sessions, so two projects that share a folder name never share an export.
+  memory records each session's folder when it reads the session; a session read before
+  memory recorded it has none, is left out and counted, and `moxi memory reindex` records
+  it. A session that ran in a linked worktree of the root's repo counts as inside, also
+  after the worktree is removed.
+- A session in a nested project goes to the nearest root: one inside another root of
+  `export.dirs`, or inside a git work tree nested in this root, is left out and counted.
+- A session launched as scratch or fork is left out, as default search leaves it out.
+
+What it writes: `sessions/<session id>.jsonl`, one JSON line per stored row (its tier,
+kind, text, time, ids and label; a row's key as a digest, since a key can hold a
+transcript's path), and `export.json`, which names the export format, the `redact` version
+the rows were stored and exported under, the sets, and the root folder's name. The root's
+full path is never written. A file is rewritten only when it changes, and a session that
+left the export leaves the folder, so each commit carries only what changed.
+
+The filter: every text, and every name the export writes (the root folder's name, labels,
+ids), is redacted again with `export.sets`, by default `credentials`, `broad` and
+`private-names`, so an export leaves the machine at least as filtered as a notes push. A
+hit is redacted in the file, not refused, and the export's line counts them. A set that
+can't run (a `private-names` list that can't be read, say) stops the export before it
+writes anything.
+
+The commit and push: with repo installed (`moxi install memory --with repo`), the folder
+must be the top of a git clone, and the export ends with one pass of repo's committer,
+which commits `export.json` and `sessions` alone and pushes to the clone's `origin`; its
+line is repo's. `--no-push` writes the files only. Without repo, the export writes the
+files and says to commit and push them. The export repo gets no notes gate. Where notes
+and repo are both installed you can add notes' gates to it as to any repo, with `moxi repo
+git-hooks add <folder> <piece>`, naming the pieces `moxi repo git-hooks available` lists.
+
+`moxi memory import DIR`, on the machine that should search the export, builds the index
+from the export folder instead of from transcripts and switches to it, under the writer
+lock as a rebuild does. It refuses an export whose format it doesn't read, or whose rows
+were stored or redacted under a newer secrets `redact`; a line it can't read stops it and
+leaves the index as it was. It sets `import.from` to the folder, and while that is set
+memory reads no transcripts there: the ingest child does nothing whatever starts it, and
+`moxi memory ingest` and `reindex` say why and exit 1. Search, the start lists, status and
+the doctor work on the imported index as on any. `moxi config unset memory import.from`
+turns ingest back on; `moxi memory reindex` then builds the index from the machine's own
+transcripts.
+
+Export and import run where memory runs, Linux and macOS.
 
 ## What each session gets
 
@@ -739,6 +808,9 @@ effect at the next read.
 | `index.include_subagents` | `false` | index subagent sessions too, searched only with `--subagents` |
 | `index.tail_chars` | `1000` | how many characters from the end of each tool result tier 2 keeps; at least 1 |
 | `redact.sets` | `["credentials", "broad"]` | the secrets sets every stored text is redacted with; at least one |
+| `export.dirs` | `{}` | each project's root folder, mapped to its export folder, a clone of a private repo; both absolute or starting with `~` |
+| `export.sets` | `["credentials", "broad", "private-names"]` | the secrets sets an export redacts every text and name with again; at least one |
+| `import.from` | none | the export folder `moxi memory import` built the index from; set by the import, and while it is set memory reads no transcripts |
 | `reminder.enabled` | `true` | send the reminder at each prompt |
 | `ingest.timer.enabled` | `false` | run a catch-up walk every hour, outside sessions |
 | `subconscious.trigger` | `user` | which prompts count as new work: `user`, the user's own; `user-and-comms`, those and comms deliveries. In automatic mode each starts a recall; in on-demand mode each resets the agent's count |
@@ -776,6 +848,7 @@ cache folder (`~/.cache/moxi/memory/index`). `moxi paths memory` prints both.
 | comms | `comms` (`moxi-comms`) | each session's comms identity (`name`, or `name@scope`), read from comms' local claim socket at start; the agent's own list; agents named in the project list; the recall sender the slot route answers by | no identities: no agent list, and the project list names each session's harness; no slot route |
 | launcher | `launcher` (`moxi-launcher`) | each session's launch kind; scratch sessions searched only with `--scratch` and fork launches only with `--forks`, and neither in a list; the `subconscious` and `subconscious_route` rows; the slot route's fork into a slot and its exit, where the launcher says tmux slots run | no kinds: every session is searched by default and may be listed; no session is launched with the subconscious on |
 | notes | `notes` (`moxi-notes`) | a recall's first search reads notes files too | a recall reads past sessions only |
+| repo | `repo` (`moxi-repo`) | `moxi memory export` commits and pushes the export folder through repo's committer | an export writes its files, and you commit and push them |
 
 Two sessions share an identity only when comms' qualified names are the same, so
 `planner@alpha` and `planner@beta` are two agents. memory reaches each link through
@@ -794,6 +867,7 @@ Two sessions share an identity only when comms' qualified names are the same, so
 | `start` | memory is on turns' start list for each harness it reads, and its listener rows import | `warn` when it is off the list; `fail` when a row doesn't import |
 | `sessions` | the session table's sessions, with an identity, settled, and by launch kind; or that no session has started or been read yet | `warn` when the table can't be opened or read |
 | `links` | whether comms, the launcher and notes load, and what memory does without each | `warn` when one is installed but fails to load |
+| `export` | each project of `export.dirs` with its folder, and the sets an export redacts with; or that the index came from an export (`import.from`), so ingest is off | `off` with no project set; `warn` for a folder that isn't there or, with repo, isn't the top of a git clone with an `origin`, and when repo isn't installed; `fail` when an export set can't run |
 | `retention` | each harness's retention, from sessions | `warn` where sessions warns |
 | `subconscious` | how many live sessions have the subconscious on, and that a recall fork's permission asks are refused; or that none has it on | `warn` for a live session launched with it on where no route can run now, with the reason (fix: `moxi memory subconscious list`); while memory's config is in error, for the recalls it stopped since the config last read cleanly for a recall, with the newest error (fix: `moxi config memory`); for a recall line left at the late wait's last limit, with its fork and age, until the first taker after the fork's round ends settles it; for a recall line whose child and taker are gone, with its age, until the next recall child or session end takes it; for a recall still `sending`, with its wait and comms' last refusal (for one comms will never take: `moxi memory subconscious discard RECALL_ID`); for a slot fork memory did not exit that the launcher still runs (its exit held past the exit's wait or answered with anything but `exited`, or its owner gone before it asked for the exit), with its session, its slot where the launcher can say, how its exit came out and its age, which memory leaves running (`moxi launcher exit-session SESSION_ID` ends it once it is quiet); for recalls in the last day whose child could not start (reason `spawn`), with the newest error; for a recall on any route `starting` or `hurried` 30 seconds on with no fork and no log line naming its child (the child gone before it wrote its line, or with no identity of its own to write); and for one on the subagent route whose holder still runs past its wait for the fork's id, with its state and age |
 
@@ -821,6 +895,11 @@ failed ingest child.
 - `status() -> Status`: what `moxi memory status` prints, as fields. It doesn't raise for
   a missing index: `Status.index` is `ok`, `missing` or `unreadable`.
 - `cut(query)`: the tokens a query is searched for.
+- `export(root=None, *, to=None, push=True, cwd=None, env=None) -> Exported`: what `moxi
+  memory export` does. It never raises for a case it refuses: `Exported.ok` is false and
+  `refused` says why. It holds the counts (`sessions`, `written`, `removed`,
+  `redactions`, and those left out: `no_cwd`, `nested`, `scratch`, `unnamed`), repo's
+  `commit` line, and `lines`, every line the command prints.
 - `SUBCONSCIOUS_ENV`: the name of the variable a launch stamps with the session's
   subconscious mode, which the launcher's `subconscious` row reads here.
 
@@ -985,7 +1064,8 @@ turns' own setup: see
 `moxi`, Moxi's core; `moxi-turns`, which calls the start line, the lists, the reminder and
 the ingest trigger; `moxi-sessions`, through which memory reads every transcript and each
 harness's retention, and whose `moxi sessions read` opens a session; and `moxi-secrets`,
-the redaction sets. The extras `comms`, `launcher` and `notes` add the three links above. The extra
+the redaction sets. The extras `comms`, `launcher`, `notes` and `repo` add the four links
+above. The extra
 `connector` adds `moxi-connector`, the public MCP host, and python-stdnum, which
 secrets' personal-data set runs with, and serves `search_memory` ("In the Claude apps").
 The extra `secrets` names that set, `moxi-secrets[personal-data]`, and adds nothing

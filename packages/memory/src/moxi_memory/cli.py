@@ -340,6 +340,9 @@ def _status(args, out, prog: str) -> int:
         print(f"index: can't be read ({s.reason})", file=out)
     else:
         print(f"index: generation {s.generation}, tokenizer {s.tokenizer}", file=out)
+        if s.imported_from:
+            print(f"imported: built from the export in {s.imported_from}; memory reads "
+                  "no transcripts here while config import.from is set", file=out)
         tiers = s.rows
         print(f"rows: tier 1 {_counts(tiers.get('1', {}))}; tier 2 (tool results) "
               f"{_counts(tiers.get('2', {}))}; subagents {_counts(tiers.get('subagents', {}))}",

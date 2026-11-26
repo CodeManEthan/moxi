@@ -78,6 +78,8 @@ class Status:
       started.
     - `roots`: per harness, each folder's record as the last run left it
       (`moxi_memory.roots.Root.to_json`), `in_config` as sessions' config is now.
+    - `imported_from`: the export folder `moxi memory import` built the generation from,
+      or None for one built from transcripts.
 
     Times are seconds since the epoch.
     """
@@ -104,6 +106,7 @@ class Status:
     kept: int | None = None
     rebuilt: float | None = None
     roots: dict[str, list[dict[str, object]]] = field(default_factory=dict)
+    imported_from: str | None = None
 
     def to_json(self) -> dict[str, object]:
         """The status as plain JSON values. `rebuilding` is written `rebuild_started_at`,
@@ -287,6 +290,7 @@ def status(env: Mapping[str, str] | None = None, *, with_backlog: bool = True) -
             out.first_read = meta.get("first_read") == "1"
             out.filling = filling(conn)
             out.tokenizer = meta.get("tokenizer")
+            out.imported_from = meta.get("imported_from") or None
             out.keeps_delivered = meta.get(index.DELIVERED_KEY) == "1"
             out.dropped = _number(meta.get("dropped"), int)
             out.kept = _number(meta.get("kept"), int)

@@ -12,7 +12,7 @@ from moxi_memory import additions, doctor, ingest, links, module, state, table
 T = api.testing
 #: The doctor's own live check, kept before the fixture below stands one in for it.
 LIVE_SUBCONSCIOUS = doctor.live_subconscious
-NAMES = ["index", "ingest", "folders", "sets", "start", "sessions", "links", "retention",
+NAMES = ["index", "ingest", "folders", "sets", "export", "start", "sessions", "links", "retention",
          "subconscious"]
 
 
@@ -275,7 +275,8 @@ def test_the_announcement_names_every_part():
     assert module.SETUP == "moxi_memory.setup:setup"
     assert module.TEARDOWN == "moxi_memory.setup:teardown"
     assert module.DOCTOR == "moxi_memory.doctor:rows"
-    assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets", "notes"}
+    assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets", "notes",
+                                     "repo"}
     assert module.TIMERS["ingest"] == {
         "command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
         "switch": "ingest.timer.enabled",

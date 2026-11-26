@@ -395,6 +395,7 @@ def test_an_import_builds_a_searchable_index_and_turns_ingest_off(world):
     with state.connect() as sc:
         row = table.row(sc, "claude", mine.session_id)
     assert row.settled and row.label == "api"
+    assert api.status(with_backlog=False).imported_from == str(world["out"])
     report = run(config=settings.read())
     assert report.imported and "import.from" in report.line()
     assert {h.session_id for h in api.search("zebrafish").hits} == {mine.session_id}
@@ -442,3 +443,25 @@ def test_a_bad_line_stops_the_import_and_leaves_the_index(world):
     assert api.search("walrus").hits
     assert importer.imported_from(__import__("moxi_memory").settings.read()) is None
     assert not importer.import_export(world["tmp"]).ok
+
+
+# -- the doctor ------------------------------------------------------------------------------
+
+def test_the_doctor_row_names_each_project_and_what_is_missing(world, clone):
+    from moxi_memory import doctor
+
+    def row():
+        return next(r for r in doctor.rows() if r.name == "export")
+
+    assert row().state == "off"
+    folder, _ = clone
+    configure(f'[export.dirs]\n"{world["a"]}" = "{folder}"\n'
+              f'"{world["b"]}" = "{world["tmp"] / "nowhere"}"\n')
+    found = row()
+    assert found.state == "warn" and "2 projects" in found.detail
+    assert "nowhere isn't there" in found.detail
+    configure(f'[export.dirs]\n"{world["a"]}" = "{folder}"\n')
+    assert row().state == "ok"
+    configure(f'[import]\nfrom = "{folder}"\n')
+    found = row()
+    assert found.state == "ok" and "came from the export" in found.detail
