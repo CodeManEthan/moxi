@@ -135,8 +135,13 @@ class FakeRunner:
 
     # The runner's reports, by name.
 
-    def session(self, session_id: str, mod_version: str = "0.1.0") -> dict:
-        return self.report(leg.R_SESSION, session_id=session_id, mod_version=mod_version)
+    def session(self, session_id: str, mod_version: str = "0.1.0",
+                transcript_path: str | None = None) -> dict:
+        """The session report; `transcript_path` as a runner loaded again in a running
+        session sends the path it kept."""
+        kept = {} if transcript_path is None else {"transcript_path": transcript_path}
+        return self.report(leg.R_SESSION, session_id=session_id, mod_version=mod_version,
+                           **kept)
 
     def turn_start(self, turn_id: str) -> dict:
         return self.report(leg.R_TURN_START, turn_id=turn_id)

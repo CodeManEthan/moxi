@@ -55,6 +55,9 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     settle: undefined as undefined | ((text: string) => Promise<Record<string, unknown>>),
     commands: [] as string[],
     stateWrites: [] as { key: string; value: unknown }[],
+    /** What an earlier load of the runner left in $.state under `record`, as a reload
+     *  finds it; undefined: the kit's own value. */
+    keptRecord: undefined as unknown,
     lines: [] as string[],
     /** `$.tool.check`'s verdict per TaskStop task id; a default `allow`. A function may
      *  throw. */
@@ -151,6 +154,12 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
   })
   on('state.set', async ($, e, next) => {
     w.stateWrites.push({ key: (e as { key: string }).key, value: (e as { value: unknown }).value })
+    return next(e)
+  })
+  on('state.get', async ($, e, next) => {
+    if ((e as { key: string }).key === 'record' && w.keptRecord !== undefined) {
+      return { value: { value: w.keptRecord, version: 1 } as never }
+    }
     return next(e)
   })
   on('session.usage', async () => {

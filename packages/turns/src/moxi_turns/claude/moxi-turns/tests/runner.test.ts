@@ -419,7 +419,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.3' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.4' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
@@ -825,6 +825,51 @@ describe('the other lines', () => {
       expect(w.stateWrites.slice(n)).toContainEqual({ key: 'endpoint', value: { sock: SOCK } })
     })
   }
+})
+
+describe('the record: the transcript path kept across a reload', () => {
+  const RECORD = { session_id: 'S-1', transcript_path: '/p/S-1.jsonl' }
+  const session = (w: World) => w.reports().find(r => r.kind === 'session')
+
+  test('a ready keeps its session id and transcript path in $.state', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await sessionStart($)
+    expect(w.stateWrites).toContainEqual({ key: 'record', value: RECORD })
+    // A fresh start has nothing kept yet, so its session report names no path.
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.4' })
+  })
+
+  test("a clear's ready keeps the new session's path in place of the old", async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await sessionStart($)
+    await $.classic.SessionStart({ source: 'clear', session_id: 'S-2', transcript_path: '/p/S-2.jsonl' })
+    const kept = w.stateWrites.filter(s => s.key === 'record').map(s => s.value)
+    expect(kept).toEqual([RECORD, { session_id: 'S-2', transcript_path: '/p/S-2.jsonl' }])
+  })
+
+  test('a ready with no transcript path keeps nothing', async ($: E, on) => {
+    const w = world(on)
+    await attached($, w)
+    await $.classic.SessionStart({ source: 'startup', session_id: 'S-1', transcript_path: '' })
+    expect(w.stateWrites.filter(s => s.key === 'record')).toEqual([])
+  })
+
+  test('loaded again in a running session: the session report carries the kept path, with no SessionStart', async ($: E, on) => {
+    const w = world(on)
+    w.keptRecord = RECORD
+    await attached($, w)
+    expect(session(w)).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.4', transcript_path: '/p/S-1.jsonl' })
+    expect(readies(w)).toEqual([])
+  })
+
+  test('a kept record of another session adds no path', async ($: E, on) => {
+    const w = world(on)
+    w.keptRecord = { session_id: 'S-0', transcript_path: '/p/S-0.jsonl' }
+    await attached($, w)
+    expect(session(w)).not.toHaveProperty('transcript_path')
+  })
 })
 
 describe('hook times', () => {

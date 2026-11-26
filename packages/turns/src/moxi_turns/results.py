@@ -432,7 +432,10 @@ class Agents(_Value):
     (`Session.agents()`), read from the harness's own record at `at`.
 
     `complete` is False when the list could not be read whole; then `Facts.agents` is
-    None.
+    None. `judged` is False when the endpoint offers the stale judgment
+    (`stale-agents`) but could not run it on this list: it holds a `waiting` subagent and
+    the endpoint knows no transcript to judge it by, so each such entry keeps the
+    harness's status. True otherwise, on a harness with no judgment too.
     """
 
     KIND = "agents"
@@ -440,6 +443,7 @@ class Agents(_Value):
     entries: tuple[Agent, ...]
     complete: bool
     at: float
+    judged: bool = True
 
     def busy(self, *, include_shells: bool = True) -> int | None:
         """The count the busy checks read (`Facts.agents`): entries not final and pending,

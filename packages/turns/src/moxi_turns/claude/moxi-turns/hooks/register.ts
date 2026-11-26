@@ -44,7 +44,8 @@
 // Runner to endpoint: HTTP POST with a JSON body to `mod_sock`, answered with a JSON object.
 //   /report  {seq, kind, ...} through one ordered queue, each sent once the one before it
 //            landed; `seq` counts from 1 per runner load, in the order sent. Kinds:
-//              session        {session_id, mod_version}  first, once the hello came
+//              session        {session_id, mod_version, transcript_path?}  first, once the
+//                             hello came; `transcript_path` from $.state (the record, below)
 //              turn.start     {turn_id}
 //              turn.complete  {turn_id, reason, is_aborted, answer}  answer: the turn's
 //                             final visible text
@@ -156,6 +157,14 @@
 // `{id: null, why: "unlisted"}`, so a list turns cannot vouch for never reads as empty.
 // A turn's abort drops the main loop's calls from the count (their tools are stopped);
 // a call whose hook never returns keeps the mark set, which errs to `complete` false.
+//
+// The record: at each ready that names a session id and a transcript path, the runner
+// writes both to $.state (`record`). $.state outlives a reload of this module, which
+// raises no SessionStart and so no ready, and a /clear empties it until the clear's own
+// ready writes it again. At the first line the runner reads it once; when its session id
+// is `$.session.id()`, the session report carries its `transcript_path`, so a new endpoint
+// can judge the session's subagents without waiting for a ready. A read that fails, or a
+// record of another session, adds nothing.
 //
 // The non-interactive rule: a session is headless only when Claude Code's own
 // session.start says nobody is at the prompt (`isInteractive` false). The runner decides
@@ -375,7 +384,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.3'
+const MOD_VERSION = '0.3.4'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -441,6 +450,7 @@ const HOOK_TIMES_MAX = 1000
 
 const ENDPOINT = { plugin: 'moxi-turns', key: 'endpoint' } as const
 const COMMAND = { plugin: 'moxi-turns', key: 'command' } as const
+const RECORD = { plugin: 'moxi-turns', key: 'record' } as const
 
 type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number }
 type Json = Record<string, unknown>
@@ -1254,10 +1264,13 @@ async function onLine($: Dollar, line: string): Promise<void> {
     } catch {
       sessionId = null
     }
+    const transcriptPath = await keptRecord($, sessionId)
     // The session report goes first, ahead of anything queued before the line came.
     let land: () => void = () => {}
     const landed = new Promise<void>(resolve => { land = resolve })
-    queue.unshift({ kind: 'session', fields: { session_id: sessionId, mod_version: MOD_VERSION }, seq: 0, landed, land })
+    const fields: Json = { session_id: sessionId, mod_version: MOD_VERSION }
+    if (transcriptPath !== null) fields.transcript_path = transcriptPath
+    queue.unshift({ kind: 'session', fields, seq: 0, landed, land })
     hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS) }
     if (m.guards !== undefined) takeTable($, m.guards)
     if (m.floors !== undefined) takeFloors($, m.floors)
@@ -1499,10 +1512,34 @@ function hold($: Dollar, facts: ReadyFacts, options: { skip: boolean }): Promise
   })
 }
 
-/** The ready: wait at most 2 s for the first line (not when the endpoint has ended), write
+/** The record's transcript path when the record is `sessionId`'s, else null (the record,
+ *  above). */
+async function keptRecord($: Dollar, sessionId: string | null): Promise<string | null> {
+  if (sessionId === null || sessionId === '') return null
+  try {
+    const kept = (await $.state.get(RECORD)).value
+    if (kept === undefined || kept === null || kept.session_id !== sessionId) return null
+    return typeof kept.transcript_path === 'string' && kept.transcript_path !== '' ? kept.transcript_path : null
+  } catch (err) {
+    log($, `the kept transcript path was not read: ${String(err)}`)
+    return null
+  }
+}
+
+/** Keep a ready's session id and transcript path in $.state (the record, above). */
+async function keepRecord($: Dollar, facts: ReadyFacts): Promise<void> {
+  const sessionId = str(facts.session_id)
+  const transcriptPath = str(facts.transcript_path)
+  if (!sessionId || !transcriptPath) return
+  await $.state.set(RECORD, { session_id: sessionId, transcript_path: transcriptPath })
+    .catch(err => log($, `the transcript path was not kept: ${String(err)}`))
+}
+
+/** The ready: keep the record, wait at most 2 s for the first line (not when the endpoint has ended), write
  *  the mod.sock path again, and ask the listeners. Their answer (undefined when the ask
  *  missed its bound), or null when no ask was made: no first line, or the endpoint ended. */
 async function ready($: Dollar, facts: ReadyFacts): Promise<Json | undefined | null> {
+  await keepRecord($, facts)
   if (hello === undefined && !ended) await Promise.race([helloP, after($, HELLO_WAIT_MS)])
   if (hello === undefined || ended) return null
   // A /clear empties $.state (and a resume or compaction may): the mod.sock path is
