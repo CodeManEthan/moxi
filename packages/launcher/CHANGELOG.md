@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- New `moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
+  [--json]`, the step an agent runs before it launches another agent. It prints the
+  name's comms state, whether a seat of that name is in `presets.toml` and whether any
+  launch has used it, an owner line (hand the work over when the owner runs and is not
+  NAME), the kind, the lines of the new setting `declare.rules`, and the mark,
+  `--declaration ID`. It refuses, recording nothing, a held, reserved or retired name and
+  an owner no one knows (exit 3), and a comms daemon that can't be asked (exit 75). Each
+  declaration is a row of the new `declarations` table, listed by `moxi launcher log
+  --table declarations`; `records.keep_days` prunes the ones no launch used.
+- New `moxi launcher run --declaration ID`. A launch given one checks it before its row is
+  written and refuses `declaration-unknown`, `declaration-used` or
+  `declaration-other-name` (exit 3, nothing written); a good one is used in the same write
+  as the launch's row, so one declaration makes one launch.
+- New setting `declare.new_name` (`note`, the default, or `approval`): what `declare`
+  does with a name no launch has used. `note` gives the mark with a `note:` line;
+  `approval` gives it only with `--approved POINTER` (`comms:<id>` or `<session>@<UTC
+  time>`) and refuses the name without one. A pointer of another shape exits 2.
+- A second turns guard, `launcher.declare`: with the new setting `declare_guard.enabled`
+  (off by default), an agent's `moxi launcher run` or `launcher run` without
+  `--declaration` is refused, naming `moxi launcher declare`. Where comms isn't installed
+  it lets every call through.
+- The launch log moves to schema version 6: the `declarations` table, and a launch row's
+  `declaration`.
+
 - Interface 4, for a caller that runs its own headless agents: a `LaunchRequest`'s
   `stamps` (a fork's rule), kept in the launch's values; `continue_headless`, a headless
   resume that replays the stored values and stamps, launched by `by` (the caller's
