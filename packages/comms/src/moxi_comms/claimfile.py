@@ -30,6 +30,8 @@ import socket
 import sys
 from pathlib import Path
 
+from moxi import files
+
 from .membership import DEFAULT_PROC, TREE, ProcView, Root
 from .paths import runtime_root
 
@@ -56,7 +58,9 @@ def key_of(path) -> str:
 
 
 def write(key: str, record: dict) -> Path:
-    """Whole file, atomic replace, 0600 in a 0700 dir."""
+    """Whole file, atomic replace, 0600 in a 0700 dir. The replace is the core's
+    (`moxi.files.replace`): on Windows a reader holding the file open refuses a replace
+    for a moment, and it is tried again."""
     target = file_for(key)
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -70,7 +74,7 @@ def write(key: str, record: dict) -> Path:
             json.dump(record, fh, indent=1, sort_keys=True)
             fh.write("\n")
         os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
+        files.replace(tmp, target)
         tmp = None
     finally:
         if tmp is not None:

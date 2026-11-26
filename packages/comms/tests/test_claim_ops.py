@@ -216,6 +216,24 @@ def test_the_file_holds_the_recorded_keys_and_goes_with_a_clean_stop(rig, world)
     assert claimfile.read(n.key) is None
 
 
+def test_a_claim_file_is_written_through_the_cores_replace(rig, monkeypatch):
+    """The file goes in by `moxi.files.replace`, which Windows needs: there a reader
+    holding the file open (a sender reading it, a test polling it) refuses a plain
+    `os.replace` for a moment, and an adapter's offline write was lost."""
+    from moxi import files
+
+    real, calls = files.replace, []
+
+    def spy(src, dst):
+        calls.append(os.fspath(dst))
+        real(src, dst)
+
+    monkeypatch.setattr(files, "replace", spy)
+    target = claimfile.write("replace-test", {"state": "offline"})
+    assert calls == [os.fspath(target)]
+    assert claimfile.read("replace-test")["state"] == "offline"
+
+
 def test_an_old_files_passing_state_loads_as_standby(rig, tmp_path):
     """A claim file left by an older process may say
     `state: passing`: it loads as `standby`, holding nothing and registering nothing."""

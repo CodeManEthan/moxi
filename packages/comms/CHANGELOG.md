@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On Windows a claim file's write is no longer lost while something reads the file. It
+  went in by a plain replace, which Windows refuses while another reader holds the file
+  open, so an adapter whose daemon connection closed while a sender or a doctor read its
+  file never marked it offline. It goes in through the core's `moxi.files.replace`, which
+  tries again for up to a second.
 - On Windows the session hook finds comms' daemon. Given the session's environment, it
   looked for the daemon at a socket path in the runtime folder, where Windows has none,
   so every Claude session there read comms as offline at its start and got no roster
