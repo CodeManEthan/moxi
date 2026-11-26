@@ -4,8 +4,8 @@ import test from "node:test";
 import {
   addressRoute, ageWord, arrange, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
-  parseAddress, parseMarkKey, passageText, phoneWaiting, phraseShown, phraseText, placePopover, pointerPath, popoverWidth,
-  recordQuery, revealBy, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
+  parseAddress, parseMarkKey, passageText, phoneWaiting, phraseShown, phraseText, pointerPath, popoverWidth,
+  recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 
@@ -394,26 +394,9 @@ test("the foot: when it was read, the parked questions, and a failed read after 
   assert.deepEqual(footWords(null, null, null, "2026-11-21", UTC), []);
 });
 
-test("a popover goes under its line, else over it, else beside the marker", () => {
-  const marker = { top: 100, left: 500, width: 20, height: 20 };
-  const lineBox = { top: 95, left: 0, width: 1200, height: 34 };
-  const view = { width: 1280, height: 800 };
-  assert.deepEqual(placePopover(marker, lineBox, { width: 460, height: 300 }, view), { top: 135, left: 280 });
-  const low = { ...marker, top: 600 };
-  assert.deepEqual(placePopover(low, { ...lineBox, top: 595 }, { width: 460, height: 300 }, view), { top: 289, left: 280 });
-  const tall = placePopover({ ...marker, top: 300 }, { ...lineBox, top: 295 }, { width: 460, height: 500 }, view);
-  assert.deepEqual(tall, { top: 60, left: 526 });
-  assert.equal(placePopover({ ...marker, left: 1250 }, lineBox, { width: 460, height: 300 }, view).left, 814);
+test("a question's or a decision's popover is wide, any other's is not", () => {
   assert.equal(popoverWidth({ kind: "question", holder: "a/b", id: "Q1" }), 560);
   assert.equal(popoverWidth({ kind: "step", round: "a/b", column: "check", stage: null }), 460);
-});
-
-test("a marker near the window's foot scrolls up so its popover opens under its line", () => {
-  const marker = { top: 300, left: 380, width: 24, height: 24 };
-  assert.equal(revealBy(marker, 300, 800), 0);
-  assert.equal(revealBy({ ...marker, top: 556 }, 560, 800), 406);
-  assert.equal(revealBy({ ...marker, top: 500 }, 200, 800), 0);
-  assert.equal(revealBy({ ...marker, top: 40 }, 200, 800), -110);
 });
 
 test("the builder links to Live sessions only when exactly one session's folder is the worktree", () => {

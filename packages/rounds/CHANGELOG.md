@@ -2,6 +2,9 @@
 
 ## 0.1.5 (unreleased)
 
+- The page's popover is moxi-ui's `<moxi-ui-popover>`: it hangs from its marker or card as
+  before, under its line, else over it, else beside it, and Escape closes it. Needs the
+  moxi-ui that defines it.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `/m/ui/client.js` defines `<moxi-ui-popover>`, a box of the page's content that hangs
+  under, over or beside its `anchor`, kept in the window, and sends `moxi-popover-close`
+  for Escape or a press outside it; and `<moxi-ui-switch>` with its `<moxi-ui-segment>`
+  children, a segmented switch that is a radio group with one tab stop, its arrow keys
+  stepping the choice, and sends `moxi-switch-change`. The README's "The popover and the
+  switch" has their attributes and events.
+- The Settings page draws a `choices` control as `<moxi-ui-switch>`: its chosen value is
+  outlined in the accent, and the arrow keys step it.
 - `/m/ui/client.js` defines `<moxi-ui-meter>`, a small bar with its used part, a tick and
   a label beside it, and `<moxi-ui-spark>`, a sparkline with a dot on its last value. The
   README's "The meter and the spark" has their attributes.

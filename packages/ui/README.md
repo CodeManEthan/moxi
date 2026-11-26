@@ -212,6 +212,51 @@ by `--moxi-meter-height` (6px).
 The line is `--moxi-text-dim`, and the spark is `--moxi-spark-width` (70px) by
 `--moxi-spark-height` (18px).
 
+## The popover and the switch
+
+`<moxi-ui-popover>` is a box of the page's own content that hangs beside a control, such as
+an `Open…` button's list or a figure's working. `<moxi-ui-switch>` is a segmented switch, one
+choice of a few, each `<moxi-ui-segment>` child one choice. `/m/ui/client.js` defines them,
+so a page places them and bundles nothing. Each draws what it carries and decides nothing:
+the page sets what shows and answers their events.
+
+```html
+<moxi-ui-popover label="Open a session">…the page's content…</moxi-ui-popover>
+<moxi-ui-switch label="Chart shows" value="cost">
+  <moxi-ui-segment value="cost">Cost</moxi-ui-segment>
+  <moxi-ui-segment value="tokens">Tokens</moxi-ui-segment>
+</moxi-ui-switch>
+```
+
+| `<moxi-ui-popover>` | does |
+|---|---|
+| its children | Its content. It shows while it is in the document; the page removes it to close it. |
+| `label` | Its accessible name, as a `dialog`. |
+| `anchor` (property) | The element it hangs from. It goes under the anchor, else over it, else beside it, centred on the anchor and kept inside the window, and goes again when its size or the window's changes or anything scrolls. With no anchor it is out of sight. |
+| `line` (property) | The box it must not cover, such as the anchor's row; unset, the anchor itself. |
+| `reveal()` | Scrolls the window, when the anchor is near the foot or under the top edge, so the popover opens under its line at its height now. Call it once the content is in. |
+| `place()` | Places it again, as the window is now. |
+| `moxi-popover-close` | Sent for Escape, or a press outside it and its anchor, with `{reason}`: `escape` or `outside`. It bubbles and crosses shadow roots. The page removes the popover, or keeps it open. |
+
+It moves no focus; where the focus goes on close is the page's. It is
+`--moxi-popover-width` (460px) wide, at most the window's width, and at most
+`--moxi-popover-height` (`min(70vh, 640px)`) tall, its content scrolling past that, on
+`--moxi-bg-raised` with a `--moxi-border-strong` edge. A page sets
+`--moxi-popover-width` on it in its own styles for a wider one.
+
+| `<moxi-ui-switch>` | does |
+|---|---|
+| `<moxi-ui-segment value>` children | The choices, in order; each one's children are its words. |
+| `value` | The chosen segment's value, outlined in `--moxi-accent`, its words in `--moxi-text`; the others are dim. Unset, none is chosen. |
+| `label` | Its accessible name, as a `radiogroup`; the segments are its radios. |
+| `disabled` | Turns the whole switch off: no segment is a tab stop and none sends. |
+| `moxi-switch-change` | Sent with `{value}` for a click on a segment other than the chosen one, or Space or Enter on it. It bubbles and crosses shadow roots. The page sets the switch's `value`. |
+
+The switch is one tab stop, the chosen segment, else the first. The arrow keys step the
+choice, wrapping at the ends, and Home and End go to the first and the last; each moves
+the focus and sends `moxi-switch-change`, as a radio group's keys do. A setting with a few
+choices (a `choices` control on the Settings page) is drawn as one.
+
 ## Confirmed acts in a page
 
 An act the user should confirm a second time, such as stopping a service, is a confirmed

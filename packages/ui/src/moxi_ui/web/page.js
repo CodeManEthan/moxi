@@ -168,10 +168,6 @@ var ft=globalThis,gt=ft.ShadowRoot&&(ft.ShadyCSS===void 0||ft.ShadyCSS.nativeSha
   .pick .caret { position: absolute; right: 2px; font-size: 12px; line-height: 1; color: var(--moxi-text-dim);
                  pointer-events: none; }
   .unit { color: var(--moxi-text-dim); font-size: 13px; }
-  .tri { display: inline-flex; flex-wrap: wrap; font-size: 13px; line-height: 1; }
-  .tri button { padding: 5px 7px; border: 1px solid transparent; border-radius: var(--moxi-radius); background: none;
-                color: var(--moxi-text-dim); cursor: pointer; }
-  .tri button[aria-checked="true"] { color: var(--moxi-text); border-color: var(--moxi-border-strong); }
   .sw { display: inline-block; position: relative; width: 26px; height: 14px; padding: 0; border-radius: 7px;
         border: 1px solid var(--moxi-text-dim); background: none; cursor: pointer; vertical-align: -2px; }
   .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%;
@@ -377,10 +373,10 @@ var ft=globalThis,gt=ft.ShadowRoot&&(ft.ShadyCSS===void 0||ft.ShadyCSS.nativeSha
     </div>`}#kt(t,n){let i=this.#t.gateway;if(i===null||!ut(t,n)||n.name!=="gateway.enabled")return p;let r=Ln(i);return r!==null?u`<div class="l2"><span class="said" data-line="access">${r}</span></div>`:p}#O(t,n){return n===""?t:vs(t,n).map(i=>i.hit?u`<span class="hit">${i.text}</span>`:i.text)}#et(t,n){let i=t.startsWith("Not saved.")?"Not saved.":null;return u`<span data-line="note">${i!==null?u`<b>${i}</b>${t.slice(i.length)}`:t}</span>${n?u` ${this.#I(n)}`:p}`}#nt(t,n,i,r){let[o,...l]=i.split(" · "),a=o==="not saved"?u`<b>${o}</b>${l.length>0?` · ${l.join(" · ")}`:""}`:i;return u`<span class="nt" data-line="held"><span class=${r?"w":""}>${a}</span> · <button type="button"
       class="link" data-act="undo" ?disabled=${this.#o===t}
       @click=${()=>{this.#t.pending.undo(t,n),this.#$(t)}}>Undo</button></span>`}#I(t){return this.#l===t?u`<span class="copied" data-line="copied">Copied</span>`:u`<button type="button" class="link" data-act="copy" @click=${()=>this.#b(t)}>Copy</button>`}#At(t,n,i,r){let o=i.control,l=i.name,a=`${t}/${l}`;switch(o.kind){case"switch":return u`<button type="button" class="sw" role="switch" aria-checked=${String(o.on)} aria-label=${i.label}
-          data-control=${l} ?disabled=${r} @click=${()=>this.#u(t,n,!o.on)}></button>`;case"choices":return u`<span class="tri" role="radiogroup" aria-label=${i.label} data-control=${l}>
-          ${o.options.map(d=>u`<button type="button" role="radio" data-value=${d.value}
-            aria-checked=${String(d.value===o.selected)} ?disabled=${r}
-            @click=${()=>this.#u(t,n,d.value)}>${d.words}</button>`)}</span>`;case"pick":return u`<span class="pick"><select class="fld" aria-label=${i.label} data-control=${l} ?disabled=${r}
+          data-control=${l} ?disabled=${r} @click=${()=>this.#u(t,n,!o.on)}></button>`;case"choices":return u`<moxi-ui-switch label=${i.label} data-control=${l} value=${o.selected} ?disabled=${r}
+          @moxi-switch-change=${d=>this.#u(t,n,d.detail.value)}>
+          ${o.options.map(d=>u`<moxi-ui-segment value=${d.value}>${d.words}</moxi-ui-segment>`)}
+          </moxi-ui-switch>`;case"pick":return u`<span class="pick"><select class="fld" aria-label=${i.label} data-control=${l} ?disabled=${r}
           .value=${C(o.selected)} @change=${d=>this.#u(t,n,d.target.value)}>${o.options.map(d=>u`<option
             value=${d.value} ?selected=${d.value===o.selected}>${d.words}</option>`)}</select><span
             class="caret" aria-hidden="true">▾</span></span>`;case"number":return u`<input class="fld num" type="text" inputmode=${o.whole?"numeric":"decimal"}

@@ -1187,48 +1187,7 @@ export function parkedWords(board: Board): string | null {
   return board.waiting.parked > 0 ? count(board.waiting.parked, "parked question") : null;
 }
 
-// --- placing a popover ---------------------------------------------------------------------
-
-export interface Box {
-  top: number;
-  left: number;
-  width: number;
-  height: number;
-}
-
-/** How far a popover stands off its marker, and off the window's edge, in px. */
-export const GAP_PX = 6;
-
-/** Where a popover goes, in the window's coordinates: under its marker's line, else over
- * it, else beside the marker, never over the line itself; kept inside the window's width.
- * `line` is the marker's line; `size` the popover's. */
-export function placePopover(marker: Box, line: Box, size: { width: number; height: number },
-                             view: { width: number; height: number }): { top: number; left: number } {
-  const left = Math.min(Math.max(marker.left + marker.width / 2 - size.width / 2, GAP_PX),
-                        Math.max(GAP_PX, view.width - size.width - GAP_PX));
-  const under = line.top + line.height + GAP_PX;
-  if (under + size.height <= view.height) return { top: under, left };
-  const over = line.top - GAP_PX - size.height;
-  if (over >= 0) return { top: over, left };
-  const top = Math.min(Math.max(GAP_PX, view.height - size.height - GAP_PX),
-                       Math.max(GAP_PX, marker.top + marker.height / 2 - size.height / 2));
-  const right = marker.left + marker.width + GAP_PX;
-  if (right + size.width <= view.width) return { top, left: right };
-  return { top, left: Math.max(GAP_PX, marker.left - GAP_PX - size.width) };
-}
-
-/** Where a marker that opens near the window's foot, or under its top edge, is scrolled
- * to: this far from the top, so its popover opens under its line. */
-export const REVEAL_TOP_PX = 150;
-/** The window's top band a marker is scrolled out of. */
-export const REVEAL_EDGE_PX = 60;
-
-/** How far to scroll the window, for `scrollBy`, so an opened marker's popover of
- * `height` opens under its line: 0 when it has the room already. */
-export function revealBy(marker: Box, height: number, viewHeight: number): number {
-  const short = marker.top + marker.height + GAP_PX + height > viewHeight || marker.top < REVEAL_EDGE_PX;
-  return short ? Math.round(marker.top - REVEAL_TOP_PX) : 0;
-}
+// --- a popover's width ---------------------------------------------------------------------
 
 /** A popover's width: 560 px for a question or a decision, 460 px otherwise. */
 export const POP_WIDTH = 460;
