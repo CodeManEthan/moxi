@@ -160,7 +160,7 @@ def test_the_page_declares_its_reads_and_acts_none_the_gateways():
         "/api/drift", "/api/job", "/api/replace-preview"}
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
         "/api/add", "/api/remove", "/api/enable", "/api/disable", "/api/global-mode",
-        "/api/install", "/api/replace", "/api/global-remove"}
+        "/api/install", "/api/replace", "/api/global-remove", "/api/copy-back"}
     assert not any(r.get("confirmed") for r in routes.values())
     assert not any(r["gateway"] or r["stream"] for r in routes.values())
 
@@ -950,6 +950,13 @@ def test_an_act_starts_its_verb_as_a_job_and_answers_202(lo, spawned, path, body
     ("/api/replace", {"replace": "skill:review@claude", "job": "K" * 32}, "32 hex"),
     ("/api/replace", {"replace": "skill:review@claude", "job": JOB.upper()}, "32 hex"),
     ("/api/global-remove", {"job": "x"}, "32 hex"),
+    ("/api/copy-back", {"id": "review", "job": JOB}, "is not <kind>:<name>@<harness>"),
+    ("/api/copy-back", {"id": "skill:review@*", "job": JOB}, "name one harness"),
+    ("/api/copy-back", {"id": "skill:review@claude", "user": True, "project": "alpha",
+                        "job": JOB}, "not both"),
+    ("/api/copy-back", {"id": "skill:review@claude", "project": "sub/dir", "job": JOB},
+     "by an absolute path"),
+    ("/api/copy-back", {"id": "skill:review@claude", "job": "K" * 32}, "32 hex"),
 ])
 def test_an_act_the_verb_would_misread_is_refused_before_anything_is_written(
         lo, spawned, path, body, says):
@@ -1010,6 +1017,10 @@ def test_a_job_whose_pid_cant_be_recorded_is_still_accepted(lo, spawned, monkeyp
     ("/api/replace", {"replace": "global:global@claude", "job": JOB},
      ["install", "--replace=global:global@claude"]),
     ("/api/global-remove", {"job": JOB}, ["global", "remove"]),
+    ("/api/copy-back", {"id": "skill:review@codex", "user": True, "job": JOB},
+     ["copy-back", "skill:review@codex", "--user"]),
+    ("/api/copy-back", {"id": "agent:helper@claude", "project": "alpha", "job": JOB},
+     ["copy-back", "agent:helper@claude", "--project=alpha"]),
 ])
 def test_a_named_act_runs_its_verb_and_nothing_else_as_the_job_it_names(
         lo, spawned, path, body, verb):
@@ -1021,6 +1032,7 @@ def test_a_named_act_runs_its_verb_and_nothing_else_as_the_job_it_names(
 @pytest.mark.parametrize("path, body", [
     ("/api/replace", {"replace": "skill:review@claude", "user": True}),
     ("/api/global-remove", {}),
+    ("/api/copy-back", {"id": "skill:review@claude", "user": True}),
 ])
 def test_a_named_act_needs_its_job(lo, spawned, path, body):
     status, _ = post(path, body)

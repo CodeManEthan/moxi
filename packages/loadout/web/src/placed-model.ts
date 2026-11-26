@@ -35,6 +35,16 @@ export interface ProblemAct {
   section: string | null;
 }
 
+/** The label of the act that copies an edit in a harness's copy into the folder. */
+export const COPY_BACK = "Copy your edit into the folder";
+
+/** The copy-back a problem offers: the one edited copy's `<kind>:<name>@<harness>` and
+ * its section (`user` or a project section's name). */
+export interface CopyBack {
+  id: string;
+  section: string;
+}
+
 /** One problem under Placed. */
 export interface Problem {
   /** Unique on the page: `[section, kind, name, word]` as JSON. */
@@ -56,6 +66,9 @@ export interface Problem {
   /** A dim note after the fix, or null. */
   fixNote: string | null;
   act: ProblemAct | null;
+  /** `Copy your edit into the folder` beside Replace: on a problem whose one row is
+   * loadout's copy, or a file saved over its link, edited where it stands; else null. */
+  copyBack: CopyBack | null;
   /** The text `Copy` copies, for a refused section's path fix; else null. */
   copy: string | null;
   harnesses: string[];
@@ -187,6 +200,23 @@ function fixOf(kind: Kind, word: string, row: ViewRow, harnesses: readonly strin
   return { fix: row.reason, act: null };
 }
 
+/** Whether `row` is loadout's own placement edited where it stands, an edit `copy-back`
+ * copies into the folder: a copy, or a file saved over a link. Not a file loadout makes
+ * for a harness from an agent, whose source is another form. */
+export function copiesBack(row: ViewRow): boolean {
+  return row.state === "blocked" && row.edited && (row.form === "copy" || row.form === "link" || row.form === "junction");
+}
+
+/** The copy-back a problem's rows offer: their one edited copy, named for its harness;
+ * none with two or more, which could differ, or with no section to name. */
+export function copyBackOf(rows: readonly ViewRow[]): CopyBack | null {
+  const edited = rows.filter(copiesBack);
+  if (edited.length !== 1) return null;
+  const row = edited[0];
+  if (row.kind === null || row.name === null || row.harness === null || row.scope === null) return null;
+  return { id: `${row.kind}:${row.name}@${row.harness}`, section: row.scope };
+}
+
 /** The act for a problem's rows. Install runs under the widest `applies` among them; a
  * Replace names its one row, or `@*` when it gathers every replaceable row of the item in
  * that section. None when no run applies them. */
@@ -233,7 +263,7 @@ function sectionProblem(section: ViewSection, view: View): Problem {
   const where = ["loadout.toml", namesLine(names), harnessesLine(harnesses)].filter((part) => part !== "").join(" · ");
   return { key: JSON.stringify([section.name, null, null, "not placed"]), item: JSON.stringify(["section", section.name]),
            section: section.name, kind: null, name: null, word: "not placed", sentence, where, fix, fixNote,
-           act: null, copy, harnesses, rows, refused: section };
+           act: null, copyBack: null, copy, harnesses, rows, refused: section };
 }
 
 /** Each problem, in order: by word (`changed` first), then section (Your items first, then
@@ -267,7 +297,8 @@ export function problemsOf(view: View): Problem[] {
     const { fix, act } = fixOf(kind, word, row, harnesses);
     out.push({ key, item: kind === "ignore" ? JSON.stringify(["ignore", row.name]) : itemKey(row.scope, row.kind, row.name),
                section: row.scope, kind: row.kind, name: row.name, word, sentence, where, fix, fixNote: null,
-               act: actOf(act, rows, view.rows), copy: null, harnesses, rows, refused: null });
+               act: actOf(act, rows, view.rows), copyBack: kind === "item" ? copyBackOf(rows) : null, copy: null,
+               harnesses, rows, refused: null });
   }
   for (const section of view.sections) {
     if (section.where !== "user" && section.refused !== null) out.push(sectionProblem(section, view));

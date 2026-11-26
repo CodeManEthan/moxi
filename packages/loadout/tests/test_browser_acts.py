@@ -7,6 +7,9 @@ real page server, whose acts run as real page jobs, each test on a fresh seeded 
   and an entry edited in a harness's file (the whole file kept). Each copy lies under
   the home's `displaced/`, byte-equal to what was there, and is named under the act with
   the command that puts it back, which, run as given, does.
+- Copy your edit into the folder on a skill whose Codex copy was edited: the folder holds
+  the edit, its file as it was is kept and named under the act, and the problem reads
+  out of date; the act on no other problem, and on a file saved over loadout's link.
 - Add from Not listed, and Add by name with nothing unlisted; Turn off and on for one
   harness; Turn on for every harness.
 - Every address the page writes (an item in a section named by its path, Replace's
@@ -172,6 +175,64 @@ def test_replace_of_an_edited_entry_keeps_the_whole_harness_file(world):
     expect(panel.locator('[data-part="kept"] [data-line="back"]')).to_contain_text(
         "puts it back as it was: the whole file, so later changes to it go too")
     written_under_home(world.shell)
+
+
+def test_copy_back_copies_an_edited_copy_into_the_folder_and_names_what_it_kept(world):
+    # Skills are copied on this machine; Codex's copy of review-diff is edited there.
+    kit.moxi(world.shell, "config", "set", "moxi", "skills.form", "copy")
+    kit.moxi(world.shell, "loadout", "install", check=False)
+    target = kit.target_of(world.shell, "skill", "review-diff", "codex")
+    assert target.is_dir() and not target.is_symlink()
+    source = world.dir / "skills" / "review-diff" / "SKILL.md"
+    folders = source.read_bytes()
+    with (target / "SKILL.md").open("a", encoding="utf-8") as fh:
+        fh.write("Read the whole diff first.\n")
+    edited = (target / "SKILL.md").read_bytes()
+    panel = kit.open_page(world.page)
+    changed = problem(panel, "The skill review-diff was changed by hand")
+    expect(changed.locator('[data-line="where"]')).to_have_text(
+        "Your items · Codex · skills are copied on this machine, and Codex's copy was edited")
+    expect(changed.locator('[data-line="fix"]')).to_have_text(
+        "Copy your edit into the folder to keep it, or put the folder's version back")
+    expect(changed.locator('[data-action="replace"]')).to_be_visible()
+    # The act is on that problem alone.
+    expect(panel.locator('[data-action="copy-back"]')).to_have_count(1)
+    act = changed.locator('[data-action="copy-back"]')
+    expect(act).to_have_text("Copy your edit into the folder")
+    act.click()
+    kit.job_line(panel, "moxi loadout copy-back skill:review-diff@codex --user: done")
+    assert source.read_bytes() == edited
+    [copy] = [p for p in kit.displaced(world.home, "SKILL.md") if p.parent.name == "folder"]
+    assert copy.read_bytes() == folders
+    kept = panel.locator('[data-part="kept"]')
+    expect(kept.locator('[data-line="kept"]')).to_have_text(
+        f"~/my-loadout/skills/review-diff/SKILL.md as it was is kept at "
+        f"~/{copy.relative_to(world.home).as_posix()}")
+    expect(kept.locator('[data-line="back"] code')).to_contain_text("cp ")
+    # The row is no longer changed: out of date, and Install places it again.
+    expect(problem(panel, "The skill review-diff is out of date")).to_be_visible()
+    expect(kit.cell(panel, "skill", "review-diff", "codex")).to_have_text("out of date")
+    expect(panel.locator('[data-action="copy-back"]')).to_have_count(0)
+    assert (target / "SKILL.md").read_bytes() == edited
+    written_under_home(world.shell)
+
+
+def test_no_problem_but_an_edited_copy_offers_copy_back(world):
+    panel = kit.open_page(world.page)
+    expect(problem(panel, "The agent code-reviewer was changed by hand")).to_be_visible()
+    expect(panel.locator('[data-group="placed"] .prob')).not_to_have_count(0)
+    expect(panel.locator('[data-action="copy-back"]')).to_have_count(0)
+    # A file saved over loadout's link offers it too, on its problem alone.
+    target = kit.target_of(world.shell, "agent", "code-reviewer", "claude")
+    text = target.read_text(encoding="utf-8")
+    target.unlink()
+    target.write_text(text + "Answer briefly.\n", encoding="utf-8")
+    panel = kit.open_page(world.page)
+    saved = problem(panel, "The agent code-reviewer was changed by hand")
+    expect(saved.locator('[data-line="where"]')).to_contain_text(
+        "a file now stands where loadout's link was")
+    expect(saved.locator('[data-action="copy-back"]')).to_have_count(1)
+    expect(panel.locator('[data-action="copy-back"]')).to_have_count(1)
 
 
 def test_add_from_not_listed_lists_the_skill_and_places_it(world):

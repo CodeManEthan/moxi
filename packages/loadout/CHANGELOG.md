@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `moxi loadout copy-back <kind>:<name>@<harness> [--user | --project P]` copies a hand
+  edit in a harness's copy of an item (where the item is copied, not linked), or a file
+  saved over loadout's link, into the item's source in the loadout folder. It acts only
+  on a row that reads `blocked` because loadout's own placement was edited, runs under
+  install's locks, keeps each of the folder's files it writes over or takes out under the
+  core's `displaced/` folder first (`<stamp>/folder/<file name>`, named in `kept`), and
+  refuses, writing nothing, when the row reads otherwise, the item's source isn't in the
+  folder, the copy can't be read, or the copy holds a link the folder doesn't hold alike.
+- A placement of loadout's edited where it stands that holds what its source holds now,
+  as one does after `copy-back`, reads `stale`, not `blocked`: install moves it aside
+  under `displaced/` and places the item again, with no `--replace`.
+- The page's `changed` problem for an edited copy offers `Copy your edit into the
+  folder` beside Replace, through `/api/copy-back` (`{id, user, project, job}`), and
+  names where each of the folder's files it wrote over is kept.
 - `moxi loadout add --harness H` (it may repeat) lists an item for those harnesses only,
   in that section alone: the section's `disabled` switches it off for each harness not
   named, and its line names the harnesses it is on for. The page's Add has a `For`

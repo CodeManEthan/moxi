@@ -50,7 +50,7 @@ import { api, navigate, WaitClock } from "/m/ui/client.js";
 
 import { CHANGED, Feed, parseJob, parseProjects, parseReplacePreview, parseSourceDir } from "./feed.ts";
 import type { Job, Projects, ReplacePreview, SourceDir, View, ViewRow } from "./feed.ts";
-import { addAct, commandOf, globalOffAct, installAct, jobId, replaceAct } from "./acts-model.ts";
+import { addAct, commandOf, copyBackAct, globalOffAct, installAct, jobId, replaceAct, sectionOf } from "./acts-model.ts";
 import { ADD_KINDS, ADD_NOTE, BY_NAME, harnessPicker, notListed, pickerOf } from "./add-model.ts";
 import type { HarnessOption, NotListedRow, Picker } from "./add-model.ts";
 import { confirmView, replaceRows } from "./confirm-model.ts";
@@ -71,8 +71,8 @@ import { followLine, keptLines, showView } from "./job-model.ts";
 import type { Unfollowed } from "./job-model.ts";
 import { fromParts, openedGlobal, openedItem, replaceArgv } from "./opened-model.ts";
 import type { HarnessLine, OpenedGlobal, OpenedItem } from "./opened-model.ts";
-import { INSTALL_ALL, placedView, problemsOf } from "./placed-model.ts";
-import type { PlacedView, Problem, ProblemAct } from "./placed-model.ts";
+import { COPY_BACK, INSTALL_ALL, placedView, problemsOf } from "./placed-model.ts";
+import type { CopyBack, PlacedView, Problem, ProblemAct } from "./placed-model.ts";
 import { harnessWord, kindFolded, kindWord } from "./words.ts";
 import { jobRefusal, parseKept, startedOf } from "./views.ts";
 import type { Kept } from "./views.ts";
@@ -802,6 +802,15 @@ export class LoadoutPage extends LitElement {
       @click=${() => void this.#act(installAct(act.scope), place)}>${act === INSTALL_ALL ? "Install all" : "Install"}</button>`;
   }
 
+  /** `Copy your edit into the folder`, beside the problem's Replace: it runs at once,
+   * since what it writes over in the folder is kept. */
+  #copyBackButton(copyBack: CopyBack | null, typed: boolean, place: string) {
+    if (copyBack === null || typed) return nothing;
+    return html`<button type="button" class="act" data-action="copy-back" ?disabled=${this.#busy}
+      @click=${() => void this.#act(copyBackAct(copyBack.id, sectionOf(copyBack.section), freshJob()), place)}>${
+      COPY_BACK}</button>`;
+  }
+
   #command(act: ProblemAct | null, key: string) {
     if (act === null) return nothing;
     const command = actCommand(act);
@@ -835,7 +844,10 @@ export class LoadoutPage extends LitElement {
       <p class="d sm" data-line="where">${problem.where}</p>
       <div class="line sm"><span class="d" data-line="fix">${fixLine(problem, { typed })}${problem.fixNote !== null
         ? html` <span class="d" data-line="fix-note">${problem.fixNote}</span>` : nothing}</span>${
-        problem.copy !== null ? this.#copyButton(`copy:${problem.key}`, problem.copy) : this.#actButton(problem.act, typed, place)}</div>
+        problem.copy !== null ? this.#copyButton(`copy:${problem.key}`, problem.copy)
+          : html`${this.#copyBackButton(problem.copyBack, typed, place)}${this.#actButton(problem.act, typed, place)}`}</div>
+      ${typed && problem.copyBack !== null ? this.#typed(copyBackAct(problem.copyBack.id, sectionOf(problem.copyBack.section), "").argv,
+                                                           `${problem.key}:copy-back`) : nothing}
       ${typed ? this.#command(problem.act, problem.key) : nothing}
       ${ctx.confirm !== null && ctx.confirm.problem === problem.key ? this.#confirm(ctx.confirm, ctx, place, NOTHING_OPEN) : nothing}
       ${this.#jobsAt(place, ctx)}

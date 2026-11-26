@@ -6,7 +6,8 @@ there, the run keeps a copy of those bytes here first; a copy that can't be made
 that write. The core placer keeps what isn't its own the same way, by moving it here.
 
 The folder is the core's, `DATA/moxi/displaced/`, laid out as the placer lays it:
-`<UTC stamp>/<harness>/<file name>`, the stamp a UTC time like 20261116T093000Z taken once per run, a
+`<UTC stamp>/<harness>/<file name>` (`copy-back` keeps the loadout folder's own files
+under `folder` in place of a harness), the stamp a UTC time like 20261116T093000Z taken once per run, a
 taken name followed by `-2`, `-3`. A copy is written 0600 in private folders, since a
 harness file can hold a server's secrets. Nothing in loadout deletes under this folder: a
 copy stays until the user deletes it.
@@ -17,7 +18,7 @@ copy stays until the user deletes it.
   moved it aside and placed loadout's there) or `moved` (the placer moved it aside on a
   removal, and the target is now empty);
 - `id`: the row's `<kind>:<name>@<harness>`, None for a harness file's copy, which can
-  hold several entries;
+  hold several entries, and for a file of the loadout folder `copy-back` wrote over;
 - `back`: the command that puts it back, for the platform the run is on, its paths
   quoted: `cp` (`copy`) for `copied`, `mv` (`move`) for `moved`, and for `replaced`
   `moxi loadout disable <id>` with the row's section first (`moxi loadout global remove`
