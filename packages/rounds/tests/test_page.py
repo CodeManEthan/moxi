@@ -538,8 +538,9 @@ def test_an_answers_post_fits_its_shape_and_a_repeat_is_answered_from_the_store(
 
     assert (status, again) == (200, 200), first
     assert conforms(first, shape) and conforms(second, shape)
-    assert [one["state"] for one in first["receipts"]] == ["recorded", "kept"]
-    assert first["receipts"][1]["fix"].startswith("moxi rounds rule kestrel/billing-export Q2")
+    # Words on a question are marked answered with nobody told when nothing can tell.
+    assert [one["state"] for one in first["receipts"]] == ["recorded", "recorded"]
+    assert first["receipts"][1]["answered"] == "Q2" and first["receipts"][1]["to"] is None
     assert second["receipts"][0]["repeat"]
 
 
@@ -569,8 +570,8 @@ def test_an_answers_post_with_comms_fits_its_shape_told_sent_and_not_told(
 
     assert (status, again) == (200, 200), (told, not_told)
     assert conforms(told, shape) and conforms(not_told, shape)
-    assert [one["state"] for one in told["receipts"]] == ["recorded", "sent"]
-    assert told["receipts"][0]["message"]["id"] and told["receipts"][1]["command"]
+    assert [one["state"] for one in told["receipts"]] == ["recorded", "recorded"]
+    assert told["receipts"][0]["message"]["id"] and told["receipts"][1]["to"] == "builder-1"
     assert [one.get("refused") for one in told["messages"]] == [None]
     assert [one["state"] for one in not_told["receipts"]] == ["recorded-not-told", "refused"]
     assert "the daemon is down" in not_told["messages"][0]["refused"]

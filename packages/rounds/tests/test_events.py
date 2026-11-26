@@ -13,7 +13,8 @@ OPENED = {"description": "a placeholder round", "flow": "fix",
 def test_the_types_are_the_ones_a_log_holds():
     assert sorted(events.TYPES) == sorted([
         "round.opened", "flow.changed", "lead.changed", "design.frozen", "verdict.recorded",
-        "question.asked", "question.changed", "stage.declared", "stage.changed",
+        "question.asked", "question.changed", "question.answered", "question.replied",
+        "stage.declared", "stage.changed",
         "ruling.recorded", "ruling.shown", "build.commissioned", "check.ran", "ci.read",
         "finding.marked", "wait.marked", "wait.misfiled", "brief.sized", "finish.action", "finish.done",
         "queue.join", "queue.left", "queue.batch", "queue.landed", "queue.ejected",

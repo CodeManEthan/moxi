@@ -52,6 +52,9 @@ export interface Receipt {
   freed?: string[];
   message?: { to: string | null; at: string | null; id: string | null; delivery: string | null } | null;
   not_told?: string | null;
+  /** The question words marked answered, and why nobody was told when nobody was. */
+  answered?: string | null;
+  nobody?: string | null;
   command?: string | null;
   branch?: string | null;
   tip?: string | null;
@@ -516,6 +519,14 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
   if (draft.kind === "explain") {
     lines.push({ text: `Asked ${to} to explain at ${time(message?.at)}, comms ${message?.id ?? ""}. `
                        + "The question stays open; the reply comes by message." });
+    return lines;
+  }
+  if (draft.kind === "words" && receipt.answered) {
+    lines.push({ text: `"${draft.text ?? ""}"` });
+    lines.push({ text: `${receipt.answered} marked answered at ${time(receipt.at)}`, tone: "done" });
+    if (receipt.record) lines.push({ text: receipt.record, mono: true });
+    lines.push({ text: receipt.to ? `Sent to ${receipt.to} to word and record` : (receipt.nobody ?? "recorded; nobody to tell"),
+                 tone: "dim" });
     return lines;
   }
   lines.push({ text: `"${draft.text ?? ""}"` });

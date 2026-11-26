@@ -10441,6 +10441,10 @@ rounds	packages/rounds/src/moxi_rounds/pageacts.py	return {"record": ptr, "at": 
 rounds	packages/rounds/src/moxi_rounds/pageacts.py	return {"record": ptr, "at": at, "marked": list(marked.marked or marked.already),	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/pageacts.py	return {"record": ptr, "at": ruled.event.get("at"),	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/pageacts.py	return {"to": to, "at": at, "refused": str(exc) or type(exc).__name__}	keep	refused	refused
+rounds	packages/rounds/src/moxi_rounds/pageacts.py	return {"record": ruled.event.get("record"), "at": ruled.event.get("at"),	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/pageacts.py	refusals = {one["to"]: one["refused"] for one in tries}	keep	refused	refused
+rounds	packages/rounds/src/moxi_rounds/pageacts.py	name, [{"id": draft.item, "record": ptr, "words": draft.text,	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/pageacts.py	one.receipt = {**_base(draft), "state": RECORDED, "record": ptr, "at": at,	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	"recent": [], "rounds": [], "closed": [], "unreadable": []}	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	"record", "events"]	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	_logged: set = set()	keep	set	set
@@ -10552,6 +10556,8 @@ rounds	packages/rounds/src/moxi_rounds/ruling.py	written = write.record(write.Wh
 rounds	packages/rounds/src/moxi_rounds/ruling.py	written = write.record(write.Where(home.project, home.folder, slug), actor=by,	use	actor=	by=
 rounds	packages/rounds/src/moxi_rounds/ruling.py	written = write.record(write.Where(home.project, home.folder, slug), actor=by,	use	home.folder	home.rounds_dir
 rounds	packages/rounds/src/moxi_rounds/ruling.py	written = write.record(write.Where(home.project, home.folder, slug), by=by,	use	home.folder	home.rounds_dir
+rounds	packages/rounds/src/moxi_rounds/ruling.py	`text`, `chose` or `record` goes with it.	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/ruling.py	return f"Answered by {ref.strip()}: {ruled.text}", ruled.record	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/settings.py	-	name	_check_folders_apart	_check_rounds_dirs_apart
 rounds	packages/rounds/src/moxi_rounds/settings.py	-	name	has_notes_folder	has_notes_dir
 rounds	packages/rounds/src/moxi_rounds/settings.py	_check_folders_apart(settings)	use	_check_folders_apart	_check_rounds_dirs_apart
@@ -10693,6 +10699,8 @@ rounds	packages/rounds/src/moxi_rounds/state.py	state.ended = Ended(how=DROPPED,
 rounds	packages/rounds/src/moxi_rounds/state.py	taken = {key for key, _text in have} | set(retired)	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/state.py	touched = set()	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/state.py	if any(key == had for had, _text in question.options))),	keep	any	any
+rounds	packages/rounds/src/moxi_rounds/state.py	that may answer it: the pointer to the operator's words (`record`), the words when	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/state.py	mark = Mark(record=event.get("record"), words=event.get("words"),	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/stepping.py	move, with `NAME` where the flow's name goes."""	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/stepping.py	step_up	name	actor	by
 rounds	packages/rounds/src/moxi_rounds/stepping.py	write.Where(home.project, home.folder, slug), actor=actor,	use	actor=	by=
@@ -18503,8 +18511,15 @@ rounds	packages/rounds/src/moxi_rounds/checklist.py	gone = set(said["gone"])	kee
 rounds	packages/rounds/src/moxi_rounds/cli.py	help="for a flow with no design step, the checklist items that "	keep	help	help
 rounds	packages/rounds/src/moxi_rounds/cli.py	help="the lead's repair of a waiting item, B<n>.W<k>, that is "	keep	help	help
 rounds	packages/rounds/src/moxi_rounds/cli.py	done = waits.misfile(args.target, args.id, record=args.record, by=_actor(args))	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/cli.py	help="with Q<n> or P<n>, the earlier ruling that answers it: C<n> "	keep	help	help
+rounds	packages/rounds/src/moxi_rounds/cli.py	help="make a parked question open again, or take back the mark "	keep	help	help
 rounds	packages/rounds/src/moxi_rounds/events.py	("description", "flow", "steps", "parent", "inherits", "record", "lead",	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/events.py	EventType("wait.misfiled", ("id", "record"), required=("id", "record")),	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/events.py	# question's `id`, the pointer to the operator's words (`record`), the `words`	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/events.py	EventType("question.answered", ("id", "record", "words", "told"),	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/events.py	required=("id", "record")),	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/events.py	# answer this one: its `id`, the pointer to the reply (`record`) and who was	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/events.py	EventType("question.replied", ("id", "record", "told"), required=("id", "record")),	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/freezing.py	if any(checklist.items(settings, project) for project in projects):	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/guards.py	name=NAME, calls=CALLS, who="any", judge="moxi_rounds.watching:judge",	keep	any	any
 rounds	packages/rounds/src/moxi_rounds/settings.py	if any(ord(char) < 32 or ord(char) == 127 for char in pattern):	keep	any	any
@@ -18675,3 +18690,22 @@ cache	packages/cache/tests/test_browser_others.py	self.answer: dict = {"refused"
 cache	packages/cache/tests/test_browser_others.py	self._fulfill(route, {"state": "up", "detail": None, "refused": None, "sessions": self.states})	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	stub.answer = {"refused": {"code": "unsupported", "problem": "turns can't nudge this session"}}	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	assert any(reads in url for url in check.requests), check.requests	keep	any	any
+rounds	packages/rounds/src/moxi_rounds/answering.py	f"({question.answered.record}); it is worded and recorded with "	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/answering.py	f"{question.answered.record}")	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/answering.py	refused: set[str] = set()	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/answering.py	tries.append({"to": name, "refused": why})	keep	refused	refused
+rounds	packages/rounds/src/moxi_rounds/answering.py	fields = {"id": item, "record": one["record"], "told": one.get("told")}	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/answering.py	"""The message to the one told that the operator's reply `record` may answer each	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/answering.py	"""Mark `item` of `holder` answered by the operator's words at `record` (and the	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/answering.py	marked = write_marks(name, [{"id": item, "record": record, "words": words,	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	assert made.event["record"] == SAID	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	("Q2", {"record": SAID}, "--record"),	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	assert found.answered.record == OPERATOR_SAID and found.answered.told == "asker-1"	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	assert done.tries == ({"to": "asker-1", "refused": "never-bound"},)	keep	refused	refused
+rounds	packages/rounds/tests/test_answering.py	answering.write_marks(ROUND, [{"id": "Q4", "record": OPERATOR_SAID, "told": None}],	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	assert question(ROUND, "Q4").replied.record == OPERATOR_SAID	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	assert found.answered.record == pageacts.pointer(one.act, receipt["at"])	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	assert f"--record {found.answered.record}" in message	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	assert commands and not any("$" in line or "`" in line for line in commands)	keep	any	any
+rounds	packages/rounds/tests/test_answering.py	assert receipt["record"] == SAID	keep	record	record
+rounds	packages/rounds/tests/test_answering.py	assert receipt["record"].startswith(f"page:connector/{one.act}@")	keep	record	record

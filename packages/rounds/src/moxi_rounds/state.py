@@ -152,6 +152,20 @@ class Ruling:
 
 
 @dataclass(frozen=True)
+class Mark:
+    """A mark on an open question that the operator answered it, or replied in a way
+    that may answer it: the pointer to the operator's words (`record`), the words when
+    no message carries them, who was `told` to word or pair it (None for nobody), and
+    who wrote the mark and when."""
+
+    record: str
+    words: str | None
+    told: str | None
+    by: str
+    at: str
+
+
+@dataclass(frozen=True)
 class Change:
     """One change to a question, as its event recorded it: a ruling of the question, or
     a change that is no ruling. A field the change did not touch is None."""
@@ -271,6 +285,12 @@ class Question:
     #: Every answer prepared for it, oldest first. `questions.prepared_now` reads the
     #: newest and whether it is current.
     prepared: tuple[Prepared, ...] = ()
+    #: The mark that the operator answered it and an agent is to word the answer, or
+    #: None. Any later change of its state ends it.
+    answered: Mark | None = None
+    #: The newest mark that the operator replied in a way that may answer it, not yet
+    #: paired, or None. Any later change of its state, or an answered mark, ends it.
+    replied: Mark | None = None
 
 
 @dataclass(frozen=True)
@@ -774,6 +794,26 @@ def _question_changed(state: State, event: dict) -> None:
     _change(state, event, question_id=event.get("id"), ruling=None)
 
 
+def _marked(state: State, event: dict, *, answered: bool) -> None:
+    """Mark the question the event names answered, or replied to. A mark of a question
+    the log never asked changes nothing; an answered mark ends a replied one."""
+    for place, question in enumerate(state.questions):
+        if question.id == event.get("id"):
+            mark = Mark(record=event.get("record"), words=event.get("words"),
+                        told=event.get("told"), by=event["actor"], at=event["at"])
+            state.questions[place] = (replace(question, answered=mark, replied=None)
+                                      if answered else replace(question, replied=mark))
+            return
+
+
+def _question_answered(state: State, event: dict) -> None:
+    _marked(state, event, answered=True)
+
+
+def _question_replied(state: State, event: dict) -> None:
+    _marked(state, event, answered=False)
+
+
 def _change(state: State, event: dict, *, question_id: str | None,
             ruling: str | None, verdict: bool = False) -> None:
     """Apply to the question `question_id` what `event` says of it, and add the change
@@ -806,6 +846,9 @@ def _change(state: State, event: dict, *, question_id: str | None,
         until=question.until if change.state is None else change.until,
         ruling=question.ruling if change.ruling is None else change.ruling,
         moved_to=question.moved_to if change.moved_to is None else change.moved_to,
+        # A ruling, a reopening or any other change of state ends both marks.
+        answered=question.answered if change.state is None else None,
+        replied=question.replied if change.state is None else None,
         changes=(*question.changes, change),
         options=tuple(one for one in (*question.options, *change.options)
                       if one[0] not in change.retired),
@@ -1035,6 +1078,8 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "verdict.recorded": _verdict_recorded,
     "question.asked": _question_asked,
     "question.changed": _question_changed,
+    "question.answered": _question_answered,
+    "question.replied": _question_replied,
     "stage.declared": _stage_declared,
     "stage.changed": _stage_changed,
     "ruling.recorded": _ruling_recorded,
@@ -1065,7 +1110,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
 }
 
 __all__ = ["OPEN", "DROPPED", "CLOSED", "FROZEN_FILE", "QUESTION", "STAGE", "AFTER", "BLOCKS",
-           "Ended", "Ruling", "Change", "PreparedOption", "Prepared", "Question",
+           "Ended", "Ruling", "Mark", "Change", "PreparedOption", "Prepared", "Question",
            "Stage", "Pending", "Version",
            "Decided", "Verdict", "State", "fold", "folding", "without", "BASE", "REPORT",
            "DIGEST", "REREAD_LISTS", "with_rereads"]

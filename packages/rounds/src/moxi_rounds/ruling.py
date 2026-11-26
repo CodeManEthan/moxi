@@ -165,7 +165,8 @@ class Ruled:
     round had ended, `closed` or `dropped`, when the ruling corrects one of its own:
     the correction is recorded and the round stays as it ended. `answers` is the
     question an answer is to, as `(id, sentence)`, None for a ruling that answers
-    none. `failed` pairs each after-append callback that raised with what it raised."""
+    none, and `asked_by` who asked it. `failed` pairs each after-append callback that
+    raised with what it raised."""
 
     id: str
     name: str
@@ -176,6 +177,8 @@ class Ruled:
     ended: str | None = None
     answers: tuple[str, str | None] | None = None
     failed: tuple[tuple[Callable, Exception], ...] = ()
+    #: Who asked the question an answer is to, None for a ruling that answers none.
+    asked_by: str | None = None
 
     @property
     def holder(self) -> str:
@@ -196,8 +199,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
          reason: str | None = None, standing: bool = False, scope: str | None = None,
          stages: str | None = None, item: str | None = None,
          until: str | None = None, chose: str | None = None,
-         supersedes: str | None = None, settings=None,
-         wait_s: float = write.WAIT_S, at: str | None = None) -> Ruled:
+         supersedes: str | None = None, answered_by: str | None = None,
+         settings=None, wait_s: float = write.WAIT_S, at: str | None = None) -> Ruled:
     """Record one ruling on `target`, a round `<project>/<slug>` or a project's key, and
     return it as recorded.
 
@@ -226,13 +229,19 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
       the option's line is the sentence recorded.
     - `supersedes`: the id of the earlier ruling of the same thing that this one
       replaces, `C<n>` for a round's own and `S<n>` for one in the register.
+    - `answered_by`: with a question's id, the earlier ruling whose sentence answers
+      it: `C<n>` of the same round, `S<n>` of the project's register, or
+      `<project>/<slug>:C<n>` of another round. The answer recorded is `Answered by
+      <REF>: <its sentence>`, with that ruling's own pointer as its record, so no
+      `text`, `chose` or `record` goes with it.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
     - `wait_s`: how long to wait for each lock; `at`: the event's time.
 
     Raises `BadName` or `BadArgument` for a value that can't be used, `UnknownProject` or
     `NoFolder` for a project with no rounds folder, `NoRound` for a round that was never
-    opened, and `Refused` when a gate does not hold, the pointer's among them: a stage named that
+    opened, and `Refused` when a gate does not hold, the pointer's among them, or when
+    the ruling `answered_by` names is not on record or was replaced or taken back: a stage named that
     the round does not have, an item
     that names no question, a question already ruled or withdrawn, a skip of a step
     that is never skipped or that the round's flow does not have, a flow the config
@@ -283,6 +292,10 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
                 "own log",
                 f"moxi rounds rule {where} --text TEXT --supersedes {supersedes} --record "
                 "PTR")])
+    settings = own.load() if settings is None else settings
+    if answered_by is not None:
+        text, record = _answered_by(target, item, answered_by, text=text, chose=chose,
+                                    record=record, settings=settings)
     scoped = None if scope is None else parse_scope(scope)
     staged = None if stages is None else parse_stages(stages)
     if at is None and (item or "").startswith(shown.READBACK):
@@ -290,7 +303,6 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         # second is fixed here, where the gate and the event both read it.
         at = log.stamp()
 
-    settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = home.project if slug is None else f"{home.project}/{slug}"
     form = _form(item, Asked(name=name, standing=standing, text=text, stages=staged,
@@ -314,6 +326,7 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
             held=lambda view: view.project_state if standing else view.state))
     ended: list[str | None] = [None]
     answers: list[tuple[str, str | None] | None] = [None]
+    asked_by: list[str | None] = [None]
 
     def has_a_pointer(view):
         if record is None:
@@ -336,11 +349,14 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
             fields["scope"] = scoped
         if supersedes is not None:
             fields["supersedes"] = supersedes
+        if answered_by is not None:
+            fields["answered_by"] = answered_by
         if _QUESTION.fullmatch(form.rules or ""):
             # The question as the operator was asked it goes with its answer to
             # whoever shows the operator the sentence recorded.
             asked_as = questions.find(held, form.rules)
             answers[0] = None if asked_as is None else (asked_as.id, asked_as.text)
+            asked_by[0] = None if asked_as is None else asked_as.by
         elif decisions.item(form.rules) is not None:
             # So does a decision, with what the operator chose of it.
             decided = decisions.find(held, decisions.item(form.rules))
@@ -363,7 +379,66 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     said = event.get("text")
     return Ruled(id=event["id"], name=name, standing=standing, text=said, event=event,
                  long=said is not None and len(said) > LONG, ended=ended[0],
-                 answers=answers[0], failed=written.failed)
+                 answers=answers[0], failed=written.failed, asked_by=asked_by[0])
+
+
+#: A ruling an answer names as the one that answers it: `C<n>`, `S<n>`, or
+#: `<project>/<slug>:C<n>`.
+ANSWERED_BY = re.compile(r"(?:(?P<elsewhere>[^\s:]+/[^\s:]+):)?(?P<id>[CS][1-9][0-9]*)")
+
+
+def _answered_by(target: str, item: str | None, ref: str, *, text, chose, record,
+                 settings) -> tuple[str, str]:
+    """The sentence and the pointer of an answer that the earlier ruling `ref` gives:
+    `Answered by <ref>: <its sentence>` and its own pointer. Raises `BadArgument` for
+    what can't go with it and `Refused` for a ruling not on record, or replaced or taken
+    back."""
+    if not _QUESTION.fullmatch(item or ""):
+        raise BadArgument("--answered-by closes a question with an earlier ruling",
+                          "give it with the question's id, Q<n> or P<n>")
+    for given, flag in ((text, "--text"), (chose, "--chose"), (record, "--record")):
+        if given is not None:
+            raise BadArgument(f"{flag} goes with an answer of the operator's own; "
+                              "--answered-by takes the earlier ruling's sentence and "
+                              "pointer", f"leave {flag} out")
+    found = ANSWERED_BY.fullmatch(ref.strip())
+    if found is None:
+        raise BadArgument(f"--answered-by {ref!r} is not a ruling",
+                          "name it as C<n> of the same round, S<n> of the project's "
+                          "register, or <project>/<slug>:C<n> of another round")
+    other, ruling_id = found["elsewhere"], found["id"]
+    project, slug = folders.split(target) if "/" in target else (target, None)
+    if other is not None:
+        if ruling_id.startswith("S"):
+            raise BadArgument(f"{ref} names a round, and S<n> is the project's register's",
+                              f"name it as {ruling_id} alone")
+        where = other
+    elif ruling_id.startswith("S"):
+        where = project
+    elif slug is None:
+        raise BadArgument(f"{ruling_id} is a round's ruling, and {target} is a project",
+                          f"name the round: <project>/<slug>:{ruling_id}")
+    else:
+        where = target
+    from . import answering
+
+    name, held, _lead = answering.read(where, settings)
+    ruled = corrections.find(held, ruling_id)
+    fix = corrections._listing(name, f"moxi rounds rule {target} {item} --answered-by "
+                                     "<REF>")
+    if ruled is None:
+        raise Refused([Unmet(f"{name} has no ruling {ruling_id}", fix)])
+    if not corrections.stands(ruled):
+        newer = corrections.newest_replacing(held, ruling_id)
+        said = (f"was replaced by {newer.id}" if newer is not None
+                else f"was taken back by {ruled.revoked_by}")
+        again = (ref.replace(ruling_id, newer.id) if newer is not None else None)
+        raise Refused([Unmet(f"{ref} {said}, so it answers nothing now",
+                             f"moxi rounds rule {target} {item} --answered-by {again}"
+                             if again else fix)])
+    if not ruled.text:
+        raise Refused([Unmet(f"{ref} has no sentence to answer {item} with", fix)])
+    return f"Answered by {ref.strip()}: {ruled.text}", ruled.record
 
 
 def _whose(ruling_id: str) -> str:

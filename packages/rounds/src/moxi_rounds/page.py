@@ -278,8 +278,9 @@ QUERY_MAX = 200
 
 #: What one act did: the draft it answers, its state (`recorded`,
 #: `recorded-not-told`, `sent`, `refused` or `kept`), why it was refused or kept, what
-#: rounds holds after it, the message that told of it, and for a drop what the drop
-#: removed and kept.
+#: rounds holds after it, the message that told of it, the question words marked
+#: answered and why nobody was told of it, and for a drop what the drop removed and
+#: kept.
 RECEIPT = lb.Out("table", items={
     "act": TEXT, "tell": _s(), "holder": TEXT, "item": TEXT, "kind": TEXT, "state": TEXT,
     "reason": _s("scrub"), "fix": _s("scrub"), "busy": BOOL, "to": _s(),
@@ -289,7 +290,8 @@ RECEIPT = lb.Out("table", items={
     "again": BOOL, "repeat": BOOL, "left": lb.Out("int", nullable=True), "freed": WORDS,
     "message": lb.Out("table", nullable=True, items={"to": _s(), "at": _s(), "id": _s(),
                                                      "delivery": _s()}),
-    "not_told": _s("scrub"), "command": _s("scrub"),
+    "not_told": _s("scrub"), "command": _s("scrub"), "answered": _s(),
+    "nobody": _s("scrub"),
     "branch": _s(), "tip": _s(), "removed": _list(lb.Out("string", mark="path")),
     "kept": _list(lb.Out("table", items={"path": lb.Out("string", mark="path"),
                                          "why": _s("scrub")})),
@@ -328,6 +330,7 @@ ANSWERS_BODY = {
     "kind": _drafts(), "chose": _drafts(required=False),
     "text": _drafts(required=False, max_chars=DRAFT_TEXT_MAX),
     "tell": _drafts(required=False),
+    "ruling": _drafts(required=False),
     "to": lb.Field("string", max=QUERY_MAX),
 }
 

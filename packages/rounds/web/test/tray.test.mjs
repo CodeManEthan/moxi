@@ -390,3 +390,14 @@ test("each kind's words", () => {
   assert.equal(kindWords({ kind: "correct" }), "Not what I said");
   assert.equal(kindWords({ kind: "unpark" }), "Unpark");
 });
+
+test("words a question was marked answered with read whom they went to, or that nobody was told", () => {
+  const base = { act: "w", holder: "kestrel/billing-export", item: "Q1", kind: "words", state: "recorded",
+                 record: "page:rounds/w@2026-11-21T11:40:00Z", at: AT, answered: "Q1" };
+  const told = { ...draft("words", { text: "yes" }), receipt: { ...base, to: "atlas" } };
+  assert.deepEqual(receiptLines(told, { today: TODAY, clock: UTC }).map((one) => one.text), [
+    "\"yes\"", "Q1 marked answered at 11:40", "page:rounds/w@2026-11-21T11:40:00Z", "Sent to atlas to word and record",
+  ]);
+  const nobody = { ...draft("words", { text: "yes" }), receipt: { ...base, to: null, nobody: "recorded; nobody to tell" } };
+  assert.equal(receiptLines(nobody, { today: TODAY, clock: UTC }).at(-1).text, "recorded; nobody to tell");
+});

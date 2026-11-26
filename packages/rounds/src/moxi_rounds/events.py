@@ -101,6 +101,16 @@ TYPES = _types(
               ("id", "state", "blocks", "until", "by", "record", "options",
                "retired", "prepared", "moved_to"),
               required=("id",)),
+    # The operator's answer to a question reached it and an agent is to word it: the
+    # question's `id`, the pointer to the operator's words (`record`), the `words`
+    # themselves when no message carries them, and who was `told` to word it, or None
+    # for nobody. The question stays open until the ruling that words it.
+    EventType("question.answered", ("id", "record", "words", "told"),
+              required=("id", "record")),
+    # The operator replied to a message that put several questions, so the reply may
+    # answer this one: its `id`, the pointer to the reply (`record`) and who was
+    # `told` to pair it. The question stays in the operator's list.
+    EventType("question.replied", ("id", "record", "told"), required=("id", "record")),
     # A stage joined the plan: its id, the repo and branch it builds on or the child
     # round it stands for, the stages it comes after, and its slices.
     EventType("stage.declared",
@@ -123,14 +133,16 @@ TYPES = _types(
     # and its `steps`, and is the whole of the move. The operator's credit of a
     # fast-forward names the build by its commission's line (`build`) and holds the
     # head it credits (`head`). A ruling of a decision the lead settled names the
-    # settlement's line, `settlement`, which it replaces. A ruling
+    # settlement's line, `settlement`, which it replaces. An answer that an earlier
+    # ruling gives names that ruling, `answered_by`, as `C<n>`, `S<n>` or
+    # `<round>:C<n>`. A ruling
     # that replaces an earlier one names it in `supersedes`, and one that takes an
     # earlier one back in `revokes`; the earlier ruling's line is never changed.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement"),
+               "settlement", "answered_by"),
               required=("id", "record", "kind")),
     # Rulings of this log were put in front of the operator: their ids, and the pointer
     # to where the operator was shown them.

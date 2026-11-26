@@ -23,7 +23,9 @@
                      [--reason TEXT] [--standing] [--scope SPEC] [--stages LIST]
                      [--until WHAT] [--supersedes C<n>|S<n>] [--as NAME]
     moxi rounds rule PROJECT readback=TIME --record PTR [--as NAME]
+    moxi rounds rule ROUND|PROJECT Q<n>|P<n> --answered-by REF [--as NAME]
     moxi rounds mark ROUND Q<n> --blocks LIST|all | --reopen [--as NAME]
+    moxi rounds mark PROJECT P<n> --reopen [--as NAME]
     moxi rounds mark ROUND --flow NAME [--as NAME]
     moxi rounds mark ROUND --lead NAME [--as NAME]
     moxi rounds mark ROUND B<n> --after LIST [--as NAME]
@@ -482,7 +484,9 @@ def _declare_rule(verbs) -> None:
             "declared; a rejected one is a waiting item until its fix is marked done. "
             "The ruling is printed as it was recorded, to show the operator. On a "
             "project, the ITEM readback=TIME records that the operator read the list "
-            "of rulings not yet shown to the operator through TIME.")
+            "of rulings not yet shown to the operator through TIME. With "
+            "--answered-by, a question is closed by an earlier ruling that answers it. "
+            "A question's asker is told when it is ruled by someone else.")
     parser = verbs.add_parser("rule", help=said, description=said)
     parser.add_argument("target", metavar="ROUND|PROJECT",
                         help="the round the ruling is on, <project>/<slug>, or a "
@@ -540,6 +544,13 @@ def _declare_rule(verbs) -> None:
                              "replaces: C<n> of the round, S<n> of the project's "
                              "register; a second ruling of a thing is refused "
                              "without it")
+    parser.add_argument("--answered-by", dest="answered_by", metavar="REF",
+                        help="with Q<n> or P<n>, the earlier ruling that answers it: C<n> "
+                             "of the same round, S<n> of the project's register, or "
+                             "<project>/<slug>:C<n> of another round; the answer "
+                             "recorded is that ruling's sentence, with its pointer, so "
+                             "--text, --chose and --record are left out; refused when "
+                             "that ruling was replaced or taken back")
     _writes(parser)
 
 
@@ -550,9 +561,10 @@ def _rule(args, out) -> int:
                         text=args.text, reason=args.reason, standing=args.standing,
                         scope=args.scope, stages=args.stages, item=args.item,
                         until=args.until, chose=args.chose,
-                        supersedes=args.supersedes)
+                        supersedes=args.supersedes, answered_by=args.answered_by)
     for line in _recorded(ruled):
         print(line, file=out)
+    _tell_asker(ruled, _actor(args), out)
     if ruled.long:
         print(f"{args.prog} {args.verb}: note: {ruled.id} is {len(ruled.text)} "
               f"characters long and is recorded as given; a ruling is meant to be "
@@ -563,6 +575,18 @@ def _rule(args, out) -> int:
               "is new work, in a new round", file=sys.stderr)
     _warn_of(ruled.failed, args.prog, args.verb)
     return codes.OK
+
+
+def _tell_asker(ruled, by: str, out) -> None:
+    """Tell the asker of the question a ruling answers that it is ruled, when the asker
+    is a comms name other than the one recording, and say so in a line."""
+    from . import answering, telling
+
+    if ruled.answers is None or not ruled.asked_by or ruled.asked_by == by:
+        return
+    told = answering.tell_asker(ruled, by=by, comms=telling.comms_api())
+    if told is not None:
+        print(f"told {told}, who asked {ruled.answers[0]}, that it is ruled", file=out)
 
 
 def _recorded(ruled) -> list[str]:
@@ -802,7 +826,8 @@ def _carry(args, out) -> int:
 
 def _declare_mark(verbs) -> None:
     said = ("Change a record in a way that is not the operator's ruling: make a "
-            "question of a round hold up more stages, reopen a parked one, make a "
+            "question of a round hold up more stages, reopen a parked one or one "
+            "marked answered, make a "
             "stage wait for more stages, mark a minor finding of a build fixed, mark "
             "a waiting item done or misfiled, settle a minor decision that is not the "
             "operator's or make a decision major, move a round up to a heavier flow, decide a "
@@ -839,7 +864,9 @@ def _declare_mark(verbs) -> None:
                            "or all; it must hold up every stage it did before, since "
                            "only the operator narrows it (rule narrow:Q<n>=LIST)")
     form.add_argument("--reopen", action="store_true",
-                      help="make a parked question open again")
+                      help="make a parked question open again, or take back the mark "
+                           "that the operator answered a question (Q<n>, or P<n> on a "
+                           "project) when the answer missed it")
     form.add_argument("--after", metavar="LIST",
                       help="the stages the stage B<n> waits for from now on, as "
                            "B1,B3, beside the ones it waits for already; each must "
