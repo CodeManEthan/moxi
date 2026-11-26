@@ -207,6 +207,17 @@ a call one of those guards covers that it couldn't judge by then is refused, and
 other runs. It writes the record when what is on changed. turns places no hook that
 runs it.
 
+turns ships an OpenCode plugin, `opencode-plugin/moxi-turns-guards.js` in the package,
+that runs that ping on each OpenCode tool call before it runs and throws its refusal, so
+the call doesn't run, the model reads why and the run goes on. It names a call from a
+child session (a subagent's) by that session's id, so no-nested-agents can tell. When the
+ping doesn't answer within 10 s, exits without an answer or can't start, the plugin
+refuses a shell command with an `rm` word and a subagent's `task` call by the record of
+the last table, as the Claude Code runner does before its table, and lets every other call
+run. It reads the ping's command and the record's path from `moxi-turns-guards.json`
+beside it (`moxi_turns.opencode_plugin.write_settings`). It uses only the runtime's own
+modules. turns doesn't place it in OpenCode.
+
 ## Settings
 
 `moxi config turns` shows every key and its value; `moxi config set turns <key> <value>`
