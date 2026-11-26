@@ -1325,8 +1325,20 @@ dependencies = [
 comms = [
     { name = "moxi-comms" },
 ]
+connector = [
+    { name = "moxi-connector" },
+    { name = "moxi-secrets", extra = ["personal-data"] },
+    { name = "moxi-sessions" },
+    { name = "python-stdnum" },
+]
 notes = [
     { name = "moxi-notes" },
+]
+secrets = [
+    { name = "moxi-secrets", extra = ["personal-data"] },
+]
+sessions = [
+    { name = "moxi-sessions" },
 ]
 turns = [
     { name = "moxi-turns" },
@@ -1347,13 +1359,18 @@ dev = [
 requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-comms", marker = "extra == 'comms'", editable = "packages/comms" },
+    { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", editable = "packages/projects" },
+    { name = "moxi-rounds", extras = ["secrets", "sessions"], marker = "extra == 'connector'", editable = "packages/rounds" },
+    { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
+    { name = "moxi-sessions", marker = "extra == 'sessions'", editable = "packages/sessions" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
     { name = "psutil", specifier = ">=5.9" },
+    { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["notes", "turns", "comms", "ui"]
+provides-extras = ["notes", "turns", "comms", "ui", "connector", "secrets", "sessions"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -1,7 +1,8 @@
 """The announcement of Moxi's rounds module, which moxi.modules reads.
 
-It offers interface 1, the read API in `moxi_rounds.api`, the verb `moxi rounds`, and
-with ui its page in the browser UI shell.
+It offers interface 1, the read API in `moxi_rounds.api`, the verb `moxi rounds`, with
+ui its page in the browser UI shell, and with the connector the questions section of the
+connector's startup tool.
 """
 
 ANNOUNCES = 1
@@ -22,6 +23,14 @@ OPTIONAL = {
              "what became of their builds and of main, under the send-only name rounds. "
              "Without it, moxi rounds next and moxi rounds queue are the only places "
              "that news shows.",
+    "connector": "What waits on your answer in the Claude apps: the questions section of "
+                 "the connector's startup tool, the open questions and decisions, served "
+                 "by the connector. It brings the secrets and sessions extras with it; "
+                 "while either can't run, the section is off.",
+    "secrets": "The chat redaction every line of the startup section passes through, with "
+               "its personal-data set. Without it the section is off.",
+    "sessions": "Cuts each local path in a question's text to its last segment before the "
+                "startup section shows it. Without it the section is off.",
 }
 GATED = {}
 #: The install's question: whether to turn on the watched-paths guard.

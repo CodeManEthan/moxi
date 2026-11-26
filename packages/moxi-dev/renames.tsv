@@ -9516,6 +9516,8 @@ rounds	packages/rounds/src/moxi_rounds/api.py	`folder`, `notice`, `status`, `end
 rounds	packages/rounds/src/moxi_rounds/api.py	`own_commits` is true for an `empty` build that holds commits of its own. `idle`	use	`own_commits`	`has_own_commits`
 rounds	packages/rounds/src/moxi_rounds/api.py	and `no_folder` each project whose rounds folder can't be worked out.	keep	no_folder	no_folder
 rounds	packages/rounds/src/moxi_rounds/api.py	read, and `no_folder` each project whose rounds folder can't be worked out.	keep	no_folder	no_folder
+rounds	packages/rounds/src/moxi_rounds/api.py	"text", "at"}`: `round` is the round, `<project>/<slug>`, or None for a question on	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/api.py	return {"project": project, "round": holder if slug else None, "id": entry["id"],	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/asking.py	- `record`: the pointer to where the operator asked it, for a question that is the	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/asking.py	_in_build	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/asking.py	`ask("<project>/<slug>", "one sentence", origin=..., actor=...)` appends one	use	actor=	by=
@@ -18577,6 +18579,27 @@ rounds	packages/rounds/tests/test_page.py	return {"id": ruled.id, "text": ruled.
 rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "ruling", "round": BUSY, "id": "C9"}),	keep	round	round
 rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "ruling", "round": "kestrel/nowhere", "id": "C1"}))	keep	round	round
 rounds	packages/rounds/tests/test_page.py	assert missing == nowhere == {"gone": True, "record": None}	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/connector.py	if one["round"] is None:	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	return one["round"] if several else one["round"].partition("/")[2]	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	return api.Provider(start=self.start, stop=self.stop, status=self.status)	keep	start	start
+rounds	packages/rounds/src/moxi_rounds/connector.py	return api.Provider(start=self.start, stop=self.stop, status=self.status,	keep	start	start
+rounds	packages/rounds/tests/test_connector.py	ITEM_KEYS = {"project", "round", "id", "text", "at"}	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	return {"project": project or (round_ or "").partition("/")[0], "round": round_,	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"waits": [{"round": A, "id": "B1.W1"}, {"round": C, "id": "B1.W2"}],	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"builds": [{"round": A}],	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"unreadable": ["one log", "another"], "no_folder": []}	keep	no_folder	no_folder
+rounds	packages/rounds/tests/test_connector.py	assert set(got) == {"open", "decisions", "waits", "not_shown", "unreadable"}	keep	set	set
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1},	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2}]	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	assert all(set(one) == ITEM_KEYS for one in got["open"])	keep	set	set
+rounds	packages/rounds/tests/test_connector.py	assert sorted((one["round"], one["id"]) for one in got["open"] if one["round"]) == [	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	if one["round"] is None] == [("proj-a", "P1")]	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	assert not any("Second" in line for line in lines)	keep	any	any
+rounds	packages/rounds/tests/test_connector.py	state.env = {"HOME": "/home/you"}	keep	HOME	HOME
+rounds	packages/rounds/tests/test_connector.py	assert not any(n.startswith("moxi_connector") for n in names), path	keep	any	any
+rounds	packages/rounds/tests/test_connector.py	assert {"moxi-connector", "python-stdnum", "moxi-sessions"} <= set(got)	keep	set	set
+rounds	packages/rounds/tests/test_connector.py	assert "personal-data" in got.get("moxi-secrets", set())	keep	set	set
 turns	packages/turns/src/moxi_turns/guards/seen.py	"ask_step": any(e.get("step") == "ask" for e in entries)}	keep	any	any
 cache	packages/cache/tests/test_browser_others.py	LAUNCHES = [{"request_id": "r-slot", "session": SLOT, "target": "slot", "slot": "4", "folder": "atlas-api",	keep	folder	folder
 cache	packages/cache/tests/test_browser_others.py	"folder": "kestrel-web", "values": {"name": "planner", "model": "sonnet"}}]	keep	folder	folder

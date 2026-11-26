@@ -1686,11 +1686,40 @@ its command prints with `--json`:
 | `waiting()` | what waits on the operator: `moxi rounds list --waiting --json` |
 | `questions(name, view=None)` | the questions of a round or a project: `moxi rounds list NAME --questions --json` |
 | `builds(repo=None)` | the open builds of every project or of one repo, each with its state read from git now, whether it is idle, and the builds it shares commits with; no command prints it |
+| `operator_items()` | what waits on the operator's answer, read with no git: the open questions and the unruled major decisions as items, each with its project, round, id, text and time, and the open waiting items, rulings not yet shown and logs that can't be read as counts; no command prints it |
 
 A call never writes, the index included. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,
 its call raises as a `moxi_rounds.errors.RoundsError`, with `reason`, `fix` and
 `exit_code`.
+
+## In the Claude apps
+
+With the `connector` extra, which brings rounds' `secrets` and `sessions` extras with it,
+rounds gives the connector's `startup` tool its `questions` section: what waits on your answer, for a new chat in the Claude apps to
+read first. rounds serves no tool of its own there. The section is titled `Questions and
+decisions for you` and holds at most six lines:
+
+```text
+Questions and decisions for you
+5 questions and 2 decisions wait on you.
+Questions: search 3, page-filters 2.
+Decisions: search 2.
+search B1.M2, 2 hours ago: Keep the old flag for one release?
+page-filters Q2, 1 day ago: Should the page keep its filter after a reload?
+search Q3, 2 days ago: Should search read archived notes too?
+```
+
+It counts the open questions and the major decisions not yet ruled, names the rounds
+they are in, most first, says when a round log couldn't be read, and fills the rest
+with the newest items. A round is named by its slug, with its project when more than
+one project has items. It reads `operator_items()` with no git, so it answers in well
+under the connector's 1.5 seconds. Parked questions, open waiting items, rulings not
+yet shown and builds are not in it.
+
+Every line passes secrets' chat redaction, and each local path in a question is cut to
+its last segment by sessions. While either can't run the section is off, and
+`moxi connector status` has a `rounds questions` row saying why.
 
 ## Doctor
 
@@ -1732,7 +1761,8 @@ moxi install rounds
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds rounds beside it, with the projects module it needs, offers its optional
-extras, `notes`, `turns`, `ui` and `comms`, and offers to place its skill. The repository's README, at
+extras, `notes`, `turns`, `ui`, `comms`, `connector`, `secrets` and `sessions`, and offers
+to place its skill. The repository's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
 lists the other modules.
 
