@@ -6,6 +6,12 @@
   the file's bytes as well as its time and size. On Windows two writes in one step of the
   clock (about 15 ms) share a time, so a session's write of the same size was missed and
   the rename overwrote it.
+- Each entry of `/api/running` and of the `running` topic carries `next_keep_alive_at`:
+  when keep-warm's next nudge is due, `cache.until` less 900 s (`keepwarm.OPEN_S`), the
+  moment keep-warm's window opens, as a UTC time in whole seconds with `Z`. It is set only
+  while `covered` is true and null otherwise, and a time already past means the timer's
+  next ask nudges. It carries no mark, so the phone's gateway sends it as it is.
+  `keepwarm.window_opens(expires_at)` gives that moment for any expiry.
 - Each entry of `/api/running` and of the `running` topic carries `model` and `effort`:
   the values the launch's row records, spelled as the command line spells them, null
   where the launch set none. Both are plain strings with no mark, so the phone's gateway
