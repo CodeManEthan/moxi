@@ -71,14 +71,14 @@ class Entry:
 def stub(monkeypatch):
     found = Stub()
     monkeypatch.setattr(asks, "_entries", lambda: [Entry(found)])
-    monkeypatch.setattr(asks, "_loaded", [])
+    monkeypatch.setattr(asks, "_found", [])
     return found
 
 
 @pytest.fixture
 def no_provider(monkeypatch):
     monkeypatch.setattr(asks, "_entries", lambda: [])
-    monkeypatch.setattr(asks, "_loaded", [])
+    monkeypatch.setattr(asks, "_found", [])
 
 
 def operator_env() -> dict:
@@ -366,7 +366,7 @@ def test_no_reply_is_handed_on_with_the_setting_off(rig, stub, planner):
 
 def test_two_providers_are_none(monkeypatch):
     monkeypatch.setattr(asks, "_entries", lambda: [Entry(Stub()), Entry(Stub())])
-    monkeypatch.setattr(asks, "_loaded", [])
+    monkeypatch.setattr(asks, "_found", [])
     assert asks.provider() is None
 
 
@@ -376,7 +376,7 @@ def test_a_provider_missing_a_function_is_none(monkeypatch):
             return {}
 
     monkeypatch.setattr(asks, "_entries", lambda: [Entry(Half())])
-    monkeypatch.setattr(asks, "_loaded", [])
+    monkeypatch.setattr(asks, "_found", [])
     assert asks.provider() is None
 
 

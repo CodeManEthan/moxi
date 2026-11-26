@@ -90,8 +90,8 @@ def descriptions(expiry: str = "24h") -> dict[str, str]:
         "reply": (
             "Reply to a message by its id. The reply goes to whoever sent it, or for "
             "your own message to its recipients. A reply to a once message asks nothing "
-            "back unless you set a posture; in an open exchange it stays open. expires "
-            "and interrupt work as in send."),
+            "back unless you set a posture; in an open exchange it stays open. expires, "
+            "interrupt, ask, asks and on work as in send."),
         "agents": (
             "List the agents you can message: each name, whether its session is running "
             "now, and its harness."),
@@ -132,10 +132,10 @@ _STRS = {"type": "array", "items": _STR}
 _NULL_STR = {"type": ["string", "null"]}
 #: The questions a send or reply puts to the user.
 _ASK = {"type": "array", "items": _STR,
-        "description": "new questions for the user, each one sentence"}
+        "description": "new questions for the user, one sentence each"}
 _ASKS = {"type": "array", "items": _STR,
-         "description": "questions already recorded, each <round>:Q<n> or <project>:P<n>"}
-_ON = {"type": "string", "description": "where the questions go: a round or a project"}
+         "description": "recorded questions: <round>:Q<n> or <project>:P<n>"}
+_ON = {"type": "string", "description": "where questions go: a round or project"}
 
 #: Each tool's `inputSchema`.
 INPUTS: dict[str, dict] = {
@@ -161,9 +161,9 @@ INPUTS: dict[str, dict] = {
                                    "in an open exchange it stays open"},
         "expires": _EXPIRES,
         "interrupt": _BOOL,
-        "ask": _ASK,
-        "asks": _ASKS,
-        "on": _ON,
+        "ask": _STRS,
+        "asks": _STRS,
+        "on": _STR,
     }, "required": ["message_id", "text"]},
     "agents": {"type": "object", "properties": {}},
     "whoami": {"type": "object", "properties": {}},
@@ -460,7 +460,7 @@ def _args(params: dict, *, reply_to=None, message_id=None,
         expires=params.get("expires"), check=False, reply_to=reply_to,
         message_id=message_id, ask=list(params.get("ask") or ()),
         asks=list(params.get("asks") or ()), on=params.get("on") or None,
-        folder=work_dir)
+        work_dir=work_dir)
 
 
 def _read_refused(e: DaemonError) -> CallToolResult:

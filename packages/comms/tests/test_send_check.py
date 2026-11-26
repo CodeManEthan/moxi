@@ -535,7 +535,7 @@ def s_ask_unrecorded(rig, mp):
     from moxi_comms import asks
     mp.setattr(asks, "_entries", lambda: [])
     asks.forget()
-    mp.setattr(asks, "_loaded", [])
+    mp.setattr(asks, "_found", [])
     pair(rig)
     return Case(["send", "reviewer", "x", "--posture", "none", "--ask", "Which one?"],
                 PLANNER, 2)

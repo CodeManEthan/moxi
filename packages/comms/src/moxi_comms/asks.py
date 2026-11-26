@@ -96,7 +96,7 @@ TAUGHT_TOOL = ("A message that wants the user's answer names its questions in as
                "a sentence) or asks (refs); they're kept in rounds.")
 
 _lock = threading.Lock()
-_loaded: list = []          # [provider or None], once read
+_found: list = []           # [provider or None], once read
 
 
 def _entries():
@@ -137,15 +137,15 @@ def _load():
 def provider():
     """The one provider the group holds, or None. Read once per process."""
     with _lock:
-        if not _loaded:
-            _loaded.append(_load())
-        return _loaded[0]
+        if not _found:
+            _found.append(_load())
+        return _found[0]
 
 
 def forget() -> None:
     """Read the group again at the next `provider()`."""
     with _lock:
-        _loaded.clear()
+        _found.clear()
 
 
 def setting(env=None) -> str:

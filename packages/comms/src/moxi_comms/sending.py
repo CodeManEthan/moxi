@@ -1660,8 +1660,8 @@ ASKS_REQUIRED_TOOL = (
     "question in ask, as one sentence, or one already recorded in asks as "
     "<round>:Q<n>. A message that asks nothing takes posture none. A reply with no "
     "posture is never checked. Nothing was sent.")
-ASKS_OFF = "{flag}: {why}. Nothing was sent."
-ASK_SHAPE = ("{flag} takes one sentence on one line; {what}. Nothing was sent.")
+ASKS_OFF = "{option}: {why}. Nothing was sent."
+ASK_SHAPE = ("{option} takes one sentence on one line; {what}. Nothing was sent.")
 #: What a send the gate had to decide says when the provider's check failed.
 ASKS_UNCHECKED = "NOTE: the question check didn't run ({error}), so it held nothing back."
 #: A failure after the post.
@@ -1724,9 +1724,8 @@ def _sender_is_person(ctx, sender, *, exempt: bool) -> bool:
 def _work_dir_of(args) -> str | None:
     """The sender's own working folder: what the caller handed in (comms' tools: the
     folder the session registered from), else this process's."""
-    if hasattr(args, "folder"):
-        value = getattr(args, "folder")
-        return str(value) if value else None
+    if hasattr(args, "work_dir"):
+        return str(args.work_dir) if args.work_dir else None
     try:
         return os.getcwd()
     except OSError:
@@ -1755,14 +1754,14 @@ def _question_checks(args, ctx: Context, plan: SendPlan, *, sender, exempt: bool
     naming = bool(ask or refs)
     provider = asks_mod.active(ctx.env)
     if naming and provider is None:
-        flag = ("ask" if ask else "asks") if tool else ("--ask" if ask else "--asks")
-        _refuse(ctx, "asks-off", ASKS_OFF.format(flag=flag, why=asks_mod.NO_PROVIDER))
+        option = ("ask" if ask else "asks") if tool else ("--ask" if ask else "--asks")
+        _refuse(ctx, "asks-off", ASKS_OFF.format(option=option, why=asks_mod.NO_PROVIDER))
         return _USAGE
     for sentence in ask:
         what = ("it is empty" if not sentence.strip() else
                 "it runs over more than one line" if "\n" in sentence.strip() else None)
         if what:
-            _refuse(ctx, "ask-shape", ASK_SHAPE.format(flag="ask" if tool else "--ask",
+            _refuse(ctx, "ask-shape", ASK_SHAPE.format(option="ask" if tool else "--ask",
                                                        what=what))
             return _USAGE
     if provider is None:
