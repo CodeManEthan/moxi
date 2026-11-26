@@ -33,6 +33,10 @@
                         terminal one answered with the command to copy
     POST /api/keep-warm keep-warm cover for a running launch's session, set when a press
                         would make keep-warm's next ask nudge it; nothing is sent to it
+    POST /api/cloud-start
+                        a cloud session started through cloud's start API, for a link
+                        the user opens on claude.ai: cloud's lines, then the link or
+                        cloud's refusal; nothing goes in the launch log
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
     GET  /api/events    the stream; topics `sessions`, `launches` and `running`
@@ -345,10 +349,12 @@ SLOT = _table(number=Out("int"), state=_text(), launchable=Out("bool"),
 #: used or read; `unread` is true only where slots is installed and can run and its
 #: slots could not be read. `default` is the choice a launch starts with: `target` is
 #: `slot` or `terminal`, and `slot` the one a launch naming none takes now, or null to
-#: take a new one.
+#: take a new one. `cloud_offered` is true where cloud is installed and loads, so a
+#: session may be started in the cloud.
 TARGETS = {**STANDING, "slots": Out("list", items=SLOT), "new_slot": Out("bool"),
            "unread": Out("bool"),
-           "default": _table(target=_text(), slot=Out("int", nullable=True))}
+           "default": _table(target=_text(), slot=Out("int", nullable=True)),
+           "cloud_offered": Out("bool")}
 
 
 #: The name a launch would take. `name` is the template rendered now, null while
@@ -422,6 +428,25 @@ ACTED = {"refused": Out("table", items=REFUSAL.items, nullable=True)}
 #: `moxi launcher run` command to copy too.
 LAUNCHED = {**ACTED, "command": _text(nullable=True, mark="redact")}
 
+#: A cloud start as the page asks for it: one place, a project's key or a folder (`scratch`
+#: is refused, as is two places or none), and the text in the box as the task.
+CLOUD_START = {
+    "project": Field("string", required=False, max=QUERY_MAX),
+    "cwd": Field("string", required=False, max=PATH_MAX),
+    "scratch": Field("bool", required=False),
+    "task": Field("string", required=False),
+}
+#: One line of a cloud start, as cloud gives it: the piece it is about, its state (`done`,
+#: `skipped`, `not-checked` or `warning`) and its text.
+CLOUD_LINE = _table(piece=_text(), state=_text(), text=_text(mark="redact"))
+#: What a cloud start answers. `lines` are cloud's, in its order, on every answer, a
+#: refused one included; `link` is the session's link to open, set only when it started;
+#: `project` is the project cloud started it for. `refused` is the launcher's refusal
+#: before cloud was asked, or cloud's own as `cloud-refused`, its line the problem.
+CLOUD_STARTED = {**ACTED, "lines": Out("list", items=CLOUD_LINE),
+                 "link": _text(nullable=True, mark="redact"),
+                 "project": _text(nullable=True)}
+
 #: Whose launches a read is about: a seat's, else a project's, else a folder's. The first
 #: of the three that is given decides.
 _WHOSE = {"seat": Field("string", required=False, max=QUERY_MAX),
@@ -491,6 +516,8 @@ PAGE = lb.Page(
                  returns={**ACTED, "command": _text(nullable=True)}),
         lb.Route("/api/keep-warm", "act", _target("keep_warm"),
                  body={"request_id": Field("string", max=QUERY_MAX)}, returns=ACTED),
+        lb.Route("/api/cloud-start", "act", _target("cloud_start"), body=CLOUD_START,
+                 returns=CLOUD_STARTED),
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
                  gateway=True),
         lb.Route("/api/events", "read", _target("events"), stream=True,
@@ -503,7 +530,8 @@ PAGE = lb.Page(
     assets="web",
 )
 
-__all__ = ["ACTED", "ACTIVITY", "CACHE", "CATALOG", "COVERABLE", "FIELD", "FORM", "FORM_MODE",
+__all__ = ["ACTED", "ACTIVITY", "CACHE", "CATALOG", "CLOUD_LINE", "CLOUD_START",
+           "CLOUD_STARTED", "COVERABLE", "FIELD", "FORM", "FORM_MODE",
            "FORM_ROW", "HANDED", "LAST", "LAUNCH", "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX",
            "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS", "PREVIEW",
            "PROBLEM", "RECENT", "RECENTS", "RECENT_LAUNCH", "RECENT_REQUEST", "RECENT_SHOWS",

@@ -147,6 +147,18 @@ when every one passes it writes the cover (`keepwarm.cover_on`), the one event a
 writes, and wakes the joiner for a pass. It sends nothing to the session and starts no
 job: cache's timer's next ask sends the first nudge.
 
+`/api/cloud-start` starts a session in the cloud through cloud's start API, the one way the
+launcher reaches cloud: `moxi.modules.load("cloud", interface=1)`, asked only when
+`modules.available` says cloud is installed, never an import. `/api/targets` says
+`cloud_offered` exactly when that load succeeds. The body names one place, a project's key
+or a folder (`~` expanded, a relative path refused); scratch, two places and none are
+refused before cloud is asked. The text in the box goes as the task, and an empty box as
+none. cloud is always asked for a link (`how="link"`), so the route never waits on a
+session it starts itself. The answer is every line cloud gave, in its order, then the link
+when it started, or cloud's refusal as `cloud-refused`. `Started` and its lines are read by
+attribute, each missing one as empty, so a field cloud adds later changes nothing here. A
+cloud start is no launch: nothing goes in the launch log.
+
 A handler cuts each answer to its route's declared keys, and turns any failure it did not
 expect into `state` `error` with a fixed `detail` naming only the exception's class, so no
 message text, which may hold a path, reaches the browser. The class and its traceback are
@@ -698,7 +710,13 @@ def _crash_reserved(conn: sqlite3.Connection | None, api: Any, listing: Any) -> 
 
 
 def targets_now() -> dict[str, Any]:
-    """`/api/targets`' answer. Where slots is installed, loads and can run, each
+    """`/api/targets`' answer: where slots puts a launch now (`slot_targets`), and whether
+    a session may be started in the cloud."""
+    return {**slot_targets(), "cloud_offered": cloud_offered()}
+
+
+def slot_targets() -> dict[str, Any]:
+    """Where a launch may run now, apart from the cloud. Where slots is installed, loads and can run, each
     registered slot in number order, and a default that names the slot a launch naming
     none would take, or none when it would take a new slot. A slot is `choosable` when a
     launch may name it: launchable, or missing with no hold (made again at launch), and
@@ -736,7 +754,8 @@ def read_targets(call: Any) -> dict[str, Any]:
             return targets_now()
         except Exception as exc:
             return _failed(exc, "reading where a launch may run failed", slots=[],
-                           new_slot=False, unread=_slots_there(), default=dict(NO_SLOTS))
+                           new_slot=False, unread=_slots_there(), default=dict(NO_SLOTS),
+                           cloud_offered=False)
 
 
 # -- /api/name ------------------------------------------------------------------------------
@@ -2334,7 +2353,123 @@ def keep_warm(call: Any) -> dict[str, Any]:
             return {"refused": _unexpected(exc, "a keep-warm press failed")}
 
 
-__all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "HEAD_MAX", "NOT_ON_PATH", "NO_RECENT", "NO_RECENT_HINT",
+# -- /api/cloud-start -----------------------------------------------------------------------
+
+#: The module that starts a session in the cloud, and the interface the launcher reads.
+CLOUD = "cloud"
+CLOUD_INTERFACE = 1
+#: The refusal where cloud is not installed.
+NO_CLOUD = ("no-cloud", "cloud is not installed", "moxi install cloud")
+#: The refusal where cloud is installed and does not load: the load's own reason follows.
+CLOUD_UNLOADED = ("cloud-unloaded", "cloud is installed but does not load: {}",
+                  "run moxi doctor cloud to see what is wrong")
+#: The problem of a cloud refusal that gave no line of its own.
+CLOUD_NO_LINE = "cloud did not start the session and gave no reason"
+#: Why a cloud start takes no scratch folder, two places or none.
+NO_SCRATCH = "a cloud session needs a project or a folder in a git checkout; Scratch is neither"
+ONE_PLACE = "a cloud session starts in one place: a project or a folder"
+PICK_PLACE = "pick a project or a folder"
+
+
+def _load_cloud() -> tuple[Any | None, str | None]:
+    """cloud's API and None where cloud is installed and loads at `CLOUD_INTERFACE`; None
+    and None where it is not installed; None and the load's reason where it does not load."""
+    if not _available()(CLOUD):
+        return None, None
+    found = modules.load(CLOUD, interface=CLOUD_INTERFACE)
+    if found.ok:
+        return found.api, None
+    return None, found.reason or "no reason given"
+
+
+# The call cloud's API is read through, named here so a test can stand in for it.
+_cloud_api = _load_cloud
+
+
+def cloud_offered() -> bool:
+    """Whether a session may be started in the cloud: cloud is installed and loads."""
+    return _cloud_api()[0] is not None
+
+
+def _cloud_no(code: str, problem: str, hint: str = "", row: str | None = None,
+              lines: list[dict[str, str]] | None = None,
+              project: str | None = None) -> dict[str, Any]:
+    return {"refused": {"code": code, "row": row, "problem": problem, "hint": hint},
+            "lines": lines or [], "link": None, "project": project}
+
+
+def _text_of(value: object) -> str | None:
+    return value if isinstance(value, str) and value != "" else None
+
+
+def cloud_place(body: Mapping[str, Any]) -> dict[str, str]:
+    """The one place a cloud start names, as `start`'s keyword: `key` for a project,
+    `root` for a folder, `~` expanded. Raises `catalog.BadValue` for scratch, two places,
+    none, and a relative folder."""
+    if body.get("scratch") is True:
+        raise catalog.BadValue("scratch", NO_SCRATCH, PICK_PLACE)
+    key, cwd = _text_of(body.get("project")), _text_of(body.get("cwd"))
+    if key is not None and cwd is not None:
+        raise catalog.BadValue(None, ONE_PLACE, "send a project or a folder, not both")
+    if key is None and cwd is None:
+        raise catalog.BadValue(None, ONE_PLACE, PICK_PLACE)
+    if key is not None:
+        return {"key": key}
+    root = Path(cwd).expanduser()
+    if not root.is_absolute():
+        raise catalog.BadValue("cwd", f"cwd is the relative path {cwd!r}",
+                               "give an absolute path, or one starting with ~")
+    return {"root": str(root)}
+
+
+def cloud_line(line: object) -> dict[str, str]:
+    """One of `Started.lines`, read by attribute: a missing or non-text field is empty."""
+    return {name: value if isinstance(value := getattr(line, name, ""), str) else ""
+            for name in ("piece", "state", "text")}
+
+
+def cloud_answer(started: object) -> dict[str, Any]:
+    """`/api/cloud-start`'s answer for cloud's `Started`: its lines, then the link when it
+    started, else its refusal as `cloud-refused`."""
+    lines = [cloud_line(line) for line in (getattr(started, "lines", None) or ())]
+    project = _text_of(getattr(started, "project", None))
+    if getattr(started, "ok", False) is True:
+        return {"refused": None, "lines": lines,
+                "link": _text_of(getattr(started, "link", None)), "project": project}
+    problem = _text_of(getattr(started, "refused", None)) or CLOUD_NO_LINE
+    return _cloud_no("cloud-refused", problem, lines=lines, project=project)
+
+
+def cloud_started(body: Mapping[str, Any]) -> dict[str, Any]:
+    """What `/api/cloud-start` answers for the page's `body`: the launcher's refusal where
+    cloud is absent or does not load, or the body names no single place it can take;
+    else cloud's answer to `start(key=... or root=..., task=..., how="link")`."""
+    cloud, reason = _cloud_api()
+    if cloud is None:
+        if reason is None:
+            return _cloud_no(*NO_CLOUD)
+        code, problem, hint = CLOUD_UNLOADED
+        return _cloud_no(code, problem.format(reason), hint)
+    try:
+        place = cloud_place(body)
+    except catalog.Refused as exc:
+        found = _refusal(exc)
+        return _cloud_no(found["code"], found["problem"], found["hint"], row=found["row"])
+    task = _text_of(body.get("task"))
+    return cloud_answer(cloud.start(**place, task=task, how="link"))
+
+
+def cloud_start(call: Any) -> dict[str, Any]:
+    """`POST /api/cloud-start`: a session started in the cloud for a link the user opens.
+    Holds the page server busy while cloud works. Not the gateway's."""
+    with call.busy("launch"):
+        try:
+            return cloud_started(call.body)
+        except Exception as exc:
+            return _cloud_no(**_unexpected(exc, "a cloud start from the page failed"))
+
+
+__all__ = ["CLOUD", "CLOUD_INTERFACE", "CLOUD_NO_LINE", "CLOUD_UNLOADED", "EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "HEAD_MAX", "NOT_ON_PATH", "NO_RECENT", "NO_RECENT_HINT",
            "NO_SLOTS", "PROJECTS", "RECENTS_MAX", "REFUSALS", "REGATHER",
            "RESUME_USED", "STATUS", "TICK", "TOPICS", "UNEXPECTED", "UNJOINED", "UNREADABLE", "USED", "WHOSE",
            "WITHHELD", "alive", "body_of", "canonical", "danger", "events", "field", "fields", "form", "form_rows",
@@ -2345,4 +2480,6 @@ __all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "
            "read_targets", "recent", "recents", "refusal", "request_of", "resumable", "resume", "resumed", "run_entry", "running_entry",
            "TRY_AGAIN", "keep_warm", "press",
            "session_state", "spelled", "spelled_table", "targets_now", "ticket", "tokens", "unreadable",
-           "verify", "whose"]
+           "verify", "whose", "NO_CLOUD", "NO_SCRATCH", "ONE_PLACE", "PICK_PLACE",
+           "cloud_answer", "cloud_line", "cloud_offered", "cloud_place", "cloud_start",
+           "cloud_started", "slot_targets"]
