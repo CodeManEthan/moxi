@@ -1254,8 +1254,8 @@ def test_the_held_words_name_a_live_subagent_with_its_last_write_and_stale_time(
     line = result.lines[0]
     assert line.startswith('held: subagents: 1 still working: "build check" (subagent, '
                            'waiting, last wrote 25 min ago, reads stale at '
-                           f'{stale_at}). Messaging the session or ending its shells '
-                           'would wake it')
+                           f"{stale_at}). Don't message it or end its shells: either "
+                           "wakes it")
     assert result.data["detail"] in line
 
 
@@ -1269,8 +1269,13 @@ def test_the_held_words_say_keep_warm_should_have_kept_it_warm(tmp_path):
     try:
         launched(conn, keep_warm="on")
         result = call(conn, session=judging(agents=[agent()]))
-        assert result.lines[0].endswith("would wake it, and keep-warm should have kept it "
-                                        "warm; nothing was done, try again later")
+        assert result.lines[0].endswith(
+            "either wakes it, and keep-warm should have kept it warm; nothing was done. "
+            "Next: run the relaunch again once they finish, or after the stale time each "
+            "one names. Don't message the session or end its shells: either wakes it; if "
+            "the session went cold while one of these was still writing, send this, with "
+            "its session or run id, to the launcher's owner too")
+        assert result.data["next"] in result.lines[0]
     finally:
         conn.close()
 
@@ -1293,9 +1298,9 @@ def test_an_endpoint_that_does_not_judge_held_by_waiting_subagents_is_refused(
         f"{'s' if count != 1 else ''} from working ones, and trying again won't change "
         "that")
     assert refused.hint == (
-        "wait until its subagents' waits end and it relaunches itself, or wake it with a "
-        "message so it can stop them and relaunch itself; a relaunch then starts its new "
-        "session on an endpoint that judges")
+        "send this, with its session or run id, to the launcher's owner: reloading turns' "
+        "plugin in the session gives it an endpoint that judges, with no turn; don't wake "
+        "the session or ask anyone to")
     nothing_written(conn, slots_api)
 
 
@@ -2117,3 +2122,85 @@ def test_an_open_run_whose_job_still_runs_is_not_repaired(conn):
         repair(conn, run.run_id, slots_api=FakeSlots(shown=slot_view(),
                                                      alive={"relaunch-dead"}))
     assert caught.value.code == "run-open"
+
+
+# -- every refusal names a next step --------------------------------------------------------
+
+OWNER = "send this, with its session or run id, to the launcher's owner"
+
+
+def _wakes(text):
+    """Whether `text` tells the caller to wake the session, or to mail or message it."""
+    lowered = text.lower()
+    told = lowered.replace("don't wake", "").replace("don't message", "").replace(
+        "rather than waking", "").replace("message it if it is warm", "")
+    return any(word in told for word in ("wake it", "wake the session", "waking",
+                                         "mail its session", "with a message"))
+
+
+@pytest.mark.parametrize("hold, step", [
+    (relaunch.quiet.Hold("turn", "turn 4 is open"), "wait for the turn to end"),
+    (relaunch.quiet.Hold("subagents", "x"), "run the relaunch again once they finish"),
+    (relaunch.quiet.Hold("subagents", "x", relaunch.quiet.INCOMPLETE),
+     f"run the relaunch again in a moment; if it repeats, {OWNER}"),
+    (relaunch.quiet.Hold("subagents", "x", relaunch.quiet.UNJUDGED),
+     f"trying again won't help: {OWNER}. Don't wake the session or ask anyone to"),
+    (relaunch.quiet.Hold("draft", "x"), "if the draft stays, " + OWNER),
+    (relaunch.quiet.Hold("person", "x"), "once they've left it"),
+    (relaunch.quiet.Hold("unreadable", "x"), "run moxi doctor, then send this"),
+])
+def test_each_held_word_names_its_next_step_and_none_says_to_wake(hold, step):
+    for keep_warm in (True, False, None):
+        said = relaunch.held_next(hold, keep_warm=keep_warm)
+        assert step in said and not _wakes(said)
+    assert ("keep-warm" in relaunch.held_next(hold, keep_warm=True)
+            or "cold while one of these" in relaunch.held_next(hold, keep_warm=True)) \
+        == (hold.word == "subagents" and hold.case is None)
+
+
+@pytest.mark.parametrize("word", ["draft", "person", "unreadable"])
+def test_a_held_call_prints_its_next_step(conn, monkeypatch, word):
+    hold = relaunch.quiet.Hold(word, "it holds")
+    monkeypatch.setattr(relaunch.quiet, "read", lambda *a, **kw: relaunch.quiet.Reading(
+        (hold,), None, None, None))
+    result = call(conn)
+    assert result.exit_code == 75
+    assert result.lines[0] == (f"held: {word}: it holds; nothing was done. Next: "
+                               f"{relaunch.held_next(hold)}")
+
+
+@pytest.mark.parametrize("outcome, word, step", [
+    ("held", "warm", "mail it"),
+    ("held", "busy-turn", "wait for the turn to end"),
+    ("held", "busy-agents", "run the relaunch again once they finish"),
+    ("held", "try-again", f"run the relaunch again in a moment; if it repeats, {OWNER}"),
+    ("not-exited", "unsupported", f"the launcher could not exit this session: {OWNER}"),
+])
+def test_a_run_ended_held_or_not_exited_says_its_next_step_on_its_status_line(
+        conn, outcome, word, step):
+    run = ended(conn, outcome, mode="director", word=word)
+    line = relaunch.run_line(run)
+    assert ". Next: " in line and step in line.partition(". Next: ")[2]
+    assert not _wakes(line)
+
+
+def test_a_relaunched_run_names_no_next_step(conn):
+    assert "Next:" not in relaunch.run_line(ended(conn, "expired"))
+
+
+def test_the_target_refusals_name_the_launchers_owner_and_never_a_wake():
+    changed = target.Changed("r1", "100@1", "200@2", reclaim_pending=False)
+    unclaimed = target.Unclaimed("r1")
+    failed = target.TurnsFailed(OSError("no socket"))
+    for refused in (changed, unclaimed, failed):
+        assert "the launcher's owner" in refused.hint and not _wakes(refused.hint)
+    assert "moxi doctor`'s output" in failed.hint
+
+
+def test_a_non_director_is_told_to_ask_a_director_not_to_mail_the_session(conn):
+    with pytest.raises(relaunch.Refused) as caught:
+        call(conn, comms=FakeComms(caller="stranger@global"))
+    hint = caught.value.hint
+    assert caught.value.code == "not-director"
+    assert "ask one of them to relaunch it" in hint and OWNER in hint
+    assert not _wakes(hint)

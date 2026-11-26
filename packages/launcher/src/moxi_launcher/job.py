@@ -411,7 +411,9 @@ def launch_check(request: Any, env: Mapping[str, str] | None = None) -> catalog.
         return refused_exc
     except Exception as exc:  # noqa: BLE001  (a check that breaks refuses the launch)
         return LaunchCheckFailed(None, f"the launch could not be checked: {_words(exc)}",
-                                 "check moxi doctor, then try again")
+                                 "check moxi doctor, then try again; if it repeats, "
+                                 "send this, with its session or run id and moxi "
+                                 "doctor's output, to the launcher's owner")
     return None
 
 

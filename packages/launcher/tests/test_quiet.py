@@ -225,7 +225,7 @@ def test_the_subagent_words_count_and_name_the_live_ones():
                      Agent("c", "shell", "running", final=False, description="loop")))
     assert judge(agents=agents).first.detail == (
         '2 still working: "build" (subagent, running); "b" (teammate, waiting). '
-        "Messaging the session or ending its shells would wake it")
+        "Don't message it or end its shells: either wakes it")
 
 
 def test_a_judged_entry_is_named_with_its_last_write_and_its_stale_time():
@@ -258,9 +258,9 @@ def test_the_stale_time_is_turns_own(monkeypatch):
 
 
 @pytest.mark.parametrize("keep_warm, words", [
-    (True, "would wake it, and keep-warm should have kept it warm"),
-    (False, "would wake it; keep-warm is off for this session, so nothing kept it warm"),
-    (None, "would wake it"),
+    (True, "either wakes it, and keep-warm should have kept it warm"),
+    (False, "either wakes it; keep-warm is off for this session, so nothing kept it warm"),
+    (None, "either wakes it"),
 ])
 def test_the_subagent_words_say_what_keep_warm_is(keep_warm, words):
     agents = Agents((Agent("a", "subagent", "running", final=False),))
