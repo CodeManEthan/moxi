@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -475,8 +476,10 @@ def test_back_quotes_its_paths_and_speaks_windows_there(monkeypatch):
         "mv '/data/displaced/x/claude/my file' '/home/me/my file'")
     monkeypatch.setattr(displaced, "_windows", lambda: True)
     assert displaced.back("copied", r"C:\d\my file", r"C:\h\my file") == (
-        r'copy /y "C:\d\my file" "C:\h\my file"')
-    assert displaced.back("moved", r"C:\d\a", r"C:\h\a") == r'move /y "C:\d\a" "C:\h\a"'
+        r"Copy-Item -Force -LiteralPath 'C:\d\my file' -Destination 'C:\h\my file'"
+        " # PowerShell")
+    assert displaced.back("moved", r"C:\d\a", r"C:\h\a") == (
+        r"Move-Item -Force -LiteralPath 'C:\d\a' -Destination 'C:\h\a' # PowerShell")
 
 
 def test_back_makes_the_parent_it_names_first_on_either_platform(monkeypatch):
@@ -485,10 +488,65 @@ def test_back_makes_the_parent_it_names_first_on_either_platform(monkeypatch):
         "mkdir -p '/lo/skills/s/my refs' && "
         "cp /data/displaced/x/folder/a.md '/lo/skills/s/my refs/a.md'")
     monkeypatch.setattr(displaced, "_windows", lambda: True)
-    # cmd's mkdir makes the folders between; one that is there already is no failure.
+    # New-Item -Force makes the folders between; one that is there already is no failure.
     assert displaced.back("copied", r"C:\d\a.md", r"C:\s\my refs\a.md",
                           make=r"C:\s\my refs") == (
-        r'mkdir "C:\s\my refs" 2>nul & copy /y "C:\d\a.md" "C:\s\my refs\a.md"')
+        r"New-Item -ItemType Directory -Force -Path 'C:\s\my refs' | Out-Null; "
+        r"Copy-Item -Force -LiteralPath 'C:\d\a.md' -Destination 'C:\s\my refs\a.md'"
+        " # PowerShell")
+
+
+def test_back_on_windows_is_one_powershell_line_that_names_its_shell(monkeypatch):
+    # A path with a space and a quote: single quotes, the quote doubled; a typographic
+    # quote, which PowerShell ends a string at too, doubled the same way.
+    monkeypatch.setattr(displaced, "_windows", lambda: True)
+    copy = r"C:\Users\kestrel\data\displaced\x\folder\it's.md"
+    made = r"C:\work\atlas's notes\my refs"
+    assert displaced.back("copied", copy, made + r"\it's.md", make=made) == (
+        r"New-Item -ItemType Directory -Force -Path 'C:\work\atlas''s notes\my refs' "
+        r"| Out-Null; Copy-Item -Force -LiteralPath "
+        r"'C:\Users\kestrel\data\displaced\x\folder\it''s.md' "
+        r"-Destination 'C:\work\atlas''s notes\my refs\it''s.md' # PowerShell")
+    assert displaced.back("moved", "C:\\d\\a\u2019b $x", "C:\\h\\a\u2019b $x") == (
+        "Move-Item -Force -LiteralPath 'C:\\d\\a\u2019\u2019b $x' "
+        "-Destination 'C:\\h\\a\u2019\u2019b $x' # PowerShell")
+    # The move waits on the disable; 5.1 has no &&, so `if ($?)`.
+    move = (r"Move-Item -Force -LiteralPath 'C:\d\it''s' -Destination "
+            r"'C:\h\it''s'")
+    assert displaced.back("replaced", r"C:\d\it's", r"C:\h\it's",
+                          ident="skill:a@claude", section=r"C:\srv\atlas's app") == (
+        "moxi loadout disable 'skill:a@claude' --project='C:\\srv\\atlas''s app'; "
+        f"if ($?) {{ {move} }} # PowerShell")
+    assert displaced.back("replaced", r"C:\d\it's", r"C:\h\it's",
+                          ident="skill:a@claude", section="user") == (
+        f"moxi loadout disable 'skill:a@claude' --user; if ($?) {{ {move} }} # PowerShell")
+    assert displaced.back("replaced", r"C:\d\it's", r"C:\h\it's",
+                          ident="global:claude@claude") == (
+        f"moxi loadout global remove; if ($?) {{ {move} }} # PowerShell")
+    for line in (displaced.back(how, copy, made, ident="skill:a@claude")
+                 for how in displaced.HOWS):
+        assert "&&" not in line and "/y" not in line and line.endswith(" # PowerShell")
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="no pwsh on this machine")
+def test_back_on_windows_holds_as_printed_in_pwsh(monkeypatch, tmp_path):
+    # The PowerShell lines, run by pwsh as printed, on paths with spaces and quotes.
+    monkeypatch.setattr(displaced, "_windows", lambda: True)
+    kept = tmp_path / "kept $HOME's" / "it's a.md"
+    kept.parent.mkdir()
+    kept.write_bytes(b"as it was\n")
+    made = tmp_path / "atlas's notes" / "my refs"
+    target = made / "it's a.md"
+    pwsh = [shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-Command"]
+    subprocess.run([*pwsh, displaced.back("copied", kept, target, make=made)], check=True)
+    assert target.read_bytes() == b"as it was\n"
+    # Again, the folder there now, the target written over.
+    target.write_bytes(b"later\n")
+    subprocess.run([*pwsh, displaced.back("copied", kept, target, make=made)], check=True)
+    assert target.read_bytes() == b"as it was\n"
+    moved = tmp_path / "moved back's"
+    subprocess.run([*pwsh, displaced.back("moved", kept, moved)], check=True)
+    assert moved.read_bytes() == b"as it was\n" and not kept.exists()
 
 
 def _recorded_instructions(lo) -> tuple[Path, str]:

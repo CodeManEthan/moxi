@@ -52,7 +52,8 @@ each copy and the command that puts it back (--json: "kept", each with "back"):
   moved aside and loadout's placed there: turn the item off there first,
     moxi loadout disable ID [--user | --project P], then mv COPY TARGET
   moved aside on a removal: mv COPY TARGET
-On Windows the commands are copy and move."""
+On Windows each is one PowerShell line, ending # PowerShell: Copy-Item and
+Move-Item, and ; if ($?) { ... } after the disable."""
 
 #: What `copy-back --help` says after its options.
 COPY_BACK = """\
@@ -65,8 +66,10 @@ the folder's.
 Each file of the folder it writes over or takes out is kept first under the core's
 displaced/ folder, as <stamp>/folder/<file name>, until you delete it; the run says
 each copy and the command that puts it back (--json: "kept", each with "back"):
-  cp COPY FILE puts the folder's file back as it was (copy on Windows); for a file
-  taken out with its folder, mkdir -p FOLDER && comes first (mkdir FOLDER 2>nul &).
+  cp COPY FILE puts the folder's file back as it was; for a file taken out with
+  its folder, mkdir -p FOLDER && comes first. On Windows it is one PowerShell
+  line, ending # PowerShell: New-Item -ItemType Directory -Force -Path FOLDER |
+  Out-Null; first where the folder went too, then Copy-Item.
 Afterwards status reads the row stale, and the next install places the item again,
 moving the harness's copy aside under displaced/ first."""
 

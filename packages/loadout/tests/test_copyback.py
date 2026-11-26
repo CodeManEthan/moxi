@@ -21,6 +21,18 @@ POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 
 #: A hand edit of the skill's SKILL.md, still a skill named review once copied back.
 EDITED = "---\nname: review\ndescription: A skill.\n---\nEdited by hand.\n"
+#: How a way back starts: `cp` on POSIX, or on Windows PowerShell's `Copy-Item`.
+COPY, MAKE = (("Copy-Item ", "New-Item ") if os.name == "nt" else ("cp ", "mkdir "))
+
+
+def run_back(line: str) -> None:
+    """Run a way back as printed, in the shell it is printed for: `sh` on POSIX, and
+    PowerShell on Windows (pwsh where it is there, else Windows PowerShell)."""
+    if os.name != "nt":
+        subprocess.run(line, shell=True, check=True)
+        return
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", line], check=True)
 
 
 @pytest.fixture
@@ -90,7 +102,7 @@ def test_an_edited_copy_is_copied_into_its_source_and_what_it_writes_over_is_kep
         assert k["how"] == "copied" and k["id"] is None
         assert Path(k["copy"]).read_bytes() == before[Path(k["target"]).name]
         assert Path(k["copy"]).parent.name == copyback.KEPT_UNDER
-        assert k["back"].startswith("cp ")
+        assert k["back"].startswith(COPY)
     assert any(f"kept a copy of {source / 'SKILL.md'}" in line for line in out.lines)
     # The row reads stale now: the next install places it as usual.
     assert [(r.harness, r.state) for r in out.rows] == [("claude", "stale")]
@@ -118,13 +130,13 @@ def test_a_file_taken_out_with_its_parent_comes_back_by_its_way_back_as_run(lo):
     backs = {Path(k["target"]).relative_to(source).as_posix(): k["back"] for k in out.kept}
     assert sorted(backs) == ["notes.md", "refs/a.md", "refs/deep/b.md"]
     # Only a file whose folder went with it makes that folder first.
-    assert not backs["notes.md"].startswith("mkdir")
-    assert backs["refs/a.md"].startswith("mkdir")
-    assert backs["refs/deep/b.md"].startswith("mkdir")
-    # Run as printed, by the platform's own shell, each puts its file back: the deeper
+    assert backs["notes.md"].startswith(COPY)
+    assert backs["refs/a.md"].startswith(MAKE)
+    assert backs["refs/deep/b.md"].startswith(MAKE)
+    # Run as printed, in the shell it is printed for, each puts its file back: the deeper
     # one first makes the folders between, and the next finds its folder there already.
     for rel in ("refs/deep/b.md", "refs/a.md", "notes.md"):
-        subprocess.run(backs[rel], shell=True, check=True)
+        run_back(backs[rel])
     assert tree(source) == before
 
 

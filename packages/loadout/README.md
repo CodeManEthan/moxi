@@ -167,9 +167,12 @@ A run names every copy it kept, `kept a copy of <target> at <copy>` (with `--jso
   disable <id> --user` or `--project=<section>`), then `mv <copy> <target>`.
 - moved aside on a removal: `mv <copy> <target>`.
 
-On Windows the commands are `copy` and `move`, and the folder is made first with
-`mkdir <folder> 2>nul &`. `moxi loadout install --help` says the
-same.
+On Windows each way back is one PowerShell line (the shell Windows Terminal opens), and
+it ends `# PowerShell` to say so: `Copy-Item -Force -LiteralPath <copy> -Destination
+<target>`, `Move-Item` likewise, the folder made first with `New-Item -ItemType Directory
+-Force -Path <folder> | Out-Null;`, and the move after a disable inside `; if ($?) { ... }`,
+which Windows PowerShell 5.1 runs too. Paths are single-quoted, a `'` in one doubled.
+`moxi loadout install --help` says the same.
 
 ## The page
 

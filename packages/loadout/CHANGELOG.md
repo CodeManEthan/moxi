@@ -13,6 +13,11 @@
 - A placement of loadout's edited where it stands that holds what its source holds now,
   as one does after `copy-back`, reads `stale`, not `blocked`: install moves it aside
   under `displaced/` and places the item again, with no `--replace`.
+- On Windows each way back a run names (`kept`, each `back`) is one PowerShell line that
+  ends `# PowerShell`: `Copy-Item`, `Move-Item`, `New-Item -ItemType Directory` for a
+  folder to make first, and `; if ($?) { ... }` after a disable, in place of cmd's
+  `copy /y`, `move /y` and `&&`, which PowerShell, the shell Windows Terminal opens,
+  can't run.
 - The page's `changed` problem for an edited copy offers `Copy your edit into the
   folder` beside Replace, through `/api/copy-back` (`{id, user, project, job}`), and
   names where each of the folder's files it wrote over is kept.

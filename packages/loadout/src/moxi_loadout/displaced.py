@@ -20,13 +20,21 @@ copy stays until the user deletes it.
 - `id`: the row's `<kind>:<name>@<harness>`, None for a harness file's copy, which can
   hold several entries, and for a file of the loadout folder `copy-back` wrote over;
 - `back`: the command that puts it back, for the platform the run is on, its paths
-  quoted: `cp` (`copy`) for `copied`, `mv` (`move`) for `moved`, and for `replaced`
+  quoted: `cp` for `copied`, `mv` for `moved`, and for `replaced`
   `moxi loadout disable <id>` with the row's section first (`moxi loadout global remove`
   for the global file), since loadout's placement stands at the target until the item is
   off there. A `copied` one whose target's folder the run took out (`copy-back`, where the
-  copy lost a folder of the source) makes that folder first: `mkdir -p <folder> && cp`,
-  and on Windows `mkdir <folder> 2>nul & copy`, since cmd's `mkdir` makes the folders
-  between and refuses one that is there already.
+  copy lost a folder of the source) makes that folder first: `mkdir -p <folder> && cp`.
+
+On Windows each way back is one PowerShell line, ending `# PowerShell` so the line names
+its shell: `Copy-Item` and `Move-Item` with `-Force -LiteralPath`, the folder made first
+with `New-Item -ItemType Directory -Force -Path <folder> | Out-Null;`, and a step that
+must succeed first joined by `; if ($?) { ... }`, which Windows PowerShell 5.1 reads as
+well as PowerShell 7 (5.1 has no `&&`). PowerShell is the shell Windows Terminal opens,
+and no one line holds in both it and cmd: cmd's `copy /y` and `&` don't parse there, and
+a line that starts one shell from the other breaks on a `$`, `%` or `&` in a path, or
+(encoded) can't be read before it is run. Paths are in single quotes, inside which PowerShell reads nothing but a
+quote, so a `'` (or a typographic one, which PowerShell reads as a quote too) is doubled.
 """
 
 from __future__ import annotations
@@ -100,29 +108,58 @@ def back(how: str, copy, target, *, ident: str | None = None,
          section: str | None = None, make=None) -> str:
     """The command that puts the copy at `copy` back at `target`, making the folder
     `make` first when given (`copied` only). See the module's docs."""
-    from moxi_loadout.manifest import USER
-
-    windows = _windows()
-    q = _quote_windows if windows else shlex.quote
+    if _windows():
+        return _back_powershell(how, copy, target, ident=ident, section=section,
+                                make=make)
+    q = shlex.quote
     paths = f"{q(os.fspath(copy))} {q(os.fspath(target))}"
     if how == "copied":
-        put = f"copy /y {paths}" if windows else f"cp {paths}"
-        if make is None:
-            return put
-        made = q(os.fspath(make))
-        return f"mkdir {made} 2>nul & {put}" if windows else f"mkdir -p {made} && {put}"
-    mv = f"move /y {paths}" if windows else f"mv {paths}"
+        put = f"cp {paths}"
+        return put if make is None else f"mkdir -p {q(os.fspath(make))} && {put}"
+    mv = f"mv {paths}"
     if how == "moved" or ident is None:
         return mv
+    return f"{_first(ident, section, q)} && {mv}"
+
+
+#: What ends each way back on Windows: the shell it holds in, as a comment in it.
+POWERSHELL = "# PowerShell"
+
+
+def _back_powershell(how: str, copy, target, *, ident, section, make) -> str:
+    q = _quote_powershell
+    paths = f"-LiteralPath {q(os.fspath(copy))} -Destination {q(os.fspath(target))}"
+    if how == "copied":
+        line = f"Copy-Item -Force {paths}"
+        if make is not None:
+            line = (f"New-Item -ItemType Directory -Force -Path {q(os.fspath(make))} "
+                    f"| Out-Null; {line}")
+    else:
+        line = f"Move-Item -Force {paths}"
+        if how != "moved" and ident is not None:
+            line = f"{_first(ident, section, q)}; if ($?) {{ {line} }}"
+    return f"{line} {POWERSHELL}"
+
+
+def _first(ident: str, section: str | None, q) -> str:
+    """What turns a `replaced` row's item off where it stands, before the move back."""
+    from moxi_loadout.manifest import USER
+
     if ident.startswith("global:"):
-        return f"moxi loadout global remove && {mv}"
+        return "moxi loadout global remove"
     flag = "" if section is None else (" --user" if section == USER
                                        else f" --project={q(section)}")
-    return f"moxi loadout disable {q(ident)}{flag} && {mv}"
+    return f"moxi loadout disable {q(ident)}{flag}"
 
 
-def _quote_windows(text: str) -> str:
-    return '"' + text.replace('"', '""') + '"'
+#: The quotes PowerShell ends a single-quoted string at: `'` and the typographic ones.
+_PS_QUOTES = "'\u2018\u2019\u201a\u201b"
 
 
-__all__ = ["STAMP", "HOWS", "Keeper", "root", "back"]
+def _quote_powershell(text: str) -> str:
+    """`text` as one PowerShell single-quoted string: each quote doubled, nothing else
+    read inside it (`$`, a backtick, `&` and `;` are plain there)."""
+    return "'" + "".join(c * 2 if c in _PS_QUOTES else c for c in text) + "'"
+
+
+__all__ = ["STAMP", "HOWS", "POWERSHELL", "Keeper", "root", "back"]
