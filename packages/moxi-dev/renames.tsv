@@ -4211,6 +4211,7 @@ launcher	packages/launcher/tests/test_browser_home_plus.py	assert not any(word.s
 launcher	packages/launcher/tests/test_browser_home_presets.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 launcher	packages/launcher/tests/test_browser_home_presets.py	where = Path(shell.env["HOME"]) / "work" / key	keep	HOME	HOME
 launcher	packages/launcher/tests/test_browser_home_presets.py	where.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 launcher	packages/launcher/tests/test_browser_home_recents.py	-	name	folder	work_dir_fixture
 launcher	packages/launcher/tests/test_browser_home_recents.py	-	name	test_a_launch_in_a_project_runs_again_in_the_same_folder_from_one_click	test_a_launch_in_a_project_runs_again_in_the_same_dir_from_one_click
 launcher	packages/launcher/tests/test_browser_home_recents.py	context	name	folder	work_dir
