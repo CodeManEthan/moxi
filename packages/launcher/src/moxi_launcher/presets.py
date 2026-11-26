@@ -772,6 +772,9 @@ def _codex_start_size(values, defaults, root, text, avail, env) -> int:
 #: The rows whose text a preset may write inline. The page is never sent that text, so
 #: a save keeps it byte for byte unless the save sets or clears the row.
 INLINE_TEXT = ("brief", "instructions")
+#: A value in a save's `was` that says only that the row was there: the page reads
+#: some rows' names but can't send their values back.
+UNSPELLED = object()
 #: The text a bool row takes, as the command line reads it.
 _TRUE = ("true", "yes", "on", "1")
 _FALSE = ("false", "no", "off", "0")
@@ -868,8 +871,9 @@ def save(kind: str, name: str, values: Mapping[str, object],
 
     `was` is the table as the caller read it (spelled as `/api/presets` spells it, or
     typed); when given, a table in the file that differs from it, or is gone, refuses
-    `preset-changed` naming the rows that differ. An inline brief or instructions is
-    compared by whether it is there, since its text is never sent.
+    `preset-changed` naming the rows that differ. An inline brief or instructions, and a
+    row `was` gives as `UNSPELLED`, is compared by whether it is there, since its text is
+    never sent.
 
     The new table is checked as `check` checks a preset; an error refuses the save
     (`Unsaved`) and nothing is written; the warnings come back. The write is one
@@ -1079,13 +1083,13 @@ def _typed_value(kind: str, harness: str, key: str, value: object) -> object:
 def _differ(held: Mapping[str, object], was: Mapping[str, object],
             harness: str) -> list[str]:
     """The rows whose value in the file (`held`) differs from `was`, in file order: one
-    only one of them holds, or whose spellings differ. An inline brief or instructions
-    differs only by being there or not."""
+    only one of them holds, or whose spellings differ. An inline brief or instructions,
+    and a row `was` gives as `UNSPELLED`, differs only by being there or not."""
     out = []
     for key in [*held, *(key for key in was if key not in held)]:
         if (key in held) != (key in was):
             out.append(key)
-        elif key not in INLINE_TEXT:
+        elif key not in INLINE_TEXT and was[key] is not UNSPELLED:
             row = _row_of(harness, key)
             if spelling(row, held[key]) != spelling(row, was[key]):
                 out.append(key)
@@ -2136,7 +2140,7 @@ __all__ = [
     "LEFT_OUT", "PER_SEAT", "Layered", "NeedsProjects", "NotYet", "OffPosture",
     "PostureBrief",
     "Preset", "Presets",
-    "PresetChanged", "PresetExists", "PresetsBusy", "INLINE_TEXT", "Saved", "Unsaved",
+    "PresetChanged", "PresetExists", "PresetsBusy", "INLINE_TEXT", "Saved", "UNSPELLED", "Unsaved",
     "Problem", "ProjectsBusy", "ProjectsUnreadable", "Request", "Resolved", "ScratchNotes",
     "UnknownPreset", "UnknownProject", "WARNING", "check", "check_preset",
     "check_resume_brief", "comms_api",
