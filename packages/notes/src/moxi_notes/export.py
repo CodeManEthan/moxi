@@ -799,10 +799,16 @@ def remote_name(row, origin: str | None) -> str:
 
 
 def run(row, *, push: bool = True, inline: bool = False, rows=None, places=None,
-        wait_s: float = 0, windows: bool | None = None,
+        wait_s: float = 0, own_root=None, windows: bool | None = None,
         fold_case: bool | None = None) -> Ran:
     """The whole pass for `row` under its own lock, waiting `wait_s` for it. Never raises
-    for the row's own failure: a `Ran` in state `refused` or `failed` says why."""
+    for the row's own failure: a `Ran` in state `refused` or `failed` says why.
+
+    Before the pass it records the row's `project`, the GitHub `owner/name` of the code
+    repo it serves, when the row is a checkout's own export: `own_root`'s when given (the
+    caller found the row by that checkout), else the project's root's when the row's name
+    is a projects key whose notes folder is the row's folder. A row run as a pick is
+    never given the session's checkout."""
     from moxi import files
     from moxi.config import ConfigError
 
@@ -812,21 +818,30 @@ def run(row, *, push: bool = True, inline: bool = False, rows=None, places=None,
         lock.parent.mkdir(parents=True, exist_ok=True)
         with files.lock(lock, timeout_s=wait_s):
             _run(row, ran, push=push, inline=inline, rows=rows, places=places,
-                 windows=windows, fold_case=fold_case)
+                 windows=windows, fold_case=fold_case, own_root=own_root)
     except (files.LockTimeout, RuntimeError):
         ran.state, ran.reason = "failed", f"another export of {row.name} is running"
     except ConfigError as exc:
         ran.state, ran.reason = "failed", f"notes' config can't be read: {exc}"
     except OSError as exc:
         ran.state, ran.reason = "failed", f"{exc.filename or 'a file'}: {exc.strerror}"
+    if row.clone and not row.problem:
+        _reach(ran, row, origin_url(row.clone))
     ran.line = _head(ran)
     return ran
 
 
-def _run(row, ran: Ran, *, push, inline, rows, places, windows, fold_case) -> None:
+def _run(row, ran: Ran, *, push, inline, rows, places, windows, fold_case,
+         own_root) -> None:
     from moxi_repo.api import commit
 
     places = places or _settings.read()
+    if own_root is not None:
+        export_state.update(row.name, project=github_repo(origin_url(own_root)))
+    else:
+        checkout = project_checkout(row, places)
+        if checkout is not None:
+            export_state.update(row.name, project=github_repo(origin_url(checkout)))
     written = write(row, rows=rows, places=places, inline=inline, windows=windows,
                     fold_case=fold_case)
     ran.files, ran.left_out = written.files, list(written.left_out)
@@ -836,13 +851,11 @@ def _run(row, ran: Ran, *, push, inline, rows, places, windows, fold_case) -> No
     if written.state != "written":
         ran.state = written.state
         ran.reason = written.reason
-        _reach(ran, row, origin)
         return
     spec = export_spec(row, places.settings, push=push)
     author = _author_problem(spec.author, places)
     if author:
         ran.state, ran.reason = "refused", author
-        _reach(ran, row, origin)
         return
     result = commit(spec, wait_s=COMMIT_WAIT_S)
     prefix = NOTES + "/"
@@ -874,7 +887,6 @@ def _run(row, ran: Ran, *, push, inline, rows, places, windows, fold_case) -> No
         ran.history = len(written.history)
         ran.lines.append(f"history: {ran.history} files taken out now stay in "
                          f"{remote_name(row, origin)}'s history")
-    _reach(ran, row, origin)
 
 
 def _author_problem(author, places) -> str | None:
@@ -967,6 +979,77 @@ def describe(row, places) -> Export:
                   include_binaries=exports.takes_binaries(row, places.settings),
                   exclude=tuple(row.exclude), listed=row.listed,
                   made=export_state.read(row.name)["made"], problem=problem)
+
+
+def project_checkout(row, places):
+    """The root of the project whose projects key is `row`'s name and whose notes folder
+    is the row's folder, or None (no projects, no such key, another folder)."""
+    import moxi.modules
+
+    if row.problem or not moxi.modules.available("projects"):
+        return None
+    loaded = moxi.modules.load("projects", interface=1)
+    if not loaded.ok:
+        return None
+    try:
+        project = loaded.api.get(row.name)
+    except (loaded.api.NotFound, loaded.api.Unreadable):
+        return None
+    notes = exports.project_notes(project)
+    folder_abs, _ = exports.folder_of(row, places)
+    if notes is None or folder_abs is None or not resolve.same(notes, folder_abs):
+        return None
+    return project.root
+
+
+@dataclass(frozen=True)
+class Exported:
+    """One row of an `export` call: `own` is True for the session's own row; `state` one
+    of `STATES`; `repo` and `url` what a session reaches when the remote holds a pushed
+    export, else None; `left_out` the `(path, rule)` pairs."""
+
+    name: str
+    own: bool
+    state: str
+    repo: str | None
+    url: str | None
+    line: str
+    files: int
+    left_out: tuple
+    commit: str | None
+
+
+def export(names=(), *, own_root=None, push: bool = True, inline: bool = False,
+           wait_s: float = 0) -> list[Exported]:
+    """Run the pass of the row `row_for(own_root)` gives, as the own row, then of each of
+    `names`, in order, a name that is the own row once. An unknown name is `refused`.
+    Never raises for one row's failure; notes' config or the table that can't be read
+    raises `moxi.config.ConfigError`."""
+    places = _settings.read()
+    rows = exports.rows(places=places)
+    by_name = {row.name: row for row in rows}
+    order: list = []
+    own = None
+    if own_root is not None:
+        own = row_for(own_root, rows, places)
+        if own is not None:
+            order.append((own, True))
+    for name in dict.fromkeys(names):
+        if own is not None and name == own.name:
+            continue
+        order.append((by_name.get(name) or name, False))
+    out = []
+    for row, is_own in order:
+        if isinstance(row, str):
+            reason = f"no export row is named {row}"
+            out.append(Exported(row, is_own, "refused", None, None,
+                                f"export {row}: refused: {reason}", 0, (), None))
+            continue
+        ran = run(row, push=push, inline=inline, rows=rows, places=places, wait_s=wait_s,
+                  own_root=own_root if is_own else None)
+        out.append(Exported(row.name, is_own, ran.state, ran.repo, ran.url, ran.line,
+                            ran.files, tuple(ran.left_out), ran.commit))
+    return out
 
 
 def remote_label(remote: str | None) -> str:
@@ -1088,4 +1171,4 @@ __all__ = ["MARKER", "FORMAT", "NOTES", "UNWRITABLE", "BINARY", "SYMLINK", "SUBM
            "unwritable", "windows_refuses", "ignores_case", "list_tree", "other_folders",
            "SPEC_PREFIX", "PREPARE", "COMMIT_WAIT_S", "STATES", "Ran", "export_spec",
            "exit_code", "remote_name", "run", "prepare", "Export", "describe",
-           "remote_label", "row_for"]
+           "remote_label", "row_for", "project_checkout", "Exported", "export"]
