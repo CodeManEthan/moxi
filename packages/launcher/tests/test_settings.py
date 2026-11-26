@@ -38,6 +38,7 @@ DEFAULTS = {
     "page.launch_wait_s": 600,
     "park.wait_s": 300,
     "records.keep_days": 90,
+    "declare.rules": [],
 }
 #: The list settings whose defaults are texts: checked for their count only.
 TEXTS = {"keep_warm.subagent_texts": 3, "keep_warm.director_texts": 2,
@@ -96,6 +97,7 @@ GROUPS = {
     "Keep warm": ["keep_warm.subagent_cap", "keep_warm.director_cap",
                   "keep_warm.subagent_texts", "keep_warm.director_texts",
                   "keep_warm.directing_texts"],
+    "Declare": ["declare.rules"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}
