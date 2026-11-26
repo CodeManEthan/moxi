@@ -2,6 +2,16 @@
 
 ## 0.2.9 (unreleased)
 
+- An entry on the start list with nothing to say takes no start room: `share_out` splits
+  `start.limit_chars` equally over the entries that answered, as if a silent entry weren't
+  on the list, so a start row that answers only in some sessions costs the others no room.
+  The total is unchanged, and with every entry answering the shares are what they were. A
+  session where every answer fits reads exactly what it read before. A session that is
+  cut and has a silent entry reads a different split: the room is now even across the
+  entries that answered, where before the entry right after the silent one got the extra
+  and a silent last entry's share was lost. So the claim that a row answering only some
+  sessions leaves the others' start context unchanged holds where no entry is cut.
+  `start_plan`'s shares stay what each entry holds when every entry answers.
 - `command_word_index` reads every option of each wrapper that still runs the command,
   short and long, as the tool's own manual gives it, with a value in the next word or
   after `=`: `sudo`'s `-B`/`--bell`, `-N`/`--no-update`, `-T`/`--command-timeout`,

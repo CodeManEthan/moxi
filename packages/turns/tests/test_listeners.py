@@ -196,6 +196,24 @@ def test_shares_pass_on_and_a_long_answer_is_cut_on_a_line_with_a_last_line():
     assert out.count("[turns: ") == 2 and len(out) <= 400
 
 
+def test_a_silent_entry_takes_no_room_wherever_it_stands(caplog):
+    long = "\n".join(f"line {i:03d} " + "x" * 30 for i in range(100))
+    answering = [("a", long), ("b", "short"), ("c", long), ("d", long)]
+    for total in (300, 401, 9000):
+        for silent in (None, ""):
+            for at in range(len(answering) + 1):
+                with_silent = answering[:at] + [("quiet", silent)] + answering[at:]
+                assert (listeners.share_out(with_silent, total)
+                        == listeners.share_out(answering, total))
+    assert listeners.share_out([("a", None), ("b", "")], 300) is None
+    # Every entry answering: the share is the total over all of them, as before.
+    out = listeners.share_out([("a", long), ("b", long), ("c", long)], 300)
+    assert out.count("[turns: ") == 3 and len(out) <= 300
+    held = [r.message.rsplit("it held ", 1)[1] for r in caplog.records
+            if r.message.startswith("start context of a cut")]
+    assert held[-1] == "100)"
+
+
 def test_the_limit_is_clamped_to_the_harness_ceiling():
     long = "y" * 20_000
     reg = registry(Entry("comms", [("start", "listener_targets:big")]), order=("comms",),
