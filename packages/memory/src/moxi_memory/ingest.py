@@ -101,7 +101,9 @@ from a generation from before the column has none, as every row stored before it
 until a rebuild, or a walk reading a waiting source again, reads its source.
 
 **The session table.** For each main session it reads, a child writes the label when the
-row has none, the newest record's time, and the launch kind. It asks the launcher for the
+row has none, the newest record's time, the launch kind, and the working folder the
+transcript's header gives (the folder the label is made from), which memory's export
+selects sessions by. It asks the launcher for the
 kind of a session whose row has none or isn't settled. The kind is settled once the index
 holds a model answer of the session and the launcher answered, with a kind or with none;
 with no launcher interface, at that read with no kind. A launcher that can't be asked
@@ -443,7 +445,7 @@ class Ingest:
             kind, settled = self.ask_kind(main, answered=self.answered(harness, main))
         table.write_read(self.sc, harness, main,
                          newest=newest if newest is not None else row.newest,
-                         label=label, kind=kind, settled=settled)
+                         label=label, kind=kind, settled=settled, cwd=_text(cwd))
         self.report.sessions += 1
 
     # -- errors, and finding a session ------------------------------------------------

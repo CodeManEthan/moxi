@@ -54,6 +54,32 @@ def test_a_start_writes_the_row_with_its_label_and_the_time(conn):
                             written=100.0)
 
 
+def test_a_read_writes_the_working_folder_and_a_blank_one_keeps_it(conn):
+    table.write_start(conn, "claude", "s1", "alpha", now=100.0)
+    assert table.row(conn, "claude", "s1").cwd is None
+    table.write_read(conn, "claude", "s1", newest=150.0, cwd="/home/you/alpha", now=151.0)
+    assert table.row(conn, "claude", "s1").cwd == "/home/you/alpha"
+    table.write_read(conn, "claude", "s1", newest=160.0, cwd="", now=161.0)
+    assert table.row(conn, "claude", "s1").cwd == "/home/you/alpha"
+    table.write_read(conn, "claude", "s1", newest=170.0, cwd="/home/you/beta", now=171.0)
+    assert table.row(conn, "claude", "s1").cwd == "/home/you/beta"
+
+
+def test_a_store_from_before_the_working_folder_gains_the_column():
+    old = store.connect(state.path())
+    store.migrate(old, state.SCHEMA[:4])
+    old.execute("INSERT INTO sessions (harness, session_id, label, settled, newest, written) "
+                "VALUES ('claude', 's1', 'alpha', 0, 1.0, 1.0)")
+    old.commit()
+    old.close()
+    conn = state.connect()
+    try:
+        assert table.row(conn, "claude", "s1").cwd is None
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(state.SCHEMA)
+    finally:
+        conn.close()
+
+
 def test_a_later_start_keeps_the_label_and_the_newest_time(conn):
     table.write_start(conn, "claude", "s1", "alpha", now=100.0)
     table.write_read(conn, "claude", "s1", newest=150.0, kind="seat", settled=True, now=151.0)
