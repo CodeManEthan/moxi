@@ -169,8 +169,8 @@ own count from 1 for this load, and `kind`:
                                                     the runner's `$.session.id()`; a
                                                     runner loaded again in a running
                                                     session adds the `transcript_path` of
-                                                    its last ready, kept in its plugin
-                                                    state, when that ready's session id is
+                                                    its last ready, kept in its session
+                                                    record, when that ready's session id is
                                                     this one
     turn.start     {turn_id}                        a main-loop `turn.start`
     turn.complete  {turn_id, reason, is_aborted, answer}

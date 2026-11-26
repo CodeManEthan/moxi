@@ -120,9 +120,9 @@ moment of effect, and settles nothing.
 The record path: the file Claude Code writes the session's records to, which the stale
 judgment (`claude_stale`) reads beside and after-tool rows get. Each `ready` names it (the
 hook input's `transcript_path`). A runner loaded again in a running session (a plugin
-reload, which raises no SessionStart) keeps the last ready's path in its plugin state and
-sends it on its `session` report, and the endpoint takes it from there. An endpoint that
-still has none when its agent list holds a `waiting` subagent (its runner never kept the
+reload, which raises no SessionStart) keeps the last ready's path in its session record,
+in its plugin state, and sends it on its `session` report, and the endpoint takes it
+from there. An endpoint that still has none when its agent list holds a `waiting` subagent (its runner never kept the
 path) looks for the session's record by its id once per session id:
 `<Claude Code's folder>/projects/<any>/<session id>.jsonl`, the folder
 `moxi.paths.claude_home` places. It takes the file only when exactly one matches; with

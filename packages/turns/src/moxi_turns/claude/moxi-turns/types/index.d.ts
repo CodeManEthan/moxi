@@ -1,7 +1,8 @@
 // The runner's contract: the values it keeps in $.state, written by the runner alone.
-// The gate (moxi-turns-gate) reads `endpoint` and `command`; the runner reads `record` back
-// after a reload. A /clear empties $.state; the runner writes the endpoint's path again at
-// every SessionStart and before each submit, and the record at every SessionStart.
+// The gate (moxi-turns-gate) reads `endpoint` and `command`; the runner reads `session`
+// back after a reload. A /clear empties $.state; the runner writes the endpoint's path
+// again at every SessionStart and before each submit, and the session record's
+// `transcript_path` at every SessionStart.
 
 /** Where the gate asks: the endpoint's mod.sock, or null with no endpoint. A runner prompt
  *  carries its window nonce on its first line; the gate asks the endpoint with it. */
@@ -17,11 +18,13 @@ export type MoxiTurnsCommand = {
   sock: string
 }
 
-/** The last SessionStart's session id and transcript path, which a runner loaded again in
- *  the same session sends its new endpoint. */
-export type MoxiTurnsRecord = {
+/** The session record: what the runner keeps of one session across a reload of its
+ *  module, which a runner loaded again in the same session sends its new endpoint. Each
+ *  writer replaces only its own fields; a write for another session id starts it over. */
+export type MoxiTurnsSession = {
   session_id: string
-  transcript_path: string
+  /** The last SessionStart's transcript path. */
+  transcript_path?: string
 }
 
 declare module 'claude-code' {
@@ -29,7 +32,7 @@ declare module 'claude-code' {
     'moxi-turns': {
       endpoint: MoxiTurnsEndpoint | null
       command: MoxiTurnsCommand | null
-      record: MoxiTurnsRecord
+      session: MoxiTurnsSession
     }
   }
 }
