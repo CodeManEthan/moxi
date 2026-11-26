@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `read_session`'s 40,000-character cap counts the whole answer, the text and the
+  structured rows as JSON together, where it counted the text alone and an answer could
+  run to about twice the cap. Past the cap the oldest turns go first on either side of
+  `around`, so a turn after `around`'s goes before a newer one; `around`'s turn, or the
+  last, still stays.
 - The `connector` extra brings the `secrets` extra with it, so
   `moxi install sessions --with connector` alone gives `list_sessions` and
   `read_session` that redact and answer, where before they refused `redaction-off` until

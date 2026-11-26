@@ -745,10 +745,11 @@ records, since only a record says who wrote a message (`writer`, under Interface
 - A tool result is its size and whether it failed. No tool output shows.
 
 The header gives `session`, `harness`, `kind`, `title` and `folder` (its last part), and
-`earlier` and `later` say whether turns were left out on either side. An answer holds at
-most 40,000 characters of text: the oldest turns go first, so the turn around `around`
-(or the last turn) always stays, and inside one turn too long by itself, the rows
-farthest from that point go first. Refusals: `bad-session`, `unknown-session` (naming an
+`earlier` and `later` say whether turns were left out on either side. A whole answer,
+its text and its structured rows together, holds at most 40,000 characters: the oldest
+turns go first, on either side of `around`, and the turn around `around` (or the last
+turn) always stays; once it is the only turn left, its rows farthest from that point go
+first. Each row names its turn, so a turn left out after `around`'s shows as a gap. Refusals: `bad-session`, `unknown-session` (naming an
 archive folder that didn't answer, by its last part), `ambiguous`, `unknown-agent`,
 `unreadable`, `bad-around`, `redaction-off`, `busy` and `timeout`.
 
