@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Home has a Launches row, last of its rows and always open: the newest launches, each
+  with its time, name, preset, harness, model, effort and state, a failed one's reason
+  under it, and opened, where it ran, its folder, its request id and its live state.
+  `All launches` reads older pages in place, and `#launch-<request id>` on Home opens one
+  launch. The phone's Home has no such row.
+- Each row of `GET /api/launches` and the topic `launches` carries `name`, `model` and
+  `effort`.
+- Home's lines for a launch that is late or no longer watched link to its row in Home's
+  Launches list, in place of the launcher's page.
 - A handoff waits until its seat takes it. A seat's start no longer marks the handoff it
   points to as picked, so the pointer comes back at every start until the handoff is
   taken, given to a launch, or a newer one of the key is. The pointer now ends "then run:

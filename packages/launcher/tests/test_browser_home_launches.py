@@ -1,0 +1,282 @@
+"""Home's Launches row in a browser, through a real shell that starts the launcher's real
+page server: the contract check on the component; the row last of Home's rows, held open,
+with today's count; each launch's time, name, preset, harness, model, effort and state word,
+a failed one's reason in the error colour; an opened launch's where, folder, request id,
+reason and, for a live one, its state cell going red; the address that opens a launch,
+on Home's first read and as Home stands, one older than the rows read among them;
+`All launches` reading older pages in place; the row at 1280 and 390 px; and a small
+install, with no sessions, projects, comms or slots.
+
+Every test seeds launches of its own in the shell's one launch log and looks only at
+those, so a test never counts on the log being empty. The phone, through the gateway, is
+in `test_browser_phone_running.py`.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from playwright.sync_api import expect
+
+import launcher_page_kit as kit
+from moxi_launcher import store
+
+pytest.importorskip("moxi_ui.testing", reason="ui is not installed")
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
+              pytest.mark.skipif(sys.platform == "win32",
+                                 reason="a launch's process is read through the process table")]
+
+ROW, HEALTH = "launcher.launches", "ui.health"
+#: A time of day as a browser's locale writes it.
+HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
+#: The rows one page of the launch log holds.
+PAGE = 50
+
+
+def _id(name: str) -> str:
+    return f"{name}-{uuid.uuid4().hex[:8]}"
+
+
+def _stamp(at: datetime) -> str:
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def seed(shell, name: str, *, state: str = "started", live: bool = False, reason: str | None = None,
+         at: datetime | None = None, **more) -> str:
+    """A launch named `name` from the project preset `kestrel` on opus at high effort: one
+    that started, live or ended, as `kit.seed` makes it, or one left `spawning` or
+    `failed` with `reason`, written at `at`. Returns its request id."""
+    request_id = _id(name)
+    values = {"name": name, "effort": "high"}
+    if state == "started":
+        kit.seed(shell, request_id, live=live, values=values, cwd="/work/kestrel", **more)
+        with kit.launch_log(shell) as conn:
+            conn.execute("UPDATE launches SET preset_kind = 'project', preset_name = 'kestrel' "
+                         "WHERE request_id = ?", (request_id,))
+        return request_id
+    with kit.launch_log(shell) as conn:
+        store.insert(conn, request_id=request_id, by="ann", harness="claude", target="slot",
+                     slot="3", cwd="/work/kestrel", values={"model": "opus", **values},
+                     argv=["claude"], env={}, posture="operator", session_id=str(uuid.uuid4()),
+                     preset_kind="project", preset_name="kestrel",
+                     at=None if at is None else _stamp(at))
+        if state == "failed":
+            store.set_state(conn, request_id, "failed", reason=reason)
+    return request_id
+
+
+def _live(request_id: str):
+    """A `sessions` check: `request_id`'s launch is live."""
+    return lambda data: any(row["request_id"] == request_id for row in data["sessions"])
+
+
+@pytest.fixture
+def ended(ui_shell):
+    """The live launches a test seeds, ended when it ends."""
+    ids: list[str] = []
+    yield ids
+    kit.end(ui_shell, *ids)
+
+
+def _home(page):
+    return page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
+
+
+def _entry(page, key: str = ROW):
+    return _home(page).locator(f".entry[data-row='{key}']")
+
+
+def _component(page):
+    return _entry(page).locator("moxi-launcher-launches")
+
+
+def _launch(page, request_id: str):
+    return _component(page).locator(f"li[data-request='{request_id}']")
+
+
+def _shown(page) -> list[str]:
+    """The rows in sight, top first."""
+    return _home(page).locator(".entry").evaluate_all(
+        """entries => entries.filter((entry) => entry.getBoundingClientRect().height > 0)
+             .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+             .map((entry) => entry.dataset.row)""")
+
+
+# --- the contract ---------------------------------------------------------------------------
+
+def test_the_launches_row_keeps_the_contract_and_shows_a_failure_in_the_error_colour(
+        ui_shell, ui_page, ui_component_check):
+    failed = seed(ui_shell, "contract", state="failed", reason="slots refused the slot")
+    check = ui_component_check(ui_page, "launcher", "launches", {"open": "true"},
+                               tokens=("text-dim", "error"), keep=True)
+    assert check.element == "moxi-launcher-launches"
+    assert any(url.endswith("/m/launcher/api/launches") for url in check.requests), check.requests
+    row = check.locator.locator(f"li[data-request='{failed}']")
+    expect(row.locator("[data-field='state']")).to_have_text("failed")
+    reason = row.locator("[data-field='reason']")
+    expect(reason).to_have_text("slots refused the slot")
+    kit.assert_colour(reason, "error")
+    kit.assert_colour(row.locator("[data-field='state']"), "error")
+
+
+# --- the row and its launches ---------------------------------------------------------------
+
+def test_the_row_is_last_held_open_and_counts_today(ui_shell, ui_page, ended):
+    seed(ui_shell, "counted")
+    ui_page.goto("/m/ui/")
+    line = _entry(ui_page).locator(".row")
+    expect(line.locator(".label")).to_have_text("Launches")
+    expect(line.locator(".fact")).to_have_text(re.compile(r"^\d+\+? today$"))
+    # Held open: the line is no button and has no Hide, and the list shows under it.
+    expect(_entry(ui_page).locator("button.row")).to_have_count(0)
+    expect(line.locator(".time")).to_have_text("")
+    expect(_component(ui_page).locator("li").first).to_be_visible()
+    shown = _shown(ui_page)
+    assert shown[-1] == ROW and HEALTH in shown, shown
+
+
+def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_page, ended):
+    running = seed(ui_shell, "kestrel-lead", live=True, identity="kestrel-lead")
+    ended.append(running)
+    gone = seed(ui_shell, "kestrel-helper")
+    failed = seed(ui_shell, "kestrel-worker-1", state="failed", reason="occupied")
+    stale = seed(ui_shell, "kestrel-worker-2", state="spawning",
+                 at=datetime.now(timezone.utc) - timedelta(hours=2))
+    kit.published(ui_shell, "sessions", _live(running))
+    ui_page.goto("/m/ui/")
+    row = _launch(ui_page, running)
+    expect(row.locator(".time")).to_have_text(re.compile(f"^{HOUR}$"))
+    expect(row.locator(".name")).to_have_text("kestrel-lead")
+    expect(row.locator(".how")).to_have_text("project preset kestrel · claude · opus · high")
+    expect(row.locator("[data-field='state']")).to_have_text("running")
+    expect(_launch(ui_page, gone).locator("[data-field='state']")).to_have_text("ended")
+    expect(_launch(ui_page, failed).locator("[data-field='state']")).to_have_text("failed")
+    expect(_launch(ui_page, failed).locator("[data-field='reason']")).to_have_text("occupied")
+    # The stale one is two hours old, which may be older than the newest five: its
+    # address shows it.
+    ui_page.goto(f"/m/ui/#launch-{stale}")
+    expect(_launch(ui_page, stale).locator("[data-field='state']")).to_have_text("spawning (stale)")
+
+
+def test_an_opened_launch_shows_where_it_ran_its_id_and_its_state_cell_going_red(
+        ui_shell, ui_page, ended):
+    running = seed(ui_shell, "opened", live=True, identity="kestrel-lead")
+    ended.append(running)
+    kit.published(ui_shell, "sessions", _live(running))
+    ui_page.goto("/m/ui/")
+    row = _launch(ui_page, running)
+    line = row.locator("button.line")
+    expect(line).to_have_attribute("aria-expanded", "false")
+    expect(row.locator("[data-field='cwd']")).to_have_count(0)
+    line.click()
+    expect(line).to_have_attribute("aria-expanded", "true")
+    expect(row.locator("[data-field='where']")).to_have_text("slot 3 · kestrel-lead")
+    expect(row.locator("[data-field='cwd']")).to_have_text("/work/kestrel")
+    expect(row.locator("[data-field='request']")).to_have_text(f"launch {running}")
+    chip = row.locator("moxi-launcher-state span.state")
+    expect(chip).to_have_attribute("data-red", "false")
+    kit.failed_run(ui_shell, running)
+    expect(chip).to_have_attribute("data-red", "true")
+    expect(chip).to_have_text("failed")
+    kit.assert_colour(chip, "error")
+    line.click()
+    expect(row.locator("[data-field='cwd']")).to_have_count(0)
+
+
+# --- addresses ------------------------------------------------------------------------------
+
+def test_an_address_opens_its_launch_on_the_first_read_and_as_home_stands(ui_shell, ui_page):
+    first = seed(ui_shell, "addressed")
+    ui_page.goto(f"/m/ui/#launch-{first}")
+    row = _launch(ui_page, first)
+    expect(row).to_have_attribute("data-open", "true")
+    expect(row.locator("[data-field='request']")).to_have_text(f"launch {first}")
+    # Home as it stands: a launch that arrives by push, then a new address that names it.
+    second = seed(ui_shell, "addressed-later")
+    expect(_launch(ui_page, second)).to_be_visible()
+    ui_page.evaluate("(hash) => { location.hash = hash; }", f"#launch-{second}")
+    expect(_launch(ui_page, second)).to_have_attribute("data-open", "true")
+    expect(_launch(ui_page, second).locator("button.line")).to_be_focused()
+
+
+def test_an_address_older_than_the_rows_read_is_read_by_its_id_and_all_launches_reads_older_pages(
+        ui_shell, ui_page):
+    old = seed(ui_shell, "long-ago", state="spawning",
+               at=datetime.now(timezone.utc) - timedelta(days=400))
+    newer = [seed(ui_shell, f"newer-{n}") for n in range(PAGE)]
+    ui_page.goto(f"/m/ui/#launch-{old}")
+    row = _launch(ui_page, old)
+    expect(row).to_have_attribute("data-open", "true")
+    expect(row.locator("[data-field='request']")).to_have_text(f"launch {old}")
+    # A date, with its year, in place of a time of day.
+    expect(row.locator(".time")).not_to_have_text(re.compile(f"^{HOUR}$"))
+    # The newest five, then the addressed one.
+    expect(_component(ui_page).locator("li")).to_have_count(6)
+    # An address that names no launch says so.
+    ui_page.evaluate("() => { location.hash = '#launch-no-such-launch'; }")
+    expect(_component(ui_page).locator("[data-line='missing']")).to_have_text(
+        "No launch no-such-launch is in the launch log yet.")
+    # All launches shows every launch read and reads the next page in place.
+    ui_page.goto("/m/ui/")
+    button = _component(ui_page).get_by_role("button", name="All launches")
+    expect(_launch(ui_page, newer[0])).to_have_count(0)
+    reading = _component(ui_page).locator("button[data-act='all']:disabled")
+    for _ in range(10):
+        button.click()
+        expect(reading).to_have_count(0)
+        if _launch(ui_page, old).count():
+            break
+    expect(_launch(ui_page, newer[0])).to_be_visible()
+    expect(_launch(ui_page, old).locator("[data-field='state']")).to_have_text("spawning (stale)")
+
+
+# --- widths ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_row_fits_the_desk_and_a_narrow_window(ui_shell, ui_page, ui_width_check, width):
+    long = seed(ui_shell, "a-launch-with-a-rather-long-name-indeed", state="failed",
+                reason="slots refused the slot: " + "a very long reason " * 8)
+    ui_page.set_viewport_size({"width": width, "height": 900})
+    ui_page.goto(f"/m/ui/#launch-{long}")
+    row = _launch(ui_page, long)
+    expect(row).to_have_attribute("data-open", "true")
+    ui_width_check(ui_page, width=width)
+
+
+# --- a small install ------------------------------------------------------------------------
+
+SMALL = ("sessions", "cache", "turns", "comms", "projects", "slots")
+_AVAILABLE = "import sys; from moxi import modules; print(*map(modules.available, sys.argv[1:]))"
+
+
+@pytest.fixture(scope="module")
+def small_shell(ui_shells, tmp_path_factory):
+    """A shell that lists none of `SMALL`, whose page servers can't import them either."""
+    hidden = kit.left_out(tmp_path_factory.mktemp("left-out"), *SMALL)
+    return ui_shells(site=[str(hidden)], leave_out=list(SMALL))
+
+
+def test_a_small_install_shows_the_row_with_each_launch_and_its_live_state(small_shell, ui_contexts):
+    found = subprocess.run([sys.executable, "-c", _AVAILABLE, *SMALL], env=small_shell.env,
+                           capture_output=True, text=True, timeout=30)
+    assert found.stdout.split() == ["False"] * len(SMALL), (found.stdout, found.stderr)
+    running = seed(small_shell, "small-live", live=True)
+    failed = seed(small_shell, "small-failed", state="failed", reason="occupied")
+    try:
+        kit.published(small_shell, "sessions", _live(running))
+        page = ui_contexts(small_shell).pages[0]
+        page.goto(f"/m/ui/#launch-{running}")
+        expect(_entry(page).locator(".row .label")).to_have_text("Launches")
+        row = _launch(page, running)
+        expect(row.locator("[data-field='state']")).to_have_text("running")
+        expect(row.locator("moxi-launcher-state span.state")).to_have_attribute("data-red", "false")
+        expect(_launch(page, failed).locator("[data-field='reason']")).to_have_text("occupied")
+        assert _shown(page)[-1] == ROW
+    finally:
+        kit.end(small_shell, running)

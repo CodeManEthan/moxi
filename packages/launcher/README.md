@@ -858,10 +858,10 @@ says so.
 ## The page
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher has a page
-in the shell and five pieces other pages can show: the box on the shell's home that
-starts a session, the Sessions row under it, a launched session's state, red when it
-needs a look, a block on the modules view listing each running launched session with
-its state, and its facts on the Projects page.
+in the shell and six pieces other pages can show: the box on the shell's home that
+starts a session, the Sessions row under it, the Launches row last of Home's rows, a
+launched session's state, red when it needs a look, a block on the modules view listing
+each running launched session with its state, and its facts on the Projects page.
 
 The page has four parts.
 
@@ -1032,6 +1032,27 @@ case under its cap, nothing typed into the prompt box, and no ask since the sess
 last request that ended without a nudge. Any
 step it can't read counts against it, so the row says `goes cold` whenever a nudge is
 not certain. These reads write nothing, send nothing to a session and never ask slots.
+
+**The Launches row on Home.** Last of Home's rows, `Launches` says how many launches
+were made today (`5 today`, or `50+ today` when every launch of the newest page is
+today's) and stays open, so the newest five launches show under it with no click. Each
+has the time it was made (its date for an earlier day), its name, its preset, harness,
+model and effort, and its state in a word: `spawning` or `failed` before its session
+started, with `(stale)` beside a launch still starting long after it should have, then
+`running` while its session is live and `ended` once it isn't. A failed launch has its
+reason under it in the error colour. Click a launch to open it: where it ran and its
+comms name, its folder, `launch <request id>`, its reason, and for a live launch its
+session's state, red when it needs a look, as the page's Launches part shows them.
+`All launches` shows every launch read and reads the next older page of the log in
+place, until there is none. Each launch has an address on Home, `#launch-<request id>`
+(`/m/ui/#launch-<request id>`), which opens its row and brings it into view; a launch
+older than the rows read is read by its id and shown under them. When the box stops
+watching a launch, or one is late, the line under the box names `Launches` with a link
+to that launch's row. The row reads `GET /api/launches` and `GET /api/state` and follows
+the stream's topics `launches` and `sessions`, as the page does; each row of
+`/api/launches` carries `name`, what the launch is called wherever it is listed, and
+`model` and `effort` as `/api/running` gives them. The phone's gateway reaches neither
+route, so the phone's Home shows no Launches row.
 
 **On the Projects page.** With projects' page in the shell too, the launcher's
 `project-facts` component gives that page what the launcher knows of each project. A

@@ -211,15 +211,18 @@ FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
         "modes": Out("list", items=FORM_MODE),
         "refused": Out("table", items=REFUSAL.items, nullable=True)}
 
-#: One launch log row, cut to what the page shows: none of its recorded values, argv,
-#: environment or brief, and none of its process facts.
+#: One launch log row, cut to what the page shows: none of its argv, environment or brief,
+#: none of its process facts, and of its recorded values only three. `name` is what the
+#: launch is called wherever it is listed (`names.shown`); `model` and `effort` are the
+#: values it was launched with, as `/api/running` sends them, null where it set none.
 LAUNCH = _table(
     request_id=_text(), created_at=_text(), updated_at=_text(), actor=_text(),
     harness=_text(), target=_text(), state=_text(), reason=_text(nullable=True),
     posture=_text(), stale=Out("bool"),
     preset_kind=_text(nullable=True), preset_name=_text(nullable=True),
     slot=_text(nullable=True), cwd=_text(mark="path"), project_key=_text(nullable=True),
-    identity=_text(nullable=True), scope=_text(nullable=True),
+    identity=_text(nullable=True), scope=_text(nullable=True), name=_text(),
+    model=_text(nullable=True), effort=_text(nullable=True),
     session_id=_text(nullable=True), relaunch_of=_text(nullable=True),
     resume_of=_text(nullable=True),
 )

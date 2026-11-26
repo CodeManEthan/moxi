@@ -513,10 +513,18 @@ def _alone(query: Mapping[str, Any], key: str) -> None:
         raise lb.Refused(f"{key} is asked alone, without {', '.join(sorted(set(query) - {key}))}")
 
 
+def _recorded(row: store.LaunchRow, key: str) -> str | None:
+    """A value the launch `row` records, as the command line spells it and `api.running`
+    gives it; None where the launch set none."""
+    value = row.values.get(key)
+    return None if value is None or value == "" else str(value)
+
+
 def launch_row(row: store.LaunchRow, stale_after: float, now: datetime) -> dict[str, Any]:
     """One launch log row as the page shows it."""
     data = {key: getattr(row, key, None) for key in LAUNCH.items}
-    return {**data, "stale": row.stale(stale_after, now)}
+    return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),
+            "model": _recorded(row, "model"), "effort": _recorded(row, "effort")}
 
 
 def refusal(detail: Mapping[str, Any]) -> dict[str, Any]:

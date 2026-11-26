@@ -25,7 +25,7 @@ import pytest
 from moxi import modules
 from moxi import proc
 
-from moxi_launcher import catalog, first, page, pagehandlers, presets, slots, store
+from moxi_launcher import catalog, first, names, page, pagehandlers, presets, slots, store
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the web build writes the page's assets.
@@ -558,6 +558,33 @@ def test_launches_come_newest_first_cut_to_what_the_page_shows(conn):
         assert secret not in raw
 
 
+def test_a_launch_carries_its_name_model_and_effort_as_the_running_launches_do(conn):
+    store.insert(conn, request_id="r4", by="ann", harness="codex", target="headless",
+                 cwd="/work/kestrel", values={"model": "gpt-5", "effort": "high",
+                                              "name": "kestrel-helper"},
+                 argv=["codex"], env={}, posture="operator", identity="kestrel-lead",
+                 at="2026-01-04T00:00:00.000000Z")
+    store.insert(conn, request_id="r5", by="ann", harness="claude", target="slot",
+                 cwd="/work/kestrel", values={"effort": ""}, argv=["claude"], env={},
+                 posture="operator", identity="kestrel-lead", session_id=str(uuid.uuid4()),
+                 at="2026-01-05T00:00:00.000000Z")
+    _, said, _ = get("/api/launches")
+    rows = {row["request_id"]: row for row in said["launches"]}
+    assert (rows["r4"]["name"], rows["r4"]["model"], rows["r4"]["effort"]) == (
+        "kestrel-helper", "gpt-5", "high")
+    # With no name, the comms name; an empty value sets nothing.
+    assert (rows["r5"]["name"], rows["r5"]["model"], rows["r5"]["effort"]) == (
+        "kestrel-lead", None, None)
+    assert rows["r1"]["model"] == "opus"
+    # With neither, the folder's name and the time it started on this machine's clock,
+    # as every list of launches names it.
+    assert rows["r1"]["name"] == names.shown(store.get(conn, "r1"))
+    assert rows["r1"]["name"].startswith("work ")
+    # One launch asked by its id carries the same.
+    _, said, _ = get("/api/launches", "request=r4")
+    assert said["launches"][0]["name"] == "kestrel-helper"
+
+
 def test_launches_page_on_by_limit_and_before(conn):
     _, said, _ = get("/api/launches", "limit=1")
     assert [row["request_id"] for row in said["launches"]] == ["r3"]
@@ -1024,11 +1051,11 @@ def test_the_announcement_names_the_page_and_the_ui_link():
 def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_state():
     from moxi_launcher import module
 
-    assert set(module.COMPONENTS) == {"page", "prompt", "running", "sessions", "state",
-                                      "project-facts"}
+    assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "sessions",
+                                      "state", "project-facts"}
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
-        "page": "page", "prompt": "block", "running": "block", "sessions": "block",
-        "state": "inline", "project-facts": "inline"}
+        "page": "page", "prompt": "block", "running": "block", "launches": "block",
+        "sessions": "block", "state": "inline", "project-facts": "inline"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
@@ -1040,6 +1067,11 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
     assert (running["title"], running["home"], running["home_as"], running["order"]) == (
         "Sessions", True, "row", 100)
     assert running["attributes"]["open"]["type"] == "bool"
+    # The Launches row comes after every other row a module may place on Home.
+    launches = module.COMPONENTS["launches"]
+    assert (launches["title"], launches["home"], launches["home_as"], launches["order"]) == (
+        "Launches", True, "row", 999)
+    assert launches["attributes"]["open"]["type"] == "bool"
     assert module.OPTIONAL["sessions"].startswith("The latest thing said in each running")
     assert module.COMPONENTS["state"]["attributes"] == {
         "session": {"type": "string", "required": True, "doc": "a session id"}}
@@ -1047,8 +1079,8 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
         assert decl["contract"] == 1
         assert decl["title"].strip() and "\n" not in decl["doc"]
     found = modules.load("launcher")
-    assert found.ok and set(found.components) == {"page", "prompt", "running", "sessions",
-                                                  "state", "project-facts"}
+    assert found.ok and set(found.components) == {"page", "prompt", "running", "launches",
+                                                  "sessions", "state", "project-facts"}
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():
@@ -1083,6 +1115,15 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     assert '"api/running"' in running and '"launcher","running"' in running
     assert "fetch(" not in running and "WebSocket" not in running
     assert "EventSource" not in running
+    # Home's Launches row reads the launch log and the live launches' states as the panel
+    # does, follows both topics, and places a state per opened live launch.
+    launches = (WEB / "launches.js").read_text(encoding="utf-8")
+    for route in ("api/launches", "api/state"):
+        assert f'"{route}"' in launches, route
+    assert '"launcher","launches"' in launches and '"launcher","sessions"' in launches
+    assert '"launcher","state"' in launches
+    assert "fetch(" not in launches and "WebSocket" not in launches
+    assert "EventSource" not in launches
     # The Projects page's facts read the launcher's own routes through the client and
     # follow only its own topic.
     facts = (WEB / "project-facts.js").read_text(encoding="utf-8")

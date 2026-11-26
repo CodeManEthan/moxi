@@ -1,0 +1,305 @@
+// <moxi-launcher-launches>: Home's Launches row. It reports `Launches` with how many
+// launches were made today to Home with a `moxi-home-row` event, held open, so its list
+// shows under the line with no click; with nothing launched it reports null and Home shows
+// no row.
+//
+// The list shows the newest launches, each with when it was made, its name, its preset,
+// harness, model and effort, and its state in a word; a failed one has its reason under it
+// in the problem colour. A click opens a launch: where it ran and its comms name, its
+// folder, `launch <request id>`, its reason, and for a live launch the `state` component,
+// red when the session needs a look, as the launcher's page draws them. `All launches` shows
+// every launch read and reads the next older page of the log in place.
+//
+// Each launch has an address on Home, `#launch-<request id>`: the address the document
+// opens with, or a later change of its hash, opens that launch's row and brings it into
+// view. A launch not among the rows read is read by its id and shown under them.
+//
+// It reads `/api/launches` and `/api/state` each time it is connected and each time the
+// document is shown again, then follows the topics `launches` and `sessions`, as the
+// launcher's page does. A `launches` value that leaves out a row shown now is read again
+// from the route instead. The words are worked out in `launches-model.ts`.
+//
+// Through the gateway, which doesn't reach the launch log, it reports nothing.
+
+import { css, html, LitElement, nothing } from "lit";
+import type { PropertyValues } from "lit";
+import { repeat } from "lit/directives/repeat.js";
+import { api, gateway, place, subscribe } from "/m/ui/client.js";
+
+import { Feed, parseLaunches, parseStates } from "./feed.ts";
+import type { LaunchRow, Launches, States } from "./feed.ts";
+import {
+  addressOf, hasMore, homeLaunch, onePath, PAGE, requestOf, rowReport, shownLaunches,
+} from "./launches-model.ts";
+import type { HomeLaunch } from "./launches-model.ts";
+import { dropsShown, launchesView, olderLaunchesPath } from "./panel.ts";
+import type { LaunchesView } from "./panel.ts";
+
+const TAG = "moxi-launcher-launches";
+
+export class LauncherLaunches extends LitElement {
+  static styles = css`
+    :host { display: block; min-width: 0; font-size: 14px; }
+    * { box-sizing: border-box; }
+    ul { margin: 0; padding: 0; list-style: none; }
+    li { border-bottom: 1px solid var(--moxi-border); }
+    li:first-child { border-top: 1px solid var(--moxi-border); }
+    .line { display: grid; grid-template-columns: 56px minmax(0, 9em) minmax(0, 1fr) auto; align-items: baseline;
+            width: 100%; padding: 8px 2px; border: 0; background: none; color: var(--moxi-text); font: inherit;
+            text-align: left; cursor: pointer; }
+    .time, .how, .word { color: var(--moxi-text-dim); }
+    .time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .name, .how { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 14px; }
+    .word { white-space: nowrap; }
+    .word.problem, .problem { color: var(--moxi-error); }
+    .reason { margin: -4px 0 0; padding: 0 2px 8px 56px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+    .open { display: grid; gap: 2px; padding: 0 2px 10px 56px; font-size: 13px; line-height: 18px;
+            color: var(--moxi-text-dim); min-width: 0; }
+    .open p { margin: 0; overflow-wrap: anywhere; }
+    code { font-family: var(--moxi-font-mono); font-size: 12px; overflow-wrap: anywhere; }
+    .cell { display: inline-block; max-width: 100%; min-width: 0; }
+    .foot { padding: 6px 0 2px; font-size: 13px; line-height: 18px; }
+    .foot button { font: inherit; color: var(--moxi-text-dim); background: none; border: 0; padding: 0; margin: 0;
+                   cursor: pointer; }
+    .foot button:hover:not(:disabled) { text-decoration: underline; }
+    .foot button:disabled { color: var(--moxi-text-faint); opacity: 0.6; cursor: default; }
+    .said { margin: 0; padding: 6px 0 2px; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
+    :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -2px; }
+    @media (max-width: 720px) {
+      .line { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
+      .how { grid-row: 2; grid-column: 1 / 4; padding-right: 0; white-space: normal; overflow-wrap: anywhere; }
+      .name { padding-left: 10px; }
+      .reason, .open { padding-left: 2px; }
+    }
+  `;
+
+  static properties = {
+    open: { type: Boolean, reflect: true },
+    older: { state: true },
+    all: { state: true },
+    more: { state: true },
+    reading: { state: true },
+    opened: { state: true },
+    sought: { state: true },
+  };
+
+  open = false;
+  /** The older pages read after the newest, oldest last. */
+  older: LaunchRow[] = [];
+  /** `All launches` was pressed: every launch read is shown. */
+  all = false;
+  /** The last page read was a full one, so an older page may hold more. */
+  more = false;
+  /** An older page is being read. */
+  reading = false;
+  /** The launches shown opened, by request id. */
+  opened: ReadonlySet<string> = new Set();
+  /** The launch the address names: its request id, its row once read by its id when it is
+   * not among the rows, and whether that read found none. */
+  sought: { request: string; row: LaunchRow | null; missing: boolean } | null = null;
+  #launches: Feed<Launches> | null = null;
+  #states: Feed<States> | null = null;
+  #stops: Array<() => void> = [];
+  #told = "";
+  /** A read of the sought launch by its id is under way. */
+  #finding = false;
+  /** The launch whose row is to be brought into view once it is drawn. */
+  #scrollTo: string | null = null;
+  #shown = (): void => {
+    if (document.visibilityState !== "visible") return;
+    void this.#launches?.refresh();
+    void this.#states?.refresh();
+  };
+  #addressed = (): void => this.#seek(requestOf(location.hash));
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (gateway()) {
+      this.#tell();
+      return;
+    }
+    const changed = (): void => this.requestUpdate();
+    const launches = new Feed<Launches>(() => api("launcher", "api/launches"), parseLaunches, () => this.#read());
+    const states = new Feed<States>(() => api("launcher", "api/state"), parseStates, changed);
+    this.#launches = launches;
+    this.#states = states;
+    void launches.refresh().then(() => {
+      if (this.#launches !== launches) return;
+      this.#stops.push(subscribe("launcher", "launches", (data) => {
+        if (dropsShown(launches.value, parseLaunches(data))) void launches.refresh();
+        else launches.topic(data);
+      }));
+    });
+    void states.refresh().then(() => {
+      if (this.#states !== states) return;
+      this.#stops.push(subscribe("launcher", "sessions", (data) => states.topic(data)));
+    });
+    document.addEventListener("visibilitychange", this.#shown);
+    addEventListener("hashchange", this.#addressed);
+    this.#addressed();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.#launches?.close();
+    this.#states?.close();
+    this.#launches = null;
+    this.#states = null;
+    for (const stop of this.#stops) stop();
+    this.#stops = [];
+    document.removeEventListener("visibilitychange", this.#shown);
+    removeEventListener("hashchange", this.#addressed);
+    this.#told = "";
+  }
+
+  /** After a read of the newest page: whether an older page may hold more, unless one has
+   * been read already, and the launch the address names looked for. */
+  #read(): void {
+    const value = this.#launches?.value;
+    if (this.older.length === 0 && value?.state === "up") this.more = value.launches.length >= PAGE;
+    this.requestUpdate();
+    const sought = this.sought;
+    if (sought !== null && sought.row === null && !sought.missing) this.#find(sought.request);
+  }
+
+  /** The rows read: the newest page and the older pages after it. */
+  #rows(): LaunchRow[] {
+    const value = this.#launches?.value;
+    return [...(value?.state === "up" ? value.launches : []), ...this.older];
+  }
+
+  #view(): LaunchesView | null {
+    const launches = this.#launches;
+    if (launches === null) return null;
+    const sought = this.sought?.row ?? null;
+    return launchesView(launches, this.#states, new Set(), sought === null ? this.older : [...this.older, sought]);
+  }
+
+  /** Opens the launch an address names and brings it into view. */
+  #seek(request: string | null): void {
+    if (request === null) return;
+    this.#scrollTo = request;
+    this.opened = new Set([...this.opened, request]);
+    if (this.sought?.request === request) return;
+    this.sought = { request, row: null, missing: false };
+    this.#find(request);
+  }
+
+  /** Reads the sought launch by its id when the rows read don't hold it, once the newest
+   * page has been read. */
+  #find(request: string): void {
+    if (this.#finding || this.#launches === null || this.#launches.value === null) return;
+    if (this.#rows().some((row) => row.request_id === request)) return;
+    this.#finding = true;
+    void api("launcher", onePath(request)).then((answer) => {
+      this.#finding = false;
+      if (!this.isConnected) return;
+      const now = this.sought;
+      if (now?.request !== request) {
+        if (now !== null && now.row === null && !now.missing) this.#find(now.request);
+        return;
+      }
+      const value = answer.status === 200 ? parseLaunches(answer.data) : null;
+      if (value?.state !== "up") return;
+      const row = value.launches.find((item) => item.request_id === request) ?? null;
+      this.sought = { request, row, missing: row === null };
+    });
+  }
+
+  async #readOlder(): Promise<void> {
+    const view = this.#view();
+    if (view === null || this.reading) return;
+    this.all = true;
+    if (!this.more) return;
+    const path = olderLaunchesPath(this.#rows());
+    if (path === null) {
+      this.more = false;
+      return;
+    }
+    this.reading = true;
+    const answer = await api("launcher", path);
+    this.reading = false;
+    if (!this.isConnected) return;
+    const page = answer.status === 200 ? parseLaunches(answer.data) : null;
+    if (page?.state !== "up") return;
+    this.older = [...this.older, ...page.launches];
+    this.more = page.launches.length >= PAGE;
+  }
+
+  #toggle(request: string): void {
+    const opened = new Set(this.opened);
+    if (!opened.delete(request)) opened.add(request);
+    this.opened = opened;
+  }
+
+  /** Tells Home the row's line, when it changed. */
+  #tell(): void {
+    const view = gateway() ? null : this.#view();
+    const report = view === null ? null : rowReport(view, this.more, new Date());
+    const said = JSON.stringify(report);
+    if (said === this.#told) return;
+    this.#told = said;
+    this.dispatchEvent(new CustomEvent("moxi-home-row", { detail: report, bubbles: true, composed: true }));
+  }
+
+  protected updated(changed: PropertyValues<this>): void {
+    super.updated(changed);
+    this.#tell();
+    for (const cell of this.renderRoot.querySelectorAll<HTMLElement>(".cell")) {
+      const session = cell.dataset.session ?? "";
+      if (!session || cell.dataset.placed === session) continue;
+      cell.dataset.placed = session;
+      place(cell, "launcher", "state", { session }).catch(() => null);
+    }
+    const request = this.#scrollTo;
+    if (request === null || !this.open) return;
+    const line = [...this.renderRoot.querySelectorAll<HTMLElement>("li[data-request]")]
+      .find((node) => node.dataset.request === request);
+    if (line === undefined) return;
+    this.#scrollTo = null;
+    line.scrollIntoView({ block: "center" });
+    line.querySelector<HTMLElement>("button.line")?.focus({ preventScroll: true });
+  }
+
+  render() {
+    const view = this.#view();
+    if (!this.open || view === null || view.state === "gone" || view.state === "loading") return nothing;
+    if (view.state === "error") {
+      return html`<p class="said problem" data-line="error">The launch log could not be read: ${view.detail}</p>`;
+    }
+    const now = new Date();
+    const kept = new Set(this.sought === null ? [] : [this.sought.request]);
+    const rows = shownLaunches(view, this.all, kept).map((item) => homeLaunch(item, now));
+    const sought = this.sought;
+    const missing = sought?.missing && !view.rows.some((row) => row.request === sought.request) ? sought.request : null;
+    return html`
+      ${view.state === "failed"
+        ? html`<p class="said problem" data-line="failed" title=${view.detail ?? nothing}>Can't reach the launcher's page server.</p>`
+        : nothing}
+      ${rows.length ? html`<ul>${repeat(rows, (row) => row.request, (row) => this.#row(row))}</ul>` : nothing}
+      ${missing === null ? nothing
+        : html`<p class="said" data-line="missing">No launch ${missing} is in the launch log yet.</p>`}
+      ${hasMore(view, this.all, this.more) ? html`<div class="foot"><button type="button" data-act="all"
+        ?disabled=${this.reading} @click=${() => void this.#readOlder()}>All launches</button></div>` : nothing}`;
+  }
+
+  #row(row: HomeLaunch) {
+    const open = this.opened.has(row.request);
+    return html`<li data-request=${row.request} data-address=${addressOf(row.request)} data-open=${String(open)}>
+      <button type="button" class="line" aria-expanded=${open ? "true" : "false"} @click=${() => this.#toggle(row.request)}>
+        <span class="time">${row.time}</span><span class="name">${row.name}</span><span class="how">${row.how}</span><span
+          class=${row.failed ? "word problem" : "word"} data-field="state">${row.word}</span>
+      </button>
+      ${row.failed && row.reason && !open ? html`<p class="reason problem" data-field="reason">${row.reason}</p>` : nothing}
+      ${open ? html`<div class="open">
+        ${row.where ? html`<p data-field="where">${row.where}</p>` : nothing}
+        <p><code data-field="cwd">${row.cwd}</code></p>
+        <p data-field="request">launch ${row.request}</p>
+        ${row.reason ? html`<p class=${row.failed ? "problem" : ""} data-field="reason">${row.reason}</p>` : nothing}
+        ${row.session ? html`<p><span class="cell" data-session=${row.session}></span></p>` : nothing}
+      </div>` : nothing}
+    </li>`;
+  }
+}
+
+if (!customElements.get(TAG)) customElements.define(TAG, LauncherLaunches);
