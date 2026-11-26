@@ -176,9 +176,24 @@ didn't load and what to do:
   the record says an ask-step guard was on: nobody is there to answer it.
 
 With no usable record (none yet, or one it can't read) it refuses all three. Question
-mode's refusal of `AskUserQuestion` before a table holds whatever the record says. Once a
-table has come, even an empty one, only the table decides, and a headless session is
-refused none of this.
+mode's refusal of `AskUserQuestion` before a table holds whatever the record says. A table
+the endpoint made while turns' config didn't read counts as none for these three, until a
+table made from a config that reads comes. Once such a table has come, even an empty one,
+the table decides, except where a guard that is on didn't load: the runner then refuses
+what that guard covers by the same rules and reasons.
+
+A Claude Code run nobody attends (`claude -p`, a scheduled job, an Agent SDK run: Claude
+Code says the session isn't interactive) is guarded too. The runner starts the endpoint
+with `--guards-only`, which loads the guards that are on, sends the table and answers the
+runner's guard questions, and does nothing else: no other module hears of the session, it
+gets no start context, and no caller can find it. With nobody watching, question mode is
+left out, and the removal, no-nested-agents and ask-step guards refuse a call when they
+can't check it in time. Such a run's first call often comes at once, so a call the rules
+above would refuse waits up to 2 s for the endpoint's table before it is refused. A guard
+turned on during the run reaches the next run. An Agent SDK run is guarded only where its
+Claude Code loads user-scope plugins with hooks modules: an SDK that bundles an older
+Claude Code (2.1.211 doesn't) loads none, unless the caller points its `cli_path` at a
+newer one.
 
 ## Settings
 
@@ -295,7 +310,7 @@ the panel.
   the page server reads every session again within 30 s.
 - **Reading.** The list follows the shell's push channel as sessions start, turn and end,
   is read again when the tab is shown, and is redrawn once a minute for its day words.
-  A Claude Code run with no window (headless) spawns no endpoint and is not listed.
+  A Claude Code run with no window (headless) has no caller socket and is not listed.
 
 ### The sessions route
 

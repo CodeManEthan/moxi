@@ -55,6 +55,18 @@
 - The endpoint's first line and each `guards` line carry `guards_ok`, whether turns'
   config read, and `stand_in`, the facts whose stand-ins the runner applies. An
   `/ask/guard` call may carry `transcript_path` at either step.
+- The Claude Code runner (0.3.4) guards headless runs (`claude -p`, scheduled jobs, SDK
+  runs): it spawns the endpoint with `--guards-only`, reads the record, and judges tool
+  calls and permission asks by the table as in an interactive session; turn reports,
+  Stop, ready, after-tool and usage still pass with no trip. A call the pre-table rule
+  would refuse waits up to 2 s for the endpoint's first line; with no table by then, or
+  no endpoint, it is refused. Question mode is never applied there, even from an older
+  endpoint's table.
+- In every session the runner reads `guards_ok` and `stand_in`: a table made while
+  turns' config didn't read keeps the pre-table refusals on, by the record, and a fact
+  `stand_in` names is refused by its cover rule while that table is held. The three
+  refusals now say "turns' guard table, or its ... guard, didn't load", the same text as
+  `guards.seen.STAND_IN_REASONS`, which a test holds equal.
 
 ## 0.2.9 (unreleased)
 
