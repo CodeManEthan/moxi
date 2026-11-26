@@ -2,6 +2,16 @@
 
 ## 0.1.5 (unreleased)
 
+- The read API gains `operator_items()`: what waits on the operator's answer, read with
+  no git and no other process. It gives the open questions and the unruled major
+  decisions as items, each with its project, round, id, text and time, and the open
+  waiting items, rulings not yet shown and logs that can't be read as counts.
+- The `connector` extra, which brings the new `secrets` and `sessions` extras with it,
+  gives the connector's `startup` tool its `questions` section, `Questions and decisions for you`: the counts,
+  the rounds with questions and with decisions, most first, a line when logs couldn't
+  be read, and the newest items, in at most six lines. Every line passes secrets' chat
+  redaction with each local path cut to its last segment; while either can't run the
+  section is off and its status row says why. rounds serves no tool there.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job
