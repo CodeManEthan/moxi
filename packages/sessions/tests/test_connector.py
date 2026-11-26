@@ -63,6 +63,27 @@ def test_the_entry_is_named_for_the_module_and_loads_the_provider():
     assert isinstance(entries[0].load(), api.Provider)
 
 
+def test_the_connector_extra_alone_brings_secrets_and_its_chat_sets():
+    from packaging.requirements import Requirement
+
+    def brought(extra, seen=frozenset()):
+        out = {}
+        for text in metadata.requires("moxi-sessions") or []:
+            req = Requirement(text)
+            if req.marker is None or not req.marker.evaluate({"extra": extra}):
+                continue
+            if req.name == "moxi-sessions":
+                for inner in req.extras - seen:
+                    out.update(brought(inner, seen | {extra}))
+            else:
+                out[req.name] = req.extras
+        return out
+
+    got = brought("connector")
+    assert "moxi-connector" in got
+    assert "personal-data" in got.get("moxi-secrets", set())
+
+
 def test_the_package_imports_nothing_of_the_host():
     for path in PACKAGE.glob("*.py"):
         tree = ast.parse(path.read_text())

@@ -128,9 +128,9 @@ answers, so nothing reaches the chat that its redaction didn't see in that final
 
 ### The read tools
 
-Three modules give read-only tools, each through its own `connector` and `secrets`
-extras (`moxi install memory --with connector,secrets`, and the same for sessions and
-notes):
+Three modules give read-only tools, each through its own `connector` extra
+(`moxi install sessions --with connector`; memory and notes also name their `secrets`
+extra, `moxi install memory --with connector,secrets`, and the same for notes):
 
 | tool | module | what it reaches |
 |---|---|---|

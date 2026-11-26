@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The `connector` extra brings the `secrets` extra with it, so
+  `moxi install sessions --with connector` alone gives `list_sessions` and
+  `read_session` that redact and answer, where before they refused `redaction-off` until
+  secrets was installed too.
 - `moxi sessions read --results` prints each tool result's output under its `Result:`
   line, and `--json` gives each tool result row `output`, `output_cut_chars` and
   `withheld_why`. The output is redacted with the read's redaction before it is cut to its

@@ -702,17 +702,17 @@ zero and no greyed control stands in for it. What is left out, and what each nee
 
 ## In the Claude apps
 
-With its `connector` and `secrets` extras, sessions serves two read-only tools to the
-Claude apps through the connector, Moxi's public MCP host:
+With its `connector` extra, sessions serves two read-only tools to the Claude apps
+through the connector, Moxi's public MCP host:
 
 ```sh
-moxi install sessions --with connector,secrets
+moxi install sessions --with connector
 ```
 
-That installs `moxi-sessions[connector,secrets]`. The `connector` extra brings the host;
-the `secrets` extra brings secrets, whose redaction every tool needs. Install both: while
-secrets is missing, or one of its chat sets can't run, every tool refuses `redaction-off`
-and the `sessions redaction` row of `moxi doctor connector` says why.
+That installs `moxi-sessions[connector]`, which brings the host and, through sessions'
+own `secrets` extra, secrets, whose redaction every tool needs. While secrets is missing,
+or one of its chat sets can't run, every tool refuses `redaction-off` and the
+`sessions redaction` row of `moxi doctor connector` says why.
 
 **`list_sessions`** lists recent sessions, newest change first. Inputs: `harness`
 (`claude`, `codex` or `opencode`), `since` (an age such as `7d` or `12h`, or an ISO 8601
