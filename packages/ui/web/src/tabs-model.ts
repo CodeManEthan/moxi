@@ -1,0 +1,102 @@
+// The parts of `<moxi-ui-tabs>` that need no document: the attributes a tab reads, the
+// events the strip sends, where an arrow key or Home or End moves the focus, which tab
+// holds the strip's tab stop, where the focus goes once a closed tab is gone, which tabs
+// draw the gap before them, a close button's name, and how far the strip scrolls to show
+// a tab.
+
+/** The attributes of `<moxi-ui-tab>` that carry text. One that is unset or blank draws nothing. */
+export const TAB_TEXT_ATTRIBUTES = ["key", "label"] as const;
+/** The attributes of `<moxi-ui-tab>` that are on when present, whatever their value. */
+export const TAB_FLAG_ATTRIBUTES = ["selected", "closable"] as const;
+/** Every attribute a tab reads. */
+export const TAB_ATTRIBUTES: readonly string[] = [...TAB_TEXT_ATTRIBUTES, ...TAB_FLAG_ATTRIBUTES];
+
+/** The event the strip sends for a click, Enter or Space on a tab. */
+export const SELECT_EVENT = "moxi-tab-select";
+/** The event the strip sends for a click on a tab's close button, or Delete on a closable tab. */
+export const CLOSE_EVENT = "moxi-tab-close";
+
+/** The keys that move the focus along the strip. */
+export const MOVE_KEYS = ["ArrowLeft", "ArrowRight", "Home", "End"] as const;
+
+/** A key event's parts the strip reads. */
+export interface KeyLike {
+  key: string;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  repeat?: boolean;
+}
+
+function bare(event: KeyLike): boolean {
+  return !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
+/**
+ * The index the focus moves to from tab `from` of `count` for `event`, or null when the
+ * key moves nothing: a key that is none of the four, one held with a modifier, or a strip
+ * with no tabs. The arrows wrap around the ends; Home is the first tab and End the last.
+ * A `from` outside the strip moves as if from before the first.
+ */
+export function moveTo(event: KeyLike, from: number, count: number): number | null {
+  if (count <= 0 || !bare(event)) return null;
+  const at = from >= 0 && from < count ? from : -1;
+  switch (event.key) {
+    case "ArrowRight": return at < 0 ? 0 : (at + 1) % count;
+    case "ArrowLeft": return at < 0 ? count - 1 : (at - 1 + count) % count;
+    case "Home": return 0;
+    case "End": return count - 1;
+    default: return null;
+  }
+}
+
+/** Whether a key pressed on a tab selects it: Enter or Space alone, not a key held down repeating. */
+export function isSelectKey(event: KeyLike): boolean {
+  return (event.key === "Enter" || event.key === " ") && bare(event) && !event.repeat;
+}
+
+/** Whether a key pressed on a closable tab closes it: Delete alone, not held down repeating. */
+export function isCloseKey(event: KeyLike): boolean {
+  return event.key === "Delete" && bare(event) && !event.repeat;
+}
+
+/** The tab that holds the strip's one tab stop: the first selected, else the first; -1
+ * for a strip with no tabs. */
+export function stopIndex(selected: readonly boolean[]): number {
+  if (selected.length === 0) return -1;
+  const first = selected.indexOf(true);
+  return first < 0 ? 0 : first;
+}
+
+/** Where the focus goes once the tab at `index` is closed and `count` tabs are left: the
+ * tab that took its place, else the new last one; -1 with none left. */
+export function afterClose(index: number, count: number): number {
+  if (count <= 0) return -1;
+  return Math.min(Math.max(index, 0), count - 1);
+}
+
+/** For each tab, whether a gap is drawn before it: the first closable tab that follows a
+ * tab that is not closable, so the closable ones read as a group of their own. */
+export function gapBefore(closable: readonly boolean[]): boolean[] {
+  return closable.map((one, i) => one && i > 0 && !closable[i - 1]);
+}
+
+/** The name of a closable tab's close button, from the tab's own name. */
+export function closeName(name: string): string {
+  const text = name.trim();
+  return text === "" ? "Close" : `Close ${text}`;
+}
+
+/**
+ * The scroll position that shows a tab whole in the strip's scrolling part, moving it as
+ * little as it can: `scroll` as it is when the tab already shows, else so that the tab's
+ * near edge meets the view's edge. A tab wider than the view shows from its start. Every
+ * length is in the same units, the tab's `start` measured from the scrolled content's start.
+ */
+export function scrollToShow(scroll: number, view: number, start: number, width: number): number {
+  const end = start + width;
+  if (start < scroll || width > view) return Math.max(0, start);
+  if (end > scroll + view) return Math.max(0, end - view);
+  return scroll;
+}

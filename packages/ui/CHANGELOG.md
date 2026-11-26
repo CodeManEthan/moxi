@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `/m/ui/client.js` defines `<moxi-ui-tabs>` with its `<moxi-ui-tab>` children, a strip
+  of fixed and closable tabs with an action slot after them and an end slot, the arrow
+  keys with Home and End, and sideways scrolling when the tabs don't fit; it sends
+  `moxi-tab-select` and `moxi-tab-close`. The README's "The strip of tabs" has its
+  attributes and events.
 - The Settings page draws a table a module keeps in a file of its own (the core's
   `CONFIG_TABLES`; the launcher's launch defaults) as one open block after the module's
   other settings and their `More` line: its title (`table_title`), its line

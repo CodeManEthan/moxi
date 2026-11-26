@@ -22,8 +22,9 @@
 // no late answer moves a control under its press.
 //
 // It also defines `<moxi-ui-form>`, the one form renderer, `<moxi-ui-confirm>`, the
-// confirm sheet, `<moxi-ui-row>`, the two-line row of a list, and `<moxi-ui-rail>` with its
-// `<moxi-ui-mark>` cells, a line of step markers, so every page can use them.
+// confirm sheet, `<moxi-ui-row>`, the two-line row of a list, `<moxi-ui-rail>` with its
+// `<moxi-ui-mark>` cells, a line of step markers, and `<moxi-ui-tabs>` with its
+// `<moxi-ui-tab>` children, a strip of tabs, so every page can use them.
 
 import { defineConfirm } from "./confirm.ts";
 import { isConfirmed, mintKey, outcomeOf, pagePath, SIGNED_OUT } from "./confirm-model.ts";
@@ -37,6 +38,7 @@ import { waitedMs } from "./wait-model.ts";
 import { ReadingCount } from "./reading-model.ts";
 import { defineRow } from "./row.ts";
 import { defineRail } from "./rail.ts";
+import { defineTabs } from "./tabs.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
 
@@ -279,12 +281,49 @@ export interface RailMark {
   key: string | null;
 }
 
+/**
+ * `<moxi-ui-tabs>`, a strip of tabs, defined by this script. Each `<moxi-ui-tab>` child is
+ * one tab, in order, its own children its label. It draws what its tabs carry and decides
+ * nothing:
+ *
+ * - a tab's `key` is opaque and comes back in the events; `label`, when set, is its
+ *   accessible name in place of its text. Its flags: `selected` (the page's shown tab,
+ *   drawn with the accent's underline) and `closable` (a close button after the label;
+ *   a closable tab shrinks to `--moxi-tab-min` (96px) before the strip scrolls, and is at
+ *   most `--moxi-tab-max` (220px) wide, its label cut with an ellipsis). A gap is drawn
+ *   before the first closable tab that follows one that isn't.
+ * - the strip's `label` is the tab list's accessible name. Its `action` slot sits just
+ *   after the tabs and its `end` slot at the right end; neither scrolls.
+ * - a click on a tab, or Enter or Space on it, sends `moxi-tab-select`; a click on its close
+ *   button, or Delete on a closable tab, sends `moxi-tab-close`. Both bubble and cross
+ *   shadow roots, with `{key}`. The page sets `selected`, and removes a closed tab.
+ * - the strip is one tab stop, the selected tab or else the first. The arrow keys move the
+ *   focus, wrapping at the ends, and Home and End go to the first and the last; moving
+ *   selects nothing. Once a tab closed with the focus in it is gone, the focus goes to the
+ *   tab in its place, else the new last one.
+ * - the tabs scroll sideways when they don't fit, a wheel over them scrolls them, and the
+ *   strip scrolls to show the selected tab and the tab the focus moves to. It is
+ *   `--moxi-tabs-height` (40px) tall.
+ */
+export interface TabsElement extends HTMLElement {}
+
+/** `<moxi-ui-tab>`, one tab of `<moxi-ui-tabs>`; its attributes are listed there. Its
+ * `focus()` focuses the tab. */
+export interface TabElement extends HTMLElement {}
+
+/** The detail of `moxi-tab-select` and `moxi-tab-close`: the tab's `key`, null when it has none. */
+export interface TabEvent {
+  key: string | null;
+}
+
 declare global {
   interface HTMLElementTagNameMap {
     "moxi-ui-form": FormElement;
     "moxi-ui-row": RowElement;
     "moxi-ui-rail": RailElement;
     "moxi-ui-mark": MarkElement;
+    "moxi-ui-tabs": TabsElement;
+    "moxi-ui-tab": TabElement;
   }
 }
 
@@ -772,6 +811,7 @@ defineForm(installed);
 defineConfirm();
 defineRow();
 defineRail();
+defineTabs();
 push.start();
 if (here.gateway) registerWorker();
 addEventListener("storage", (event) => {

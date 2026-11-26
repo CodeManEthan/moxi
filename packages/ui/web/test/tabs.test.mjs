@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  CLOSE_EVENT, MOVE_KEYS, SELECT_EVENT, TAB_ATTRIBUTES, TAB_FLAG_ATTRIBUTES, TAB_TEXT_ATTRIBUTES,
+  afterClose, closeName, gapBefore, isCloseKey, isSelectKey, moveTo, scrollToShow, stopIndex,
+} from "../src/tabs-model.ts";
+
+const key = (name, extra = {}) => ({ key: name, ...extra });
+
+test("a tab reads two text attributes and two flags, and the strip sends two events", () => {
+  assert.deepEqual([...TAB_TEXT_ATTRIBUTES], ["key", "label"]);
+  assert.deepEqual([...TAB_FLAG_ATTRIBUTES], ["selected", "closable"]);
+  assert.deepEqual(TAB_ATTRIBUTES, [...TAB_TEXT_ATTRIBUTES, ...TAB_FLAG_ATTRIBUTES]);
+  assert.equal(SELECT_EVENT, "moxi-tab-select");
+  assert.equal(CLOSE_EVENT, "moxi-tab-close");
+  assert.deepEqual([...MOVE_KEYS], ["ArrowLeft", "ArrowRight", "Home", "End"]);
+});
+
+test("the arrows move one tab and wrap at the ends", () => {
+  assert.equal(moveTo(key("ArrowRight"), 0, 4), 1);
+  assert.equal(moveTo(key("ArrowRight"), 3, 4), 0);
+  assert.equal(moveTo(key("ArrowLeft"), 2, 4), 1);
+  assert.equal(moveTo(key("ArrowLeft"), 0, 4), 3);
+  assert.equal(moveTo(key("ArrowRight"), 0, 1), 0);
+});
+
+test("Home and End go to the first tab and the last", () => {
+  assert.equal(moveTo(key("Home"), 3, 5), 0);
+  assert.equal(moveTo(key("End"), 0, 5), 4);
+});
+
+test("from outside the strip the arrows start before the first tab", () => {
+  assert.equal(moveTo(key("ArrowRight"), -1, 3), 0);
+  assert.equal(moveTo(key("ArrowLeft"), -1, 3), 2);
+  assert.equal(moveTo(key("ArrowRight"), 7, 3), 0);
+});
+
+test("another key, a key held with a modifier, or no tabs moves nothing", () => {
+  for (const name of ["ArrowUp", "ArrowDown", "Tab", "Enter", " ", "a"]) assert.equal(moveTo(key(name), 1, 3), null, name);
+  for (const mod of ["altKey", "ctrlKey", "metaKey", "shiftKey"]) {
+    assert.equal(moveTo(key("ArrowRight", { [mod]: true }), 1, 3), null, mod);
+  }
+  assert.equal(moveTo(key("End"), 0, 0), null);
+});
+
+test("Enter or Space alone selects; held down or with a modifier, nothing", () => {
+  assert.equal(isSelectKey(key("Enter")), true);
+  assert.equal(isSelectKey(key(" ")), true);
+  assert.equal(isSelectKey(key("Enter", { repeat: true })), false);
+  assert.equal(isSelectKey(key(" ", { shiftKey: true })), false);
+  assert.equal(isSelectKey(key("Enter", { ctrlKey: true })), false);
+  assert.equal(isSelectKey(key("Delete")), false);
+});
+
+test("Delete alone closes; held down, with a modifier, or Backspace, nothing", () => {
+  assert.equal(isCloseKey(key("Delete")), true);
+  assert.equal(isCloseKey(key("Delete", { repeat: true })), false);
+  assert.equal(isCloseKey(key("Delete", { shiftKey: true })), false);
+  assert.equal(isCloseKey(key("Backspace")), false);
+});
+
+test("the tab stop is the first selected tab, else the first, and none with no tabs", () => {
+  assert.equal(stopIndex([false, true, true]), 1);
+  assert.equal(stopIndex([false, false]), 0);
+  assert.equal(stopIndex([]), -1);
+});
+
+test("after a close the focus goes to the tab in its place, else the new last", () => {
+  assert.equal(afterClose(1, 3), 1);
+  assert.equal(afterClose(3, 3), 2);
+  assert.equal(afterClose(0, 0), -1);
+  assert.equal(afterClose(-2, 2), 0);
+});
+
+test("a gap goes before each closable tab that follows one that isn't", () => {
+  assert.deepEqual(gapBefore([false, false, true, true]), [false, false, true, false]);
+  assert.deepEqual(gapBefore([true, true]), [false, false]);
+  assert.deepEqual(gapBefore([false, true, false, true]), [false, true, false, true]);
+  assert.deepEqual(gapBefore([]), []);
+});
+
+test("a close button is named for its tab", () => {
+  assert.equal(closeName("billing-export"), "Close billing-export");
+  assert.equal(closeName("  Compare 2 "), "Close Compare 2");
+  assert.equal(closeName(" "), "Close");
+});
+
+test("the strip scrolls as little as it can to show a tab whole", () => {
+  // A view 300 wide at 100: a tab inside it stays put.
+  assert.equal(scrollToShow(100, 300, 150, 80), 100);
+  // Past the right edge: its end meets the view's end.
+  assert.equal(scrollToShow(100, 300, 380, 80), 160);
+  // Before the left edge: its start meets the view's start.
+  assert.equal(scrollToShow(100, 300, 40, 80), 40);
+  // Wider than the view: shown from its start.
+  assert.equal(scrollToShow(0, 300, 200, 400), 200);
+  // Never before the content's start.
+  assert.equal(scrollToShow(100, 300, -5, 50), 0);
+});

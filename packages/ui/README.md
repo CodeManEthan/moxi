@@ -138,6 +138,46 @@ is a picture for a card, and a vertical one stacks the steps for a phone.
 [docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/rail.md)
 has every attribute, the line's rule, the event, widths and looks.
 
+## The strip of tabs
+
+`<moxi-ui-tabs>` is a strip of tabs: fixed ones, closable ones after them, an action after
+the tabs and a slot at the right end. `/m/ui/client.js` defines it, with its tabs
+`<moxi-ui-tab>`, so a page places it with attributes and bundles nothing. It draws what its
+tabs carry and decides nothing: the page says which tab is selected and removes a tab it
+closes.
+
+```html
+<moxi-ui-tabs label="Usage views">
+  <moxi-ui-tab key="overview" selected>Overview</moxi-ui-tab>
+  <moxi-ui-tab key="prices" label="Prices, one model has no price">Prices ●</moxi-ui-tab>
+  <moxi-ui-tab key="s:6557229d" closable title="billing-export, Nov 26 09:12">billing-export</moxi-ui-tab>
+  <button slot="action" type="button">+ Open…</button>
+  <span slot="end">Claude 38% left</span>
+</moxi-ui-tabs>
+```
+
+- **A tab.** Its children are its label, as text or elements. `key` is opaque and comes
+  back in the events. `label`, when set, is its accessible name in place of its text.
+  `selected` (a flag) draws it in the text colour at weight 600 over the accent's
+  underline. `closable` (a flag) adds a close button named `Close <name>`; a closable tab
+  is at most `--moxi-tab-max` (220px) wide, its label cut with an ellipsis, and shrinks to
+  `--moxi-tab-min` (96px) before the strip scrolls. A gap is drawn before the first
+  closable tab that follows one that isn't. A tab with `hidden` is not drawn, and a child
+  that is no tab and has no slot is not drawn either.
+- **The strip.** `label` is the tab list's accessible name. The `action` slot sits just
+  after the tabs and the `end` slot at the right end; neither scrolls. The strip is
+  `--moxi-tabs-height` (40px) tall, over a line in `--moxi-border`.
+- **Events.** A click on a tab, or Enter or Space on it, sends `moxi-tab-select`; a click
+  on its close button, or Delete on a closable tab, sends `moxi-tab-close`. Each bubbles
+  and crosses shadow roots, with `{key}` (null for a tab with none). A key held down or
+  held with a modifier sends nothing.
+- **Keys.** The strip is one tab stop: the selected tab, else the first. The left and
+  right arrows move the focus along the tabs, wrapping at the ends, and Home and End go to
+  the first and the last; moving the focus selects nothing. Once a tab closed with the
+  focus in it is gone, the focus goes to the tab in its place, else the new last one.
+- **Overflow.** Tabs that don't fit scroll sideways. The strip scrolls to show the selected
+  tab and the tab the focus moves to, and a wheel turned over the tabs scrolls them.
+
 ## Confirmed acts in a page
 
 An act the user should confirm a second time, such as stopping a service, is a confirmed
