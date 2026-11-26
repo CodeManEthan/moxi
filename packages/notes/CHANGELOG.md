@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `search_notes` cuts and folds words as memory's index does, through SQLite's
+  `unicode61` tokenizer with `remove_diacritics 2` and no stemmer, so `cafe` finds
+  `café`, as search_memory does. A path and a text are folded the same way. Where
+  SQLite has no FTS5, a character is folded by its decomposition without its accents.
 - With the secrets release whose credentials set finds `sk-` keys and real URL
   passwords, every judge (the snapshot, the pre-commit and push gates, the clean filter)
   refuses a note holding one. A note already committed with one is refused when it is

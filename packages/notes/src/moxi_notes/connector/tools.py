@@ -75,10 +75,10 @@ DESCRIPTIONS = {
         "and line numbers count the text as shown. " + UNTRUSTED),
     "search_notes": (
         "Find the user's notes by words in their path or text. Each word must match a "
-        "whole word, case ignored, and a note matches only when every word does. Notes "
-        "whose path holds a word come first, then the newest. Each hit gives its path "
-        "for read_note and the first line holding a word, with secrets replaced by "
-        "[REDACTED:...]. " + UNTRUSTED),
+        "whole word, case and Latin accents ignored, and a note matches only when every "
+        "word does. Notes whose path holds a word come first, then the newest. Each hit "
+        "gives its path for read_note and the first line holding a word, with secrets "
+        "replaced by [REDACTED:...]. " + UNTRUSTED),
 }
 
 _STR = {"type": "string"}

@@ -1,9 +1,11 @@
 """`search_notes`: notes found by words in their path and text.
 
-**Words.** The words are cut as memory cuts a query: letters and digits make a word, and
-everything else separates two. Case is ignored. A word matches a whole word only, so
-`note` doesn't match `notes`. A file matches when every word matches its path or its
-text.
+**Words.** The words, a file's path and its text are cut and folded as memory's index
+cuts and folds its rows: SQLite's `unicode61` tokenizer with `remove_diacritics 2`, the
+tokenizer memory names, without its stemmer (`fold`). Letters and digits make a word and
+everything else separates two; case is folded, and so are the diacritics of Latin
+letters, so `cafe` matches `café`. A word matches a whole word only, so `note` doesn't
+match `notes`. A file matches when every word matches its path or its text.
 
 **The walk.** From the root, through `pathrules.walk`: never through a link, never into a
 dot name, `node_modules` or `__pycache__`, and only files a read would read, each opened
@@ -28,6 +30,9 @@ the path.
 from __future__ import annotations
 
 import re
+import sqlite3
+import threading
+import unicodedata
 from dataclasses import dataclass, field
 from time import monotonic
 
@@ -42,24 +47,90 @@ CONFIRM_S = 16.0
 WORDS_MAX = 8
 SHOWN_CHARS = 300
 
-_WORD = re.compile(r"[^\W_]+")
+#: memory's tokenizer (`moxi_memory.index.TOKENIZER`) without its stemmer.
+TOKENIZER = "unicode61 remove_diacritics 2"
+#: What a separator folds to.
+_SEPARATOR = " "
+
+
+class _Folds(dict):
+    """Each character's fold, by its code point, for `str.translate`: the character as
+    `TOKENIZER` folds it inside a word (possibly to nothing), or `_SEPARATOR` for one that
+    separates words. ASCII is known; any other character is asked of SQLite's tokenizer
+    once, the first time a text holds it. Where SQLite has no FTS5 it is folded by its
+    canonical decomposition without combining marks, case folded, and a separator is
+    what memory's query cut takes for one (a space, punctuation, a symbol, a control or
+    format character)."""
+
+    def __init__(self) -> None:
+        super().__init__((c, chr(c).lower() if chr(c).isalnum() else _SEPARATOR)
+                         for c in range(128))
+        self._lock = threading.Lock()
+        self._db: sqlite3.Connection | None = None
+        self._fts = True
+
+    def __missing__(self, code: int) -> str:
+        folded = self._ask(chr(code))
+        self[code] = folded
+        return folded
+
+    def _ask(self, ch: str) -> str:
+        with self._lock:
+            if self._fts and self._db is None:
+                try:
+                    db = sqlite3.connect(":memory:", check_same_thread=False)
+                    db.execute("CREATE VIRTUAL TABLE f USING fts5(x, tokenize = "
+                               f"'{TOKENIZER}')")
+                    db.execute("CREATE VIRTUAL TABLE v USING fts5vocab(f, 'row')")
+                    self._db = db
+                except sqlite3.Error:
+                    self._fts = False
+            if self._db is None:
+                return _fold_alone(ch)
+            try:
+                self._db.execute("DELETE FROM f")
+                self._db.execute("INSERT INTO f (x) VALUES (?)", (f"q{ch}q",))
+                terms = [t for (t,) in self._db.execute("SELECT term FROM v")]
+            except (sqlite3.Error, UnicodeEncodeError):
+                return _SEPARATOR
+        if len(terms) == 1 and len(terms[0]) >= 2:
+            return terms[0][1:-1]
+        return _SEPARATOR
+
+
+def _fold_alone(ch: str) -> str:
+    category = unicodedata.category(ch)
+    if category[0] in "ZPS" or category in ("Cc", "Cf", "Cs"):
+        return _SEPARATOR
+    return "".join(c for c in unicodedata.normalize("NFD", ch)
+                   if not unicodedata.combining(c)).casefold()
+
+
+_FOLDS = _Folds()
+
+
+def fold(text: str) -> str:
+    """`text` cut and folded as `TOKENIZER` does: each word folded, and each separator a
+    space."""
+    return text.translate(_FOLDS)
 
 
 def cut(words: str) -> tuple[str, ...]:
-    """The words of `words`, case folded, each kept once, in order."""
+    """The words of `words`, folded (`fold`), each kept once, in order."""
     seen: dict[str, None] = {}
-    for word in _WORD.findall(words.casefold()):
-        seen.setdefault(word)
+    for word in fold(words).split(_SEPARATOR):
+        if word:
+            seen.setdefault(word)
     return tuple(seen)
 
 
 def patterns(words: tuple[str, ...]) -> tuple[re.Pattern, ...]:
-    """For each word, a pattern that finds it as a whole word in case-folded text."""
-    return tuple(re.compile(r"(?<![^\W_])" + re.escape(w) + r"(?![^\W_])") for w in words)
+    """For each word, a pattern that finds it as a whole word in folded text."""
+    return tuple(re.compile(r"(?<![^ ])" + re.escape(w) + r"(?![^ ])") for w in words)
 
 
-def _all_match(found: tuple[re.Pattern, ...], path_cf: str, text_cf: str) -> bool:
-    return all(p.search(path_cf) or p.search(text_cf) for p in found)
+def _all_match(found: tuple[re.Pattern, ...], path_folded: str, text_folded: str) -> bool:
+    return all(p.search(path_folded) or p.search(text_folded) for p in found)
 
 
 @dataclass
@@ -90,9 +161,9 @@ def search(root_dir: str, words: tuple[str, ...], limit: int, started: float) ->
         except pathrules.Refused:
             continue
         out.files_read += 1
-        path_cf = walked.rel.casefold()
-        if _all_match(found, path_cf, pathrules.decode(data).casefold()):
-            in_path = any(p.search(path_cf) for p in found)
+        path_folded = fold(walked.rel)
+        if _all_match(found, path_folded, fold(pathrules.decode(data))):
+            in_path = any(p.search(path_folded) for p in found)
             candidates.append((not in_path, -walked.st.st_mtime, walked.rel, walked))
     candidates.sort(key=lambda c: c[:3])
     for _, _, rel, walked in candidates:
@@ -112,14 +183,14 @@ def search(root_dir: str, words: tuple[str, ...], limit: int, started: float) ->
         if text == pathrules.UNSCANNED:
             out.unscanned += 1
             continue
-        if not _all_match(found, rel.casefold(), text.casefold()):
+        if not _all_match(found, fold(rel), fold(text)):
             continue
         line = next((ln for ln in text.split("\n")
-                     if any(p.search(ln.casefold()) for p in found)), None)
+                     if any(p.search(fold(ln)) for p in found)), None)
         out.hits.append((rel, walked.st.st_mtime,
                          None if line is None else line[:SHOWN_CHARS]))
     return out
 
 
 __all__ = ["CONFIRM_S", "Found", "SEARCH_CAP_BYTES", "SHOWN_CHARS", "WALK_S",
-           "WORDS_MAX", "cut", "patterns", "search"]
+           "TOKENIZER", "WORDS_MAX", "cut", "fold", "patterns", "search"]

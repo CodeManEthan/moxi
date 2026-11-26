@@ -447,7 +447,8 @@ shown.
 
 **`search_notes`** finds notes by words in their path or text. Inputs: `words` (one to
 eight words of letters or digits, every one of which must match a whole word, case
-ignored) and `limit` (1 to 20, default 10). The walk opens text files of at most 1 MiB,
+ignored and the accents of Latin letters folded as memory's index folds them, so `cafe`
+finds `café`; no other form of a word is found) and `limit` (1 to 20, default 10). The walk opens text files of at most 1 MiB,
 never follows a link, never enters a dot folder, `node_modules` or `__pycache__`, and
 stops 6 seconds after the call began. Notes whose path holds a word come first, then the
 newest. Each candidate is then read again, put through the chat redaction, and kept only
