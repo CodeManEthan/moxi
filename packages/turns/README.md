@@ -195,6 +195,18 @@ Claude Code loads user-scope plugins with hooks modules: an SDK that bundles an 
 Claude Code (2.1.211 doesn't) loads none, unless the caller points its `cli_path` at a
 newer one.
 
+`moxi-turns-ping --guards-only --harness codex` (or `opencode`) judges one tool call with
+no host, for a Codex or OpenCode run nobody watches. It reads the hook's call on stdin
+(Codex's `PreToolUse` fields: `tool_name`, `tool_input`, `agent_id` for a subagent,
+`session_id`, `cwd`), loads the guards that are on in its own process, unwatched as above,
+and prints the answer: for Codex its `PreToolUse` refusal, or the guards' lines as context,
+or nothing when the call runs; for OpenCode one line, `{"deny": reason}` or `{}`. A guard
+that is on but didn't load, or a config that doesn't read, refuses by the stand-ins and
+the record, as the Codex host does. It answers within `--wait-s` seconds (8 by default):
+a call one of those guards covers that it couldn't judge by then is refused, and any
+other runs. It writes the record when what is on changed. turns places no hook that
+runs it.
+
 ## Settings
 
 `moxi config turns` shows every key and its value; `moxi config set turns <key> <value>`

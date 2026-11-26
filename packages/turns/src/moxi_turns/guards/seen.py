@@ -35,7 +35,8 @@ applies its own copy of that rule.
 The record holds no entry's text. It is written whole through a temp file beside it, so a
 reader sees the old record or the new one; when processes write it at once the last write
 wins, and they read one machine's config, so they agree. The Claude endpoint writes it at
-each table and a Codex host at attach and each `ready`, each when its config read.
+each table, a Codex host at attach and each `ready`, and the guards-only ping
+(`guards_ping`) when its facts differ from the record's, each when its config read.
 
 The runner finds the record through `MOXI_TURNS_GUARDS_SEEN`, which a launch names
 (`launch_additions`), else through `guards_seen` in `endpoint.json`, which turns' setup

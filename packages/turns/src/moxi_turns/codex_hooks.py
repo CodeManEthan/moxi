@@ -1,5 +1,8 @@
 """Codex hook flags, their per-launch trust, and the host's ping server.
 
+The ping (``main``) forwards a hook to the host. Run with ``--guards-only`` it has no
+host: it judges one tool call in its own process (``guards_ping``).
+
 Hook commands carry their socket path on the command line because Codex runs them with
 the session's saved environment. SessionStart and UserPromptSubmit return listener text
 through ``moxi_turns.hooks``. Stop uses a two-phase block: the ping flushes the block to
@@ -75,6 +78,7 @@ import os
 import re
 import shlex
 import socket
+import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -650,6 +654,13 @@ def _deny(event: str, reason: str) -> str:
 
 
 def main(argv=None) -> int:
+    """The ping. With `--guards-only` it judges the call itself, with no host
+    (`guards_ping`); else it forwards the hook to the host on `--socket`."""
+    words = sys.argv[1:] if argv is None else list(argv)
+    if "--guards-only" in words:
+        from . import guards_ping
+
+        return guards_ping.main(words)
     parser = argparse.ArgumentParser(prog="moxi-turns-ping", allow_abbrev=False)
     parser.add_argument("event", choices=PING_EVENTS)
     parser.add_argument("--socket", required=True)

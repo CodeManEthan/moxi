@@ -67,6 +67,16 @@
   `stand_in` names is refused by its cover rule while that table is held. The three
   refusals now say "turns' guard table, or its ... guard, didn't load", the same text as
   `guards.seen.STAND_IN_REASONS`, which a test holds equal.
+- `moxi-turns-ping --guards-only --harness codex|opencode` judges one tool call in its
+  own process, with no host: it reads the call on stdin in Codex's `PreToolUse` fields,
+  loads the guards that are on unwatched (question mode left out, the removal,
+  no-nested-agents and ask-step entries at `on_error = "deny"`, the stand-ins where a
+  guard or turns' config didn't load), and prints Codex's `PreToolUse` answer or, for
+  OpenCode, one line, `{"deny": reason}` or `{}`. Within `--wait-s` (8 s by default) it
+  answers; past it, a call an entry at `on_error = "deny"` covers (with no table yet, a
+  stand-in by the record) is refused, and any other runs. Judges are bounded below that
+  wall. It writes the record when its facts differ from the record's. turns places no
+  hook that runs it (`moxi_turns.guards_ping`).
 
 ## 0.2.9 (unreleased)
 
