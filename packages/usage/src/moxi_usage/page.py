@@ -198,11 +198,20 @@ PERIOD_ROW = {"period": _MAYBE, "model": _MAYBE, **ROW_SUMS}
 DAILY = _report(PERIOD_ROW, by=_TEXT)
 COST = _report(PERIOD_ROW)
 
+#: What a cold resume of a session would pay to write its context to the cache again:
+#: `dollars` is the context's tokens at the cache-write price of `model`, the model of the
+#: session's newest request, at that request's time; `write` is `1h` when the 1-hour part
+#: of the main file's cache writes is more than half of them, else `5m`, and names the
+#: price used. `dollars` is null when that price is unknown, and `reason` says why.
+RESUME = lb.Out("table", items={"dollars": _MAYBE_FLOAT, "write": _TEXT, "model": _MAYBE,
+                                "reason": _MAYBE})
 #: How full a session's context was at its newest request: `tokens` is the whole prompt
 #: of the newest claimed request of the session's main file, `window` the one it ran
-#: against (the harness's own, else the model table's, else null). The whole value is
-#: null when the session has no such request or its prompt size is unknown.
-CONTEXT = lb.Out("table", nullable=True, items={"tokens": _INT, "window": _MAYBE_INT})
+#: against (the harness's own, else the model table's, else null), and `resume` what
+#: resuming it cold would pay. The whole value is null when the session has no such
+#: request or its prompt size is unknown.
+CONTEXT = lb.Out("table", nullable=True, items={"tokens": _INT, "window": _MAYBE_INT,
+                                                "resume": RESUME})
 
 #: What names one session, wherever an answer names one. `harness` and `session_id` are
 #: the index's, for the page's addresses and requests; a session is shown by `name`,
@@ -751,7 +760,7 @@ __all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "FIND_MAX_CHARS",
            "OPENED_WINDOW", "OVERRIDE", "PACE", "PAGE", "PERIODS", "PERIODS_MAX",
            "PER_PERCENT", "READINGS",
            "PERIOD_ROW", "PRICES", "PROJECTS", "PROJECT_ROW", "PROVENANCE", "RATE",
-           "REQUESTS", "REQUEST_ROW", "RESTART_POINT", "ROW_SUMS", "SAVING", "SESSION", "SESSIONS",
+           "REQUESTS", "REQUEST_ROW", "RESTART_POINT", "RESUME", "ROW_SUMS", "SAVING", "SESSION", "SESSIONS",
            "SESSION_REF", "SESSION_ROW", "SESSION_SORTS",
            "SPLIT", "SUMMARY", "STATUS", "SUMS", "TERM", "TERMS", "TERMS_ROW", "TOP_DEFAULT", "TOP_MAX",
            "USED_MAX", "WINDOW"]

@@ -3,8 +3,9 @@
 **Reads.** Each read is a plain `def`, run on one of the page server's worker threads,
 and thin over `moxi_usage.api`: it calls `limits()` or `report()`, takes `as_dict()`, and
 cuts the answer to its route's declared shape. It runs no SQL of its own; a session's
-context comes from `moxi_usage.reports.session_contexts`, one read per session sent (per
-session of the range when `/api/sessions` sorts by context), and
+context and what resuming it would cost come from `moxi_usage.reports.session_contexts`,
+one read per session sent (per session of the range when `/api/sessions` sorts by
+context), and
 one opened window from `moxi_usage.limits.window`, which writes nothing. The restart
 point is `threshold()`'s first mark for a model's main sessions.
 
@@ -382,15 +383,22 @@ def _sorted(rows: list[dict[str, Any]], sort: str, order: str) -> list[dict[str,
     return have + [row for row in rows if _sort_value(row, sort) is None]
 
 
+def _resume(found: Any) -> dict[str, Any]:
+    out = found.as_dict()
+    return {"dollars": _num(out["dollars"]), "write": str(out["write"]),
+            "model": _str(out["model"]), "reason": _str(out["reason"])}
+
+
 def _context(found: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if found is None or _int(found.get("tokens")) is None:
         return None
-    return {"tokens": _int(found["tokens"]), "window": _int(found.get("window"))}
+    return {"tokens": _int(found["tokens"]), "window": _int(found.get("window")),
+            "resume": _resume(found["resume"])}
 
 
 def _contexts(keys: list[tuple[str | None, str]]) -> dict[tuple[str | None, str], Any]:
     try:
-        return reports.session_contexts(keys)
+        return reports.session_contexts(keys, resume=True)
     except _OWN_WORDS as exc:
         raise lb.Refused(str(exc)) from None
 

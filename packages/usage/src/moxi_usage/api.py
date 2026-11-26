@@ -8,8 +8,9 @@ usage with `interface=2`, so an older usage refuses it and does not answer witho
 Interface 3 is interface 2 plus the stop, marked below: the names of its two stamps,
 `cost_multiple`, and `threshold` at a multiple `<k>x`. A caller that stamps a stop loads
 usage with `interface=3`. Interface 5 is interface 3 plus the reads usage's page makes of
-a window and a session, marked below: `readings`, `per_percent` and `periods`; usage
-offers no interface 4. A caller that reads one loads usage with `interface=5`.
+a window and a session, marked below: `readings`, `per_percent`, `periods` and
+`session_resume`; usage offers no interface 4. A caller that reads one loads usage with
+`interface=5`.
 
 Model facts (`moxi_usage.models`):
 
@@ -128,6 +129,15 @@ Reports (`moxi_usage.reports`):
   The last kind, `status`, is the index itself: one row per lane with its state, files,
   excluded, held and duplicate counts, and the last pass and schema version in `total`;
   it takes only `harness`.
+* Under interface 5, `session_resume(session, *, harness=None, env=None)`: what a cold
+  resume of a session would pay to write its context to the cache again, as `Resume`:
+  the context's tokens (the whole prompt of the newest request of the session's main
+  file) at the cache-write price of that request's model, at its time and in its tier.
+  `write` is `1h`, the 1-hour price, when the 1-hour part of the main file's cache
+  writes is more than half of them, else `5m`; `dollars` is None with a `reason` when
+  the model has no such price. It reads the index as it is, with no pass. `harness`
+  None finds the one harness that holds the session. None when the index holds no
+  context for the session.
 
 `UNKNOWN` is sessions' sentinel: a fact the table does not know. It is neither None nor
 0, and refuses to be read as true or false, so an unknown price never turns into $0.
@@ -148,7 +158,8 @@ _HOMES: dict[str, str] = {
                      "ModelFacts", "Provenance", "Table", "STEPS"), "models"),
     **dict.fromkeys(("limits", "Limits", "Row", "Pull", "readings", "Readings", "Pace"),
                     "limits"),
-    **dict.fromkeys(("report", "Report", "ReportError", "KINDS"), "reports"),
+    **dict.fromkeys(("report", "Report", "ReportError", "KINDS", "session_resume", "Resume"),
+                    "reports"),
     **dict.fromkeys(("context", "Context"), "context"),
     **dict.fromkeys(("per_percent", "PerPercent", "periods", "Periods"), "spend"),
     **dict.fromkeys(("restart_point", "RestartPoint"), "measure"),

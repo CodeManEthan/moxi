@@ -4,8 +4,8 @@
 #: folder, `saving` on a `terms` total and `opened` on a limits row. Interface 3 is 2 plus
 #: the stop: its stamps' names, `cost_multiple` and `threshold` at a multiple `<k>x`.
 #: Interface 5 is 3 plus the page's reads of a window and a session: `readings`,
-#: `per_percent` and `periods`; usage offers no interface 4. A caller that needs any of
-#: those asks for 2, 3 or 5; one written against 1 still loads.
+#: `per_percent`, `periods` and `session_resume`; usage offers no interface 4. A caller
+#: that needs any of those asks for 2, 3 or 5; one written against 1 still loads.
 INTERFACES = frozenset({1, 2, 3, 5})
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"

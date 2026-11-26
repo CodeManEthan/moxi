@@ -13,6 +13,7 @@ import pytest
 
 from moxi_usage import api, limits, models, readings, spend, store
 from moxi_usage.readings import Reading
+from moxi_usage.settings import Override
 
 from test_page import (T0, ask, fresh_handlers, get, many, names, ref, refs_of,  # noqa: F401
                        refused, served, turns, windows)
@@ -587,3 +588,100 @@ def test_periods_are_refused_with_no_start_or_a_count_out_of_range(stepped, cloc
 def test_a_window_with_no_start_has_no_periods(clock):
     put(five(0, 600))
     assert "when it opened is unknown" in refused("/api/periods", **CODEX)
+
+
+# --- what resuming a session costs ------------------------------------------------------------
+
+#: The day of the resume tests' requests, and a price period that holds its noon.
+NOON = at("2026-10-01T12:00")
+DEARER = Override(id="m-a", prices={"input": 3.0, "output": 15.0, "cache_write_1h": 9.0},
+                  start=NOON - HOUR, end=NOON + HOUR, number=1)
+
+
+@pytest.fixture
+def resumes(monkeypatch):
+    """Claude sessions whose main files wrote mostly at the 1-hour price, half at each,
+    above a tier's bound, inside a dated price, with a model priced without cache writes
+    and with one the table does not know; the first has a subagent that wrote at 5
+    minutes only."""
+    monkeypatch.setattr(models, "table", lambda *a, **k: table(DEARER))
+    t = NOON + 3 * HOUR
+    conn = store.open_index()
+    try:
+        source(conn, "/p/hour.jsonl", [
+            request("h1", t, input_tokens=20_000, cache_write=1000, cache_write_1h=600),
+            request("h2", t + 60, input_tokens=100_000)], session_id="hour")
+        source(conn, "/p/hour/subagents/agent-a.jsonl", [
+            request("ha", t + 30, input_tokens=9_000, cache_write=50_000)],
+            session_id="hour", kind="subagent", agent_id="a")
+        source(conn, "/p/five.jsonl", [
+            request("f1", t, input_tokens=40_000, cache_write=1000, cache_write_1h=500)],
+            session_id="five")
+        source(conn, "/p/big.jsonl", [request("b1", t, input_tokens=250_000)],
+               session_id="big")
+        source(conn, "/p/dated.jsonl", [
+            request("d1", NOON, input_tokens=100_000, cache_write=10, cache_write_1h=10)],
+            session_id="dated")
+        source(conn, "/p/half.jsonl", [request("p1", t, model="half", input_tokens=1000)],
+               session_id="half")
+        source(conn, "/p/odd.jsonl", [request("o1", t, model="mystery-9", input_tokens=10)],
+               session_id="odd")
+    finally:
+        conn.close()
+
+
+def resume_of(session):
+    return get("/api/session", session=session, harness="claude")["context"]["resume"]
+
+
+def test_resume_is_the_context_at_the_one_hour_write_price_when_most_writes_were(resumes):
+    # the main file wrote 600 of 1000 at the hour: 100,000 tokens at m-a's $6 a million;
+    # the subagent's 5-minute writes are not the main agent's
+    assert resume_of("hour") == {"dollars": 0.6, "write": "1h", "model": "m-a",
+                                 "reason": None}
+
+
+def test_resume_is_at_the_five_minute_price_at_half_or_with_no_writes(resumes):
+    # half at each is not more than half: 40,000 at $3.75
+    assert resume_of("five") == {"dollars": 0.15, "write": "5m", "model": "m-a",
+                                 "reason": None}
+    # above 200,000 the tier's write price, its input price times the provider's: $7.50
+    assert resume_of("big")["dollars"] == pytest.approx(1.875)
+    assert resume_of("big")["write"] == "5m"
+
+
+def test_resume_takes_the_price_at_the_newest_requests_time(resumes):
+    assert resume_of("dated") == {"dollars": 0.9, "write": "1h", "model": "m-a",
+                                  "reason": None}
+
+
+def test_resume_with_no_write_price_has_no_dollars_and_says_why(resumes):
+    assert resume_of("half") == {
+        "dollars": None, "write": "5m", "model": "half",
+        "reason": "the model table has no 5-minute cache-write price for half"}
+    assert resume_of("odd") == {
+        "dollars": None, "write": "5m", "model": "mystery-9",
+        "reason": "the model table does not know mystery-9"}
+
+
+def test_resume_rides_on_every_sessions_row(resumes):
+    rows = get("/api/sessions", utc="true")["rows"]
+    found = {row["session_id"]: row["context"]["resume"]["dollars"] for row in rows}
+    assert found == pytest.approx({"hour": 0.6, "five": 0.15, "big": 1.875, "dated": 0.9,
+                                   "half": None, "odd": None})
+
+
+def test_the_api_answers_the_resume_the_routes_carry(resumes):
+    for session in ("hour", "five", "half", "odd"):
+        found = api.session_resume(session, harness="claude")
+        assert isinstance(found, api.Resume)
+        assert found.as_dict() == resume_of(session)
+    # with no harness, the one that holds the session
+    assert api.session_resume("hour") == api.session_resume("hour", harness="claude")
+    assert api.session_resume("hour", harness="codex") is None
+    assert api.session_resume("nobody") is None
+
+
+def test_no_index_has_no_resume_and_makes_none():
+    assert api.session_resume("hour") is None
+    assert not store.index_path().exists()
