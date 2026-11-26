@@ -319,3 +319,42 @@ def test_private_names_repr_carries_no_entry(names_config):
     pn = private_names()
     assert pn.author_name == "Alexa Quill"
     assert "quill" not in repr(pn).lower()
+
+
+# -- the fingerprint ------------------------------------------------------------------------
+
+def test_the_fingerprint_follows_what_the_scan_reads():
+    base = PrivateNames(words=["quillfeather", "inkwell"], emails=["a@example.test"])
+    fp = names_mod.names_fingerprint(base)
+    assert len(fp) == 64 and int(fp, 16) >= 0
+    # Order, repeats, empties and spacing the scan doesn't read leave it as it is.
+    same = PrivateNames(words=["  inkwell ", "quillfeather", "-_", "inkwell"],
+                        emails=["a@example.test"], author_name="Alexa Quill")
+    assert names_mod.names_fingerprint(same) == fp
+    # A word added, moved to another list, or allowed changes it.
+    for other in (PrivateNames(words=["quillfeather", "inkwell", "nib"],
+                               emails=["a@example.test"]),
+                  PrivateNames(words=["quillfeather"], anywhere=["inkwell"],
+                               emails=["a@example.test"]),
+                  PrivateNames(words=["quillfeather", "inkwell"],
+                               emails=["a@example.test"], allowed=["inkwell.dev"])):
+        assert names_mod.names_fingerprint(other) != fp
+
+
+def test_the_fingerprint_holds_no_name_and_reads_the_config(names_config):
+    names_config(words=["quillfeather"], allowed=["quillfeather-public"])
+    from moxi_secrets import names_fingerprint
+
+    fp = names_fingerprint()
+    assert fp == names_mod.names_fingerprint(private_names())
+    assert "quill" not in fp
+    names_config(words=["quillfeather", "inkwell"], allowed=["quillfeather-public"])
+    assert names_fingerprint() != fp
+    names_config(raw='[private_names\nwords = ["quillfeather"]\n')
+    with pytest.raises(SetUnavailable):
+        names_fingerprint()
+
+
+def test_the_fingerprint_takes_any_decoded_text():
+    raw = b"quill\xfffeather".decode("utf-8", "surrogateescape")
+    assert len(names_mod.names_fingerprint(PrivateNames(words=[raw]))) == 64

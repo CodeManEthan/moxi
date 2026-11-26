@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (unreleased)
 
+- `names_fingerprint(names=None)`: a sha256 hex digest over the four private-names lists
+  (words, anywhere, emails, allowed), each entry normalised as the scan reads it, empties
+  and repeats left out, each list sorted. It holds no name. A caller that keeps it can
+  tell the list changed since it last scanned; moxi publishing uses it to run a
+  whole-tree scan at the next push. It raises `SetUnavailable` when the list will not
+  load.
 - credentials gains `sk-api-key`: `sk-` and 16 or more letters, digits, `_` or `-`,
   anywhere in text, with entropy above 2.5. It finds short keys, hex keys and
   OpenRouter's `sk-or-v1-` that no vendor rule knows. OpenSSH's `sk-ecdsa-...` and
