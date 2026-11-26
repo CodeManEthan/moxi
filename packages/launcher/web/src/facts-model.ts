@@ -23,7 +23,7 @@
 import type { Catalog, Preset, Presets } from "./panel.ts";
 import { fieldsFor } from "./panel.ts";
 import type { PanelField, Word } from "./options-model.ts";
-import { projectPreset, presetSets } from "./preset-model.ts";
+import { presetSets } from "./preset-model.ts";
 import type { Last } from "./fill-model.ts";
 import { lastWhen } from "./fill-model.ts";
 import type { Named } from "./name-model.ts";
@@ -242,6 +242,15 @@ export function presetWords(preset: Preset, catalog: Catalog): Word[] {
     }
   }
   return words;
+}
+
+/** A project's own preset, as the `Launch` line names it: the one named like the project's
+ * key, else the first by name whose `project` is the key; null when none is. */
+export function projectPreset(presets: readonly Preset[], key: string): Preset | null {
+  const mine = presets.filter((preset) => preset.kind === "project"
+    && preset.values.some((row) => row.name === "project" && row.value === key))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return mine.find((preset) => preset.name === key) ?? mine[0] ?? null;
 }
 
 /** The `Launch` line's preset clause: `preset claude · sonnet · medium, in your terminal`,
