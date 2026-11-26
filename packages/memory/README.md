@@ -165,9 +165,10 @@ index.
 its folder raised waits on that folder, recorded in memory's state store. Every later
 walk reads it again from its start, whether or not the file changed, once the folder
 lists again, so a session a rebuild kept without reading it gets its rows written again
-with their writer. A source stops waiting when a read reaches its end, or when its
-folder answers and the file is gone. One that exists and keeps failing waits on, and
-`moxi doctor memory`'s `index` row counts the sessions waiting. A compressed Codex
+with their writer. A source stops waiting when a read reaches its end, when its
+folder answers and the file is gone, or at the first walk after its harness leaves
+config `harnesses`, which no walk reads again. One that exists and keeps failing waits
+on, and `moxi doctor memory`'s `index` row counts the sessions waiting. A compressed Codex
 rollout never waits: sessions can't read it, at a walk or at a rebuild.
 
 `--relabel` also derives each session's project
