@@ -97,7 +97,7 @@ def test_only_sessions_inside_the_root_are_exported_whatever_the_label(world):
     in_tree = session(world["wt"], "work in a worktree")
     nested = session(world["inner"], "work in the nested repo")
     run()
-    done = export.export(world["a"], to=world["out"])
+    done = export.export(world["a"], to=world["out"], push=False)
     assert done.ok and done.sessions == 2 and done.nested == 1
     assert files_in(world["out"]) == sorted([f"{mine.session_id}.jsonl",
                                              f"{in_tree.session_id}.jsonl"])
@@ -112,7 +112,7 @@ def test_a_worktree_session_stays_in_once_its_worktree_is_gone(world):
     t = session(world["wt"], "worktree work")
     run()
     shutil.rmtree(world["wt"])
-    done = export.export(world["a"], to=world["out"])
+    done = export.export(world["a"], to=world["out"], push=False)
     assert files_in(world["out"]) == [f"{t.session_id}.jsonl"] and done.sessions == 1
 
 
@@ -126,10 +126,10 @@ def test_the_nearest_root_of_export_dirs_takes_a_nested_projects_sessions(world)
     outer = session(world["a"], "outer work")
     inner = session(sub, "inner work")
     run()
-    done = export.export(world["a"])
+    done = export.export(world["a"], push=False)
     assert done.ok and done.to == str(world["out"]) and done.nested == 1
     assert files_in(world["out"]) == [f"{outer.session_id}.jsonl"]
-    done = export.export(sub)
+    done = export.export(sub, push=False)
     assert done.ok and files_in(inner_out) == [f"{inner.session_id}.jsonl"]
 
 
@@ -138,11 +138,11 @@ def test_a_session_with_no_folder_recorded_is_left_out_and_counted(world):
     run()
     with state.connect() as sc:
         sc.execute("UPDATE sessions SET cwd = NULL, main_cwd = NULL")
-    done = export.export(world["a"], to=world["out"])
+    done = export.export(world["a"], to=world["out"], push=False)
     assert done.ok and done.sessions == 0 and done.no_cwd == 1
     assert any("1 with no folder recorded" in line for line in done.lines)
     run("rebuild")
-    done = export.export(world["a"], to=world["out"])
+    done = export.export(world["a"], to=world["out"], push=False)
     assert done.sessions == 1 and files_in(world["out"]) == [f"{t.session_id}.jsonl"]
 
 
@@ -151,7 +151,7 @@ def test_a_scratch_launch_is_left_out(world):
     run()
     with state.connect() as sc:
         sc.execute("UPDATE sessions SET kind = ?", (table.SCRATCH,))
-    done = export.export(world["a"], to=world["out"])
+    done = export.export(world["a"], to=world["out"], push=False)
     assert done.sessions == 0 and done.scratch == 1
     assert t.session_id
 
@@ -159,7 +159,7 @@ def test_a_scratch_launch_is_left_out(world):
 def test_the_files_hold_the_rows_and_never_the_roots_path(world):
     t = session(world["a"], "a prompt about widgets")
     run()
-    done = export.export(world["a"], to=world["out"])
+    done = export.export(world["a"], to=world["out"], push=False)
     assert done.root_name == "api"
     got = lines_of(world["out"] / "sessions" / f"{t.session_id}.jsonl")
     assert {line["tier"] for line in got} == {1}
@@ -181,20 +181,20 @@ def test_only_what_changed_is_rewritten_and_a_session_that_left_is_removed(world
     first = session(world["a"], "first")
     second = session(world["a"], "second")
     run()
-    assert export.export(world["a"], to=world["out"]).written == 2
+    assert export.export(world["a"], to=world["out"], push=False).written == 2
     stamp = os.stat(world["out"] / "sessions" / f"{first.session_id}.jsonl").st_mtime_ns
-    again = export.export(world["a"], to=world["out"])
+    again = export.export(world["a"], to=world["out"], push=False)
     assert (again.written, again.removed) == (0, 0)
     second.user("more on the second")
     second.flush()
     run()
-    again = export.export(world["a"], to=world["out"])
+    again = export.export(world["a"], to=world["out"], push=False)
     assert (again.written, again.removed) == (1, 0)
     assert os.stat(world["out"] / "sessions"
                    / f"{first.session_id}.jsonl").st_mtime_ns == stamp
     os.remove(second.path)
     run("rebuild")
-    again = export.export(world["a"], to=world["out"])
+    again = export.export(world["a"], to=world["out"], push=False)
     assert (again.sessions, again.removed) == (1, 1)
     assert files_in(world["out"]) == [f"{first.session_id}.jsonl"]
 
@@ -203,7 +203,7 @@ def test_a_hit_is_redacted_in_the_file_and_counted(world):
     names("acmecorp")
     t = session(world["a"], "the acmecorp deal is on")
     run()
-    done = export.export(world["a"], to=world["out"])
+    done = export.export(world["a"], to=world["out"], push=False)
     assert done.ok and done.redactions >= 1
     body = (world["out"] / "sessions" / f"{t.session_id}.jsonl").read_text()
     assert "acmecorp" not in body and "[REDACTED:" in body
@@ -214,7 +214,7 @@ def test_the_root_folder_name_goes_through_the_filter(world):
     names("acmecorp")
     session(secret_root, "plain work")
     run()
-    done = export.export(secret_root, to=world["out"])
+    done = export.export(secret_root, to=world["out"], push=False)
     assert done.ok and "acmecorp" not in done.root_name
     assert "acmecorp" not in (world["out"] / export.MANIFEST).read_text()
     assert not any("acmecorp" in line for line in done.lines)
@@ -229,7 +229,7 @@ def test_a_set_that_cant_run_stops_the_export_before_anything_is_written(world,
         raise moxi_secrets.SetUnavailable("private_names.words can't be read")
 
     monkeypatch.setattr(rows, "redact", broken)
-    done = export.export(world["a"], to=world["out"])
+    done = export.export(world["a"], to=world["out"], push=False)
     assert not done.ok and "nothing was written" in done.refused
     assert list(world["out"].iterdir()) == []
 
@@ -247,7 +247,7 @@ def test_a_set_that_fails_mid_export_writes_nothing(world, monkeypatch):
         return real(text, sets)
 
     monkeypatch.setattr(rows, "redact", fails_later)
-    done = export.export(world["a"], to=world["out"])
+    done = export.export(world["a"], to=world["out"], push=False)
     assert not done.ok and list(world["out"].iterdir()) == []
 
 
@@ -256,11 +256,11 @@ def test_refusals_name_what_to_do(world, tmp_path):
     run()
     done = export.export(world["a"])
     assert not done.ok and "export.dirs" in done.refused
-    done = export.export(world["a"], to=tmp_path / "missing")
+    done = export.export(world["a"], to=tmp_path / "missing", push=False)
     assert not done.ok and "clone" in done.refused
     plain = tmp_path / "plain"
     plain.mkdir()
-    done = export.export(None, to=world["out"], cwd=plain)
+    done = export.export(None, to=world["out"], cwd=plain, push=False)
     assert not done.ok and "--root" in done.refused
 
 
@@ -284,8 +284,80 @@ def test_the_root_defaults_to_the_git_work_tree_and_a_worktree_stands_for_its_ma
 def test_the_cli_prints_the_lines_and_exits_with_the_code(world, capsys):
     session(world["a"], "work")
     run()
-    assert main(["export", "--root", str(world["a"]), "--to", str(world["out"])]) == 0
+    assert main(["export", "--root", str(world["a"]), "--to", str(world["out"]),
+                 "--no-push"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("memory export: api to ")
     assert main(["export", "--root", str(world["a"])]) == 1
     assert "refused" in capsys.readouterr().out
+
+
+# -- the commit and push -----------------------------------------------------------------
+
+def git(*args, cwd=None):
+    import subprocess
+
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                          text=True).stdout
+
+
+@pytest.fixture
+def clone(tmp_path):
+    """A clone of an empty bare repo, the export folder a user keeps."""
+    remote = tmp_path / "remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(remote))
+    folder = tmp_path / "clone"
+    git("clone", "-q", str(remote), str(folder))
+    git("-C", str(folder), "checkout", "-q", "-b", "main")
+    return folder, remote
+
+
+def test_an_export_commits_and_pushes_through_repos_committer(world, clone):
+    from moxi_memory import api
+
+    folder, remote = clone
+    assert links.repo().ready
+    t = session(world["a"], "work to push")
+    run()
+    done = api.export(world["a"], to=folder)
+    assert done.ok and done.commit.startswith("repo: memory/export committed")
+    assert "pushed main" in done.commit and done.lines[-1] == done.commit
+    pushed = git("--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main")
+    assert pushed.split() == ["export.json", f"sessions/{t.session_id}.jsonl"]
+    assert "memory: export of api" in git("--git-dir", str(remote), "log", "-1",
+                                          "--format=%s", "main")
+    again = api.export(world["a"], to=folder)
+    assert again.ok and "nothing to commit" in again.commit
+
+
+def test_no_push_writes_the_files_and_commits_nothing(world, clone):
+    folder, remote = clone
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"], to=folder, push=False)
+    assert done.ok and done.commit is None and (folder / export.MANIFEST).is_file()
+    assert git("-C", str(folder), "status", "--porcelain").strip()
+    assert main(["export", "--root", str(world["a"]), "--to", str(folder),
+                 "--no-push"]) == 0
+
+
+def test_a_folder_that_is_no_clones_top_is_refused_when_pushing(world, clone):
+    folder, _ = clone
+    inside = folder / "deeper"
+    inside.mkdir()
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"], to=inside)
+    assert not done.ok and "top of a git clone" in done.refused
+    assert export.export(world["a"], to=inside, push=False).ok
+
+
+def test_without_repo_the_export_writes_and_says_to_commit(world, monkeypatch):
+    monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
+                                                          reason="repo is not installed"))
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"], to=world["out"])
+    assert done.ok and done.commit is None
+    assert done.lines[-1] == (f"memory export: not committed: {export.REPO_INSTALL} turns "
+                              f"it on; commit and push {world['out']} yourself")

@@ -5,7 +5,7 @@
     moxi memory ingest [--all]
     moxi memory reindex [--relabel]
     moxi memory status [--json]
-    moxi memory export [--root DIR] [--to DIR]
+    moxi memory export [--root DIR] [--to DIR] [--no-push]
     moxi memory subconscious list [--session ID] [--json]
     moxi memory subconscious recall TOPIC [--json]
     moxi memory subconscious discard RECALL_ID
@@ -35,8 +35,9 @@ what still leaves. `--relabel` derives each session's project label again where 
 folder still exists.
 
 `export` writes one project's past sessions, redacted again, to the project's export
-folder (`moxi_memory.export`): every line it prints, then exit 0, or 1 when it was
-refused.
+folder (`moxi_memory.export`), then commits and pushes it through repo's committer
+when repo is installed (`--no-push` writes the files only): every line it prints, then
+exit 0, or 1 when it was refused or its commit or push failed.
 
 `subconscious` holds the subconscious's verbs (`moxi_memory.recall_cli`).
 
@@ -395,7 +396,7 @@ def _status(args, out, prog: str) -> int:
 def _export(args, out, prog: str) -> int:
     from . import export
 
-    done = export.export(args.root, to=args.to)
+    done = export.export(args.root, to=args.to, push=not args.no_push)
     for line in done.lines:
         print(line, file=out)
     return done.code
@@ -475,6 +476,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                         "this runs in)")
     p.add_argument("--to", metavar="DIR",
                    help="the export folder (default: the root's in config export.dirs)")
+    p.add_argument("--no-push", action="store_true",
+                   help="write the files only; commit and push nothing")
 
     from . import recall_cli
 

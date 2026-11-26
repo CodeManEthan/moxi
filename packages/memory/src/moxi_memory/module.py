@@ -4,7 +4,7 @@ memory keeps a stemmed keyword index of every harness's session transcripts, rea
 each harness keeps them. Its verb is `moxi memory` and its library is
 `moxi_memory.api`. Through turns it gives every session one start line, two lists of
 recent sessions and a short reminder at each prompt, and starts its ingest child as
-sessions run. comms and the launcher are optional links.
+sessions run. comms, the launcher, notes and repo are optional links.
 """
 
 ANNOUNCES = 1
@@ -26,6 +26,8 @@ OPTIONAL = {
                  "each hit redacted for a chat.",
     "notes": "The notes a recall of the subconscious reads beside past sessions: the "
              "session's notes directory, or the notes root.",
+    "repo": "The commit and push of a project's export (moxi memory export) through "
+            "repo's committer; without it the export writes its files for you to commit.",
     "secrets": "secrets' personal-data set, by name. secrets is already one of memory's "
                "dependencies and the connector extra brings the set's validators, so "
                "search_memory redacts with every chat set without this extra.",

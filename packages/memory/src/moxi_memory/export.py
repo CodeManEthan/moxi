@@ -32,6 +32,12 @@ labels and ids), is redacted again with `export.sets`. A hit is redacted in the 
 file, not refused, and counted. A set that can't run (secrets' `SetUnavailable`, such as
 a `private-names` list that can't be read) stops the export before it writes anything.
 
+**The commit and push.** With repo installed, the export folder must be the top of a git
+work tree, and the export ends with one pass of repo's committer (`SPEC_NAME`), which
+commits `export.json` and `sessions` alone and pushes to the clone's `origin`; its line,
+retries, lock and doctor record are repo's. `push=False` writes the files only. Without
+repo, the export writes the files and says to commit and push them.
+
 The export reads the current index generation, read-only, and memory's session table
 beside it; it takes no writer lock. Two exports at once wait on one lock in memory's state
 directory. Like the index, it runs on Linux and macOS only.
@@ -48,7 +54,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import index, labels, rows, settings, table
+from . import index, labels, links, rows, settings, table
 
 #: The export format this memory writes and reads.
 FORMAT = 1
@@ -66,6 +72,17 @@ LOCK_WAIT_S = 60.0
 LEFT_KINDS = (table.SCRATCH, table.FORK)
 #: How many characters of a digest a written key keeps.
 KEY_CHARS = 32
+#: The committer spec's name, and the paths it commits.
+SPEC_NAME = "memory/export"
+SPEC_PATHS = (MANIFEST, SESSIONS_DIR)
+#: The remote the committer pushes the export to.
+REMOTE = "origin"
+#: The largest file the committer takes, under a git host's own file limit.
+MAX_FILE_BYTES = 50 * 1024 * 1024
+#: How long the export waits for another committer pass on the folder, in seconds.
+COMMIT_WAIT_S = 30.0
+#: The line that turns the commit and push on.
+REPO_INSTALL = "moxi install memory --with repo"
 _PLACEHOLDER = "[REDACTED:"
 
 
@@ -83,7 +100,8 @@ class Exported:
     the session files written and removed, `redactions` the hits redacted. Left out:
     `no_cwd` (no folder recorded), `nested` (a nested project's), `scratch` (scratch or
     fork launches), `unnamed` (an id that can't be a file name). `commit` is repo's line
-    for the commit and push, or None. `lines` holds every line to show, in order.
+    for the commit and push, or None when none ran. `lines` holds every line to show, in
+    order.
     """
 
     ok: bool
@@ -219,12 +237,12 @@ def _dump(line: dict) -> str:
 # -- the export -------------------------------------------------------------------------
 
 def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | None = None,
-           cwd: str | os.PathLike | None = None,
+           push: bool = True, cwd: str | os.PathLike | None = None,
            env: Mapping[str, str] | None = None) -> Exported:
     """Export one project's sessions (see the module's text). `root` is the project's
     root folder, by default the top of the git work tree `cwd` is in; `to` the export
-    folder, by default the root's in `export.dirs`. Never raises for a case it refuses:
-    the refusal is in the result."""
+    folder, by default the root's in `export.dirs`; `push=False` writes the files and
+    runs no commit. Never raises for a case it refuses: the refusal is in the result."""
     from moxi import files
     from moxi.config import ConfigError
 
@@ -242,6 +260,10 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
                           "repo there first")
         if _inside(folder, real_root) and not os.path.lexists(os.path.join(folder, ".git")):
             raise Refused(f"{folder} is inside the project and is no git clone of its own")
+        repo = links.repo() if push else None
+        if repo is not None and repo.ready and _real(git_top(folder) or "") != folder:
+            raise Refused(f"{folder} is not the top of a git clone; clone the project's "
+                          "private export repo there, or give --no-push")
     except Refused as exc:
         return _refused(str(exc))
     except ConfigError as exc:
@@ -249,7 +271,10 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
     sets = tuple(config["export.sets"])
     try:
         with files.lock(settings.state_dir(env) / EXPORT_LOCK, timeout_s=LOCK_WAIT_S):
-            return _write(real_root, folder, sets, _dirs(config), env)
+            done = _write(real_root, folder, sets, _dirs(config), env)
+            if repo is not None:
+                done = _commit(done, repo)
+            return done
     except files.LockTimeout:
         return _refused(f"another export held its lock for {LOCK_WAIT_S:g} s; try again")
     except Refused as exc:
@@ -346,6 +371,28 @@ def _write(root: str, folder: str, sets: tuple[str, ...], dirs: dict[str, str],
     return _with_lines(done)
 
 
+def _commit(done: Exported, repo: links.Link) -> Exported:
+    """`done` with its commit and push run through repo's committer, or with the line
+    that says why none ran."""
+    if not repo.ready:
+        why = (f"repo can't be loaded ({repo.reason})" if repo.state == links.FAILING
+               else f"{REPO_INSTALL} turns it on")
+        line = (f"memory export: not committed: {why}; commit and push {done.to} "
+                "yourself")
+        return replace(done, lines=(*done.lines, line))
+    from moxi import paths
+
+    api = repo.api
+    spec = api.Spec(name=SPEC_NAME, root=Path(done.to), paths=SPEC_PATHS,
+                    author=("moxi memory", f"memory+{paths.device_id()[:8]}@moxi.invalid"),
+                    message=f"memory: export of {done.root_name}", push=REMOTE,
+                    max_bytes=MAX_FILE_BYTES)
+    result = api.commit(spec, wait_s=COMMIT_WAIT_S)
+    line = result.line()
+    return replace(done, ok=result.exit_code == 0, commit=line,
+                   lines=(*done.lines, line))
+
+
 def _has_cwd(conn) -> bool:
     return any(column[1] == "main_cwd"
                for column in conn.execute("PRAGMA state.table_info(sessions)"))
@@ -403,4 +450,5 @@ def _with_lines(done: Exported) -> Exported:
 
 
 __all__ = ["FORMAT", "MANIFEST", "SESSIONS_DIR", "SAFE_ID", "EXPORT_LOCK", "LEFT_KINDS",
+           "SPEC_NAME", "SPEC_PATHS", "REMOTE", "REPO_INSTALL",
            "Refused", "Exported", "git_top", "project_root", "export_dir", "export"]

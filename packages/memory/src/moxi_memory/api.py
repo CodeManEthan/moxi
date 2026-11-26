@@ -13,6 +13,11 @@
   `StateUnreadable`, a kind of `IndexUnreadable`, says the index reads but memory's
   state store, which holds the session table, doesn't.
 * `cut(query)`: the tokens a query is searched for.
+* `export(root=None, *, to=None, push=True, cwd=None, env=None) -> Exported`: write one
+  project's past sessions, redacted again, to its export folder, and commit and push it
+  through repo's committer when repo is installed (`moxi_memory.export`). It never
+  raises for a case it refuses: `Exported.ok` is false, `refused` says why, and `lines`
+  holds every line the CLI prints.
 * `SUBCONSCIOUS_ENV`: the variable a launch stamps with a session's subconscious mode,
   `automatic` or `on-demand`.
 * `SUBCONSCIOUS_ROUTE_ENV`: the variable a launch stamps with the route a session's
@@ -27,11 +32,12 @@ harness, session and time for that.
 
 from __future__ import annotations
 
+from .export import Exported, export
 from .index import IndexMissing, IndexUnreadable, StateUnreadable
 from .search import Filling, Hit, Result, cut, search
 from .recall_start import SUBCONSCIOUS_ENV, SUBCONSCIOUS_FORK_ENV, SUBCONSCIOUS_ROUTE_ENV
 from .status import Status, status
 
 __all__ = ["search", "Result", "Hit", "Filling", "status", "Status", "IndexMissing",
-           "IndexUnreadable", "StateUnreadable", "cut", "SUBCONSCIOUS_ENV",
+           "IndexUnreadable", "StateUnreadable", "cut", "export", "Exported", "SUBCONSCIOUS_ENV",
            "SUBCONSCIOUS_ROUTE_ENV", "SUBCONSCIOUS_FORK_ENV"]
