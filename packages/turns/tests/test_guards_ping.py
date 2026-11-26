@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -167,10 +168,12 @@ def judge_pass(call):
 
 
 def stub(*founds: Found, max_wait: int = 3000, load_s: float = 0.0,
-         harness: str = "codex") -> GuardRunner:
+         harness: str = "codex", release: threading.Event | None = None) -> GuardRunner:
+    """A runner over `founds` whose load takes `load_s`, or ends early once `release`
+    is set."""
     def load(on):
         if load_s:
-            time.sleep(load_s)
+            (release or threading.Event()).wait(load_s)
         return Loaded(on=tuple(On(f, ("list",)) for f in founds))
 
     return GuardRunner(harness, settings=lambda: ([], max_wait), load=load,
@@ -213,14 +216,24 @@ def test_a_load_that_outlasts_the_wall_refuses_a_covered_call_by_the_record(
         turns_env, harness):
     shell = TOOLS[harness][0]
     seen.write_record({"removal": True, "no_nested_agents": False, "ask_step": False})
-    t0 = time.monotonic()
-    answer = ping(harness, payload(shell, {"command": RM}), wait_s=1.5,
-                  guards=stub(load_s=10, harness=harness))
-    assert time.monotonic() - t0 < 4
-    assert refusal(harness, answer) == guards_ping.CANNOT_CHECK
-    answer = ping(harness, payload(shell, {"command": "ls"}), wait_s=1.5,
-                  guards=stub(load_s=10, harness=harness))
-    assert refusal(harness, answer) is None
+    release = threading.Event()
+    try:
+        t0 = time.monotonic()
+        answer = ping(harness, payload(shell, {"command": RM}), wait_s=1.5,
+                      guards=stub(load_s=10, harness=harness, release=release))
+        assert time.monotonic() - t0 < 4
+        assert refusal(harness, answer) == guards_ping.CANNOT_CHECK
+        answer = ping(harness, payload(shell, {"command": "ls"}), wait_s=1.5,
+                      guards=stub(load_s=10, harness=harness, release=release))
+        assert refusal(harness, answer) is None
+    finally:
+        # The pings' workers still sleep in the load. End it, and wait for them while
+        # this test's state dir is the one they write their record to.
+        release.set()
+        for worker in threading.enumerate():
+            if worker.name == "turns-guards-ping":
+                worker.join(5)
+                assert not worker.is_alive(), "a ping worker outlived its test"
 
 
 def test_a_payload_that_doesnt_read_refuses(turns_env):
