@@ -57,7 +57,7 @@ class Cloud:
     """The page's two cloud routes answered: the slots' read with `cloud_offered` set to
     `offered`, and each cloud start with `answer`, its body kept in `sent`."""
 
-    def __init__(self, page, offered: bool = True, answer: dict | None = None):
+    def __init__(self, page, *, offered: bool = True, answer: dict | None = None):
         self.offered, self.answer, self.sent = offered, answer or STARTED, []
         page.route(TARGETS, self._targets)
         page.route(CLOUD_START, self._start)

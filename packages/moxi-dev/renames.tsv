@@ -18537,6 +18537,30 @@ launcher	packages/launcher/tests/test_replay.py	assert common.replay_env(base, {
 launcher	packages/launcher/tests/test_replay.py	assert common.replay_env({"HOME": "/h"}, {"HOME": "/elsewhere"}) == {"HOME": "/h"}	keep	HOME	HOME
 launcher	packages/launcher/tests/test_exits.py	old, new = FakeSession(exits=(Result("refused", "gone"),)), FakeSession()	keep	refused	refused
 launcher	packages/launcher/tests/test_exits.py	assert old.commands == [("exit", 4)] and new.commands == [] and old.closed == 1	keep	closed	closed
+launcher	packages/launcher/src/moxi_launcher/page.py	"default": _table(target=_text(), slot=Out("int", nullable=True)),	keep	nullable	nullable
+launcher	packages/launcher/src/moxi_launcher/page.py	"scratch": Field("bool", required=False),	keep	required	required
+launcher	packages/launcher/src/moxi_launcher/page.py	"task": Field("string", required=False),	keep	required	required
+launcher	packages/launcher/src/moxi_launcher/page.py	#: `project` is the project cloud started it for. `refused` is the launcher's refusal	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {"refused": {"code": code, "row": row, "problem": problem, "hint": hint},	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {"refused": None, "lines": lines,	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	problem = _text_of(getattr(started, "refused", None)) or CLOUD_NO_LINE	keep	refused	refused
+launcher	packages/launcher/tests/test_browser_home_cloud.py	STARTED = {"refused": None, "lines": LINES, "link": LINK, "project": "shop"}	keep	refused	refused
+launcher	packages/launcher/tests/test_browser_home_cloud.py	REFUSED = {"refused": {"code": "cloud-refused", "row": None, "problem": "origin: not on GitHub",	keep	refused	refused
+launcher	packages/launcher/tests/test_browser_home_cloud.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+launcher	packages/launcher/tests/test_page_cloud.py	base = dict(ok=True, how="link", project="shop", data_repos=[],	keep	ok	ok
+launcher	packages/launcher/tests/test_page_cloud.py	output=None, refused=None, code=None, later_field="ignored")	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	monkeypatch.setattr(pagehandlers, "_logged", set())	keep	set	set
+launcher	packages/launcher/tests/test_page_cloud.py	assert said == {"refused": {"code": "no-cloud", "row": None,	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert said["refused"]["code"] == "cloud-unloaded"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert said["refused"]["problem"] == pagehandlers.CLOUD_UNLOADED[1].format(reason)	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	refused = cloud_start({"project": "shop"})["refused"]	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert said == {"refused": None, "link": LINK, "project": "shop", "lines": [	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	"refused": {"code": "cloud-refused", "row": None,	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert cloud_start({"project": "shop"})["refused"]["problem"] == pagehandlers.CLOUD_NO_LINE	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	refused = cloud_start({**body, "task": "fix the cart"})["refused"]	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert cloud_start({"scratch": True})["refused"]["problem"] == pagehandlers.NO_SCRATCH	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert said["refused"]["code"] == "error"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_cloud.py	assert said["refused"]["problem"] == pagehandlers.UNEXPECTED.format("RuntimeError")	keep	refused	refused
 loadout	packages/loadout/src/moxi_loadout/strays.py	harness's `project_folders` entry. A folder that isn't there has nothing in it.	keep	project_folders	project_folders
 loadout	packages/loadout/src/moxi_loadout/strays.py	rel = plan.project_dirs.get(name, {}).get(dir_key)	keep	project_dirs	project_dirs
 loadout	packages/loadout/src/moxi_loadout/strays.py	held = set(place.placed_targets())	keep	set	set

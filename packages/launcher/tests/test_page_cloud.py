@@ -116,7 +116,7 @@ def test_a_project_starts_by_its_key_for_a_link(cloud):
         {"piece": "memory", "state": "skipped", "text": "not installed"}]}
 
 
-def test_a_folder_starts_by_its_root_with_home_expanded(cloud):
+def test_a_cwd_starts_by_its_root_with_home_expanded(cloud):
     cloud_start({"cwd": "~/work/shop", "scratch": False, "task": "fix the cart"})
     assert cloud.calls == [{"root": os.path.join(os.path.expanduser("~"), "work", "shop"),
                             "task": "fix the cart", "how": "link"}]
