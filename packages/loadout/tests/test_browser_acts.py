@@ -177,14 +177,14 @@ def test_replace_of_an_edited_entry_keeps_the_whole_harness_file(world):
     written_under_home(world.shell)
 
 
-def test_copy_back_copies_an_edited_copy_into_the_folder_and_names_what_it_kept(world):
+def test_copy_back_copies_an_edited_copy_into_its_source_and_names_what_it_kept(world):
     # Skills are copied on this machine; Codex's copy of review-diff is edited there.
     kit.moxi(world.shell, "config", "set", "moxi", "skills.form", "copy")
     kit.moxi(world.shell, "loadout", "install", check=False)
     target = kit.target_of(world.shell, "skill", "review-diff", "codex")
     assert target.is_dir() and not target.is_symlink()
     source = world.dir / "skills" / "review-diff" / "SKILL.md"
-    folders = source.read_bytes()
+    was = source.read_bytes()
     with (target / "SKILL.md").open("a", encoding="utf-8") as fh:
         fh.write("Read the whole diff first.\n")
     edited = (target / "SKILL.md").read_bytes()
@@ -203,7 +203,7 @@ def test_copy_back_copies_an_edited_copy_into_the_folder_and_names_what_it_kept(
     kit.job_line(panel, "moxi loadout copy-back skill:review-diff@codex --user: done")
     assert source.read_bytes() == edited
     [copy] = [p for p in kit.displaced(world.home, "SKILL.md") if p.parent.name == "folder"]
-    assert copy.read_bytes() == folders
+    assert copy.read_bytes() == was
     kept = panel.locator('[data-part="kept"]')
     expect(kept.locator('[data-line="kept"]')).to_have_text(
         f"~/my-loadout/skills/review-diff/SKILL.md as it was is kept at "

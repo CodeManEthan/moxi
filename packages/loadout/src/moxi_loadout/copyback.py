@@ -234,16 +234,17 @@ def _copy_back(parsed, scope: Scope, loadout_dir, resolver, keeper: displaced.Ke
     edited = [(row, want) for row, want, fact in found if fact["edited"]]
     if not edited:
         row = found[0][0]
-        raise Refusal(f"it reads {row.state}; copy-back copies only an edit made in "
+        state = f"{row.state} ({row.reason})" if row.reason else row.state
+        raise Refusal(f"it reads {state}; copy-back copies only an edit made in "
                       "loadout's own copy or over its link, which reads blocked")
     if len(edited) > 1:
         raise Refusal("more than one section has it edited; name one with --user or "
                       "--project P")
     row, want = edited[0]
     target, source = str(row.target), os.fspath(want.item.source)
-    folder = os.fspath(done.plan.loadout_dir)
-    if not _inside(source, folder):
-        raise Refusal(f"its source {source} is outside the loadout folder {folder}; "
+    top_dir = os.fspath(done.plan.loadout_dir)
+    if not _inside(source, top_dir):
+        raise Refusal(f"its source {source} is outside the loadout folder {top_dir}; "
                       "copy the edit there by hand")
     try:
         skip = _skipped(target) if os.path.isdir(target) else ()
@@ -295,8 +296,8 @@ def _where(scope: Scope) -> str:
     return " or ".join(sorted("user" if s == USER else f"project {s}" for s in named))
 
 
-def _inside(path: str, folder: str) -> bool:
-    real, top = os.path.realpath(path), os.path.realpath(folder)
+def _inside(path: str, top_dir: str) -> bool:
+    real, top = os.path.realpath(path), os.path.realpath(top_dir)
     return real == top or real.startswith(top.rstrip(os.sep) + os.sep)
 
 

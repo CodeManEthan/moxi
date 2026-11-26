@@ -5378,6 +5378,7 @@ loadout	packages/loadout/src/moxi_loadout/install.py	status	name	folder	loadout_
 loadout	packages/loadout/src/moxi_loadout/install.py	stopped: set[str] = set()	keep	set	set
 loadout	packages/loadout/src/moxi_loadout/install.py	if any(step is s for s in forced) or any(want is w for w in seeded):	keep	any	any
 loadout	packages/loadout/src/moxi_loadout/install.py	record = plan.record(step) or {}	keep	record	record
+loadout	packages/loadout/src/moxi_loadout/install.py	loadout's edited where it stands that holds what its source holds now (`stale`, see	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/listing.py	-	name	_FOLDERS	_KIND_DIRS
 loadout	packages/loadout/src/moxi_loadout/listing.py	entries	name	folder	loadout_dir
 loadout	packages/loadout/src/moxi_loadout/listing.py	mine = found.folder / _FOLDERS[kind] / filename	keep	folder	folder
@@ -5474,6 +5475,9 @@ loadout	packages/loadout/src/moxi_loadout/planner.py	return "stale", step.reason
 loadout	packages/loadout/src/moxi_loadout/planner.py	return ("stale", "its generated file is out of date", ERROR) if pending \	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/planner.py	return ({USER} if self.user else set()) | set(self.projects)	keep	set	set
 loadout	packages/loadout/src/moxi_loadout/planner.py	user_skills = set(manifest.user.names("skill"))	keep	set	set
+loadout	packages/loadout/src/moxi_loadout/planner.py	folder (`moxi_loadout.copyback`), reads `stale`: install moves it aside under	keep	stale	stale
+loadout	packages/loadout/src/moxi_loadout/planner.py	#: now (the edit was copied into the folder): `stale`, and install places it again.	keep	stale	stale
+loadout	packages/loadout/src/moxi_loadout/planner.py	return ("stale", f"{step.target} was edited, and the folder holds the edit now; "	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/preview.py	changes (rows in its scope reading `missing` or `stale`). `kept_in`: the folder the copy	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/preview.py	and r.state in ("missing", "stale") and _in(scope, r))	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/preview.py	files = list(dict.fromkeys(a.entry.file if a.entry else a.record.get("file")	keep	record	record
@@ -5617,6 +5621,8 @@ loadout	packages/loadout/tests/test_browser_acts.py	": running", timeout=60_000)
 loadout	packages/loadout/tests/test_browser_acts.py	page.route(JOB, lambda route: route.fulfill(status=422, json={"refused": line}))	keep	refused	refused
 loadout	packages/loadout/tests/test_browser_acts.py	texts = set()	keep	set	set
 loadout	packages/loadout/tests/test_browser_acts.py	assert {"text", "text-dim"} <= set(seen["reached"]), (scheme, seen["reached"])	keep	set	set
+loadout	packages/loadout/tests/test_browser_acts.py	kit.moxi(world.shell, "config", "set", "moxi", "skills.form", "copy")	keep	set	set
+loadout	packages/loadout/tests/test_browser_acts.py	[copy] = [p for p in kit.displaced(world.home, "SKILL.md") if p.parent.name == "folder"]	keep	folder	folder
 loadout	packages/loadout/tests/test_browser_drift.py	(loadout_dir / "skills" / name).mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 loadout	packages/loadout/tests/test_browser_drift.py	-	name	folder	loadout_dir_fixture
 loadout	packages/loadout/tests/test_browser_drift.py	assert any(url.endswith(DRIFT) for url in check.requests), check.requests	keep	any	any
@@ -18323,6 +18329,7 @@ moxi	packages/moxi/src/moxi/config.py	raise bad("has left_out but is not retired
 moxi	packages/moxi/tests/test_config_set.py	demo.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 loadout	packages/loadout/src/moxi_loadout/cli.py	p.add_argument("--harness", action="append", default=[], metavar="H",	keep	default	default
 loadout	packages/loadout/src/moxi_loadout/cli.py	help="list it for harness H only, a row of the core's harness "	keep	help	help
+loadout	packages/loadout/src/moxi_loadout/cli.py	p.add_argument("ident", metavar="ID", help="<kind>:<name>@<harness>, one harness")	keep	help	help
 loadout	packages/loadout/src/moxi_loadout/page.py	_ADD_BODY = {**_ITEM_BODY, "harnesses": lb.Field("list", required=False, max=LIST_MAX,	keep	required	required
 loadout	packages/loadout/tests/test_page.py	if home.is_dir() and not any(home.iterdir()):	keep	any	any
 loadout	packages/loadout/tests/test_page.py	claude.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
@@ -18336,6 +18343,19 @@ loadout	packages/loadout/tests/test_browser_drift.py	harness.home(name, ui_shell
 loadout	packages/loadout/tests/test_browser_harnesses.py	yield SimpleNamespace(shell=shell, page=page, dir=loadout_dir, home=Path(shell.env["HOME"]))	keep	HOME	HOME
 loadout	packages/loadout/tests/test_browser_harnesses.py	root.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 loadout	packages/loadout/tests/test_browser_harnesses.py	web = with_web_section(Path(shell.env["HOME"]), loadout_dir)	keep	HOME	HOME
+loadout	packages/loadout/src/moxi_loadout/copyback.py	`stale` (`planner.Want.same_as_source`): the next install moves the copy aside under	keep	stale	stale
+loadout	packages/loadout/src/moxi_loadout/copyback.py	KEPT_UNDER = "folder"	keep	folder	folder
+loadout	packages/loadout/src/moxi_loadout/copyback.py	if any(rel == s or rel.startswith(s + "/") for s in skip):	keep	any	any
+loadout	packages/loadout/src/moxi_loadout/displaced.py	under `folder` in place of a harness), the stamp a UTC time like 20261116T093000Z taken once per run, a	keep	folder	folder
+loadout	packages/loadout/tests/test_copyback.py	assert any(f"kept a copy of {source / 'SKILL.md'}" in line for line in out.lines)	keep	any	any
+loadout	packages/loadout/tests/test_copyback.py	assert [(r.harness, r.state) for r in out.rows] == [("claude", "stale")]	keep	stale	stale
+loadout	packages/loadout/tests/test_copyback.py	assert (row["state"], row["edited"]) == ("stale", False)	keep	stale	stale
+loadout	packages/loadout/tests/test_copyback.py	assert any(str(Path(moved[0]["copy"])) in line for line in out.lines), out.lines	keep	any	any
+loadout	packages/loadout/tests/test_copyback.py	assert facts("agent", "helper")["state"] == "stale"	keep	stale	stale
+loadout	packages/loadout/tests/test_copyback.py	assert any(says in line and "nothing was written" in line for line in out.lines), out.lines	keep	any	any
+loadout	packages/loadout/tests/test_copyback.py	root.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+loadout	packages/loadout/tests/test_copyback.py	assert "stale" in printed and "the next install places it again" in printed	keep	stale	stale
+loadout	packages/loadout/tests/test_copyback.py	assert said["exit"] == 0 and [r["state"] for r in said["rows"]] == ["stale"]	keep	stale	stale
 launcher	packages/launcher/src/moxi_launcher/compose/common.py	BASE_NAMES = ("HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "TZ", "TMPDIR",	keep	HOME	HOME
 launcher	packages/launcher/src/moxi_launcher/compose/common.py	adds nothing), with each of `CALLER_FIRST_NAMES` that `environ`, the replaying	keep	environ	environ
 launcher	packages/launcher/src/moxi_launcher/compose/common.py	that `environ` holds; for a resume into the caller's own terminal (`terminal`), the	keep	environ	environ

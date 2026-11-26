@@ -18,6 +18,9 @@ from moxi_loadout.planner import Scope
 
 POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 
+#: A hand edit of the skill's SKILL.md, still a skill named review once copied back.
+EDITED = "---\nname: review\ndescription: A skill.\n---\nEdited by hand.\n"
+
 
 @pytest.fixture
 def lo(loadout_dir):
@@ -66,7 +69,7 @@ def kept_files() -> list[Path]:
 
 # -- what it copies -------------------------------------------------------------------------
 
-def test_an_edited_copy_is_copied_into_the_folder_and_the_folders_files_are_kept(lo, copied):
+def test_an_edited_copy_is_copied_into_its_source_and_what_it_writes_over_is_kept(lo, copied):
     source = lo / "skills" / "review"
     before = tree(source)
     (copied / "SKILL.md").write_text("---\nname: review\ndescription: A skill.\n---\nMine.\n")
@@ -106,7 +109,41 @@ def test_the_next_install_moves_the_copy_aside_and_places_it_again(lo, copied):
     assert (Path(moved[0]["copy"]) / "SKILL.md").read_bytes() == edited
 
 
-def test_a_file_saved_over_loadouts_link_is_copied_into_the_folder(lo):
+def test_an_edited_copy_that_equals_its_source_reads_stale_and_install_places_it(lo, copied):
+    # Edited by hand, then the folder edited to match: no copy-back ran, and the copy
+    # holds what the folder holds byte for byte, so nothing of the edit can be lost.
+    text = "---\nname: review\ndescription: A skill.\n---\nBoth.\n"
+    (copied / "SKILL.md").write_text(text)
+    (lo / "skills" / "review" / "SKILL.md").write_text(text)
+    row = facts()
+    assert (row["state"], row["edited"]) == ("stale", False)
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert facts()["state"] == "ok"
+    moved = [k for k in out.kept if k["how"] == "replaced"]
+    assert [k["target"] for k in moved] == [str(copied)]
+    assert any(str(Path(moved[0]["copy"])) in line for line in out.lines), out.lines
+
+
+def test_an_edited_copy_that_differs_from_its_source_still_reads_blocked(lo, copied):
+    source = lo / "skills" / "review"
+    # One file differs; and a copy whose files all match but which holds one more (the
+    # whole tree is compared, not the files the source has).
+    for edit in (lambda: (copied / "SKILL.md").write_text(EDITED),
+                 lambda: (copied / "extra.md").write_text("only in the copy\n")):
+        edit()
+        row = facts()
+        assert (row["state"], row["edited"]) == ("blocked", True), row
+        before = tree(copied)
+        out = install.install()
+        assert out.code == 3, out.text()
+        assert tree(copied) == before and out.kept == [] and kept_files() == []
+        assert facts()["state"] == "blocked"
+        (copied / "SKILL.md").write_bytes((source / "SKILL.md").read_bytes())
+    assert (copied / "extra.md").exists() and facts()["state"] == "blocked"
+
+
+def test_a_file_saved_over_loadouts_link_is_copied_into_its_source(lo):
     kit.manifest(lo, '[user]\nagents = ["helper"]\n')
     assert install.install().code == 0
     target = kit.claude("agents") / "helper.md"
@@ -125,7 +162,7 @@ def test_a_file_saved_over_loadouts_link_is_copied_into_the_folder(lo):
     assert target.is_symlink() and facts("agent", "helper")["state"] == "ok"
 
 
-def test_a_link_the_copy_and_the_folder_hold_alike_is_left(lo):
+def test_a_link_the_copy_and_the_source_hold_alike_is_left(lo):
     from moxi import config
 
     (lo / "skills" / "review" / "shared").symlink_to("../../elsewhere")
@@ -152,9 +189,9 @@ def test_a_new_file_takes_the_copys_permission_bits(lo, copied):
 
 # -- refusals: nothing written ----------------------------------------------------------------
 
-def refused(out, *, folder: Path, before: dict, says: str) -> None:
+def refused(out, *, source_dir: Path, before: dict, says: str) -> None:
     assert out.code == 3, out.text()
-    assert tree(folder) == before
+    assert tree(source_dir) == before
     assert out.kept == [] and kept_files() == []
     assert any(says in line and "nothing was written" in line for line in out.lines), out.lines
 
@@ -162,27 +199,27 @@ def refused(out, *, folder: Path, before: dict, says: str) -> None:
 def test_a_row_that_isnt_an_edited_copy_is_refused(lo, copied):
     source = lo / "skills" / "review"
     before = tree(source)
-    refused(copyback.copy_back("skill:review@claude"), folder=source, before=before,
+    refused(copyback.copy_back("skill:review@claude"), source_dir=source, before=before,
             says="it reads ok")
     # Something that was never loadout's is in the way, not edited.
     kit.skill(lo / "skills", "fresh")
     kit.skill(kit.claude(), "fresh", "theirs\n")
     kit.manifest(lo, '[user]\nskills = ["review", "fresh"]\n')
     assert facts("skill", "fresh")["state"] == "blocked"
-    refused(copyback.copy_back("skill:fresh@claude"), folder=lo / "skills",
+    refused(copyback.copy_back("skill:fresh@claude"), source_dir=lo / "skills",
             before=tree(lo / "skills"), says="it reads blocked")
-    refused(copyback.copy_back("skill:absent@claude"), folder=lo / "skills",
+    refused(copyback.copy_back("skill:absent@claude"), source_dir=lo / "skills",
             before=tree(lo / "skills"), says="loadout.toml lists no skill absent")
 
 
-def test_a_link_inside_the_copy_that_the_folder_lacks_is_refused(lo, copied, tmp_path):
+def test_a_link_inside_the_copy_that_the_source_lacks_is_refused(lo, copied, tmp_path):
     source = lo / "skills" / "review"
     before = tree(source)
     secret = tmp_path / "secret.txt"
     secret.write_text("not the item's\n")
-    (copied / "SKILL.md").write_text("edited\n")
+    (copied / "SKILL.md").write_text(EDITED)
     (copied / "secret.txt").symlink_to(secret)
-    refused(copyback.copy_back("skill:review@claude"), folder=source, before=before,
+    refused(copyback.copy_back("skill:review@claude"), source_dir=source, before=before,
             says="secret.txt is a link")
 
 
@@ -192,13 +229,32 @@ def test_a_copy_that_cant_be_read_is_refused(lo, copied):
         pytest.skip("root reads every file")
     source = lo / "skills" / "review"
     before = tree(source)
-    (copied / "SKILL.md").write_text("edited\n")
+    (copied / "SKILL.md").write_text(EDITED)
     (copied / "notes.md").chmod(0)
     try:
         out = copyback.copy_back("skill:review@claude")
     finally:
         (copied / "notes.md").chmod(0o644)
-    refused(out, folder=source, before=before, says="can't be read")
+    # The placer can't read it either, so the row reads bad-source, naming the file.
+    refused(out, source_dir=source, before=before, says="it reads bad-source")
+    assert "notes.md" in out.lines[0]
+
+
+def test_a_copy_its_own_read_cant_read_is_refused(lo, copied, monkeypatch):
+    # The placer read it, and it went unreadable before copy-back read it whole.
+    source = lo / "skills" / "review"
+    before = tree(source)
+    (copied / "SKILL.md").write_text(EDITED)
+    read = copyback.read_tree
+
+    def unreadable(path, **kw):
+        if Path(path) == copied:
+            raise PermissionError(13, "Permission denied")
+        return read(path, **kw)
+
+    monkeypatch.setattr(copyback, "read_tree", unreadable)
+    refused(copyback.copy_back("skill:review@claude"), source_dir=source, before=before,
+            says=f"the copy at {copied} can't be read (Permission denied)")
 
 
 @POSIX_ONLY
@@ -207,7 +263,7 @@ def test_a_keep_that_cant_be_made_stops_it_before_any_write(lo, copied):
         pytest.skip("root writes every folder")
     source = lo / "skills" / "review"
     before = tree(source)
-    (copied / "SKILL.md").write_text("edited\n")
+    (copied / "SKILL.md").write_text(EDITED)
     root = displaced.root()
     root.mkdir(parents=True, exist_ok=True)
     root.chmod(0o500)
@@ -215,19 +271,19 @@ def test_a_keep_that_cant_be_made_stops_it_before_any_write(lo, copied):
         out = copyback.copy_back("skill:review@claude")
     finally:
         root.chmod(0o700)
-    refused(out, folder=source, before=before, says="couldn't be kept")
+    refused(out, source_dir=source, before=before, says="couldn't be kept")
 
 
-def test_a_source_outside_the_folder_is_refused(lo, tmp_path):
+def test_a_source_outside_the_loadout_dir_is_refused(lo, tmp_path):
     from moxi import config
 
     elsewhere = kit.skill(tmp_path / "elsewhere", "review")
     config.set_value("moxi", "skills.form", "copy", by="test")
     kit.manifest(lo, f'[user]\nskills = ["review"]\n[skill.review]\nsource = "{elsewhere}"\n')
     assert install.install().code == 0
-    (kit.claude() / "review" / "SKILL.md").write_text("edited\n")
+    (kit.claude() / "review" / "SKILL.md").write_text(EDITED)
     before = tree(elsewhere)
-    refused(copyback.copy_back("skill:review@claude"), folder=elsewhere, before=before,
+    refused(copyback.copy_back("skill:review@claude"), source_dir=elsewhere, before=before,
             says="outside the loadout folder")
 
 
@@ -238,7 +294,7 @@ def test_an_id_for_every_harness_or_not_an_id_is_a_usage_error(lo):
 
 
 def test_it_waits_on_installs_lock(lo, copied, monkeypatch):
-    (copied / "SKILL.md").write_text("edited\n")
+    (copied / "SKILL.md").write_text(EDITED)
     source = lo / "skills" / "review"
     before = tree(source)
     holder = subprocess.Popen(
@@ -271,7 +327,7 @@ def test_same_leaves_out_the_copys_mark_and_reads_links_by_their_text(lo, copied
 # -- the verb ---------------------------------------------------------------------------------
 
 def test_the_verb_prints_the_copy_and_the_way_back(lo, copied, capsys):
-    (copied / "SKILL.md").write_text("edited\n")
+    (copied / "SKILL.md").write_text(EDITED)
     assert cli.main(["copy-back", "skill:review@claude", "--user"]) == 0
     printed = capsys.readouterr().out
     assert f"copied the edit in {copied} into {lo / 'skills' / 'review'}" in printed
@@ -282,7 +338,7 @@ def test_the_verb_prints_the_copy_and_the_way_back(lo, copied, capsys):
 def test_the_verb_says_json_with_the_kept_copies(lo, copied, capsys):
     import json
 
-    (copied / "SKILL.md").write_text("edited\n")
+    (copied / "SKILL.md").write_text(EDITED)
     assert cli.main(["copy-back", "skill:review@claude", "--json"]) == 0
     said = json.loads(capsys.readouterr().out)
     assert said["exit"] == 0 and [r["state"] for r in said["rows"]] == ["stale"]
@@ -296,7 +352,7 @@ def test_the_verb_refuses_with_3_and_a_bad_id_with_2(lo, copied, capsys):
     assert cli.main(["copy-back", "skill:review@claude", "--project", "nowhere"]) == 2
 
 
-def test_the_help_names_where_the_folders_files_go(capsys):
+def test_the_help_names_where_the_sources_files_go(capsys):
     assert cli.main(["copy-back", "--help"]) == 0
     shown = capsys.readouterr().out
     assert "displaced/" in shown and "cp COPY FILE" in shown and "status reads the row stale" in shown

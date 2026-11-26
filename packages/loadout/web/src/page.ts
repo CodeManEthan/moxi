@@ -166,6 +166,12 @@ const STYLES = css`
   .sm { font-size: 13px; line-height: 18px; }
   .act { flex: none; font-size: 13px; line-height: 18px; color: var(--moxi-text); }
   .act.d { color: var(--moxi-text-dim); }
+  /* A problem line with two acts: they stay together at the right, and when the fix
+     words would be squeezed beside them they take the line below. */
+  .line.pair { flex-wrap: wrap; row-gap: 2px; }
+  .line.pair > :first-child { flex: 1 1 260px; }
+  .acts { flex: none; margin-left: auto; white-space: nowrap; }
+  .acts .act + .act { margin-left: 14px; }
 
   .prob { padding-top: 14px; }
   .prob .l1 b { font-weight: 600; }
@@ -839,13 +845,16 @@ export class LoadoutPage extends LitElement {
   #problem(problem: Problem, ctx: Ctx) {
     const typed = ctx.typed;
     const place = problemPlace(problem.key);
+    const twoActs = problem.copy === null && problem.copyBack !== null && !typed;
     return html`<div class="prob" data-problem=${problem.key} data-word=${problem.word}>
       <div class="line l1"><span data-line="sentence">${problem.sentence}</span><b class="r" data-line="word">${problem.word}</b></div>
       <p class="d sm" data-line="where">${problem.where}</p>
-      <div class="line sm"><span class="d" data-line="fix">${fixLine(problem, { typed })}${problem.fixNote !== null
+      <div class=${twoActs ? "line sm pair" : "line sm"}><span class="d" data-line="fix">${fixLine(problem, { typed })}${problem.fixNote !== null
         ? html` <span class="d" data-line="fix-note">${problem.fixNote}</span>` : nothing}</span>${
         problem.copy !== null ? this.#copyButton(`copy:${problem.key}`, problem.copy)
-          : html`${this.#copyBackButton(problem.copyBack, typed, place)}${this.#actButton(problem.act, typed, place)}`}</div>
+          : twoActs ? html`<span class="acts">${this.#copyBackButton(problem.copyBack, typed, place)}${
+            this.#actButton(problem.act, typed, place)}</span>`
+          : this.#actButton(problem.act, typed, place)}</div>
       ${typed && problem.copyBack !== null ? this.#typed(copyBackAct(problem.copyBack.id, sectionOf(problem.copyBack.section), "").argv,
                                                            `${problem.key}:copy-back`) : nothing}
       ${typed ? this.#command(problem.act, problem.key) : nothing}
