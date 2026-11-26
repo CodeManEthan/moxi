@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `Keep warm` is gone from the running group: a waiting session nothing keeps warm is a
+  plain warning with `Open` alone, and keep-warm is set at launch. The page no longer
+  posts to launcher's `/api/keep-warm`.
 - `moxi sessions read --results` prints each tool result's output under its `Result:`
   line, and `--json` gives each tool result row `output`, `output_cut_chars` and
   `withheld_why`. The output is redacted with the read's redaction before it is cut to its

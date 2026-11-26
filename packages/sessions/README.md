@@ -496,10 +496,8 @@ session is drawn in this group only, not again under `Active recently` or its da
 `N more` still counts it. With a filter set the group keeps the launches whose session
 the narrowed list holds; under the find field there is no group. With nothing running
 there is no group, and a read that fails draws `Running` with `Moxi couldn't read the
-running sessions`. A waiting session whose cache a press would cover has `Keep warm` at the
-desk (not through the phone gateway): it asks launcher to keep that cache warm, and stays
-disabled until launcher has answered and its next value has come, or for 20 seconds; a
-refusal's words show on the row until the next value. A launch whose session id launcher
+running sessions`. A waiting session nothing keeps warm is a warning with nothing to
+press: keep-warm is set when a session is launched. A launch whose session id launcher
 has not learned has nothing to open. Without launcher none of this is drawn and the list
 starts with `Active recently`.
 
@@ -656,10 +654,10 @@ which does not search every session's first lines as a `find` does. On a page se
 first open the name comes a fraction of a second after the turns, while the server lists
 the sessions it can show.
 They take the list's filters as query keys and read the setting `list.recent_s` at each
-request. With launcher installed the page also reads three of launcher's routes and its
+request. With launcher installed the page also reads two of launcher's routes and its
 push topic: `/api/running` (the launches running now) with each read of the list; the topic
-`running` at the desk, which brings each new value as launcher has it; `/api/keep-warm` on a
-`Keep warm` press; and `/api/state?session=<id>` once when a Claude Code session's transcript
+`running` at the desk, which brings each new value as launcher has it; and
+`/api/state?session=<id>` once when a Claude Code session's transcript
 opens. With turns installed, at the desk, it reads turns' `/api/sessions` with each read of
 the list and follows turns' topic `sessions`. Of a message they send at most 64 KiB, saying when it was cut; of the newest
 thing said on a row and of a subagent's last message, 300 bytes. The server keeps what
