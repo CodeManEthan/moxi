@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `Keep warm` is gone from Home's Sessions row: a waiting session nothing keeps warm is a
+  plain warning with `Open` alone, and keep-warm is set at launch. `POST /api/keep-warm`
+  stays; no page calls it.
 - A handoff waits until its seat takes it. A seat's start no longer marks the handoff it
   points to as picked, so the pointer comes back at every start until the handoff is
   taken, given to a launch, or a newer one of the key is. The pointer now ends "then run:
