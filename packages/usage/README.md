@@ -20,7 +20,8 @@ moxi install usage
 
 `moxi install usage` brings sessions with it and asks about usage's optional extras:
 `turns` (Claude limits, Codex limits pulled from its app-server, the warn-at mark, the
-worker ceiling and the stop), `projects` (a session's project in the reports) and `ui` (the page). Add
+worker ceiling and the stop), `projects` (a session's project in the reports), `ui` (the page)
+and `connector` (`refresh_usage` in the Claude apps, below). Add
 one later with `moxi install usage --with <extra>`. The core's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command.
@@ -710,6 +711,41 @@ and the last pass is over 10 minutes old. With no index yet, or one an older usa
 the page says to run `moxi usage index`, and it builds or migrates nothing itself. Days are
 the page server's local days, or UTC when asked. The page only reads and shows; it changes
 no setting and runs no command but the pass.
+
+## In the Claude apps
+
+With the `connector` extra (`moxi install usage --with connector`), usage gives the
+connector, Moxi's MCP door for the Claude apps, one tool: `refresh_usage`. Ask Claude how
+your usage stands, in text chat or voice mode, and it answers from usage's own records on
+this machine:
+
+- each plan window of Claude and Codex, as `moxi usage limits --no-pull` shows it: the
+  percent used, when it resets, when it fills at the recent rate if that comes first,
+  and when it was read. A reading over 10 minutes old is marked stale, and a window that
+  has reset since its reading says so;
+- today's estimated cost at API prices, as the `daily` report gives it, with the day's
+  bounds, whether every model in it was priced, and how long ago the index behind it was
+  brought up to date. The tool runs no index pass: it reads the index as it is, and says
+  so when the index is over 10 minutes old.
+
+A Claude window is read from Claude Code sessions, so use since its last reading, the
+chat's own included, isn't counted. The structured answer gives every time in UTC; the
+text gives them in this machine's time zone, 24-hour, and names the zone. The day is
+this machine's local day.
+
+What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
+limits readings store (creating it on first use), copies in the readings the newest Codex
+rollout holds that the store lacks, and prunes readings past `limits.history_days` once an
+hour. These are usage's own records of files already on the machine. It never asks Codex
+for a new reading and starts no process, so it reaches nothing off the machine.
+
+What it sends: only numbers, times, fixed words and a limit's id (1 to 32 lowercase
+letters, digits and underscores, else `other`). No reason text, exception, path, session
+title or model id from usage's records goes out, so it redacts nothing; the connector's
+own scrub still runs over the answer. When usage's config can't be read, the tool refuses
+and says to run `moxi doctor usage`. `moxi connector status` shows usage's two rows,
+`limits` (each harness's newest reading) and `index` (the last pass); neither writes a
+file. The connector's `docs/security.md` covers the door itself.
 
 ## Stores and the doctor
 

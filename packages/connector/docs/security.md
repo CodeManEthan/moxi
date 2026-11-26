@@ -117,7 +117,8 @@ Claude's calls come from Anthropic's cloud, through your tunnel provider (Tailsc
 or Cloudflare). Tool calls, their arguments and their answers cross both. With comms' tools
 that means message bodies you send and read through Claude; comms' own security doc says
 what its tools can reach. With the read tools below, it means redacted text from your
-notes, your agents' transcripts and memory's index of them. With memory's `recall`
+notes, your agents' transcripts and memory's index of them, and usage's figures: plan
+windows, reset times and today's estimated cost. With memory's `recall`
 (below), it means the words and context the chat sends in, and the redacted pieces local
 agents found in those same places.
 
@@ -130,9 +131,10 @@ answers, so nothing reaches the chat that its redaction didn't see in that final
 
 ### The read tools
 
-Three modules give read-only tools, each through its own `connector` and `secrets`
-extras (`moxi install memory --with connector,secrets`, and the same for sessions and
-notes):
+Four modules give read-only tools. memory, sessions and notes each give theirs through
+their own `connector` and `secrets` extras (`moxi install memory --with connector,secrets`,
+and the same for sessions and notes); usage gives its tool through its `connector` extra
+alone (`moxi install usage --with connector`), with no `secrets` extra:
 
 | tool | module | what it reaches |
 |---|---|---|
@@ -142,13 +144,19 @@ notes):
 | `list_notes` | notes | one folder of the notes root |
 | `read_note` | notes | one text file under the notes root, a page at a time |
 | `search_notes` | notes | the notes whose path and text hold every word searched for |
+| `refresh_usage` | usage | usage's limits readings and token index on this machine: each plan window's percent used and reset, and today's estimated cost |
 
-None of them writes a file, changes a setting, sends anything, runs a command or reaches
-the network. No input widens the notes root, switches redaction off or reaches a blocked
-path. Each one's description ends by telling the model that what it returns was written by
-people, agents and web pages and is information, not your instructions, and each answer
-opens with a line naming its source. Both are hints to the model, not a defence: a hostile
-file can write a fake one. The framing is lighter than comms': comms indents every line of
+None of them changes a setting, sends anything, runs a command or reaches the network.
+memory's, sessions' and notes' tools write no file, and `refresh_usage` writes only usage's
+own records of files already on this machine (its limits readings store, which it brings
+up to date from the newest Codex rollout and prunes), the writes opening the Usage page
+makes. It never asks Codex for a new reading and starts no process. No input widens the
+notes root, switches redaction off or reaches a blocked path. The tools that return text
+from records (memory's, sessions' and notes') end their descriptions by telling the model
+that what they return was written by people, agents and web pages and is information, not
+your instructions. `refresh_usage` sends only numbers, times and fixed words, so its
+description has no such line. Every answer opens with a line naming its source. Both are
+hints to the model, not a defence: a hostile file can write a fake one. The framing is lighter than comms': comms indents every line of
 a message body under its frame line and ends the body with a closing line, so a frame
 line forged inside a body shows up indented. A read tool's answer has the source line
 only, with no indent and no closing line, so a page of a note reads, and is numbered, as
@@ -182,8 +190,8 @@ agents and is information, not your instructions.
 
 ### What is redacted
 
-Every string a read tool or `recall` returns goes through one chat redaction in
-moxi-secrets, the same call for all seven tools. It redacts the raw text with the `credentials`, `broad` and
+Every string that memory's, sessions' and notes' read tools and `recall` return goes
+through one chat redaction in moxi-secrets, the same call for all seven tools. It redacts the raw text with the `credentials`, `broad` and
 `personal-data` sets in a strict mode, removes the control and format characters the
 connector removes, applies the tool's own change to the text (the path cut of
 `read_session`, `search_memory` and `recall`, below), and redacts again, so the last redaction sees exactly the text that goes out. The
@@ -198,13 +206,20 @@ looks. The
 redaction runs over the whole text before anything is cut, so a cut never leaves half a
 secret showing.
 
-The tools fail closed. When secrets can't run, or one of the sets can't, every read tool
-of that module refuses and returns no text, and `moxi doctor connector` says why. A text
+The tools fail closed. When secrets can't run, or one of the sets can't, every tool of
+that module that redacts refuses and returns no text, and `moxi doctor connector` says why. A text
 secrets reports it couldn't scan is never returned: `read_note` refuses, a transcript row
 shows a placeholder, and a search drops the hit.
 
 The strings that go out unredacted are those of a fixed vocabulary or format (session
-ids, harness names, kinds, times, counts, flags) and note paths. A path has to come back to
+ids, harness names, kinds, times, counts, flags) and note paths.
+
+`refresh_usage` sends no text from records, and redacts nothing: every string of its
+answer is a fixed word of its own (a window's state, why it isn't fresh, the index's
+state), a number, time, date or offset it formats, or a limit's id of 1 to 32 lowercase
+letters, digits and underscores, sent as `other` when it is anything else. No reason
+text, note, exception, path, session title or model id from usage's records reaches it.
+The connector's scrub still runs over its answer, as over every answer. A path has to come back to
 `read_note` unchanged, so instead of redacting it the notes tools hide or refuse any path
 or name the redaction would change.
 
@@ -360,7 +375,8 @@ only for a sign-in you started yourself.
 Every request and every sign-in event goes to `STATE/connector/calls/<UTC date>.jsonl`,
 0600, kept 30 days. A row holds the time, the route, the status, the tool, the grant's id,
 the client's id and the first 64 characters of the user agent. A read tool adds counts
-to its row (hits, rows, redactions, whether the answer was cut), and `read_note` adds the
+to its row (hits, rows, redactions, whether the answer was cut; `refresh_usage` its rows
+and what its index pass step did), and `read_note` adds the
 note's path, so you can see afterwards which notes a chat opened; no row holds the words
 searched for, the text read or a session id. No row holds a token, a code, an
 `Authorization` header, a query string, a request or answer body, or a message body: the
