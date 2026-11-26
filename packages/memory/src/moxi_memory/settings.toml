@@ -28,6 +28,20 @@ default = ["credentials", "broad"]
 doc = "The secrets sets every stored text is redacted with."
 read = "use"
 
+[export.dirs]
+type = "table"
+items = "str"
+default = {}
+doc = "Where moxi memory export writes each project's export: a table from a project's root folder to a folder you keep as a git clone of a private repo, one repo per project. Both may start with ~."
+read = "use"
+
+[export.sets]
+type = "list"
+items = "str"
+default = ["credentials", "broad", "private-names"]
+doc = "The secrets sets every text of an export is redacted with again before it is written. A hit is redacted, not refused; a set that can't run stops the export."
+read = "use"
+
 [reminder.enabled]
 type = "bool"
 default = true

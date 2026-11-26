@@ -1,0 +1,406 @@
+"""`moxi memory export`: one project's past sessions, redacted again, written to a folder
+that is a git clone of a private repo kept for that project.
+
+**Which sessions.** Only sessions whose working folder was inside the project's root, so
+no other project's transcripts reach the export, whatever the projects' folder names. A
+session's folder is the one the session table records at ingest (`table.Row.cwd`); for a
+session that ran in a linked worktree, its place in the main work tree (`main_cwd`), so a
+worktree of the root's repo counts as inside, even once it is removed. A label never picks
+sessions. Left out, and counted:
+
+- a session the table records no folder for (one indexed before memory recorded it;
+  `moxi memory reindex` fills them);
+- a session in a nested project: one whose folder is inside another root of
+  `export.dirs` that is itself inside this root (the nearest root takes it), or inside a
+  git work tree nested in this root;
+- a session launched as `scratch` or `fork`, which default search leaves out too;
+- a session whose id can't be a file name as it stands (`SAFE_ID`), or that the
+  redaction would change.
+
+**What is written.** `sessions/<session id>.jsonl`, one JSON line per stored row: tier 1
+rows (`tier`, `kind`, `text`, `time`, `harness`, `session_id`, `agent_id`, `turn_id`,
+`label`, `writer`) and tier 2 tails (`tier`, `failed`, `text`, `time`, the same ids), each
+`key` replaced by a digest of it, since a stored key can hold the transcript's path on
+this machine. And `export.json`: the export's format (`FORMAT`), the `redact` version the
+index's rows were stored under and the one the export redacted with, the sets it
+redacted with, and the root folder's name. The root's full path is never written. A file
+is rewritten only when its bytes change, and the file of a session that left the export
+is removed, so a commit of the folder carries only what changed.
+
+**The filter.** Every text, and every name the export writes (the root folder's name,
+labels and ids), is redacted again with `export.sets`. A hit is redacted in the written
+file, not refused, and counted. A set that can't run (secrets' `SetUnavailable`, such as
+a `private-names` list that can't be read) stops the export before it writes anything.
+
+The export reads the current index generation, read-only, and memory's session table
+beside it; it takes no writer lock. Two exports at once wait on one lock in memory's state
+directory. Like the index, it runs on Linux and macOS only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from . import index, labels, rows, settings, table
+
+#: The export format this memory writes and reads.
+FORMAT = 1
+#: The export's description file, at the top of the export folder.
+MANIFEST = "export.json"
+#: The folder of per-session files inside the export folder.
+SESSIONS_DIR = "sessions"
+#: A session id the export writes as a file name as it stands.
+SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+#: The lock two exports share, in memory's state directory.
+EXPORT_LOCK = "export.lock"
+#: How long an export waits for another to finish, in seconds.
+LOCK_WAIT_S = 60.0
+#: The launch kinds an export leaves out, as default search does.
+LEFT_KINDS = (table.SCRATCH, table.FORK)
+#: How many characters of a digest a written key keeps.
+KEY_CHARS = 32
+_PLACEHOLDER = "[REDACTED:"
+
+
+class Refused(Exception):
+    """An export that can't run; the message is the line to show."""
+
+
+@dataclass(frozen=True)
+class Exported:
+    """One export's outcome.
+
+    `ok` is false when it was refused (`refused` says why) or, once pushing, when its
+    commit or push failed. `root_name` is the root folder's name as written; `to` is the
+    export folder. `sessions` counts the sessions in the export, `written` and `removed`
+    the session files written and removed, `redactions` the hits redacted. Left out:
+    `no_cwd` (no folder recorded), `nested` (a nested project's), `scratch` (scratch or
+    fork launches), `unnamed` (an id that can't be a file name). `commit` is repo's line
+    for the commit and push, or None. `lines` holds every line to show, in order.
+    """
+
+    ok: bool
+    root: str | None = None
+    root_name: str | None = None
+    to: str | None = None
+    sessions: int = 0
+    written: int = 0
+    removed: int = 0
+    redactions: int = 0
+    no_cwd: int = 0
+    nested: int = 0
+    scratch: int = 0
+    unnamed: int = 0
+    commit: str | None = None
+    refused: str | None = None
+    lines: tuple[str, ...] = field(default=())
+
+    @property
+    def code(self) -> int:
+        """The exit code the CLI uses: 0 done, 1 refused or failed."""
+        return 0 if self.ok else 1
+
+
+def _refused(text: str, **known) -> Exported:
+    line = f"memory export: refused: {text}"
+    return Exported(False, refused=text, lines=(line,), **known)
+
+
+# -- the root and the folder -----------------------------------------------------------
+
+def _real(path: str | os.PathLike) -> str:
+    return os.path.realpath(os.path.expanduser(os.fspath(path)))
+
+
+def git_top(start: str | os.PathLike) -> str | None:
+    """The top of the git work tree `start` is in, or None when it is in none or git
+    can't be run."""
+    try:
+        done = subprocess.run(["git", "-C", os.fspath(start), "rev-parse",
+                               "--show-toplevel"], capture_output=True, text=True,
+                              timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    top = done.stdout.strip()
+    return top if done.returncode == 0 and top else None
+
+
+def project_root(root: str | os.PathLike | None = None, *,
+                 cwd: str | os.PathLike | None = None) -> str:
+    """The project root an export is for: `root` resolved, else the top of the git work
+    tree `cwd` (this process's folder by default) is in. A linked worktree's top stands
+    for its main work tree. Raises `Refused`."""
+    if root is None:
+        start = os.fspath(cwd) if cwd is not None else os.getcwd()
+        top = git_top(start)
+        if top is None:
+            raise Refused(f"{start} is in no git work tree; run export in the project's "
+                          "checkout, or give --root")
+        root = top
+    real = _real(root)
+    if not os.path.isdir(real):
+        raise Refused(f"{root} is not a folder")
+    return _real(labels.main_tree_cwd(real) or real)
+
+
+def _dirs(config) -> dict[str, str]:
+    """`export.dirs` with each root resolved, mapped to its export folder resolved."""
+    return {_real(root): _real(folder) for root, folder in config["export.dirs"].items()}
+
+
+def export_dir(root: str, config) -> str | None:
+    """The export folder `export.dirs` gives project root `root` (resolved), or None."""
+    return _dirs(config).get(root)
+
+
+def _inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _place(row: table.Row | None) -> str | None:
+    """Where a session's folder is: its main work tree place when it ran in a linked
+    worktree (recorded, or found on disk now), else its folder; None when none is
+    recorded."""
+    if row is None or not row.cwd or not os.path.isabs(row.cwd):
+        return None
+    return os.path.realpath(row.main_cwd or labels.main_tree_cwd(row.cwd) or row.cwd)
+
+
+def _nested(place: str, root: str, roots: list[str]) -> bool:
+    """Whether a session at `place`, inside `root`, belongs to a project nested in it:
+    a nearer root of `export.dirs`, or a git work tree between the place and the root."""
+    if any(other != root and _inside(other, root) and _inside(place, other)
+           for other in roots):
+        return True
+    search_dir = place
+    while search_dir != root and _inside(search_dir, root):
+        if os.path.lexists(os.path.join(search_dir, ".git")):
+            return True
+        parent = os.path.dirname(search_dir)
+        if parent == search_dir:
+            break
+        search_dir = parent
+    return False
+
+
+# -- the filter -------------------------------------------------------------------------
+
+class _Filter:
+    """Redacts with the export's sets and counts the hits."""
+
+    def __init__(self, sets: tuple[str, ...]):
+        self.sets = sets
+        self.hits = 0
+
+    def __call__(self, text):
+        if not isinstance(text, str) or not text:
+            return text
+        done = rows.redact(text, self.sets)
+        if done != text:
+            self.hits += max(1, done.count(_PLACEHOLDER) - text.count(_PLACEHOLDER))
+        return done
+
+
+def _key(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:KEY_CHARS]
+
+
+def _dump(line: dict) -> str:
+    return json.dumps(line, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+
+
+# -- the export -------------------------------------------------------------------------
+
+def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | None = None,
+           cwd: str | os.PathLike | None = None,
+           env: Mapping[str, str] | None = None) -> Exported:
+    """Export one project's sessions (see the module's text). `root` is the project's
+    root folder, by default the top of the git work tree `cwd` is in; `to` the export
+    folder, by default the root's in `export.dirs`. Never raises for a case it refuses:
+    the refusal is in the result."""
+    from moxi import files
+    from moxi.config import ConfigError
+
+    if os.name == "nt":
+        return _refused("memory runs on Linux and macOS only")
+    try:
+        config = settings.read(env)
+        real_root = project_root(root, cwd=cwd)
+        folder = _real(to) if to is not None else export_dir(real_root, config)
+        if folder is None:
+            raise Refused(f"export.dirs names no export folder for {real_root}; set one "
+                          "with moxi config memory, or give --to")
+        if not os.path.isdir(folder):
+            raise Refused(f"{folder} is not a folder; clone the project's private export "
+                          "repo there first")
+        if _inside(folder, real_root) and not os.path.lexists(os.path.join(folder, ".git")):
+            raise Refused(f"{folder} is inside the project and is no git clone of its own")
+    except Refused as exc:
+        return _refused(str(exc))
+    except ConfigError as exc:
+        return _refused(f"memory's config can't be used: {exc}")
+    sets = tuple(config["export.sets"])
+    try:
+        with files.lock(settings.state_dir(env) / EXPORT_LOCK, timeout_s=LOCK_WAIT_S):
+            return _write(real_root, folder, sets, _dirs(config), env)
+    except files.LockTimeout:
+        return _refused(f"another export held its lock for {LOCK_WAIT_S:g} s; try again")
+    except Refused as exc:
+        return _refused(str(exc), root=real_root, to=folder)
+
+
+def _write(root: str, folder: str, sets: tuple[str, ...], dirs: dict[str, str],
+           env) -> Exported:
+    import moxi_secrets
+    from moxi import files
+
+    from . import state
+
+    clean = _Filter(sets)
+    try:
+        clean("probe")  # a set that can't run stops the export before anything is written
+    except moxi_secrets.SetUnavailable as exc:
+        raise Refused(f"a secrets set can't run, so nothing was written: {exc}") from None
+    roots = sorted({root, *dirs})
+    try:
+        reader = index.open_read(env)
+    except index.IndexMissing:
+        raise Refused("there is no index yet; run moxi memory ingest first") from None
+    except index.IndexUnreadable as exc:
+        raise Refused(f"the index can't be read: {exc}") from None
+    with reader:
+        conn = reader.conn
+        with_writer = index.has_writer(conn)
+        stored_version = index.stored_redact_version(conn)
+        keys = {tuple(k) for k in conn.execute(
+            "SELECT DISTINCT harness, session_id FROM rows "
+            "UNION SELECT DISTINCT harness, session_id FROM tails")}
+        found: dict[tuple[str, str], table.Row] = {}
+        if reader.attach_state("state") and _has_cwd(conn):
+            for row in table.every_row(conn, "state"):
+                found[(row.harness, row.session_id)] = row
+        no_cwd = nested = scratch = unnamed = 0
+        chosen: dict[str, list[tuple[str, str]]] = {}
+        for key in sorted(keys):
+            row = found.get(key)
+            place = _place(row)
+            if place is None:
+                no_cwd += 1
+                continue
+            if not _inside(place, root):
+                continue
+            if _nested(place, root, roots):
+                nested += 1
+                continue
+            if row.kind in LEFT_KINDS:
+                scratch += 1
+                continue
+            session_id = key[1]
+            try:
+                same = clean(session_id) == session_id
+            except moxi_secrets.SetUnavailable as exc:
+                raise Refused(f"a secrets set can't run: {exc}") from None
+            if not SAFE_ID.fullmatch(session_id) or not same:
+                unnamed += 1
+                continue
+            chosen.setdefault(session_id, []).append(key)
+        bodies: dict[str, str] = {}
+        try:
+            for session_id, harness_keys in chosen.items():
+                lines = []
+                for harness, sid in harness_keys:
+                    lines += _session_lines(conn, harness, sid, clean,
+                                            with_writer=with_writer)
+                bodies[f"{session_id}.jsonl"] = "".join(lines)
+            root_name = clean(os.path.basename(root) or root)
+        except moxi_secrets.SetUnavailable as exc:
+            raise Refused(f"a secrets set can't run, so nothing was written: {exc}") from None
+    manifest = _dump({"format": FORMAT, "redact_version": stored_version,
+                      "export_redact_version": rows.redact_version(), "sets": list(sets),
+                      "root_name": root_name})
+    sessions_dir = Path(folder) / SESSIONS_DIR
+    written = removed = 0
+    for name, body in sorted(bodies.items()):
+        path = sessions_dir / name
+        if _differs(path, body):
+            files.atomic_write(path, body, mode=0o644)
+            written += 1
+    if sessions_dir.is_dir():
+        for path in sorted(sessions_dir.iterdir()):
+            if path.suffix == ".jsonl" and path.name not in bodies and path.is_file():
+                path.unlink()
+                removed += 1
+    if _differs(Path(folder) / MANIFEST, manifest):
+        files.atomic_write(Path(folder) / MANIFEST, manifest, mode=0o644)
+    done = Exported(True, root=root, root_name=root_name, to=folder,
+                    sessions=len(bodies), written=written, removed=removed,
+                    redactions=clean.hits, no_cwd=no_cwd, nested=nested, scratch=scratch,
+                    unnamed=unnamed)
+    return _with_lines(done)
+
+
+def _has_cwd(conn) -> bool:
+    return any(column[1] == "main_cwd"
+               for column in conn.execute("PRAGMA state.table_info(sessions)"))
+
+
+def _session_lines(conn, harness: str, session_id: str, clean: _Filter, *,
+                   with_writer: bool) -> list[str]:
+    writer = "writer" if with_writer else "NULL"
+    out = []
+    for key, agent, label, when, turn, kind, text, wrote in conn.execute(
+            f"SELECT key, agent_id, label, time, turn_id, kind, text, {writer} FROM rows "
+            "WHERE harness = ? AND session_id = ? ORDER BY time, key",
+            (harness, session_id)):
+        out.append(_dump({"tier": 1, "key": _key(key), "harness": harness,
+                          "session_id": session_id, "agent_id": clean(agent),
+                          "label": clean(label), "time": when, "turn_id": clean(turn),
+                          "kind": kind, "text": clean(text), "writer": wrote}))
+    for key, label, when, turn, failed, text in conn.execute(
+            "SELECT key, label, time, turn_id, failed, text FROM tails "
+            "WHERE harness = ? AND session_id = ? ORDER BY time, key",
+            (harness, session_id)):
+        out.append(_dump({"tier": 2, "key": _key(key), "harness": harness,
+                          "session_id": session_id, "label": clean(label), "time": when,
+                          "turn_id": clean(turn), "failed": bool(failed),
+                          "text": clean(text)}))
+    return out
+
+
+def _differs(path: Path, body: str) -> bool:
+    try:
+        return path.read_bytes() != body.encode("utf-8")
+    except OSError:
+        return True
+
+
+def _with_lines(done: Exported) -> Exported:
+    head = (f"memory export: {done.root_name} to {done.to}: {done.sessions} "
+            f"session{'s' if done.sessions != 1 else ''} ({done.written} written, "
+            f"{done.removed} removed), {done.redactions} "
+            f"redaction{'s' if done.redactions != 1 else ''}")
+    lines = [head]
+    left = []
+    if done.no_cwd:
+        left.append(f"{done.no_cwd} with no folder recorded (moxi memory reindex "
+                    "records them)")
+    if done.nested:
+        left.append(f"{done.nested} in a nested project")
+    if done.scratch:
+        left.append(f"{done.scratch} launched as scratch or fork")
+    if done.unnamed:
+        left.append(f"{done.unnamed} whose id can't be a file name")
+    if left:
+        lines.append("memory export: left out " + "; ".join(left))
+    return replace(done, lines=tuple(lines))
+
+
+__all__ = ["FORMAT", "MANIFEST", "SESSIONS_DIR", "SAFE_ID", "EXPORT_LOCK", "LEFT_KINDS",
+           "Refused", "Exported", "git_top", "project_root", "export_dir", "export"]

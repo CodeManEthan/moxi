@@ -7,7 +7,8 @@ again whenever it changed, so an edit takes effect at the next read.
 `check_text(text)` is the module's whole loader over a config text, the announcement's
 `CONFIG_CHECK`: the schema's check, then the rules the schema can't say. `harnesses`
 names only harnesses memory reads, `index.tail_chars` is at least 1, `redact.sets`
-names at least one set, `subconscious.limit_s` is 1 to `LIMIT_S_MAX` (so a round's bound,
+and `export.sets` each name at least one set, `export.dirs` maps each project folder to
+an export folder, both absolute or starting with `~`, `subconscious.limit_s` is 1 to `LIMIT_S_MAX` (so a round's bound,
 `limit_s` plus 30 s, stays inside turns' longest timer), the subconscious's counts are at
 least their floor (`FLOORS`), and `subconscious.fork_commands` names no empty command.
 
@@ -81,6 +82,18 @@ def _check(settings, file) -> None:
     if not sets or any(not s.strip() for s in sets):
         raise ConfigError(file, "redact.sets", "names no set, or an empty one",
                           "name at least one secrets set, such as credentials")
+    sets = settings["export.sets"]
+    if not sets or any(not s.strip() for s in sets):
+        raise ConfigError(file, "export.sets", "names no set, or an empty one",
+                          "name at least one secrets set, such as credentials")
+    for root, folder in settings["export.dirs"].items():
+        for what in (root, folder):
+            if not _absolute(what):
+                raise ConfigError(file, "export.dirs",
+                                  f"entry {root!r} names {what!r}, which is not an "
+                                  "absolute folder",
+                                  "give each project folder and export folder as an "
+                                  "absolute path, or one starting with ~")
     for key, floor in FLOORS.items():
         if settings[key] < floor:
             raise ConfigError(file, key, f"is {settings[key]}, below {floor}",
@@ -93,6 +106,12 @@ def _check(settings, file) -> None:
     if any(not c.split() for c in commands):
         raise ConfigError(file, "subconscious.fork_commands", "holds an empty command",
                           "give each command as its program and words, such as grep")
+
+
+def _absolute(text: str) -> bool:
+    import os
+
+    return bool(text.strip()) and (text.startswith("~") or os.path.isabs(text))
 
 
 def layout():

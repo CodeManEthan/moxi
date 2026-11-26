@@ -21,6 +21,8 @@ def test_every_key_has_its_default():
     assert read["index.include_subagents"] is False
     assert read["index.tail_chars"] == 1000
     assert read["redact.sets"] == ["credentials", "broad"]
+    assert read["export.dirs"] == {}
+    assert read["export.sets"] == ["credentials", "broad", "private-names"]
     assert read["reminder.enabled"] is True
     assert read["ingest.timer.enabled"] is False
     assert read["subconscious.trigger"] == "user"
@@ -41,7 +43,7 @@ def test_every_key_is_read_at_its_use_and_none_from_the_env():
     keys = [key for key in schema.keys.values()]
     assert {key.name for key in keys} == {
         "harnesses", "index.include_subagents", "index.tail_chars", "redact.sets",
-        "reminder.enabled", "ingest.timer.enabled", "subconscious.trigger",
+        "export.dirs", "export.sets", "reminder.enabled", "ingest.timer.enabled", "subconscious.trigger",
         "subconscious.scope", "subconscious.limit_s", "subconscious.max_tools",
         "subconscious.max_rounds", "subconscious.max_points", "subconscious.prefetch_hits",
         "subconscious.on_demand_per_prompt", "subconscious.fork_commands"}
@@ -63,6 +65,9 @@ def test_an_edit_takes_effect_at_the_next_read():
     ("[index]\ntail_chars = 0\n", "index.tail_chars"),
     ("[redact]\nsets = []\n", "redact.sets"),
     ('[redact]\nsets = [" "]\n', "redact.sets"),
+    ("[export]\nsets = []\n", "export.sets"),
+    ('[export.dirs]\n"relative/root" = "/home/you/out"\n', "export.dirs"),
+    ('[export.dirs]\n"~/api" = "out"\n', "export.dirs"),
     ("[subconscious]\nlimit_s = 0\n", "subconscious.limit_s"),
     ("[subconscious]\nlimit_s = 3601\n", "subconscious.limit_s"),
     ("[subconscious]\nmax_tools = 0\n", "subconscious.max_tools"),

@@ -1,0 +1,291 @@
+"""The export of one project's sessions: which sessions it takes, what it writes, the
+rewrite of only what changed, the filter, and its refusals."""
+
+import json
+import os
+
+import moxi_secrets
+import pytest
+from moxi.paths import Layout
+from moxi_sessions import api
+
+from moxi_memory import export, links, rows, state, table
+from moxi_memory import ingest
+from moxi_memory.cli import main
+
+T = api.testing
+TOKEN = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"     # a 40-character token
+CONFIG = {"harnesses": ["claude"], "index.include_subagents": False,
+          "index.tail_chars": 1000, "redact.sets": ["credentials", "broad"]}
+
+
+def run(mode="walk", **kw):
+    kw.setdefault("config", dict(CONFIG))
+    kw.setdefault("launcher", links.Link(links.NONE))
+    kw.setdefault("then", lambda args: None)
+    return ingest.run(mode, None, None, **kw)
+
+
+_serial = [0]
+
+
+def session(cwd, *texts, sid=None):
+    _serial[0] += 1
+    n = _serial[0]
+    t = T.ClaudeTranscript(api.root("claude"),
+                           session_id=sid or f"0190b000-0000-7000-8000-{n:012x}", cwd=str(cwd))
+    t._count = n * 1000
+    for text in texts:
+        t.user(text)
+        t.assistant(f"an answer to {text}")
+    t.write()
+    return t
+
+
+def repo(path):
+    (path / ".git").mkdir(parents=True)
+    return path
+
+
+def worktree(main, tree):
+    gitdir = main / ".git" / "worktrees" / tree.name
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n")
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {gitdir}\n")
+    return tree
+
+
+def configure(text):
+    path = Layout("memory").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def names(*words):
+    path = Layout("secrets").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    listed = ", ".join(f'"{w}"' for w in words)
+    path.write_text(f"[private_names]\nwords = [{listed}]\n", encoding="utf-8")
+
+
+def files_in(folder):
+    return sorted(p.name for p in (folder / "sessions").iterdir())
+
+
+def lines_of(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.fixture
+def world(tmp_path):
+    """Two projects named `api` in different folders, a worktree of the first, a nested
+    repo inside it, and the export folder."""
+    a = repo(tmp_path / "a" / "api")
+    b = repo(tmp_path / "b" / "api")
+    (a / "pkg").mkdir()
+    inner = repo(a / "vendor" / "lib")
+    wt = worktree(a, tmp_path / "wt" / "api-feature")
+    out = tmp_path / "out"
+    out.mkdir()
+    return {"a": a, "b": b, "inner": inner, "wt": wt, "out": out, "tmp": tmp_path}
+
+
+def test_only_sessions_inside_the_root_are_exported_whatever_the_label(world):
+    mine = session(world["a"] / "pkg", "work in a")
+    theirs = session(world["b"], "work in b")
+    in_tree = session(world["wt"], "work in a worktree")
+    nested = session(world["inner"], "work in the nested repo")
+    run()
+    done = export.export(world["a"], to=world["out"])
+    assert done.ok and done.sessions == 2 and done.nested == 1
+    assert files_in(world["out"]) == sorted([f"{mine.session_id}.jsonl",
+                                             f"{in_tree.session_id}.jsonl"])
+    assert theirs.session_id not in " ".join(files_in(world["out"]))
+    assert nested.session_id not in " ".join(files_in(world["out"]))
+    assert any("1 in a nested project" in line for line in done.lines)
+
+
+def test_a_worktree_session_stays_in_once_its_worktree_is_gone(world):
+    import shutil
+
+    t = session(world["wt"], "worktree work")
+    run()
+    shutil.rmtree(world["wt"])
+    done = export.export(world["a"], to=world["out"])
+    assert files_in(world["out"]) == [f"{t.session_id}.jsonl"] and done.sessions == 1
+
+
+def test_the_nearest_root_of_export_dirs_takes_a_nested_projects_sessions(world):
+    inner_out = world["tmp"] / "inner-out"
+    inner_out.mkdir()
+    sub = world["a"] / "sub"
+    sub.mkdir()
+    configure(f'[export.dirs]\n"{world["a"]}" = "{world["out"]}"\n'
+              f'"{sub}" = "{inner_out}"\n')
+    outer = session(world["a"], "outer work")
+    inner = session(sub, "inner work")
+    run()
+    done = export.export(world["a"])
+    assert done.ok and done.to == str(world["out"]) and done.nested == 1
+    assert files_in(world["out"]) == [f"{outer.session_id}.jsonl"]
+    done = export.export(sub)
+    assert done.ok and files_in(inner_out) == [f"{inner.session_id}.jsonl"]
+
+
+def test_a_session_with_no_folder_recorded_is_left_out_and_counted(world):
+    t = session(world["a"], "old work")
+    run()
+    with state.connect() as sc:
+        sc.execute("UPDATE sessions SET cwd = NULL, main_cwd = NULL")
+    done = export.export(world["a"], to=world["out"])
+    assert done.ok and done.sessions == 0 and done.no_cwd == 1
+    assert any("1 with no folder recorded" in line for line in done.lines)
+    run("rebuild")
+    done = export.export(world["a"], to=world["out"])
+    assert done.sessions == 1 and files_in(world["out"]) == [f"{t.session_id}.jsonl"]
+
+
+def test_a_scratch_launch_is_left_out(world):
+    t = session(world["a"], "scratch work")
+    run()
+    with state.connect() as sc:
+        sc.execute("UPDATE sessions SET kind = ?", (table.SCRATCH,))
+    done = export.export(world["a"], to=world["out"])
+    assert done.sessions == 0 and done.scratch == 1
+    assert t.session_id
+
+
+def test_the_files_hold_the_rows_and_never_the_roots_path(world):
+    t = session(world["a"], "a prompt about widgets")
+    run()
+    done = export.export(world["a"], to=world["out"])
+    assert done.root_name == "api"
+    got = lines_of(world["out"] / "sessions" / f"{t.session_id}.jsonl")
+    assert {line["tier"] for line in got} == {1}
+    assert {line["kind"] for line in got} >= {"user", "assistant"}
+    prompt = next(line for line in got if line["text"] == "a prompt about widgets")
+    assert prompt["session_id"] == t.session_id and prompt["harness"] == "claude"
+    assert len(prompt["key"]) == export.KEY_CHARS and "|" not in prompt["key"]
+    manifest = json.loads((world["out"] / export.MANIFEST).read_text())
+    assert manifest == {"format": export.FORMAT, "redact_version": manifest["redact_version"],
+                        "export_redact_version": rows.redact_version(),
+                        "sets": ["credentials", "broad", "private-names"],
+                        "root_name": "api"}
+    for path in world["out"].rglob("*"):
+        if path.is_file():
+            assert str(world["tmp"]) not in path.read_text()
+
+
+def test_only_what_changed_is_rewritten_and_a_session_that_left_is_removed(world):
+    first = session(world["a"], "first")
+    second = session(world["a"], "second")
+    run()
+    assert export.export(world["a"], to=world["out"]).written == 2
+    stamp = os.stat(world["out"] / "sessions" / f"{first.session_id}.jsonl").st_mtime_ns
+    again = export.export(world["a"], to=world["out"])
+    assert (again.written, again.removed) == (0, 0)
+    second.user("more on the second")
+    second.flush()
+    run()
+    again = export.export(world["a"], to=world["out"])
+    assert (again.written, again.removed) == (1, 0)
+    assert os.stat(world["out"] / "sessions"
+                   / f"{first.session_id}.jsonl").st_mtime_ns == stamp
+    os.remove(second.path)
+    run("rebuild")
+    again = export.export(world["a"], to=world["out"])
+    assert (again.sessions, again.removed) == (1, 1)
+    assert files_in(world["out"]) == [f"{first.session_id}.jsonl"]
+
+
+def test_a_hit_is_redacted_in_the_file_and_counted(world):
+    names("acmecorp")
+    t = session(world["a"], "the acmecorp deal is on")
+    run()
+    done = export.export(world["a"], to=world["out"])
+    assert done.ok and done.redactions >= 1
+    body = (world["out"] / "sessions" / f"{t.session_id}.jsonl").read_text()
+    assert "acmecorp" not in body and "[REDACTED:" in body
+
+
+def test_the_root_folder_name_goes_through_the_filter(world):
+    secret_root = repo(world["tmp"] / "acmecorp")
+    names("acmecorp")
+    session(secret_root, "plain work")
+    run()
+    done = export.export(secret_root, to=world["out"])
+    assert done.ok and "acmecorp" not in done.root_name
+    assert "acmecorp" not in (world["out"] / export.MANIFEST).read_text()
+    assert not any("acmecorp" in line for line in done.lines)
+
+
+def test_a_set_that_cant_run_stops_the_export_before_anything_is_written(world,
+                                                                          monkeypatch):
+    session(world["a"], "work")
+    run()
+
+    def broken(text, sets):
+        raise moxi_secrets.SetUnavailable("private_names.words can't be read")
+
+    monkeypatch.setattr(rows, "redact", broken)
+    done = export.export(world["a"], to=world["out"])
+    assert not done.ok and "nothing was written" in done.refused
+    assert list(world["out"].iterdir()) == []
+
+
+def test_a_set_that_fails_mid_export_writes_nothing(world, monkeypatch):
+    session(world["a"], "work")
+    run()
+    real = rows.redact
+    calls = []
+
+    def fails_later(text, sets):
+        calls.append(text)
+        if len(calls) > 3:
+            raise moxi_secrets.SetUnavailable("private_names.words can't be read")
+        return real(text, sets)
+
+    monkeypatch.setattr(rows, "redact", fails_later)
+    done = export.export(world["a"], to=world["out"])
+    assert not done.ok and list(world["out"].iterdir()) == []
+
+
+def test_refusals_name_what_to_do(world, tmp_path):
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"])
+    assert not done.ok and "export.dirs" in done.refused
+    done = export.export(world["a"], to=tmp_path / "missing")
+    assert not done.ok and "clone" in done.refused
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    done = export.export(None, to=world["out"], cwd=plain)
+    assert not done.ok and "--root" in done.refused
+
+
+def test_the_root_defaults_to_the_git_work_tree_and_a_worktree_stands_for_its_main(
+        tmp_path):
+    import subprocess
+
+    main_tree = tmp_path / "proj"
+    subprocess.run(["git", "init", "-q", str(main_tree)], check=True)
+    subprocess.run(["git", "-C", str(main_tree), "-c", "user.name=t", "-c",
+                    "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"],
+                   check=True)
+    tree = tmp_path / "proj-wt"
+    subprocess.run(["git", "-C", str(main_tree), "worktree", "add", "-q", str(tree)],
+                   check=True)
+    (main_tree / "pkg").mkdir()
+    assert export.project_root(cwd=main_tree / "pkg") == str(main_tree)
+    assert export.project_root(cwd=tree) == str(main_tree)
+
+
+def test_the_cli_prints_the_lines_and_exits_with_the_code(world, capsys):
+    session(world["a"], "work")
+    run()
+    assert main(["export", "--root", str(world["a"]), "--to", str(world["out"])]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("memory export: api to ")
+    assert main(["export", "--root", str(world["a"])]) == 1
+    assert "refused" in capsys.readouterr().out

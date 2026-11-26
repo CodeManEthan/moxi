@@ -95,6 +95,15 @@ def row(conn: sqlite3.Connection, harness: str, session_id: str) -> Row | None:
     return None if found is None else _row(found)
 
 
+def every_row(conn: sqlite3.Connection, schema: str = "main") -> list[Row]:
+    """Every row of the table in the store `schema` names (one attached to an index
+    reader, say), in no order. The store must have the working folder's columns."""
+    if not schema.isidentifier():
+        raise ValueError(f"{schema!r} is not a plain name")
+    return [_row(values) for values in
+            conn.execute(f"SELECT {_COLUMNS} FROM {schema}.sessions")]
+
+
 def _row(values) -> Row:
     h, s, identity, label, kind, settled, newest, written, cwd, main_cwd = values
     return Row(h, s, identity, label, kind, bool(settled), float(newest), float(written),
@@ -287,6 +296,7 @@ def _cap(limit: int) -> int:
     return max(0, min(int(limit), MAX_ROWS))
 
 
-__all__ = ["MAX_ROWS", "SCRATCH", "FORK", "Row", "Listed", "row", "write_start", "write_identity",
+__all__ = ["MAX_ROWS", "SCRATCH", "FORK", "Row", "Listed", "row", "every_row", "write_start",
+           "write_identity",
            "write_late_identity", "write_read", "relabel", "remove_unseen",
            "agent_sessions", "project_sessions"]

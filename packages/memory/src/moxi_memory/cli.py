@@ -5,6 +5,7 @@
     moxi memory ingest [--all]
     moxi memory reindex [--relabel]
     moxi memory status [--json]
+    moxi memory export [--root DIR] [--to DIR]
     moxi memory subconscious list [--session ID] [--json]
     moxi memory subconscious recall TOPIC [--json]
     moxi memory subconscious discard RECALL_ID
@@ -32,6 +33,10 @@ index's rows were stored by an older secrets `redact` than the installed one, th
 is a version rebuild (`moxi_memory.ingest`), and `reindex` says first what it keeps and
 what still leaves. `--relabel` derives each session's project label again where its
 folder still exists.
+
+`export` writes one project's past sessions, redacted again, to the project's export
+folder (`moxi_memory.export`): every line it prints, then exit 0, or 1 when it was
+refused.
 
 `subconscious` holds the subconscious's verbs (`moxi_memory.recall_cli`).
 
@@ -387,6 +392,15 @@ def _status(args, out, prog: str) -> int:
     return codes.OK if s.index == stat.OK else codes.ERROR
 
 
+def _export(args, out, prog: str) -> int:
+    from . import export
+
+    done = export.export(args.root, to=args.to)
+    for line in done.lines:
+        print(line, file=out)
+    return done.code
+
+
 def _subconscious(args, out, prog: str) -> int:
     from . import recall_cli
 
@@ -394,7 +408,7 @@ def _subconscious(args, out, prog: str) -> int:
 
 
 _VERBS = {"search": _search, "ingest": _ingest, "reindex": _reindex, "status": _status,
-          "subconscious": _subconscious}
+          "export": _export, "subconscious": _subconscious}
 
 
 def _parser(prog: str) -> argparse.ArgumentParser:
@@ -449,6 +463,18 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "whether a rebuild is running, and the session "
                                      "table's counts.")
     p.add_argument("--json", action="store_true", help="print one JSON object")
+
+    p = verbs.add_parser("export", help="write one project's past sessions to its export "
+                                        "folder",
+                         description="Write the past sessions whose working folder was "
+                                     "inside the project's root, each text redacted again "
+                                     "with config export.sets, to the project's export "
+                                     "folder: a git clone of a private repo kept for it.")
+    p.add_argument("--root", metavar="DIR",
+                   help="the project's root folder (default: the top of the git work tree "
+                        "this runs in)")
+    p.add_argument("--to", metavar="DIR",
+                   help="the export folder (default: the root's in config export.dirs)")
 
     from . import recall_cli
 
