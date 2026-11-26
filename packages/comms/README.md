@@ -459,10 +459,12 @@ reads adds to it when installed:
 
 - **launcher**, read from its `/api/running`: where each session it runs works, its
   `Session` line with the model and effort the launch was started with, launcher's cache
-  words, and the row for a warm session waiting on other agents with nothing keeping it
-  warm, a warning with nothing to press: keep-warm is set at launch. Without launcher, or
-  while its read fails: none of these, the cache fact from comms alone, and the empty
-  state gives the command instead of `Launch one from Home`.
+  words, the next keep-alive at the end of a warm `Cache` line where launcher gives one
+  (`kept warm while 1 agent works, next keep-alive 19:49`, or `next keep-alive due` once
+  that time has come), and the row for a warm session waiting on other agents with nothing
+  keeping it warm, a warning with nothing to press: keep-warm is set at launch. Without
+  launcher, or while its read fails: none of these, the cache fact from comms alone, and
+  the empty state gives the command instead of `Launch one from Home`.
 - **connector**: the words `Claude's apps, through the connector` as the where of the
   name the connector's binding holds. Without it, that row has no where.
 - **cache**: the cache fact, `Deliver`, the `held until its next turn` words and the
