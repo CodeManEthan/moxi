@@ -14,9 +14,9 @@ token store and its daemon's socket, all under the test's tmp. The first test pr
 page server reads the rig's record: a message the rig posted is on the page.
 
 Launcher's `/api/running` is answered by a route stub in the browser (`LauncherStub`) in
-launcher's declared shape, which also records any post to launcher's `/api/keep-warm`, its entries joined to the rig's session
-ids; so is turns' `/api/sessions` (`TurnsStub`), each session's facts read under a rig
-session id. The small install leaves out every module but the core, ui and comms, and comms'
+launcher's declared shape, its entries joined to the rig's session ids, and the stub also
+records any post to launcher's `/api/keep-warm`; so is turns' `/api/sessions`
+(`TurnsStub`), each session's facts read under a rig session id. The small install leaves out every module but the core, ui and comms, and comms'
 seam finds no cache.
 """
 

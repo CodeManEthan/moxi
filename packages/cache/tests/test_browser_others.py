@@ -9,9 +9,9 @@ launcher's state of it. Every timed row's line two ends in what going cold costs
 usage's context of the session and its price for the record's lifetime, and its opened row
 says it in full with a `Usage` link. A session waiting on agents with nothing to keep it
 warm is loud and first, a plain warning with `Open` alone, and the page posts nothing to
-launcher's keep-warm route; a covered one says it is kept warm. Without launcher, or without usage, or with either's
-read failing after a first good answer, that module's pieces are absent and nothing stands
-in their place.
+launcher's keep-warm route; a covered one says it is kept warm. Without launcher, or
+without usage, or with either's read failing after a first good answer, that module's
+pieces are absent and nothing stands in their place.
 
 The transcripts are written and usage's index built in each shell's own environment, and
 the launches are rows of the shell's own launch log whose process is this test's own, so
