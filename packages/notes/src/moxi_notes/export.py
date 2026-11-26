@@ -7,8 +7,9 @@ again and written into the row's clone.
    (`moxi_notes.exports.folder_problem`), the notes root must be a git work tree's top,
    and the clone must have an `origin` and be on its default branch, so a session's own
    pushed branch is never written over. When `origin`'s default branch is unknown (no
-   `refs/remotes/origin/HEAD`), a clone of an empty repo, with no `origin` branch at all,
-   may be on any branch; otherwise the pass is refused with the fix.
+   `refs/remotes/origin/HEAD`), a clone of an empty repo may be on any branch while
+   `origin` has no branch but that one (none before the first push, the export's own
+   after it); otherwise the pass is refused with the fix.
 2. It lists the folder's files from the notes repo's `HEAD` tree, less every folder
    inside it that is another project's notes folder or another row's folder (not counted:
    they are not this project's notes), and leaves out with a rule: the row's `exclude`
@@ -34,6 +35,23 @@ again and written into the row's clone.
 
 With `inline`, a row with more than `export.inline_files` files to judge is not judged
 and the pass ends `last-pushed`.
+
+`run(row)` is the whole pass. It holds the row's own lock (`export_state.lock_file`) from
+step 1 to the end, so two passes of one row never overlap, runs `write`, then:
+
+6. It commits and pushes through repo's one committer with the spec `notes/export.<name>`
+   (`export_spec`): the whole clone, the snapshot's author, no cadence, push to `origin`
+   (none with `push=False`), and the prepare step `prepare`. That step judges each staged
+   blob at its notes-repo path (`notes/<p>` is `<folder>/<p>`, the marker at its own
+   path) unless the row's cache holds that path and blob as judged clean under the
+   current fingerprint, so what step 3 judged is not judged twice and a hand edit in the
+   clone is judged before it is pushed. It drops a blob with a finding, a binary blob the
+   row doesn't take, and any path outside `notes/` but the marker.
+7. It gives one `Ran`: its `line` (`exported <name>: <files> files, <n> left out,
+   pushed`, or `clean`, `committed, not pushed`; `export <name>: refused: <reason>` or
+   `failed: <reason>`), a line per file left out, and the `history:` line when the pass
+   committed taking out files the notes folder still holds. Those counts are kept per
+   remote in the row's state, and the time of each pass that pushed as `made`.
 """
 
 from __future__ import annotations
@@ -341,7 +359,7 @@ def unwritable(paths, *, windows: bool, fold_case: bool) -> set[str]:
 
 def check_clone(clone: str) -> str:
     """The branch the clone is on. Raises `Refusal` when it has no `origin` or isn't on
-    `origin`'s default branch."""
+    `origin`'s default branch, or, with that unknown, `origin` has another branch."""
     run = _git(clone)
     if _try(run, "config", "--get", "remote.origin.url") is None:
         raise Refusal("refused", f"the clone {clone} has no origin remote; clone the "
@@ -359,7 +377,7 @@ def check_clone(clone: str) -> str:
                                      f"default branch {want}; check out {want}")
         return branch
     remote = _try(run, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/")
-    if remote:
+    if remote and remote.split() != [f"refs/remotes/origin/{branch}"]:
         raise Refusal("refused", f"origin's default branch is unknown in the clone "
                                  f"{clone}; run git remote set-head origin --auto there")
     return branch
@@ -713,7 +731,282 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+# -- steps 6 and 7 ----------------------------------------------------------------------
+
+#: A row's committer spec is named this prefix and the row's name.
+SPEC_PREFIX = "notes/export."
+#: The export's prepare step.
+PREPARE = "moxi_notes.export:prepare"
+#: Seconds a pass waits for the committer's lock on the clone; the row's lock is held.
+COMMIT_WAIT_S = 30.0
+#: The `Ran` states: what `export` and `--json` report per row.
+STATES = ("done", "clean", "last-pushed", "refused", "failed")
+
+
+@dataclass
+class Ran:
+    """One row's whole pass. `state` is one of `STATES`; `left_out` holds `(path, rule)`
+    per file left out, paths relative to the folder (a path the committer dropped outside
+    `notes/` keeps its clone path); `history` the files this pass took out that stay in
+    the remote's history; `repo` and `url` what a session reaches when the remote holds a
+    pushed export, else None; `line` the one line, `lines` every line after it."""
+
+    name: str
+    state: str = "failed"
+    reason: str = ""
+    repo: str | None = None
+    url: str | None = None
+    files: int = 0
+    left_out: list = field(default_factory=list)
+    history: int = 0
+    commit: str | None = None
+    pushed: bool = False
+    line: str = ""
+    lines: list = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        return {"name": self.name, "state": self.state, "repo": self.repo,
+                "url": self.url, "files": self.files,
+                "left_out": [{"path": p, "rule": r} for p, r in self.left_out],
+                "history": self.history, "commit": self.commit, "line": self.line}
+
+
+def export_spec(row, settings, *, push: bool = True):
+    """Row `row`'s committer spec: the whole clone, the snapshot's author, no cadence, a
+    push to `origin` on every pass that is ahead (or none), files capped at `max_mib`."""
+    from moxi_repo.api import Spec
+
+    from . import spec as _spec
+
+    return Spec(name=SPEC_PREFIX + row.name, root=Path(row.clone), paths=(".",),
+                author=_spec.author(settings), min_interval_s=0, prepare=PREPARE,
+                push="origin" if push else None, push_backoff_s=0,
+                max_bytes=int(settings["max_mib"]) * judge.MIB)
+
+
+def exit_code(rans) -> int:
+    """1 when a row failed, 3 when one was refused, else 0."""
+    states = {r.state for r in rans}
+    if "failed" in states:
+        return 1
+    return 3 if "refused" in states else 0
+
+
+def remote_name(row, origin: str | None) -> str:
+    """How a line names the export's remote: its GitHub `owner/name`, else its URL with
+    credentials out."""
+    return github_repo(origin) or strip_credentials(origin or row.url or row.clone)
+
+
+def run(row, *, push: bool = True, inline: bool = False, rows=None, places=None,
+        wait_s: float = 0, windows: bool | None = None,
+        fold_case: bool | None = None) -> Ran:
+    """The whole pass for `row` under its own lock, waiting `wait_s` for it. Never raises
+    for the row's own failure: a `Ran` in state `refused` or `failed` says why."""
+    from moxi import files
+    from moxi.config import ConfigError
+
+    ran = Ran(name=row.name)
+    lock = export_state.lock_file(row.name)
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with files.lock(lock, timeout_s=wait_s):
+            _run(row, ran, push=push, inline=inline, rows=rows, places=places,
+                 windows=windows, fold_case=fold_case)
+    except (files.LockTimeout, RuntimeError):
+        ran.state, ran.reason = "failed", f"another export of {row.name} is running"
+    except ConfigError as exc:
+        ran.state, ran.reason = "failed", f"notes' config can't be read: {exc}"
+    except OSError as exc:
+        ran.state, ran.reason = "failed", f"{exc.filename or 'a file'}: {exc.strerror}"
+    ran.line = _head(ran)
+    return ran
+
+
+def _run(row, ran: Ran, *, push, inline, rows, places, windows, fold_case) -> None:
+    from moxi_repo.api import commit
+
+    places = places or _settings.read()
+    written = write(row, rows=rows, places=places, inline=inline, windows=windows,
+                    fold_case=fold_case)
+    ran.files, ran.left_out = written.files, list(written.left_out)
+    ran.lines += [f"left out: {p} ({r})" for p, r in written.left_out]
+    ran.lines += written.lines
+    origin = origin_url(row.clone)
+    if written.state != "written":
+        ran.state = written.state
+        ran.reason = written.reason
+        _reach(ran, row, origin)
+        return
+    spec = export_spec(row, places.settings, push=push)
+    author = _author_problem(spec.author, places)
+    if author:
+        ran.state, ran.reason = "refused", author
+        _reach(ran, row, origin)
+        return
+    result = commit(spec, wait_s=COMMIT_WAIT_S)
+    prefix = NOTES + "/"
+    for path, why in result.left:
+        short = path[len(prefix):] if path.startswith(prefix) else path
+        why = why.removeprefix("dropped: ")
+        ran.left_out.append((short, why))
+        ran.lines.append(f"left out: {short} ({why})")
+        if path.startswith(prefix):
+            ran.files -= 1
+    ran.commit = result.sha
+    ran.pushed = bool(result.pushed)
+    if result.status in ("committed", "clean"):
+        if result.push_error:
+            ran.state, ran.reason = "failed", f"push: {result.push_error}"
+        elif result.status == "committed" or result.pushed:
+            ran.state = "done"
+        else:
+            ran.state = "clean"
+    elif result.status == "refused":
+        ran.state, ran.reason = "refused", result.detail or "the committer refused"
+    else:
+        ran.state = "failed"
+        ran.reason = f"{result.status}: {result.detail}" if result.detail else result.status
+    if ran.pushed:
+        export_state.update(row.name, made=_now())
+    if result.status == "committed" and written.history:
+        _keep_history(row.name, origin, len(written.history))
+        ran.history = len(written.history)
+        ran.lines.append(f"history: {ran.history} files taken out now stay in "
+                         f"{remote_name(row, origin)}'s history")
+    _reach(ran, row, origin)
+
+
+def _author_problem(author, places) -> str | None:
+    """Why the snapshot author can't sign an export: a private name in it."""
+    from .setup import where
+
+    found = where(places.root)
+    allow, _ = judge.allowlist(places.root, found.common_dir)
+    hits = judge.scan_names(f"{author[0]} <{author[1]}>", allow)
+    if hits:
+        return (f"the snapshot author holds {hits[0].rule}; set snapshot.author_name and "
+                "snapshot.author_email")
+    return None
+
+
+def _keep_history(name: str, origin: str | None, n: int) -> None:
+    remote = strip_credentials(origin or "")
+    old = export_state.read(name)["history"] or {}
+    files = n + (int(old.get("files") or 0) if old.get("remote") == remote else 0)
+    export_state.update(name, history={"remote": remote, "files": files})
+
+
+def _reach(ran: Ran, row, origin: str | None) -> None:
+    """`repo` and `url` when the clone's tracking branch holds a pushed marker."""
+    try:
+        clone_run = _git(row.clone)
+        branch = _try(clone_run, "symbolic-ref", "-q", "--short", "HEAD")
+        held = bool(branch) and _try(clone_run, "rev-parse", "-q", "--verify",
+                                     f"refs/remotes/origin/{branch}:{MARKER}") is not None
+    except OSError:
+        held = False
+    if held:
+        ran.repo, ran.url = github_repo(origin), session_url(row, origin)
+
+
+def _head(ran: Ran) -> str:
+    if ran.state in ("refused", "failed", "last-pushed"):
+        word = "last pushed" if ran.state == "last-pushed" else ran.state
+        return f"export {ran.name}: {word}: {ran.reason}"
+    if ran.pushed:
+        tail = "pushed"
+    elif ran.state == "done":
+        tail = "committed, not pushed"
+    else:
+        tail = "clean"
+    return f"exported {ran.name}: {ran.files} files, {len(ran.left_out)} left out, {tail}"
+
+
+def prepare(ctx):
+    """The export's prepare step for a `moxi_repo` `PrepareContext` of the spec
+    `notes/export.<name>`; a `Prepared`. It refuses the pass when it can judge nothing:
+    no such row, notes' config unreadable, a set that can't run, a git call that fails."""
+    from moxi.config import ConfigError
+    from moxi_repo.api import Prepared
+    from moxi_secrets import SetUnavailable
+
+    from . import blobs
+
+    name = ctx.spec[len(SPEC_PREFIX):] if ctx.spec.startswith(SPEC_PREFIX) else ""
+    try:
+        drop, problem = _prepared(ctx, name)
+    except Refusal as exc:
+        return Prepared(refuse=exc.reason)
+    except SetUnavailable as exc:
+        return Prepared(refuse=f"a set notes judges with can't run: {exc}")
+    except ConfigError as exc:
+        return Prepared(refuse=f"notes' config can't be read: {exc}")
+    except blobs.GitError as exc:
+        return Prepared(refuse=f"the staged files could not be judged: {exc}")
+    tail = f"; judged with no allowances, since {problem}" if problem else ""
+    return Prepared(drop=[(path, why + tail) for path, why in drop])
+
+
+def _prepared(ctx, name: str):
+    from . import blobs
+    from .setup import where
+
+    places = _settings.read()
+    row = exports.find(name, places=places) if name else None
+    if row is None:
+        raise Refusal("refused", f"no export row is named {name or ctx.spec}")
+    if row.problem:
+        raise Refusal("refused", row.problem)
+    folder_abs, why = exports.folder_of(row, places)
+    if folder_abs is None:
+        raise Refusal("refused", why)
+    folder = exports.relative(folder_abs, places)
+    settings = places.settings
+    found = where(places.root)
+    fp = fingerprint(places.root, found.common_dir, settings)
+    state = export_state.read(name)
+    cache = state["clean"] if fp is not None and state["fingerprint"] == fp else {}
+    allow, problem = judge.allowlist(places.root, found.common_dir)
+    take = exports.takes_binaries(row, settings)
+    cap = judge.max_bytes(settings)
+    drop: list = []
+    pending = []
+    prefix = NOTES + "/"
+    for change in ctx.changes:
+        if not change.blob:
+            continue
+        if change.path == MARKER:
+            notes_path = MARKER
+        elif change.path.startswith(prefix):
+            notes_path = f"{folder}/{change.path[len(prefix):]}"
+            if cache.get(notes_path) == change.blob:
+                continue
+        else:
+            drop.append((change.path, "notes/not-exported"))
+            continue
+        pending.append((change.path, notes_path, change.blob))
+    got, big = blobs.read(ctx.git, [blob for _, _, blob in pending], max_bytes=cap)
+    for path, notes_path, blob in pending:
+        if blob in big:
+            drop.append((path, judge.too_large(big[blob], cap).words()))
+            continue
+        data = got.get(blob)
+        if data is None:
+            drop.append((path, "notes/not-a-file"))
+            continue
+        if not take and b"\0" in data[:BINARY_PROBE]:
+            drop.append((path, BINARY))
+            continue
+        hits = judge.scan(blobs.text(data), notes_path, allow)
+        if hits:
+            drop.append((path, judge.words(hits)))
+    return drop, problem
+
+
 __all__ = ["MARKER", "FORMAT", "NOTES", "UNWRITABLE", "BINARY", "SYMLINK", "SUBMODULE",
            "EXCLUDED", "Refusal", "Written", "write", "fingerprint", "check_clone",
            "github_repo", "strip_credentials", "origin_url", "session_url", "glob_regex",
-           "unwritable", "windows_refuses", "ignores_case", "list_tree", "other_folders"]
+           "unwritable", "windows_refuses", "ignores_case", "list_tree", "other_folders",
+           "SPEC_PREFIX", "PREPARE", "COMMIT_WAIT_S", "STATES", "Ran", "export_spec",
+           "exit_code", "remote_name", "run", "prepare"]
