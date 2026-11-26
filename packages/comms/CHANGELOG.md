@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
+  section: one line naming comms' name in the Claude apps, how many messages wait for
+  it, how old the oldest is and who sent them, with no message text or id. It reads the
+  mail the connector's binding already holds and marks nothing read. The line goes
+  through secrets' chat redaction: a new `secrets` extra brings secrets with its
+  personal-data set, and the `connector` extra brings that set's python-stdnum, so the
+  install line is `moxi-comms[connector,secrets]`. While the redaction can't run the
+  section is off and `moxi connector status` says why. A connector that offers only its interface 1 gets comms'
+  tools as before, with no section.
 - A `project-facts` component for the Projects page: the opened project's lead and
   agents read `not running now` where no session holds the name, while comms' roster
   can say so.

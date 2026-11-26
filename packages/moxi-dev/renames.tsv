@@ -3042,6 +3042,11 @@ comms	packages/comms/tests/test_scoped_send.py	msg = digest.record.get_message(m
 comms	packages/comms/tests/test_scoped_send.py	return rig.record.history(rig.names_channel)	keep	record	record
 comms	packages/comms/tests/test_scoped_words.py	assert any(w == "Bad" for w, _m, _why in result.word_conflicts)	keep	any	any
 comms	packages/comms/tests/test_scoped_words.py	assert got.broken == [] and got.kept == set()	keep	set	set
+comms	packages/comms/tests/test_connector_mail.py	assert {str(i) for i in b.delivered - b.handled} >= set(ids)	keep	delivered	delivered
+comms	packages/comms/tests/test_connector_mail.py	assert {str(i) for i in b.delivered - b.handled} >= set(ids)	keep	set	set
+comms	packages/comms/tests/test_connector_mail.py	on_refused=provider_api.Result.refused, wait_default_s=2,	keep	refused	refused
+comms	packages/comms/tests/test_connector_mail.py	wait_max=5, record=rig.record)	keep	record	record
+comms	packages/comms/tests/test_connector_mail.py	record=rig.record)	keep	record	record
 connector	packages/connector/src/moxi_connector/app.py	"ms": round((time.monotonic() - self.started) * 1000, 1),	keep	round	round
 connector	packages/connector/src/moxi_connector/app.py	None, lambda: log_.write(row, durable=durable, collapse=collapse))	keep	durable	durable
 connector	packages/connector/src/moxi_connector/app.py	Tools.call_tool	name	e	exc
