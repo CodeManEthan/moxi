@@ -1,0 +1,434 @@
+"""`moxi loadout push`: the loadout folder's branch sent to its remote through repo's
+committer, with every line it sends scanned by secrets first.
+
+The push is a feature that repo and secrets turn on: with both installed it is on;
+without either, `push()` refuses with one line naming what is missing and the install
+line that adds it. Both are reached in process through `moxi.modules.load`, at the
+point of use.
+
+`push()` runs on demand only, never on a timer. With the loadout folder in a git work
+tree and a branch checked out:
+
+1. It reads the tip of that branch on the remote `push.remote` (`git ls-remote`) and
+   fetches it into `refs/remotes/<remote>/<branch>`. A remote it can't read refuses,
+   since the scan can't know what is outgoing.
+2. It scans the added lines of every commit reachable from `HEAD` and not from that tip
+   (on a first push, every commit), the user's own commits included, with secrets'
+   `scan_lines` and the sets `push.sets`. A hit refuses.
+3. It runs repo's committer with the spec `loadout/push`, whose path is the loadout
+   folder's in its repo, in two passes. The spec's prepare step scans the lines a pass
+   staged with the same sets and refuses the pass on a hit. The first pass commits and
+   pushes nothing; a refused or failed first pass ends the push with nothing sent. The
+   second pass pushes the branch to `push.remote` when it is ahead, with no wait after a
+   failed push, and commits whatever changed in between, through the same scan. The
+   first pass, having no remote, also clears the committer's record of any other
+   branch's failed `loadout/push` push, so the second pushes the checked-out branch
+   alone.
+4. It returns a `Result` and keeps it in `STATE/loadout/push.json`: `pushed` with the
+   commit count, `clean` (nothing to push), `refused` with each hit's commit, path, line
+   and rule, or `failed` with the reason. Exit 0 for pushed or clean, 3 refused, 1
+   failed, as `moxi repo commit` uses them.
+
+A refusal never names the matched text. Each hit carries the commit it is in (or
+`staged`) and secrets' fingerprint of the match, which an allowlist line takes; the
+result's `advice()` says what to do: fix a staged file, rewrite a commit that holds the
+secret (fixing the file leaves the old commit, which the push would still send), or,
+for a hit that is no secret, add a line to the private allowlist.
+
+The scan reads secrets' two allowlist files as notes' judges do: the public
+`.secrets-allow` at the work tree's top (credentials lines only) and the private
+`secrets-allow-private` in the repo's common git dir, which git never tracks. One that
+can't be read is read as empty, which only takes allowances away, and the result says
+why. A set that can't run (a private-names list that can't be read) fails the push, so
+nothing unscanned goes out.
+
+The spec is built at each run and not saved in the repo's git config, so `moxi repo
+commit`, which runs every saved spec, never pushes the loadout folder without the scan
+of step 2. `moxi repo specs` still lists it, with its last result.
+
+What it can't hold: a commit made by hand between step 2 and the second pass's push is
+sent unscanned. A push made with git itself, outside loadout, is never scanned.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from moxi_loadout.pushscan import Hit
+
+#: The committer spec's name.
+SPEC = "loadout/push"
+#: The modules the push needs, each reached through its interface 1.
+NEEDS = ("repo", "secrets")
+INTERFACE = 1
+STATUSES = ("pushed", "clean", "refused", "failed")
+EXIT_CODES = {"pushed": 0, "clean": 0, "refused": 3, "failed": 1}
+#: Seconds the push waits for another committer pass's lock.
+LOCK_WAIT_S = 30.0
+#: Seconds a git call that reaches the remote may take.
+REMOTE_TIMEOUT_S = 120.0
+#: Seconds any other git call may take.
+GIT_TIMEOUT_S = 60.0
+#: The allowlist files, as secrets reads them.
+PUBLIC_ALLOW = ".secrets-allow"
+PRIVATE_ALLOW = "secrets-allow-private"
+
+
+@dataclass(frozen=True)
+class Result:
+    """One push's outcome.
+
+    `status` is one of `STATUSES`; `detail` the reason for `refused` and `failed`, or a
+    note; `hits` each hit that refused it; `pushed` how many commits reached the remote;
+    `remote` and `branch` what
+    it pushed to; `missing` the modules it needs and lacks; `fix` the one command that
+    helps, or None; `allow_file` the private allowlist a hit can be kept in; `notes`
+    lines worth saying, such as an allowlist read as empty; `at` when it ended.
+    """
+
+    status: str
+    detail: str = ""
+    hits: tuple[Hit, ...] = ()
+    pushed: int = 0
+    remote: str | None = None
+    branch: str | None = None
+    missing: tuple[str, ...] = ()
+    fix: str | None = None
+    allow_file: str | None = None
+    notes: tuple[str, ...] = ()
+    at: float = field(default_factory=time.time)
+
+    @property
+    def exit_code(self) -> int:
+        return EXIT_CODES.get(self.status, 1)
+
+    def _where(self) -> str:
+        return f"{self.remote} {self.branch}" if self.remote and self.branch else "the remote"
+
+    def line(self) -> str:
+        """The one line `moxi loadout push` prints."""
+        if self.status == "pushed":
+            return f"pushed {_commits(self.pushed)} to {self._where()}"
+        if self.status == "clean":
+            return f"clean: {self._where()} has every commit"
+        what = "; ".join(h.words() for h in self.hits) or self.detail
+        return f"{self.status}: not pushed: {what}"
+
+    def advice(self) -> list[str]:
+        """What to do about a refusal or a failure, a line each."""
+        out = list(self.notes)
+        if self.fix:
+            out.append(f"run: {self.fix}")
+        staged = [h for h in self.hits if h.commit is None]
+        made = [h for h in self.hits if h.commit is not None]
+        if staged:
+            out.append("a staged hit is in a file not yet committed: fix the file, then "
+                       "run moxi loadout push again")
+        if made:
+            oldest = made[0].commit[:12]
+            out.append("a hit in a commit stays in that commit after the file is fixed, and "
+                       "the push would send it: rewrite the commit (git rebase -i "
+                       f"{oldest}~1 and edit it, or git commit --amend when it is the "
+                       "newest), then run moxi loadout push again; revoke a real secret too")
+        if self.hits and self.allow_file:
+            out.append(f"a hit that is no secret: add its line to {self.allow_file} (path, "
+                       "rule, fingerprint, date, why, tab-separated), then push again:")
+            today = time.strftime("%Y-%m-%d", time.localtime(self.at))
+            for h in dict.fromkeys((h.path, h.rule, h.fingerprint) for h in self.hits):
+                out.append("  " + "\t".join((*h, today, "<why it is no secret>")))
+        return out
+
+    def as_dict(self) -> dict:
+        return {"status": self.status, "detail": self.detail,
+                "hits": [h.as_dict() for h in self.hits], "pushed": self.pushed,
+                "remote": self.remote, "branch": self.branch, "missing": list(self.missing),
+                "fix": self.fix, "allow_file": self.allow_file, "notes": list(self.notes),
+                "at": self.at, "line": self.line(), "advice": self.advice()}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Result:
+        hits = tuple(Hit(h.get("commit"), str(h["path"]), int(h["line"]), str(h["rule"]),
+                         str(h.get("fingerprint", ""))) for h in data.get("hits") or ())
+        return cls(str(data["status"]), str(data.get("detail") or ""), hits,
+                   int(data.get("pushed") or 0), data.get("remote"), data.get("branch"),
+                   tuple(data.get("missing") or ()), data.get("fix"), data.get("allow_file"),
+                   tuple(data.get("notes") or ()), float(data.get("at") or 0))
+
+
+def _commits(n: int) -> str:
+    return f"{n} commit{'s' if n != 1 else ''}"
+
+
+# -- the links ------------------------------------------------------------------------------
+
+def links() -> tuple[dict, list[str], list[str]]:
+    """(each linked module's API by name, the needed modules not installed, a line for
+    each installed one that can't be loaded)."""
+    from moxi import modules
+
+    apis, missing, broken = {}, [], []
+    for name in NEEDS:
+        if not modules.available(name):
+            missing.append(name)
+            continue
+        found = modules.load(name, interface=INTERFACE)
+        if found.state == "absent":
+            missing.append(name)
+        elif not found.ok or found.api is None:
+            broken.append(f"{name} can't be loaded ({found.reason})")
+        else:
+            apis[name] = found.api
+    return apis, missing, broken
+
+
+def install_line(missing) -> str:
+    """The line that installs the extras the push lacks."""
+    return f"moxi install loadout --with {','.join(missing)}"
+
+
+def missing_words(missing) -> str:
+    """Why the push is off, in a few words."""
+    names = " and ".join(missing)
+    return (f"the push needs repo and secrets, and {names} "
+            f"{'is' if len(missing) == 1 else 'are'} not installed")
+
+
+def author() -> tuple[str, str]:
+    """The committer's author: `loadout`, with an email of this device's own whose
+    `.invalid` domain is never a real address."""
+    from moxi import paths
+
+    return "loadout", f"loadout+{paths.device_id()[:8]}@moxi.invalid"
+
+
+# -- the push -------------------------------------------------------------------------------
+
+def push() -> Result:
+    """Run the push and keep its result. Never raises for a failure it can name."""
+    result = _push()
+    try:
+        _record(result)
+    except OSError as exc:
+        result = Result(result.status, result.detail, result.hits, result.pushed,
+                        result.remote, result.branch, result.missing, result.fix,
+                        result.allow_file, (*result.notes, f"the result wasn't kept: {exc}"),
+                        result.at)
+    return result
+
+
+def last() -> Result | None:
+    """The last push's result, or None when there is none or it can't be read."""
+    from moxi_loadout import stores
+
+    try:
+        return Result.from_dict(json.loads(stores.push_path().read_bytes()))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _record(result: Result) -> None:
+    from moxi import files
+
+    from moxi_loadout import stores
+
+    stores.state_dir(create=True)
+    files.atomic_write(stores.push_path(), json.dumps(result.as_dict(), indent=1) + "\n")
+
+
+class _Git:
+    """git in one work tree through repo's helper, `stdout` as bytes."""
+
+    def __init__(self, repo, root):
+        self.repo, self.root = repo, root
+
+    def __call__(self, *args: str, stdin_data: str | None = None,
+                 timeout_s: float = GIT_TIMEOUT_S):
+        return self.repo.git(self.root, *args, stdin_data=stdin_data, timeout_s=timeout_s,
+                             binary=True)
+
+    def text(self, *args: str, timeout_s: float = GIT_TIMEOUT_S) -> tuple[int, str, str]:
+        done = self(*args, timeout_s=timeout_s)
+        return done.returncode, done.stdout.decode("utf-8", "surrogateescape"), done.stderr
+
+
+def _last_line(text: str, code: int) -> str:
+    lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
+    return lines[-1] if lines else f"git exited {code}"
+
+
+def _push() -> Result:
+    import subprocess
+
+    from moxi.config import ConfigError
+
+    from moxi_loadout import repo_link, settings
+
+    try:
+        machine = settings.read()
+    except ConfigError as exc:
+        return Result("failed", f"loadout's config can't be read: {exc}",
+                      fix="moxi config loadout")
+    apis, missing, broken = links()
+    if missing:
+        return Result("refused", missing_words(missing), missing=tuple(missing),
+                      fix=install_line(missing))
+    if broken:
+        return Result("failed", "; ".join(broken), fix="moxi doctor")
+    loadout_dir = machine.source
+    if not repo_link.in_work_tree(loadout_dir):
+        return Result("refused", f"the loadout folder {loadout_dir} is in no git work tree")
+    try:
+        return _run(apis["repo"], apis["secrets"], machine, loadout_dir)
+    except subprocess.TimeoutExpired as exc:
+        return Result("failed", f"git did not answer in {exc.timeout:g} s",
+                      remote=machine.push_remote)
+    except OSError as exc:
+        return Result("failed", f"git couldn't run ({exc})", remote=machine.push_remote)
+
+
+def _run(repo, secrets, machine, loadout_dir) -> Result:
+    from moxi_loadout import pushscan
+
+    remote, sets = machine.push_remote, machine.push_sets
+    here = _Git(repo, loadout_dir)
+    code, out, err = here.text("rev-parse", "--path-format=absolute", "--show-toplevel",
+                               "--git-common-dir")
+    found = out.splitlines()
+    if code != 0 or len(found) < 2:
+        return Result("failed", f"git can't read the work tree of {loadout_dir}: "
+                      f"{_last_line(err, code)}", remote=remote)
+    top, common = found[0], found[1]
+    code, out, err = here.text("rev-parse", "--show-prefix")
+    if code != 0:
+        return Result("failed", f"git can't read the work tree of {loadout_dir}: "
+                      f"{_last_line(err, code)}", remote=remote)
+    pathspec = out.strip().rstrip("/") or "."
+    git = _Git(repo, top)
+
+    code, out, _ = git.text("symbolic-ref", "-q", "HEAD")
+    ref = out.strip()
+    if code != 0 or not ref.startswith("refs/heads/"):
+        return Result("refused", f"HEAD is detached in {top}: check out a branch",
+                      remote=remote)
+    branch = ref[len("refs/heads/"):]
+    base = {"remote": remote, "branch": branch}
+    code, out, err = git.text("remote")
+    if code != 0:
+        return Result("failed", f"git can't list the remotes: {_last_line(err, code)}", **base)
+    if remote not in out.split():
+        return Result("refused", f"{remote} is not a remote of {top}",
+                      fix=f"git -C {top} remote add {remote} <url>, or moxi config set "
+                          "loadout push.remote <a remote>", **base)
+
+    # 1. The remote's tip of the branch, fetched.
+    tip = None
+    code, out, err = git.text("ls-remote", "--exit-code", remote, ref,
+                              timeout_s=REMOTE_TIMEOUT_S)
+    if code == 0:
+        tip = next((line.split()[0] for line in out.splitlines()
+                    if line.split()[1:] == [ref]), None)
+    if code not in (0, 2) or (code == 0 and tip is None):
+        return Result("failed", f"can't read {remote}'s tip: {_last_line(err, code)}", **base)
+    if tip is not None:
+        code, _, err = git.text("fetch", "-q", "--no-tags", remote,
+                                f"+{ref}:refs/remotes/{remote}/{branch}",
+                                timeout_s=REMOTE_TIMEOUT_S)
+        if code != 0:
+            return Result("failed", f"can't read {remote}'s tip: {_last_line(err, code)}",
+                          **base)
+
+    # 2. Every outgoing commit's added lines.
+    allow, notes = _allowlist(secrets, top, common)
+    allow_file = os.path.join(common, PRIVATE_ALLOW)
+    base.update(allow_file=allow_file, notes=notes)
+    code, _, _ = git.text("rev-parse", "-q", "--verify", "HEAD^{commit}")
+    born = code == 0
+    try:
+        commits = pushscan.outgoing_lines(git, "HEAD", tip) if born else []
+        hits = [h for sha, lines in commits
+                for h in pushscan.scan(lines, sets, allow, commit=sha,
+                                       scan_lines=secrets.scan_lines)]
+    except (pushscan.ScanError, secrets.SetUnavailable, ValueError) as exc:
+        return Result("failed", f"the scan can't run: {exc}", **base)
+    if hits:
+        return Result("refused", f"{len(hits)} hit{'s' * (len(hits) != 1)}",
+                      tuple(hits), **base)
+
+    # 3. The committer, its prepare step scanning what it staged.
+    staged: list[Hit] = []
+    unscanned: list[str] = []
+
+    def prepare(ctx):
+        def staged_git(*args, stdin_data=None):
+            return ctx.git(*args, stdin_data=stdin_data, timeout_s=GIT_TIMEOUT_S,
+                           binary=True)
+        try:
+            lines = pushscan.staged_lines(staged_git, repo.literal_pathspec(pathspec),
+                                          [c.path for c in ctx.changes])
+            found = pushscan.scan(lines, sets, allow, commit=None,
+                                  scan_lines=secrets.scan_lines)
+        except (pushscan.ScanError, secrets.SetUnavailable, ValueError) as exc:
+            unscanned.append(str(exc))
+            return repo.Prepared(refuse=f"the scan can't run: {exc}")
+        if found:
+            staged.extend(found)
+            return repo.Prepared(refuse="; ".join(h.words() for h in found))
+        return repo.Prepared()
+
+    spec = repo.Spec(name=SPEC, root=Path(top), paths=(pathspec,), author=author(),
+                     prepare=prepare, push=None)
+    done = repo.commit(spec, wait_s=LOCK_WAIT_S)
+    made = 1 if done.status == "committed" else 0
+    stop = _stopped(done, staged, unscanned, base)
+    if stop is not None:
+        return stop
+    done = repo.commit(dataclasses.replace(spec, push=remote, push_backoff_s=0),
+                       wait_s=LOCK_WAIT_S)
+    made += 1 if done.status == "committed" else 0
+    stop = _stopped(done, staged, unscanned, base)
+    if stop is not None:
+        return stop
+
+    # 4. The result.
+    if done.push_error:
+        return Result("failed", f"the push failed: {done.push_error}", **base)
+    if done.pushed:
+        return Result("pushed", pushed=len(commits) + made, **base)
+    return Result("clean", **base)
+
+
+def _stopped(done, staged, unscanned, base) -> Result | None:
+    """The result of a committer pass that stops the push, or None when it goes on."""
+    if done.status == "refused":
+        if staged:
+            return Result("refused", f"{len(staged)} staged hit{'s' * (len(staged) != 1)}",
+                          tuple(staged), **base)
+        if unscanned:
+            return Result("failed", f"the scan can't run: {unscanned[0]}", **base)
+        return Result("refused", f"the commit was refused: {done.detail}", **base)
+    if done.status not in ("committed", "clean"):
+        return Result("failed", f"the commit pass was {done.status}: {done.detail}", **base)
+    return None
+
+
+def _allowlist(secrets, top: str, common: str) -> tuple[object, tuple[str, ...]]:
+    """(secrets' allowlist for the work tree at `top`, a note when it reads as empty)."""
+    public = Path(top) / PUBLIC_ALLOW
+    private = Path(common) / PRIVATE_ALLOW
+    try:
+        return secrets.Allowlist.read(public=public, private=private,
+                                      git_dir=Path(common)), ()
+    except secrets.AllowlistError as exc:
+        why = str(exc)
+    except OSError as exc:
+        why = f"{exc.filename or 'an allowlist'}: can't be read ({exc.strerror})"
+    return secrets.Allowlist(), (f"the allowlist reads as empty: {why}",)
+
+
+__all__ = ["SPEC", "NEEDS", "STATUSES", "EXIT_CODES", "Result", "links", "install_line",
+           "missing_words", "author", "push", "last"]

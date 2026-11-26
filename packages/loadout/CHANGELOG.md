@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `moxi loadout push [--json]` commits the loadout folder and pushes its branch to the
+  remote `push.remote` (default `origin`), through repo's committer, on demand only.
+  Before anything is sent, secrets scans the added lines of every commit the remote
+  lacks, your own commits included, and of what the pass stages, with the sets
+  `push.sets` (default `credentials` and `private-names`). A hit refuses the push and
+  names its commit (or `staged`), path, line and rule, never the matched text, and says
+  what to do: fix the file, rewrite a commit that still holds it, or keep a hit that is
+  no secret in the repo's private allowlist. It prints `pushed`, `clean`, `refused` or
+  `failed`, exiting 0, 0, 3 or 1, and keeps the last result in `STATE/loadout/push.json`.
+  It needs repo and secrets: the new `secrets` extra beside `repo`, and without either
+  the push refuses with the `moxi install loadout --with ...` line that adds it.
 - `moxi loadout status` lists, after its rows and under `not loadout's:`, each entry of
   a harness's skills or agents folder that no placement holds (not loadout's, not any
   module's, not tracked by git, not a dotted name), as information that changes no exit

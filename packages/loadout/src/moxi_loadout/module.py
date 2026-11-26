@@ -9,12 +9,16 @@ the core's one placer, `moxi.place`. It offers no API to other modules.
 ANNOUNCES = 1
 INTERFACES = frozenset()
 API = None
-#: The verb `moxi loadout`: install, status, add, remove, enable, disable, list.
+#: The verb `moxi loadout`: install, status, add, remove, enable, disable, list, take,
+#: move-aside, global and push.
 CLI = "moxi_loadout.cli:main"
 SUMMARY = 'Your own skills, agents and settings, placed for each harness: Claude Code, Codex and OpenCode.'
 OPTIONAL = {
     "projects": "Name a project section by its project key, not only by its path.",
-    "repo": "A commit to your loadout folder reinstalls it.",
+    "repo": "A commit to your loadout folder reinstalls it; with secrets, moxi loadout push "
+            "commits and pushes the folder.",
+    "secrets": "With repo, moxi loadout push scans every line it would send and refuses "
+               "on a secret.",
     "ui": "The loadout page in the browser UI shell: items, states, the global file and "
           "installs.",
 }
@@ -66,7 +70,8 @@ DOCTOR = "moxi_loadout.doctor:rows"
 #: The loadout folder is the user's data, often a git clone (0755), so it is not private
 #: and never rebuilt. The ledger records what loadout placed and wrote. Generated agent
 #: files are made again from their sources. Backups can hold MCP tokens, so they are
-#: private; loadout prunes them to `backups.keep` per harness file.
+#: private; loadout prunes them to `backups.keep` per harness file. The last push's result
+#: is made again by the next push.
 STORES = {
     "source": {"root": "data", "path": "source", "kind": "dir", "private": False,
                "retention": "keep", "rebuildable": False, "lazy": True},
@@ -76,4 +81,6 @@ STORES = {
                   "retention": "keep", "rebuildable": True, "lazy": True},
     "backups": {"root": "data", "path": "backups", "kind": "dir", "private": True,
                 "retention": "keep", "rebuildable": False, "lazy": True},
+    "push": {"root": "state", "path": "push.json", "kind": "file", "private": True,
+             "retention": "keep", "rebuildable": True, "lazy": True},
 }

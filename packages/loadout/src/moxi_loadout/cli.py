@@ -10,6 +10,7 @@
     moxi loadout take PATH [--user | --project P] [--json]
     moxi loadout move-aside PATH [--json]
     moxi loadout global show [--diff] | global mode MODE | global remove
+    moxi loadout push [--json]
 
 `install` takes over the module skills you said yes to, plans the whole manifest and
 applies the steps in scope (all of them without a flag). `--replace` takes a path or an id,
@@ -32,7 +33,10 @@ the scope. `list` prints every item with its kind, scope, harnesses and source. 
 through loadout (the shared file, then its part or "no part"), its global file and what
 the next install makes of it (`--diff` as a diff); `global mode MODE` writes the mode
 (off, managed or if-absent) and installs the global file alone; `global remove` sets `off`
-and takes loadout's part out, leaving the user's own text.
+and takes loadout's part out, leaving the user's own text. `push` sends the loadout
+folder's branch to its remote through repo's committer, after secrets scans every line it
+would send (`moxi_loadout.push`); it needs repo and secrets, and prints one line, then what
+to do about a refusal.
 
 KIND is skill, agent, hook, permissions or mcp. Exit codes: 0 done (every item `ok` or
 `off`); 1 an error, or for `status` any item in another state; 2 usage, an unknown
@@ -138,6 +142,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     parts.add_parser("remove", help="take loadout's part out of every global file")
     for sub in (show, mode, parts.choices["remove"]):
         sub.add_argument("--json", action="store_true", help="print JSON")
+    verb("push", "commit and push the loadout folder, scanned for secrets first")
     for extra in EXTRA_VERBS:
         extra(verbs, verb)
     return parser
@@ -420,7 +425,20 @@ def _move_aside(args) -> int:
     return codes.OK
 
 
-VERBS.update({"global": _global, "install": _install, "status": _status, "add": _add, "remove": _remove,
+def _push(args) -> int:
+    from moxi_loadout import push
+
+    result = push.push()
+    if args.json:
+        print(json.dumps(result.as_dict(), indent=1))
+    else:
+        print(result.line())
+        for line in result.advice():
+            print(line)
+    return result.exit_code
+
+
+VERBS.update({"push": _push, "global": _global, "install": _install, "status": _status, "add": _add, "remove": _remove,
               "enable": _enable, "disable": _disable, "list": _list, "take": _take,
               "move-aside": _move_aside})
 
