@@ -785,6 +785,105 @@ def test_the_marks_verb_prints_one_session_and_every_fired_file(capsys):
     assert cli.main(["marks", "no-such-session"]) == 1
 
 
+def _own_point(monkeypatch):
+    """A settled session past S with the shipped weight: g blends the starting growth."""
+    live(monkeypatch)
+    s = Session()
+    for _ in range(4):
+        s.context(S, read=P)
+    s.context(60_000)
+    g = (thresholds.STARTING_WEIGHT_CALLS * G + 20_000) / (
+        thresholds.STARTING_WEIGHT_CALLS + 4)
+    return s, g
+
+
+def test_restart_point_session_prints_the_sessions_own_numbers_and_marks(
+        monkeypatch, capsys):
+    s, g = _own_point(monkeypatch)
+    assert cli.main(["restart-point", SESSION]) == 0
+    head, own, every = capsys.readouterr().out.splitlines()
+    assert head == f"session {SESSION[:8]}… (claude, {MODEL})   context 60k, call 5, cycle 1"
+    assert own == (f"own numbers: S 40,000 at call 4, P 20,000, g {g:,.0f} a call over 4 "
+                   f"calls (the starting 1,500 counts as 10), w 1.0, r 0.05")
+    n_star = thresholds.optimum_calls(thresholds.restart_cost(S, P, 1.0, 0.05), 0.05, g)
+    cells = "   ".join(f"{m} {math.ceil(thresholds.mark_exact(S, P, g, 1.0, 0.05, m)):,}"
+                       for m in ("1x", "1.5x", "2x"))
+    assert every == f"restart every {n_star:.1f} calls   {cells}"
+
+
+def test_restart_point_session_json_and_the_api_give_the_same_answer(monkeypatch, capsys):
+    s, g = _own_point(monkeypatch)
+    assert cli.main(["restart-point", SESSION, "--harness", "claude", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert {k: doc[k] for k in ("harness", "session", "agent", "model", "context_tokens",
+                                "calls", "cycle", "S", "P", "g", "g_calls",
+                                "starting_growth", "w", "r")} == {
+        "harness": "claude", "session": SESSION, "agent": None, "model": MODEL,
+        "context_tokens": 60_000, "calls": 5, "cycle": 1, "S": S, "P": P, "g": g,
+        "g_calls": 4, "starting_growth": 1500, "w": 1.0, "r": 0.05}
+    assert set(doc["marks"]) == {"1x", "1.5x", "2x"}
+    assert doc["marks"]["2x"]["tokens"] == math.ceil(doc["marks"]["2x"]["exact"])
+    assert "reason" not in doc and doc["n_star"] > 0
+    found = api.session_restart_point(SESSION)
+    assert isinstance(found, api.SessionPoint) and found.as_dict() == doc
+    from moxi import modules
+
+    assert modules.load("usage", interface=4).ok
+
+
+def test_restart_point_session_reads_an_agents_own_calls(monkeypatch, capsys):
+    live(monkeypatch)
+    s = Session()
+    s.settle()
+    for tokens in (30_000, 31_000, 32_000, 33_000, 50_000):
+        s.agent_context(AGENT, tokens, read=15_000)
+    assert cli.main(["restart-point", SESSION, "--agent", AGENT, "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert (doc["agent"], doc["S"], doc["P"], doc["calls"]) == (AGENT, 33_000, 15_000, 5)
+    assert cli.main(["restart-point", SESSION, "--agent", AGENT]) == 0
+    assert capsys.readouterr().out.startswith(
+        f"session {SESSION[:8]}… agent {AGENT[:8]}… (claude, {MODEL})")
+
+
+def test_restart_point_session_refuses_as_context_does(capsys):
+    Session().context(S)
+    assert cli.main(["restart-point", "no-such-session"]) == 2
+    assert "no session no-such-session found" in capsys.readouterr().err
+    assert cli.main(["restart-point", SESSION, "--agent", "nobody"]) == 2
+    assert "no agent nobody found" in capsys.readouterr().err
+    assert cli.main(["restart-point", "--agent", AGENT]) == 2
+    assert "give a SESSION id" in capsys.readouterr().err
+    assert cli.main(["restart-point", SESSION, "--measure"]) == 2
+    assert "take no SESSION" in capsys.readouterr().err
+
+
+def test_restart_point_session_says_why_there_is_no_point(capsys):
+    s = Session()
+    s.context(S, model="claude-unpriced-1")
+    assert cli.main(["restart-point", SESSION]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(f"session {SESSION[:8]}… (claude, claude-unpriced-1)")
+    assert lines[-1].startswith("no restart point: ")
+    assert cli.main(["restart-point", SESSION, "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["reason"] and all("reason" in m for m in doc["marks"].values())
+
+
+def test_marks_session_shows_the_live_thresholds_the_listener_fires_on(monkeypatch):
+    live(monkeypatch)
+    s = Session()
+    env = {"MOXI_USAGE_WARN_AT": "2x", "MOXI_USAGE_CROSSING_AT": "1x"}
+    tokens = 30_000
+    for _ in range(60):
+        tokens += 3_000
+        s.context(tokens, read=15_000)
+        mark.on_tool(s.event(env=env))
+    found = api.mark(SESSION, live=False)
+    own = thresholds.point(reader_of().fold)
+    assert found.purpose("crossing").threshold == own.marks["1x"].tokens
+    assert found.purpose("crossing").state == "fired"
+
+
 # --- the sweep --------------------------------------------------------------------------
 
 def test_the_sweep_deletes_old_fired_files_and_old_ceiling_markers():
