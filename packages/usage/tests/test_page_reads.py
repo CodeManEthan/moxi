@@ -7,13 +7,16 @@ Times are fixed instants with their offsets, never the machine's zone.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
-from moxi_usage import models, store
+from moxi_usage import api, limits, models, readings, store
+from moxi_usage.readings import Reading
 
 from test_page import (T0, ask, fresh_handlers, get, many, names, ref, refs_of,  # noqa: F401
                        refused, served, turns, windows)
+from conftest import write_config
 from test_reports import at, request, source, table
 
 # --- times on since and until ----------------------------------------------------------------
@@ -195,3 +198,166 @@ def test_the_context_sort_orders_every_session_of_the_range(windows, monkeypatch
     paged = [row["session_id"] for skip in (0, 2) for row in
              get("/api/sessions", sort="context", top="2", skip=str(skip), utc="true")["rows"]]
     assert paged == ["th1", "s1", "s2", "s3"]
+
+
+# --- a window's readings and paces --------------------------------------------------------------
+
+HOUR = 3600.0
+#: The clock of the readings tests: three hours after the week's newest reading.
+NOW = at("2026-10-08T09:00")
+#: The week's reset; it opened seven days before.
+RESET = at("2026-10-08T23:00")
+WEEK = readings.SEVEN_DAY
+FIVE = readings.FIVE_HOUR
+CLAUDE = readings.PLAN_LIMIT
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The page's reads see `NOW` on the clock."""
+    monkeypatch.setattr(limits, "time", SimpleNamespace(time=lambda: NOW))
+
+
+def put(*found: Reading) -> None:
+    conn = readings.open_store()
+    try:
+        readings.store(conn, found, now=NOW, days=8)
+    finally:
+        conn.close()
+
+
+def week(used: float | None, when: str, *, resets: float = RESET) -> Reading:
+    return Reading("claude", CLAUDE, WEEK, "secondary", used, resets, at(when),
+                   "session-usage", "s1")
+
+
+def five(used: float, ago_s: float, *, resets_in_s: float = 2 * HOUR) -> Reading:
+    return Reading("codex", "codex", FIVE, "primary", used, NOW + resets_in_s, NOW - ago_s,
+                   "rollout", "thread-1")
+
+
+@pytest.fixture
+def a_week(clock):
+    """A week three hours after its newest reading: 62% at 06:00, as it was at 05:00,
+    and 50% a day before 06:00, then 52% an hour later."""
+    put(week(10, "2026-10-02T12:00"), week(50, "2026-10-07T06:00"),
+        week(52, "2026-10-07T07:00"), week(62, "2026-10-08T05:00"),
+        week(62, "2026-10-08T06:00"))
+
+
+def paces(body) -> dict:
+    return {pace["basis"]: pace for pace in body["paces"]}
+
+
+def test_a_windows_readings_are_its_periods_oldest_first_with_the_newest_level(a_week):
+    body = get("/api/readings", harness="claude", limit_id=CLAUDE, minutes=str(WEEK))
+    assert (body["now"], body["used_percent"], body["at"]) == (NOW, 62.0,
+                                                               "2026-10-08T06:00:00Z")
+    assert (body["opened"], body["resets_at"]) == ("2026-10-01T23:00:00Z",
+                                                   "2026-10-08T23:00:00Z")
+    assert [(r["at"][:16], r["used_percent"]) for r in body["readings"]] == [
+        ("2026-10-02T12:00", 10.0), ("2026-10-07T06:00", 50.0), ("2026-10-07T07:00", 52.0),
+        ("2026-10-08T05:00", 62.0), ("2026-10-08T06:00", 62.0)]
+    assert body["level_since"] == "2026-10-08T05:00:00Z"
+    assert body["recent_minutes"] == 60
+    # what is left over the hours from the newest reading to the reset: 38 over 17
+    assert body["needed_per_hour"] == pytest.approx(38 / 17)
+
+
+def test_the_day_and_window_paces_run_from_the_newest_reading_not_from_now(a_week):
+    found = paces(get("/api/readings", harness="claude", limit_id=CLAUDE,
+                      minutes=str(WEEK)))
+    day = found["day"]
+    assert (day["from"], day["since"], day["readings"]) == ("newest", "2026-10-07T06:00:00Z",
+                                                            4)
+    assert day["per_hour"] == pytest.approx(0.5)
+    # 62 + 0.5 x 17 hours from the newest reading; from now it would be 62 + 0.5 x 14
+    assert day["at_reset"] == pytest.approx(70.5)
+    assert (day["full_at"], day["reason"]) == (None, "resets first")
+    window = found["window"]
+    assert (window["from"], window["since"], window["readings"]) == (
+        "newest", "2026-10-01T23:00:00Z", 5)
+    assert window["per_hour"] == pytest.approx(62 / 151)
+    assert window["at_reset"] == pytest.approx(62 + 62 / 151 * 17)
+
+
+def test_the_recent_pace_runs_from_now_and_says_when_it_has_too_few_readings(a_week):
+    recent = paces(get("/api/readings", harness="claude", limit_id=CLAUDE,
+                       minutes=str(WEEK)))["recent"]
+    assert recent == {"basis": "recent", "from": "now", "since": None, "per_hour": None,
+                      "at_reset": None, "full_at": None, "readings": 0,
+                      "reason": "0 readings of this period in the last 60 minutes; a "
+                                "projection needs 3"}
+
+
+@pytest.fixture
+def filling(clock):
+    """A Codex five-hour window that opened three hours ago, at 20, 40 and 60% fifty,
+    thirty and ten minutes ago, resetting in two hours."""
+    put(five(20, 50 * 60), five(40, 30 * 60), five(60, 10 * 60))
+
+
+def test_the_recent_pace_is_the_rows_projection_and_its_fill_time(filling):
+    body = get("/api/readings", harness="codex", limit_id="codex", minutes=str(FIVE))
+    recent = paces(body)["recent"]
+    assert recent["from"] == "now" and recent["readings"] == 3
+    assert recent["per_hour"] == pytest.approx(60.0)
+    assert recent["since"] == limits.iso(NOW - 50 * 60)
+    assert recent["at_reset"] == 100.0
+    row = next(r for r in limits.limits(harness="codex", now=NOW, pull=False).rows
+               if r.window_minutes == FIVE)
+    assert recent["full_at"] == limits.iso(row.full_at) == limits.iso(NOW + 30 * 60)
+    assert recent["reason"] is None
+    # with no reading a day old the day pace starts where the window opened, from 0
+    day, window = paces(body)["day"], paces(body)["window"]
+    assert day["since"] == window["since"] == limits.iso(NOW - 3 * HOUR)
+    assert day["per_hour"] == pytest.approx(60 / (170 / 60))
+    assert day["at_reset"] == 100.0
+    assert day["full_at"] == limits.iso(NOW - 600 + 40 / (60 / (170 / 60)) * HOUR)
+    assert day["reason"] is None and day["readings"] == 3
+
+
+def test_recent_minutes_come_from_the_setting(filling):
+    write_config("[limits]\nprojection_minutes = 20\n")
+    body = get("/api/readings", harness="codex", limit_id="codex", minutes=str(FIVE))
+    assert body["recent_minutes"] == 20
+    assert paces(body)["recent"]["readings"] == 1
+
+
+def test_a_window_whose_start_is_unknown_has_no_day_or_window_pace(clock):
+    put(five(0, 600))
+    body = get("/api/readings", harness="codex", limit_id="codex", minutes=str(FIVE))
+    assert body["opened"] is None
+    for basis in ("day", "window"):
+        pace = paces(body)[basis]
+        assert (pace["per_hour"], pace["at_reset"], pace["since"], pace["reason"]) == (
+            None, None, None, "when the window opened is unknown")
+
+
+def test_a_flat_day_is_not_rising_and_lands_where_it_stands(clock):
+    put(week(62, "2026-10-07T06:00"), week(62, "2026-10-08T06:00"))
+    day = paces(get("/api/readings", harness="claude", limit_id=CLAUDE,
+                    minutes=str(WEEK)))["day"]
+    assert (day["per_hour"], day["at_reset"], day["full_at"], day["reason"]) == (
+        0.0, 62.0, None, "not rising")
+
+
+def test_a_window_with_no_fresh_row_is_refused_as_the_opened_window_is(clock, monkeypatch):
+    query = {"harness": "claude", "limit_id": CLAUDE, "minutes": str(WEEK)}
+    assert "no fresh reading" in refused("/api/readings", **query)       # no store
+    put(week(40, "2026-10-08T06:00", resets=NOW - HOUR))                 # reset passed
+    assert "no fresh reading" in refused("/api/readings", **query)
+    put(week(40, "2026-10-08T07:00"))
+    assert get("/api/readings", **query)["used_percent"] == 40.0
+    monkeypatch.setattr(limits, "_turns_available", lambda: False)       # Claude, no turns
+    assert "no fresh reading" in refused("/api/readings", **query)
+    assert "1 or more" in refused("/api/readings", **{**query, "minutes": "0"})
+
+
+def test_the_api_answers_what_the_route_does(a_week):
+    found = api.readings("claude", CLAUDE, WEEK, now=NOW)
+    assert found.as_dict() == get("/api/readings", harness="claude", limit_id=CLAUDE,
+                                  minutes=str(WEEK))
+    assert api.readings("claude", "nothing", WEEK, now=NOW) is None
+    with pytest.raises(ValueError, match="not a harness with limits"):
+        api.readings("opencode", "x", WEEK, now=NOW)

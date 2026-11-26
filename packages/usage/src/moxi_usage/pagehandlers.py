@@ -974,10 +974,7 @@ def window(call: Any) -> dict[str, Any]:
     the sessions of the harness since the window opened, for the harness's main limit
     with a known `opened`, else null. The sessions module is asked once, for the
     reading's session and the sessions listed."""
-    harness, limit_id = call.query["harness"], call.query["limit_id"]
-    minutes = call.query["minutes"]
-    if minutes < 1:
-        raise lb.Refused("minutes is a window's duration, 1 or more")
+    harness, limit_id, minutes = _window_asked(call)
     try:
         found = plan.window(harness, limit_id, minutes)
     except _OWN_WORDS as exc:
@@ -1008,6 +1005,28 @@ def window(call: Any) -> dict[str, Any]:
                               else ref(harness, read_by)}},
         "used": used,
     }
+
+
+def _window_asked(call: Any) -> tuple[str, str, int]:
+    """The window a route names: `harness`, `limit_id` and `minutes`, refused unless
+    `minutes` is 1 or more."""
+    minutes = call.query["minutes"]
+    if minutes < 1:
+        raise lb.Refused("minutes is a window's duration, 1 or more")
+    return call.query["harness"], call.query["limit_id"], minutes
+
+
+def readings(call: Any) -> dict[str, Any]:
+    """`GET /api/readings?harness=&limit_id=&minutes=`: one window's current period, its
+    readings and paces, as `api.readings` answers it. The window is picked as
+    `/api/window` picks it, and one with no `fresh` row is refused (422) as there."""
+    try:
+        found = api.readings(*_window_asked(call))
+    except _OWN_WORDS as exc:
+        raise lb.Refused(str(exc)) from None
+    if found is None:
+        raise lb.Refused("there is no fresh reading of this window")
+    return found.as_dict()
 
 
 # --- the restart point -----------------------------------------------------------------------
@@ -1132,6 +1151,7 @@ async def events(call: Any) -> Any:
 
 
 __all__ = ["COST_DAYS", "FACTS_MAX", "MATCHES_MAX", "PERIOD", "PRICES_MAX", "TOPICS", "cost", "daily",
-           "events", "gather_limits", "limits", "models", "prices", "projects", "requests",
+           "events", "gather_limits", "limits", "models", "prices", "projects", "readings",
+           "requests",
            "restart_point", "session", "sessions", "start_pass", "status", "terms",
            "window"]

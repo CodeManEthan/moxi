@@ -4,6 +4,8 @@
                         server's `now`
     GET  /api/window    one plan window opened (`harness=&limit_id=&minutes=`): when it
                         started, its period's readings, and the sessions it was used by
+    GET  /api/readings  one plan window's current period (`harness=&limit_id=&minutes=`):
+                        its readings and its recent, day and window paces
     GET  /api/daily     tokens and cost by day or month and model (`by=day|month`)
     GET  /api/sessions  tokens and cost by session, dearest first or by `sort` and
                         `order`, those `q` finds when it is given: the `top` after
@@ -530,6 +532,44 @@ OPENED_WINDOW = {
             **SESSION_REF, "requests": _INT, "cost": _WHEN}))}),
 }
 
+#: One basis of a window's pace: `basis` is `recent`, `day` or `window`; `from` says
+#: where its projection runs from, `now` (recent) or `newest` (the newest reading);
+#: `since` is where its line starts, `per_hour` its rate in percent an hour, `at_reset`
+#: the percent it lands on at the reset (at most 100), `full_at` when it reaches 100 if
+#: before the reset, `readings` how many readings it rests on, and `reason` why a figure
+#: is null.
+PACE = lb.Out("table", items={
+    "basis": _TEXT,
+    "from": _TEXT,
+    "since": _MAYBE,
+    "per_hour": _MAYBE_FLOAT,
+    "at_reset": _MAYBE_FLOAT,
+    "full_at": _MAYBE,
+    "readings": _INT,
+    "reason": _MAYBE,
+})
+#: One window's current period, `moxi_usage.api.readings`'s answer: the newest reading's
+#: percent and time (`at`), the period's readings, the oldest first, when the window
+#: reached the newest percent (`level_since`), the setting the recent pace fits over
+#: (`recent_minutes`), the recent, day and window paces, and the percent an hour that
+#: would use what is left by the reset, from the newest reading (`needed_per_hour`).
+#: Times are ISO 8601 UTC, as a limits row's are, but `now`.
+READINGS = {
+    "now": _FLOAT,
+    "harness": _TEXT,
+    "limit_id": _TEXT,
+    "window_minutes": _INT,
+    "opened": _MAYBE,
+    "resets_at": _TEXT,
+    "used_percent": _FLOAT,
+    "at": _TEXT,
+    "readings": lb.Out("list", items=lb.Out("table", items=_READING)),
+    "level_since": _TEXT,
+    "recent_minutes": _INT,
+    "paces": lb.Out("list", items=PACE),
+    "needed_per_hour": _MAYBE_FLOAT,
+}
+
 #: Home's Usage row. `limits` is the harness whose main 5-hour and 7-day windows were
 #: read last, with the newest of those readings' times, and each such window that is
 #: `fresh`: `window` is `5h` or `7d`, from its duration; null when no harness has one.
@@ -561,15 +601,19 @@ RESTART_POINT = {"model": _TEXT, "tokens": _MAYBE_INT, "borrowed_from": _MAYBE,
 #: The index topic: whether a pass started here runs now, the last pass, and its note.
 INDEX_TOPIC = {"running": _BOOL, "last_pass": _WHEN, "note": _MAYBE_SAYS}
 
+#: The keys that name one plan window.
+_WINDOW_QUERY = {"harness": lb.Field("enum", values=LIMIT_HARNESSES),
+                 "limit_id": lb.Field("string", max=512),
+                 "minutes": lb.Field("int")}
+
 PAGE = lb.Page(
     routes=(
         lb.Route("/api/limits", "read", "moxi_usage.pagehandlers:limits",
                  returns={"now": _FLOAT, **LIMITS}),
         lb.Route("/api/window", "read", "moxi_usage.pagehandlers:window",
-                 query={"harness": lb.Field("enum", values=LIMIT_HARNESSES),
-                        "limit_id": lb.Field("string", max=512),
-                        "minutes": lb.Field("int")},
-                 returns=OPENED_WINDOW),
+                 query=_WINDOW_QUERY, returns=OPENED_WINDOW),
+        lb.Route("/api/readings", "read", "moxi_usage.pagehandlers:readings",
+                 query=_WINDOW_QUERY, returns=READINGS),
         lb.Route("/api/daily", "read", "moxi_usage.pagehandlers:daily",
                  query={"by": lb.Field("enum", required=False, values=("day", "month")),
                         **FILTERS},
@@ -623,7 +667,7 @@ PAGE = lb.Page(
 __all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "FIND_MAX_CHARS",
            "FIND_MIN_CHARS", "GROUP", "HARNESSES", "INDEX",
            "INDEX_TOPIC", "LANE", "LIMITS", "LIMIT_HARNESSES", "MODELS", "MODEL_ROW",
-           "OPENED_WINDOW", "OVERRIDE", "PAGE",
+           "OPENED_WINDOW", "OVERRIDE", "PACE", "PAGE", "READINGS",
            "PERIOD_ROW", "PRICES", "PROJECTS", "PROJECT_ROW", "PROVENANCE", "RATE",
            "REQUESTS", "REQUEST_ROW", "RESTART_POINT", "ROW_SUMS", "SAVING", "SESSION", "SESSIONS",
            "SESSION_REF", "SESSION_ROW", "SESSION_SORTS",

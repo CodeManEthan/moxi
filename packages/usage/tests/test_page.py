@@ -256,6 +256,7 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
     assert {path: (r["kind"], set(r["query"]), r["stream"]) for path, r in routes.items()} == {
         "/api/limits": ("read", set(), False),
         "/api/window": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/readings": ("read", {"harness", "limit_id", "minutes"}, False),
         "/api/daily": ("read", {"by", *FILTERS}, False),
         "/api/sessions": ("read", {"top", "skip", "sort", "order", "q", *FILTERS}, False),
         "/api/session": ("read", {"session", *FILTERS}, False),
@@ -275,6 +276,7 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
     assert not any(route["confirmed"] for route in routes.values())
     assert routes["/api/session"]["query"]["session"]["required"]
     assert all(key["required"] for key in routes["/api/window"]["query"].values())
+    assert all(key["required"] for key in routes["/api/readings"]["query"].values())
     assert routes["/api/requests"]["query"]["session"]["required"]
     assert routes["/api/restart-point"]["query"]["model"]["required"]
     assert not routes["/api/terms"]["query"]["session"]["required"]
@@ -354,15 +356,17 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_3_and_no_other():
+def test_usage_offers_interfaces_1_to_4_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3}
-    for interface in (1, 2, 3):
+    assert module.INTERFACES == {1, 2, 3, 4}
+    for interface in (1, 2, 3, 4):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=4).ok
+    assert not modules.load("usage", interface=5).ok
+    # what interface 4 adds is there to call: the page's reads of a window and a session
+    assert callable(api.readings)
     # what interface 3 adds is there to call: the stop's stamps and the multiple form
     assert (api.STOP_AT_ENV, api.STOP_HANDOFFS_ENV) == ("MOXI_USAGE_STOP_AT",
                                                         "MOXI_USAGE_STOP_HANDOFFS")

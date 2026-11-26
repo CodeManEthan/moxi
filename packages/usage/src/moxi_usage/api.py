@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 3, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 4, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -6,7 +6,9 @@ limits row. The names are the same under both; a caller that reads one of the fo
 usage with `interface=2`, so an older usage refuses it and does not answer without them.
 Interface 3 is interface 2 plus the stop, marked below: the names of its two stamps,
 `cost_multiple`, and `threshold` at a multiple `<k>x`. A caller that stamps a stop loads
-usage with `interface=3`.
+usage with `interface=3`. Interface 4 is interface 3 plus the reads usage's page makes of
+a window and a session, marked below: `readings`. A caller that reads one loads usage with
+`interface=4`.
 
 Model facts (`moxi_usage.models`):
 
@@ -32,6 +34,16 @@ Limits (`moxi_usage.limits`):
   `limits.codex_pull_after_s` is refreshed through turns when turns is installed. Returns
   `Limits`, whose `pull` says what the pull did. What a reading did not say, and every
   fact of a window with no reading, is `UNKNOWN`; the state's reason says which.
+* Under interface 4, `readings(harness, limit_id, minutes, *, now=None, env=None)`: one
+  window's current period, picked as `limits()` picks its row, from the readings store
+  as it is (nothing is created, pruned or pulled), as `Readings`: the newest reading's
+  percent and time, the period's readings, when the window reached the newest percent,
+  three paces (`Pace`: `recent`, the projection above, run from now; `day` and `window`,
+  the rise over the last day and since the window opened, each run forward from the
+  newest reading, since no reading says where the window stands after it), and the
+  percent an hour that would use what is left by the reset. None when the store holds
+  no reading of the window, for Claude without turns, and when the window's row is not
+  `fresh`. Raises ValueError for a harness with no limits.
 
 Context (`moxi_usage.context`):
 
@@ -112,7 +124,8 @@ from typing import Any
 _HOMES: dict[str, str] = {
     **dict.fromkeys(("model_facts", "models", "context_window", "table", "summary",
                      "ModelFacts", "Provenance", "Table", "STEPS"), "models"),
-    **dict.fromkeys(("limits", "Limits", "Row", "Pull"), "limits"),
+    **dict.fromkeys(("limits", "Limits", "Row", "Pull", "readings", "Readings", "Pace"),
+                    "limits"),
     **dict.fromkeys(("report", "Report", "ReportError", "KINDS"), "reports"),
     **dict.fromkeys(("context", "Context"), "context"),
     **dict.fromkeys(("restart_point", "RestartPoint"), "measure"),
