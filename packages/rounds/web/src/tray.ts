@@ -5,7 +5,8 @@
 // storage.
 //
 // On Send the page records an option picked, a decision accepted or rejected, a ruling
-// read back, a job done, a park and an unpark itself; the operator's own words, a
+// read back, a job done, a park, an unpark and a question an earlier ruling answers
+// itself; the operator's own words, a
 // correction and a request to explain go in the message to the chosen agent, who words
 // and records them. A draft whose round has no recipient stays in the tray.
 
@@ -15,10 +16,11 @@ import type { RecordValue, RulingFields } from "./feed.ts";
 
 /** The kinds of draft, as the answers route takes them. */
 export type Kind = "pick" | "accept" | "reject" | "read-back" | "done" | "park" | "unpark"
-  | "words" | "correct" | "explain";
+  | "answered-by" | "words" | "correct" | "explain";
 
 /** The kinds the page records on Send. */
-export const PAGE_KINDS: readonly Kind[] = ["pick", "accept", "reject", "read-back", "done", "park", "unpark"];
+export const PAGE_KINDS: readonly Kind[] = ["pick", "accept", "reject", "read-back", "done", "park", "unpark",
+                                            "answered-by"];
 /** The kinds the chosen agent words and records, or that need no record. */
 export const AGENT_KINDS: readonly Kind[] = ["words", "correct", "explain"];
 
@@ -92,6 +94,9 @@ export interface Draft {
   text: string | null;
   /** The id of a send again, minted at the click that sends it again. */
   tell: string | null;
+  /** For `answered-by`, the earlier ruling that answers the question: `C<n>`, `S<n>` or
+   * `<project>/<slug>:C<n>`. */
+  ruling: string | null;
   /** What the item says, for the row. */
   about: string;
   /** The last answer to this draft; null for one never sent. */
@@ -133,11 +138,11 @@ export function mintId(random: (bytes: Uint8Array<ArrayBuffer>) => Uint8Array = 
 
 /** A new draft. */
 export function draftOf(holder: string, item: string, kind: Kind,
-                        { chose = null, text = null, about = "" }: { chose?: string | null; text?: string | null;
-                                                                       about?: string } = {},
+                        { chose = null, text = null, ruling = null, about = "" }: {
+                          chose?: string | null; text?: string | null; ruling?: string | null; about?: string } = {},
                         mint: () => string = mintId): Draft {
-  return { act: mint(), holder, item, kind, chose, text: text?.trim() ? text.trim() : null, tell: null, about,
-           receipt: null, found: null };
+  return { act: mint(), holder, item, kind, chose, text: text?.trim() ? text.trim() : null, tell: null,
+           ruling: ruling?.trim() ? ruling.trim() : null, about, receipt: null, found: null };
 }
 
 /** Whether the page records this draft's kind. */
@@ -146,7 +151,7 @@ export function isPageKind(kind: string): boolean {
 }
 
 /** The draft's kind and answer in words, for its row: `Pick b`, `Your words`. */
-export function kindWords(draft: Pick<Draft, "kind" | "chose">): string {
+export function kindWords(draft: Pick<Draft, "kind" | "chose"> & { ruling?: string | null }): string {
   switch (draft.kind) {
     case "pick": return `Pick ${draft.chose ?? ""}`.trim();
     case "accept": return "Accept";
@@ -155,6 +160,7 @@ export function kindWords(draft: Pick<Draft, "kind" | "chose">): string {
     case "done": return "I've done it";
     case "park": return "Park";
     case "unpark": return "Unpark";
+    case "answered-by": return `Answered by ${draft.ruling ?? ""}`.trim();
     case "words": return "Your words";
     case "correct": return "Not what I said";
     case "explain": return "Ask the lead to explain";
@@ -187,10 +193,12 @@ export function eachLeadWords(drafts: readonly Draft[], reach: Reach): string {
 }
 
 /** The one line over the drafts that says who records what. */
-export const RULE_LINE = "On Send the page records picks, decisions, read-backs, done jobs, parks and unparks at once. "
+export const RULE_LINE = "On Send the page records picks, decisions, read-backs, done jobs, parks, unparks and "
+  + "questions an earlier ruling answers at once. "
   + "Your own words and explain requests go to the agent to word and record.";
 /** The rule line with no comms installed. */
-export const RULE_LINE_ALONE = "The page records picks, decisions, read-backs, done jobs, parks and unparks. "
+export const RULE_LINE_ALONE = "The page records picks, decisions, read-backs, done jobs, parks, unparks and "
+  + "questions an earlier ruling answers. "
   + "Nothing sends your own words: a lead records them with the command shown.";
 
 /** The words for a draft with no recipient. */
@@ -266,7 +274,7 @@ export function overCap(draft: Draft): string | null {
     return `Too long to send: ${text.length.toLocaleString("en")} characters, `
       + `and the most is ${DRAFT_TEXT_MAX.toLocaleString("en")}. Edit it shorter.`;
   }
-  const long = [draft.holder, draft.item, draft.chose ?? ""].find((one) => one.length > FIELD_MAX);
+  const long = [draft.holder, draft.item, draft.chose ?? "", draft.ruling ?? ""].find((one) => one.length > FIELD_MAX);
   return long === undefined ? null : `Can't be sent: a name in it is over ${FIELD_MAX} characters.`;
 }
 
@@ -295,7 +303,7 @@ export function bodyOf(drafts: readonly Draft[], to: string): Record<string, str
     act: drafts.map((one) => one.act), holder: drafts.map((one) => one.holder),
     item: drafts.map((one) => one.item), kind: drafts.map((one) => one.kind),
     chose: drafts.map((one) => one.chose ?? ""), text: drafts.map((one) => one.text ?? ""),
-    tell: drafts.map((one) => one.tell ?? ""), to,
+    tell: drafts.map((one) => one.tell ?? ""), ruling: drafts.map((one) => one.ruling ?? ""), to,
   };
 }
 
@@ -341,7 +349,7 @@ export class Tray {
     }
     const list = (items: unknown): Draft[] => (Array.isArray(items) ? items.filter(isDraft)
       .map((one) => ({ ...one, chose: one.chose ?? null, text: one.text ?? null, tell: one.tell ?? null,
-                       about: one.about ?? "", receipt: one.receipt ?? null, found: one.found ?? null })) : []);
+                       ruling: one.ruling ?? null, about: one.about ?? "", receipt: one.receipt ?? null, found: one.found ?? null })) : []);
     this.value = { drafts: list(kept?.drafts), sent: list(kept?.sent),
                    messages: Array.isArray(kept?.messages) ? kept!.messages : [] };
   }
@@ -495,7 +503,7 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
       lines.push({ text: `Told ${message.to} at ${time(message.at)}, comms ${message.id ?? ""}`.trim(), tone: "dim" });
     }
     const ruled = receipt.ruling;
-    if (draft.kind === "pick" || draft.kind === "accept" || draft.kind === "reject") {
+    if (draft.kind === "pick" || draft.kind === "accept" || draft.kind === "reject" || draft.kind === "answered-by") {
       if (ruled?.id) lines.push({ text: `Recorded as ${ruled.id}: ${ruled.text ?? ""}`.trim(), tone: "done",
                                   offer: "read-back" });
     } else if (draft.kind === "read-back") {

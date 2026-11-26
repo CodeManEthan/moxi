@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  ACT_ID, BODY_MAX_BYTES, bodyOf, chipOf, correctionFound, DRAFT_TEXT_MAX, DRAFTS_MAX, draftOf, EACH, eachLeadWords,
+  ACT_ID, BODY_MAX_BYTES, bodyOf, chipOf, correctionFound, DRAFT_TEXT_MAX, DRAFTS_MAX, draftOf, EACH, eachLeadWords, FIELD_MAX,
   isAnswerable, kindWords, leadsKnown, messageWords, mintId, overCap, postsOf, recipientWords, noLeadWords, readBackOf, receiptLines, RULE_LINE,
   RULE_LINE_ALONE, sameRuling, sendable, sendWords, Tray, trayKey,
 } from "../src/tray.ts";
@@ -157,7 +157,8 @@ test("with no comms the page's kinds say the page records them and own words sho
 });
 
 test("the rule line names what the page records and what goes to the agent", () => {
-  assert.match(RULE_LINE, /^On Send the page records picks, decisions, read-backs, done jobs, parks and unparks at once\./);
+  assert.match(RULE_LINE, new RegExp("^On Send the page records picks, decisions, read-backs, done jobs, parks, "
+                                     + "unparks and questions an earlier ruling answers at once\\."));
   assert.match(RULE_LINE, /Your own words and explain requests go to the agent to word and record\.$/);
   assert.match(RULE_LINE_ALONE, /command shown/);
 });
@@ -167,7 +168,7 @@ test("the body holds the drafts as lists of one length and the To choice", () =>
   const b = draft("words", { text: "  mine  " });
   assert.deepEqual(bodyOf([a, b], EACH), {
     act: [a.act, b.act], holder: [a.holder, b.holder], item: ["Q1", "Q1"], kind: ["pick", "words"],
-    chose: ["b", ""], text: ["", "mine"], tell: ["", ""], to: "each",
+    chose: ["b", ""], text: ["", "mine"], tell: ["", ""], ruling: ["", ""], to: "each",
   });
 });
 
@@ -400,4 +401,40 @@ test("words a question was marked answered with read whom they went to, or that 
   ]);
   const nobody = { ...draft("words", { text: "yes" }), receipt: { ...base, to: null, nobody: "recorded; nobody to tell" } };
   assert.equal(receiptLines(nobody, { today: TODAY, clock: UTC }).at(-1).text, "recorded; nobody to tell");
+});
+
+test("a question an earlier ruling answers is a page kind that carries the ruling", () => {
+  const closed = draft("answered-by", { ruling: " C2 " });
+  assert.equal(closed.ruling, "C2");
+  assert.equal(kindWords(closed), "Answered by C2");
+  assert.equal(chipOf(closed, each), "page records it on Send");
+  assert.equal(chipOf(closed, { ...each, comms: false }), "page records it");
+  assert.deepEqual(bodyOf([closed], EACH).ruling, ["C2"]);
+  assert.deepEqual(bodyOf([closed], EACH).kind, ["answered-by"]);
+  assert.match(overCap(draft("answered-by", { ruling: "C".repeat(FIELD_MAX + 1) })), /over 200 characters/);
+  const store = memory();
+  const tray = new Tray(store, trayKey("http://127.0.0.1:8800"));
+  tray.add(closed);
+  assert.deepEqual(new Tray(store, trayKey("http://127.0.0.1:8800")).drafts.map((one) => [one.kind, one.ruling]),
+                   [["answered-by", "C2"]]);
+});
+
+test("a draft kept before drafts carried a ruling reads back with none", () => {
+  const store = memory();
+  const key = trayKey("http://127.0.0.1:8800");
+  const { ruling, ...old } = draft("pick", { chose: "a" });
+  store.setItem(key, JSON.stringify({ drafts: [old], sent: [], messages: [] }));
+  assert.equal(new Tray(store, key).drafts[0].ruling, null);
+});
+
+test("a question closed by an earlier ruling reads the ruling it recorded, to read back", () => {
+  const closed = { ...draft("answered-by", { ruling: "C2" }), receipt: {
+    act: "x", holder: "kestrel/billing-export", item: "Q1", kind: "answered-by", state: "recorded",
+    record: "comms:41", at: AT, ruling: { id: "C5", text: "Answered by C2: Keep the old export" } } };
+  const lines = receiptLines(closed, { today: TODAY, clock: UTC });
+  assert.deepEqual(lines.map((one) => one.text), [
+    "Answered by C2", "Recorded by this page at 11:40", "comms:41", "Recorded as C5: Answered by C2: Keep the old export",
+  ]);
+  assert.equal(lines[3].offer, "read-back");
+  assert.equal(readBackOf(closed), "C5");
 });
