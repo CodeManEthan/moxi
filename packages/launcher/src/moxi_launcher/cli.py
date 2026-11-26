@@ -5,7 +5,8 @@ launched.
                       [--declaration ID] [catalog flags] [-- extra]
     moxi launcher preview [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
                           [catalog flags] [--json]
-    moxi launcher declare NAME --owner OWNER --kind lead|one-off [--json]
+    moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
+                          [--json]
     moxi launcher log [--table runs|exits|holds|declarations] [--limit N] [--before TIME]
                       [--json]
     moxi launcher presets [list | show NAME | check] [--project KEY] [--json]
@@ -36,7 +37,8 @@ launched.
 `run` launches; `preview` prints the argv and environment a launch would use and starts
 nothing. `declare` is the step an agent runs before it launches another agent: it tests
 the name the launch takes, checks who owns the work, records the answers and prints the
-mark `run --declaration ID` carries. `log` lists launches, newest first, or with `--table`
+mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
+launch has used needs `--approved`, a pointer to where it was agreed. `log` lists launches, newest first, or with `--table`
 the runs, the exits, the holds or the declarations. `presets` lists, shows or checks the seats and project presets, and with `--project
 KEY` lists a project's agents beside the seat of each. `catalog` lists the flag rows this
 install offers. `handoff dir` prints the handoff folder for this session; `handoff take`
@@ -716,7 +718,8 @@ def _keep_warm(args: argparse.Namespace, prog: str) -> int:
 def _declare(args: argparse.Namespace, prog: str) -> int:
     from . import declare
 
-    return _said(declare.declare(args.name, owner=args.owner, kind=args.kind), args)
+    return _said(declare.declare(args.name, owner=args.owner, kind=args.kind,
+                                 approved=args.approved), args)
 
 
 def _state(args: argparse.Namespace, prog: str) -> int:
@@ -819,6 +822,10 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     declare.add_argument("--kind", required=True, choices=("lead", "one-off"),
                          help="lead: a session that leads lasting work; one-off: a "
                               "session for one task a subagent can't do")
+    declare.add_argument("--approved", metavar="POINTER",
+                         help="where the name was agreed: comms:<id> or <session>@<UTC "
+                              "time>; asked for a new name when declare.new_name is "
+                              "approval")
     declare.add_argument("--json", action="store_true", help="print one JSON object")
 
     log = verbs.add_parser("log", help="list launches, newest first",

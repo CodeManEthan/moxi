@@ -168,7 +168,7 @@ def test_an_owner_no_one_knows_is_refused():
 def test_owner_none_a_seat_a_launched_name_and_a_standing_name_pass():
     launched("r1", identity_name="old-lead")
     api = comms({"standing-lead": "standing"})
-    assert declared(owner="none", api=api).lines[2] == "  owner: none"
+    assert declared(owner="none", api=api).lines[3] == "  owner: none"
     assert declared(owner="ops-lead", api=api, seats=("ops-lead",)).row.owner == "ops-lead"
     assert declared(owner="old-lead", api=api).row.owner == "old-lead"
     assert declared(owner="standing-lead", api=api).row.owner == "standing-lead"
@@ -177,7 +177,7 @@ def test_owner_none_a_seat_a_launched_name_and_a_standing_name_pass():
 def test_a_running_owner_other_than_the_name_gets_the_hand_over_line():
     done = declared(owner="ops-lead", api=comms({"ops-lead": "held"}))
     assert done.owner_running
-    assert done.lines[2] == ("  owner: ops-lead is running; hand the work to it instead, "
+    assert done.lines[3] == ("  owner: ops-lead is running; hand the work to it instead, "
                              "unless ops-helper is a second agent under it")
 
 
@@ -199,7 +199,7 @@ def test_a_bad_kind_is_a_bad_argument():
 
 def test_the_rule_lines_print_as_written_after_the_kind():
     done = declared(rules=("A lead is <lane>-lead.", "  indented as typed"))
-    assert done.lines[3:] == ["  kind: one-off", "rules:", "  A lead is <lane>-lead.",
+    assert done.lines[4:] == ["  kind: one-off", "rules:", "  A lead is <lane>-lead.",
                               "    indented as typed",
                               f"--declaration {done.row.declaration_id}"]
 
@@ -211,7 +211,8 @@ def test_nothing_prints_under_empty_rules():
 
 
 def test_the_rules_come_from_the_setting(monkeypatch):
-    monkeypatch.setattr(settings, "current", lambda: {"declare.rules": ["one rule"]})
+    monkeypatch.setattr(settings, "current", lambda: {"declare.rules": ["one rule"],
+                                                      "declare.new_name": "note"})
     done = declare.declare("ops-helper", owner="none", kind="lead", comms=False,
                            seats=lambda: {})
     assert done.rules == ("one rule",)
@@ -221,6 +222,71 @@ def test_the_record_holds_who_declared_and_from_which_launch():
     done = declared(env={**os.environ, "MOXI_LAUNCHER_REQUEST": "r-parent"})
     assert done.row.actor_request_id == "r-parent"
     assert done.row.request_id is None and done.row.used_at is None
+
+
+# -- a new name: declare.new_name ---------------------------------------------------------
+
+NOTE_LINE = "  note: ops-helper has never launched; test it against the rules below"
+
+
+def test_a_new_name_gets_the_mark_and_the_note_under_the_shipped_default():
+    assert settings.current()["declare.new_name"] == "note"
+    done = declared()
+    assert done.lines[2] == NOTE_LINE
+    assert done.lines[-1] == f"--declaration {done.row.declaration_id}"
+    assert done.data["note"] == NOTE_LINE.removeprefix("  note: ")
+
+
+def test_a_launched_name_gets_no_note():
+    launched("r1", identity_name="ops-helper")
+    done = declared(new_name="note")
+    assert not any(line.startswith("  note:") for line in done.lines)
+    assert done.data["note"] is None
+
+
+def test_under_approval_a_new_name_without_a_pointer_is_refused_and_nothing_recorded():
+    with pytest.raises(declare.NeedsApproval) as caught:
+        declared("cloud-lead", new_name="approval")
+    assert caught.value.exit_code == codes.REFUSED
+    assert str(caught.value) == (
+        "cloud-lead has never launched; declare.new_name asks for --approved POINTER "
+        "(comms:<id> or <session>@<UTC time>) naming where it was agreed")
+    assert rows() == []
+
+
+@pytest.mark.parametrize("pointer", ["comms:4521", "planner@2026-11-26T14:05Z",
+                                     "build-lead@2026-11-26T14:05:09.25Z"])
+def test_under_approval_a_new_name_with_a_pointer_gets_the_mark_and_keeps_it(pointer):
+    done = declared(new_name="approval", approved=pointer)
+    assert done.row.approved == pointer and rows()[0].approved == pointer
+    assert not any(line.startswith("  note:") for line in done.lines)
+    assert done.lines[-1] == f"--declaration {done.row.declaration_id}"
+
+
+def test_under_approval_a_launched_name_needs_no_pointer():
+    launched("r1", identity_name="ops-helper")
+    done = declared(new_name="approval")
+    assert done.row.approved is None and not done.row.new
+
+
+@pytest.mark.parametrize("new_name", ["note", "approval"])
+@pytest.mark.parametrize("pointer", ["yes", "comms:", "comms:12a", "planner@yesterday",
+                                     "planner@2026-11-26 14:05Z", "@2026-11-26T14:05Z",
+                                     "planner@2026-11-26T14:05",
+                                     "ops-lead@a@2026-11-26T14:05Z"])
+def test_a_malformed_pointer_is_a_bad_argument_under_either_value(new_name, pointer):
+    with pytest.raises(declare.BadPointer) as caught:
+        declared(new_name=new_name, approved=pointer)
+    assert caught.value.exit_code == codes.USAGE
+    assert rows() == []
+
+
+def test_the_new_name_rule_comes_from_the_setting(monkeypatch):
+    monkeypatch.setattr(settings, "current", lambda: {"declare.rules": [],
+                                                      "declare.new_name": "approval"})
+    with pytest.raises(declare.NeedsApproval):
+        declare.declare("ops-helper", owner="none", kind="lead", comms=False,
+                        seats=lambda: {})
 
 
 # -- the command ---------------------------------------------------------------------------
@@ -252,6 +318,24 @@ def test_the_command_refuses_an_unknown_owner_with_exit_3(no_comms, capsys):
     code, out, err = run(["declare", "ops-helper", "--owner", "ghost", "--kind", "lead"],
                          capsys)
     assert code == codes.REFUSED and out == "" and "[unknown-owner]" in err
+
+
+def test_the_command_passes_approved_on_and_refuses_without_it(no_comms, capsys):
+    from moxi import cli as core_cli
+
+    assert core_cli.main(["config", "set", "launcher", "declare.new_name",
+                          "approval"]) == 0
+    capsys.readouterr()
+    code, out, err = run(["declare", "ops-helper", "--owner", "none", "--kind", "lead"],
+                         capsys)
+    assert code == codes.REFUSED and out == "" and "[needs-approval]" in err
+    assert "--approved POINTER" in err
+    code, out, _ = run(["declare", "ops-helper", "--owner", "none", "--kind", "lead",
+                        "--approved", "comms:4521", "--json"], capsys)
+    assert code == codes.OK and json.loads(out)["approved"] == "comms:4521"
+    code, out, _ = run(["declare", "ops-helper", "--owner", "none", "--kind", "lead",
+                        "--approved", "soon"], capsys)
+    assert code == codes.USAGE and out == ""
 
 
 def test_the_command_takes_only_the_two_kinds(no_comms, capsys):

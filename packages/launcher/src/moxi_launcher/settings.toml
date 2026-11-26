@@ -277,6 +277,16 @@ label = "Naming rule lines"
 line = "Printed by moxi launcher declare before an agent launches another, as written."
 group = "Declare"
 
+[declare.new_name]
+type = "enum"
+values = ["note", "approval"]
+default = "note"
+doc = "What moxi launcher declare does with a name no launch has used: note gives the mark, with a note that the name is new; approval gives it only with --approved POINTER naming where the name was agreed (comms:<id> or <session>@<UTC time>), so an agent can't launch under a new name until someone agrees to it."
+read = "use"
+label = "A name never launched"
+choices = { note = "give the mark, with a note", approval = "ask for --approved" }
+group = "Declare"
+
 [declare_guard.enabled]
 type = "bool"
 default = false
