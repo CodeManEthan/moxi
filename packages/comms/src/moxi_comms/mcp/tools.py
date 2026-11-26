@@ -34,7 +34,7 @@ from typing import Literal
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.types import CallToolResult, TextContent
 
-from .. import archive, attribution, config, directory, machine_line, sending
+from .. import archive, asks, attribution, config, directory, machine_line, sending
 from ..client import DaemonError, DaemonOffline
 from ..provision import NAMES
 from ..roster_view import SEND_ONLY, render_agents
@@ -70,9 +70,12 @@ Posture = Literal["none", "optional", "once", "open"]
 
 # --------------------------------------------------------------------------- the texts
 
-def descriptions(expiry: str = "24h") -> dict[str, str]:
+def descriptions(expiry: str = "24h", *, taught: bool = False) -> dict[str, str]:
     """Each tool's description, as the agent reads it. `expiry` is the config's
-    `[delivery] expiry`, the expiry of a send that sets none."""
+    `[delivery] expiry`, the expiry of a send that sets none. `taught` adds the line
+    that teaches `ask` and `asks` (`asks.TAUGHT_TOOL`) to `send` and `reply`, as the
+    daemon does while a module answers `moxi.comms.asks`."""
+    teach = f" {asks.TAUGHT_TOOL}" if taught else ""
     spoken = _spoken(expiry)
     expires = (f"An undelivered message expires after {spoken} unless you set expires; "
                "nobody is told when one expires." if spoken else
@@ -86,12 +89,12 @@ def descriptions(expiry: str = "24h") -> dict[str, str]:
             "Set interrupt to reach a busy recipient between its tool calls (on OpenCode "
             f"it still waits for idle). {expires} Set new when a recipient owes you a "
             "reply and this is something else. Set new_name to message a name that "
-            "hasn't started yet."),
+            f"hasn't started yet.{teach}"),
         "reply": (
             "Reply to a message by its id. The reply goes to whoever sent it, or for "
             "your own message to its recipients. A reply to a once message asks nothing "
             "back unless you set a posture; in an open exchange it stays open. expires, "
-            "interrupt, ask, asks and on work as in send."),
+            f"interrupt, ask, asks and on work as in send.{teach}"),
         "agents": (
             "List the agents you can message: each name, whether its session is running "
             "now, and its harness."),
@@ -301,7 +304,8 @@ class Tools:
         names = to.split(",") if isinstance(to, str) else [str(t) for t in to]
         tags = [t.strip() for t in names if t.strip()]
         reply_to = params.get("reply_to")
-        args = _args(params, reply_to=None if reply_to is None else str(reply_to))
+        args = _args(params, reply_to=None if reply_to is None else str(reply_to),
+                     work_dir=self.daemon.binding_work_dir(sender.identity))
         result = sending.run(self._context(), args, tags=tags, sender=sender)
         return _send_result(self.daemon, result, interrupt=bool(params.get("interrupt")))
 
@@ -309,7 +313,8 @@ class Tools:
         sender = inprocess.bound_sender(self.daemon, claim, identity)
         if sender is None:
             return refused("reconnecting", RECONNECTING)
-        args = _args(params, message_id=str(params["message_id"]))
+        args = _args(params, message_id=str(params["message_id"]),
+                     work_dir=self.daemon.binding_work_dir(sender.identity))
         result = sending.run(self._context(), args, sender=sender)
         return _send_result(self.daemon, result, interrupt=bool(params.get("interrupt")))
 
@@ -384,14 +389,15 @@ class Tools:
     # ---- the server
     def add(self, server) -> None:
         """Add the six tools to `server`, the SDK's `MCPServer`, with this module's
-        schemas and descriptions."""
+        schemas and descriptions; `send` and `reply` teach `ask` and `asks` when a
+        module answers `moxi.comms.asks` as they are added."""
         expiry = "24h"
         try:
             expiry = config.load().delivery.expiry
         except Exception:  # noqa: BLE001 - the description keeps the default
             log.warning("comms' [delivery] expiry couldn't be read for the send tool's "
                         "description; it says 24 hours")
-        texts = descriptions(expiry)
+        texts = descriptions(expiry, taught=asks.taught())
         for name, fn in self._functions().items():
             server.add_tool(fn, name=name, description=texts[name],
                             structured_output=False)
@@ -452,7 +458,7 @@ def _args(params: dict, *, reply_to=None, message_id=None,
           work_dir=None) -> SimpleNamespace:
     """The verb's fields for a tool's send or reply, as `api.send` builds them: the
     tools pass none of the command line's other flags. `work_dir` is the sender's own
-    working folder, from its binding; never the daemon's."""
+    working folder, the one its binding registered from; never the daemon's."""
     return SimpleNamespace(
         text=str(params["text"]), posture=params.get("posture"), cap=None, no_cap=False,
         audience=None, new=bool(params.get("new")), held=False, standing=False,

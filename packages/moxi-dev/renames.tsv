@@ -965,6 +965,8 @@ comms	packages/comms/src/moxi_comms/client.py	self._client.close()	keep	_client	
 comms	packages/comms/src/moxi_comms/client.py	self._client.notify(method, params)	keep	_client	_client
 comms	packages/comms/src/moxi_comms/client.py	self._client: ipc.Client | None = None	keep	_client	_client
 comms	packages/comms/src/moxi_comms/client.py	timeout=self.timeout if timeout is None else timeout)	use	timeout=	timeout_s=
+comms	packages/comms/src/moxi_comms/client.py	the session's working folder at launch, sent as `folder`; None sends nothing."""	keep	folder	folder
+comms	packages/comms/src/moxi_comms/client.py	params["folder"] = str(work_dir)	keep	folder	folder
 comms	packages/comms/src/moxi_comms/codex_threads.py	target.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 comms	packages/comms/src/moxi_comms/codex_threads.py	write	name	f	fh
 comms	packages/comms/src/moxi_comms/config.py	"""`[local]`. An empty `record` means `paths.comms_db()`."""	keep	record	record
@@ -3014,14 +3016,13 @@ comms	packages/comms/src/moxi_comms/adapters/respawn.py	self._capped: set[str] =
 comms	packages/comms/src/moxi_comms/adapters/respawn.py	self._busy: set[str] = set()	keep	set	set
 comms	packages/comms/src/moxi_comms/adapters/respawn.py	if not any(now - t < RESPAWN_WINDOW_S for t in times)]:	keep	any	any
 comms	packages/comms/src/moxi_comms/cli.py	help="NAME is a word a module declares for scoped senders: renew the "	keep	help	help
-comms	packages/comms/src/moxi_comms/cli.py	s.add_argument("--ask", action="append", metavar="SENTENCE", help=ASK_HELP)	keep	help	help
-comms	packages/comms/src/moxi_comms/cli.py	s.add_argument("--asks", action="append", metavar="REF,...", help=ASKS_HELP)	keep	help	help
-comms	packages/comms/src/moxi_comms/cli.py	s.add_argument("--on", metavar="ROUND|PROJECT", help=ON_HELP)	keep	help	help
-comms	packages/comms/src/moxi_comms/cli.py	r.add_argument("--ask", action="append", metavar="SENTENCE", help=ASK_HELP)	keep	help	help
-comms	packages/comms/src/moxi_comms/cli.py	r.add_argument("--asks", action="append", metavar="REF,...", help=ASKS_HELP)	keep	help	help
-comms	packages/comms/src/moxi_comms/cli.py	r.add_argument("--on", metavar="ROUND|PROJECT", help=ON_HELP)	keep	help	help
+comms	packages/comms/src/moxi_comms/cli.py	group.add_argument("--ask", action="append", metavar="SENTENCE", help=ASK_HELP)	keep	help	help
+comms	packages/comms/src/moxi_comms/cli.py	group.add_argument("--asks", action="append", metavar="REF,...", help=ASKS_HELP)	keep	help	help
+comms	packages/comms/src/moxi_comms/cli.py	group.add_argument("--on", metavar="ROUND|PROJECT", help=ON_HELP)	keep	help	help
 comms	packages/comms/src/moxi_comms/daemon.py	on_fatal=lambda why: stopping.set(), respawn_adapters=True)	keep	set	set
 comms	packages/comms/src/moxi_comms/daemon.py	named = {identity_of(t) for t in ml.recipients} if ml is not None else set()	keep	set	set
+comms	packages/comms/src/moxi_comms/daemon.py	#: adapter named it (`folder`) on the register that made this binding, and only	keep	folder	folder
+comms	packages/comms/src/moxi_comms/daemon.py	work_dir = frame.get("folder")	keep	folder	folder
 comms	packages/comms/src/moxi_comms/scoped.py	if not any(r["word"] == word for r in found_rows):	keep	any	any
 comms	packages/comms/tests/test_browser_project_facts.py	assert set(comms_reads(page)) <= {"/m/comms/project-facts.js", "/m/comms/api/roster"}, page.asked	keep	set	set
 comms	packages/comms/tests/test_browser_project_facts.py	done = subprocess.run(list(argv), env=shell.env, cwd=shell.env["HOME"], stdin=subprocess.DEVNULL,	keep	HOME	HOME
@@ -3072,6 +3073,9 @@ comms	packages/comms/tests/test_asks.py	assert len(stub.of("prepare")) == 1 and 
 comms	packages/comms/tests/test_asks.py	code, out = rig.cli(["reply", ask, "main"], env=operator_env())	keep	env	env
 comms	packages/comms/tests/test_asks.py	code, out = rig.cli(["reply", msg, "fine"], env=operator_env())	keep	env	env
 comms	packages/comms/tests/test_asks.py	assert prep[1]["on"] == "moxi" and prep[1]["folder"] == os.getcwd()	keep	folder	folder
+comms	packages/comms/tests/test_asks.py	client.notify("activity", {"folder": str(tmp_path / "elsewhere")})	keep	folder	folder
+comms	packages/comms/tests/test_asks.py	assert prep[1]["folder"] == str(tmp_path) != os.getcwd()	keep	folder	folder
+comms	packages/comms/tests/test_asks.py	assert stub.of("prepare")[-1][1]["folder"] == str(tmp_path)	keep	folder	folder
 connector	packages/connector/src/moxi_connector/app.py	"ms": round((time.monotonic() - self.started) * 1000, 1),	keep	round	round
 connector	packages/connector/src/moxi_connector/app.py	None, lambda: log_.write(row, durable=durable, collapse=collapse))	keep	durable	durable
 connector	packages/connector/src/moxi_connector/app.py	Tools.call_tool	name	e	exc

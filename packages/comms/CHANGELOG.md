@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Questions a message puts to the user: `moxi comms send` and `reply`, `api.send` and the
+  `send` and `reply` tools take `--ask "<sentence>"` (`ask`), `--asks REF,...` (`asks`)
+  and `--on ROUND|PROJECT` (`on`). A module that keeps questions plugs into the new
+  entry-point group `moxi.comms.asks`, checks them before the post and records them after
+  it; comms records none itself. While one answers and the new `[asks] person_answers` is
+  `require` (the default), a message to a person other than the chat whose typed posture
+  wants an answer and that names no question is refused where its project keeps
+  questions, and comms' context block, the two tools' descriptions and `--help` carry
+  the line that teaches the options. Every adapter's `bind` names `folder`, the folder
+  its session was launched in, which the tools hand on as the sender's own. The tool
+  list's bound is now 7,000 characters.
 - A `project-facts` component for the Projects page: the opened project's lead and
   agents read `not running now` where no session holds the name, while comms' roster
   can say so.

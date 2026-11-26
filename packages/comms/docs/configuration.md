@@ -102,6 +102,9 @@ operator = "operator"                 # the human's identity name
 
 [delivery]
 expiry = "24h"                        # how long a send waits before it is dropped
+
+[asks]
+person_answers = "require"            # require or off
 ```
 
 | key | default | override | what it does |
@@ -128,6 +131,7 @@ expiry = "24h"                        # how long a send waits before it is dropp
 | `[replay] hours` | `24` | | read only when comms 0.2's files move: a name with no cursor gets none of its messages older than this; 0 or more |
 | `[archive] record` | `""` | | an older comms' record file (its `record.db`), read in place and never written. `moxi comms history` and a session's `history` tool list its `#names` messages before comms.db's (the tool's state for one is `archived`, and its `skip` pages back past the newest messages it reads at once), and `reply` and every read of one message by id find a message whose id comms.db skipped for it: at its start the daemon moves comms.db's message counter past the older record's last id once, and records the range in comms.db. `moxi comms explain <name> <id>` of such a message, once the older record holds it as a `#names` message, reads the older record's queue for the name and the name's cursor file beside it (`cursors/local/<name>.json`, read only), says whether that cursor stood at or past the message or short of it, and says that the older daemon's memory of its delivery is gone. An older id that comms.db had already used before the move names comms.db's own message by id: `reply`, `explain` and every other read by that id reach comms.db's message, and a reply copies its audience. The older message under such an id is reached through `history` only. Read at the daemon's start, and by each verb. |
 | `[archive] identities` | `""` | | an older comms' identities file (its `directory.db`), read in place and never written: every identity it marks retired is refused at bind and as a recipient, as one comms.db retired is. Read at the daemon's start, and by each verb. |
+| `[asks] person_answers` | `require` | | while a module answers `moxi.comms.asks` (one that keeps questions, such as Moxi rounds): `require` refuses a send or reply to a person other than the chat whose typed `--posture` is `once`, `open` or `optional` and that names no question with `--ask` or `--asks`, where its project keeps questions, hands a person's reply to the module, and teaches the two options in comms' context block, its tools and `--help`. `off` does none of that, and `--ask` and `--asks` are refused. Read at each send; the tools' descriptions at the daemon's start. |
 | `block` | `false` | | stops all routing: while it is true the daemon neither delivers to nor routes from any identity, and `moxi comms send` says so and sends nothing. Read at every use, so a change needs no restart. |
 | `[codex] defaults`, `[codex] agents` | `{}` | | the Codex roster (experimental, below) |
 | `[opencode] defaults`, `[opencode] agents` | `{}` | | the OpenCode roster (experimental, below) |

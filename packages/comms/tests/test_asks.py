@@ -402,3 +402,146 @@ def test_the_tools_take_ask_asks_and_on_and_never_the_daemons_cwd():
                            message_id="1")
     assert args.ask == ["Which?"] and args.asks == [] and args.on == "moxi"
     assert sending._work_dir_of(args) is None
+
+
+# ------------------------------------------------------------ the binding's folder
+
+def test_a_binding_keeps_the_work_dir_its_own_register_named(rig, bind_answered, tmp_path):
+    _client, answer = bind_answered(name="planner", scope="proj-a", adapter="claude-shim",
+                                    work_dir=str(tmp_path))
+    q = answer["identity"]["qualified"]
+    assert rig.daemon.bindings[q].work_dir == str(tmp_path)
+    assert rig.daemon.binding_work_dir(q) == str(tmp_path)
+
+
+def test_a_relative_or_missing_work_dir_is_none(rig, bind_answered):
+    _client, answer = bind_answered(name="planner", scope="proj-a", adapter="claude-shim",
+                                    work_dir="relative/dir")
+    assert rig.daemon.binding_work_dir(answer["identity"]["qualified"]) is None
+    _client, answer = bind_answered(name="coder", scope="proj-a", adapter="claude-shim")
+    assert rig.daemon.binding_work_dir(answer["identity"]["qualified"]) is None
+    assert rig.daemon.binding_work_dir("nobody@proj-a") is None
+
+
+def test_only_the_register_sets_the_work_dir(rig, bind_answered, tmp_path):
+    client, answer = bind_answered(name="planner", scope="proj-a", adapter="claude-shim",
+                                   work_dir=str(tmp_path))
+    q = answer["identity"]["qualified"]
+    client.notify("activity", {"folder": str(tmp_path / "elsewhere")})
+    client.call("agents", {})       # the notification has been read
+    assert rig.daemon.binding_work_dir(q) == str(tmp_path)
+
+
+def test_the_claude_shim_registers_its_work_dir(rig):
+    shim = rig.shim(name="planner", scope="proj-a")
+    assert wait_until(lambda: "planner@proj-a" in rig.daemon.bindings)
+    assert rig.daemon.binding_work_dir("planner@proj-a") == os.getcwd()
+    assert shim.work_dir == os.getcwd()
+
+
+def test_a_claim_server_registers_its_work_dir(rig):
+    server = ClaimServer("voice-bot", "global", kind="speech", global_=True,
+                         arm=True).start()
+    try:
+        assert wait_until(lambda: "voice-bot" in rig.daemon.bindings)
+        assert rig.daemon.binding_work_dir("voice-bot") == os.getcwd()
+    finally:
+        server.stop()
+
+
+def test_the_tools_send_from_the_binding_work_dir(rig, stub, bind_answered, tmp_path):
+    from conftest import projects_root, warm_session
+
+    from moxi_comms.mcp import tokens
+
+    client, answer = bind_answered(
+        name="planner", scope="proj-a", adapter="claude-shim", session_id=warm_session(),
+        projects_root=str(projects_root()), turned=True, claim="asks-planner-1",
+        work_dir=str(tmp_path))
+    client.mcp_token(tokens.digest(tokens.mint()))
+    tools = mcp_tools.Tools(rig.daemon)
+    result = tools.send("planner@proj-a", "asks-planner-1", {
+        "to": "operator", "text": "x", "posture": "once", "ask": ["Which branch?"]})
+    assert not result.is_error, result.content[0].text
+    (prep,) = stub.of("prepare")
+    assert prep[1]["folder"] == str(tmp_path) != os.getcwd()
+    tools.reply("planner@proj-a", "asks-planner-1", {
+        "message_id": result.structured_content["message_id"], "text": "y",
+        "posture": "once", "ask": ["And the tag?"]})
+    assert stub.of("prepare")[-1][1]["folder"] == str(tmp_path)
+
+
+# ------------------------------------------------------------------ the taught line
+
+def test_the_taught_line_is_the_designed_one():
+    assert asks.TAUGHT == ("A message that wants the user's answer names its questions "
+                           "with --ask \"<sentence>\" or --asks <ref>; they're kept in "
+                           "rounds.")
+    assert "ask" in asks.TAUGHT_TOOL and "--" not in asks.TAUGHT_TOOL
+
+
+@pytest.mark.parametrize("form", [None, "tools", "tools-only"])
+def test_the_context_block_teaches_only_with_a_provider(no_provider, monkeypatch, form):
+    from moxi_comms import context
+
+    line = asks.TAUGHT if form is None else asks.TAUGHT_TOOL
+    without = context.layer_one_block(("lead",), form)
+    assert asks.TAUGHT not in without and asks.TAUGHT_TOOL not in without
+    monkeypatch.setattr(asks, "_entries", lambda: [Entry(Stub())])
+    monkeypatch.setattr(asks, "_found", [])
+    taught = context.layer_one_block(("lead",), form)
+    assert taught == f"{without} {line}"
+    assert context.layer_one_block((), form).endswith(f" {line}")
+
+
+def test_the_context_block_teaches_nothing_with_the_setting_off(stub):
+    from moxi_comms import context
+
+    write_config(None, '[asks]\nperson_answers = "off"\n')
+    assert asks.TAUGHT not in context.layer_one_block(())
+
+
+def test_the_tool_descriptions_teach_only_with_a_provider(no_provider, monkeypatch):
+    plain = mcp_tools.descriptions()
+    assert all(asks.TAUGHT_TOOL not in text for text in plain.values())
+    taught = mcp_tools.descriptions(taught=True)
+    for name in ("send", "reply"):
+        assert taught[name] == f"{plain[name]} {asks.TAUGHT_TOOL}"
+    assert {k: v for k, v in taught.items() if k not in ("send", "reply")} == \
+        {k: v for k, v in plain.items() if k not in ("send", "reply")}
+
+
+def test_the_served_tools_teach_with_a_provider_within_the_bound(stub):
+    import asyncio
+    import json
+
+    from mcp.server.mcpserver import MCPServer
+
+    server = MCPServer("comms")
+    mcp_tools.Tools(daemon=None).add(server)
+    listed = [t.model_dump(mode="json", by_alias=True, exclude_none=True)
+              for t in asyncio.run(server.list_tools())]
+    texts = {t["name"]: t["description"] for t in listed}
+    assert texts["send"].endswith(asks.TAUGHT_TOOL)
+    assert texts["reply"].endswith(asks.TAUGHT_TOOL)
+    assert len(json.dumps(listed)) <= 7000
+
+
+@pytest.mark.parametrize("verb", ["send", "reply"])
+def test_help_teaches_beside_the_options_only_with_a_provider(no_provider, monkeypatch,
+                                                              capsys, verb):
+    from moxi_comms import cli
+
+    def help_text():
+        with pytest.raises(SystemExit):
+            cli.build_parser().parse_args([verb, "--help"])
+        return " ".join(capsys.readouterr().out.split())
+
+    without = help_text()
+    assert "--ask SENTENCE" in without and asks.TAUGHT not in without
+    monkeypatch.setattr(asks, "_entries", lambda: [Entry(Stub())])
+    monkeypatch.setattr(asks, "_found", [])
+    taught = help_text()
+    assert asks.TAUGHT in taught
+    head, _, rest = taught.partition(asks.TAUGHT)
+    assert "--ask SENTENCE" in rest and "--on ROUND|PROJECT" in rest

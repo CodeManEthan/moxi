@@ -1189,6 +1189,30 @@ ASKS_HELP = ("questions already recorded that this message puts to the user: "
 ON_HELP = ("where this message's questions go: a round or a project. Default: the "
            "project of the folder you send from")
 
+#: The heading `--ask`, `--asks` and `--on` are listed under in `--help`.
+QUESTIONS_TITLE = "questions for the user"
+
+
+def _question_options(parser) -> None:
+    """`--ask`, `--asks` and `--on` on `parser`, under a heading of their own. The line
+    that teaches them (`asks.TAUGHT`) goes under the heading when the help is printed,
+    and only while a module answers `moxi.comms.asks`, so building the parser reads
+    no entry point."""
+    group = parser.add_argument_group(QUESTIONS_TITLE)
+    group.add_argument("--ask", action="append", metavar="SENTENCE", help=ASK_HELP)
+    group.add_argument("--asks", action="append", metavar="REF,...", help=ASKS_HELP)
+    group.add_argument("--on", metavar="ROUND|PROJECT", help=ON_HELP)
+    plain = parser.format_help
+
+    def format_help() -> str:
+        from . import asks
+
+        group.description = asks.TAUGHT if asks.taught() else None
+        return plain()
+
+    parser.format_help = format_help
+
+
 CHECK_HELP = ("run every check this send makes before posting and then stop: posts, nudges "
               "and records nothing. Prints \"would send N message(s) to NAMES\", any "
               "held: lines and every NOTE the post would print, exit 0; or the send's own "
@@ -1252,9 +1276,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="the recipient has not started yet: send to a name comms has never "
                         "seen bound, and the message waits for its first session. Without "
                         "it such a send is refused")
-    s.add_argument("--ask", action="append", metavar="SENTENCE", help=ASK_HELP)
-    s.add_argument("--asks", action="append", metavar="REF,...", help=ASKS_HELP)
-    s.add_argument("--on", metavar="ROUND|PROJECT", help=ON_HELP)
+    _question_options(s)
     s.add_argument("--check", action="store_true", help=CHECK_HELP)
     s.add_argument("--as", dest="as_name", metavar="NAME",
                    help="send under NAME, a send-only name registered with `moxi comms "
@@ -1284,9 +1306,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                         "answers. once asks something back; none closes an open thread")
     r.add_argument("--cap", metavar="N", help=CAP_HELP)
     r.add_argument("--no-cap", dest="no_cap", action="store_true", help=NO_CAP_HELP)
-    r.add_argument("--ask", action="append", metavar="SENTENCE", help=ASK_HELP)
-    r.add_argument("--asks", action="append", metavar="REF,...", help=ASKS_HELP)
-    r.add_argument("--on", metavar="ROUND|PROJECT", help=ON_HELP)
+    _question_options(r)
     r.add_argument("--check", action="store_true", help=CHECK_HELP)
     r.set_defaults(func=cmd_reply, reply_to=None)
 
