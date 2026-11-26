@@ -45,6 +45,16 @@
   `--refuse-unanswered` rule carries the removal, no-nested-agents and ask-step entries
   and the stand-ins; a host with a window carries only the guards that declared
   `on_error = "deny"`, as before.
+- `moxi-turns-endpoint --guards-only` serves a Claude Code session nobody attends: it
+  loads the guards that are on once, unwatched (question mode left out, the removal,
+  no-nested-agents and ask-step entries at `on_error = "deny"`), sends the table on its
+  first line, writes the record, and answers `/ask/guard`. It opens no caller socket, so
+  no caller finds the session, and raises no listener event. A config that doesn't read
+  still gets a first line, with no table of turns' guards, so the runner refuses by the
+  record. A `GuardRunner` made with `watched` false leaves question mode out of its table.
+- The endpoint's first line and each `guards` line carry `guards_ok`, whether turns'
+  config read, and `stand_in`, the facts whose stand-ins the runner applies. An
+  `/ask/guard` call may carry `transcript_path` at either step.
 
 ## 0.2.9 (unreleased)
 

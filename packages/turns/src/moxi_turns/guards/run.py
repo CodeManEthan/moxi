@@ -51,6 +51,9 @@ the bypass-prompt guard) are judged harder than the rest:
   Codex host with no window, the guards-only ping) gives the three's entries
   `on_error = "deny"`, so a judge that doesn't answer in time refuses the call.
 
+Such a runner also leaves question mode's entry out of its table:
+nobody may be at the keyboard to answer a question.
+
 At each load the runner also works out the record's three facts (`guards.seen.facts`, from
 what is configured on, the last record standing in where that can't be told) and the facts
 whose stand-ins apply (`stand_in`), and `record_facts` writes the record when turns'
@@ -76,6 +79,7 @@ from typing import Any
 
 from . import (MAX_WAIT_KEY, MAX_WAIT_MS, ON_KEY, Allow, Deny, Found, Loaded, Prompt,
                ToolCall, compile_match, judge_of)
+from .question import GUARD_ID as QUESTION_MODE_ID
 from .seen import FACTS
 
 log = logging.getLogger("moxi.turns.guards")
@@ -335,7 +339,7 @@ class GuardRunner:
     `load(on)` stands in for the loader, `settings()` for turns' config, `record` and
     `clear` for the doctor's, and `clock` for `time.monotonic` (tests). `watched` is
     whether someone attends the session: false gives the three guards' entries
-    `on_error = "deny"`. `seen_path` is the record of the last table (`guards.seen`), None
+    `on_error = "deny"` and leaves question mode out. `seen_path` is the record of the last table (`guards.seen`), None
     for its default path."""
 
     def __init__(self, harness: str, *, env: Mapping[str, str] | None = None,
@@ -417,6 +421,8 @@ class GuardRunner:
 
         entries: list[Entry] = []
         for o in loaded.on:
+            if not self.watched and o.id == QUESTION_MODE_ID:
+                continue
             try:
                 e = entry_for(o, self.harness, max_wait)
             except re.error as exc:
