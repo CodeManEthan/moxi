@@ -342,3 +342,9 @@ def test_duration_case(monkeypatch, case, zone, clock):
         assert times.duration(case["length_s"]) == case["text"]
     else:
         assert times.duration(start=case["start"], end=case["end"]) == case["text"]
+
+
+@pytest.mark.parametrize("length_s", [float("nan"), float("inf"), float("-inf")])
+def test_a_duration_that_is_no_number_is_no_length(length_s):
+    assert times.duration(length_s) == "0m"
+    assert times.duration(start=0, end=length_s) == "0m"

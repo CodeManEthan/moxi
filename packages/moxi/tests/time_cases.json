@@ -468,6 +468,7 @@
   {"form": "duration", "length_s": 59, "text": "<1m"},
   {"form": "duration", "length_s": 59.9, "text": "<1m"},
   {"form": "duration", "length_s": 60, "text": "1m"},
+  {"form": "duration", "length_s": 90.7, "text": "1m"},
   {"form": "duration", "length_s": 840, "text": "14m"},
   {"form": "duration", "length_s": 3599, "text": "59m"},
   {"form": "duration", "length_s": 3600, "text": "1h"},
