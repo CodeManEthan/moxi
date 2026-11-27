@@ -43,6 +43,8 @@ pytestmark = pytest.mark.usefixtures("default_home")
     ("schtasks", "/change", ("\\Moxi\\a-b", "/disable"),
      ["schtasks", "/change", "/tn", "\\Moxi\\a-b", "/disable"]),
     ("schtasks", "/query", (), ["schtasks", "/query", "/fo", "csv", "/nh"]),
+    ("schtasks", "/query", ("\\moxi-dev-timed-S-1-5-21-1", "/xml"),
+     ["schtasks", "/query", "/tn", "\\moxi-dev-timed-S-1-5-21-1", "/xml"]),
 ])
 def test_the_fence_builds_each_allowed_command(backend, verb, args, expect):
     assert argv(backend, verb, *args) == expect
@@ -69,6 +71,11 @@ def test_the_fence_builds_each_allowed_command(backend, verb, args, expect):
     ("schtasks", "/change", ("\\Moxi\\a", "/delete")),
     ("schtasks", "/run", ("Moxi\\a",)),
     ("schtasks", "tasks", ("\\Moxi\\a",)),
+    ("schtasks", "/query", ("\\Moxi\\a",)),
+    ("schtasks", "/query", ("\\Moxi\\a", "/v")),
+    ("schtasks", "/query", ("\\Moxi\\a", "/xml", "/v")),
+    ("schtasks", "/query", ("Moxi\\a", "/xml")),
+    ("schtasks", "/query", ("/xml", "\\Moxi\\a")),
     ("nobody", "start", ()),
 ])
 def test_the_fence_refuses_anything_else(backend, verb, args):

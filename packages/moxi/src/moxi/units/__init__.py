@@ -13,6 +13,10 @@ file it did not mark unless told to move it aside (`replace=True`).
     declarations(module)           the module's merged declarations (`Declarations`)
     plan(module, only=None)        what writing them would change (`UnitChange` per unit)
     apply(changes, replace=False, restart=False)   carry a plan out (`Applied` per change)
+    register_task(key, command, at=, mark=, cwd=, limit_minutes=)
+                                   one command's timer task on Windows, `\\<key>-<SID>`,
+                                   for a timer no module declares (`Registered`)
+    remove_task(key, mark=)        end and delete that task when its mark is `mark`
     remove(module)                 remove every unit the module's mark is on (uninstall)
     start|stop|restart|enable|disable(module, names, foreign=False, kinds=None)
                                    act on named units now (`Acted` per name)
@@ -75,6 +79,7 @@ from ._home import unit_env, home_tag
 from ._fence import TASK_REFS_ENV
 from ._plan import plan
 from ._status import last_runs, status
+from ._task import Registered, register_task, remove_task
 from ._types import (
     TASK_STATUS_CODES, Acted, Applied, DeclarationError, Declarations, Stopped, UnitChange,
     UnitState, Wrapped)
@@ -239,9 +244,10 @@ def apply_switch(module: str, key: str, *, runner=None,
 
 
 __all__ = [
-    "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "Stopped",
+    "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "Registered", "Stopped",
     "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped",
     "apply", "apply_switch", "backend", "core_lock", "declarations", "digest", "disable",
-    "enable", "unit_env", "home_tag", "ids", "last_runs", "plan", "remove", "restart",
+    "enable", "unit_env", "home_tag", "ids", "last_runs", "plan", "register_task", "remove",
+    "remove_task", "restart",
     "resume", "start", "starts", "status", "stop", "switch_problem", "switched_daemons",
     "switched_timers", "timer_turned_on", "unwrap", "wrap", "wraps"]

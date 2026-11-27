@@ -17,8 +17,9 @@ The closed sets:
   `enable` and `disable` of `gui/<uid>/<label>`, `kickstart -k gui/<uid>/<label>`,
   `kill SIGTERM gui/<uid>/<label>` and `print gui/<uid>`.
 - Task Scheduler: `schtasks` with `/create /tn <task> /xml <file> /f`, `/delete /tn <task>
-  /f`, `/run /tn <task>`, `/end /tn <task>`, `/query /fo csv /nh`, and `/change /tn <task>`
-  with only `/enable` or `/disable`; and one read-only PowerShell call, `powershell.exe
+  /f`, `/run /tn <task>`, `/end /tn <task>`, `/query /fo csv /nh`, `/query /tn <task> /xml`
+  (read only: the one task's XML), and `/change /tn <task>` with only `/enable` or
+  `/disable`; and one read-only PowerShell call, `powershell.exe
   -NoProfile -NonInteractive -Command <TASKS_SCRIPT>`. No task name ever reaches that
   command's text: the refs travel in `MOXI_TASK_REFS`, set only in the environment of that
   one call, as a JSON array of `{"path", "name"}` objects.
@@ -295,8 +296,10 @@ def _schtasks(verb: str):
             if len(args) != 2 or args[1] not in ("/enable", "/disable"):
                 raise _refuse(verb, args, "a task path and /enable or /disable")
             return [SCHTASKS, "/change", "/tn", _task(args, verb), args[1]]
+        if len(args) == 2 and args[1] == "/xml":
+            return [SCHTASKS, "/query", "/tn", _task(args, verb), "/xml"]
         if args:
-            raise _refuse(verb, args, "no arguments")
+            raise _refuse(verb, args, "no arguments, or a task path and /xml")
         return [SCHTASKS, "/query", "/fo", "csv", "/nh"]
     return build
 

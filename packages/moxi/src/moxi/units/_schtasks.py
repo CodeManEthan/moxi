@@ -8,6 +8,10 @@ puts its tasks in a folder of its tag, `\\Moxi\\<tag>\\<module>-<name>`
 The mark is the `\\Moxi\\` folder together with the XML's `<Source>moxi unit:
 <module>/<name></Source>` line.
 
+`task_xml` writes the XML of every task the core registers: these declared units', and
+the one-command timers `moxi.units.register_task` registers (`moxi.units._task`), which
+take their triggers from the same `_triggers`.
+
 The action is the gate under a window-less interpreter, so no console window opens at
 logon: `pythonw.exe -m moxi run --record <module>/<name> --log <log> ... -- <command>`.
 A task has no environment of its own, so a tagged home's gate is given `--home <path>`, the
@@ -49,7 +53,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from ..paths import HOME_ENV
-from ._backend import ApplyIO, ReadError, Rendered, RenderError, Spec, UnitRef
+from ._backend import ApplyIO, ReadError, Rendered, RenderError, Schedule, Spec, UnitRef
 from ._fence import Fence, Ran, task_refs_env
 from ._home import home_tag
 from ._types import TASK_STATUS_CODES, Acted, UnitChange, UnitState, Wrapped
@@ -157,9 +161,10 @@ class SchtasksBackend:
             if spec.stop == "process":  # its detached children may leave the gate's job
                 gate += ["--stop", "process"]
         gate += ["--", *spec.command]
-        user = escape(self.user())
-        triggers = ([f"    <LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId>"
-                     "</LogonTrigger>"] if daemon else _triggers(spec))
+        user = self.user()
+        triggers = ([f"    <LogonTrigger><Enabled>true</Enabled><UserId>{escape(user)}"
+                     "</UserId></LogonTrigger>"] if daemon
+                    else _triggers(spec.schedule, spec.unit))
         settings = [
             "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
             "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
@@ -171,32 +176,10 @@ class SchtasksBackend:
                             "</RestartOnFailure>")
         settings += ["    <StartWhenAvailable>false</StartWhenAvailable>",
                      f"    <Enabled>{'true' if spec.enabled else 'false'}</Enabled>"]
-        exec_ = [f"      <Command>{escape(str(pythonw))}</Command>",
-                 f"      <Arguments>{escape(subprocess.list2cmdline(gate))}</Arguments>"]
-        if spec.cwd:
-            exec_.append(f"      <WorkingDirectory>{escape(spec.cwd)}</WorkingDirectory>")
-        lines = [
-            '<?xml version="1.0" encoding="UTF-16"?>',
-            f'<Task version="1.2" xmlns="{NS}">',
-            "  <RegistrationInfo>",
-            f"    <Source>moxi unit: {escape(spec.unit)}</Source>",
-            f"    <Description>{escape(f'Moxi {spec.module}: {spec.doc}')}</Description>",
-            "  </RegistrationInfo>",
-            "  <Triggers>", *triggers, "  </Triggers>",
-            "  <Principals>",
-            '    <Principal id="Author">',
-            f"      <UserId>{user}</UserId>",
-            "      <LogonType>InteractiveToken</LogonType>",
-            "      <RunLevel>LeastPrivilege</RunLevel>",
-            "    </Principal>",
-            "  </Principals>",
-            "  <Settings>", *settings, "  </Settings>",
-            '  <Actions Context="Author">',
-            "    <Exec>", *exec_, "    </Exec>",
-            "  </Actions>",
-            "</Task>",
-        ]
-        text = "\n".join(lines) + "\n"
+        text = task_xml(source=f"moxi unit: {spec.unit}",
+                        description=f"Moxi {spec.module}: {spec.doc}", user=user,
+                        triggers=triggers, settings=settings, command=[str(pythonw), *gate],
+                        cwd=spec.cwd)
         return (Rendered(spec.kind, ((self.xml_path(spec.module, spec.name), text),)),)
 
     def mark(self, text: str) -> str | None:
@@ -676,12 +659,51 @@ class SchtasksBackend:
 BACKEND = SchtasksBackend()
 
 
-def _triggers(spec: Spec) -> list[str]:
+def task_xml(*, source: str, description: str | None, user: str, triggers: Sequence[str],
+             settings: Sequence[str], command: Sequence[str], cwd: str | None) -> str:
+    """A task's XML, as every task the core registers is written: the declared units'
+    (`SchtasksBackend.render`) and one command's timer (`moxi.units.register_task`).
+
+    `source` is the `RegistrationInfo/Source` line (the task's mark), `description` its
+    `Description` or None for none, `user` the account it runs as (`DOMAIN\\user`) with
+    `InteractiveToken` and `LeastPrivilege`, `triggers` and `settings` the inner lines of
+    `Triggers` and `Settings`, and `command` the argv the action runs: its first item the
+    `Command`, the rest its `Arguments`. Text is escaped here; the lines in `triggers`
+    and `settings` are written as given."""
+    exec_ = [f"      <Command>{escape(command[0])}</Command>",
+             f"      <Arguments>{escape(subprocess.list2cmdline(command[1:]))}</Arguments>"]
+    if cwd:
+        exec_.append(f"      <WorkingDirectory>{escape(cwd)}</WorkingDirectory>")
+    info = [f"    <Source>{escape(source)}</Source>"]
+    if description is not None:
+        info.append(f"    <Description>{escape(description)}</Description>")
+    lines = [
+        '<?xml version="1.0" encoding="UTF-16"?>',
+        f'<Task version="1.2" xmlns="{NS}">',
+        "  <RegistrationInfo>", *info, "  </RegistrationInfo>",
+        "  <Triggers>", *triggers, "  </Triggers>",
+        "  <Principals>",
+        '    <Principal id="Author">',
+        f"      <UserId>{escape(user)}</UserId>",
+        "      <LogonType>InteractiveToken</LogonType>",
+        "      <RunLevel>LeastPrivilege</RunLevel>",
+        "    </Principal>",
+        "  </Principals>",
+        "  <Settings>", *settings, "  </Settings>",
+        '  <Actions Context="Author">',
+        "    <Exec>", *exec_, "    </Exec>",
+        "  </Actions>",
+        "</Task>",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _triggers(schedule: Schedule | None, unit: str) -> list[str]:
     """A timer's triggers: one repeating `TimeTrigger` for `every`, else one
-    `CalendarTrigger` per time of `at`, daily or on its weekdays."""
-    schedule = spec.schedule
+    `CalendarTrigger` per time of `at`, daily or on its weekdays. `unit` names the timer
+    in the refusal of a missing schedule."""
     if schedule is None:
-        raise RenderError("declaration", f"{spec.unit} is a timer with no schedule")
+        raise RenderError("declaration", f"{unit} is a timer with no schedule")
     if schedule.every:
         hours, minutes = divmod(schedule.every, 60)
         interval = f"PT{hours}H" if hours and not minutes else f"PT{schedule.every}M"

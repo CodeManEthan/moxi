@@ -2,6 +2,30 @@
 
 ## 0.1.11 (unreleased)
 
+- `moxi.units.register_task(key, command, at=, mark=, cwd=, limit_minutes=)` and
+  `remove_task(key, mark=)` register and remove one command's timer task on Windows, for
+  a timer no module declares: the task `\<key>-<SID>` in the library's root, one per
+  account, running as this account (`InteractiveToken`, `LeastPrivilege`) at `Priority`
+  4, the normal priority class, with daily calendar triggers at local times, `IgnoreNew`,
+  no catch-up and no wake, and the given time limit. `register_task` reads the earlier
+  task, registers from a temporary UTF-16 file, reads the task back and checks its mark,
+  times, priority and limit; on a failure it puts the earlier task back (or deletes the
+  new one) and raises `OSError` with `schtasks`' text, and it returns `Registered(task,
+  earlier_mark)`. `remove_task` ends and deletes the task only when its mark is the one
+  given. Both raise `NotImplementedError` off Task Scheduler. Its XML is written by the
+  same code as a declared unit's, whose XML is unchanged, and the fence gains one read,
+  `schtasks /query /tn <task> /xml`.
+- `moxi._win.Job` takes `name=`, made under that name so another process can open it,
+  and raises `FileExistsError` for a name a job already has. `Job.start(args,
+  **popen_kwargs)` starts a process suspended, puts it in the job and only then resumes
+  it, so nothing it starts runs outside the job; a start it can't place is ended before
+  it ran and raises `OSError`. `Job.cpu_s()` is the user plus kernel time of every
+  process the job has held. `job_cpu_s(name)` reads that from a process inside a named
+  job, and `is_below_normal()` says whether this process runs below the normal priority
+  class.
+- `moxi.files.replace(src, dst)`, the replace `atomic_write` uses, is public: on Windows
+  it tries a refused replace again for up to a second; elsewhere it is `os.replace`.
+
 - `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the
   core's `displaced/<stamp>/<harness>/`, the way a replace moves an occupant aside (one
   rename, or a checked copy across volumes), and returns where it went.
