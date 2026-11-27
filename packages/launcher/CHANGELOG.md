@@ -3,7 +3,8 @@
 ## Unreleased
 
 - A slot launch that names no slot, when slots made a new slot for it because none was
-  free, says so on its line ("made slot N: no slot was free"), records a `slot-made`
+  free, says so on its line ("made slot N: no slot was free"), even when the launch
+  then fails in it, records a `slot-made`
   event with the number, and carries `slot_made: true` (false otherwise) on
   `LaunchResult`, in `resume --json` and `fork --json`, and in the page's answer for
   that launch; the page's follow line and Home's started line say it too. The `slots`

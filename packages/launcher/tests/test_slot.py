@@ -346,6 +346,19 @@ def test_a_command_that_did_not_start_fails_the_row_with_slots_exec_line(work, h
     assert "execve" in failed.detail["why"]
 
 
+def test_a_launch_that_fails_in_a_slot_made_for_it_still_says_the_slot_was_made(work,
+                                                                                harness,
+                                                                                rig):
+    rig.plan(placed=5, made_new=True, exec="failed", exec_line="failed: execve: no such file",
+             dead_status=127)
+    got = api.launch(request(work))
+    assert (got.state, got.reason, got.slot_made) == ("failed", targets.SPAWN_FAILED, True)
+    assert got.line.endswith("; made slot 5: no slot was free")
+    assert got.line.count("made slot") == 1
+    [made] = events(kind=targets.SLOT_MADE)
+    assert made.detail == {"slot": 5}
+
+
 # -- refusals before the row ------------------------------------------------------------
 
 

@@ -39,8 +39,9 @@ named slot whose tmux session is gone, with no hold or the launch's own, is made
 (`create`) just before the start. One that names none takes the lowest slot with nothing
 running in it, made again when it is missing, or a new one. A new one is recorded as a
 `slot-made` event with its number, the launch's line says "made slot N: no slot was
-free", and `Started.slot_made` is true. slots claims the slot and opens the window in one step (`start`), with the
-launch's environment on that command only; a relaunch goes back into its slot's ended run
+free" (a failed launch's line too), and `Started.slot_made` is true. slots claims the
+slot and opens the window in one step (`start`), with the launch's environment on that
+command only; a relaunch goes back into its slot's ended run
 pane (`respawn`), which keeps the pane, and a launch with the slot's hold passes it, which
 ends with the start. slots keeps the launch's request id, session id and chain (the first
 request id of its relaunches) as the slot's `meta`. The row records the slot, the pane and the
@@ -514,7 +515,12 @@ class Slot(Target):
     def start(self, launch: Launch) -> Started:
         made: list[int] = []
         started = self._start(launch, made)
-        return replace(started, slot_made=True) if made else started
+        if not made:
+            return started
+        # Every line says a slot was made, a failed launch's too: the slot stays made.
+        words = _made_words(made[0])
+        line = started.line if words in started.line else f"{started.line}; {words}"
+        return replace(started, slot_made=True, line=line)
 
     def _start(self, launch: Launch, made: list[int]) -> Started:
         """The slot launch; a slot slots made for it goes on `made`."""
@@ -594,7 +600,7 @@ class Slot(Target):
             here += (" (slots could not confirm that the command started: "
                      f"{placed.exec_line or 'no verdict'})")
         if made:
-            here += f"; made slot {slot}: no slot was free"
+            here += f"; {_made_words(slot)}"
 
         screens = _startup_list(launch.composition.harness, api, current)
         is_ready = False
@@ -707,6 +713,11 @@ def _on_started(conn: sqlite3.Connection, request_id: str, pid: int) -> None:
     ident = proc.identity(pid)
     store.set_state(conn, request_id, "started", leaving=("spawning",), pid=pid,
                     pid_started=ident.started if ident is not None else None)
+
+
+def _made_words(slot: int | str) -> str:
+    """The words a launch's line carries when slots made slot `slot` for it."""
+    return f"made slot {slot}: no slot was free"
 
 
 def fail(conn: sqlite3.Connection, request_id: str, reason: str, why: str,
