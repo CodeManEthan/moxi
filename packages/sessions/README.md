@@ -674,6 +674,29 @@ thing said on a row and of a subagent's last message, 300 bytes. The server keep
 the list read in memory for as long as it runs, and keeps no more of a message than it
 sends.
 
+**Facts for the session's page.** The routes carry more than today's page draws:
+
+- Each `/api/window` row carries `writer`, who the harness says wrote it (`person`,
+  `model`, `peer`, `hook`, `task` and the rest under Interfaces), null for a record that
+  is neither a message nor a tool call. Hook records come as rows of kind `hook` with
+  their `event`, `label`, `outcome` (`added` or `refused`) and `text`.
+- `/api/session` carries `prompts`, how many messages of the session a person wrote,
+  and `start_hooks`, the hook records before the session's first turn, each with its
+  time, event, label, outcome and text (cut at 64 KiB). `prompts` is null where the
+  row's prompt is not read (Codex, OpenCode, a session a program started);
+  `start_hooks` is null for Codex and OpenCode, whose records hold no hooks. Both are
+  kept with how far the transcript was read, so an unchanged one is not read again and
+  a grown one is read on from there.
+- Each `/api/subagents` entry carries `started`, `last_at` and `ended` (`{at, status}`
+  or null). A Claude Code subagent ends where the parent's newest task notification for
+  its call says so (null while that notification says the agent still has background
+  work running), or, with none, where the call's result comes back; a background launch's
+  reply is not an end. A Codex child ends at the parent's `completed` or `interrupted`
+  spawn item. OpenCode records no end.
+- `/api/list`, `/api/more` and `/api/folders` take `project`, a project's key, and keep
+  the sessions in that project, as projects' `for_paths` places their folders. Without
+  projects the filter is refused.
+
 The page only reads. It sends no tool call's input and no tool's output, and sends at most
 64 KiB of any one message, saying when it cut one. It reads a session when it is shown and
 when you ask it to, and the list as said above; the page server runs nothing in the

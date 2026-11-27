@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A new record kind, `hook`, reads what Claude Code records of its hooks: text a hook
+  added, a Stop hook's block, a denied permission request, and a tool call a hook
+  refused, whose error result stays a `tool_result` too. `moxi sessions read` prints
+  each as `Hook added` or `Hook refused` with its label and text. Readers that ask for
+  their own kinds get the same records as before.
+- The page's routes carry facts its next page draws: `/api/window` rows carry `writer`;
+  `/api/session` carries `prompts` (the messages a person wrote) and `start_hooks` (the
+  hook records before the first turn); `/api/subagents` entries carry `started`,
+  `last_at` and `ended`; and `/api/list`, `/api/more` and `/api/folders` take a
+  `project` filter, refused without projects. The count, the start hooks and the
+  subagents' ends are kept per transcript and read on as it grows.
 - `moxi sessions read --results` prints each tool result's output under its `Result:`
   line, and `--json` gives each tool result row `output`, `output_cut_chars` and
   `withheld_why`. The output is redacted with the read's redaction before it is cut to its
