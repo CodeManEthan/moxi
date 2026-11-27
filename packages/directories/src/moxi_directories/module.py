@@ -22,5 +22,10 @@ INTERNAL_ENV = {}
 SETTINGS = "settings.toml"
 #: The kinds, in a file of their own; `moxi config` shows and changes their rows.
 CONFIG_TABLES = {"kinds": "moxi_directories.kinds:TABLE"}
+#: The timer the core writes (systemd, launchd or the Task Scheduler) once its switch is
+#: on: a backup pass for each kind that wants one, outside agent sessions, unsettled.
+TIMERS = {"backup": {"command": "moxi-directories-backup", "args": [], "every": "15m",
+                     "switch": "backup.timer",
+                     "doc": "back up each directory kind's root outside agent sessions"}}
 SETUP = None
 SEGMENT = None

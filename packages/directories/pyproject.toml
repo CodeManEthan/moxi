@@ -42,6 +42,11 @@ directories = "moxi_directories.module"
 [project.entry-points."moxi.turns.listeners"]
 directories = "moxi_directories.listeners"
 
+# One backup pass: run by the timer, and detached with --settle by the backup trigger.
+# Never typed; `moxi directories backup` is the verb.
+[project.scripts]
+moxi-directories-backup = "moxi_directories.backup:main"
+
 [dependency-groups]
 dev = ["pytest", "moxi-dev"]
 
