@@ -20,8 +20,9 @@ moxi install usage
 
 `moxi install usage` brings sessions with it and asks about usage's optional extras:
 `turns` (Claude limits, Codex limits pulled from its app-server, the warn-at mark, the
-worker ceiling and the stop), `projects` (a session's project in the reports), `ui` (the page)
-and `connector` (`refresh_usage` in the Claude apps, below). Add
+worker ceiling and the stop), `projects` (a session's project in the reports), `ui` (the page),
+`connector` (`refresh_usage` in the Claude apps, below) and `secrets` (the redaction
+`refresh_usage` names today's dearest sessions through). Add
 one later with `moxi install usage --with <extra>`. The core's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command.
@@ -714,10 +715,10 @@ no setting and runs no command but the pass.
 
 ## In the Claude apps
 
-With the `connector` extra (`moxi install usage --with connector`), usage gives the
-connector, Moxi's MCP door for the Claude apps, one tool: `refresh_usage`. Ask Claude how
-your usage stands, in text chat or voice mode, and it answers from usage's own records on
-this machine:
+With the `connector` and `secrets` extras (`moxi install usage --with connector,secrets`),
+usage gives the connector, Moxi's MCP door for the Claude apps, one tool:
+`refresh_usage`. Ask Claude how your usage stands, in text chat or voice mode, and it
+answers from usage's own records on this machine:
 
 - each plan window of Claude and Codex, as `moxi usage limits --no-pull` shows it: the
   percent used, when it resets, when it fills at the recent rate if that comes first,
@@ -732,7 +733,13 @@ this machine:
   today's figure may be short. When another pass is already running, in the Usage page,
   `moxi usage index` or another call, the tool doesn't wait for it: it reads the index as
   it is and says so. There is no pass when there is no index yet or an older usage wrote
-  it; `moxi usage index` builds or brings it up.
+  it; `moxi usage index` builds or brings it up;
+- the three sessions that cost most today, as the `sessions` report gives them: each
+  one's harness, id, cost, requests, first and last request today, name and the last part
+  of its folder. The name and folder go through secrets' chat redaction, as
+  `list_sessions` sends them: a path in a name and the folder are cut to their last part.
+  A session the index holds with no session id, or with an id other than 1 to 64 letters,
+  digits, `_` and `-`, is left out.
 
 A Claude window is read from Claude Code sessions, so use since its last reading, the
 chat's own included, isn't counted. The structured answer gives every time in UTC; the
@@ -746,11 +753,15 @@ hour. When the pass above runs, it writes the token index, as opening the Usage 
 does. These are usage's own records of files already on the machine. It never asks Codex
 for a new reading and starts no process, so it reaches nothing off the machine.
 
-What it sends: only numbers, times, fixed words and a limit's id (1 to 32 lowercase
-letters, digits and underscores, else `other`). No reason text, exception, path, session
-title or model id from usage's records goes out, so it redacts nothing; the connector's
-own scrub still runs over the answer. When usage's config can't be read, the tool refuses
-and says to run `moxi doctor usage`. `moxi connector status` shows usage's two rows,
+What it sends: numbers, times, fixed words, a limit's id (1 to 32 lowercase letters,
+digits and underscores, else `other`), session ids, and the redacted session names and
+folders above. No reason text, exception, full path or model id from usage's records goes
+out, and the connector's own scrub still runs over the answer. The redaction is opened for
+each call: when secrets can't redact, the session rows are left out (`sessions_off` is
+`redaction-off`, and the text says so) and the rest of the answer still goes out. The
+`secrets` extra installs secrets with its `personal-data` set for this; without it the
+sessions are always left out. When usage's config can't be read, the tool refuses and
+says to run `moxi doctor usage`. `moxi connector status` shows usage's two rows,
 `limits` (each harness's newest reading) and `index` (the last pass); neither writes a
 file. The connector's `docs/security.md` covers the door itself.
 

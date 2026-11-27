@@ -1706,6 +1706,9 @@ connector = [
 projects = [
     { name = "moxi-projects" },
 ]
+secrets = [
+    { name = "moxi-secrets", extra = ["personal-data"] },
+]
 turns = [
     { name = "moxi-turns" },
 ]
@@ -1726,12 +1729,13 @@ requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
+    { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-sessions", editable = "packages/sessions" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
     { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2025.2" },
 ]
-provides-extras = ["turns", "projects", "ui", "connector"]
+provides-extras = ["turns", "projects", "ui", "connector", "secrets"]
 
 [package.metadata.requires-dev]
 dev = [

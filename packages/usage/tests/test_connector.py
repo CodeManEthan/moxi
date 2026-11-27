@@ -137,14 +137,48 @@ def index_rows(found, *, path="/home/you/work/app/one.jsonl", harness="claude",
         conn.close()
 
 
+#: The worked example's sessions: (harness, id, requests, cost in cents, first and last
+#: request, title, folder). The first three are the dearest; the other three make up the
+#: day's $23.41 over 1812 requests.
+SESSIONS = [
+    ("claude", "0b9e6c1a-0000-4c2d-9e8f-000000000001", 640, 912,
+     "2026-05-12T06:02:00", "2026-05-12T14:18:00", "Fix the login flow",
+     "/home/you/work/app"),
+    ("codex", "5d21f0b4-0000-47aa-8c11-000000000002", 212, 480,
+     "2026-05-12T01:15:00", "2026-05-12T03:09:00", None, "/home/you/work/api"),
+    ("claude", "9a7c3e55-0000-4b10-a2d4-000000000003", 301, 305,
+     "2026-05-12T11:40:00", "2026-05-12T13:57:00",
+     "Notes in /home/you/work/site/draft.md", "/home/you/work/site"),
+    ("claude", "s4", 220, 220, "2026-05-12T00:10:00", "2026-05-12T02:00:00", None, None),
+    ("claude", "s5", 220, 220, "2026-05-12T04:10:00", "2026-05-12T05:00:00", None, None),
+    ("codex", "s6", 219, 204, "2026-05-12T07:10:00", "2026-05-12T08:00:00", None, None),
+]
+
+
+def session_index(harness, session_id, count, cents, first, last, title, work_dir, *,
+                  last_pass=NOW - 2, extra=()):
+    """One session's requests over its day: `count` of them costing `cents` in all at
+    $1 a million input tokens, the first at `first` and the last at `last`."""
+    tokens = cents * 10_000
+    each = 1000
+    times = [at(first)] + [at(first) + 1 + n for n in range(count - 2)] + [at(last)]
+    found = [request(f"{session_id}-{n}", ts, harness=harness, input_tokens=each)
+             for n, ts in enumerate(times[:-1])]
+    found.append(request(f"{session_id}-last", times[-1], harness=harness,
+                         input_tokens=tokens - each * (count - 1)))
+    found.extend(extra)
+    index_rows(found, path=f"/home/you/records/{session_id}.jsonl", harness=harness,
+               session_id=session_id, title=title, cwd=work_dir, last_pass=last_pass)
+
+
 def example_index():
-    """The worked example's day at UTC+02:00: $23.41 over 1812 requests, with one
-    request of the day before, local time, that doesn't count."""
+    """The worked example's day at UTC+02:00: $23.41 over 1812 requests in six sessions,
+    with one request of the day before, local time, that doesn't count."""
     start = at("2026-05-11T22:00:00")
-    found = [request(f"r{n}", start + 3600 + n, input_tokens=10_000) for n in range(1811)]
-    found.append(request("big", NOW - 600, input_tokens=5_300_000))
-    found.append(request("yesterday", start - 60, input_tokens=9_000_000))
-    index_rows(found)
+    for n, found in enumerate(SESSIONS):
+        extra = ([request("yesterday", start - 60, input_tokens=9_000_000)] if n == 0
+                 else [])
+        session_index(*found, extra=extra)
 
 
 def rows_of(found):
@@ -392,7 +426,9 @@ included, isn't counted.
 Codex, read 11 h 10 min ago, so it may be behind: 5-hour has reset since, at 09:40, and \
 hasn't been read since. Weekly 22% used, resets Sat 16 May 13:00, in 3 d 20 h 40 min.
 Today, 12 May: about $23.41 at API prices, an estimate. The index was brought up to date \
-just now."""
+just now.
+Dearest sessions today: Claude "Fix the login flow", $9.12; Codex "api", $4.80; Claude \
+"Notes in draft.md", $3.05."""
 
 
 def test_the_worked_example_validates_and_reads_as_the_design_gives_it(env):
@@ -404,7 +440,20 @@ def test_the_worked_example_validates_and_reads_as_the_design_gives_it(env):
     assert value["now"] == "2026-05-12T14:20:00Z" and value["limits_off"] is None
     assert len(value["limits"]) == 4 and found.rows == 4
     assert (value["today"]["cost_usd"], value["today"]["requests"]) == (23.41, 1812)
-    assert "sessions" not in value
+    assert value["sessions_off"] is None and found.sessions == 3
+    assert value["sessions"] == [
+        {"harness": "claude", "session": "0b9e6c1a-0000-4c2d-9e8f-000000000001",
+         "name": "Fix the login flow", "folder": "app", "cost_usd": 9.12,
+         "complete": True, "requests": 640,
+         "first_at": "2026-05-12T06:02:00Z", "last_at": "2026-05-12T14:18:00Z"},
+        {"harness": "codex", "session": "5d21f0b4-0000-47aa-8c11-000000000002",
+         "name": None, "folder": "api", "cost_usd": 4.80, "complete": True,
+         "requests": 212,
+         "first_at": "2026-05-12T01:15:00Z", "last_at": "2026-05-12T03:09:00Z"},
+        {"harness": "claude", "session": "9a7c3e55-0000-4b10-a2d4-000000000003",
+         "name": "Notes in draft.md", "folder": "site", "cost_usd": 3.05,
+         "complete": True, "requests": 301,
+         "first_at": "2026-05-12T11:40:00Z", "last_at": "2026-05-12T13:57:00Z"}]
     assert found.text == EXAMPLE_TEXT
     assert found.index_pass == "not-needed"
 
@@ -533,13 +582,18 @@ PATTERNS = [re.compile(p) for p in (
     r"[a-z0-9_]{1,32}", r"\d+m")]
 
 
+#: The fields that hold redacted text from records, which the sessions tests check.
+REDACTED_FIELDS = {"name", "folder"}
+
+
 def _strings(value):
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
         for key, inner in value.items():
             yield key
-            yield from _strings(inner)
+            if key not in REDACTED_FIELDS:
+                yield from _strings(inner)
     elif isinstance(value, list):
         for inner in value:
             yield from _strings(inner)
@@ -657,7 +711,8 @@ def test_a_call_answers_the_whole_answer_and_logs_its_fields(env):
     assert not result.is_error
     assert result.text == EXAMPLE_TEXT
     jsonschema.validate(result.structured, answer.OUTPUT)
-    assert fields == {"refusal": None, "rows": 4, "index_pass": "not-needed"}
+    assert fields == {"refusal": None, "rows": 4, "index_pass": "not-needed",
+                      "sessions": 3}
     assert HOST.refused_field(fields) is None
     assert not set(fields) & HOST.HOST_FIELDS
 
@@ -671,7 +726,7 @@ def test_a_config_usage_cant_read_refuses_usage_config(env):
     assert "/" not in result.text and "unclosed" not in result.text
 
 
-def test_the_tool_reads_with_the_environment_it_started_with(env, tmp_path):
+def test_the_tool_reads_with_the_env_it_started_with(env, tmp_path):
     other = {**{k: v for k, v in env.items() if not k.startswith("MOXI_USAGE_")},
              "MOXI_USAGE_HOME": str(tmp_path / "elsewhere")}
     example_readings()
@@ -917,3 +972,140 @@ def test_no_index_or_an_older_one_gives_not_run_and_builds_nothing(env, fake_pas
         conn.close()
     else:
         assert not store.index_path(env).exists()
+
+
+# --- today's dearest sessions ---------------------------------------------------------
+
+def one_session(session_id, cents, *, harness="claude", title=None, work_dir=None,
+                last="2026-05-12T10:00:00"):
+    session_index(harness, session_id, 3, cents, "2026-05-12T09:00:00", last, title,
+                  work_dir)
+
+
+def test_at_most_three_sessions_go_out_dearest_first_with_ids_that_match(env):
+    one_session("cheap", 100)
+    one_session("dear", 900)
+    one_session("bad id with spaces", 5000)
+    one_session("x" * 65, 4000)
+    one_session("middle", 500, harness="opencode")
+    one_session("tied-early", 300, last="2026-05-12T09:30:00")
+    one_session("tied-late", 300, last="2026-05-12T11:00:00")
+    index_rows([request("no-id", NOW - 60, input_tokens=9_000_000)],
+               path="/home/you/records/no-id.jsonl", session_id=None)
+    rows, off = answer.sessions_part(env, "2026-05-12", tz=PLUS_2)
+    assert off is None
+    assert [(r["session"], r["harness"], r["cost_usd"]) for r in rows] == [
+        ("dear", "claude", 9.0), ("middle", "opencode", 5.0), ("tied-late", "claude", 3.0)]
+
+
+def test_a_sessions_name_and_work_dir_go_out_redacted_and_cut(env):
+    one_session("s1", 900, title=f"Read /home/you/work/site/notes.md with {TOKEN}",
+                work_dir=f"/home/you/{TOKEN}/acme-secret")
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    (row,) = found.structured["sessions"]
+    assert row["name"].startswith("Read notes.md with [REDACTED:")
+    assert row["folder"] == "acme-secret"
+    whole = found.text + json.dumps(found.structured)
+    assert TOKEN not in whole and "/home/you" not in whole
+    assert '"Read notes.md with [REDACTED:' in found.text
+
+
+def test_a_work_dir_is_cut_to_its_last_part_on_any_system():
+    assert answer.cut_work_dir("C:\\Users\\you\\work\\app") == "app"
+    assert answer.cut_work_dir("/home/you/work/app/") == "app"
+    assert answer.cut_work_dir("/") == "/"
+    assert len(answer.cut_work_dir("/x/" + "é" * 200).encode()) <= answer.WORK_DIR_MAX_BYTES
+
+
+def test_with_no_redaction_the_sessions_are_left_out_and_the_rest_goes_out(env,
+                                                                         monkeypatch):
+    example_readings()
+    example_index()
+    read = reports.read
+
+    def no_sessions(kind, **kw):
+        assert kind != "sessions", "the sessions were read with no redaction"
+        return read(kind, **kw)
+
+    def off():
+        raise answer.RedactionOff("the secrets module is missing")
+
+    monkeypatch.setattr(reports, "read", no_sessions)
+    _usage, provider = started(env, redaction=off)
+    result, fields = call(provider)
+    assert not result.is_error
+    value = result.structured
+    jsonschema.validate(value, answer.OUTPUT)
+    assert (value["sessions"], value["sessions_off"]) == (None, "redaction-off")
+    assert value["today"]["cost_usd"] == 23.41 and len(value["limits"]) == 4
+    assert fields["sessions"] == 0
+    assert result.text.splitlines()[-1] == (
+        "Today's dearest sessions aren't named: secrets can't be checked right now. moxi "
+        "doctor connector says why.")
+
+
+def secrets_api(chat_redact):
+    return SimpleNamespace(ok=True, api=SimpleNamespace(chat_redact=chat_redact),
+                           state="ok", reason=None)
+
+
+@pytest.mark.parametrize("found", [
+    SimpleNamespace(ok=False, api=None, state="missing", reason=None),
+    secrets_api(None),
+    secrets_api(lambda text: text),
+    secrets_api(lambda text, between=None: "[REDACTED:unscanned]"),
+], ids=["missing", "no-chat-redact", "no-between", "unscanned"])
+def test_the_redaction_is_off_when_secrets_cant_redact(monkeypatch, found):
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        found if name == "secrets" else real(name, **kw)))
+    with pytest.raises(answer.RedactionOff):
+        answer.open_redaction()
+
+
+def test_the_redaction_opens_on_secrets_chat_redaction():
+    redact = answer.open_redaction()
+    assert TOKEN not in redact(f"see {TOKEN}")
+
+
+def test_a_sessions_read_that_raises_gives_read_failed(env, monkeypatch, caplog):
+    one_session("s1", 900)
+    read = reports.read
+
+    def broken(kind, **kw):
+        if kind == "sessions":
+            raise RuntimeError("/home/you/work/app is gone")
+        return read(kind, **kw)
+
+    monkeypatch.setattr(reports, "read", broken)
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    assert (found.structured["sessions"], found.structured["sessions_off"]) == (
+        None, "read-failed")
+    assert "sessions could not be read" in caplog.text
+    assert "/home/you" not in found.text
+    assert found.text.splitlines()[-1].startswith("Today's dearest sessions couldn't be read")
+
+
+def test_with_no_readable_index_the_sessions_are_off_and_unsaid(env):
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    assert (found.structured["sessions"], found.structured["sessions_off"]) == (
+        None, "index-off")
+    assert "sessions" not in found.text.splitlines()[-1]
+
+
+def test_a_day_with_no_session_named_says_none(env):
+    index_rows([request("old", NOW - 3 * 86400)])
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    assert (found.structured["sessions"], found.structured["sessions_off"]) == ([], None)
+    assert not found.text.splitlines()[-1].startswith("Dearest")
+
+
+def test_an_incomplete_session_says_at_least(env):
+    session_index("claude", "s1", 2, 100, "2026-05-12T09:00:00", "2026-05-12T10:00:00",
+                  None, None, extra=[request("odd", at("2026-05-12T09:30:00"),
+                                             model="no-such-model")])
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    (row,) = found.structured["sessions"]
+    assert (row["complete"], row["cost_usd"], row["requests"]) == (False, 1.0, 3)
+    assert found.text.splitlines()[-1] == "Dearest sessions today: Claude, at least $1.00."

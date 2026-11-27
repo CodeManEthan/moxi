@@ -2,10 +2,14 @@
 functions and nothing else.
 
 The structured value is for an agent to parse: every time in it is ISO 8601 UTC ending
-in `Z`, every duration whole seconds in a field ending `_s`, every amount US dollars in a
-field ending `_usd`. Every string in it is a fixed word of this module, a value it
-formats, or an id that matches its pattern (`LIMIT_ID`); no text of usage's reasons or
-notes, no exception, path, title or model id reaches it.
+in `Z`, every duration whole seconds in a field whose name ends in _s, every amount US
+dollars in a field whose name ends in _usd. Every string in it is a fixed word of this
+module, a value it formats, or an id that matches its pattern (`LIMIT_ID`, `SESSION_ID`),
+but a session's name and folder; no text of usage's reasons or notes, no exception, path
+or model id reaches it. A session's name and folder are text from records: each goes out
+only through secrets' chat redaction, the name with each local path in it cut to its last
+part and the folder cut to its last part, the cut run between the redaction's two passes,
+as sessions' `list_sessions` sends them.
 
 * `limits_part(env, now)` gives one row per plan window from `limits.limits(pull=False)`,
   which never asks a harness for a new reading. A row's state is usage's own
@@ -30,9 +34,14 @@ notes, no exception, path, title or model id reaches it.
   machine's when None), 24-hour, a time on today's local day alone and another day's
   led by its weekday and date; its first line names the zone. A percent and an age are
   rounded down, so it never says more is used than is.
-* `build(env, now=..., tz=..., pass_step=...)` reads usage's config first, so a config
-  it can't read raises `moxi.config.ConfigError` before anything is read, then gives the
-  `Answer`: the structured value under `OUTPUT` and its text.
+* `sessions_part(env, day, tz=..., redaction=...)` gives today's `SESSIONS_MAX`
+  dearest sessions from the `sessions` report, rows whose id doesn't match `SESSION_ID`
+  left out first. `redaction()` opens the chat redaction for the call
+  (`open_redaction`, by default); when it can't, no session is read and the part is
+  off, `redaction-off`, while the rest of the answer still goes out.
+* `build(env, now=..., tz=..., pass_step=..., redaction=...)` reads usage's config
+  first, so a config it can't read raises `moxi.config.ConfigError` before anything is
+  read, then gives the `Answer`: the structured value under `OUTPUT` and its text.
 """
 
 from __future__ import annotations
@@ -59,6 +68,17 @@ from ..windows import CLAUDE, CODEX, FIVE_HOUR, FRESH, LABELS, MAIN_LIMIT, RESET
 log = logging.getLogger("moxi.usage.connector")
 
 HARNESSES = (CLAUDE, CODEX)
+#: The harnesses a session row names; any other is `OTHER_HARNESS`.
+SESSION_HARNESSES = (CLAUDE, CODEX, index_mod.OPENCODE)
+OTHER_HARNESS = "other"
+#: A session id that goes out; a row with any other is left out.
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+#: The most session rows an answer gives.
+SESSIONS_MAX = 3
+#: The most of a folder's last part that goes out, in UTF-8 bytes.
+WORK_DIR_MAX_BYTES = 255
+#: The secrets interface the chat redaction is reached through.
+SECRETS_INTERFACE = 1
 #: A limit id that goes out as it is; any other is `OTHER_LIMIT`.
 LIMIT_ID = re.compile(r"[a-z0-9_]{1,32}")
 OTHER_LIMIT = "other"
@@ -90,6 +110,11 @@ PASS_NOT_NEEDED = "not-needed"
 PASS_NOT_RUN = "not-run"
 PASS_FAILED = "failed"
 PASSES = (PASS_RAN, PASS_CUT, PASS_BUSY, PASS_NOT_NEEDED, PASS_NOT_RUN, PASS_FAILED)
+#: Why the sessions part is off: the chat redaction can't run, the index isn't readable
+#: (`today.index.state` says why), or the sessions report raised.
+REDACTION_OFF = "redaction-off"
+INDEX_OFF = "index-off"
+SESSIONS_OFFS = (REDACTION_OFF, INDEX_OFF, READ_FAILED)
 
 
 _TIME = {"type": ["string", "null"], "pattern": r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"}
@@ -122,6 +147,24 @@ OUTPUT: dict[str, Any] = {
             "additionalProperties": False,
         }},
         "limits_off": {"enum": [None, TOO_NEW, READ_FAILED]},
+        "sessions": {"type": ["array", "null"], "maxItems": SESSIONS_MAX, "items": {
+            "type": "object",
+            "properties": {
+                "harness": {"type": "string",
+                            "enum": [*SESSION_HARNESSES, OTHER_HARNESS]},
+                "session": {"type": "string", "pattern": r"^[A-Za-z0-9_-]{1,64}$"},
+                "name": {"type": ["string", "null"]},
+                "folder": {"type": ["string", "null"]},
+                "cost_usd": {"type": "number"},
+                "complete": {"type": "boolean"},
+                "requests": {"type": "integer", "minimum": 0},
+                "first_at": _TIME, "last_at": _TIME,
+            },
+            "required": ["harness", "session", "name", "folder", "cost_usd", "complete",
+                         "requests", "first_at", "last_at"],
+            "additionalProperties": False,
+        }},
+        "sessions_off": {"enum": [None, *SESSIONS_OFFS]},
         "today": {
             "type": "object",
             "properties": {
@@ -150,7 +193,7 @@ OUTPUT: dict[str, Any] = {
             "additionalProperties": False,
         },
     },
-    "required": ["now", "limits", "limits_off", "today"],
+    "required": ["now", "limits", "limits_off", "today", "sessions", "sessions_off"],
 }
 
 
@@ -392,11 +435,106 @@ def today_part(env: Mapping[str, str] | None, now: float, *,
     return out
 
 
+# --- the sessions part ----------------------------------------------------------------
+
+class RedactionOff(Exception):
+    """The chat redaction can't run for this call; the message says why."""
+
+
+def open_redaction() -> Callable[..., str]:
+    """secrets' `chat_redact` for one call, reached through `moxi.modules.load`. It is
+    tried on an empty text, plain and with a `between` step, first; raises
+    `RedactionOff` when secrets is missing or broken, offers no `chat_redact`, a chat set
+    can't run, or its `chat_redact` takes no `between`."""
+    from moxi import modules
+
+    found = modules.load("secrets", interface=SECRETS_INTERFACE)
+    if not found.ok or found.api is None:
+        raise RedactionOff(f"the secrets module is {found.state}")
+    chat_redact = getattr(found.api, "chat_redact", None)
+    if not callable(chat_redact):
+        raise RedactionOff("the secrets module offers no chat_redact")
+    try:
+        plain, between = chat_redact(""), chat_redact("", between=str)
+    except TypeError as exc:
+        raise RedactionOff("the secrets module's chat_redact takes no between") from exc
+    except Exception as exc:  # noqa: BLE001 - any failure means no redaction
+        raise RedactionOff("the chat sets can't run") from exc
+    if plain != "" or between != "":
+        raise RedactionOff("the chat sets came back unscanned on an empty text")
+    return chat_redact
+
+
+def cut_work_dir(text: str) -> str:
+    """A folder as it goes out: its last part, split on `/` and `\\`, cut to
+    `WORK_DIR_MAX_BYTES` UTF-8 bytes on a character boundary; `/` with no part."""
+    parts = [part for part in re.split(r"[/\\]", text) if part]
+    if not parts:
+        return "/" if text else ""
+    data = parts[-1].encode("utf-8", "surrogatepass")
+    return data[:WORK_DIR_MAX_BYTES].decode("utf-8", "ignore") or "/"
+
+
+def session_row(row: Mapping[str, Any], redact: Callable[..., str],
+                env: Mapping[str, str] | None) -> dict[str, Any] | None:
+    """One session as it goes out, or None when its id doesn't match `SESSION_ID`."""
+    from moxi_sessions.api import cut_local
+
+    session = row.get("session_id")
+    if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+        return None
+    harness = row.get("harness")
+    title, cwd = row.get("title"), row.get("cwd")
+    name = (redact(title, between=lambda text: cut_local(text, env))
+            if isinstance(title, str) and title else None)
+    work_dir = (redact(cwd, between=cut_work_dir) if isinstance(cwd, str) and cwd
+                else None)
+    return {
+        "harness": harness if harness in SESSION_HARNESSES else OTHER_HARNESS,
+        "session": session,
+        "name": name or None,
+        "folder": work_dir or None,
+        "cost_usd": money(number(row.get("cost")) or 0.0),
+        "complete": row.get("complete") is True,
+        "requests": max(int(number(row.get("requests")) or 0), 0),
+        "first_at": utc(row.get("first_ts")),
+        "last_at": utc(row.get("last_ts")),
+    }
+
+
+def sessions_part(env: Mapping[str, str] | None, day: str, *, tz: dt.tzinfo | None = None,
+                  redaction: Callable[[], Callable[..., str]] = open_redaction,
+                  ) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """`(rows, None)`, today's dearest sessions, at most `SESSIONS_MAX`, dearest first
+    (the later last request first between equals), or `(None, code)`: `redaction-off`
+    when `redaction()` raises `RedactionOff`, before anything is read, and `read-failed`
+    for a report that raised, which is logged. `moxi.config.ConfigError` is raised."""
+    try:
+        redact = redaction()
+    except RedactionOff as exc:
+        log.warning("refresh_usage: the sessions are left out: %s", exc)
+        return None, REDACTION_OFF
+    try:
+        found = reports.read("sessions", since=day, until=day, tz=tz, env=env)
+    except ConfigError:
+        raise
+    except Exception:  # noqa: BLE001 - logged, and the answer says only the code
+        log.warning("refresh_usage: today's sessions could not be read", exc_info=True)
+        return None, READ_FAILED
+    ranked = sorted((row for row in found.rows
+                     if isinstance(row.get("session_id"), str)
+                     and SESSION_ID.fullmatch(row["session_id"])),
+                    key=lambda row: (number(row.get("cost")) or 0.0,
+                                     number(row.get("last_ts")) or 0.0), reverse=True)
+    rows = [session_row(row, redact, env) for row in ranked[:SESSIONS_MAX]]
+    return [row for row in rows if row is not None], None
+
+
 # --- the text part --------------------------------------------------------------------
 
 #: Words for a window by its minutes.
 _WINDOW_WORDS = {FIVE_HOUR: "5-hour", SEVEN_DAY: "weekly"}
-_HARNESS_NAMES = {CLAUDE: "Claude", CODEX: "Codex"}
+_HARNESS_NAMES = {CLAUDE: "Claude", CODEX: "Codex", index_mod.OPENCODE: "OpenCode"}
 _NOT_COUNTED = "Use since that reading, this chat's included, isn't counted."
 _DOCTOR = "moxi doctor usage may say why"
 #: The index's states other than `ok`, as today's line says them.
@@ -552,6 +690,27 @@ def today_text(today: Mapping[str, Any]) -> str:
     return head + said
 
 
+def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None) -> str | None:
+    """The dearest sessions' line, None with none to name or an index that isn't
+    readable (today's line says why)."""
+    if off == REDACTION_OFF:
+        return ("Today's dearest sessions aren't named: secrets can't be checked right "
+                "now. moxi doctor connector says why.")
+    if off == READ_FAILED:
+        return f"Today's dearest sessions couldn't be read; {_DOCTOR}."
+    if not rows:
+        return None
+    said = []
+    for row in rows:
+        label = row["name"] or row["folder"]
+        amount = "" if row["complete"] else "at least "
+        named = _HARNESS_NAMES.get(row["harness"], "another harness")
+        if label:
+            named += f' "{label}"'
+        said.append(f"{named}, {amount}${row['cost_usd']:.2f}")
+    return "Dearest sessions today: " + "; ".join(said) + "."
+
+
 def text(value: Mapping[str, Any], *, now: float, tz: dt.tzinfo | None = None,
          history_days: int) -> str:
     """The text part of the structured value `value`, built from it alone."""
@@ -569,6 +728,9 @@ def text(value: Mapping[str, Any], *, now: float, tz: dt.tzinfo | None = None,
             if line is not None:
                 lines.append(line)
     lines.append(today_text(value["today"]))
+    said = sessions_text(value["sessions"], value["sessions_off"])
+    if said is not None:
+        lines.append(said)
     return "\n".join(lines)
 
 
@@ -590,23 +752,39 @@ class Answer:
     def index_pass(self) -> str:
         return self.structured["today"]["index"]["pass"]
 
+    @property
+    def sessions(self) -> int:
+        """The session rows sent."""
+        return len(self.structured["sessions"] or ())
+
 
 def build(env: Mapping[str, str] | None, *, now: float, tz: dt.tzinfo | None = None,
           pass_step: Callable[[Mapping[str, str] | None, float], str] | None = None,
-          ) -> Answer:
+          redaction: Callable[[], Callable[..., str]] = open_redaction) -> Answer:
     """The whole answer at `now`. Raises `moxi.config.ConfigError` when usage's config
-    can't be read, before anything else is read."""
+    can't be read, before anything else is read. The sessions are read after today's
+    cost, over the index that read, and only when that read succeeded."""
     history_days = int(settings_mod.current(env)["limits.history_days"])
     rows, off = limits_part(env, now)
+    today = today_part(env, now, tz=tz, pass_step=pass_step)
+    if today["index"]["state"] == INDEX_OK:
+        sessions, sessions_off = sessions_part(env, today["day"], tz=tz,
+                                               redaction=redaction)
+    else:
+        sessions, sessions_off = None, INDEX_OFF
     value: dict[str, Any] = {
-        "now": utc(now), "limits": rows, "limits_off": off,
-        "today": today_part(env, now, tz=tz, pass_step=pass_step),
+        "now": utc(now), "limits": rows, "limits_off": off, "today": today,
+        "sessions": sessions, "sessions_off": sessions_off,
     }
     return Answer(value, text(value, now=now, tz=tz, history_days=history_days))
 
 
 __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "row_text",
-           "harness_text", "today_text", "parse_utc",
+           "harness_text", "today_text", "sessions_text", "parse_utc",
+           "WORK_DIR_MAX_BYTES", "INDEX_OFF", "OTHER_HARNESS", "REDACTION_OFF",
+           "RedactionOff", "SECRETS_INTERFACE", "SESSION_HARNESSES", "SESSION_ID",
+           "SESSIONS_MAX", "SESSIONS_OFFS", "cut_work_dir", "open_redaction", "session_row",
+           "sessions_part",
            "HARNESSES", "INDEX_STATES", "LIMIT_ID", "OTHER_LIMIT", "PASSES", "READ_FAILED",
            "STALE_S", "TOO_NEW", "WHYS", "index_state", "last_pass", "limit_id",
            "limit_row", "limits_part", "local_moment", "money", "number", "offset_text",
