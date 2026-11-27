@@ -234,8 +234,8 @@ def _pool(cat: Catalog, gathered: Gathered, f: _Filters, *,
     keys: Any = {}
     if f.project is not None:
         # One call, over the distinct folders, as `fold_projects` asks.
-        folders = sorted({where for where in wheres if where})
-        keys = f.for_paths(folders) if folders else {}
+        work_dirs = sorted({where for where in wheres if where})
+        keys = f.for_paths(work_dirs) if work_dirs else {}
     out = []
     for entry, where in zip(pool, wheres):
         if by_work_dir is not None and where != by_work_dir:

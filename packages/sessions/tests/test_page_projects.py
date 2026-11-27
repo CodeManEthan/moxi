@@ -490,8 +490,8 @@ def test_the_project_filter_keeps_the_sessions_the_project_holds(roots, stand_in
     assert projects.calls[-1] == ["/work/loose", "/work/moxi", "/work/moxi/packages/ui",
                                   "/work/notes"]
 
-    folders = read("/api/folders", "project=moxi")["folders"]
-    assert [f["folder"] for f in folders] == ["/work/moxi", "/work/moxi/packages/ui"]
+    listed = read("/api/folders", "project=moxi")["folders"]
+    assert [f["folder"] for f in listed] == ["/work/moxi", "/work/moxi/packages/ui"]
 
     day = lists.local_day(now - 3 * DAY)
     more = read("/api/more", f"group={day}&project=notes&now={now}")

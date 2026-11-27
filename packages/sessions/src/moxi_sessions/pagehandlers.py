@@ -281,9 +281,9 @@ def _for_paths() -> Any:
     if not found.ok:
         raise lb.Refused(PROJECTS_OFF)
 
-    def for_paths(folders: list[str]) -> Any:
+    def for_paths(work_dirs: list[str]) -> Any:
         try:
-            return found.api.for_paths(folders)
+            return found.api.for_paths(work_dirs)
         except Exception as exc:  # noqa: BLE001 - an optional module's failure
             _log_once(exc, "sessions' page couldn't fold the sessions into projects")
             raise lb.Refused(PROJECTS_UNREADABLE) from None
