@@ -329,16 +329,26 @@ def test_the_fingerprint_follows_what_the_scan_reads():
     assert len(fp) == 64 and int(fp, 16) >= 0
     # Order, repeats, empties and spacing the scan doesn't read leave it as it is.
     same = PrivateNames(words=["  inkwell ", "quillfeather", "-_", "inkwell"],
-                        emails=["a@example.test"], author_name="Alexa Quill")
+                        emails=["a@example.test"], author_name="  ")
     assert names_mod.names_fingerprint(same) == fp
-    # A word added, moved to another list, or allowed changes it.
+    # A word added, moved to another list, or allowed changes it, and so does an author
+    # name or email, which cuts a match as an allowed entry does.
     for other in (PrivateNames(words=["quillfeather", "inkwell", "nib"],
                                emails=["a@example.test"]),
                   PrivateNames(words=["quillfeather"], anywhere=["inkwell"],
                                emails=["a@example.test"]),
                   PrivateNames(words=["quillfeather", "inkwell"],
-                               emails=["a@example.test"], allowed=["inkwell.dev"])):
+                               emails=["a@example.test"], allowed=["inkwell.dev"]),
+                  PrivateNames(words=["quillfeather", "inkwell"],
+                               emails=["a@example.test"], author_name="Alexa Quill"),
+                  PrivateNames(words=["quillfeather", "inkwell"],
+                               emails=["a@example.test"], author_email="a@example.test")):
         assert names_mod.names_fingerprint(other) != fp
+    # The author fields read as allowed entries: the same text either way is one list.
+    as_author = PrivateNames(words=["inkwell"], author_name="Alexa Quill")
+    as_allowed = PrivateNames(words=["inkwell"], allowed=["Alexa  Quill"])
+    assert names_mod.names_fingerprint(as_author) == \
+        names_mod.names_fingerprint(as_allowed)
 
 
 def test_the_fingerprint_holds_no_name_and_reads_the_config(names_config):

@@ -159,13 +159,16 @@ def _refusal(exc) -> str:
 
 
 def names_fingerprint(names: PrivateNames | None = None) -> str:
-    """A sha256 hex digest over the four lists (words, anywhere, emails, allowed).
+    """A sha256 hex digest over the four lists (words, anywhere, emails, allowed) and the
+    author's name and email.
 
     Each entry is taken as the scan reads it: normalised, empties left out, each list's
-    entries de-duplicated and sorted. Two lists the scan treats alike give one fingerprint;
-    a list changed in any entry the scan reads gives another. It holds no name, so a
-    caller may store it where the list itself must not go. `names` defaults to the
-    config's list; raises `SetUnavailable` when that will not load.
+    entries de-duplicated and sorted. The author's name and email cut a match as an
+    `allowed` entry does, so they count among the allowed entries. Two lists the scan
+    treats alike give one fingerprint; a list changed in any entry the scan reads, the
+    author fields included, gives another. It holds no name, so a caller may store it
+    where the list itself must not go. `names` defaults to the config's list; raises
+    `SetUnavailable` when that will not load.
     """
     import hashlib
     import json
@@ -175,7 +178,11 @@ def names_fingerprint(names: PrivateNames | None = None) -> str:
     lists = {}
     for key in KEYS:
         kind = key.rpartition(".")[2]
-        lists[kind] = sorted({n for n in map(normalise, getattr(names, kind)) if n})
+        entries = list(getattr(names, kind))
+        if kind == "allowed":
+            entries += [e for e in (names.author_name, names.author_email)
+                        if isinstance(e, str)]
+        lists[kind] = sorted({n for n in map(normalise, entries) if n})
     body = json.dumps(lists, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(body.encode("utf-8", "surrogatepass")).hexdigest()
 
