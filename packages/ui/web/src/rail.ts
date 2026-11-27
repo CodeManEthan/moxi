@@ -343,8 +343,12 @@ export function defineRail(): void {
           mk.setAttribute("role", "img");
           mk.removeAttribute("aria-expanded");
         }
-        if (name === null) mk.removeAttribute("aria-label");
-        else mk.setAttribute("aria-label", name);
+        // The name is the marker's hover title too, so the pointer reads what a screen
+        // reader says.
+        for (const attr of ["aria-label", "title"]) {
+          if (name === null) mk.removeAttribute(attr);
+          else mk.setAttribute(attr, name);
+        }
         parts.push(mk);
       }
       if (vertical && !wide) {

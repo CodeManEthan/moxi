@@ -1,7 +1,7 @@
-"""`<moxi-ui-rail>` in a browser: each state's marker, its word, count and `here`, the line
-solid through what is settled and dashed after, the cell widths, a wide mark's children,
-the `moxi-rail-mark` event for a click, Enter and Space, a quiet mark, `open`, the small
-and vertical rails, the plain marks of an engine below the floor, the three state colours
+"""`<moxi-ui-rail>` in a browser: each state's marker, its word, count, `here` and hover
+title, the line solid through what is settled and dashed after, the cell widths, a wide
+mark's children, the `moxi-rail-mark` event for a click, Enter and Space, a quiet mark,
+`open`, the small and vertical rails, the plain marks of an engine below the floor, the three state colours
 in every colour set, and the moving and stalled rings, still under reduced motion, in
 their colours in every colour set.
 
@@ -137,7 +137,7 @@ def test_each_state_draws_its_marker_and_an_unset_or_unknown_state_draws_none(ui
     assert errors == []
 
 
-def test_word_count_label_and_here_are_drawn_and_text_stays_text(ui_page):
+def test_word_count_label_here_and_the_hover_title_are_drawn_and_text_stays_text(ui_page):
     _place(ui_page, [("r", {}, [
         ({"state": "done", "word": "v8", "label": "design: done, v8", "settled": ""}, None),
         ({"state": "yours", "count": "3", "here": "", "label": "docket: 3 waiting on you"}, None),
@@ -157,10 +157,14 @@ def test_word_count_label_and_here_are_drawn_and_text_stays_text(ui_page):
     svg, under = _box(_cell(ui_page, "r-0").locator("svg")), _box(word)
     assert under["y"] >= svg["y"] + svg["height"] - 2
     assert abs((under["x"] + under["width"] / 2) - (svg["x"] + svg["width"] / 2)) < 1
+    # A marker's hover title is its name.
+    expect(_cell(ui_page, "r-0").locator(".mk")).to_have_attribute("title", "design: done, v8")
+    expect(_cell(ui_page, "r-2").locator(".mk")).to_have_attribute("title", "failed or sent back, <b>red</b>")
     # A changed attribute is drawn again; a removed one goes.
     ui_page.locator("#r-0").evaluate("(node) => { node.setAttribute('word', 'v9'); node.removeAttribute('label'); }")
     expect(_cell(ui_page, "r-0").locator(".word")).to_have_text("v9")
     expect(ui_page.get_by_role("button", name="done, v9")).to_be_visible()
+    expect(_cell(ui_page, "r-0").locator(".mk")).to_have_attribute("title", "done, v9")
     ui_page.locator("#r-1").evaluate("(node) => node.removeAttribute('count')")
     expect(_cell(ui_page, "r-1").locator(".count")).to_have_count(0)
 
@@ -491,6 +495,10 @@ def test_a_small_and_a_vertical_rail_draw_the_same_rings_and_name_them(ui_page):
         assert _motion(ui_page, f"{rail}-2")["pause"] == 2
     expect(ui_page.locator("#s").get_by_role("img", name="check, moving", exact=True)).to_have_count(1)
     expect(ui_page.locator("#v").get_by_role("button", name="verify, stalled", exact=True)).to_have_count(1)
+    # Each marker's hover title is its name, on a small rail's pictures too.
+    for rail in ("s", "v"):
+        expect(_cell(ui_page, f"{rail}-1").locator(".mk")).to_have_attribute("title", "check, moving")
+        expect(_cell(ui_page, f"{rail}-0").locator(".mk")).to_have_attribute("title", "done")
     # The small rail keeps its size: the ring is drawn past the marker, not beside it.
     assert _box(ui_page.locator("#s"))["width"] == 11 * 3 + 7 * 2
 
