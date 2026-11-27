@@ -38,6 +38,10 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 directories = "moxi_directories.module"
 
+# The start line, called by turns in a session's endpoint process.
+[project.entry-points."moxi.turns.listeners"]
+directories = "moxi_directories.listeners"
+
 [dependency-groups]
 dev = ["pytest", "moxi-dev"]
 
