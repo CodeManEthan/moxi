@@ -320,6 +320,7 @@ def test_a_locator_that_moves_the_runtime_dir_is_refused_under_a_socket(monkeypa
     World(monkeypatch, [socket_unit("active")]).ensure(base)
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_tagged_home_opens_through_its_own_socket(monkeypatch, tmp_path):
     """The unit a tagged home wrote runs with that `MOXI_HOME`, so the shell it starts reads
     the runtime dir this shell does, under any spelling of the home."""

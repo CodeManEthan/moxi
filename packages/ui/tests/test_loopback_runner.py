@@ -751,6 +751,7 @@ def test_a_page_it_cannot_serve_exits_3_and_writes_nothing(spawn, module, words)
 
 
 @posix
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_runtime_dir_that_is_a_symlink_exits_3(spawn, tmp_path):
     runtime = Layout(MODULE).runtime_dir()
     runtime.parent.mkdir(parents=True, exist_ok=True)

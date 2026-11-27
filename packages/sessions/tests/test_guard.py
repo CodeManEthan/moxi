@@ -251,6 +251,7 @@ def test_a_tool_it_does_not_cover_runs(home):
     assert not refused("Read", {"file_path": transcript(home)}, home, harness="opencode")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_into_a_root_is_refused_by_its_real_path(home, tmp_path):
     link = tmp_path / "elsewhere"
     link.symlink_to(home / ".claude/projects")

@@ -39,6 +39,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
 TESTS = Path(__file__).resolve().parent
 PACKAGE = TESTS.parent
@@ -137,6 +138,7 @@ class Box:
         (fakebin / "systemctl").chmod(0o755)
         uvbin = base / "uvbin"
         uvbin.mkdir()
+        need_symlinks()
         (uvbin / "uv").symlink_to(UV)
         runtime = self.home / "run"
         runtime.mkdir(mode=0o700)

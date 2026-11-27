@@ -189,6 +189,7 @@ def test_read_takes_exactly_4096_bytes_and_refuses_4097(run_dir):
 
 
 @posix
+@pytest.mark.usefixtures("needs_symlinks")
 def test_read_refuses_a_symlink(run_dir):
     target = put(run_dir, good())
     real = target.rename(run_dir / "real.json")
@@ -222,6 +223,7 @@ def test_read_refuses_a_dir_open_to_others(run_dir):
 
 
 @posix
+@pytest.mark.usefixtures("needs_symlinks")
 def test_read_refuses_a_runtime_dir_that_is_a_link(run_dir, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir(mode=0o700)

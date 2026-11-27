@@ -312,6 +312,7 @@ def test_the_private_file_may_lie_in_a_git_dir_or_the_config_dir(
         assert len(Allowlist.read(None, path)) == 1, path
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_the_private_file_elsewhere_is_refused(tmp_path, config_dir):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
@@ -353,6 +354,7 @@ def test_the_callers_git_dir_counts_whatever_its_name(tmp_path):
         Allowlist.read(None, common / "allow", git_dir=tmp_path / "elsewhere")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_git_dir_reached_through_a_link_is_still_a_git_dir(tmp_path):
     real = tmp_path / "real" / ".git"
     real.mkdir(parents=True)

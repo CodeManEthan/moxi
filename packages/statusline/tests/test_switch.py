@@ -218,6 +218,7 @@ def test_the_files_mode_key_order_and_indent_are_kept():
     assert text.splitlines()[1].startswith('    "z"')
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_settings_file_that_is_a_link_stays_one_and_its_target_changes(tmp_path):
     target = tmp_path / "dotfiles" / "settings.json"
     target.parent.mkdir()

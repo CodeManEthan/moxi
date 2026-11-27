@@ -13,8 +13,7 @@ import re
 import sys
 
 import pytest
-
-import pytest
+from moxi_dev.testing import need_symlinks
 
 from moxi_usage.allowlist import allowed, patch_files
 
@@ -52,7 +51,9 @@ def build_tree(t):
     open(p["REPORT"], "w").close()
     open(os.path.join(p["ELSE"], "outside.md"), "w").close()
     # A link under the work root that leads outside it, and a .md link under the hand-off
-    # root that leads outside it.
+    # root that leads outside it. The tests that use the tree skip from here on where this
+    # account may not make a link.
+    need_symlinks()
     os.symlink(p["ELSE"], os.path.join(p["WORK"], "link-out"))
     os.symlink(os.path.join(p["ELSE"], "outside.md"), os.path.join(p["NOTES"], "link.md"))
     # Under the hand-off root: a .md name leading to source, and a plain name leading to a

@@ -321,9 +321,7 @@ def test_location_warn_inside_a_work_tree(config_home, tmp_path, git, depth):
     assert "MOXI_SECRETS_CONFIG_HOME" in row.fix and "MOXI_HOME" in row.fix
 
 
-@pytest.mark.skipif(sys.platform == "win32",
-                    reason="creating a directory link needs a privilege Windows runners "
-                           "may lack")
+@pytest.mark.usefixtures("needs_symlinks")
 def test_location_warn_when_the_config_dir_links_into_a_work_tree(config_home,
                                                                          tmp_path):
     repo = tmp_path / "repo"
