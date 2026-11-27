@@ -33,6 +33,11 @@ test("send-only by kind or adapter, and reserved by a module", () => {
   assert.deepEqual(rowView(row({ adapter: "send-only" }), NOW).tags, ["live", "send-only"]);
 });
 
+test("a send-only name a program registered says so, with no module", () => {
+  assert.deepEqual(rowView(row({ live: false, kind: "send-only", module: null, holder: "program", session_id: null }),
+                           NOW).tags, ["standing", "send-only", "registered by a program"]);
+});
+
 test("the time held counts on the server's clock", () => {
   assert.equal(rowView(row({ bound_at: NOW - 30 }), NOW).bound, "bound for 30s");
   assert.equal(rowView(row({ bound_at: NOW + 5 }), NOW).bound, "bound for 0s");
@@ -53,4 +58,13 @@ test("the roster's states", () => {
   const failed = rosterView({ ...up([row()]), failure: { status: 500, why: "answered 500" } }, NOW);
   assert.deepEqual([failed.state, failed.rows.length, failed.detail], ["failed", 1, "answered 500"]);
   assert.equal(rosterView({ ...up([row()]), gone: true }, NOW).state, "gone");
+});
+
+test("a policy director is marked, and says when its name holds no standing row", () => {
+  const worker = row({ directors: ["lead", "fleet-lead"], policy_directors: ["fleet-lead"] });
+  assert.deepEqual(rowView(worker, NOW).directors, ["lead", "fleet-lead (policy)"]);
+  const held = rosterView(up([worker, row({ qualified: "fleet-lead", live: false, kind: "agent" })]), NOW);
+  assert.deepEqual(held.rows[0].directors, ["lead", "fleet-lead (policy)"]);
+  const unheld = rosterView(up([worker]), NOW);
+  assert.deepEqual(unheld.rows[0].directors, ["lead", "fleet-lead (policy, not provisioned)"]);
 });

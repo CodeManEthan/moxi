@@ -12,10 +12,11 @@ import time
 
 import pytest
 
+from moxi_dev.testing import PROC_WAIT_S
 import moxi_turns as turns
 from conftest import bare, write_config
 from fake_harness import FakeHarness
-from moxi_turns import procs, protocol
+from moxi_turns import listeners, procs, protocol
 from moxi_turns.endpoint import Endpoint
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
@@ -44,7 +45,7 @@ def test_find_by_session_id_and_by_pid(make_endpoint):
     assert s is not None and s.harness == "fake" and s.pid == os.getpid()
     assert s.capabilities == frozenset({"deliver", "only-if-idle", "steer", "stop-handler",
                                         "clear", "exit", "compact", "agents",
-                                            "stop-shells"})
+                                        "stop-shells", "keep"})
     assert s.endpoint_pid == os.getpid() and s.address == ep.address
     assert turns.find(pid=os.getpid()).dir == ep.dir
     assert turns.find(session_id="nobody") is None
@@ -158,6 +159,47 @@ def test_an_unreadable_subagent_list_is_unknown_and_counts_as_busy(make_endpoint
     fake.live_fails = True
     f = s.facts()
     assert f.agents is None and f.draft is True
+    assert f.box is None and f.live_error == "failed"
+
+
+def test_the_facts_tell_a_draft_from_a_box_not_read_and_say_why_a_live_read_did_not(
+        make_endpoint):
+    ep, fake = make_endpoint()
+    s = turns.find(session_id="s-1")
+    f = s.facts()
+    assert (f.draft, f.box, f.live_error) == (False, "empty", None)
+    fake.draft = True
+    f = s.facts()
+    assert (f.draft, f.box, f.live_error) == (True, "draft", None)
+    fake.draft, fake.box_fails = False, True
+    f = s.facts()
+    assert (f.draft, f.box, f.live_error) == (True, None, None)
+    fake.box_fails, fake.live_wait_s, fake.live_delay_s = False, 0.2, 1.0
+    f = s.facts()
+    assert (f.draft, f.box, f.agents, f.live_error) == (True, None, None, "timeout")
+    # The watch's first facts say it too.
+    with s.watch() as watch:
+        assert watch.facts.live_error == "timeout"
+
+
+def test_the_facts_keep_when_the_last_turn_ended(make_endpoint):
+    ep, fake = make_endpoint()
+    s = turns.find(session_id="s-1")
+    assert s.facts().ended_at is None
+    fake.start_turn()
+    assert s.facts().ended_at is None
+    before = time.time()
+    fake.end_turn()
+    ended = s.facts().ended_at
+    assert before <= ended <= time.time()
+    fake.start_turn()
+    f = s.facts()
+    assert f.turn_open and f.ended_at == ended
+    fake.end_turn()
+    assert s.facts().ended_at >= ended
+    ep.ready("clear", "s-2")
+    f = s.facts()
+    assert f.session_id == "s-2" and f.ended_at is None
 
 
 def test_a_turn_typed_between_the_submit_and_the_entry_refuses_the_start(make_endpoint):
@@ -201,6 +243,22 @@ def test_deliver_waits_for_the_running_turn_and_two_are_two_turns(make_endpoint)
     assert idle_start(s) == turns.Refused("busy-turn")
 
 
+def test_a_deliverys_end_carries_the_turns_final_text(make_endpoint):
+    ep, fake = make_endpoint()
+    s = turns.find(session_id="s-1")
+    d = s.deliver("a")
+    assert bare(d.wait_started(1)) == turns.Started("t1")
+    st = s.steer("b")
+    st.wait_started(1)
+    fake.end_turn(answer="NOTHING")
+    assert bare(d.wait_ended(1)) == turns.Ended("t1", "answer", answer="NOTHING")
+    assert bare(st.wait_ended(1)).answer == "NOTHING"
+    e = s.deliver("c")
+    e.wait_started(1)
+    fake.end_turn()                           # a harness that gives no final text
+    assert bare(e.wait_ended(1)).answer is None
+
+
 def test_steer(make_endpoint):
     ep, fake = make_endpoint()
     s = turns.find(session_id="s-1")
@@ -211,6 +269,40 @@ def test_steer(make_endpoint):
     assert [x.text for x in fake.appended] == ["now"]
     fake.end_turn()
     assert bare(d.wait_ended(1)) == turns.Ended(turn, "answer")
+
+
+def test_a_deliverys_by_and_senders_reach_the_adapter_and_its_prompt_event(make_endpoint):
+    events = []
+
+    def answer(event):
+        events.append(event)
+
+    row = listeners.Listener("sample", frozenset({"prompt"}), "sample.module:answer",
+                             _fn=answer)
+    ep, fake = make_endpoint(registry=listeners.Registry((row,)))
+    s = turns.find(session_id="s-1")
+    d = s.deliver("digest", by="comms", senders=["ann", "subconscious"])
+    d.wait_started(1)
+    assert (fake.submitted[-1].by, fake.submitted[-1].senders) == (
+        "comms", ("ann", "subconscious"))
+    ep.prompt("digest", None, delivery_id=d.id, opens=True)
+    ep.prompt("typed", "composer")                 # the turn is open: it joins it
+    st = s.steer("more", by="memory")
+    st.wait_started(1)
+    assert (fake.appended[-1].by, fake.appended[-1].senders) == ("memory", ())
+    ep.prompt("more", None, delivery_id=st.id)
+    fake.end_turn()
+    ep.prompt("next", "composer")                  # no turn open: it opens one
+    assert [(e.text, e.origin, e.own, e.delivery_by, e.delivery_senders, e.opens)
+            for e in events] == [
+        ("digest", None, False, "comms", ("ann", "subconscious"), True),
+        ("typed", "composer", True, None, None, False),
+        ("more", None, False, "memory", (), False),
+        ("next", "composer", True, None, None, True)]
+    with pytest.raises(ValueError):
+        s.deliver("x", senders="ann")
+    with pytest.raises(ValueError):
+        s.steer("x", by="")
 
 
 def test_what_the_session_lacks_is_an_error_and_gone_is_refused(make_endpoint):
@@ -442,7 +534,7 @@ def test_a_command_the_harness_never_settles_expires_and_frees_the_slot(
     assert not first.reason.startswith("expired")
     assert s.command("exit", timeout_s=0.1) == turns.Refused("in-flight")
     pending = ep._commands[fake.commands[0].id]
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + PROC_WAIT_S
     while pending.result is None and time.monotonic() < deadline:
         time.sleep(0.02)                             # past the bound: the slot frees
     assert pending.result.reason.startswith("expired")

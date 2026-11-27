@@ -22,7 +22,10 @@ is checked. A failed check makes the module `broken`, with the reason.
     INTERNAL_ENV    {variable: why the module reads it}; a name ending in `_` is a prefix
     SETTINGS        resource name of the config schema in the announcement's package
     SETUP           "package.module:function" the installer runs after installing
-    SEGMENT         dotted name of a module whose `segment` renders a status line segment
+    SEGMENT         dotted name of a module that renders a status line segment:
+                    `segment(session_id, now=None)`; or, when the module defines it,
+                    `from_input(payload, now)`, given Claude's status line input as parsed
+                    JSON. Each returns an object with `text` and `coloured()`, or None.
     DAEMONS         {name: entry}: long-running processes the core installs as units
     TIMERS          {name: entry}: scheduled commands the core installs, each behind a switch
     UNITS_FROM      target returning run-time declarations; kept as a string, never called
@@ -42,6 +45,10 @@ is checked. A failed check makes the module `broken`, with the reason.
     CONFIG_CHECK    target, `fn(text: str) -> None`: the module's whole loader over its
                     config file's text alone, raising when it refuses; run by `moxi config
                     set`, `unset` and `check` (see `moxi.config`)
+    CONFIG_TABLES   {table: target}: tables the module keeps in files of its own, each a
+                    lower-case name and the "package.module:NAME" of its hook, which
+                    `moxi config` shows and changes as keys `<table>.<row>` (see
+                    `moxi.config`); imported only there
     QUESTIONS       {settings key: one line}: install questions
 
 A "target" is "package.module:function". An inner key of a `DAEMONS`, `TIMERS` or
@@ -51,10 +58,13 @@ with a raised `ANNOUNCES`, so a typo is never read as "not set".
 `installed`, `present` and `scan` read every distribution's entry-point metadata through
 `importlib.metadata`. `load` reads only the distribution `moxi-<name>`, imports the
 announcement and the `API` module, and returns a frozen `Found` whose state is `present`,
-`absent` or `broken`; it never raises. It reads that distribution's `.dist-info` directory
-straight off the `sys.path` directories, and finds there what
-`importlib.metadata.distribution("moxi-<name>")` would; a distribution installed any other
-way (an `.egg-info`, a zip, a custom finder) is `absent` to it. `scan` is the full scan,
+`absent` or `broken`; it never raises. `announced` returns that record without importing
+the `API` module, for a caller that needs only the announcement, such as a status line
+render. Both read that distribution's `.dist-info` directory straight off the `sys.path`
+directories, and find there what `importlib.metadata.distribution("moxi-<name>")` would
+where a directory holds one version of it (of two in one directory, the higher; see
+`_DistInfo.find`); a distribution installed any other way (an `.egg-info`, a zip, a
+custom finder) is `absent` to them. `scan` is the full scan,
 which also finds two distributions claiming one name, a module declared by a distribution
 not named `moxi-<name>`, and one `load` cannot see; `moxi modules`, the doctor and the
 installer use it. A feature that needs an optional module asks `available` (a
@@ -66,9 +76,9 @@ named `moxi.<module>` or `moxi.<module>.<part>`. `session_env()` collects every 
 module's `SESSION_ENV`. `setup_ran(module)` says whether the core records that the
 module's `SETUP` has run in this home. A `TEARDOWN` raises `Refused` to stop an uninstall.
 
-A hook may import this module and call `available` and `load`: neither they nor the
-import load `importlib.metadata`, `dataclasses`, `inspect`, `typing`, `zipfile` or `json`
-(beyond what the announcement's own package imports). So the record types are plain
+A hook may import this module and call `available`, `announced` and `load`: neither they
+nor the import load `importlib.metadata`, `dataclasses`, `inspect`, `typing`, `zipfile` or
+`json` (beyond what the announcement's own package imports). So the record types are plain
 frozen classes, not dataclasses, and `importlib.metadata` is imported only inside the
 functions off that path.
 """
@@ -124,6 +134,7 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "TEARDOWN": None,
     "SESSION_ENV": _EMPTY,
     "CONFIG_CHECK": None,
+    "CONFIG_TABLES": _EMPTY,
     "QUESTIONS": _EMPTY,
 })
 
@@ -140,6 +151,8 @@ _UNIT_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _STORE_NAME = re.compile(r"[a-z0-9]+([-_][a-z0-9]+)*")
 #: A settings key, dotted for a key inside a table.
 _KEY = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
+#: A table's name in `CONFIG_TABLES`: a lower-case word, `_` joining more.
+_TABLE_NAME = re.compile(r"[a-z][a-z0-9]*(_[a-z0-9]+)*")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SIZE = re.compile(r"[0-9]+[KMG]?")
 _AGE = re.compile(r"[0-9]+d")
@@ -275,7 +288,8 @@ class Found(_Frozen):
         "announces", "interfaces", "api_name", "api", "cli", "summary", "optional", "gated",
         "internal_env", "settings", "setup", "segment", "daemons", "timers", "units_from",
         "health", "doctor", "stores", "budgets", "skills", "page", "components",
-        "reserved_names", "teardown", "session_env", "config_check", "questions")
+        "reserved_names", "teardown", "session_env", "config_check", "config_tables",
+        "questions")
     _defaults = MappingProxyType({
         "reason": "", "distribution": None, "version": None, "target": None,
         "package": None, "api": None,
@@ -320,6 +334,9 @@ class Found(_Frozen):
     session_env: Mapping[str, str]
     #: The `CONFIG_CHECK` target, `fn(text: str) -> None`; imported only by `moxi.config`.
     config_check: str | None
+    #: `CONFIG_TABLES`: each table's name and its hook's target; imported only by
+    #: `moxi.config`.
+    config_tables: Mapping[str, str]
     questions: Mapping[str, str]
 
     @property
@@ -421,10 +438,28 @@ def load(name: str, *, interface: int | None = None) -> Found:
     wrong is a `broken` `Found` with the reason.
     """
     with _lock:
-        record = _records.get(name)
-        if record is None:
-            record = _records[name] = _Record.read(name)
-        return record.found(interface)
+        return _record(name).found(interface)
+
+
+def announced(name: str) -> Found:
+    """What `load` finds for module `name` before it imports the `API` module: the
+    distribution, the entry point, and the announcement imported and checked.
+
+    `api` is always None, and an `API` module that would fail to import goes unnoticed.
+    It shares `load`'s record, so a later `load` of the same name reads nothing again.
+    Never raises: an absent or broken module is a `Found` that says so, with every
+    announcement name at its default (`segment` None).
+    """
+    with _lock:
+        return _record(name).base
+
+
+def _record(name: str) -> _Record:
+    """This process's record of `name`, read on first use. The caller holds `_lock`."""
+    record = _records.get(name)
+    if record is None:
+        record = _records[name] = _Record.read(name)
+    return record
 
 
 def scan() -> list[Found]:
@@ -648,8 +683,9 @@ class _Record:
 # importing `importlib.metadata`, whose import costs a hook more than the rest of its path.
 # It looks where `importlib.metadata` looks, in the same order, so for a distribution
 # installed as a `.dist-info` directory on a `sys.path` directory it finds the same
-# distribution, version and entry. One installed any other way is absent here, and the full
-# scan reads it broken.
+# distribution, version and entry. A directory holding two versions of one distribution,
+# which no installer leaves, gives the higher here, whatever order the directory lists in.
+# One installed any other way is absent here, and the full scan reads it broken.
 
 #: A run of "-", "_" and "." in a distribution's name, which name normalization makes one.
 _RUNS = re.compile(r"[-_.]+")
@@ -670,13 +706,25 @@ class _DistInfo:
 
     @classmethod
     def find(cls, module: str) -> _DistInfo | None:
-        """The `moxi-<module>` distribution `importlib.metadata.distribution` would find,
-        when it is a `.dist-info` directory on a `sys.path` directory; otherwise None.
+        """The `moxi-<module>` distribution's `.dist-info` directory on a `sys.path`
+        directory, as `importlib.metadata.distribution` finds it where a directory holds one
+        version of it; otherwise None.
 
         Each `sys.path` entry that is a directory is listed once, in order, `""` as the
-        current directory, and the first metadata directory there whose name, normalized,
-        is the distribution's is the one. The suffix matches in any case. An `.egg-info`
-        found first is None, as is a distribution only a zip or a custom finder holds.
+        current directory, and the first one that holds any metadata directory whose name,
+        normalized, is the distribution's is the only one read. The suffix matches in any
+        case. Of that directory's metadata directories of the distribution:
+
+        - with no `.dist-info` among them, only `.egg-info`, the answer is None;
+        - otherwise the answer is the `.dist-info` whose name holds the highest version,
+          compared as PEP 440 versions. A version that does not parse ranks below every one
+          that does. Equal versions, and unparsable ones among themselves, go to the
+          directory name that sorts last as a string, so the answer never depends on the
+          order the directory lists in. An `.egg-info` beside a `.dist-info` is passed
+          over.
+
+        When the directory holds more than one, a debug line names the one taken and those
+        passed over. A distribution only a zip or a custom finder holds is None.
         """
         wanted = "moxi_" + module
         for entry in sys.path:
@@ -685,6 +733,8 @@ class _DistInfo:
                 children = os.listdir(root) if isinstance(root, str) else ()
             except Exception:  # noqa: BLE001 - not a directory: a zip, or nothing there
                 continue
+            matched: list[str] = []
+            infos: list[tuple[str, str, str]] = []
             for child in children:
                 low = child.lower()
                 if not low.endswith((".dist-info", ".egg-info")):
@@ -693,9 +743,19 @@ class _DistInfo:
                 dist, _, version = stem.partition("-")
                 if _RUNS.sub("_", dist).lower() != wanted:
                     continue
-                if low.endswith(".egg-info"):
-                    return None
-                return cls._read(os.path.join(root, child), dist, version)
+                matched.append(child)
+                if low.endswith(".dist-info"):
+                    infos.append((child, dist, version))
+            if not matched:
+                continue
+            if not infos:
+                return None
+            child, dist, version = infos[0] if len(infos) == 1 else _highest(infos)
+            if len(matched) > 1:
+                passed = ", ".join(sorted(c for c in matched if c != child))
+                _debug(f"{len(matched)} metadata directories of {wanted} in {root}: "
+                       f"took {child}, passed over {passed}")
+            return cls._read(os.path.join(root, child), dist, version)
         return None
 
     @classmethod
@@ -729,6 +789,22 @@ class _DistInfo:
             if section == GROUP and sep and key.strip() == name:
                 return value.strip()
         return None
+
+
+def _highest(infos: list[tuple[str, str, str]]) -> tuple[str, str, str]:
+    """Of `(directory name, distribution, version)` rows, the one with the highest PEP 440
+    version, by the rule `_DistInfo.find` states. The vendored `packaging` loads `typing`,
+    so it is imported only here, for a directory that holds two versions of one
+    distribution."""
+    from ._vendor.packaging.version import InvalidVersion, Version
+
+    def rank(row: tuple[str, str, str]) -> tuple:
+        try:
+            return (1, Version(row[2]), row[0])
+        except InvalidVersion:
+            return (0, 0, row[0])
+
+    return max(infos, key=rank)
 
 
 def _read_text(source_dir: str, name: str) -> str | None:
@@ -1220,6 +1296,15 @@ def _stores(value, name):
     return _freeze(value)
 
 
+def _config_tables(value, name):
+    if not isinstance(value, Mapping) or not all(
+            isinstance(k, str) and _TABLE_NAME.fullmatch(k)
+            and isinstance(v, str) and _TARGET.fullmatch(v) for k, v in value.items()):
+        raise _Bad(f"has {name} = {value!r}; it must map lower-case table names to "
+                   '"package.module:NAME" targets')
+    return MappingProxyType(dict(value))
+
+
 _target = _pattern(_TARGET, '"package.module:function"')
 
 _CHECKS = {
@@ -1248,6 +1333,7 @@ _CHECKS = {
     "TEARDOWN": _target,
     "SESSION_ENV": _session_env,
     "CONFIG_CHECK": _target,
+    "CONFIG_TABLES": _config_tables,
     "QUESTIONS": _questions,
 }
 

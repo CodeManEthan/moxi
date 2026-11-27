@@ -24,7 +24,7 @@ import moxi.paths
 from conftest import DIR_LINK, WINDOWS, is_link, link_dir, link_text
 from moxi import place
 from moxi.place import Item
-from moxi_dev.testing import can_symlink, need_symlinks, timed_slack
+from moxi_dev.testing import PROC_WAIT_S, can_symlink, need_symlinks, timed_slack
 
 
 @pytest.fixture(autouse=True)
@@ -195,6 +195,29 @@ def test_a_row_dir_expands_its_tilde_from_the_mapping(home, tmp_path):
         "oc's skills folder": tmp_path / "given" / ".oc" / "skills",
         "oc's agents folder": tmp_path / "given"}
     assert place.harnesses(env=given)[1] == []
+
+
+@pytest.mark.skipif(WINDOWS, reason="POSIX homes")
+@pytest.mark.parametrize(("value", "expected_dir"), [
+    (None, "{home}/.claude"), ("", "{home}/.claude"), ("/abs/cc", "/abs/cc"),
+    ("~", "{home}"), ("~/cc", "{home}/cc"), ("rel/cc", "rel/cc")])
+def test_claudes_built_in_dirs_are_where_they_always_were(tmp_path, value, expected_dir):
+    given = {"HOME": str(tmp_path / "given")}
+    if value is not None:
+        given["CLAUDE_CONFIG_DIR"] = value
+    for kind in ("skills", "agents"):
+        assert place._harness_dir("claude", kind, "", given) == Path(
+            expected_dir.format(home=tmp_path / "given"), kind)
+
+
+@pytest.mark.skipif(WINDOWS, reason="POSIX homes")
+@pytest.mark.parametrize(("value", "expected_dir"), [
+    (None, "~/.claude"), ("", "~/.claude"), ("~/cc", "~/cc"), ("/abs/cc", "/abs/cc")])
+def test_claudes_built_in_dirs_keep_a_tilde_when_nothing_places_a_home(
+        monkeypatch, value, expected_dir):
+    monkeypatch.setattr(moxi.paths, "_account_home", lambda: None)
+    given = {} if value is None else {"CLAUDE_CONFIG_DIR": value}
+    assert place._harness_dir("claude", "skills", "", given) == Path(expected_dir, "skills")
 
 
 def test_a_dest_places_exactly_there_and_a_relative_one_raises(tmp_path, skill):
@@ -483,7 +506,13 @@ def test_an_unmarked_path_is_refused_and_replace_moves_it_aside(home, skill):
     assert place.apply([step], say=say) == []
     assert (target / "mine.txt").exists() and "not placed" in said[0]
     said, say = lines()
-    done = place.apply([step], replace=True, say=say)
+    assert place.apply([step], replace=True, say=say) == []
+    assert (target / "mine.txt").exists()
+    assert said == [f"comms-send for claude not replaced: {target} differs from what would "
+                    f"be placed (only there: mine.txt; only in what would be placed: "
+                    f"SKILL.md, scripts/run.sh); pass --accept-diff to replace it"]
+    said, say = lines()
+    done = place.apply([step], replace=True, accept_diff=True, say=say)
     assert [p.state for p in done] == ["ok"] and link_text(target) == str(src)
     displaced = moxi.paths.core().data_dir() / "displaced"
     moved = list(displaced.glob("*/claude/comms-send/mine.txt"))
@@ -545,17 +574,20 @@ def test_a_tracked_occupant_is_cause_tracked_when_git_answers_in_the_time_given(
         "tracked", f"{target} is a folder the placer did not mark, and git tracks it")
 
 
-@pytest.mark.timed
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in git is a shell script")
-@pytest.mark.parametrize("how", ["git_s", "each call"])
-def test_an_occupant_stays_cause_occupant_when_git_does_not_answer(
-        tmp_path, monkeypatch, skill, how):
-    """A git that doesn't answer in time never makes an occupant `tracked`: it stays
-    `occupant`, its reason says so, and `git_s` bounds every folder's calls
-    together."""
+#: How long `plan` may take while git hangs, by how the time is given: `git_s` bounds
+#: every folder's calls together, and the per-call time bounds each of the two.
+GIT_HANG_S = {"git_s": 2.0, "each call": 4.0}
+#: The land-check test's bound: five times the timed one, so load alone doesn't fail it
+#: and a guard that never fired does (the stand-in git sleeps twice as long as this).
+GIT_HANG_LOOSE = 5
+
+
+def _plan_while_git_hangs(tmp_path, monkeypatch, skill, how) -> float:
+    """Plan two occupied folders while git doesn't answer, check that each stays
+    `occupant` with its reason, and return how long `plan` took."""
     bin_dir = tmp_path / "slow-bin"
     bin_dir.mkdir()
-    (bin_dir / "git").write_text("#!/bin/sh\nexec sleep 30\n")
+    (bin_dir / "git").write_text("#!/bin/sh\nexec sleep 40\n")
     (bin_dir / "git").chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
     targets = []
@@ -579,7 +611,29 @@ def test_an_occupant_stays_cause_occupant_when_git_does_not_answer(
     for s in steps:
         assert s.reason == (f"{s.target} is a folder the placer did not mark; git did not "
                             f"answer in time, so whether it tracks it is unknown")
-    assert took < (2 if how == "git_s" else 4) * timed_slack(), took
+    return took
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in git is a shell script")
+@pytest.mark.parametrize("how", ["git_s", "each call"])
+def test_an_occupant_stays_cause_occupant_when_git_does_not_answer(
+        tmp_path, monkeypatch, skill, how):
+    """A git that doesn't answer in time never makes an occupant `tracked`: it stays
+    `occupant`, its reason says so, and `plan` returns well before git would answer."""
+    took = _plan_while_git_hangs(tmp_path, monkeypatch, skill, how)
+    assert took < GIT_HANG_LOOSE * GIT_HANG_S[how], took
+
+
+@pytest.mark.timed
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in git is a shell script")
+@pytest.mark.parametrize("how", ["git_s", "each call"])
+def test_an_occupant_stays_cause_occupant_when_git_does_not_answer_in_time(
+        tmp_path, monkeypatch, skill, how, timed_reading):
+    """As above, and `git_s` bounds every folder's calls together: `plan` takes under
+    2 s given `git_s`, under 4 s given the per-call time."""
+    took = _plan_while_git_hangs(tmp_path, monkeypatch, skill, how)
+    timed_reading(took, GIT_HANG_S[how], "s")
+    assert took < GIT_HANG_S[how] * timed_slack(), took
 
 
 def test_git_s_must_be_a_number(skill):
@@ -649,7 +703,7 @@ def test_an_occupant_git_tracks_is_cause_tracked_with_the_same_reason(
     assert place.apply([step], say=say) == []
     assert said == [f"x for claude not placed: {step.reason}"]
     said, say = lines()
-    done = place.apply([step], replace=True, say=say)
+    done = place.apply([step], replace=True, accept_diff=True, say=say)
     assert [(p.path, p.state) for p in done] == [(target, "ok")]
     assert said[0].startswith(f"moved {target} to ")
     moved = list((moxi.paths.core().data_dir() / "displaced").glob("*/claude/x"))
@@ -1119,7 +1173,7 @@ def test_a_standalone_apply_waits_for_the_core_lock(tmp_path, skill):
         place.apply(steps)
         assert time.monotonic() - start > 0.5
     finally:
-        holder.wait(timeout=10)
+        holder.wait(timeout=PROC_WAIT_S)
 
 
 def test_a_standalone_remove_waits_for_the_core_lock(skill):
@@ -1130,7 +1184,7 @@ def test_a_standalone_remove_waits_for_the_core_lock(skill):
         place.remove("comms", say=lambda line: None)
         assert time.monotonic() - start > 0.5
     finally:
-        holder.wait(timeout=10)
+        holder.wait(timeout=PROC_WAIT_S)
     assert ledger() == {}
 
 
@@ -1143,7 +1197,7 @@ def test_a_standalone_adopt_waits_for_the_core_lock(skill):
                             say=lambda line: None)
         assert time.monotonic() - start > 0.5
     finally:
-        holder.wait(timeout=10)
+        holder.wait(timeout=PROC_WAIT_S)
     assert len(moved) == 1 and "loadout" in ledger()
 
 
@@ -1232,3 +1286,238 @@ def test_from_package_reads_the_installed_package_and_an_older_install_of_it(
     gone = types.SimpleNamespace(package="moxi_nowhere")
     assert not place.from_package(gone, tmp_path / "moxi_nowhere" / "skills" / "x")
     assert place.from_package(gone, old.parent / "moxi_nowhere" / "skills" / "x")
+
+
+# -- replacing: the compare, the one move and the move back -------------------------------
+
+def occupy(target: Path, src: Path) -> None:
+    """Put a plain copy of `src` at `target`, as a user would: no mark, no ledger."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, target)
+
+
+def test_an_equal_occupant_is_replaced_with_no_question(home, skill):
+    src = skill()
+    target = home / ".claude" / "skills" / "comms-send"
+    occupy(target, src)
+    step = one(place.plan("comms", [Item(src, "claude", "comms-send")]), "refuse")
+    said, say = lines()
+    done = place.apply([step], replace=True, ask=lambda q: pytest.fail("asked"), say=say)
+    assert [p.state for p in done] == ["ok"] and is_link(target)
+    assert said[0].startswith(f"moved {target} to ")
+
+
+def test_a_different_occupant_is_asked_about_and_a_no_keeps_it(home, skill):
+    src = skill()
+    target = home / ".claude" / "skills" / "comms-send"
+    occupy(target, src)
+    (target / "SKILL.md").write_text("# mine\n")
+    (target / "notes.txt").write_text("x\n")
+    (target / "scripts" / "run.sh").unlink()
+    step = one(place.plan("comms", [Item(src, "claude", "comms-send")]), "refuse")
+    asked: list[str] = []
+    said, say = lines()
+    assert place.apply([step], replace=True, ask=lambda q: asked.append(q) or False,
+                       say=say) == []
+    assert asked == [f"{target} differs from what would be placed for comms-send:\n"
+                     "  only there: notes.txt\n"
+                     "  only in what would be placed: scripts/run.sh\n"
+                     "  different: SKILL.md\n"
+                     f"Move {target} aside and place comms-send there? [y/N] "]
+    assert said == [f"comms-send for claude not replaced: {target} was kept"]
+    assert (target / "SKILL.md").read_text() == "# mine\n"
+    said, say = lines()
+    done = place.apply([step], replace=True, ask=lambda q: True, say=say)
+    assert [p.state for p in done] == ["ok"] and is_link(target)
+
+
+def test_a_different_file_or_link_is_named_and_accept_diff_replaces_it(home, tmp_path,
+                                                                       skill):
+    src = tmp_path / "agent.md"
+    src.write_text("# agent\n")
+    target = home / ".claude" / "agents" / "helper.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("# my own\n")
+    item = Item(src, "claude", "helper.md", kind="agent")
+    step = one(place.plan("comms", [item], form="copy"), "refuse")
+    said, say = lines()
+    assert place.apply([step], replace=True, say=say) == []
+    assert "(the file's bytes differ)" in said[0] and "--accept-diff" in said[0]
+    done = place.apply([step], replace=True, accept_diff=True, say=lambda line: None)
+    assert [p.state for p in done] == ["ok"] and target.read_text() == "# agent\n"
+    other = tmp_path / "other"
+    other.mkdir()
+    skill_dir = skill()
+    link_target = home / ".claude" / "skills" / "comms-send"
+    link_target.parent.mkdir(parents=True)
+    link_dir(link_target, other)
+    step = one(place.plan("notes", [Item(skill_dir, "claude", "comms-send")]), "refuse")
+    said, say = lines()
+    assert place.apply([step], replace=True, say=say) == []
+    assert f"(it is a link to {other})" in said[0]
+
+
+def test_a_place_that_fails_after_the_move_puts_the_occupant_back(home, skill,
+                                                                  monkeypatch):
+    src = skill()
+    target = home / ".claude" / "skills" / "comms-send"
+    target.mkdir(parents=True)
+    (target / "mine.bin").write_bytes(bytes(range(256)) * 3)
+    step = one(place.plan("comms", [Item(src, "claude", "comms-send")]), "refuse")
+
+    def half_place(step, ledger):
+        Path(step.target).mkdir()
+        (Path(step.target) / "half").write_text("x")
+        raise OSError("disk full")
+    monkeypatch.setattr(place, "_place", half_place)
+    said, say = lines()
+    assert place.apply([step], replace=True, accept_diff=True, say=say) == []
+    assert sorted(p.name for p in target.iterdir()) == ["mine.bin"]
+    assert (target / "mine.bin").read_bytes() == bytes(range(256)) * 3
+    assert any(line.endswith(f"back to {target}: the place failed") for line in said)
+    assert "disk full" in said[-1]
+
+
+def test_a_move_back_that_fails_says_where_the_occupant_is_kept(home, skill, monkeypatch):
+    src = skill()
+    target = home / ".claude" / "skills" / "comms-send"
+    target.mkdir(parents=True)
+    (target / "mine.txt").write_text("the user's\n")
+    step = one(place.plan("comms", [Item(src, "claude", "comms-send")]), "refuse")
+    real_move = place._move
+    moves = []
+
+    def move(path, dest):
+        moves.append(dest)
+        if len(moves) > 1:
+            raise OSError("no way back")
+        real_move(path, dest)
+    monkeypatch.setattr(place, "_move", move)
+    monkeypatch.setattr(place, "_place", lambda step, ledger: (_ for _ in ()).throw(
+        OSError("disk full")))
+    said, say = lines()
+    place.apply([step], replace=True, accept_diff=True, say=say)
+    kept = Path(moves[0])
+    assert (kept / "mine.txt").read_text() == "the user's\n"
+    assert any(f"it is kept at {kept}" in line and "no way back" in line for line in said)
+
+
+@pytest.mark.parametrize("errno_name, winerror", [("EXDEV", None), ("EACCES", 17)],
+                         ids=["exdev", "not-same-device"])
+def test_a_cross_device_move_copies_checks_and_removes(home, skill, monkeypatch,
+                                                      errno_name, winerror):
+    import errno
+
+    src = skill()
+    target = home / ".claude" / "skills" / "comms-send"
+    target.mkdir(parents=True)
+    (target / "mine.txt").write_text("the user's\n")
+    (target / "deep").mkdir()
+    (target / "deep" / "b.bin").write_bytes(b"\0\1\2")
+    step = one(place.plan("comms", [Item(src, "claude", "comms-send")]), "refuse")
+    real_rename = os.rename
+
+    def rename(a, b):
+        if Path(a) == target:
+            exc = OSError(getattr(errno, errno_name), "cross-device")
+            exc.winerror = winerror
+            raise exc
+        real_rename(a, b)
+    monkeypatch.setattr(place.os, "rename", rename)
+    done = place.apply([step], replace=True, accept_diff=True, say=lambda line: None)
+    assert [p.state for p in done] == ["ok"] and is_link(target)
+    displaced = moxi.paths.core().data_dir() / "displaced"
+    kept = next(displaced.glob("*/claude/comms-send"))
+    assert (kept / "mine.txt").read_text() == "the user's\n"
+    assert (kept / "deep" / "b.bin").read_bytes() == b"\0\1\2"
+
+
+def test_placed_targets_holds_every_owners_placements(home, skill):
+    src = skill()
+    place.apply(place.plan("comms", [Item(src, "claude", "comms-send")]), say=lambda line: None)
+    place.apply(place.plan("turns", [Item(src, "codex", "comms-send")]), say=lambda line: None)
+    held = place.placed_targets()
+    assert place.target_key(home / ".claude" / "skills" / "comms-send") in held
+    assert len(held) == 2
+
+
+@pytest.mark.parametrize("cross", [False, True], ids=["rename", "copy"])
+def test_move_aside_moves_a_path_no_placement_holds_and_names_where(home, monkeypatch,
+                                                                     cross):
+    import errno
+
+    target = home / ".claude" / "skills" / "mine"
+    (target / "deep").mkdir(parents=True)
+    (target / "SKILL.md").write_text("mine\n")
+    (target / "deep" / "b.bin").write_bytes(b"\0\1")
+    if cross:
+        real_rename = os.rename
+
+        def rename(a, b):
+            if Path(a) == target:
+                raise OSError(errno.EXDEV, "cross-device")
+            real_rename(a, b)
+        monkeypatch.setattr(place.os, "rename", rename)
+    kept = place.move_aside(target, harness="claude")
+    assert not os.path.lexists(target)
+    assert kept.parent.name == "claude" and kept.name == "mine"
+    assert kept.parent.parent.parent == moxi.paths.core().data_dir() / "displaced"
+    assert (kept / "SKILL.md").read_text() == "mine\n"
+    assert (kept / "deep" / "b.bin").read_bytes() == b"\0\1"
+    again = home / ".claude" / "skills" / "mine"
+    again.mkdir()
+    assert place.move_aside(again, harness="claude").name in ("mine", "mine-2")
+    with pytest.raises(FileNotFoundError):
+        place.move_aside(again, harness="claude")
+
+
+def test_a_cross_device_move_whose_removal_fails_partway_names_both_places(home,
+                                                                             monkeypatch):
+    import errno
+
+    target = home / ".claude" / "skills" / "mine"
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_text("mine\n")
+    real_rename, real_remove = os.rename, place._remove_path
+
+    def rename(a, b):
+        if Path(a) == target:
+            raise OSError(errno.EXDEV, "cross-device")
+        real_rename(a, b)
+
+    def remove_part(path):
+        if Path(path) == target:
+            (target / "SKILL.md").unlink()
+            raise PermissionError(13, "in use")
+        real_remove(path)
+    monkeypatch.setattr(place.os, "rename", rename)
+    monkeypatch.setattr(place, "_remove_path", remove_part)
+    with pytest.raises(place.PartlyMoved) as caught:
+        place.move_aside(target, harness="claude")
+    copy = Path(caught.value.copy)
+    assert (copy / "SKILL.md").read_text() == "mine\n"
+    assert caught.value.path == os.fspath(target)
+    text = str(caught.value)
+    assert f"what is left at {target} may be only part of it" in text
+    assert f"the whole of it is at {copy}" in text and "in use" in text
+
+
+def test_a_move_that_fails_otherwise_places_nothing(home, skill, monkeypatch):
+    # As a file Windows holds locked fails the rename: no copy is tried.
+    src = skill()
+    target = home / ".claude" / "skills" / "comms-send"
+    target.mkdir(parents=True)
+    (target / "mine.txt").write_text("the user's\n")
+    step = one(place.plan("comms", [Item(src, "claude", "comms-send")]), "refuse")
+    real_rename = os.rename
+
+    def rename(a, b):
+        if Path(a) == target:
+            raise PermissionError(13, "in use")
+        real_rename(a, b)
+    monkeypatch.setattr(place.os, "rename", rename)
+    monkeypatch.setattr(place, "_copy_whole", lambda *a: pytest.fail("copied"))
+    said, say = lines()
+    assert place.apply([step], replace=True, accept_diff=True, say=say) == []
+    assert (target / "mine.txt").read_text() == "the user's\n" and not is_link(target)
+    assert "in use" in said[-1]

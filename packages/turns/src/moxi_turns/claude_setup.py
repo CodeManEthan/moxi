@@ -7,7 +7,9 @@ The plugin ships inside the package as a folder marketplace, `moxi_turns/claude/
 
 The runner finds the endpoint command it spawns in this order: `MOXI_TURNS_ENDPOINT` in
 its session's environment, else `endpoint.json` beside it. A variable that is set but not
-an absolute path is no endpoint; the runner does not fall back to the file then.
+an absolute path is no endpoint; the runner does not fall back to the file then. It finds
+the record of the last guard table (`moxi_turns.guards.seen`) the same way:
+`MOXI_TURNS_GUARDS_SEEN`, else `guards_seen` in `endpoint.json`.
 
 `SETUP` is one step, Claude's, in three parts:
 
@@ -19,8 +21,9 @@ an absolute path is no endpoint; the runner does not fall back to the file then.
    `.claude-plugin/types/`) are the placement's volatile paths.
 2. Write `endpoint.json` beside the placed runner: the absolute endpoint command, which
    is `claude.endpoint` when the key is set and otherwise this environment's
-   `moxi-turns-endpoint` (`moxi.paths.script`, never a PATH lookup), and the turns
-   version that placed the copy. Every run rewrites it, so a changed key or a moved
+   `moxi-turns-endpoint` (`moxi.paths.script`, never a PATH lookup), the record of the
+   last guard table's path (`guards_seen`), and the turns version that placed the copy.
+   Every run rewrites it, so a changed key or a moved
    environment takes effect at the next `moxi install turns`.
 3. `claude plugin marketplace add <placed folder>`, then install both plugins at user
    scope, skipping each one already done. Claude Code runs a user-scope plugin from its
@@ -37,8 +40,8 @@ succeeds: run `moxi install turns` again once Claude Code is installed.
 Only a user-scope install reads `endpoint.json`: it has no launch to name its endpoint.
 A launch that loads the plugins for itself gets them from
 `moxi_turns.launch_additions("claude", ...)`, which names both folders for `--plugin-dir`
-(`claude_plugin_dirs()`) and the endpoint command in `MOXI_TURNS_ENDPOINT`
-(`launch_endpoint()`). Its folders are the placed copy's when that copy is current and
+(`claude_plugin_dirs()`), the endpoint command in `MOXI_TURNS_ENDPOINT`
+(`launch_endpoint()`) and the record's path in `MOXI_TURNS_GUARDS_SEEN`. Its folders are the placed copy's when that copy is current and
 was placed by this version of turns, else the package's own, so a read-only install with
 no setup run still launches. A launch writes nothing. SETUP is the one writer of
 `endpoint.json`, and it writes through a temp file of its own beside the placed folder
@@ -46,6 +49,11 @@ each time, so two setups at once don't fail each other.
 
 `TEARDOWN` removes the marketplace from Claude Code when it was added from the placed
 folder, then removes turns' placements.
+
+`reach()` says, from the doctor's own readings and without writing anything, whether a
+Claude Code session started by hand runs with turns on this machine: `start`, `setup`
+(`moxi install turns` would fix it), `absent` (no `claude` and nothing placed), or None
+when it can't tell or the install would not fix it.
 """
 
 from __future__ import annotations
@@ -55,6 +63,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -78,6 +87,8 @@ ENDPOINT_SCRIPT = "moxi-turns-endpoint"
 PASSED_VERSIONS = ("2.1.296",)
 #: The bound on each `claude` command SETUP and the rows run.
 CLAUDE_TIMEOUT_S = 60.0
+#: The bound on `reach()`'s one `claude` command.
+REACH_TIMEOUT_S = 10.0
 #: The placed copy's folder name under turns' data dir, and its placement's name.
 PLACED_NAME = "claude"
 #: What Claude Code lays beside a plugin it loads from a folder, relative to the plugin.
@@ -180,8 +191,10 @@ def write_endpoint_file(root: Path | None = None, env: dict[str, str] | None = N
     if not target.parent.is_dir():
         raise SetupError(f"the runner plugin's folder {target.parent} does not exist")
     from .endpoint import package_version
+    from .guards import seen as guards_seen
 
     data = json.dumps({"command": str(command), "environment": sys.prefix,
+                       "guards_seen": str(guards_seen.record_path(env)),
                        "version": package_version()}, indent=1) + "\n"
     try:
         fd, tmp = tempfile.mkstemp(dir=root.resolve().parent,
@@ -259,7 +272,8 @@ def place_copy() -> tuple[Path, list[str]]:
     It plans this one item and applies only its step: the plan takes its items as the
     owner's whole set, so applying every step would remove turns' other placements. A
     path in the way (a folder the placer did not mark, or a copy changed outside its
-    volatile paths) is moved to the core's displaced folder, never deleted."""
+    volatile paths) is moved to the core's displaced folder, never deleted, whatever it
+    holds: the copy is turns' own, so setup replaces it without the placer's compare."""
     from moxi import files, paths, place
 
     root = placed_root()
@@ -270,7 +284,7 @@ def place_copy() -> tuple[Path, list[str]]:
         step = next(s for s in place.plan(MODULE, [item], form="copy") if s.item == item)
         if step.action == "refuse" and step.cause not in ("occupant", "tracked"):
             raise SetupError(step.reason)
-        done = place.apply([step], replace=True, say=lines.append)
+        done = place.apply([step], replace=True, accept_diff=True, say=lines.append)
     key = Path(place.target_key(root))
     if not any(p.path == key and p.state == "ok" for p in done):
         why = "; ".join(lines) or step.reason
@@ -552,8 +566,106 @@ def _user_scope_entry() -> dict | None:
         listed = _json_list(claude, "list")
     except (SetupError, OSError, subprocess.TimeoutExpired):
         return None
+    return _runner_entry(listed)
+
+
+def _runner_entry(listed: list) -> dict:
+    """The runner's user-scope entry in a `claude plugin list --json`, or {}."""
     return next((p for p in listed if isinstance(p, dict) and p.get("scope") == "user"
                  and p.get("id") == f"{RUNNER}@{MARKETPLACE}"), {})
+
+
+# -- the reach -------------------------------------------------------------------------
+
+
+def reach(timeout_s: float = REACH_TIMEOUT_S) -> str | None:
+    """Whether a Claude Code session started by hand runs with turns here, from the
+    doctor's own readings. Takes no lock and writes nothing; its one `claude` command is
+    bounded by `timeout_s`.
+
+    - `start`: `claude` is on PATH, the runner is installed at user scope and not
+      disabled, and the placed `endpoint.json` names the endpoint command the config and
+      this environment give now.
+    - `setup`: `claude` is on PATH, there is an endpoint command, and `moxi install
+      turns` would fix what is not so: the runner is not at user scope, or
+      `endpoint.json` is missing or names a command that is not an executable file.
+    - `absent`: `claude` is not on PATH and nothing is placed, so SETUP skipped its
+      Claude step.
+    - None: it can't be told, or the install would not fix it: `claude` not on PATH with
+      a copy placed, the plugin list not answering within the bound, no endpoint command,
+      the runner listed with `enabled` false (SETUP leaves that as it is), or
+      `endpoint.json` naming another executable command, which may be the one another
+      environment gives.
+    """
+    claude = _claude()
+    if claude is None:
+        try:
+            state = placed_copy()[0]
+        except Exception as exc:  # noqa: BLE001 - a copy that can't be read can't tell
+            log.info("the placed copy could not be read: %s", exc)
+            return None
+        return "absent" if state == "none" else None
+    try:
+        want = str(endpoint_command())
+    except SetupError:
+        return None
+    listed = _bounded_plugin_list(claude, timeout_s)
+    if listed is None:
+        return None
+    entry = _runner_entry(listed)
+    if entry.get("enabled") is False:
+        return None
+    named = (read_endpoint_file() or {}).get("command")
+    if named == want:
+        return "start" if entry else "setup"
+    if isinstance(named, str) and _is_executable(named):
+        return None
+    return "setup"
+
+
+def _is_executable(path: str) -> bool:
+    return os.path.isabs(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def _bounded_plugin_list(claude: str, timeout_s: float) -> list | None:
+    """`claude plugin list --json`'s list, or None when it failed, printed no list or did
+    not finish within `timeout_s`.
+
+    The command runs in a process group of its own, and the whole group is killed at the
+    bound, so a child of `claude` that holds its output open can't keep the read past it.
+    Where the platform has no POSIX process groups the command is not run, and the reach
+    reads None."""
+    if not hasattr(os, "killpg"):
+        return None
+    try:
+        proc = subprocess.Popen([claude, "plugin", "list", "--json"], text=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        log.info("`claude plugin list --json` could not start: %s", exc)
+        return None
+    try:
+        out, _ = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            pass
+        if proc.stdout is not None:
+            proc.stdout.close()
+        log.info("`claude plugin list --json` did not finish within %g s", timeout_s)
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return None
+    return data if isinstance(data, list) else None
 
 
 def _user_scope_runner() -> bool | None:
@@ -637,4 +749,4 @@ __all__ = ["MARKETPLACE", "RUNNER", "GATE", "ENDPOINT_FILE", "ENDPOINT_SCRIPT",
            "volatile_paths", "endpoint_command", "write_endpoint_file",
            "read_endpoint_file", "placed_copy", "launch_root", "place_copy",
            "claude_plugin_dirs", "launch_endpoint", "ENDPOINT_ENV",
-           "install_plugins", "setup", "teardown", "rows"]
+           "install_plugins", "setup", "teardown", "rows", "reach", "REACH_TIMEOUT_S"]

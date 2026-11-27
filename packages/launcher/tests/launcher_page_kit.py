@@ -40,31 +40,36 @@ LAUNCHES = "/m/launcher/api/launches"
 HARNESSES = ("claude", "codex")
 
 FAKE = """#!{python}
-import json, os, sys
+import json, os, sys, time
 record = {{"argv": sys.argv, "cwd": os.getcwd()}}
 tmp = os.path.join({seen!r}, ".%d.tmp" % os.getpid())
 with open(tmp, "w") as f:
     json.dump(record, f)
 os.replace(tmp, os.path.join({seen!r}, "%d.json" % os.getpid()))
 print("the fake harness ran", flush=True)
+time.sleep({stay_s})
 sys.exit(0)
 """
+#: How long a fake that stays keeps running, at most, before it exits on its own.
+STAY_S = 600
 
 
 class Harness:
     """A fake `claude` and `codex` under `root/bin`. Each run records its argv and
     directory as one JSON file under `root/seen` (a path written into the script, since a
     test shell hands its page servers no variable of the test's), prints one line and
-    exits 0."""
+    exits 0: at once, or with `stay` after `STAY_S` or when killed, as a session in a real
+    slot must keep running past the launcher's startup watch."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, stay: bool = False):
         self.bin = root / "bin"
         self.seen = root / "seen"
         self.bin.mkdir(parents=True, exist_ok=True)
         self.seen.mkdir(parents=True, exist_ok=True)
         for name in HARNESSES:
             path = self.bin / name
-            path.write_text(FAKE.format(python=sys.executable, seen=str(self.seen)))
+            path.write_text(FAKE.format(python=sys.executable, seen=str(self.seen),
+                                        stay_s=STAY_S if stay else 0))
             path.chmod(0o755)
 
     def runs(self) -> list[dict]:
@@ -99,24 +104,29 @@ def launch_log(shell: Any) -> Iterator[Any]:
 def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = False,
          session_id: str | None = None, cwd: str = "/work/page", by: str = "ann",
          config_dir: str | os.PathLike | None = None, claimed: bool = False,
-         values: dict | None = None) -> str:
-    """A Claude launch's row made by `by`, started; its process this test's own when
-    `live`, else one that has ended. With `config_dir` the row records it as the
-    session's `CLAUDE_CONFIG_DIR`, where `transcript` writes. With `claimed` its claim
-    names this test's own process as the turns endpoint, so `target.find` passes for a
-    turns whose session gives this process's id as `endpoint_pid`. `values` are added to
-    the row's values (`keep_warm`, ...). Returns its session id."""
+         values: dict | None = None, posture: str = "operator", slot: str = "3",
+         project_key: str | None = None, identity: str | None = None,
+         resume_of: str | None = None) -> str:
+    """A Claude launch's row made by `by`, under `posture`, started; its process this
+    test's own when `live`, else one that has ended. A slot launch runs in `slot`. With
+    `config_dir` the row records it as the session's `CLAUDE_CONFIG_DIR`, where
+    `transcript` writes. With `claimed` its claim names this test's own process as the
+    turns endpoint, so `target.find` passes for a turns whose session gives this process's
+    id as `endpoint_pid`. `values` are added to the row's values (`keep_warm`, ...). The
+    row records `project_key` and `identity` when given, and `resume_of`, the launch it
+    resumes, which may hold the same `session_id`. Returns its session id."""
     sid = session_id or str(uuid.uuid4())
     base_env = None if config_dir is None else {"CLAUDE_CONFIG_DIR": str(config_dir)}
     me = proc.identity(os.getpid())
-    slot = "3" if target == "slot" else None
+    slot = slot if target == "slot" else None
     # The values a resume replays: where the session ran, and how.
     values = {"harness": "claude", "target": target, "cwd": cwd, "model": "opus",
-              **({"slot": slot} if slot else {}), **(values or {})}
+              "posture": posture, **({"slot": slot} if slot else {}), **(values or {})}
     with launch_log(shell) as conn:
         store.insert(conn, request_id=request_id, by=by, harness="claude",
                      target=target, cwd=cwd, values=values, argv=["claude"], env={},
-                     posture="operator", session_id=sid, slot=slot, base_env=base_env)
+                     posture=posture, session_id=sid, slot=slot, base_env=base_env,
+                     project_key=project_key, identity=identity, resume_of=resume_of)
         # A start time no running process has, so an ended launch's process reads ended.
         store.set_state(conn, request_id, "started", pid=me.pid,
                         pid_started=me.started if live else 1.0)
@@ -124,6 +134,14 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
             conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
                          (f"{me.pid}@{me.started:.6f}", request_id))
     return sid
+
+
+def revive(shell: Any, request_id: str) -> None:
+    """Marks the launch `request_id` started by this test's own process again, so it reads
+    running: a row read as ended, whose process turns out alive."""
+    me = proc.identity(os.getpid())
+    with launch_log(shell) as conn:
+        store.set_state(conn, request_id, "started", pid=me.pid, pid_started=me.started)
 
 
 def transcript(config_dir: str | os.PathLike, session_id: str, *,
@@ -417,39 +435,6 @@ def open_home(page: Any) -> Any:
     piece = home_prompt(page)
     piece.locator(".go:not([disabled])").wait_for()
     return piece
-
-
-# The page's copies, kept where a test can read them back: Firefox grants no
-# `clipboard-read`, so off Chromium each document wraps `navigator.clipboard.writeText` to
-# keep the last text in `window.__copied`, then calls the real one. Guarded, so a second
-# run in the same document wraps nothing.
-_KEEP_COPIED = """(() => {
-  const clipboard = navigator.clipboard;
-  if (!clipboard || clipboard.__keepsCopied) return;
-  const write = clipboard.writeText.bind(clipboard);
-  clipboard.writeText = (text) => { window.__copied = text; return write(text); };
-  clipboard.__keepsCopied = true;
-})()"""
-
-
-def ready_copying(context: Any) -> None:
-    """Ready `context` for a test that reads back what its page copies: on Chromium,
-    grant `clipboard-read` and `clipboard-write`; on other engines, keep each copy in
-    every document the context opens from now on and in each page already open."""
-    if context.browser.browser_type.name == "chromium":
-        context.grant_permissions(["clipboard-read", "clipboard-write"])
-        return
-    context.add_init_script(_KEEP_COPIED)
-    for page in context.pages:
-        page.evaluate(_KEEP_COPIED)
-
-
-def copied(page: Any) -> str | None:
-    """The text `page` last copied, in a context `ready_copying` readied: the clipboard's
-    on Chromium, the document's kept copy elsewhere."""
-    if page.context.browser.browser_type.name == "chromium":
-        return page.evaluate("navigator.clipboard.readText()")
-    return page.evaluate("window.__copied ?? null")
 
 
 # --- Home's Sessions row ------------------------------------------------------------------

@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import inspect
 import json
 import os
 import socket
+import stat
 import sys
 import threading
 import time
@@ -17,6 +19,7 @@ import time
 import pytest
 
 from moxi import ipc
+from moxi_dev.testing import PROC_WAIT_S
 
 import moxi_turns as turns
 from conftest import bare
@@ -128,8 +131,9 @@ def test_nothing_serving_reads_refused_on_hand_ins_and_raises_on_reads(turns_env
     assert s.steer("x").wait_started(1) == Refused("gone")
     assert s.command("clear") == Refused("gone")
     for read in (s.facts, s.agents, s.refresh, s.watch):
-        with pytest.raises(turns.TurnsError):
+        with pytest.raises(turns.TurnsError) as caught:
             read()
+        assert caught.value.why == "unreachable"
 
 
 def test_a_server_that_closes_during_the_hello_reads_as_never_written(scripted):
@@ -215,9 +219,67 @@ def test_the_gone_error_reads_refused_and_lost(scripted):
     assert s.command("clear") == Refused("gone")
     with pytest.raises(turns.TurnsError) as caught:
         s.facts()
-    assert caught.value.code == 1001
+    assert caught.value.code == 1001 and caught.value.why == "gone"
     d = client.Delivery(s, "d-1")
     assert isinstance(d.wait_started(1), Lost)
+
+
+def test_a_read_says_why_it_failed(scripted, monkeypatch):
+    monkeypatch.setattr(client, "LIVE_READ_S", 0.2)
+
+    def refused(conn, params):
+        raise ipc.RpcError(-32000, "no")
+
+    server, s = scripted({"agents": refused})
+    with pytest.raises(turns.TurnsError) as caught:
+        s.agents()
+    assert caught.value.why == "refused"
+    server.script["facts"] = lambda conn, params: {"kind": "agents", "entries": [],
+                                                   "complete": True, "at": 1.0}
+    with pytest.raises(turns.TurnsError) as caught:
+        s.facts()
+    assert caught.value.why == "unreadable"
+    server.script["facts"] = lambda conn, params: {"kind": "facts", "turn_number": 1}
+    with pytest.raises(turns.TurnsError) as caught:
+        s.facts()
+    assert caught.value.why == "unreadable"
+    # Last, since the session answers nothing more until its late answer is written.
+    server.script["facts"] = lambda conn, params: time.sleep(1) or {}
+    with pytest.raises(turns.TurnsError) as caught:
+        s.facts()
+    assert caught.value.why == "timeout"
+
+
+def test_an_answer_that_cannot_be_read_says_so_not_that_the_link_closed(scripted):
+    # The client reads answers up to `ipc.connect`'s default cap, 4 MiB a line.
+    cap = 4 << 20
+    assert inspect.signature(ipc.connect).parameters["max_line"].default == cap
+
+    def not_rpc(conn, params):
+        # A line that isn't JSON-RPC, written ahead of the answer.
+        server.loop.call_soon_threadsafe(conn._writer.write, b"not json\n")
+        time.sleep(0.2)
+        return {}
+
+    server, s = scripted({"agents": not_rpc,
+                          "facts": lambda conn, params: {"pad": "x" * cap}})
+    with pytest.raises(turns.TurnsError) as caught:
+        s.agents()
+    assert caught.value.why == "unreadable"
+    with pytest.raises(turns.TurnsError) as caught:       # a line past the cap
+        s.facts()
+    assert caught.value.why == "unreadable"
+    # A link that closes before the answer is still `closed`.
+    server.script["agents"] = _dropped({})
+    with pytest.raises(turns.TurnsError) as caught:
+        s.agents()
+    assert caught.value.why == "closed"
+
+
+def test_every_why_is_one_the_library_names():
+    assert client.WHYS == ("unreachable", "timeout", "closed", "gone", "version", "refused",
+                           "unreadable")
+    assert turns.TurnsError("x").why is None
 
 
 # -- written, not answered ---------------------------------------------------------------
@@ -337,8 +399,9 @@ def test_a_shared_connection_that_closed_is_replaced_before_the_next_write(scrip
     server, s = scripted({"deliver": lambda conn, params: {"delivery": "d-1", "ref": None},
                           "facts": facts})
     assert s.deliver("x").id == "d-1"
-    with pytest.raises(turns.TurnsError):
+    with pytest.raises(turns.TurnsError) as caught:
         s.facts()
+    assert caught.value.why == "closed"
     time.sleep(0.1)
     s._short._client.close()                          # the first connection closes too
     assert s.deliver("y").id == "d-1"                 # written on a new one, not lost
@@ -356,7 +419,7 @@ def test_an_unanswered_stop_answer_is_logged_and_read_as_neither(scripted, caplo
     asked = threading.Event()
     h = s.handle_stops(lambda facts: asked.set() or "go on")
     assert asked.wait(2)
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + PROC_WAIT_S
     while "unknown" not in caplog.text and time.monotonic() < deadline:
         time.sleep(0.05)
     assert "whether it was taken is unknown" in caplog.text
@@ -456,6 +519,7 @@ def test_an_endpoint_of_another_version_names_both_ranges(turns_env):
         with pytest.raises(turns.VersionError) as caught:
             turns.find(session_id="s-3")
         assert caught.value.server == (3, 3) and caught.value.client == (2, 2)
+        assert caught.value.why == "version"
         assert "upgrade moxi-turns" in str(caught.value)
     finally:
         loop.call_soon_threadsafe(server.close)
@@ -540,18 +604,118 @@ def _probe_threads() -> list[str]:
 
 
 def _fds() -> int:
-    return len(os.listdir("/dev/fd"))
+    """How many of this process's open descriptors are this test's: a socket bound or
+    connected to a turns endpoint, or a file in turns' runtime directory. The process's
+    others (another test's servers and sockets, closed whenever GC gets to them) are left
+    out, so they can't move the count."""
+    runtime = str(client.runtime_dir())
+    places = (runtime + os.sep, os.path.realpath(runtime) + os.sep)
+    root = protocol.v2_root(runtime)
+    addresses = {ipc.address("turns", d.name) for d in root.iterdir()} if root.is_dir() \
+        else set()
+    return sum(1 for fd in _open_fds()
+               if any(n in addresses or n.startswith(places) for n in _names_of(fd)))
+
+
+def _open_fds() -> list[int]:
+    return [int(name) for name in os.listdir("/dev/fd")]
+
+
+def _names_of(fd: int) -> list[str]:
+    """What descriptor `fd` names: a Unix socket's own address and its peer's, or a file's
+    path. Empty for anything else, and for a descriptor closed meanwhile.
+
+    It leaves no descriptor open. `socket.fromfd` duplicates `fd` before it checks that
+    `fd` is a socket, and keeps the copy when it is not; a copy of the write end of a
+    child's stdin keeps that pipe open after its owner closes it, so the child never
+    reads its end and a wait on it never returns (Playwright's driver at the session's
+    end, say). So only a socket is read as one, through a copy closed on every path."""
+    names: list[str] = []
+    try:
+        is_socket = stat.S_ISSOCK(os.fstat(fd).st_mode)
+    except OSError:
+        return names
+    if is_socket:
+        names += _socket_names(fd)
+    path = _path_of(fd)
+    if path is not None:
+        names.append(path)
+    return names
+
+
+def _socket_names(fd: int) -> list[str]:
+    """The Unix socket `fd`'s own address and its peer's, read through a copy of `fd`
+    that is closed before this returns."""
+    names: list[str] = []
+    try:
+        copy = os.dup(fd)
+    except OSError:
+        return names
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, 0, copy)
+    except OSError:
+        os.close(copy)
+        return names
+    with sock:
+        for read in (sock.getsockname, sock.getpeername):
+            try:
+                name = read()
+            except OSError:
+                break
+            if isinstance(name, str) and name:
+                names.append(name)
+    return names
+
+
+def _path_of(fd: int) -> str | None:
+    """The path of the file open on `fd`, as the system tells it: macOS through
+    `F_GETPATH`, Linux through the descriptor's link in `/dev/fd`."""
+    import fcntl
+
+    try:
+        if hasattr(fcntl, "F_GETPATH"):
+            return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0"))
+        return os.readlink(f"/dev/fd/{fd}")
+    except OSError:
+        return None
 
 
 def _settles_to(count: int, within: float = 3.0) -> bool:
-    """Whether this process's open descriptors come back to `count`: an endpoint served
-    here closes its side of a probe's connection a moment after the probe does."""
+    """Whether this test's open descriptors come back to `count`: an endpoint served here
+    closes its side of a probe's connection a moment after the probe does."""
     deadline = time.monotonic() + within
     while _fds() != count:
         if time.monotonic() > deadline:
             return False
         time.sleep(0.05)
     return True
+
+
+def test_counting_this_tests_descriptors_leaves_no_copy_of_any_open(turns_env, tmp_path):
+    """`_fds` reads what every descriptor of this process names. A copy it left of a
+    pipe's write end would keep that pipe open after its owner closed it, and the reader
+    at its other end would wait for an end of file that never comes."""
+    read_end, write_end = os.pipe()
+    near, far = socket.socketpair(socket.AF_UNIX)
+    opened = (tmp_path / "file").open("w")
+    try:
+        before = sorted(_open_fds())
+        for fd in (read_end, write_end, near.fileno(), opened.fileno()):
+            _names_of(fd)
+        _fds()
+        assert sorted(_open_fds()) == before
+        os.close(write_end)
+        write_end = None
+        os.set_blocking(read_end, False)
+        # The end of file comes at once: no copy of the write end is left open.
+        assert os.read(read_end, 1) == b""
+    finally:
+        os.close(read_end)
+        if write_end is not None:
+            os.close(write_end)
+        near.close()
+        far.close()
+        opened.close()
 
 
 def test_mute_endpoints_cost_a_list_one_bound_and_the_order_holds(make_endpoint, mute):
@@ -638,3 +802,12 @@ def test_a_probe_that_raises_raises_the_first_in_order_and_closes_what_was_found
         with pytest.raises(turns.TurnsError):
             session.facts()                             # closed
     assert _probe_threads() == []
+
+
+def test_the_largest_round_bound_is_the_one_memory_copies():
+    # memory's host fork gives turns this bound in whole seconds
+    # (HOST_FORK_TURNS_BOUND_S), copied since turns exports no maximum: a lower one
+    # here refuses every host-fork round until memory's copy follows it.
+    assert rpc.ROUND_TIMEOUT_MAX_MS == 2**31 - 1
+    assert client._round_params((2**31 - 1) // 1000) == {
+        "round_timeout_ms": (2**31 - 1) // 1000 * 1000}

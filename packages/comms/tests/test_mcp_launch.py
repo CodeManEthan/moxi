@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi_dev.testing import timed_slack
+from moxi_dev.testing import PROC_WAIT_S, timed_slack
 from conftest import wait_until, write_config
 
 import moxi_turns
@@ -509,22 +509,22 @@ def test_a_codex_launch_stamps_the_pair_for_the_host_and_names_the_tools(
     assert proc.returncode == 0, err
     assert token not in out and token not in err
     assert f"  tools      {serving.mcp_url}" in out
-    assert wait_until(lambda: "coder" not in serving.bindings, 15)
+    assert wait_until(lambda: "coder" not in serving.bindings, PROC_WAIT_S)
 
 
 # ------------------------------------------------------------------- import cost
 
 @pytest.mark.timed
-def test_the_contributor_and_listener_import_light():
+def test_the_contributor_and_listener_import_light(timed_reading):
     """turns imports both at every launch and session start: under 10 ms together, and
     none of the endpoint's libraries.
 
     The cost is the best of up to five imports. Load from outside the check (another
     suite on the machine) only ever adds to a run's time, so one quiet run shows what
-    the import costs; a quiet machine passes on the first. A machine shared with other
-    work slows every run, so the bound sits a quarter over the budget: a cost that grew
-    by more than that still fails."""
-    bound = 10_000 * 1.25 * timed_slack()
+    the import costs; a quiet machine passes on the first. The test runs only in
+    `moxi-dev timed`, which measures when other work on the machine is light, so the
+    bound is the budget itself, times the run's `timed_slack()`."""
+    bound = 10_000 * timed_slack()
     mods = ("moxi_comms", "moxi_comms.mcp", "moxi_comms.mcp.additions",
             "moxi_comms.listener")
     code = ("import sys, moxi_comms.mcp.additions as a, moxi_comms.listener\n"
@@ -547,4 +547,5 @@ def test_the_contributor_and_listener_import_light():
         totals.append(total)
         if total < bound:
             break
+    timed_reading(min(totals), 10_000, "us", clock="child")
     assert min(totals) < bound, totals

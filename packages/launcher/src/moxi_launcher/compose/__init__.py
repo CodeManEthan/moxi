@@ -8,7 +8,9 @@ resolved values by row name, launcher rows and harness rows together; `ctx` (a `
 holds everything else a composer reads.
 
 `context(...)` gathers that `ctx` for one launch: the installed modules, the texts the
-launch names (its brief, handoff and instructions files are read here), the handoff
+launch names (its brief, handoff and instructions files are read here, and the settings
+its own `--settings` gives when it carries the bypass warning's skip key), a Codex
+launch's folder trust (`codex_trust`, which reads Codex's config), the handoff
 folder, turns' Codex host, and, for a Claude launch without comms, turns' launch
 additions, which write nothing.
 
@@ -20,6 +22,7 @@ with what it adds: its posture, a resume, the relaunch's header and stamps.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import uuid
 from collections.abc import Iterable, Mapping
@@ -30,10 +33,10 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import first, handoffs, presets, slots
+from .. import catalog, codex_trust, first, handoffs, presets, slots
 from . import claude, codex, common
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
-                     TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
+                     SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
                      identity_block, scrub, stamps, write_prompt)
 
 MODULE = "launcher"
@@ -95,7 +98,7 @@ def context(values: Mapping[str, object], *, request_id: str,
     `environ` is the caller's environment; `child_environ` the one the child's is built
     from, which turns' launch additions are asked with (default `environ`; a replay's
     differs). `replay` holds the `Context` fields a replay sets (`posture`, `resume`,
-    `relaunched`, `extra_stamps`)."""
+    `fork_of`, `relaunched`, `extra_stamps`)."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
     links = installed() if modules is None else frozenset(modules)
@@ -107,17 +110,30 @@ def context(values: Mapping[str, object], *, request_id: str,
     instructions = values.get("instructions") or _read(
         "instructions_file", values.get("instructions_file"))
 
+    user_settings = None
+    if common.skip_key_owed(harness, common.with_defaults(harness, values)):
+        given = common.settings_value(values.get(catalog.EXTRA) or ())
+        if given is not None:
+            user_settings = common.read_settings(given, str(values.get("cwd") or "."))
+
+    trust = None
+    if harness == "codex" and values.get("cwd"):
+        trust = codex_trust.settle(
+            str(values["cwd"]), child,
+            trust_cwd=bool(common.with_defaults(harness, values).get("trust_cwd")))
+
     comms = bool(values.get("identity")) and "comms" in links
+    comms_api = presets.comms_api() if comms else None
     codex_comms = harness == "codex" and comms
     key = handoffs.key_of_row(SimpleNamespace(
         identity=values.get("identity") if comms else None, preset_kind=preset_kind,
         preset_name=preset_name, project_key=project_key))
     handoff_dir = None
     if key and values.get("cwd"):
-        handoff_dir = str(handoffs.handoff_dir(str(values["cwd"]),
-                                          notes_dir=values.get("notes_dir") or None,
-                                          env=env, create=create,
-                                          create_own=False))
+        with contextlib.suppress(handoffs.NoNotesDir):
+            handoff_dir = str(handoffs.handoff_dir(str(values["cwd"]),
+                                                   notes_dir=values.get("notes_dir") or None,
+                                                   env=env, create=create, create_own=False))
 
     role_found = None
     if values.get("agent"):
@@ -139,11 +155,13 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_text=handoff_text,
                    instructions=str(instructions) if instructions else None,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
-                   runs_dir=str(Layout(MODULE).state_dir(env) / "runs"),
+                   user_settings=user_settings, codex_trust=trust, runs_dir=str(Layout(MODULE).state_dir(env) / "runs"),
                    moxi=moxi_command(), host=host,
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
                                        and presets.comms_codex_resume()),
+                   comms_headless=comms and harness in presets.comms_headless(comms_api),
+                   comms_has_policy=comms and presets.comms_has_policy(comms_api),
                    **dict(replay or {}))
 
 
@@ -183,7 +201,9 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
 
     `request` gives `request_id`, `session_id` and `actor`, each read as None when it is
     missing (an id is then minted, the actor read from the environment). A scratch launch
-    works in `common.scratch_dir(request_id)`, which the launch makes; this only names it.
+    works in `common.scratch_dir(name)`, named by the launch's session name (folded to
+    lowercase letters, digits and dashes), which the launch makes; this only names it.
+    It raises `presets.ScratchNotes` when notes would give that folder a notes home.
     `preview` and the launch both come here, so the same request, its ids given, composes
     the same argv.
 
@@ -191,7 +211,8 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     too, where a resumed session's transcript is found; its session id is the one it
     resumes when `request.resume_of` is set. It gives the identity block its `posture`,
     and a relaunch with a handoff (`relaunch_of` and `handoff` set) the relaunch's header
-    and, with `run`, the `RELAUNCH_ENV` stamp.
+    and, with `run`, the `RELAUNCH_ENV` stamp. A fork (`fork_of` set) names the session
+    it forks to its composer, and carries its `stamps` with the launch's own.
     """
     values = dict(resolved.values)
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
@@ -201,7 +222,15 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         session_id = str(uuid.uuid4())
     if replay is None and (getattr(resolved, "scratch", False)
                            or (values.get("scratch") and not values.get("cwd"))):
-        values["cwd"] = str(common.scratch_dir(request_id))
+        values["cwd"] = str(common.scratch_dir(str(values.get("name") or "")))
+        home = handoffs.notes_home(values["cwd"])
+        if home is not None:
+            root = common.scratch_root()
+            raise presets.ScratchNotes(
+                "scratch", f"the scratch folder {values['cwd']} resolves to a notes home "
+                           f"({home}), and a scratch launch keeps nothing",
+                f"keep notes out of {root} (moxi config set notes exclude --add {root}), "
+                "or launch in a folder of your own")
     if hasattr(resolved, "off_posture"):
         values["off_posture"] = bool(resolved.off_posture)
     ctx = context(values, request_id=request_id, session_id=session_id,
@@ -212,7 +241,7 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                   preset_kind=getattr(resolved, "preset_kind", None),
                   preset_name=getattr(resolved, "preset_name", None),
                   env=env, child_env=child_env, modules=modules,
-                  create=create, replay=replay)
+                  create=create, replay=replay if replay is not None else _stamped(request))
     return compose(values, ctx)
 
 
@@ -223,10 +252,20 @@ def _replay(request) -> dict[str, object] | None:
     handoff = getattr(request, "handoff", None)
     relaunched = bool(getattr(request, "relaunch_of", None) and handoff)
     run = getattr(request, "run", None)
+    stamped = {common.RELAUNCH_ENV: str(run)} if relaunched and run else {}
+    stamped.update({str(k): str(v) for k, v in (getattr(request, "stamps", None) or {}).items()})
     return {"posture": getattr(request, "posture", None),
             "resume": bool(getattr(request, "resume_of", None)),
-            "relaunched": relaunched,
-            "extra_stamps": {common.RELAUNCH_ENV: str(run)} if relaunched and run else {}}
+            "fork_of": getattr(request, "fork_of", None) or None,
+            "relaunched": relaunched, "extra_stamps": stamped}
+
+
+def _stamped(request) -> dict[str, object] | None:
+    """The `Context` field a fresh request's `stamps` set, or None when it gives none."""
+    stamps = getattr(request, "stamps", None)
+    if not stamps:
+        return None
+    return {"extra_stamps": {str(k): str(v) for k, v in dict(stamps).items()}}
 
 
 def _read(row: str, name: object) -> str | None:
@@ -241,8 +280,8 @@ def _read(row: str, name: object) -> str | None:
 
 
 __all__ = ["COMPOSERS", "HOST", "LINKS", "TURNS_INTERFACE", "Additions", "Composition",
-           "Context", "NoBrief", "NotYet", "PromptFile", "TooLong", "TurnsAdditions",
-           "Unreadable",
+           "Context", "NoBrief", "NotYet", "PromptFile", "SettingsFile", "TooLong",
+           "TurnsAdditions", "Unreadable",
            "build", "compose", "context", "child_env", "first_turn", "host_script",
            "identity_block", "installed", "launch_additions", "moxi_command", "scrub", "stamps",
            "write_prompt"]

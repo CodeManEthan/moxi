@@ -1,8 +1,9 @@
 """`moxi install`: install a module and its required modules, set them up, offer extras.
 
     moxi install <module> [--with EXTRA,...] [--without EXTRA,...] [--all | --none]
-                          [--from SPEC]... [--third-party] [--replace]
+                          [--from SPEC]... [--third-party] [--replace [--accept-diff]]
                           [--skills | --no-skills] [--skills-form auto|link|copy]
+    moxi install <module> --setup-only
 
 0. The catalogue (`moxi.catalogue`): a name it lists installs its first-party
    distribution. Any other name is refused with the nearest listed names, unless a
@@ -36,6 +37,15 @@ so two installs never interleave; a second waits for the first. Each settle chil
 under that hold. An interrupt (Ctrl-C, SIGTERM, a hang-up) never kills a settle child:
 the install forwards it, waits for the child to start its stopped units again, runs no
 later step and exits 1.
+
+`--setup-only` installs nothing and reaches no index: it skips steps 0 to 2 and 4 to 6,
+and of step 3 runs only the module's `SETUP` and its `setup.json` record
+(`python -m moxi._settle --setup-only`), on the module as it is installed in this
+environment, whatever installed it, under the same hold of the core lock. It is the
+doctor's fix for a setup that last ran at another version (`moxi._settle.setup_command`).
+A module not installed here is refused (exit 3), and so is any other option given with it
+(exit 2). A module that declares no `SETUP` is said, and nothing is recorded. A `SETUP` that
+fails leaves the record as it was, and the exit is 1.
 """
 
 from __future__ import annotations
@@ -48,7 +58,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import names
+from ._settle import SETUP_ONLY
 from .cli import normalize, speakers_of
+from .exit import REFUSED
 
 TOOL = "tool"
 PLAIN = "plain"
@@ -446,14 +458,24 @@ def snapshot(python: str) -> dict:
 
 
 def run_settle(python: str, module: str, *, replace: bool = False,
-               install_skills: bool | None = None):
+               accept_diff: bool = False, install_skills: bool | None = None):
     """Run module `module`'s settle step in a fresh process under this install's hold of
     the core lock, and wait for it however long it takes (`moxi._settle.run_child`).
     Returns its `moxi._settle.Outcome`."""
     from . import _settle
 
     return _settle.run_child(_settle.child_argv(python, module, replace=replace,
+                                                accept_diff=accept_diff,
                                                 install_skills=install_skills))
+
+
+def run_setup(python: str, module: str):
+    """Run module `module`'s `SETUP` alone, and its record, in a fresh process under this
+    install's hold of the core lock (`--setup-only`), and wait for it however long it
+    takes. Returns its `moxi._settle.Outcome`."""
+    from . import _settle
+
+    return _settle.run_child(_settle.child_argv(python, module, setup_only=True))
 
 
 # -- the installer ------------------------------------------------------------------------
@@ -484,6 +506,10 @@ def _parser(prog: str):
     parser.add_argument("--replace", action="store_true",
                         help="move a unit file or a placed skill moxi did not write out "
                              "of the way of the module's own (to DATA/moxi/displaced/)")
+    parser.add_argument("--accept-diff", action="store_true",
+                        help="with --replace, move a placed skill's occupant aside though "
+                             "its contents differ from the module's, without asking; at "
+                             "a terminal you are asked, and without one it is refused")
     answer = parser.add_mutually_exclusive_group()
     answer.add_argument("--skills", dest="skills", action="store_true", default=None,
                         help="place each module's skills without asking")
@@ -492,7 +518,30 @@ def _parser(prog: str):
     parser.add_argument("--skills-form", choices=("auto", "link", "copy"),
                         help="set how skills are placed (the core's skills.form) "
                              "before setting the modules up")
+    parser.add_argument(SETUP_ONLY, dest="setup_only", action="store_true",
+                        help="run the installed module's setup again and record it, "
+                             "installing nothing and reaching no index; takes no other "
+                             "option")
     return parser
+
+
+#: Each option of `moxi install` other than `--setup-only`: its `args` field, what the
+#: field holds when the option isn't given, and the option as typed.
+_OTHERS = (("with_", [], "--with"), ("without", [], "--without"), ("all", False, "--all"),
+           ("none", False, "--none"), ("from_", [], "--from"),
+           ("third_party", False, "--third-party"), ("replace", False, "--replace"),
+           ("accept_diff", False, "--accept-diff"),
+           ("skills", None, "--skills"), ("skills_form", None, "--skills-form"))
+
+
+def _options_given(args) -> list[str]:
+    """The options other than `--setup-only` given in `args`, as typed."""
+    given = []
+    for dest, ungiven, flag in _OTHERS:
+        value = getattr(args, dest)
+        if value != ungiven:
+            given.append("--no-skills" if dest == "skills" and value is False else flag)
+    return given
 
 
 def _names(values: list[str]) -> list[str]:
@@ -506,7 +555,13 @@ def _names(values: list[str]) -> list[str]:
 
 
 def main(argv: list[str] | None = None, prog: str = "moxi install") -> int:
-    args = _parser(prog).parse_args(sys.argv[1:] if argv is None else argv)
+    parser = _parser(prog)
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if args.setup_only:
+        given = _options_given(args)
+        if given:
+            parser.error(f"{SETUP_ONLY} runs the module's setup alone and takes no other "
+                         f"option; drop {', '.join(given)}")
     try:
         return Installer(args).run()
     except InstallError as exc:
@@ -523,8 +578,10 @@ class Installer:
         self.froms = [parse_from(spec) for spec in args.from_]
         self.third_party = bool(getattr(args, "third_party", False))
         self.replace = bool(getattr(args, "replace", False))
+        self.accept_diff = bool(getattr(args, "accept_diff", False))
         self.skills = getattr(args, "skills", None)
         self.skills_form = getattr(args, "skills_form", None)
+        self.setup_only = bool(getattr(args, "setup_only", False))
         #: The module's catalogue entry, when the catalogue lists it.
         self.listed = None
         self.setup_failed: list[str] = []
@@ -543,6 +600,8 @@ class Installer:
         if module in names.RESERVED:
             raise InstallError(f"{module!r} is a name moxi keeps for itself, not a module: "
                                f"{names.reserved_why(module)}")
+        if self.setup_only:
+            return self._setup_only(module)
         both = sorted(set(self.yes) & set(self.no))
         if both:
             raise InstallError(f"--with and --without both name {', '.join(both)}")
@@ -619,6 +678,29 @@ class Installer:
         # step 6 ----------------------------------------------------------------------
         self._report(after)
         return 1 if self.setup_failed else 0
+
+    # --setup-only ------------------------------------------------------------------
+    def _setup_only(self, module: str) -> int:
+        """The module's `SETUP` alone, and its record, in a child under the core lock;
+        no environment check, catalogue, index or install."""
+        from . import modules, paths
+        from ._settle import guard_streams, setup_command
+        from .cli import install_hint
+
+        found = modules.load(module)
+        if found.state == modules.ABSENT:
+            raise InstallError(f"{module} is not installed here, so it has no setup to "
+                               f"run; {install_hint(module)}", exit_code=REFUSED)
+        if found.state != modules.PRESENT:
+            raise InstallError(f"{module} is {found.state}, so its setup can't run"
+                               + (f": {found.reason}" if found.reason else ""))
+        with _core_lock():
+            guard_streams()
+            outcome = run_setup(str(paths.python()), module)
+        if outcome.interrupted:
+            raise InstallError(f"interrupted in {module}'s setup. Run "
+                               f"`{setup_command(module)}` again to finish.")
+        return 0 if outcome.code == 0 else 1
 
     # step 0 ----------------------------------------------------------------------
     def _catalogue_gate(self, module: str) -> None:
@@ -713,7 +795,7 @@ class Installer:
                 continue
             guard_streams()
             outcome = run_settle(self.env.python, name, replace=self.replace,
-                                 install_skills=self.skills)
+                                 accept_diff=self.accept_diff, install_skills=self.skills)
             if outcome.interrupted:
                 raise InstallError(f"interrupted in {name}'s settle step; no later step "
                                    f"ran. Run `moxi install {self.module}` again to finish.")
@@ -809,7 +891,8 @@ def _core_lock():
                 stack.enter_context(files.lock(path, timeout_s=0))
             except files.LockTimeout as exc:
                 who = f"pid {exc.holder}" if exc.holder else "another process"
-                print(f"waiting for another install or uninstall ({who}) to finish",
+                print(f"waiting for the core lock, which {who} holds "
+                      "(an install or uninstall, or a module reading or changing its units)",
                       file=sys.stderr, flush=True)
                 stack.enter_context(files.lock(path))
             yield

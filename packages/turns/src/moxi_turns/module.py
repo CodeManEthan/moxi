@@ -24,6 +24,8 @@ INTERNAL_ENV = {
                            "when it names one",
     "MOXI_TURNS_ENDPOINT": "the absolute endpoint command a Claude launch names for "
                            "turns' runner plugin to spawn",
+    "MOXI_TURNS_GUARDS_SEEN": "the path of the record of the last guard table a Claude "
+                              "launch names for turns' runner plugin to read",
 }
 #: Per-launch stamps turns' launch additions render, so a launcher scrubs them from what
 #: it inherits and stamps its own. turns also reads them, so they stay in INTERNAL_ENV.
@@ -32,6 +34,8 @@ SESSION_ENV = {
                            "and bound to its session id when it names one",
     "MOXI_TURNS_ENDPOINT": "the endpoint command one Claude launch names, stamped per "
                            "launch",
+    "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude launch "
+                              "names, stamped per launch",
 }
 SETTINGS = "settings.toml"
 #: The install questions: one per shipped guard, keyed by its switch, each a noun phrase
@@ -50,12 +54,23 @@ TEARDOWN = "moxi_turns.claude_setup:teardown"
 SEGMENT = None
 #: turns' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_turns.page:PAGE"
-#: What turns offers the browser UI shell: its panel, and no other component.
+#: What turns offers the browser UI shell. `page` is its panel; where sessions is installed
+#: its page shows the running sessions with turns' live state, so the panel leaves the band;
+#: its address still opens it. `project-facts`, which draws nothing, tells the Projects page
+#: which sessions are in a turn, by session, so that page can say which running lines work.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Live sessions", "contract": 1, "place": "page",
-             "group": "daily", "order": 25,
+             "group": "daily", "order": 25, "band_unless": ["sessions"],
              "doc": "Every running session turns can reach: its turn, its agents and its "
                     "trouble, read-only"},
+    "project-facts": {"script": "project-facts.js", "title": "Live sessions",
+                      "doc": "Which sessions turns can read are in a turn now, by session, "
+                             "for the Projects page",
+                      "contract": 1, "place": "inline",
+                      "attributes": {"projects": {"type": "string",
+                                                  "doc": "the projects the page holds, JSON"},
+                                     "open": {"type": "string",
+                                              "doc": "the key of the opened project"}}},
 }
 DOCTOR = "moxi_turns.doctor:check"
 #: A hook may cost the agent at most twice the floor, `python -I -c pass`.
@@ -63,4 +78,6 @@ BUDGETS = {"hook_ms": 2.0}
 STORES = {
     "hook-times": {"root": "state", "path": "hook-times.jsonl", "kind": "jsonl",
                    "retention": "7d", "rebuildable": True, "lazy": True},
+    "guards-seen": {"root": "state", "path": "guards-seen.json", "kind": "file",
+                    "retention": "keep", "rebuildable": True, "lazy": True},
 }

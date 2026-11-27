@@ -2,14 +2,16 @@
 // speak for one address (`Session`, `Cache`, `Held`, `Waiting`, `Unread`, `Waits on`, `Details`) speak
 // for the address the box writes to: the row's lead, or the address pressed. `Directs` and
 // `Directed by` gather the name's addresses. Each line is there only when its fact is:
-// `Session` comes with launcher's join (`launched-model.ts`), whose cache read wins over
-// comms' on the `Cache` line as it does on the row.
+// `Session` comes with launcher's join (`launched-model.ts`), with the model and effort the
+// launch was started with, and where launcher gives none, with sessions' header of the
+// session (`session-model.ts`). Launcher's cache read wins over comms' on the `Cache` line as
+// it does on the row, and a warm one ends in the next keep-alive where launcher gives one.
 // Every string here goes into the page as text.
 
 import type { AgentRow, Ask } from "./agents-model.ts";
 import type { RosterRow } from "./feed.ts";
 import type { Read } from "./frame-model.ts";
-import { SESSION_LABEL } from "./launched-model.ts";
+import { keepAliveWords, SESSION_LABEL } from "./launched-model.ts";
 import { namesWords } from "./mail-model.ts";
 import { byHim } from "./messages-model.ts";
 import type { Queue } from "./messages-model.ts";
@@ -48,7 +50,7 @@ export interface QueueItem {
   /** `you`, or the author's name. */
   author: string;
   text: string;
-  /** His own, and the books say it can still be taken back. */
+  /** The operator's own, and the books say it can still be taken back. */
   takeable: boolean;
 }
 
@@ -96,6 +98,13 @@ export interface OpenedFacts {
   hasCache: boolean;
   /** The sessions module is installed: `Session` links to the session's transcript. */
   hasSessions?: boolean;
+  /** sessions' `Session` line for the address's session (`session-model.ts`), drawn where
+   * launcher gives none; null or absent where sessions gives nothing. */
+  session?: { value: string; route: string } | null;
+  /** A read that can bring the `Session` line is still out (launcher's running read, or
+   * sessions' read of the session): the line is drawn reading `Reading…` till it answers,
+   * so its value arriving moves nothing under it. */
+  sessionOut?: boolean;
   showsDetails: boolean;
 }
 
@@ -112,9 +121,15 @@ export function openedAgent(facts: OpenedFacts): OpenedAgent {
   const before: Line[] = [];
   const launched = bound ? address?.launched ?? null : null;
   if (launched !== null) {
-    const { name, harness, route } = launched.session;
-    before.push({ key: "session", label: SESSION_LABEL, value: [name, harness].filter(Boolean).join(" · "), tail: null,
+    const { name, harness, model, effort, route } = launched.session;
+    before.push({ key: "session", label: SESSION_LABEL, value: [name, harness, model, effort].filter(Boolean).join(" · "),
+                  tail: null,
                   link: facts.hasSessions && route !== null ? { kind: "sessions", route } : null });
+  } else if (bound && facts.session) {
+    before.push({ key: "session", label: SESSION_LABEL, value: facts.session.value, tail: null,
+                  link: facts.hasSessions ? { kind: "sessions", route: facts.session.route } : null });
+  } else if (bound && facts.sessionOut) {
+    before.push({ key: "session", label: SESSION_LABEL, value: READING, tail: null, link: null });
   }
   const cacheLink: Link | null = facts.hasCache ? { kind: "cache" } : null;
   const cache = rosterRow?.cache ?? null;
@@ -123,7 +138,8 @@ export function openedAgent(facts: OpenedFacts): OpenedAgent {
     const est = theirs.estimated ? ", est." : "";
     const at = theirs.until !== null ? ` ${when(theirs.until)}` : "";
     const value = theirs.warm ? `warm${at !== "" ? ` until${at}` : ""}${est}` : `cold${at !== "" ? ` since${at}` : ""}`;
-    before.push({ key: "cache", label: CACHE_LABEL, value, tail: theirs.warm ? theirs.kept : COLD_TAIL, link: cacheLink });
+    const kept = [theirs.kept, keepAliveWords(theirs.next, facts.now, when)].filter((part) => part !== null).join(", ");
+    before.push({ key: "cache", label: CACHE_LABEL, value, tail: theirs.warm ? kept || null : COLD_TAIL, link: cacheLink });
   } else if (bound && cache !== null) {
     const warm = cache.kind === "warm" && cache.until > facts.now;
     before.push({ key: "cache", label: CACHE_LABEL, value: `${warm ? "warm until" : "cold since"} ${when(cache.until)}`,

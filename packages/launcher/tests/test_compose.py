@@ -5,11 +5,14 @@ and system prompt file, and what a launch records."""
 from __future__ import annotations
 
 import sys
+from types import SimpleNamespace
 
 import pytest
 from moxi import modules
 
 from moxi_launcher import catalog, compose
+from moxi_launcher import first as first_mod
+from moxi_launcher import store
 from moxi_launcher.compose import Additions, Context, claude, codex, common
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -110,7 +113,8 @@ def test_every_claude_row_composed_at_once_in_its_order():
         "--permission-mode", "acceptEdits", "--verbose", "--debug", "api"]
     # With turns the brief is the first turn, not the opening prompt.
     assert got.prompt is None and got.first == "Brief from launcher, launched by ann\n\nb"
-    assert got.env == {"MOXI_TURNS_COMMANDS": "exit", "MOXI_LAUNCHER_REQUEST": "r1"}
+    assert got.env == {"MOXI_TURNS_COMMANDS": "exit", "MOXI_USAGE_WARN_AT": "2x",
+                       "MOXI_LAUNCHER_REQUEST": "r1"}
 
 
 def test_the_claude_order_covers_every_row():
@@ -157,6 +161,22 @@ def test_a_headless_claude_launch_with_an_identity_waits_on_comms():
     with pytest.raises(common.NotYet, match="headless wrapper flags"):
         claude.compose(claude_values(identity="planner", target="headless"),
                        ctx(modules=frozenset({"comms"}), brief="b"))
+
+
+def test_a_headless_claude_launch_with_an_identity_runs_the_wrapper_where_comms_takes_it():
+    values = claude_values(identity="planner", scope="moxi", director=["lead"],
+                           native_name="Planner", target="headless",
+                           headless_exit=["after=2h"], extra_flags=["--verbose"])
+    got = claude.compose(values, ctx(modules=frozenset({"comms"}), comms_headless=True,
+                                     brief="b"))
+    assert got.mode == "print"
+    assert list(got.argv) == [
+        "moxi", "comms", "claude", "--name", "planner", "--scope", "moxi",
+        "--director", "lead", "--session-id", SID, "--native-name", "Planner",
+        "--headless", "--exit", "after=2h", "--brief",
+        "Brief from launcher, launched by ann\n\nb", "--",
+        "--append-system-prompt-file", PF, "--permission-mode", "default", "--verbose"]
+    assert "-p" not in got.argv and first_mod.on_argv(got.argv)
 
 
 @pytest.mark.parametrize("target", ["terminal", "slot"])
@@ -423,6 +443,118 @@ def test_a_codex_launch_with_an_identity_runs_the_wrapper_comms_offers():
     with pytest.raises(common.NotYet, match="turns' Codex host"):
         codex.compose(codex_values(identity="coder"),
                       ctx(session_id=None, modules=frozenset({"comms"}), comms_codex=True))
+
+
+HEADLESS_CODEX = {"session_id": None, "modules": frozenset({"turns", "comms"}), "host": HOST,
+                  "comms_codex": True, "comms_headless": True}
+
+
+def test_a_headless_codex_launch_with_an_identity_runs_the_wrapper_with_its_headless_flags():
+    values = codex_values(identity="coder", scope="moxi", director=["lead"], model="gpt-5",
+                          sandbox="", target="headless", headless_exit=["idle=90m", "cold"])
+    got = codex.compose(values, ctx(**HEADLESS_CODEX, brief="fix the build"))
+    assert list(got.argv) == [
+        "moxi", "comms", "codex", "--name", "coder", "--scope", "moxi",
+        "--director", "lead", "--model", "gpt-5", *UPDATE_OPTION,
+        "--headless", "--exit", "idle=90m", "--exit", "cold", "--brief", BRIEF]
+    # The brief rides the argv, so no first turn is owed, and the sender sends nothing.
+    assert got.mode == "host" and got.first is None and got.prompt == BRIEF
+    assert first_mod.on_argv(got.argv)
+    assert "--no-window" not in got.argv and "--cwd" not in got.argv
+
+
+# -- the policy directors opt-out -------------------------------------------------------------
+
+
+def test_a_seat_opted_out_of_policy_directors_passes_the_flag_after_its_directors():
+    values = claude_values(identity="planner", director=["lead"],
+                           takes_policy_directors=False)
+    got = claude.compose(values, ctx(modules=frozenset({"comms"}), comms_has_policy=True))
+    assert list(got.argv[:9]) == ["moxi", "comms", "claude", "--name", "planner",
+                                  "--director", "lead", "--no-policy-directors",
+                                  "--session-id"]
+    assert got.values["takes_policy_directors"] is False
+    values = codex_values(identity="coder", takes_policy_directors=False)
+    got = codex.compose(values, ctx(session_id=None, modules=frozenset({"turns", "comms"}),
+                                    host=HOST, comms_codex=True, comms_has_policy=True,
+                                    brief="b"))
+    assert list(got.argv[:6]) == ["moxi", "comms", "codex", "--name", "coder",
+                                  "--no-policy-directors"]
+
+
+@pytest.mark.parametrize("taken", [True, None])
+def test_a_seat_that_takes_policy_directors_passes_no_flag(taken):
+    values = claude_values(identity="planner")
+    if taken is not None:
+        values["takes_policy_directors"] = taken
+    got = claude.compose(values, ctx(modules=frozenset({"comms"}), comms_has_policy=True))
+    assert "--no-policy-directors" not in got.argv
+
+
+def test_an_opt_out_with_a_comms_older_than_policy_directors_is_refused():
+    # Its wrapper's argparse would refuse the flag; the launch says how to fix it instead.
+    with pytest.raises(common.NotYet, match="policy directors") as raised:
+        claude.compose(claude_values(identity="planner", takes_policy_directors=False),
+                       ctx(modules=frozenset({"comms"})))
+    assert raised.value.row == "takes_policy_directors"
+    assert "upgrade moxi-comms" in raised.value.hint
+    with pytest.raises(common.NotYet, match="policy directors"):
+        codex.compose(codex_values(identity="coder", takes_policy_directors=False),
+                      ctx(session_id=None, modules=frozenset({"turns", "comms"}),
+                          host=HOST, comms_codex=True, brief="b"))
+
+
+def test_an_opt_out_without_an_identity_composes_no_wrapper_and_no_refusal():
+    got = claude.compose(claude_values(takes_policy_directors=False), ctx())
+    assert got.argv[0] == "claude" and "--no-policy-directors" not in got.argv
+
+
+@pytest.mark.parametrize("api, has", [
+    (None, False), (SimpleNamespace(HEADLESS=()), False),
+    (SimpleNamespace(HEADLESS=(), policy_directors=lambda: ()), True)],
+    ids=["no-comms", "older-comms", "comms-with-policy"])
+def test_the_context_probes_comms_for_policy_directors(monkeypatch, api, has):
+    monkeypatch.setattr(compose.presets, "comms_api", lambda: api)
+    values = claude_values(identity="planner")
+    got = compose.context(values, request_id="r1", modules=frozenset({"comms"}), env={})
+    assert got.comms_has_policy is has
+    # Without an identity comms' wrapper doesn't run, so nothing is probed.
+    plain = compose.context(claude_values(), request_id="r1", modules=frozenset({"comms"}),
+                            env={})
+    assert plain.comms_has_policy is False
+
+
+def test_a_headless_codex_launch_with_no_exit_rule_passes_no_exit():
+    got = codex.compose(codex_values(identity="coder", target="headless"),
+                        ctx(**HEADLESS_CODEX, brief="b"))
+    assert list(got.argv[-3:]) == ["--headless", "--brief",
+                                   "Brief from launcher, launched by ann\n\nb"]
+    assert "--exit" not in got.argv
+
+
+def test_a_headless_codex_launch_with_an_identity_needs_a_brief():
+    with pytest.raises(common.NoBrief):
+        codex.compose(codex_values(identity="coder", target="headless"),
+                      ctx(**HEADLESS_CODEX))
+
+
+def test_a_headless_codex_launch_with_an_identity_needs_turns_host():
+    with pytest.raises(common.NotYet, match="turns' Codex host"):
+        codex.compose(codex_values(identity="coder", target="headless"),
+                      ctx(**{**HEADLESS_CODEX, "host": None}, brief="b"))
+
+
+def test_a_headless_codex_launch_without_an_identity_is_still_exec():
+    got = codex.compose(codex_values(target="headless"),
+                        ctx(**HEADLESS_CODEX, brief="b"))
+    assert got.mode == "exec" and got.argv[:2] == ("codex", "exec")
+
+
+def test_the_headless_brief_on_the_argv_counts_toward_its_size_limits():
+    # The first turn rides --brief, so the argv's own cap refuses one past it.
+    with pytest.raises(store.TooLarge, match="argv_json"):
+        codex.compose(codex_values(identity="coder", target="headless", handoff="/h.md"),
+                      ctx(**HEADLESS_CODEX, handoff_text="x" * store.CAP))
 
 
 THREAD = "7c6d5e4f-3a2b-4c1d-9e8f-0a1b2c3d4e5f"

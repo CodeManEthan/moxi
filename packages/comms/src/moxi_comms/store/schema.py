@@ -1,7 +1,9 @@
 """comms.db's schema: the steps `moxi.store.migrate` walks, one per `user_version`.
 
-Version 1 is the whole store, version 2 renames the operator's `author_kind`, and version
-3 adds `mcp_tokens`, the hashes of the per-session tokens comms' tools take. Each table
+Version 1 is the whole store, version 2 renames the operator's `author_kind`, version 3
+adds `mcp_tokens`, the hashes of the per-session tokens comms' tools take, version 4
+adds `reserved.holder`, which says who holds a send-only name, and version 5 adds
+`scoped`, the words modules declare for scoped senders. Each table
 names what it holds; the rules about who writes which table live in
 `store/__init__.py`.
 
@@ -37,8 +39,13 @@ BINDING_KINDS = ("session", "reserved")
 IDENTITY_KINDS = ("agent",)
 IDENTITY_STATUSES = ("active", "retired")
 RESERVED_STATES = ("active", "conflict", "unowned")
+#: Who holds a `reserved` row's name: a module that declared it, or a program that
+#: registered it (`moxi comms send-only add`). An `unowned` row has none.
+RESERVED_HOLDERS = ("module", "program")
 DROP_REASONS = ("expired", "withdrawn", "reserved")
 ROOM_KINDS = ("names",)
+#: The states of a `scoped` row's word: declared by one module, or by more than one.
+SCOPED_STATES = ("active", "conflict")
 #: Why a per-session tool token was revoked (`mcp/tokens.py`).
 REVOKED_WHY = ("session-ended", "name-lost", "superseded", "port-taken", "uninstall")
 
@@ -147,7 +154,8 @@ CREATE TABLE operators (
     token_hash     TEXT
 );
 
--- Send-only names a module declared, and the names that couldn't be reserved.
+-- Send-only names a module declared, and the names that couldn't be reserved. Version 4
+-- adds `holder`.
 CREATE TABLE reserved (
     name           TEXT PRIMARY KEY,
     module         TEXT,               -- NULL for an unowned row
@@ -207,15 +215,45 @@ CREATE INDEX mcp_tokens_claim ON mcp_tokens(claim_key) WHERE revoked_at IS NULL;
 CREATE INDEX mcp_tokens_binding ON mcp_tokens(binding_id) WHERE binding_id IS NOT NULL;
 """
 
+#: Version 4: `reserved.holder`, who holds a send-only name: `module` for a row a module's
+#: declaration wrote, `program` for a name a program registered, NULL for an `unowned`
+#: row an older comms kept. Every row older than this step that isn't unowned is a
+#: module's. A program-held row has no `module`.
+V4 = f"""
+ALTER TABLE reserved ADD COLUMN holder TEXT
+    {_among("holder", RESERVED_HOLDERS).replace("CHECK (", "CHECK (holder IS NULL OR ")};
+UPDATE reserved SET holder = 'module' WHERE state != 'unowned';
+"""
+
+#: Version 5: `scoped`, one row per word a module declares for scoped senders
+#: (`scoped.py`). `module` is the word's owner while it is `active`, NULL in `conflict`;
+#: `declared_by` names every module that declares it, space-separated; `token_hash` is
+#: the hash of the owner's token for the word; `declared_at` is when it last became
+#: declared, and a row with `freed_at` set is declared by nobody now.
+V5 = f"""
+CREATE TABLE scoped (
+    word           TEXT PRIMARY KEY,
+    module         TEXT,
+    declared_by    TEXT NOT NULL,
+    description    TEXT,
+    token_hash     TEXT,
+    state          TEXT NOT NULL {_among("state", SCOPED_STATES)},
+    declared_at    TEXT,
+    freed_at       TEXT,
+    note           TEXT
+);
+"""
+
 #: The steps, oldest first; the store's `user_version` counts those run.
-STEPS = (V1, V2, V3)
+STEPS = (V1, V2, V3, V4, V5)
 
 #: The tables the steps make, in the order above.
 TABLES = ("meta", "rooms", "messages", "queue", "digests", "cursors", "bindings",
           "identities", "operators", "reserved", "dropped", "principals", "denied",
-          "mcp_tokens")
+          "mcp_tokens", "scoped")
 
 __all__ = ["ID_BASE", "META_NEXT_ID", "META_MIGRATED_FROM", "META_AUTHOR_STAMPS",
            "META_QUEUE_MIGRATED", "QUEUE_STATES", "BINDING_KINDS",
-           "IDENTITY_KINDS", "IDENTITY_STATUSES", "RESERVED_STATES", "DROP_REASONS",
-           "ROOM_KINDS", "REVOKED_WHY", "STEPS", "TABLES", "V1", "V2", "V3"]
+           "IDENTITY_KINDS", "IDENTITY_STATUSES", "RESERVED_STATES", "RESERVED_HOLDERS",
+           "DROP_REASONS", "ROOM_KINDS", "REVOKED_WHY", "SCOPED_STATES", "STEPS", "TABLES",
+           "V1", "V2", "V3", "V4", "V5"]

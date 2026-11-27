@@ -8,6 +8,61 @@
   adopted skill whose module is not installed (needing that module; one installed but
   broken needs none). Their words are unchanged. loadout needs moxi 0.1.10 or later.
 
+- `moxi loadout status` lists, after its rows and under `not loadout's:`, each entry of
+  a harness's skills or agents folder that no placement holds (not loadout's, not any
+  module's, not tracked by git, not a dotted name), as information that changes no exit
+  code. `--json` and `/api/status` give them as `strays`, each with `path`, `harness`
+  and `kind`. Two new verbs act on one: `moxi loadout take PATH [--user | --project P]`
+  copies it into the loadout folder as a source, lists it and installs it, the original
+  kept under `displaced/`; `moxi loadout move-aside PATH` moves it under `displaced/`
+  and prints the command that puts it back. When a move across volumes copies it whole
+  but removes it only partly, `move-aside` exits 1 saying what is left may be only part
+  of it and where the whole copy is.
+- `moxi loadout status` says when the git hook's last automatic reinstall failed or ran
+  out of time: its first line is `The last automatic reinstall failed (<when>): run moxi
+  doctor loadout` until a clean install clears the record. `--json` and `/api/status`
+  give it as `reinstall_failed`, `{at, text}`, or null.
+- `moxi loadout install --replace` no longer places over a path git tracks, which left a
+  deletion in that repo's `git status`. A `--replace` naming one is refused: `<path> is
+  tracked by git in <repo>; untracking it is a commit in that repo`. Status shows the
+  row as before, `would-commit`, but the page offers no Replace on it, and
+  `/api/replace-preview` drops its `tracked` field, which can no longer be true.
+- The git hook pieces reinstall only on the repo's main branch: the branch
+  `origin/HEAD` points to, else git's `init.defaultBranch` where the repo has that
+  branch, else `main` where it has one, else `master` (a repo `git init` made with no
+  default set, never cloned), else `main`. A commit or
+  merge on another branch, or on a detached HEAD, prints one line saying the change
+  reinstalls when it reaches the main branch, and installs nothing.
+- `moxi loadout install --replace` asks before it moves aside a skill or agent whose
+  contents differ from what it would place, naming the files only on one side and the
+  files that differ. Without a terminal (or with `--json`) such a replace is refused,
+  naming the new `--accept-diff`, which places over it without asking. An occupant equal
+  to loadout's is replaced as before, with no question. The page's Replace passes
+  `--accept-diff`, since the page shows what it moves aside before it runs. A place that
+  fails after the move puts the occupant back.
+- `moxi loadout add --harness H` (it may repeat) lists an item for those harnesses only,
+  in that section alone: the section's `disabled` switches it off for each harness not
+  named, and its line names the harnesses it is on for. The page's Add has a `For`
+  choice, every harness or one on this machine, and `/api/add` takes `harnesses`.
+- `moxi loadout remove` takes the item's switches in that section's `disabled` out with
+  it, so adding it again starts from every harness.
+- The page draws a column only for the harnesses on this machine (a harness's home
+  folder is there), and for one that isn't while something of loadout's, or in its way,
+  still stands there; one it doesn't draw isn't counted, on the page or in the drift
+  block. `/api/view` gives `present` and `shown`.
+- A path section at or under a project's folder is that project's, as projects places
+  the path: `/m/loadout/project/<key>` shows its items beside the key section's, and the
+  Projects page's `Loadout` row names them, so the row and the view it links to agree.
+  `/api/list` and `/api/view` give each section's `project`.
+
+- The page's `Reading…` line, while its first read is out, shows once that read has
+  been out 400 ms in every browser. In Firefox it could stay blank until something
+  else redrew the page, since the page checked the wait against `Date.now()`, which
+  Firefox coarsens. It now takes the wait from moxi-ui's `WaitClock`, so the `ui` extra
+  asks for moxi-ui 0.2.6 or later.
+- With the `ui` extra and projects, a `project-facts` component gives a project opened
+  on the Projects page a `Loadout` row of the items its sections list, linked to
+  `/m/loadout/project/<key>`. It reads only `/api/list`.
 - The page is redrawn around what needs you. Placed comes first: each problem is an
   item and one word (`changed`, `in the way`, `not placed`, `out of date`, `would be
   committed`, `can't be read`), with its section, harnesses and why, and the fix with
@@ -90,6 +145,14 @@
 - The page's confirmed act is `POST /api/global-remove` (was `/api/global-off`), with no
   old route.
 - loadout needs moxi 0.1.8 or later, whose terminal record holds `OPENCODE_CONFIG_DIR`.
+- loadout needs moxi 0.1.11 or later, for the core's harness file writer.
+- A leading `~` in `CLAUDE_CONFIG_DIR` is the home folder, for `settings.json`,
+  `CLAUDE.md` and `.claude.json` alike. It was taken as a folder named `~` under the
+  folder loadout ran in.
+- Claude's folder is found by the core (`moxi.paths.claude_home`), and harness files are
+  read and written by the core's writer (`moxi.harnessfile`), which other modules that
+  write Claude's `settings.json` share. What loadout writes, its backups and its lines are
+  unchanged.
 
 ## 0.1.4 (2026-11-08)
 

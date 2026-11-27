@@ -197,7 +197,8 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
         "/api/folder unlisted[].source", "/api/status kept[].target",
         "/api/status kept[].copy", "/api/job outcome.kept[].target",
         "/api/job outcome.kept[].copy", "/api/replace-preview target",
-        "/api/replace-preview kept_in", "/api/replace-preview skipped[].path"}
+        "/api/replace-preview kept_in", "/api/replace-preview skipped[].path",
+        "/api/status strays[].path", "/api/job outcome.strays[].path"}
     for said in ("/api/status problem", "/api/status rows[].reason", "/api/status rows[].name",
                  "/api/status rows[].scope", "/api/status lines[]", "/api/status notes[]",
                  "/api/list items[].source", "/api/list items[].scope",
@@ -218,7 +219,7 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
                  "/api/job outcome.kept[].id", "/api/job outcome.kept[].back",
                  "/api/replace-preview problem", "/api/replace-preview diff"):
         assert marks[said] == "redact", said
-    plain = {"/api/view harnesses[]", "/api/view counts.ok", "/api/view sections[].where",
+    plain = {"/api/view harnesses[]", "/api/view present[]", "/api/view shown[]", "/api/view counts.ok", "/api/view sections[].where",
              "/api/view items[].kind", "/api/view items[].name", "/api/view items[].harnesses[]",
              "/api/view items[].disabled[]", "/api/view rows[].kind",
              "/api/view rows[].harness", "/api/view rows[].state",
@@ -230,12 +231,13 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
              "/api/view global.files[].changes", "/api/view global.files[].placed",
              "/api/view global.files[].state", "/api/view global.files[].form",
              "/api/view sections[].refused.cause", "/api/view items[].module",
+             "/api/view sections[].project", "/api/list sections[].project",
              "/api/view item_notes[].kind", "/api/view item_notes[].name",
              "/api/view item_notes[].harness", "/api/view item_notes[].code",
              "/api/projects cause", "/api/folder state", "/api/folder more",
              "/api/folder unlisted[].kind", "/api/folder reinstalls",
              "/api/status kept[].how", "/api/job outcome.kept[].how",
-             "/api/replace-preview case", "/api/replace-preview tracked",
+             "/api/replace-preview case",
              "/api/replace-preview others", "/api/replace-preview label",
              "/api/replace-preview lines", "/api/replace-preview skipped[].why"}
     assert not plain & set(marks)
@@ -323,8 +325,9 @@ def test_list_answers_the_items_list_json_prints_and_the_sections(lo, tmp_path):
     assert body["problem"] is None
     assert body["items"] == printed(["list", "--json"])
     assert body["manifest"] == str(lo / "loadout.toml")
-    assert body["sections"] == [{"name": "user", "where": "user", "root": None},
-                                {"name": str(proj), "where": "path", "root": str(proj)}]
+    assert body["sections"] == [
+        {"name": "user", "where": "user", "root": None, "project": None},
+        {"name": str(proj), "where": "path", "root": str(proj), "project": None}]
 
 
 def test_global_answers_what_global_show_json_prints_and_whether_the_mode_is_chosen(lo):
@@ -344,13 +347,18 @@ def test_global_answers_what_global_show_json_prints_and_whether_the_mode_is_cho
 
 def test_drift_counts_the_items_not_ok_and_notes_a_difference_without_counting_it(
         lo, monkeypatch, tmp_path, terminal_record):
+    from moxi_loadout import harness
+
     terminal_record()
+    for name in ("claude", "codex"):
+        harness.home(name).mkdir(parents=True, exist_ok=True)
     # review is missing for claude and for codex: one item, however many harnesses.
     assert read("/api/status")["counts"] == {"missing": 2}
     assert read("/api/drift")["count"] == 1
     assert install.install().code == 0
     assert read("/api/drift") == {"problem": None, "count": 0, "note": None}
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "elsewhere"))
+    (tmp_path / "elsewhere").mkdir()
     body = read("/api/drift")
     assert "Codex's home" in body["note"] and "CODEX_HOME" in body["note"]
     assert body["count"] == len({(r["scope"], r["kind"], r["name"])
@@ -463,17 +471,39 @@ def test_status_gives_git_the_doctors_time(lo, monkeypatch):
     assert seen["git_seconds"] == doctor.PLACE_GIT_SECONDS <= 2
 
 
-@pytest.mark.timed
-@pytest.mark.skipif(os.name != "posix", reason="the stalled git is a shell script")
-def test_a_read_returns_while_git_stalls(lo, monkeypatch, tmp_path):
+#: How long a read may take while git stalls.
+STALL_S = 15.0
+#: The land-check tests' bound, five times `STALL_S`: load alone doesn't fail it, and a
+#: git call that was never cut off does, since the stalled git sleeps twice as long.
+STALL_LOOSE_S = 5 * STALL_S
+POSIX_GIT = pytest.mark.skipif(os.name != "posix", reason="the stalled git is a shell script")
+
+
+def read_while_git_stalls(path: str, monkeypatch, tmp_path) -> tuple[dict, float]:
+    """`path` read while git doesn't answer, and how long the read took."""
     stalled = tmp_path / "stalled-bin"
     stalled.mkdir()
-    (stalled / "git").write_text("#!/bin/sh\nexec sleep 60\n")
+    (stalled / "git").write_text("#!/bin/sh\nexec sleep 150\n")
     (stalled / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{stalled}{os.pathsep}{os.environ['PATH']}")
     start = time.monotonic()
-    body = read("/api/status")
-    assert time.monotonic() - start < 15 * timed_slack()
+    body = read(path)
+    return body, time.monotonic() - start
+
+
+@POSIX_GIT
+def test_a_read_returns_while_git_stalls(lo, monkeypatch, tmp_path):
+    body, took = read_while_git_stalls("/api/status", monkeypatch, tmp_path)
+    assert took < STALL_LOOSE_S, took
+    assert body["problem"] is None
+
+
+@pytest.mark.timed
+@POSIX_GIT
+def test_a_read_returns_while_git_stalls_in_time(lo, monkeypatch, tmp_path, timed_reading):
+    body, took = read_while_git_stalls("/api/status", monkeypatch, tmp_path)
+    timed_reading(took, STALL_S, "s")
+    assert took < STALL_S * timed_slack(), took
     assert body["problem"] is None
 
 
@@ -543,19 +573,26 @@ def test_source_dir_read_writes_nothing_to_the_index(site, tree):
     assert index.read_bytes() == before
 
 
-@pytest.mark.timed
-@pytest.mark.skipif(os.name != "posix", reason="the stalled git is a shell script")
-def test_source_dir_whose_git_stalls_says_so_and_names_no_files(site, tree, monkeypatch, tmp_path):
-    stalled = tmp_path / "stalled-bin"
-    stalled.mkdir()
-    (stalled / "git").write_text("#!/bin/sh\nexec sleep 60\n")
-    (stalled / "git").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{stalled}{os.pathsep}{os.environ['PATH']}")
-    start = time.monotonic()
-    body = read("/api/folder")
-    assert time.monotonic() - start < 15 * timed_slack()
+def _says_git_is_slow(body: dict) -> None:
     assert body["state"] == "error" and body["detail"] == pagehandlers.GIT_SLOW
     assert (body["uncommitted"], body["more"]) == (None, 0)
+
+
+@POSIX_GIT
+def test_source_dir_whose_git_stalls_says_so_and_names_no_files(site, tree, monkeypatch, tmp_path):
+    body, took = read_while_git_stalls("/api/folder", monkeypatch, tmp_path)
+    assert took < STALL_LOOSE_S, took
+    _says_git_is_slow(body)
+
+
+@pytest.mark.timed
+@POSIX_GIT
+def test_source_dir_whose_git_stalls_says_so_and_names_no_files_in_time(
+        site, tree, monkeypatch, tmp_path, timed_reading):
+    body, took = read_while_git_stalls("/api/folder", monkeypatch, tmp_path)
+    timed_reading(took, STALL_S, "s")
+    assert took < STALL_S * timed_slack(), took
+    _says_git_is_slow(body)
 
 
 def test_source_dir_whose_git_fails_says_so_in_a_line_with_no_path(site, lo, monkeypatch):
@@ -754,12 +791,124 @@ def test_projects_lists_by_key_or_says_why_not(site, monkeypatch, error, reason,
                                                   {"key": "beta", "root": "/srv/beta"}])
 
 
+MAPPING_API = PROJECTS_API + '''
+
+def get(key):
+    if key != "alpha":
+        raise NotFound(key)
+    return Project("alpha", os.environ["FAKE_ALPHA_ROOT"])
+
+def for_paths(paths):
+    error = os.environ.get("FAKE_PROJECTS_ERROR")
+    if error == "busy":
+        raise Busy("the projects store stayed locked")
+    roots = {"alpha": os.environ["FAKE_ALPHA_ROOT"]}
+    out = {}
+    for path in paths:
+        out[path] = next((k for k, r in roots.items()
+                          if path == r or path.startswith(r + os.sep)), None)
+    return out
+'''
+
+
+def test_path_sections_name_the_project_their_root_is_in(site, lo, tmp_path, monkeypatch):
+    alpha = tmp_path / "alpha"
+    (alpha / "web").mkdir(parents=True)
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setenv("FAKE_ALPHA_ROOT", str(alpha))
+    site.module("projects", API="'moxi_projects.api'", INTERFACES="frozenset({1, 2})",
+                files={"api.py": MAPPING_API})
+    kit.manifest(lo, '[user]\nskills = ["review"]\n[project.alpha]\nskills = []\n'
+                     f'[project."{alpha}"]\nskills = []\n[project."{alpha / "web"}"]\n'
+                     f'skills = []\n[project."{other}"]\nskills = []\n')
+    want = [None, None, "alpha", "alpha", None]
+    assert [s["project"] for s in read("/api/list")["sections"]] == want
+    assert [s["project"] for s in read("/api/view")["sections"]] == want
+    monkeypatch.setenv("FAKE_PROJECTS_ERROR", "busy")
+    assert [s["project"] for s in read("/api/list")["sections"]] == [None] * 5
+
+
+def test_path_sections_map_to_no_project_with_an_older_projects(site, lo, tmp_path,
+                                                                 monkeypatch):
+    monkeypatch.setenv("FAKE_ALPHA_ROOT", str(tmp_path))
+    site.module("projects", API="'moxi_projects.api'", files={"api.py": MAPPING_API})
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{tmp_path}"]\nskills = []\n')
+    assert [s["project"] for s in read("/api/list")["sections"]] == [None, None]
+
+
+def test_view_names_the_harnesses_on_this_machine_by_their_homes(lo, monkeypatch, tmp_path):
+    from moxi import paths, place
+
+    from moxi_loadout import harness
+
+    table = list(place.harnesses()[0])
+    for name in harness.HARNESSES:
+        home = harness.home(name)
+        if home.is_dir() and not any(home.iterdir()):
+            home.rmdir()
+    codex = tmp_path / "codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(codex))
+    claude = paths.claude_home()
+    claude.mkdir(parents=True, exist_ok=True)
+    assert harness.present(table) == [h for h in table if h == "claude"]
+    codex.mkdir()
+    body = read("/api/view")
+    assert body["harnesses"] == table
+    assert body["present"] == [h for h in table if h in ("claude", "codex")]
+    assert harness.present(["kestrel", "codex"]) == ["kestrel", "codex"]
+
+
+@pytest.mark.parametrize("state", sorted(["ok", "stale", "modified", "blocked"]))
+def test_a_harness_not_present_is_drawn_while_something_stands_there(state, monkeypatch, tmp_path):
+    from moxi_loadout import harness
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    (tmp_path / "claude-home").mkdir()
+    names = ["claude", "codex"]
+    assert harness.shown(names, [("codex", "missing", "/t"), ("codex", "off", None),
+                                 (None, "ok", "/t")]) == ["claude"]
+    assert harness.shown(names, [("codex", "missing", "/t"), ("codex", state, "/t")]) == names
+    # A row that places nowhere (a section that can't be placed) stands nowhere.
+    assert harness.shown(names, [("codex", state, None)]) == ["claude"]
+    assert harness.shown(["kestrel"], []) == ["kestrel"]
+
+
+def test_view_and_drift_leave_out_a_harness_not_present_with_nothing_there(lo, monkeypatch, tmp_path):
+    from moxi import paths
+
+    paths.claude_home().mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex"))
+    # review is missing for claude and for codex; codex isn't on this machine.
+    assert read("/api/status")["counts"] == {"missing": 2}
+    body = read("/api/view")
+    assert "codex" in body["harnesses"] and "codex" not in body["present"]
+    assert body["shown"] == [h for h in body["harnesses"] if h in body["present"]]
+    assert "codex" not in body["shown"]
+    assert {r["harness"] for r in body["rows"]} >= {"claude", "codex"}
+    assert read("/api/drift")["count"] == 1
+    # Placed for claude only, nothing stands for codex: the drift block counts nothing.
+    kit.manifest(lo, '[user]\nskills = ["review"]\n[skill.review]\nharnesses = ["claude"]\n')
+    assert install.install().code == 0
+    assert read("/api/drift")["count"] == 0
+    # Something of loadout's stands in codex's skills folder: codex is drawn and counted.
+    kit.manifest(lo, '[user]\nskills = ["review"]\n')
+    assert install.install().code == 0
+    body = read("/api/view")
+    assert "codex" not in body["present"]
+    assert "codex" in body["shown"]
+
+
 # -- acts -----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("path, body, verb", [
     ("/api/add", {"kind": "skill", "name": "lint"}, ["add", "skill", "lint"]),
     ("/api/add", {"kind": "agent", "name": "helper", "project": "/srv/alpha"},
      ["add", "agent", "helper", "--project=/srv/alpha"]),
+    ("/api/add", {"kind": "skill", "name": "lint", "harnesses": ["codex", "claude", "codex"]},
+     ["add", "skill", "lint", "--harness=codex", "--harness=claude"]),
+    ("/api/add", {"kind": "skill", "name": "lint", "harnesses": []}, ["add", "skill", "lint"]),
     ("/api/remove", {"kind": "skill", "name": "review"}, ["remove", "skill", "review"]),
     ("/api/enable", {"id": "skill:review@codex"}, ["enable", "skill:review@codex"]),
     ("/api/disable", {"id": "skill:review@*", "user": True},
@@ -855,12 +1004,14 @@ def test_a_job_whose_pid_cant_be_recorded_is_still_accepted(lo, spawned, monkeyp
 
 @pytest.mark.parametrize("path, body, verb", [
     ("/api/replace", {"replace": "skill:review@claude", "project": "alpha", "job": JOB},
-     ["install", "--replace=skill:review@claude", "--project=alpha"]),
+     ["install", "--replace=skill:review@claude", "--accept-diff",
+      "--project=alpha"]),
     ("/api/replace", {"replace": "/srv/alpha/.claude/skills/x", "user": True, "job": JOB},
-     ["install", "--replace=/srv/alpha/.claude/skills/x", "--user"]),
+     ["install", "--replace=/srv/alpha/.claude/skills/x", "--accept-diff",
+      "--user"]),
     # A row a whole run applies (the global file's part): no section.
     ("/api/replace", {"replace": "global:global@claude", "job": JOB},
-     ["install", "--replace=global:global@claude"]),
+     ["install", "--replace=global:global@claude", "--accept-diff"]),
     ("/api/global-remove", {"job": JOB}, ["global", "remove"]),
 ])
 def test_a_named_act_runs_its_verb_and_nothing_else_as_the_job_it_names(
@@ -950,7 +1101,7 @@ def test_a_job_read_through_to_its_end_does_what_the_verb_does(
     assert pagejob.run(job, verb_of(spawned[0])) == 0
     body = read("/api/job", f"job={job}")
     assert (body["state"], body["exit"], body["argv"]) == ("done", 0, ["add", "skill", "lint"])
-    assert "listed skill lint in user" in body["outcome"]["lines"]
+    assert "listed skill lint in user for every harness" in body["outcome"]["lines"]
     assert body["outcome"]["counts"] == {"ok": 2}     # lint for claude and codex
     assert os.readlink(kit.claude() / "lint") == str(lo / "skills" / "lint")
     assert 'skills = ["review", "lint"]' in (lo / "loadout.toml").read_text()
@@ -1005,6 +1156,18 @@ def test_a_job_whose_process_is_gone_reads_interrupted(lo, monkeypatch):
 def test_an_id_that_names_no_job_is_refused(lo):
     assert get("/api/job", "job=nothing-here")[0] == 422
     assert get("/api/job", "job=..%2Fx")[0] == 422
+
+
+def test_the_components_are_the_page_the_drift_block_and_the_project_facts():
+    from moxi_loadout import module
+
+    assert set(module.COMPONENTS) == {"page", "drift", "project-facts"}
+    for name, decl in module.COMPONENTS.items():
+        assert decl["script"] == f"{name}.js"
+        assert decl["contract"] == 1
+    facts = module.COMPONENTS["project-facts"]
+    assert facts["place"] == "inline" and set(facts["attributes"]) == {"projects", "open"}
+    assert all(spec["type"] == "string" for spec in facts["attributes"].values())
 
 
 def test_the_page_states_its_group_and_order_among_the_pages():

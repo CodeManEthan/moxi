@@ -23,14 +23,21 @@ the launcher has gone, so no command typed in it writes the account's terminal r
 **Headless** (`headless`). The harness's non-interactive mode, with the brief as its
 prompt, started detached and left: a session of its own (a detached process group on
 Windows), stdin closed, its output appended to the run log `STATE/runs/<request id>.log`.
-The pid and its start time are recorded, and the launch returns at once.
+The pid and its start time are recorded, and the launch returns at once. A launch with a
+comms identity runs comms' wrapper with its headless flags instead, the brief on
+`--brief`; the detached deliverer then starts with the wrapper's pid, as for this
+terminal, to settle the bind (a name the wrapper could not take ends the row `failed`)
+and send nothing, since no first turn is owed. A deliverer that can't start ends the
+wrapper (SIGTERM), and with it the session, and the row `failed`.
 
 **A tmux slot** (`slot`; Linux, macOS and WSL2, with slots installed). A launch that names
 a slot (a number or a name) goes only there, and `check` refuses it when slots says it is
 not launchable: as taken, naming who has it, when it is occupied or held (by a hold not
 the launch's own: a replay may come with the hold on its slot), and as missing
-when slots has no such slot (a session of its name with no registry row included) or its
-session is gone. One that names none takes the lowest launchable slot or a new one. slots claims the slot and opens the window in one step (`start`), with the
+when slots has no such slot (a session of its name with no registry row included). A
+named slot whose tmux session is gone, with no hold or the launch's own, is made again
+(`create`) just before the start. One that names none takes the lowest slot with nothing
+running in it, made again when it is missing, or a new one. slots claims the slot and opens the window in one step (`start`), with the
 launch's environment on that command only; a relaunch goes back into its slot's ended run
 pane (`respawn`), which keeps the pane, and a launch with the slot's hold passes it, which
 ends with the start. slots keeps the launch's request id, session id and chain (the first
@@ -41,13 +48,35 @@ either way (the ready wait decides), or `failed` with slots' exec line. A slot t
 `check` ends the row `failed` with slots' reason, naming the holder (exit 3); slots' lock
 held too long ends it `try-again` (exit 75); any other slots error (its registry
 unreadable, tmux failing) ends it `spawn-failed` with slots' words (exit 1). Nothing
-retries. The launch then watches for the startup screens it is set to answer (`startup`),
-and sends the first turn itself before it returns. Native Windows, and an install without
-slots, are refused with a hint naming the other two targets.
+retries. Native Windows, and an install without slots, are refused with a hint naming the
+other two targets.
 
-**The sweep.** A launch's run files (its run log and its system prompt file) are kept for
-`runs.keep_days` and then removed, and a run log past `LOG_CAP` is cut from the front to
-fit, by the sweep each launch runs before it starts its session. A file whose launch is
+**How a slot launch ends.** A Claude slot launch with `startup.trust_dialog` on first marks
+its folder trusted in Claude Code's config (`seed`), just before slots starts the session,
+and records the outcome as a `trust-seed` event. Once the session runs, the launch reads it
+at two points: the startup watch, over every screen on the launcher's startup list
+(`startup`), and ready. With a ready signal (turns present, for a Claude session or Codex
+under turns' host), every slot launch waits for ready after the watch, up to
+`ready.wait_s`, whether or not it owes a first turn. Without one, nothing can confirm the
+session got past its screens: the launch ends `started` with the reason `ready-unknown`,
+and its line names the slot. A launch that owes a first turn sends it once ready, before it
+returns.
+
+What the launcher finds at those two points (a screen it won't answer,
+`screen-not-answered`; one slots could not answer, `screen-mismatch`; no ready in time,
+`no-ready`) depends on what the launch replaced. A launch that started a session where
+none was running (a fresh launch or a resume) ends `failed` with it, exit 1. A relaunch has
+already exited the session it replaces, so the new one is the seat now: the finding only
+flags it. Its row stays `started`, the finding goes on the row as a `flagged` event with its
+code and line, the launch's line says it, and `Started.finding` carries the code; a
+relaunch held on a screen sends no first turn. Neither a failure nor a flag stops the
+session: it stays in its slot for a person to attach to. A session that died during the
+watch fails every kind of launch (`exited`).
+
+**The sweep.** A launch's run files (its run log, its system prompt file and its
+settings run file) are kept for `runs.keep_days` and then removed, and a run log past
+`LOG_CAP` is cut from the front to fit, by the sweep each launch runs before it starts its
+session. A file whose launch is
 still running is left for a later sweep, since its process is still writing to it.
 """
 
@@ -56,6 +85,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -70,8 +100,9 @@ from moxi import files, proc, terminal
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import catalog, first, identity, slots, startup, store
+from . import catalog, first, identity, seed, slots, startup, store
 from .compose import Composition
+from .compose.common import SETTINGS_SUFFIX
 
 log = logging.getLogger("moxi.launcher.targets")
 
@@ -86,7 +117,7 @@ CUT_LINE = "[the launcher cut {size} bytes from the front of this log]\n"
 #: for, which the launch job reads, and deletes when it ends.
 REQUEST_FILE = ".request.json"
 #: The suffixes of a launch's run files, after its request id.
-RUN_FILES = (".log", ".prompt.md", REQUEST_FILE)
+RUN_FILES = (".log", ".prompt.md", SETTINGS_SUFFIX, REQUEST_FILE)
 #: Reasons a row ends `failed` with when a start fails outright (exit 1).
 SPAWN_FAILED = "spawn-failed"
 NO_DELIVERER = "no-deliverer"
@@ -117,7 +148,8 @@ BIND_POLL_S = 0.25
 #: those in `TRY_AGAIN_REASONS` (75).
 FAILED_ERRORS = frozenset({SPAWN_FAILED, NO_DELIVERER, first.NO_READY,
                            first.HANDOFF_UNREADABLE, first.NO_TURNS, startup.EXITED,
-                           startup.SCREEN_MISMATCH, COMMS_FAILED})
+                           startup.SCREEN_MISMATCH, startup.SCREEN_NOT_ANSWERED,
+                           COMMS_FAILED})
 TRY_AGAIN = "try-again"
 #: Reasons a failed row exits 75 with: worth trying again as it was.
 TRY_AGAIN_REASONS = frozenset({TRY_AGAIN, COMMS_OFFLINE, COMMS_NO_ANSWER})
@@ -125,6 +157,13 @@ TRY_AGAIN_REASONS = frozenset({TRY_AGAIN, COMMS_OFFLINE, COMMS_NO_ANSWER})
 #: (the row's reason then); `failed` is the third.
 STARTED = "started"
 UNCONFIRMED = "unconfirmed"
+#: The reason a slot launch ends `started` with when nothing can report its session ready.
+READY_UNKNOWN = "ready-unknown"
+#: The `events` kind of a finding that flags a relaunch instead of failing it.
+FLAGGED = "flagged"
+#: The startup watch's findings that flag a relaunch: its session is running, held on a
+#: screen. `exited` is not here: a session that died fails every launch.
+FLAGGED_AT_SCREENS = frozenset({startup.SCREEN_NOT_ANSWERED, startup.SCREEN_MISMATCH})
 
 WINDOWS = sys.platform == "win32"
 
@@ -248,8 +287,9 @@ class Launch:
 @dataclass(frozen=True)
 class Started:
     """What a target did: the state it left the row in, the reason with a `failed`, the
-    process it started, the code the launch exits with, a line for the caller, and the
-    first turn's outcome when the target sent it itself."""
+    process it started, the code the launch exits with, a line for the caller, the first
+    turn's outcome when the target sent it itself, and `finding`, the code of what flagged
+    a relaunch (`screen-not-answered`, `screen-mismatch` or `no-ready`), else None."""
 
     state: str
     exit_code: int
@@ -259,6 +299,7 @@ class Started:
     slot: str | None = None
     line: str = ""
     outcome: first.Outcome | None = None
+    finding: str | None = None
 
 
 class Target:
@@ -343,12 +384,23 @@ class Terminal(Target):
 
 
 class Headless(Target):
-    """Headless: started detached, its output in the run log, and left."""
+    """Headless: started detached, its output in the run log, and left. A launch under
+    comms' wrapper also starts the detached deliverer with the wrapper's pid, which owes
+    no first turn (the wrapper carries it on `--brief`) and settles the bind: a name the
+    wrapper could not take ends the row `failed` with comms' cause. When the deliverer
+    can't start, the wrapper gets SIGTERM, which ends its session before or after the
+    bind, and the row ends `failed`, `no-deliverer`."""
 
     name = "headless"
 
     def prepare(self, composition: Composition, env: Mapping[str, str]) -> str:
-        return find(composition.argv[0], env)
+        command = find(composition.argv[0], env)
+        if _wrapped(composition):
+            try:
+                first.deliverer_argv("-", 0)
+            except FileNotFoundError:
+                raise NoCommand("moxi", "the first turn's deliverer") from None
+        return command
 
     def start(self, launch: Launch) -> Started:
         rid = launch.request_id
@@ -361,15 +413,33 @@ class Headless(Target):
             return fail(launch.conn, rid, SPAWN_FAILED,
                            f"{launch.argv[0]} could not be started: {exc}")
         _on_started(launch.conn, rid, pid)
+        if _wrapped(launch.composition):
+            try:
+                first.start_deliverer(rid, pid=pid, env=launch.deliverer_env)
+            except OSError as exc:
+                # Nothing would watch the bind, and the row can't say whether the name
+                # was taken: end the wrapper, which ends the session before or after
+                # its bind, so nothing runs under the name while the row says failed.
+                _end_process(pid)
+                return replace(fail(
+                    launch.conn, rid, NO_DELIVERER,
+                    f"the deliverer that watches its comms bind could not be started "
+                    f"({exc}), so the headless session was ended (SIGTERM to pid {pid})"),
+                    pid=pid)
         return Started("started", exits.OK, pid=pid,
                        line=f"launch {rid} started headless, pid {pid}; its output goes "
                             f"to {output}")
 
 
+#: The harnesses whose exit status in a slot says nothing of how they ended: slots is
+#: told so at every placement, and reads their runs by its 120 s window alone.
+UNTRUSTED_STATUS = ("codex",)
+
+
 class Slot(Target):
-    """A tmux slot, through slots: the launch claims a slot and starts there, the
-    startup screens it is set to answer are answered, and the first turn is sent before
-    the launch returns."""
+    """A tmux slot, through slots: the launch claims a slot and starts there, its startup
+    screens are watched and those it is set to answer are answered, it waits for ready,
+    and the first turn is sent before the launch returns."""
 
     name = "slot"
 
@@ -408,11 +478,11 @@ class Slot(Target):
             return [SlotMissing(named, f"there is no slot {found.number} (a session of "
                                        "that name runs with no registry row)",
                                 f"moxi slots create {found.number} makes it")]
-        if found.launchable or _own_hold(found, getattr(resolved, "hold", None)):
+        if found.launchable or _own_hold(found, getattr(resolved, "hold", None)) \
+                or _own_pane(found, resolved):
             return []
-        if found.state == "missing":
-            return [SlotMissing(named, f"slot {named} is missing: its tmux session is gone",
-                                f"recreate it with moxi slots create {named}")]
+        if found.state == "missing" and found.hold is None:
+            return []  # made again at the start
         # As slots' own refusal at start: an occupied slot names its last launch, even when
         # it is held too; a held one names the hold.
         if found.state == "occupied":
@@ -422,9 +492,12 @@ class Slot(Target):
         else:
             state, holder = found.state or "not launchable", None
         by = f" by {holder}" if holder else ""
-        return [SlotTaken(named, f"slot {named} is {state}{by}",
-                          "name another slot, or leave out the slot to take the lowest "
-                          "free one", holder)]
+        hint = "name another slot, or leave out the slot to take the lowest free one"
+        if state == "held" and found.hold.holder.startswith(store.HOLDER_PREFIX):
+            # A park reservation: the slot is kept for the session parked or crashed in it.
+            hint = (f"moxi launcher restore {named} brings its session back, or moxi "
+                    f"launcher unpark {named} gives the slot up")
+        return [SlotTaken(named, f"slot {named} is {state}{by}", hint, holder)]
 
     def prepare(self, composition: Composition, env: Mapping[str, str]) -> str:
         # slots' trampoline finds the command on the child's PATH; a harness that is not
@@ -439,10 +512,16 @@ class Slot(Target):
             return fail(conn, rid, SPAWN_FAILED, "slots can't be loaded")
         named = named_slot(launch.composition.values)
         row = store.get(conn, rid)
+        relaunch = bool(row is not None and row.relaunch_of)
+        current = _settings()
+        notes = _seed(conn, rid, launch, current)
         meta = {"request_id": rid, "session_id": row.session_id if row else None,
                 "chain": launch.chain or rid}
+        # Codex ends with status 0 on SIGHUP and SIGTERM alike, so its exit status can't
+        # tell slots a clean end from a kill.
         place = dict(env=dict(launch.env), cwd=launch.cwd, label=f"launcher:{rid}",
-                     meta=meta, hold=launch.hold)
+                     meta=meta, hold=launch.hold,
+                     status_trusted=launch.composition.harness not in UNTRUSTED_STATUS)
         try:
             if launch.respawn:
                 if named is None:
@@ -450,6 +529,8 @@ class Slot(Target):
                                 "a respawn names the slot whose run pane it reuses")
                 placed = api.respawn(named, list(launch.argv), **place)
             else:
+                if named is not None:
+                    _make_again(api, named)
                 placed = api.start(named, list(launch.argv), **place, create=named is None)
         except api.Refused as refused_exc:
             holder = _refused_holder(refused_exc.reason, refused_exc.holder)
@@ -478,7 +559,12 @@ class Slot(Target):
                         + (f" (pane status {status})" if status is not None else ""))
         pid = _pane_pid(api, slot)
         ident = proc.identity(pid) if pid else None
-        reason = UNCONFIRMED if verdict == UNCONFIRMED else None
+        turns = first.turns_api(quiet=True)
+        ready = _ready(turns, launch, row, pid)
+        if verdict == UNCONFIRMED:
+            reason = UNCONFIRMED
+        else:
+            reason = READY_UNKNOWN if ready is None else None
         store.set_state(conn, rid, "started", reason=reason, leaving=("spawning",), pid=pid,
                         pid_started=ident.started if ident is not None else None, **where)
         if _wrapped(launch.composition):
@@ -493,31 +579,51 @@ class Slot(Target):
             here += (" (slots could not confirm that the command started: "
                      f"{placed.exec_line or 'no verdict'})")
 
-        turns = first.turns_api(quiet=True)
-        try:
-            enabled = startup.screens(launch.composition.harness, api)
-        except ConfigError as exc:
-            log.warning("startup screens of %s not watched: %s", rid, exc)
-            enabled = []
-        if enabled:
-            watched = startup.watch(conn, rid, slot, enabled, api=api,
-                                    ready=_ready(turns, launch, row, pid))
+        screens = _startup_list(launch.composition.harness, api, current)
+        is_ready = False
+        if screens:
+            bound = None if current is not None else _number(None, "startup.wait_s")
+            watched = startup.watch(conn, rid, slot, screens, api=api, ready=ready,
+                                    wait_s=bound, notes=notes)
             if watched.failed:
-                done = fail(conn, rid, watched.reason or startup.EXITED, watched.why,
-                            capture=watched.capture)
                 capture = f"; the screen is saved at {watched.capture}" \
                     if watched.capture else ""
+                more = {"capture": watched.capture, "screen": watched.screen,
+                        "rows": list(watched.rows) or None}
+                if relaunch and watched.reason in FLAGGED_AT_SCREENS:
+                    return _flag(conn, rid, watched.reason, watched.why + capture,
+                                 Started("started", exits.OK, reason, pid, pane_id,
+                                         str(slot), here), **more)
+                done = fail(conn, rid, watched.reason or startup.EXITED, watched.why,
+                            **more)
                 return Started(done.state, done.exit_code, done.reason, pid, pane_id,
                                str(slot), done.line + capture)
+            is_ready = watched.ended == "ready"
+
+        if ready is None:
+            if not launch.first_owed:
+                return Started("started", exits.OK, reason, pid=pid, pane_id=pane_id,
+                               slot=str(slot),
+                               line=f"{here}; nothing could confirm that the session is "
+                                    f"ready: attach to slot {slot} to see it")
+        elif not is_ready and not _came_ready(ready, _number(current, "ready.wait_s")):
+            why = ("not ready: turns never reported the session ready; a screen the "
+                   "launcher does not know may be waiting, or turns may not be running in "
+                   f"the session; attach to slot {slot}")
+            rows = _rows(api, slot, screens)
+            if relaunch:
+                return _flag(conn, rid, first.NO_READY, why,
+                             Started("started", exits.OK, reason, pid, pane_id, str(slot),
+                                     here), rows=rows)
+            done = fail(conn, rid, first.NO_READY, why, rows=rows)
+            return Started(done.state, done.exit_code, done.reason, pid, pane_id,
+                           str(slot), done.line)
 
         if not launch.first_owed:
             return Started("started", exits.OK, reason, pid=pid, pane_id=pane_id,
                            slot=str(slot), line=here)
         outcome = first.send(conn, rid, pid=pid, turns=turns)
         line = f"{here}; {outcome.line()}"
-        if outcome.outcome == "no-ready" and launch.composition.harness == "codex":
-            line += (f". Codex may be waiting on its folder-trust prompt: attach to slot "
-                     f"{slot} to answer it, or launch with trust_cwd on")
         now = store.get(conn, rid)
         return Started(now.state if now else "started", outcome.exit_code,
                        now.reason if now else outcome.reason, pid, pane_id, str(slot),
@@ -602,7 +708,7 @@ def fail(conn: sqlite3.Connection, request_id: str, reason: str, why: str,
 
 def settle_bind(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
                 status: Callable[[], int | None] | None = None,
-                where: str = "in the terminal it ran in",
+                where: str | None = None,
                 wait_s: float | None = None, poll_s: float = BIND_POLL_S,
                 clock: Callable[[], float] = time.monotonic,
                 sleep: Callable[[float], None] = time.sleep) -> Started | None:
@@ -615,7 +721,8 @@ def settle_bind(conn: sqlite3.Connection, request_id: str, *, pid: int | None = 
     the harness only after the bind: the row ends `failed` with the cause
     (`_wrapper_ended`), read from the process's exit status when `status` can give it (a
     slot's pane), else from what comms now says of the name. `where` says where comms' own
-    words are to read.
+    words are to read: by default the terminal it ran in, or for a headless launch its
+    run log.
 
     The wait lasts `wait_s`, by default `bind_wait()` of comms' API, which outlasts every
     wrapper's own wait. When it runs out with the process alive, what that process is
@@ -632,6 +739,9 @@ def settle_bind(conn: sqlite3.Connection, request_id: str, *, pid: int | None = 
     row = store.get(conn, request_id)
     if row is None or not row.identity:
         return None
+    if where is None:
+        where = ("in its run log" if row.target == "headless"
+                 else "in the terminal it ran in")
     pid = row.pid if pid is None else pid
     comms = _comms()
     if pid is None:
@@ -707,7 +817,8 @@ def _comms_words(row: store.LaunchRow, state: Any) -> str:
     return identity.words(
         getattr(state, "qualified", None) or identity.shown(row.identity, row.scope),
         state.state, str(state.holder) if getattr(state, "holder", None) else None,
-        module=getattr(state, "module", None), reason=getattr(state, "reason", None))
+        module=getattr(state, "module", None), reason=getattr(state, "reason", None),
+        registered=bool(getattr(state, "registered", False)))
 
 
 def _ran_out(conn: sqlite3.Connection, row: store.LaunchRow, comms: Any, state: Any,
@@ -783,9 +894,27 @@ def _dead_status(api: Any, slot: Any, placed: Any) -> int | None:
 
 def _own_hold(found: Any, hold: str | None) -> bool:
     """Whether a slot takes a launch only because the hold on it is the launch's own: it
-    is free or ended, and held by `hold`."""
-    return bool(hold) and found.state in ("free", "ended") and found.hold is not None \
-        and found.hold.holder == hold
+    is free, ended or missing (made again at the start), and held by `hold`."""
+    return bool(hold) and found.state in ("free", "ended", "missing") \
+        and found.hold is not None and found.hold.holder == hold
+
+
+def _make_again(api: Any, named: int | str) -> None:
+    """Make the named slot's tmux session again when it is gone; its registry row, with
+    its hold and last launch, stays. slots' refusal (a session of that name with no row)
+    is raised for the start to fail with."""
+    found = api.show(named)
+    if found is not None and found.created is not None and found.state == "missing":
+        api.create([found.number])
+
+
+def _own_pane(found: Any, resolved: Any) -> bool:
+    """Whether a slot is occupied only by the session a relaunch's check replaces: its
+    run pane is the replaced launch's, and any hold on it is the relaunch's own."""
+    pane = getattr(resolved, "replacing_pane", None)
+    if not pane or found.state != "occupied" or found.pane_id != pane:
+        return False
+    return found.hold is None or found.hold.holder == getattr(resolved, "hold", None)
 
 
 def named_slot(values: Mapping[str, object]) -> int | str | None:
@@ -866,6 +995,97 @@ def _ready(turns: Any, launch: Launch, row: store.LaunchRow | None,
             return None
         where = {"session_id": row.session_id}
     return lambda timeout: turns.wait_ready(**where, timeout_s=timeout)
+
+
+def _settings() -> Any | None:
+    """The launcher's settings, or None when they can't be read (logged)."""
+    from . import settings
+
+    try:
+        return settings.current()
+    except ConfigError as exc:
+        log.warning("the launcher's settings can't be read: %s", exc)
+        return None
+
+
+def _number(current: Any | None, key: str) -> float:
+    """A wait from the settings, or its schema default when they can't be read."""
+    if current is not None:
+        return float(current[key])
+    from . import settings
+
+    return float(settings.schema().keys[key].default)
+
+
+def _startup_list(harness: str, api: Any, current: Any | None) -> list[startup.Listed]:
+    """The startup list of a slot launch of `harness`; with the settings unreadable, every
+    screen on it unanswered."""
+    if current is None:
+        current = {key: False for key, _ in startup.SCREENS.get(harness, ())
+                   if key is not None}
+    return startup.listed(harness, api, current)
+
+
+def _seed(conn: sqlite3.Connection, request_id: str, launch: Launch,
+          current: Any | None) -> dict[str, dict[str, Any]]:
+    """Seed a Claude launch's folder trust when `startup.trust_dialog` is on, recording a
+    `trust-seed` event, and give the notes the startup watch adds to each screen's events:
+    the folder and file the trust screen is about (and the seed's outcome), and the
+    settings file Claude Code writes after the bypass warning is answered."""
+    if launch.composition.harness != "claude":
+        return {}
+    notes: dict[str, dict[str, Any]] = {
+        "CLAUDE_BYPASS_WARNING": {"file": str(seed.settings_file(launch.env))}}
+    if current is None or not current["startup.trust_dialog"]:
+        notes["CLAUDE_TRUST_DIR"] = {"folder": str(seed.trust_root(launch.cwd)),
+                                     "file": str(seed.config_file(launch.env))}
+        return notes
+    seeded = seed.seed(launch.cwd, launch.env)
+    store.add_event(conn, seed.EVENT, seeded.detail(), request_id=request_id)
+    trust = {"folder": seeded.root_dir, "file": seeded.file, "seed": seeded.outcome}
+    if seeded.written:
+        trust["seed_missed"] = True
+    notes["CLAUDE_TRUST_DIR"] = trust
+    return notes
+
+
+def _came_ready(ready: Callable[[float], Any], wait_s: float) -> bool:
+    """Whether the session says it is ready within `wait_s`."""
+    try:
+        return bool(ready(wait_s))
+    except Exception:  # noqa: BLE001  (not ready in time, or turns can't say)
+        return False
+
+
+def _rows(api: Any, slot: Any, screens: list[startup.Listed]) -> list[str] | None:
+    """The rows one more read of the pane shows, for a launch whose session is not ready.
+    slots reads a pane only against screens, so a harness with none on the startup list
+    gets none."""
+    if not screens:
+        return None
+    try:
+        seen = api.read_screen(slot, screens=[entry.screen for entry in screens])
+    except api.SlotsError:
+        return None
+    return list(seen.rows or ()) or None
+
+
+def _flag(conn: sqlite3.Connection, request_id: str, code: str, why: str,
+          started: Started, **more: Any) -> Started:
+    """Flag a relaunch with a finding: a `flagged` event with its code and line, the row
+    left as it is, and the line saying it."""
+    detail = {"code": code, "line": why, **{k: v for k, v in more.items() if v is not None}}
+    store.add_event(conn, FLAGGED, detail, request_id=request_id)
+    return replace(started, line=f"{started.line}; flagged {code}: {why}", finding=code)
+
+
+def _end_process(pid: int) -> None:
+    """Send SIGTERM to `pid`, a process this launch has just started; one already gone is
+    left."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
 
 
 def _start_deliverer(launch: Launch, pid: int) -> Started | None:

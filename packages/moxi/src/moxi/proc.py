@@ -7,6 +7,8 @@
 - `spawn` starts a long-lived child that cannot outlive its parent: it holds a lifeline,
   a pipe the parent keeps open, and the child ends when the parent goes. With
   `detached=True` it starts a child that is meant to outlive it, logging to a file.
+- `exec_env` gives a process about to exec into a program the same `"fd"` lifeline,
+  for a parent that becomes its child rather than spawning one.
 - `lifeline` is what a Moxi child started with `lifeline="fd"` (or a plain stdin
   lifeline) calls to stop when its parent goes, and `lifeline_kind` tells such a child
   which lifeline it holds, without reading stdin.
@@ -39,8 +41,8 @@ _WINDOWS = sys.platform == "win32"
 #: the read end of the pipe `lifeline="fd"` passes, a file descriptor on POSIX and a
 #: handle on Windows. Only this module reads it; a child asks `lifeline_kind()`.
 LIFELINE_ENV = "MOXI_LIFELINE_FD"
-#: How long a timed-out `run` waits between SIGTERM and SIGKILL (POSIX), and the
-#: watchdog between the two when a lifeline closes.
+#: How long a timed-out `run` waits between its first signal and SIGKILL (POSIX) unless
+#: told otherwise, and the watchdog between the two when a lifeline closes.
 KILL_GRACE = 2.0
 #: How long `lifeline`'s default stop waits after interrupting the main thread before it
 #: ends the process.
@@ -60,8 +62,9 @@ Argv = Sequence[str | os.PathLike]
 
 def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         env: Mapping[str, str] | None = None, cwd: str | os.PathLike | None = None,
-        capture: bool = True,
-        output: str | os.PathLike | None = None) -> subprocess.CompletedProcess:
+        capture: bool = True, output: str | os.PathLike | None = None,
+        first_signal: str = "SIGTERM",
+        grace_s: float | None = None) -> subprocess.CompletedProcess:
     """Run `argv` to its end, or kill everything it started once `timeout_s` seconds pass.
 
     stdin is closed (`/dev/null`), or a pipe fed `stdin_data` and then closed. With `capture`
@@ -80,6 +83,8 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     POSIX: the child starts in a new session, so it and everything it starts form one
     process group; on timeout the group gets SIGTERM and, two seconds later, SIGKILL
     for any member still running, whether or not the first child has ended by then.
+    `first_signal` names another signal to send first (`"SIGINT"`, which test runners
+    stop cleanly on), and `grace_s` another wait than `KILL_GRACE` before the SIGKILL.
     Windows: the child starts in a new process group and is put in a Job Object as soon
     as it starts; on timeout the job is terminated, which ends the whole tree.
 
@@ -112,7 +117,7 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         try:
             out, err = proc.communicate(stdin_data, timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            out, err = _end_tree(proc, job)
+            out, err = _end_tree(proc, job, first_signal=first_signal, grace_s=grace_s)
             raise subprocess.TimeoutExpired(proc.args, timeout_s, output=out,
                                             stderr=err) from None
     except BaseException:
@@ -138,11 +143,12 @@ def _output_file(output: str | os.PathLike) -> int:
                    0o600)
 
 
-def _end_tree(proc: subprocess.Popen, job) -> tuple:
+def _end_tree(proc: subprocess.Popen, job, *, first_signal: str = "SIGTERM",
+              grace_s: float | None = None) -> tuple:
     """Kill a timed-out child's whole tree and collect what it wrote.
 
-    POSIX: SIGTERM to the group, then up to `KILL_GRACE` seconds for the group to empty,
-    then SIGKILL to whatever of it is left. The first child may end and close its pipes
+    POSIX: `first_signal` to the group, then up to `grace_s` seconds for the group to
+    empty (`KILL_GRACE` when None), then SIGKILL to whatever of it is left. The first child may end and close its pipes
     well before then while another member, one that ignores SIGTERM and holds no pipe,
     keeps running; the group, not the first child, decides when the grace is over.
     """
@@ -151,10 +157,11 @@ def _end_tree(proc: subprocess.Popen, job) -> tuple:
         return _drain(proc)
     import time
 
-    _signal_group(proc.pid, _sig("SIGTERM"))
-    deadline = time.monotonic() + KILL_GRACE
+    grace_s = KILL_GRACE if grace_s is None else grace_s
+    _signal_group(proc.pid, _sig(first_signal))
+    deadline = time.monotonic() + grace_s
     try:
-        out, err = proc.communicate(timeout=KILL_GRACE)
+        out, err = proc.communicate(timeout=grace_s)
     except subprocess.TimeoutExpired:
         _signal_group(proc.pid, _sig("SIGKILL"))
         return _drain(proc)
@@ -311,6 +318,28 @@ def _spawn_fd(argv: Argv, *, env, cwd, stdout, stderr) -> subprocess.Popen:
         os.close(read_end)
     proc.lifeline = open(write_end, "wb", buffering=0)
     return proc
+
+
+def exec_env(lifeline_fd: int, env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment for a program this process is about to exec into, holding a
+    lifeline: the `spawn(..., lifeline="fd")` contract for a parent that becomes its
+    child rather than starting one. POSIX only.
+
+    `lifeline_fd` is the read end of a pipe whose write end another process holds (one
+    this process forked before the exec, say). It is made inheritable, so it survives the
+    exec, and named in `MOXI_LIFELINE_FD`; the program calls `moxi.proc.lifeline()` and
+    stops when the holder closes the write end or dies. Close every other copy of the
+    write end in this process first, or the program holds its own lifeline open.
+
+    `env` is the program's whole environment, used as given (None: this process's) and
+    left unchanged, with `MOXI_LIFELINE_FD` set and the start mark added when it lacks
+    one, as `spawn` sets them. Pass the result to `os.execve`. On Windows, where an exec
+    starts a new process, it raises `OSError`.
+    """
+    if _WINDOWS:
+        raise OSError("exec_env is POSIX only: an exec on Windows starts a new process")
+    os.set_inheritable(lifeline_fd, True)
+    return _lifeline_env(env, str(lifeline_fd))
 
 
 def _spawn_watched(argv: Argv, *, env, cwd, stdout, stderr) -> subprocess.Popen:
@@ -1148,5 +1177,5 @@ def _pairs(entries) -> dict[str, str]:
     return env
 
 
-__all__ = ["LIFELINE_ENV", "CODES_KEPT", "ProcId", "run", "spawn", "lifeline",
+__all__ = ["LIFELINE_ENV", "CODES_KEPT", "ProcId", "run", "spawn", "exec_env", "lifeline",
            "lifeline_kind", "identity", "alive", "process_env", "cmdline", "status", "parent"]

@@ -137,7 +137,7 @@ const iso = (hhmm) => `2026-11-12T${hhmm}:00Z`;
 const entry = (identity, fields = {}) => ({
   request_id: `r-${identity}`, harness: "claude", session_id: `s-${identity}`, name: "planner's session", identity,
   where: { target: "slot", slot: "3", project_key: "atlas-api", folder: "atlas-api" }, started_at: iso("12:00"),
-  cache: { state: "warm", until: iso("20:04"), estimated: false }, waits: null, covered: false, coverable: null,
+  model: null, effort: null, cache: { state: "warm", until: iso("20:04"), estimated: false }, waits: null, covered: false, coverable: null,
   activity: null, ...fields,
 });
 const join = (r, entries) => joinRunning({ state: "up", detail: null, count: entries.length, sessions: entries }, r.rows, when);
@@ -149,10 +149,37 @@ test("with launcher: Session leads, linked to its transcript with sessions; laun
   assert.deepEqual(got.before, [
     { key: "session", label: "Session", value: "planner's session · claude", tail: null,
       link: { kind: "sessions", route: "claude/s-planner" } },
-    { key: "cache", label: "Cache", value: "warm until 20:04", tail: "kept warm while 1 agent works", link: { kind: "cache" } },
+    { key: "cache", label: "Cache", value: "warm until 20:04", tail: "kept warm while 1 agent works",
+      link: { kind: "cache" } },
   ]);
   // Without sessions: no link.
   assert.equal(opened(r, mail(), "planner", { hasSessions: false }, launched).before[0].link, null);
+});
+
+test("with launcher: a warm Cache line ends in the next keep-alive, a time or due; none where launcher gives none", () => {
+  const r = roster([bound("planner", { cache: { kind: "warm", until: at("19:50") } })]);
+  const covered = { waits: { kind: "agents", count: 1 }, covered: true };
+  const line = (fields, now = NOW) =>
+    opened(r, mail(), "planner", { now }, join(r, [entry("planner", { ...covered, ...fields })])).before[1];
+  assert.deepEqual(line({ next_keep_alive_at: iso("19:49") }),
+                   { key: "cache", label: "Cache", value: "warm until 20:04",
+                     tail: "kept warm while 1 agent works, next keep-alive 19:49", link: { kind: "cache" } });
+  // a time already come, and the same time once the clock passes it: due
+  assert.equal(line({ next_keep_alive_at: iso("19:02") }).tail, "kept warm while 1 agent works, next keep-alive due");
+  assert.equal(line({ next_keep_alive_at: iso("19:49") }, at("19:49")).tail,
+               "kept warm while 1 agent works, next keep-alive due");
+  // null and missing: the line as before
+  assert.equal(line({ next_keep_alive_at: null }).tail, "kept warm while 1 agent works");
+  assert.equal(line({}).tail, "kept warm while 1 agent works");
+  // a time on a session launcher does not word as covered still says it, alone
+  const plain = join(r, [entry("planner", { next_keep_alive_at: iso("19:49") })]);
+  assert.equal(opened(r, mail(), "planner", {}, plain).before[1].tail, "next keep-alive 19:49");
+  // a cold cache keeps its own tail
+  const cold = join(r, [entry("planner", { ...covered, cache: { state: "cold", until: iso("18:40"), estimated: false },
+                                           next_keep_alive_at: iso("18:25") })]);
+  assert.equal(opened(r, mail(), "planner", {}, cold).before[1].tail, COLD_TAIL);
+  // no launcher: comms' own line, with nothing of it
+  assert.equal(opened(r, mail(), "planner").before[0].tail, null);
 });
 
 test("with launcher: an estimated time says est.; a cold one since when; no cache read keeps comms'", () => {
@@ -167,7 +194,56 @@ test("with launcher: an estimated time says est.; a cold one since when; no cach
                    [["session", "planner's session · claude"], ["cache", "cold since 18:35"]]);
 });
 
+test("with launcher: the Session line names the model and effort it was started with, where it gives them", () => {
+  const r = roster([bound("planner")]);
+  const session = (fields) => opened(r, mail(), "planner", {}, join(r, [entry("planner", fields)])).before[0].value;
+  assert.equal(session({ model: "opus", effort: "high" }), "planner's session · claude · opus · high");
+  assert.equal(session({ model: "opus" }), "planner's session · claude · opus");
+  assert.equal(session({ effort: "xhigh" }), "planner's session · claude · xhigh");
+  assert.equal(session({}), "planner's session · claude");
+  // A launch that joins no row draws nothing of its own.
+  const other = join(r, [entry("reviewer", { model: "opus", effort: "high" })]);
+  assert.deepEqual(opened(r, mail(), "planner", {}, other).before, []);
+});
+
 test("without launcher: no Session line", () => {
   const r = roster([bound("planner")]);
   assert.deepEqual(opened(r, mail(), "planner", { hasSessions: true }).before, []);
+});
+
+test("without launcher, sessions' Session line: its words, linked to its transcript", () => {
+  const r = roster([bound("reviewer")]);
+  const session = { value: "reviewer · started today 15:50 · claude", route: "claude/s-reviewer" };
+  assert.deepEqual(opened(r, mail(), "reviewer", { hasSessions: true, session }).before, [
+    { key: "session", label: "Session", value: "reviewer · started today 15:50 · claude", tail: null,
+      link: { kind: "sessions", route: "claude/s-reviewer" } },
+  ]);
+  // Nothing from sessions: no line.
+  assert.deepEqual(opened(r, mail(), "reviewer", { hasSessions: true, session: null }).before, []);
+});
+
+test("while a read that can bring the Session line is out, the line holds its place reading", () => {
+  const r = roster([bound("reviewer")]);
+  assert.deepEqual(opened(r, mail(), "reviewer", { hasSessions: true, session: null, sessionOut: true }).before, [
+    { key: "session", label: "Session", value: READING, tail: null, link: null },
+  ]);
+  // Its words, once they come, take the same place.
+  const session = { value: "reviewer · started today 15:50 · claude", route: "claude/s-reviewer" };
+  assert.deepEqual(opened(r, mail(), "reviewer", { hasSessions: true, session, sessionOut: false }).before
+    .map((line) => line.value), ["reviewer · started today 15:50 · claude"]);
+  // An unbound address has no session to read.
+  const idle = roster([row("docs-writer")], [{ qualified: "docs-writer", count: 1, since: at("17:40") }]);
+  assert.deepEqual(opened(idle, mail(), "docs-writer", { hasSessions: true, session: null, sessionOut: true }).before
+    .filter((line) => line.key === "session"), []);
+});
+
+test("launcher's Session line wins over sessions'; an unbound address takes neither", () => {
+  const r = roster([bound("planner")]);
+  const launched = join(r, [entry("planner")]);
+  const session = { value: "atlas-api · started today 12:45 · claude", route: "claude/s-planner" };
+  const got = opened(r, mail(), "planner", { hasSessions: true, session }, launched);
+  assert.deepEqual(got.before.filter((line) => line.key === "session").map((line) => line.value),
+                   ["planner's session · claude"]);
+  const idle = roster([row("docs-writer")], [{ qualified: "docs-writer", count: 1, since: at("17:40") }]);
+  assert.deepEqual(opened(idle, mail(), "docs-writer", { hasSessions: true, session }).before, []);
 });

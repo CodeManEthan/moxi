@@ -9,15 +9,20 @@ package that names the plugin is fenced.
 
 The fence, around every test (the autouse fixture `fence`):
 
-- The environment. Emptied to `PATH`, the locale (`LANG`, `LANGUAGE`, `LC_*`) and the
+- The environment. Emptied to `PATH`, the locale (`LANG`, `LANGUAGE`, `LC_*`), the
   variables pytest and xdist set for themselves (`PYTEST_CURRENT_TEST`, `PYTEST_VERSION`,
-  `PYTEST_XDIST_WORKER`, `PYTEST_XDIST_WORKER_COUNT`, `PYTEST_XDIST_TESTRUNUID`). Then
+  `PYTEST_XDIST_WORKER`, `PYTEST_XDIST_WORKER_COUNT`, `PYTEST_XDIST_TESTRUNUID`) and
+  `MOXI_TEST_REAL_SUPERVISOR`, which opts a run into the system's real supervisor: a
+  test sees it at call time as pytest started with it, and doesn't when it was unset. Then
   every harness home a package reads is pointed into the test's tmp: `HOME` and the XDG
   homes under `tmp_path / "home"`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` inside it, and
   `XDG_RUNTIME_DIR` and each installed module's `MOXI_<MODULE>_HOME` in a short
-  per-test directory (see `short_dir`), so a socket under them keeps a short path.
+  per-test directory (see `short_dir`), so a socket under them keeps a short path (on
+  Windows the module homes are in the test's profile instead; see below).
   `TMPDIR`, and `tempfile`'s own default with it, point into that short directory too,
   so a temp file the test or a child makes lands in the test's tmp and goes with it.
+  `MOXI_TEST_FENCED` holds the same directory: a pytest run that starts with it in its
+  environment is nested in this test (Temp files, below).
   OpenCode reads its homes through `XDG_*`; its content variables (`OPENCODE_*`) are
   cleared with the rest. A package that starts reading another home adds it to
   `HARNESS_HOMES`.
@@ -26,9 +31,15 @@ The fence, around every test (the autouse fixture `fence`):
   are that home split at its drive, `LOCALAPPDATA` and `APPDATA` are under it, and so
   is each per-user folder platformdirs reads through a `WIN_PD_OVERRIDE_*` variable
   (without one it asks Windows for the real folder, whatever `APPDATA` says); see
-  `WINDOWS_HOMES`. `TEMP` and `TMP` point where `TMPDIR` does. The system's own
-  variables a process needs (`SYSTEMROOT`, `PATHEXT`, `COMSPEC` and the rest of
-  `WINDOWS_KEPT_ENV`) are kept. Off Windows none of these is set or kept.
+  `WINDOWS_HOMES`. Each module's `MOXI_<MODULE>_HOME` is `moxi\\<module>` under the
+  test's `LOCALAPPDATA`, so whatever a module keeps only inside the user's profile (comms'
+  token store) is inside the test's own. Every directory the fence gives is spelled in
+  its long form, its real path: the runner's `TEMP` may be spelled with an 8.3 short name
+  (`C:\\Users\\RUNNER~1\\...`, noqa: MX6 -- GitHub's Windows runner profile), and a
+  test compares the fence's directories with paths Windows hands back resolved. `TEMP`
+  and `TMP` point where `TMPDIR` does. The system's own variables a process needs
+  (`SYSTEMROOT`, `PATHEXT`, `COMSPEC` and the rest of `WINDOWS_KEPT_ENV`) are kept.
+  Off Windows none of these is set or kept.
   `MOXI_ANCHOR_HOME` stands in for the account's own folder, which the core reads from
   the user database or the shell and no other variable moves: it is the test's home (on
   Windows the test's `LOCALAPPDATA`), so the core's anchor, and the record of the
@@ -91,6 +102,32 @@ is there). It
 also sets `UV_PYTHON_DOWNLOADS=never`, so a child finds the Pythons already installed
 and never adds one to the real directory. The test's own process stays fenced.
 
+Temp files. `MOXI_TEST_TEMP` (`disk`, the default, or `ram`) decides where a run keeps
+pytest's temp root and its short directories (`moxi_dev.temp` holds the rules: on
+Linux `/var/tmp` or `/dev/shm`; macOS and Windows keep the system's own, and `ram` there
+runs as `disk` and says so). Only the controlling process of a top-level run chooses,
+at its configure, after a sweep of what earlier runs left (`moxi_dev.temp.sweep`). It
+puts its root in `PYTEST_DEBUG_TEMPROOT` for pytest and hands the whole choice to each
+xdist worker through `workerinput`, so a worker never reads the setting, and the
+`--basetemp` xdist gives it never counts as one given to the run. A `--basetemp` given
+to the controller leaves the run to pytest: no root is set, nothing of pytest's is
+removed and nothing is swept. A run is nested when a fence is active in its process
+(pytester's in-process run) or its environment carries `MOXI_TEST_FENCED` (a child a
+fenced test started): it chooses nothing, records nothing, sweeps nothing and puts its
+short directories in the outer test's short directory. pytest's header gets one
+`moxi-dev temp:` line saying where the temp is and why, and one more for what a sweep
+removed. The durations file gets the choice as its `temp` entry.
+
+Each process of a run that isn't nested makes one short process dir at its configure,
+`mx-` and 6 characters under the short root, with its owner record beside it (see
+`moxi_dev.temp`), and removes it at its end, the record last. Outside a fence
+`short_root()` names it, so each test's short directory, and every `short_dir` a wider
+fixture makes, is made inside it. When the root is in memory, a test's `tmp_path` is
+removed once its teardown ends unless a phase of the test failed, and the controller
+removes the whole basetemp at the run's end, failed tests' files and browser traces
+with it; the basetemp and each worker's are recorded so a later sweep can remove them
+if the run is killed. On disk pytest's own retention stands.
+
 Symlinks: Windows lets an account make one only with the symlink privilege or with
 Developer Mode on. `can_symlink()` tries a real one once per process and keeps the
 answer; a test that needs one asks for the `needs_symlinks` fixture, or calls
@@ -114,12 +151,15 @@ starts with, else it is skipped.
 
 Timed tests. A test that asserts a wall-clock budget (a median under so many
 milliseconds, an import under its share of a hook's ceiling) is marked `timed`, whatever
-its tier. Beside other tests on a loaded machine such a test measures the machine, so
-`moxi-dev check` never runs one beside another: its parallel pass holds the timed tests
-back and a serial pass afterwards runs them alone. A test whose bound only tells a
+its tier. On a loaded machine such a test measures the machine, so `moxi-dev check`
+runs no timed test: it holds every one back, and `moxi-dev timed` runs them on their
+own. A test whose bound only tells a
 deadline or timeout that fired from one that never did (a 0.3 s timeout that must return
-in under 0.9 s) is not timed. A plain `pytest`, with neither of the values below, runs a
-timed test where it falls, like any other.
+in under 0.9 s) splits in two. The land-check test carries no `timed`, keeps every
+behaviour assertion, and holds five times the bound with no factor, so a guard that never
+fired fails it and load alone doesn't. Its twin, named `<test>_in_time`, carries `timed`
+and holds the bound times `timed_slack()`. A plain `pytest`, with neither of the values
+below, runs a timed test where it falls, like any other.
 
 `MOXI_TEST_TIMED_SLACK=<factor>`, read once from the environment pytest starts with, is
 how much slower than the machine that set the budgets this one may be: a finite number
@@ -128,7 +168,44 @@ test too. In a `timed` test, every upper bound on a wall-clock measurement of th
 itself (an elapsed time, a per-call cost, a median, a percentile) is multiplied by
 `timed_slack()`. Lower bounds (a wait that must have happened), ratios between two
 measurements of the same run and counts are left alone: a slower machine slows both
-sides of a ratio. A test marked `timed` follows this rule whenever it is marked.
+sides of a ratio. A test marked `timed` follows this rule whenever it is marked. A
+scheduled run of `moxi-dev timed` measures at its machine's set factor: its tick sets the
+variable to the factor `moxi-dev timed schedule --slack` set on that machine, 1 by default.
+
+The idle gate. `MOXI_TEST_IDLE=<line>@<deadline>`, read from the environment pytest
+starts with, gates every `timed` test the run runs: `<line>` is how much other work, in
+CPUs, may run on the machine while a test measures (a number above 0), and `<deadline>`
+is the run's last moment to wait for that, in Unix seconds. `moxi-dev timed` sets it;
+unset, nothing is gated. Before a timed test's call phase (its fixtures already built)
+the kit samples the gauge for `GATE_SAMPLE_S` (0.5 s). Under the line, the test runs.
+Over it, the kit samples again every `GATE_RESAMPLE_S` (10 s) while the next sample would
+start by the deadline; if none reads under the line, the test is "not measured" and
+doesn't run. The deadline bounds only the waiting: a test past it still takes its one
+sample, and never waits for another, so one deadline shared by every session of a run
+spends its wait once. A test that starts within `GATE_CHAIN_S` (1 s) of the previous
+timed test's end, when that test's window read under the line, takes no sample: its
+window begins where that one ended. After the call phase the kit reads the gauge again.
+A test's window runs from the start of the gate's last sample to the end of its call
+phase, and a test whose window read at or over the line is "not measured" whatever it
+read, a pass or a failure alike. Each timed test ends `passed`, `failed`, `not measured`
+or `skipped` (its own skip, as pytest says). pytest reports "not measured" as a skip whose
+reason starts `not measured:` and names the other work, the line and the wait; a failure
+it voided keeps its text in `durations.json`, not among pytest's failures.
+
+The gauge (`Gauge`). On Linux it reads the first line of `/proc/stat`, every CPU's time
+in clock ticks (user, nice, system, irq, softirq and steal are busy; idle and iowait are
+not), and this process's CPU time with its reaped children's, from `os.times`. Other
+work over an interval is the busy ticks' rise less this process's CPU time in ticks,
+divided by the interval's ticks per CPU. Where there is no `/proc/stat` (macOS) it falls
+back to the one-minute load average, read when the gate samples and after the call, the
+higher judged against the line in the load average's own units; it can miss a burst
+shorter than about 20 s. Where neither exists (Windows) there is no gauge, and every timed
+test the gate meets is "not measured: no gauge on this system".
+
+A timed test reports what it measured through the `timed_reading` fixture, called once:
+`timed_reading(value, budget, unit)`, with `clock="child"` when a child process measured
+itself and the test read what it printed. A test that doesn't call it still records its
+outcome.
 
 Selection. Five variables, read from the environment pytest starts with, change what
 runs; `moxi-dev check` sets them for each suite, and a contributor may set them by hand:
@@ -160,10 +237,30 @@ A test put back gets the marker `lifted`, and the run's `-m` expression becomes
 Durations. Each run writes `durations.json`: every test's seconds by phase (`setup`,
 `call`, `teardown`), its outcome and, for a test this run put back, `lifted` with its
 tiers, from the reports the main process sees (under xdist, the controller's), and,
-under `MOXI_TEST_TIMED=hold`, the `held` tests' ids. It goes to the path in
+under `MOXI_TEST_TIMED=hold`, the `held` tests' ids. Under the idle gate each timed test
+has a `timed` entry: `outcome`, `clock` (`wall` or `child`), `gauge` (`stat`, `loadavg`
+or `none`), `other` (other work over its window, or at the gate's last sample when it
+never ran), `line`, `reading`, `budget` and `unit` (from `timed_reading`, else null),
+`failure` (a failure's text, kept when the gate voided it) and `waited_s`; and the file
+has a `gate` entry: the gauge, the line, the deadline, the gate's first sample and the
+seconds it waited in all. It goes to the path in
 `MOXI_TEST_DURATIONS`, else to
 `moxi-dev/durations.json` in pytest's cache directory; with neither (the cache plugin
 off) nothing is written.
+
+Stacks. With `MOXI_TEST_STACKS=<dir>` and `MOXI_TEST_STACKS_AT=<time>` (seconds since
+the epoch) in the environment pytest starts with, each process of the run (under xdist
+the controller and every worker) that is still running at that time writes every
+thread's stack (`faulthandler`) to `<dir>/<worker or main>-<pid>.txt`, whatever ran
+before in it. pytest's own faulthandler plugin cancels the one timer a process has on
+each failed or errored test and on entering pdb, so the kit arms it again after those
+and after each test; while a test runs under pytest's per-test faulthandler timeout that
+setting holds the timer. Each process opens its file at the start, so one that ended in
+time leaves it empty. `moxi-dev check` sets both for each package's run, shortly before
+its bound (`arm_stacks`). It also sets `MOXI_TEST_PARENT_PID` to its own pid: the run's
+first process watches that process (`watch_parent`) and, once it has ended by any death
+(a SIGKILL, a TerminateProcess), ends every process under it, SIGTERM and then SIGKILL,
+then on Linux and macOS its own process group, then itself.
 
 A seam with two implementations: `Seam` parametrizes a fixture over every
 implementation for the contract suites and gives the rest the default one.
@@ -173,12 +270,14 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import faulthandler
 import functools
 import ipaddress
 import json
 import math
 import ntpath
 import os
+import random
 import re
 import shutil
 import socket
@@ -187,17 +286,27 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from enum import Enum
 from pathlib import Path, PurePath
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from moxi.paths import ANCHOR_HOME_ENV
 
+from moxi_dev import temp
+from moxi_dev.temp import FENCED_ENV as FENCED_ENV
+from moxi_dev.temp import TEMP_ENV as TEMP_ENV
+
 #: How often a served server looks for its shutdown request, in seconds.
 SHUTDOWN_POLL = 0.05
+
+#: Seconds a test's positive wait on a process may take before it fails: a process starts,
+#: a binding appears, a row shows, a stream opens, a server is gone. It bounds a wait for
+#: what must happen, so it is long: a passing wait returns as soon as its state holds. A
+#: wait that checks something does not happen keeps its own short bound.
+PROC_WAIT_S = 20.0
 
 #: The tiers a package's `addopts` deselects, so a plain `pytest` runs units and seams.
 TIERS = ("browser", "slow", "build", "live")
@@ -214,8 +323,8 @@ MARKERS = {
     "touches(*globs)": "the repository paths whose change puts this test back in "
                        "moxi-dev check",
     "finding(tag)": "the finding this test holds",
-    "timed": "asserts a wall-clock budget; moxi-dev check runs it alone, in a serial "
-             "pass after the parallel one",
+    "timed": "asserts a wall-clock budget; moxi-dev check holds it back, and "
+             "moxi-dev timed runs it",
     "honest_fsync": "os.fsync is the real one in this test",
     "honest_ports": "the unit plan's listener check makes its real TCP connect in this "
                     "test",
@@ -238,8 +347,21 @@ TIMED_MODES = ("hold", "only")
 #: A factor of at least 1 for every upper bound of a `timed` test (module doc, Timed
 #: tests).
 TIMED_SLACK_ENV = "MOXI_TEST_TIMED_SLACK"
+#: The descriptor, open on the run lock, that a scheduled tick hands the `moxi-dev timed`
+#: run it starts, which the run locks again in place of opening its own (`moxi_dev.timed`).
+TIMED_LOCK_FD_ENV = "MOXI_TEST_TIMED_LOCK_FD"
 #: Tiers this run never puts back, comma-separated (module doc, Selection).
 LEAVE_OUT_ENV = "MOXI_TEST_LEAVE_OUT"
+#: The directory each process of a run writes its stacks to (module doc, Stacks).
+STACKS_ENV = "MOXI_TEST_STACKS"
+#: When, in seconds since the epoch, the processes write them (module doc, Stacks).
+STACKS_AT_ENV = "MOXI_TEST_STACKS_AT"
+#: The pid of the process whose end ends the run (module doc, Stacks).
+PARENT_PID_ENV = "MOXI_TEST_PARENT_PID"
+#: How often a run watching its parent looks whether it is still running.
+PARENT_POLL_S = 1.0
+#: How long the run's processes get after SIGTERM when its parent is gone, before SIGKILL.
+PARENT_GRACE_S = 2.0
 
 #: The marker of a test that asserts a wall-clock budget (module doc, Timed tests).
 TIMED = "timed"
@@ -270,11 +392,14 @@ HARNESS_HOMES = {
     "CODEX_HOME": ".codex",
 }
 
+#: `1`: a proof row may drive the system's real supervisor (systemd, launchd, Task
+#: Scheduler); the core's units fence refuses a real supervisor call under pytest without it.
 REAL_SUPERVISOR_ENV = "MOXI_TEST_REAL_SUPERVISOR"
 
 #: Variables carried into the fence unchanged, when set.
 KEPT_ENV = ("PATH", "LANG", "LANGUAGE", "PYTEST_CURRENT_TEST", "PYTEST_VERSION",
-            "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID")
+            "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID",
+            REAL_SUPERVISOR_ENV)
 
 #: Whether this is Windows, where the fence also moves the user's folders and keeps the
 #: system's variables; tests replace it.
@@ -307,6 +432,9 @@ WINDOWS_HOMES = {
 #: shell, and `USERNAME`, the only place `getpass.getuser` finds the user's name there.
 WINDOWS_KEPT_ENV = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "OS",
                     "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "USERNAME")
+
+#: A path of either flavour, kept as the caller's.
+_P = TypeVar("_P", bound=PurePath)
 
 #: What `uv_env` adds to the fenced environment, besides uv's two directories.
 _UV_NO_DOWNLOADS = {"UV_PYTHON_DOWNLOADS": "never"}
@@ -342,7 +470,15 @@ class Fence:
 
     def module_home(self, module: str) -> Path:
         """Where `MOXI_<MODULE>_HOME` points for `module`."""
-        return self.short / module
+        return _module_home(self.home, self.short, module)
+
+    def profile_dir(self, name: str) -> Path:
+        """A new directory `name` inside the test's own profile, its home (`USERPROFILE`
+        on Windows), for a file a module keeps only inside the user's profile there, such
+        as comms' token store. The test owns it; it goes with the test's tmp."""
+        path = self.home / name
+        path.mkdir(parents=True)
+        return path
 
 
 # --- the audit hook --------------------------------------------------------------------
@@ -605,13 +741,54 @@ def _install() -> None:
 _SESSION: dict[str, Any] = {}
 
 
-def _short_root() -> str:
+#: This process's short root outside a fence, under `"root"`: its short process dir, or
+#: in a nested run's child process the outer test's short directory.
+_SHORT: dict[str, str] = {}
+
+
+def short_root() -> str:
     """Where short directories go: inside the current test's short directory while a
-    test is fenced, else /tmp where it is a directory, else the temp dir."""
+    test is fenced, else this process's short process dir (module doc, Temp files), else
+    the system temp directory."""
     if _GUARD.active and _GUARD.short:
         return _GUARD.short
-    return "/tmp" if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK) \
-        else tempfile.gettempdir()
+    return _SHORT.get("root") or tempfile.gettempdir()
+
+
+#: The characters of a test's short directory's one-character name.
+_SHORT_NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+#: The one-character names this process's fence has still to give, in a shuffled turn.
+_SHORT_NAMES: list[str] = []
+
+
+def _make_test_short_dir(root: str) -> Path:
+    """Make the test's short directory, private, in `root`: `short_root()`, the process
+    dir, or in a nested run the outer test's short directory.
+
+    Its name is one character, so a fenced test's short path is as short as a short dir
+    `mx-` and 8 characters made straight in the root: on macOS `/tmp/mx-<6>/<1>`, 16
+    bytes, and a module's sockets under it keep within macOS's 104-byte limit. The
+    names are given in shuffled turns of 36: no name repeats within a turn, and each
+    turn is a fresh shuffle, so a name may come back as soon as the next turn starts.
+    A name that exists is always passed over, so the directory is always new. When every
+    one-character name exists, the name is `tempfile`'s own."""
+    tried: list[str] = []
+    while len(tried) < len(_SHORT_NAME_CHARS):
+        if not _SHORT_NAMES:
+            _SHORT_NAMES.extend(random.SystemRandom().sample(_SHORT_NAME_CHARS,
+                                                             len(_SHORT_NAME_CHARS)))
+        name = _SHORT_NAMES.pop()
+        if name in tried:
+            continue
+        tried.append(name)
+        path = os.path.join(root, name)
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            continue
+        return Path(path)
+    return Path(tempfile.mkdtemp(prefix="", dir=root))
 
 
 def _modules() -> list[str]:
@@ -622,8 +799,24 @@ def _modules() -> list[str]:
     return sorted(name for name in found if _MODULE_NAME.fullmatch(name))
 
 
+def _spelled_long(path: _P) -> _P:
+    """On Windows, `path` in its long form: its real path, each part spelled in full
+    (`C:\\Users\\RUNNER~1` reads `C:\\Users\\runneradmin`; noqa: MX6 -- GitHub's
+    Windows runner profile). Elsewhere `path` as it is."""
+    return type(path)(ntpath.realpath(path)) if WINDOWS else path
+
+
+def _module_home(home: _P, short: _P, module: str) -> _P:
+    """Where the fence points `MOXI_<MODULE>_HOME` for `module`: in the short directory,
+    or on Windows under the test's `LOCALAPPDATA`, inside its profile."""
+    if WINDOWS:
+        return home / WINDOWS_HOMES["LOCALAPPDATA"] / "moxi" / module
+    return short / module
+
+
 def _fenced_env(source: Mapping[str, str], home: Path, runtime: Path, short: Path,
                 modules: Iterable[str]) -> dict[str, str]:
+    home, runtime, short = (_spelled_long(path) for path in (home, runtime, short))
     env = {key: value for key, value in source.items()
            if key in KEPT_ENV or key.startswith(_KEPT_PREFIXES)
            or (WINDOWS and key.upper() in WINDOWS_KEPT_ENV)}
@@ -631,7 +824,7 @@ def _fenced_env(source: Mapping[str, str], home: Path, runtime: Path, short: Pat
         env[key] = str(home if rel == "." else home / rel)
     env["XDG_RUNTIME_DIR"] = str(runtime)
     for module in modules:
-        env[f"MOXI_{module.upper()}_HOME"] = str(short / module)
+        env[f"MOXI_{module.upper()}_HOME"] = str(_module_home(home, short, module))
     if WINDOWS:
         for key, rel in WINDOWS_HOMES.items():
             env[key] = str(home if rel == "." else home / rel)
@@ -691,10 +884,16 @@ def pytest_configure(config: pytest.Config) -> None:
         config.addinivalue_line("markers", f"{name}: {line}")
     config.addinivalue_line("markers", f"{LIFTED}: set by the kit on a tier test this "
                                        "run puts back; not for tests to use")
+    config.stash[_TEMP_RUN] = run = _TempRun.start(config)
+    config.pluginmanager.register(run, "moxi-dev-temp")
     # Per run, from the environment this pytest started with; a pytest run inside a
     # fenced test sees the fenced one, so the outer run's selection never reaches it.
     config.stash[_SELECTION] = selection(os.environ)
     config.pluginmanager.register(_TimedSplit(), "moxi-dev-timed")
+    asked = idle(os.environ)
+    if asked is not None:
+        config.stash[_GATE] = gate = _Gate(config, asked)
+        config.pluginmanager.register(gate, "moxi-dev-gate")
     if not hasattr(config, "workerinput"):          # an xdist worker reports to the main
         config.pluginmanager.register(_Durations(config), "moxi-dev-durations")
     # Read once, from the environment this process started with: a pytest run inside a
@@ -703,7 +902,132 @@ def pytest_configure(config: pytest.Config) -> None:
     _SESSION.setdefault("timed_slack", _timed_slack(os.environ))
     _SESSION.setdefault("modules", _modules())
     _SESSION.setdefault("uv", _uv_dirs(os.environ, os.path.expanduser("~")))
+    arm_stacks(os.environ)
+    if not hasattr(config, "workerinput"):
+        watch_parent(os.environ)
     _install()
+
+
+# This process's armed dump (`arm_stacks`): its open file and the time it is due.
+_STACKS: dict[str, Any] = {}
+
+
+def arm_stacks(env: Mapping[str, str]) -> Path | None:
+    """Have this process write every thread's stack at the time `env` names (module doc,
+    Stacks), into a file of its own; the file, or None when `env` names no directory or
+    time, the time has passed, the file can't be made, or this process is already armed."""
+    where = env.get(STACKS_ENV, "").strip()
+    try:
+        at = float(env.get(STACKS_AT_ENV, ""))
+    except ValueError:
+        return None
+    if not where or _STACKS or not math.isfinite(at) or at - time.time() <= 0:
+        return None
+    name = env.get("PYTEST_XDIST_WORKER") or "main"
+    path = Path(where) / f"{name}-{os.getpid()}.txt"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Held open, not closed by a `with`: faulthandler writes to it at the time.
+        fh = open(path, "w", encoding="utf-8")
+    except OSError:
+        return None
+    _STACKS.update(fh=fh, at=at)
+    _rearm_stacks()
+    return path
+
+
+def _rearm_stacks() -> None:
+    """Arm this process's dump again for the time left, since faulthandler keeps one
+    timer a process and pytest's own faulthandler plugin cancels it on a failed or
+    errored test, on entering pdb and around each test under its per-test timeout.
+    Past the time, a file still empty gets the stacks now: the process is still running."""
+    if not _STACKS:
+        return
+    fh, left_s = _STACKS["fh"], _STACKS["at"] - time.time()
+    try:
+        if left_s > 0:
+            faulthandler.dump_traceback_later(left_s, file=fh)
+        elif os.fstat(fh.fileno()).st_size == 0:
+            faulthandler.dump_traceback(file=fh)
+    except (OSError, ValueError):                   # the file was closed under us
+        pass
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_exception_interact() -> None:
+    _rearm_stacks()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_enter_pdb() -> None:
+    _rearm_stacks()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol() -> Generator[None, object, object]:
+    try:
+        return (yield)
+    finally:
+        _rearm_stacks()
+
+
+# The thread watching this run's parent, once one is (`watch_parent`).
+_WATCHER: list[threading.Thread] = []
+
+
+def watch_parent(env: Mapping[str, str]) -> threading.Thread | None:
+    """Have this run end, with every process under it, once the process `env` names in
+    `MOXI_TEST_PARENT_PID` has ended (module doc, Stacks): the watching thread, or None
+    when `env` names none or this process already watches. A parent already gone ends
+    the run at once."""
+    from moxi import proc
+
+    try:
+        pid = int(env.get(PARENT_PID_ENV, ""))
+    except ValueError:
+        return None
+    if _WATCHER:
+        return None
+    parent = proc.identity(pid)
+
+    def watch() -> None:
+        while parent is not None and proc.alive(parent):
+            time.sleep(PARENT_POLL_S)
+        _end_this_run(pid)
+
+    thread = threading.Thread(target=watch, name="moxi-dev-parent", daemon=True)
+    _WATCHER.append(thread)
+    thread.start()
+    return thread
+
+
+def _end_this_run(parent_pid: int) -> None:
+    """End every process under this one, SIGTERM (TerminateProcess on Windows) and
+    `PARENT_GRACE_S` later SIGKILL; then, on Linux and macOS, this process's group when it
+    leads one, which takes the processes that left the tree but not the group; then this
+    process."""
+    import psutil
+
+    with contextlib.suppress(OSError, ValueError):
+        print(f"moxi-dev: the process that started this run ({parent_pid}) is gone, so "
+              f"the run ends with every process under it", file=sys.__stderr__, flush=True)
+    try:
+        under = psutil.Process().children(recursive=True)
+    except psutil.Error:
+        under = []
+    for one in under:
+        with contextlib.suppress(psutil.Error):
+            one.terminate()
+    _, left = psutil.wait_procs(under, timeout=PARENT_GRACE_S)
+    for one in left:
+        with contextlib.suppress(psutil.Error):
+            one.kill()
+    if not WINDOWS and os.getpgrp() == os.getpid():
+        import signal
+
+        with contextlib.suppress(OSError):
+            os.killpg(os.getpid(), signal.SIGKILL)
+    os._exit(1)
 
 
 def _timed_slack(env: Mapping[str, str]) -> float:
@@ -930,6 +1254,13 @@ class _Durations:
             entry["outcome"] = "skipped"
         else:
             entry.setdefault("outcome", "passed")
+        timed = getattr(report, _TIMED_REPORT, None)
+        if timed is not None:
+            entry["timed"] = timed
+        elif report.when == "teardown" and report.failed and "timed" in entry:
+            # A teardown that failed fails the test, whatever its window read.
+            entry["timed"] = {**entry["timed"], "outcome": "failed",
+                              "failure": entry["timed"]["failure"] or report.longreprtext}
 
     def path(self) -> Path | None:
         given = os.environ.get(DURATIONS_ENV)
@@ -948,9 +1279,525 @@ class _Durations:
         chosen = self.config.stash.get(_SELECTION, None)
         if chosen is not None and chosen.timed == "hold":
             body["held"] = sorted(self.held | set(self.config.stash.get(_HELD, [])))
+        gate = self.config.stash.get(_GATE, None)
+        if gate is not None:
+            body["gate"] = gate.summary()
+        run = self.config.stash.get(_TEMP_RUN, None)
+        if run is not None:
+            body["temp"] = run.choice.as_dict()
         part.write_text(json.dumps(body, indent=1, sort_keys=True) + "\n",
                         encoding="utf-8")
         os.replace(part, path)
+
+
+# --- temp files ------------------------------------------------------------------------
+
+#: The key a controller hands its temp choice to its xdist workers under.
+_TEMP_KEY = "moxi_dev_temp"
+_TMP_PATH = pytest.StashKey[Path]()
+_FAILED = pytest.StashKey[bool]()
+
+
+def _workers(config: pytest.Config) -> int:
+    """The run's xdist worker count, 1 without workers."""
+    count = getattr(config.option, "numprocesses", None)
+    if isinstance(count, int) and count > 0:
+        return count
+    if count in ("auto", "logical"):
+        return os.cpu_count() or 1
+    return 1
+
+
+class _TempRun:
+    """Where one pytest process keeps its temp, and its cleanup (module doc, Temp
+    files)."""
+
+    def __init__(self, config: pytest.Config, choice: temp.Choice,
+                 swept: temp.Swept | None) -> None:
+        self.config = config
+        self.choice = choice
+        self.swept = swept
+        self.process_dir: temp.Held | None = None
+        self.basetemp: temp.Held | None = None
+
+    @classmethod
+    def start(cls, config: pytest.Config) -> _TempRun:
+        """Choose (a top-level controller), take the controller's choice (a worker) or
+        leave it all to the outer run (a nested run); then make the process dir."""
+        workerinput = getattr(config, "workerinput", None)
+        swept = None
+        if workerinput is not None:
+            data = workerinput.get(_TEMP_KEY)
+            choice = (temp.Choice.from_dict(data) if data
+                      else temp.nested(tempfile.gettempdir()))
+        elif not temp.top_level(os.environ):
+            outer = _GUARD.short if _GUARD.active and _GUARD.short \
+                else temp.outer_short_dir(os.environ)
+            choice = temp.nested(outer or tempfile.gettempdir())
+        else:
+            basetemp = config.option.basetemp
+            if not basetemp:
+                swept = temp.sweep(own_root=temp.given_root(os.environ))
+            try:
+                choice = temp.choose(os.environ, basetemp=str(basetemp) if basetemp else None,
+                                     workers=_workers(config))
+            except temp.TempError as exc:
+                raise pytest.UsageError(str(exc)) from exc
+            temp.put_root(choice, os.environ)
+        run = cls(config, choice, swept)
+        if not choice.is_nested:
+            run.process_dir = temp.make_process_dir(choice.short_root)
+            _SHORT["root"] = str(run.process_dir.path)
+        elif not _GUARD.active:
+            _SHORT["root"] = choice.short_root
+        return run
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_configure_node(self, node: Any) -> None:
+        """An xdist worker starts: hand it the whole choice."""
+        node.workerinput[_TEMP_KEY] = self.choice.as_dict()
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_sessionstart(self, session: pytest.Session) -> None:
+        """Record the basetemp (a worker's own, under xdist) when it is in memory."""
+        factory = getattr(self.config, "_tmp_path_factory", None)
+        if not self.choice.is_in_memory or factory is None:
+            return
+        try:
+            self.basetemp = temp.hold(factory.getbasetemp())
+        except temp.TempError as exc:
+            raise pytest.UsageError(str(exc)) from exc
+
+    def pytest_report_header(self, config: pytest.Config) -> list[str]:
+        lines = [f"moxi-dev temp: {self.choice.header()}"]
+        removed = self.swept.line() if self.swept is not None else None
+        if removed:
+            lines.append(f"moxi-dev temp: {removed}")
+        return lines
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_setup(self, item: pytest.Item) -> Iterator[None]:
+        try:
+            return (yield)
+        finally:
+            path = (getattr(item, "funcargs", None) or {}).get("tmp_path")
+            if self.choice.is_in_memory and isinstance(path, Path):
+                item.stash[_TMP_PATH] = path
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_makereport(self, item: pytest.Item,
+                                  call: pytest.CallInfo[None]) -> Iterator[None]:
+        """In memory, remove a test's `tmp_path` once its teardown ends, unless a phase
+        of it failed."""
+        report = yield
+        if report.failed:
+            item.stash[_FAILED] = True
+        if call.when == "teardown" and not item.stash.get(_FAILED, False):
+            path = item.stash.get(_TMP_PATH, None)
+            if path is not None:
+                shutil.rmtree(path, ignore_errors=True)
+        return report
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_unconfigure(self, config: pytest.Config) -> None:
+        """The run ends: the controller removes a basetemp in memory, then its record; a
+        worker lets go of its record; each process removes its process dir."""
+        if self.basetemp is not None:
+            is_controller = not hasattr(config, "workerinput")
+            self.basetemp.release(remove=is_controller)
+            if is_controller:
+                _drop_user_dir(self.basetemp.path)
+            self.basetemp = None
+        if self.process_dir is not None:
+            self.process_dir.release()
+            self.process_dir = None
+            _SHORT.pop("root", None)
+
+
+_TEMP_RUN = pytest.StashKey[_TempRun]()
+
+
+def _drop_user_dir(basetemp: Path) -> None:
+    """After a removed basetemp: pytest's `<prefix>current` link to it, and the
+    `pytest-of-<user>` directory it was in once that is empty."""
+    user_dir = basetemp.parent
+    with contextlib.suppress(OSError):
+        for link in user_dir.iterdir():
+            if link.is_symlink() and link.name.endswith("current") \
+                    and os.path.basename(os.readlink(link)) == basetemp.name:
+                link.unlink()
+        user_dir.rmdir()
+
+
+# --- the idle gate ---------------------------------------------------------------------
+
+#: `<line>@<deadline>`: how much other work, in CPUs, may run while a `timed` test
+#: measures, and the run's last moment to wait for that, in Unix seconds (module doc,
+#: The idle gate).
+IDLE_ENV = "MOXI_TEST_IDLE"
+
+#: The kernel's count of every CPU's time, in clock ticks, which the Linux gauge reads.
+PROC_STAT = "/proc/stat"
+
+#: How long the gate samples the gauge before a timed test, in seconds.
+GATE_SAMPLE_S = 0.5
+#: How often the gate samples again while other work is over the line, in seconds.
+GATE_RESAMPLE_S = 10.0
+#: How soon after the previous timed test's end a test must start to carry on its
+#: window without a sample of its own, in seconds.
+GATE_CHAIN_S = 1.0
+
+#: The gauges, as the record names them: the kernel's CPU counters, the one-minute load
+#: average, or none on this system.
+GAUGES = ("stat", "loadavg", "none")
+
+#: The clocks `timed_reading` takes: the test's own wall clock, or a child process that
+#: measured itself and printed its reading.
+TIMED_CLOCKS = ("wall", "child")
+
+#: The outcome of a timed test whose result the gate didn't count.
+NOT_MEASURED = "not measured"
+
+#: The attribute a report carries the test's `timed` entry in, which xdist hands on.
+_TIMED_REPORT = "moxi_dev_timed"
+#: The key under which an xdist worker hands the controller its gate's figures.
+_GATE_KEY = "moxi_dev_gate"
+#: `/proc/stat`'s busy fields, after the line's `cpu` (guest time is inside user's).
+_BUSY_FIELDS = (0, 1, 2, 5, 6, 7)          # user, nice, system, irq, softirq, steal
+_IDLE_FIELDS = (3, 4)                      # idle, iowait
+_PER_CPU = re.compile(r"cpu[0-9]+")
+
+
+@dataclasses.dataclass(frozen=True)
+class Idle:
+    """What `MOXI_TEST_IDLE` asks of the gate."""
+
+    #: Other work, in CPUs (the load average's own units on its gauge), a test's window
+    #: must stay under.
+    line: float
+    #: The run's last moment to wait for the line, in Unix seconds.
+    deadline: float
+
+
+def idle(env: Mapping[str, str]) -> Idle | None:
+    """The gate `env` asks for, None when it asks for none; `pytest.UsageError` for a bad
+    value."""
+    raw = env.get(IDLE_ENV, "").strip()
+    if not raw:
+        return None
+    line_text, sep, deadline_text = raw.partition("@")
+    try:
+        line, deadline = float(line_text), float(deadline_text)
+    except ValueError:
+        line = deadline = math.nan
+    if not (sep and math.isfinite(line) and line > 0 and math.isfinite(deadline)):
+        raise pytest.UsageError(
+            f"{IDLE_ENV} is <line>@<deadline>: other work in CPUs, above 0, and the last "
+            f"moment to wait, in Unix seconds; it is {raw!r}")
+    return Idle(line=line, deadline=deadline)
+
+
+# The gauge's sources, one function each so a test can put a stand-in machine in their
+# place.
+
+def _read_proc_stat() -> str | None:
+    """`/proc/stat`'s text, None where it can't be read."""
+    try:
+        with open(PROC_STAT, encoding="ascii") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _load_average() -> float | None:
+    """The one-minute load average, None where the system has none."""
+    try:
+        return os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return None
+
+
+def _own_cpu_s() -> float:
+    """This process's CPU time and its reaped children's, in seconds."""
+    spent = os.times()
+    return spent.user + spent.system + spent.children_user + spent.children_system
+
+
+def _ticks_per_s() -> int:
+    """How many clock ticks `/proc/stat` counts in a second."""
+    try:
+        return os.sysconf("SC_CLK_TCK")
+    except (AttributeError, ValueError, OSError):
+        return 100
+
+
+def _now() -> float:
+    """Now, in Unix seconds."""
+    return time.time()
+
+
+def _pause(seconds: float) -> None:
+    """Wait `seconds`."""
+    time.sleep(seconds)
+
+
+def stat_counts(text: str) -> tuple[int, int, int]:
+    """From `/proc/stat`'s text: the busy ticks and every tick over all CPUs, and how many
+    CPUs it lists. Busy is user, nice, system, irq, softirq and steal; idle and iowait
+    are not. `ValueError` when it has no `cpu` line."""
+    busy = total = cpus = 0
+    found = False
+    for line in text.splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        if fields[0] == "cpu":
+            values = [int(value) for value in fields[1:9]]
+            values += [0] * (8 - len(values))
+            busy = sum(values[i] for i in _BUSY_FIELDS)
+            total = busy + sum(values[i] for i in _IDLE_FIELDS)
+            found = True
+        elif _PER_CPU.fullmatch(fields[0]):
+            cpus += 1
+    if not found:
+        raise ValueError(f"{PROC_STAT} has no line for all CPUs")
+    return busy, total, cpus or os.cpu_count() or 1
+
+
+@dataclasses.dataclass(frozen=True)
+class GaugeReading:
+    """One reading of the gauge."""
+
+    #: When it was taken, in Unix seconds.
+    at: float
+    #: `stat`: the busy ticks and every tick over all CPUs, and the CPU count.
+    busy: int = 0
+    total: int = 0
+    cpus: int = 1
+    #: `stat`: this process's CPU time and its reaped children's, in seconds.
+    own_s: float = 0.0
+    #: `loadavg`: the one-minute load average.
+    load: float = 0.0
+
+
+@dataclasses.dataclass(frozen=True)
+class Gauge:
+    """How much other work runs on this machine (module doc, The idle gate)."""
+
+    #: One of `GAUGES`.
+    kind: str
+
+    @classmethod
+    def find(cls) -> Gauge:
+        """The gauge this system has: `stat`, else `loadavg`, else `none`."""
+        if _read_proc_stat() is not None:
+            return cls("stat")
+        if _load_average() is not None:
+            return cls("loadavg")
+        return cls("none")
+
+    def read(self) -> GaugeReading:
+        """A reading now."""
+        at = _now()
+        if self.kind == "stat":
+            busy, total, cpus = stat_counts(_read_proc_stat() or "")
+            return GaugeReading(at=at, busy=busy, total=total, cpus=cpus,
+                                own_s=_own_cpu_s())
+        if self.kind == "loadavg":
+            return GaugeReading(at=at, load=_load_average() or 0.0)
+        return GaugeReading(at=at)
+
+    def other(self, start: GaugeReading, end: GaugeReading) -> float:
+        """Other work between two readings. `stat`: the busy ticks' rise less this
+        process's CPU time in ticks, divided by the interval's ticks per CPU, in CPUs.
+        `loadavg`: the higher of the two load averages."""
+        if self.kind == "loadavg":
+            return max(start.load, end.load)
+        if self.kind != "stat":
+            return 0.0
+        total = end.total - start.total
+        if total <= 0:
+            return 0.0
+        own = (end.own_s - start.own_s) * _ticks_per_s()
+        return max(0.0, end.busy - start.busy - own) / (total / end.cpus)
+
+    def sample(self) -> tuple[GaugeReading, float]:
+        """One sample before a test: its first reading, and other work over it. On
+        `stat` it lasts `GATE_SAMPLE_S`; the load average is read once."""
+        start = self.read()
+        if self.kind != "stat":
+            return start, self.other(start, start)
+        _pause(GATE_SAMPLE_S)
+        return start, self.other(start, self.read())
+
+    def describe(self, other: float) -> str:
+        """Other work in words: CPUs, or the load average in its own units."""
+        if self.kind == "loadavg":
+            return f"load average {other:.2f}"
+        return f"other work {other:.2f} CPUs"
+
+
+@dataclasses.dataclass
+class _Window:
+    """A timed test's window: where it starts, and what the gate waited for it."""
+
+    start: GaugeReading
+    waited_s: float
+
+
+_WINDOW = pytest.StashKey[_Window]()
+#: Why the gate kept a test from running, and other work at its last sample (None with
+#: no gauge).
+_KEPT_OUT = pytest.StashKey[tuple[str, float | None, float]]()
+_READING = pytest.StashKey[dict[str, Any]]()
+_GATE = pytest.StashKey["_Gate"]()
+
+
+class _Gate:
+    """The idle gate around every `timed` test (module doc, The idle gate)."""
+
+    def __init__(self, config: pytest.Config, asked: Idle) -> None:
+        self.config = config
+        self.line = asked.line
+        self.deadline = asked.deadline
+        self.gauge = Gauge.find()
+        #: The end of the previous timed test's window, when it read under the line.
+        self.last: GaugeReading | None = None
+        self.first_sample: float | None = None
+        self.waited_s = 0.0
+
+    def summary(self) -> dict[str, Any]:
+        """The gate's figures for `durations.json`."""
+        return {"gauge": self.gauge.kind, "line": self.line, "deadline": self.deadline,
+                "first_sample": _rounded(self.first_sample),
+                "waited_s": round(self.waited_s, 3)}
+
+    def _keep_out(self, item: pytest.Item, reason: str, other: float | None,
+                  waited_s: float) -> None:
+        item.stash[_KEPT_OUT] = (reason, other, waited_s)
+        pytest.skip(reason)
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_call(self, item: pytest.Item) -> None:
+        """Before the test's call phase: carry on the previous window, or sample until
+        other work is under the line, or keep the test out."""
+        if not item.get_closest_marker(TIMED):
+            return
+        if self.gauge.kind == "none":
+            self._keep_out(item, f"{NOT_MEASURED}: no gauge on this system", None, 0.0)
+        last, self.last = self.last, None
+        if last is not None and _now() - last.at <= GATE_CHAIN_S:
+            item.stash[_WINDOW] = _Window(start=last, waited_s=0.0)
+            return
+        start, other = self.gauge.sample()
+        sampled = _now()
+        if self.first_sample is None:
+            self.first_sample = other
+        # The deadline bounds the waiting only: a test past it still takes its one
+        # sample, and never another.
+        while other >= self.line and start.at + GATE_RESAMPLE_S <= self.deadline:
+            _pause(max(0.0, start.at + GATE_RESAMPLE_S - _now()))
+            start, other = self.gauge.sample()
+        waited = max(0.0, _now() - sampled)
+        self.waited_s += waited
+        if other >= self.line:
+            self._keep_out(item, f"{NOT_MEASURED}: machine busy, "
+                                 f"{self.gauge.describe(other)} at or over the line "
+                                 f"{self.line:g}, waited {waited:.0f} s", other, waited)
+        item.stash[_WINDOW] = _Window(start=start, waited_s=waited)
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_runtest_makereport(self, item: pytest.Item,
+                                  call: pytest.CallInfo[None]
+                                  ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+        """After the call phase: read the gauge, judge the window, and put the test's
+        `timed` entry on its report."""
+        if not item.get_closest_marker(TIMED) or call.when == "teardown":
+            return (yield)
+        window = item.stash.get(_WINDOW, None) if call.when == "call" else None
+        end = self.gauge.read() if window is not None else None
+        report = yield
+        if call.when == "setup" and report.passed:
+            return report
+        entry: dict[str, Any] = {
+            "outcome": report.outcome, "clock": "wall", "gauge": self.gauge.kind,
+            "other": None, "line": self.line, "reading": None, "budget": None,
+            "unit": None, "failure": report.longreprtext if report.failed else None,
+            "waited_s": 0.0}
+        entry.update(item.stash.get(_READING, {}))
+        kept_out = item.stash.get(_KEPT_OUT, None) if call.when == "call" else None
+        if kept_out is not None:
+            _, other, waited = kept_out
+            entry.update(outcome=NOT_MEASURED, other=_rounded(other),
+                         waited_s=round(waited, 3))
+        elif window is not None and end is not None:
+            other = self.gauge.other(window.start, end)
+            under = other < self.line
+            entry.update(other=_rounded(other), waited_s=round(window.waited_s, 3))
+            self.last = end if under else None
+            if not under and (report.passed or report.failed) \
+                    and not hasattr(report, "wasxfail"):
+                entry["outcome"] = NOT_MEASURED
+                where, line = item.reportinfo()[:2]
+                reason = (f"{NOT_MEASURED}: machine busy, {self.gauge.describe(other)} "
+                          f"over the test's window, at or over the line {self.line:g}, "
+                          f"waited {window.waited_s:.0f} s")
+                report.outcome = "skipped"
+                # The shape pytest gives a skip: where, and the reason after `Skipped: `.
+                report.longrepr = (os.fspath(where), (line or 0) + 1, f"Skipped: {reason}")
+        setattr(report, _TIMED_REPORT, entry)
+        return report
+
+    def pytest_sessionfinish(self, session: pytest.Session) -> None:
+        output = getattr(self.config, "workeroutput", None)
+        if output is not None:                  # an xdist worker hands its figures on
+            output[_GATE_KEY] = {"first_sample": self.first_sample,
+                                 "waited_s": self.waited_s}
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node: Any, error: Any) -> None:
+        """An xdist worker is done: add its waits to the run's."""
+        figures = (getattr(node, "workeroutput", None) or {}).get(_GATE_KEY) or {}
+        if self.first_sample is None:
+            self.first_sample = figures.get("first_sample")
+        self.waited_s += figures.get("waited_s") or 0.0
+
+
+def _rounded(value: float | None) -> float | None:
+    return None if value is None else round(value, 3)
+
+
+@pytest.fixture
+def timed_reading(request: pytest.FixtureRequest) -> Callable[..., None]:
+    """The reporter a `timed` test calls once with what it measured (module doc, The
+    idle gate): `timed_reading(value, budget, unit, *, clock="wall")`.
+
+    `value` and `budget` are finite numbers in `unit` (`"ms"`, `"s"`, `"us"`, a ratio's
+    `"x"`); `clock` is `"child"` when a child process measured itself and the test read
+    what it printed. Under the gate the kit writes them into the test's `timed` entry in
+    `durations.json`. A test not marked `timed` that asks for it fails at setup, and a
+    second call raises `ValueError`."""
+    item = request.node
+    if not item.get_closest_marker(TIMED):
+        pytest.fail("timed_reading is for a test marked timed", pytrace=False)
+
+    def report(value: float, budget: float, unit: str, *, clock: str = "wall") -> None:
+        if _READING in item.stash:
+            raise ValueError("a timed test reports its reading once")
+        for name, number in (("value", value), ("budget", budget)):
+            if isinstance(number, bool) or not isinstance(number, (int, float)) \
+                    or not math.isfinite(number):
+                raise ValueError(f"timed_reading's {name} is a finite number; it is "
+                                 f"{number!r}")
+        if not isinstance(unit, str) or not unit.strip():
+            raise ValueError(f"timed_reading's unit names the unit; it is {unit!r}")
+        if clock not in TIMED_CLOCKS:
+            raise ValueError(f"timed_reading's clock is one of {', '.join(TIMED_CLOCKS)}; "
+                             f"it is {clock!r}")
+        item.stash[_READING] = {"reading": float(value), "budget": float(budget),
+                                "unit": unit, "clock": clock}
+
+    return report
 
 
 # --- a seam with two implementations -------------------------------------------------------
@@ -1040,14 +1887,15 @@ def fence(request: pytest.FixtureRequest, tmp_path: Path,
     # one back when it ends; the outermost leaves the hook idle.
     outer = _GUARD.save()
     basetemp = tmp_path_factory.getbasetemp()
-    short = Path(tempfile.mkdtemp(prefix="mx-", dir=_short_root()))
+    short = _spelled_long(_make_test_short_dir(short_root()))
     home = tmp_path / "home"
     runtime = short / "run"
     home.mkdir()
+    home = _spelled_long(home)
     runtime.mkdir(mode=0o700)
     env = _fenced_env(os.environ, home, runtime, short,
                       _SESSION.get("modules") or _modules())
-    env["TMPDIR"] = str(short)
+    env["TMPDIR"] = env[FENCED_ENV] = str(short)
     for key in [k for k in os.environ if k not in env]:
         monkeypatch.delenv(key)
     for key, value in env.items():
@@ -1122,7 +1970,8 @@ def terminal_record(fence: Fence) -> Callable[..., Path]:
 def wait_for(predicate: Callable[[], Any], timeout: float = 5.0, *, interval: float = 0.01,
              what: str | Callable[[], str] = "the condition") -> Any:
     """Call `predicate` until it returns something true and return that; fail with
-    `AssertionError` naming `what` after `timeout` seconds."""
+    `AssertionError` naming `what` after `timeout` seconds. A positive wait on a process
+    passes `timeout=PROC_WAIT_S`."""
     deadline = time.monotonic() + timeout
     while True:
         value = predicate()
@@ -1142,7 +1991,7 @@ def short_dir(prefix: str = "mx-") -> Iterator[Path]:
     longer than that. In a fenced test it is made inside the test's short directory;
     made elsewhere (by a fixture of wider scope), it is one of the fence's allowed roots
     until it is removed, so a test may reach a server whose socket is in it."""
-    path = Path(tempfile.mkdtemp(prefix=prefix, dir=_short_root()))
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=short_root()))
     real = os.path.realpath(path)
     _SHORT_DIRS.add(real)
     try:
@@ -1332,11 +2181,15 @@ def _statements(script: str) -> Iterator[str]:
         yield pending
 
 
-__all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV", "Fence",
-           "FenceError", "HARNESS_HOMES", "KEPT_ENV", "LEAVE_OUT_ENV", "LIFTED", "LIVE_ENV",
-           "MARKERS", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "SHUTDOWN_POLL", "Seam", "Selection", "TIERS",
-           "TIERS_ENV", "TIMED", "TIMED_ENV", "TIMED_SLACK_ENV", "WINDOWS_HOMES",
-           "WINDOWS_KEPT_ENV",
-           "console_script", "fence", "findings_of", "param_id", "selection", "served",
-           "short_dir", "terminal_record", "timed_slack", "touches_match", "uv_env", "wait_for",
-           "write_sqlite"]
+__all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV",
+           "GATE_CHAIN_S", "GATE_RESAMPLE_S", "GATE_SAMPLE_S", "GAUGES", "Fence",
+           "FenceError", "Gauge", "GaugeReading", "HARNESS_HOMES", "IDLE_ENV", "Idle",
+           "KEPT_ENV", "LEAVE_OUT_ENV", "LIFTED", "LIVE_ENV", "MARKERS", "NOT_MEASURED",
+           "PARENT_GRACE_S", "PARENT_PID_ENV", "PARENT_POLL_S", "PROC_STAT",
+           "PROC_WAIT_S", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "SHUTDOWN_POLL",
+           "STACKS_AT_ENV", "STACKS_ENV", "Seam", "Selection", "TIERS", "TIERS_ENV",
+           "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV", "TIMED_SLACK_ENV",
+           "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "arm_stacks", "console_script", "fence",
+           "findings_of", "idle", "param_id", "selection", "served", "short_dir",
+           "stat_counts", "terminal_record", "timed_reading", "timed_slack",
+           "touches_match", "uv_env", "wait_for", "watch_parent", "write_sqlite"]

@@ -31,15 +31,39 @@ CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
               "cwd", "update_check", "skip_git_check", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "identity", "scope", "director",
+                 "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
-                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at"}
+                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
+                 "stop_at", "headless_exit", "subconscious", "subconscious_route"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
     assert set(catalog.load("claude").rows) == CLAUDE_ROWS
     assert set(catalog.load("codex").rows) == CODEX_ROWS
     assert set(catalog.launcher().rows) == LAUNCHER_ROWS
+
+
+#: What a fork does with each shipped row: the rows that shape the request are copied,
+#: the rows about who the session is, its first turn and its life are dropped, and the
+#: rows the launcher composes for each launch are its own.
+FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "posture",
+                "instructions", "instructions_file", "brief", "brief_file", "handoff",
+                "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
+                "headless_exit", "name", "native_name", "remote_control", "notes_dir",
+                "subconscious", "stop_at", "subconscious_route"}
+FORK_OWN = {("launcher", "target"), ("launcher", "slot"), ("claude", "session_id"),
+            ("claude", "resume"), ("claude", "plugin_dir"),
+            ("claude", "append_system_prompt_file")}
+
+
+@pytest.mark.parametrize("harness", [catalog.LAUNCHER, *catalog.HARNESSES])
+def test_every_shipped_row_has_its_fork_class(harness):
+    rows = catalog.launcher() if harness == catalog.LAUNCHER else catalog.load(harness)
+    for row in rows:
+        want = ("own" if (harness, row.name) in FORK_OWN
+                else "drop" if row.name in FORK_DROPPED else "copy")
+        assert row.fork == want, (harness, row.name)
 
 
 def test_an_unknown_harness_has_no_catalog():
@@ -98,7 +122,9 @@ def test_the_appended_prompt_file_is_hidden():
     assert catalog.load("claude")["append_system_prompt_file"].hidden
 
 
-@pytest.mark.parametrize(("name", "requires"), [("director", "comms"), ("slot", "slots"),
+@pytest.mark.parametrize(("name", "requires"), [("director", "comms"),
+                                                ("takes_policy_directors", "comms"),
+                                                ("slot", "slots"),
                                                 ("notes_dir", "notes"),
                                                 ("warn_at", "usage")])
 def test_the_launcher_rows_that_need_a_module(name, requires):
@@ -577,6 +603,7 @@ GOOD = """
 type = "string"
 default = ""
 doc = "The model."
+fork = "copy"
 flag = "-m"
 modes = ["interactive", "exec"]
 """
@@ -632,6 +659,10 @@ BAD_ROWS = [
     ('[Bad]\ntype = "string"\ndefault = ""\ndoc = "d"\nflag = "-x"\nmodes = ["exec"]\n',
      "not a row name"),
     ('x = 1\n', "not a row's table"),
+    ('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\nflag = "-x"\nmodes = ["exec"]\n',
+     "has no fork class; class it copy, drop, own"),
+    ('[x]\ntype = "string"\ndefault = ""\ndoc = "d"\nflag = "-x"\nmodes = ["exec"]\n'
+     'fork = "keep"\n', "has fork 'keep'"),
 ]
 
 
@@ -665,12 +696,53 @@ def test_the_launcher_rows_take_no_flags_and_no_catalog_table():
 
 
 def test_a_retired_row_is_refused_when_typed_and_when_checked():
-    text = ('[old]\ntype = "string"\ndefault = ""\ndoc = "d"\nflag = "-o"\n'
-            'modes = ["exec"]\nretired = "use --model"\n')
-    old = parse_codex(text)["old"]
+    old = parse_codex('[old]\nretired = "use --model"\n')["old"]
     assert not old.offered(everything) and not old.settable
-    with pytest.raises(BadValue, match="retired"):
+    with pytest.raises(catalog.Retired, match="retired") as caught:
         old.check("x")
+    assert caught.value.code == "retired" and caught.value.hint == "use --model"
+
+
+def test_a_retired_row_takes_no_other_field():
+    with pytest.raises(CatalogError, match="is retired, so it takes no doc, type"):
+        parse_codex('[old]\ntype = "string"\ndoc = "d"\nretired = "use --model"\n')
+
+
+def test_limit_at_is_retired_and_typing_it_is_refused_with_its_fix():
+    row = catalog.launcher()["limit_at"]
+    assert row.retired and "warn_at" in row.retired and not row.settable
+    with pytest.raises(catalog.Retired) as caught:
+        catalog.parse(["--limit-at", "1x"], "claude", available=everything)
+    assert caught.value.code == "retired" and caught.value.hint == row.retired
+
+
+def test_recycle_at_limit_offers_off_and_relaunch_and_retires_compact():
+    row = catalog.launcher()["recycle_at_limit"]
+    assert row.values == ("off", "relaunch") and list(row.retired_values) == ["compact"]
+    with pytest.raises(catalog.Retired) as caught:
+        catalog.parse(["--recycle-at-limit", "compact"], "claude", available=everything)
+    assert caught.value.code == "retired"
+    assert caught.value.hint == row.retired_values["compact"]
+    assert "recycle_on_expiry = compact" in caught.value.hint
+    with pytest.raises(catalog.Retired):
+        row.check("compact")
+    assert row.check("relaunch") == "relaunch"
+
+
+@pytest.mark.parametrize("extra, words", [
+    ('retired_values = { b = "use a" }\n', "retires b, which its values still take"),
+    ('retired_values = { c = "" }\n', "not a table of value to what to do instead"),
+])
+def test_retired_values_name_values_the_row_no_longer_takes(extra, words):
+    text = ('[r]\ntype = "enum"\ndefault = "a"\nvalues = ["a", "b"]\ndoc = "d"\n'
+            'fork = "drop"\n' + extra)
+    with pytest.raises(CatalogError, match=words):
+        catalog.parse_text(text, harness="launcher", source="t")
+
+
+def test_the_scratch_and_relaunch_hints_name_no_compact():
+    assert "compact" not in catalog.SCRATCH_RECYCLE[1]
+    assert "compact" not in catalog.launcher()["recycle_at_limit"].when["relaunch"].hint
 
 
 def test_a_templated_spelling_matches_only_its_own_key():
@@ -867,3 +939,76 @@ def test_the_installed_harnesses_match_the_catalog():
             assert h.gone == (), f"{h.command} no longer lists {h.gone}"
     if not ran:
         pytest.skip("neither claude nor codex is on PATH")
+
+
+# -- the stop mark --------------------------------------------------------------------------
+
+
+def test_the_stop_mark_row_is_a_lifecycle_string_off_unless_set():
+    row = catalog.launcher()["stop_at"]
+    assert (row.type, row.default, row.group, row.sub, row.label, row.fork) == (
+        "string", "", "lifecycle", "Context", "Stop mark", "drop")
+    assert sorted(row.required) == ["slots", "turns", "usage"]
+    assert row.unoffered(lambda module: module != "slots", "claude") is not None
+
+
+@pytest.mark.parametrize("stop, warn", [
+    ("2.5x", "2x"), ("2.01x", "2x"), ("3x", "2x"), ("10x", "2x"), ("1.5x", "1x"),
+    ("2x", "1.5x"), ("1.75x", "1.5x"),
+])
+def test_a_stop_mark_past_warn_at_is_taken(stop, warn):
+    values = {"warn_at": warn, "stop_at": stop}
+    catalog.refuse_stop_mark(values)
+    catalog.refuse_values("claude", values, chosen=values)
+
+
+@pytest.mark.parametrize("values", [{}, {"stop_at": ""}, {"stop_at": "", "warn_at": "off"}])
+def test_no_stop_mark_is_never_refused(values):
+    catalog.refuse_stop_mark(values)
+
+
+@pytest.mark.parametrize("stop", ["2.555x", "abc", "0.5x", "2,5x", "2.5", "x", "-3x",
+                                  "２x", "2.5X", " 2.5x", "nanx", "infx"])
+def test_a_stop_mark_off_the_multiple_form_is_refused(stop):
+    with pytest.raises(catalog.StopMark) as caught:
+        catalog.refuse_stop_mark({"warn_at": "2x", "stop_at": stop})
+    assert caught.value.code == "stop-mark" and caught.value.exit_code == 3
+    assert caught.value.row == "stop_at"
+    assert caught.value.problem == f"stop_at cannot be {stop!r}"
+    assert caught.value.hint == catalog.STOP_FORM_HINT
+
+
+@pytest.mark.parametrize("warn, said", [("off", "off"), ("", "unset"), (None, "unset")])
+def test_a_stop_mark_on_a_launch_with_no_warn_at_is_told_to_set_warn_at_first(warn, said):
+    values = {"stop_at": "2.5x"} if warn is None else {"stop_at": "2.5x", "warn_at": warn}
+    with pytest.raises(catalog.StopMark) as caught:
+        catalog.refuse_values("claude", values, chosen=values)
+    assert caught.value.problem == ("stop_at needs a warn_at mark before it, and this launch "
+                                    f"warns at none (warn_at {said})")
+    assert caught.value.hint == "set warn_at first (1x, 1.5x or 2x), then a stop_at past it"
+
+
+@pytest.mark.parametrize("stop, warn, such_as", [
+    ("2x", "2x", "2.5x"), ("1.5x", "2x", "2.5x"), ("1x", "2x", "2.5x"),
+    ("1.5x", "1.5x", "2x"), ("1x", "1x", "1.5x"), ("2.00x", "2x", "2.5x"),
+])
+def test_a_stop_mark_at_or_below_warn_at_is_refused_naming_that_mark(stop, warn, such_as):
+    with pytest.raises(catalog.StopMark) as caught:
+        catalog.refuse_stop_mark({"warn_at": warn, "stop_at": stop})
+    assert caught.value.problem == f"stop_at {stop} is not past warn_at {warn}"
+    assert caught.value.hint == f"set stop_at past {warn}, such as {such_as}"
+
+
+def test_a_usage_without_the_stop_refuses_any_stop_mark(monkeypatch):
+    from types import SimpleNamespace
+
+    from moxi import modules
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 3
+        else real(name, **kw)))
+    with pytest.raises(catalog.StopMark) as caught:
+        catalog.refuse_stop_mark({"warn_at": "2x", "stop_at": "2.5x"})
+    assert caught.value.problem == "stop_at needs usage's stop, which the usage here lacks"
+    assert caught.value.hint == "upgrade moxi-usage, or leave stop_at out"

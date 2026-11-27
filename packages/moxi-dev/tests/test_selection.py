@@ -318,7 +318,7 @@ def test_timed_holds_l7():
 def timed_package(pytester):
     pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
     pytester.makeini(INI)
-    pytester.makepyfile(test_timed=TIMED)
+    pytester.makepyfile(test_timed_tiers=TIMED)
     return pytester
 
 
@@ -354,12 +354,25 @@ def test_hold_leaves_out_what_only_runs(timed_package, monkeypatch, var, value, 
     assert not everything & timed and "test_live_timed" not in everything
     assert held(out) == timed
     assert set(json.loads(out.read_text())["tests"]) == {
-        f"test_timed.py::{name}" for name in everything}
+        f"test_timed_tiers.py::{name}" for name in everything}
     monkeypatch.setenv(testing.TIMED_ENV, "only")
     monkeypatch.setenv(testing.DURATIONS_ENV, str(timed_package.path / "only.json"))
     result = timed_package.runpytest("-p", "no:cacheprovider")
     assert ran(result) == timed
     assert "held" not in json.loads((timed_package.path / "only.json").read_text())
+
+
+def test_a_release_run_under_hold_runs_its_plain_tests_and_puts_back_no_tier(
+        timed_package, monkeypatch):
+    """A release's test run sets only the hold, over the package's own `-m`: its plain
+    tests run, its plain-tier timed tests are held, and no tier test comes back."""
+    for var in (testing.TIERS_ENV, testing.CHANGED_ENV, testing.FINDING_ENV,
+                testing.DURATIONS_ENV):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(testing.TIMED_ENV, "hold")
+    result = timed_package.runpytest("-p", "no:cacheprovider")
+    assert ran(result) == {"test_unit"}
+    result.assert_outcomes(passed=1)
 
 
 def test_hold_names_the_held_tests_under_workers(timed_package, monkeypatch):

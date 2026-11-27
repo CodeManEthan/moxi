@@ -3,23 +3,36 @@
     launch(request) -> LaunchResult     # resolve, check, compose, log, start
     check(request) -> list[Refusal]     # the live-state checks; writes nothing
     preview(request) -> Composition     # resolve and compose; starts nothing
+    prepare(request, composition) -> str        # the command its target would run
+    child_env(request, composition) -> dict     # the environment its harness would get
+    settable_rows(harness) -> tuple[str, ...]   # every row a request may type or leave out
     open_hold(request_id, name)         # a keep-warm hold on a launch (`keepwarm`)
     release_hold(request_id, name)
     launch_kind(session_id) -> str | None   # interface 1: how a session was launched
     launch_kinds(session_ids) -> dict       # the same for many ids, in one read
     running() -> tuple[Running, ...]        # interface 2: the launches running now
+    fork(session_id) -> LaunchResult        # interface 3: fork a session, live or not
+    exit_session(session_id) -> Result      # interface 3: exit a quiet launched session
+    slots_here() -> bool                    # interface 3: whether tmux slots run here
+    continue_headless(session_id, text, by=None)  # interface 4: a headless resume
+    run_log(request_id) -> Path             # interface 4: a launch's run log
+    end_headless(request_id) -> Ended       # interface 4: end a headless launch's tree
 
 A request is a `LaunchRequest` (presets and flags, resolved here) or a `ReplayRequest`
-(a stored launch made again: a relaunch or a resume, its values the stored row's).
+(a stored launch made again: a relaunch, a resume or a fork, its values the stored
+row's).
 
-`launch` runs one launch in this order: resolve its values (`presets.resolve`), check the
+`launch` runs one launch in this order: resolve its values (`presets.resolve`), for a slot
+launch run crash discovery (`parks.discover_before_launch`, which may reserve crashed
+slots and settle others, or refuse `park or restore is running`), check the
 live state (`check`), compose it (`compose.build`, the call `preview` makes), find the
 command its target runs, write its row to the launch log (state `spawning`), then start it
 in its target (`targets`), which records the process and moves the row on. The session's
 readiness and its first turn come after, from the ready recorder and the first-turn
 sender.
 
-**A refusal before the row is written writes nothing**: `launch` raises it, a
+**A refusal before the row is written writes no row** (crash discovery's entries, holds
+and settles stand): `launch` raises it, a
 `catalog.Refused` (or one of the launch log's own, `store.TooLarge`, `store.SessionTaken`,
 `store.Busy`), each with the `exit_code` the command exits with (`exit_code` reads it).
 **After the row is written the row says what happened**: `launch` returns a
@@ -57,10 +70,18 @@ builds.
 preset read, and its own request id (and, but for a resume, its own Claude session id). It
 keeps the row's directory, a scratch one too. An option row (keep-warm, recycling) the
 install no longer offers, or whose value's needs it no longer meets, goes back to its
-default with a warning, as a comms name does without comms. It never sends the row's
-brief: a self relaunch's first turn is its handoff alone, under the header `Handoff from
-launcher, relaunched by <actor>: <path>`, and a director's relaunch or a resume sends
-none. **A replay's environment is built from the row and the settings only**: the row's recorded
+default with a warning, as a comms name does without comms; so does a scratch row's
+`recycle_at_limit = relaunch`, recorded before a scratch launch was refused it. A replay
+or a fork drops a stored value of a retired catalog row (`limit_at`), and replays a value
+a live row has retired (`recycle_at_limit = compact`) as the row's unset value, with one
+warning (`catalog.drop_retired`). A
+relaunch's model pin (`pin.choose`) is its model only when the stored values name none;
+the new row records the stored model and a `model-pin` event, never the pin as a value.
+It never sends the row's
+brief: a relaunch's first turn is its handoff alone, under the header `Handoff from
+launcher, relaunched by <actor>: <path>` (a director's run recorded with no handoff sends
+none), and a resume
+sends the brief it was given, if any, as a launch sends its own. **A replay's environment is built from the row and the settings only**: the row's recorded
 base (`base_env_json`: the short list slots' server keeps, the core's locators, the
 keep-lists' and provider names classed recorded, on Windows the names a process needs
 to start; `common.base_env`), then each name the user lists, read from the replaying
@@ -75,8 +96,26 @@ caller's terminal names (`TERM`, `COLORTERM`, `TERM_PROGRAM`, `TERM_PROGRAM_VERS
 Then the scrub and the stamps. No other variable of the replaying process reaches the
 child.
 
-**A session's launch kind** (interface 1) is read from the launch log: `scratch`, `seat`,
-`project` or `one-off` for the launch a session id belongs to, by the order in
+**A fork** is a replay of the launch row of the session it forks, made by `moxi launcher
+fork` (`fork.fork`): a new session that starts from a copy of that session's
+conversation, which may be live. Its values are the row's, each by its catalog row's
+`fork` class (`catalog.forked`): the rows that shape the request the harness sends as the
+parent ran them, so the fork reads the parent's prompt cache; the rows about who the
+session is, its first turn and how it lives and ends unset; and its target and slot its
+own. Its model is the session's: the row's, else the model pin a relaunch takes, which,
+as a relaunch's, is a `model-pin` event and never a value in its row. It has no preset,
+no comms name, no start posture and no brief, and its row records `fork_of`, the session
+id it copies, which makes its launch kind `fork`. Its environment
+is built as any replay's, so nothing of the asking process's session reaches it, and
+then gets the request's `stamps`.
+
+**A launch's stamps** (interface 4): a `LaunchRequest`'s `stamps` are variables set on
+its environment after the scrub, under a fork's rule: each one a present module lists in
+its `SESSION_ENV` under its own prefix, never the launcher's or turns'. Its values keep
+them (`headless.STAMPS`), so a headless resume (`continue_headless`) stamps them again.
+
+**A session's launch kind** (interface 1) is read from the launch log: `fork`, `scratch`,
+`seat`, `project` or `one-off` for the launch a session id belongs to, by the order in
 `store.LaunchRow.kind`, and None for a session the launcher didn't start (`store.kinds`).
 A launch learns some ids after its session starts (a Codex launch's id, the new id after a
 `/clear`), so an id that answers None now may answer a kind later. The read writes
@@ -97,6 +136,7 @@ and the result says that failure, with its exit code.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 import os
@@ -111,9 +151,10 @@ from typing import TYPE_CHECKING
 from moxi import exit as exits
 from moxi import files
 from moxi import modules as moxi_modules
+from moxi import store as core_store
 
-from . import (catalog, compose, first, handoffs, identity, live, names, presets, slots, store,
-               targets)
+from . import (catalog, compose, first, handoffs, headless, identity, live, names, parks,
+               presets, recycle, slots, store, targets)
 from .compose import Composition, common
 from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
 from .first import TURNS_ENV
@@ -149,11 +190,16 @@ class ScratchRoot(Refusal):
     code = "scratch-root"
 
 
+#: A scratch launch set to recycle itself, refused where its values are checked.
+ScratchRecycle = catalog.ScratchRecycle
+
+
 @dataclass(frozen=True)
 class LaunchRequest:
     """One launch asked for: at most one preset (`seat` or `project_preset`), the flags
     typed (`typed`, as `catalog.parse(...).values` gives them) and passed on (`extra`),
-    `--off-posture`, the catalog rows left out (`left_out`, each holding its shipped
+    the words typed after `--` on the command line (`tail`, also in `extra`; the page
+    sends none), `--off-posture`, the catalog rows left out (`left_out`, each holding its shipped
     default whatever `[defaults]` or the preset sets), the typed rows whose value the
     caller filled in from an earlier launch (`filled`; a name that is no typed row counts
     for nothing), the caller's directory, and the request id, Claude session id and
@@ -163,6 +209,7 @@ class LaunchRequest:
     project_preset: str | None = None
     typed: Mapping[str, object] = field(default_factory=dict)
     extra: Sequence[str] = ()
+    tail: Sequence[str] = ()
     off_posture: bool = False
     cwd: str | None = None
     request_id: str | None = None
@@ -170,6 +217,7 @@ class LaunchRequest:
     actor: str | None = None
     left_out: Sequence[str] = ()
     filled: Sequence[str] = ()
+    stamps: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -177,16 +225,25 @@ class ReplayRequest:
     """A stored launch made again: `row` is its launch log row.
 
     `relaunch_of` or `resume_of` names the launch it makes again (the row's request id),
-    and goes on the new row. A resume's session id is `session_id`, else the row's newest
+    and goes on the new row. `fork_of`, in their place, makes it a fork of the session
+    with that id, whose launch `row` is: the fork's values are the row's by each row's
+    `fork` class, it runs in `target` (default `terminal`), and `stamps` are set on its
+    environment after the scrub. A resume of a fork is a fork too: its row keeps the
+    `fork_of` of the row it resumes. A resume's session id is `session_id`, else the row's newest
     (`row.newest_session_id`, which `store.resolve` sets), else the row's; it is passed
     with `--resume`, never minted. `request_id` and `actor` are as `LaunchRequest`'s.
 
     `posture` is the start posture the identity block shows in place of the row's
-    (`common.RELAUNCHED` for a self relaunch, `with:<director>` for a director's); it goes
-    in the new row's `posture` and never in its `values_json`. `handoff` is the handoff a
-    self relaunch carries as its first turn, `run` the relaunch's run id, stamped as
+    (`common.RELAUNCHED` for a relaunch with a handoff, `with:<director>` for a director's
+    run recorded with none); it goes
+    in the new row's `posture` and never in its `values_json`. A resume, which gives none,
+    shows the posture the launch was configured with, from the row's values, so a resume of
+    a relaunch's row shows that one, not the relaunch's. `handoff` is the handoff a
+    relaunch carries as its first turn, `run` the relaunch's run id, stamped as
     `MOXI_LAUNCHER_RELAUNCH` when there is a handoff. `director` marks a director's
-    relaunch, whose credentials come from `relaunch.director_pass_env`.
+    relaunch, whose credentials come from `relaunch.director_pass_env`. `brief` and
+    `brief_file` are the brief a resume was given (at most one of them), sent as its first
+    turn; the row's own brief is never sent again.
 
     For a slot launch: `slot` is the slot it goes to, else the row's own when `respawn`,
     else the one the row's values name; `hold` is the slot hold the caller has, which
@@ -194,7 +251,17 @@ class ReplayRequest:
     in the slot's ended run pane, keeping the pane (a relaunch); `chain` is the first
     request id of the chain of relaunches, which the slot's `meta` keeps (default: the
     first launch reached through `relaunch_of`, for a relaunch; else the new launch's
-    own id)."""
+    own id).
+
+    `model_pin` is the model a relaunch comes back on, or a fork runs (`pin.choose`): it
+    is the launch's model only when the stored values name none, it never reaches the new
+    row's `values_json` (so a resume of the new launch runs the row's own model), and the
+    new launch records it as a `model-pin` event.
+
+    `replacing` is the session id of the session the replay takes over, for `check`
+    before a relaunch exits it: comms' name held by that session, and the slot whose run
+    pane is the row's own, are not refused. A holder that has reported no session id
+    can't be told apart from another session, so its name is still refused."""
 
     row: store.LaunchRow
     relaunch_of: str | None = None
@@ -210,6 +277,13 @@ class ReplayRequest:
     respawn: bool = False
     chain: str | None = None
     director: bool = False
+    brief: str | None = None
+    brief_file: str | None = None
+    model_pin: str | None = None
+    replacing: str | None = None
+    fork_of: str | None = None
+    target: str | None = None
+    stamps: Mapping[str, str] = field(default_factory=dict)
 
     #: Marks a request whose values are a stored row's, not resolved from presets.
     replay = True
@@ -218,9 +292,13 @@ class ReplayRequest:
 @dataclass(frozen=True)
 class Replayed(presets.Resolved):
     """A replay's values, as `presets.resolve` gives a fresh launch's, with the slot hold
-    the replay comes with."""
+    the replay comes with, the model pin it applied (None when it applied none), and the
+    session it takes over with that session's run pane (`ReplayRequest.replacing`)."""
 
     hold: str | None = None
+    model_pin: str | None = None
+    replacing: str | None = None
+    replacing_pane: str | None = None
 
 
 @dataclass(frozen=True)
@@ -232,7 +310,9 @@ class LaunchResult:
     `duplicate` is set when the request id was already in the
     launch log, so nothing was started and this is the stored row's outcome. `warnings`
     are one line each, `line` one line for the caller. `outcome` is the first turn's, when
-    the launch sent it itself."""
+    the launch sent it itself. `finding` is the code of what flagged a relaunch, whose
+    session runs on, held on a screen (`screen-not-answered`, `screen-mismatch`) or not
+    ready (`no-ready`); None when nothing did."""
 
     request_id: str
     harness: str
@@ -250,6 +330,7 @@ class LaunchResult:
     outcome: first.Outcome | None = None
     slot: str | None = None
     base: str | None = None
+    finding: str | None = None
 
 
 def launch(request, *, env: Mapping[str, str] | None = None,
@@ -260,13 +341,18 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     `warn` is called with each warning line just before the session starts, the last
     moment a launch in this terminal can show one; the result carries them too."""
     caller = dict(os.environ if env is None else env)
-    bad_id = _request_id_refusal(getattr(request, "request_id", None))
+    bad_id = (_request_id_refusal(getattr(request, "request_id", None))
+              or _stamps_refusal(request))
     if bad_id is not None:
         raise bad_id
     known = _known(getattr(request, "request_id", None), env)
     if known is not None:
         return _stored(known)
     resolved = _resolve(request, env)
+    if resolved.target == "slot":
+        # Crashed slots become park entries with reservations before any slot is chosen,
+        # so the target's check and slots' choice both see them held.
+        parks.discover_before_launch(by=_actor(request, caller), env=env)
     refusals = _check(resolved, caller)
     if refusals:
         raise refusals[0]
@@ -301,11 +387,15 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             handoff_path=str(values.get("handoff") or "") or None,
             handoff_key=handoff_key, base_env=common.base_env(launch_env),
             relaunch_of=getattr(request, "relaunch_of", None),
-            resume_of=getattr(request, "resume_of", None))
+            resume_of=getattr(request, "resume_of", None), fork_of=_fork_of(request))
         if not inserted.new:
             return _stored(inserted.row)
 
         rid = ids.request_id
+        model_pin = getattr(resolved, "model_pin", None)
+        if model_pin is not None:
+            store.add_event(conn, MODEL_PIN, {"model": model_pin, "how": "pinned"},
+                            request_id=rid)
         warnings = _warnings(resolved, composition)
         if base == "no-credentials":
             warnings += (NO_CREDENTIALS,)
@@ -335,14 +425,22 @@ def launch(request, *, env: Mapping[str, str] | None = None,
 def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
     """The refusals `launch` would meet in the live state, without composing or writing
     anything: the resolver's own (an unknown preset or project, projects unreadable or
-    busy, a posture off its default), a directory that does not exist, a scratch folder's
-    parent this user can't trust (a link, another user's, or open to others), a slot
+    busy, a posture off its default, a scratch launch set to recycle itself:
+    `recycle_at_limit = relaunch`), a directory that does
+    not exist, a scratch folder's parent this user can't trust (a link, another user's,
+    or open to others), a slot
     named for a launch whose target is not `slot` (exit 2, like a flag misused), a comms
     name that is held, reserved or retired (or that comms refuses, or can't answer on),
     and the target's (for a slot launch: slots not installed or not supported here, or a
-    named slot that is held, occupied or missing)."""
+    named slot that is held, occupied or missing).
+
+    The composer's refusals are not among them, since this composes nothing: `preview` and
+    `launch` give those, such as a scratch folder notes would give a notes home
+    (`presets.ScratchNotes` from `compose.build`), a headless launch with no brief, or a
+    brief or handoff file that can't be read."""
     caller = dict(os.environ if env is None else env)
-    bad_id = _request_id_refusal(getattr(request, "request_id", None))
+    bad_id = (_request_id_refusal(getattr(request, "request_id", None))
+              or _stamps_refusal(request))
     if bad_id is not None:
         return [bad_id]
     try:
@@ -356,7 +454,8 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     """The composition `request` would launch: argv, the stamped environment, target and
     mode. Starts nothing and writes nothing of the launcher's. Its `warnings` are the
     ones `launch` gives: the resolver's, then the composer's."""
-    bad_id = _request_id_refusal(getattr(request, "request_id", None))
+    bad_id = (_request_id_refusal(getattr(request, "request_id", None))
+              or _stamps_refusal(request))
     if bad_id is not None:
         raise bad_id
     resolved = _named(request, _resolve(request, env), env)
@@ -369,6 +468,38 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
         composition = compose.build(request, resolved, env=env)
     return dataclasses.replace(composition,
                                warnings=_warnings(resolved, composition))
+
+
+def prepare(request, composition: Composition,
+            env: Mapping[str, str] | None = None) -> str:
+    """The command `request`'s launch would run, as its target finds it in the child's
+    environment (`preview`'s `composition`). Raises the target's refusal (a harness that
+    is not on the child's `PATH`); starts and writes nothing."""
+    caller = dict(os.environ if env is None else env)
+    child, _ = _child_base(request, caller)
+    launch_env = common.child_env(child, composition, moxi_modules.session_env())
+    return targets.get(composition.target).prepare(composition, launch_env)
+
+
+def child_env(request, composition: Composition,
+              env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The whole environment `request`'s launch would give its harness (`preview`'s
+    `composition`): the caller's environment (`env`, else this process's) scrubbed of
+    every session's stamps, then the launch's own, as `launch` builds it. Starts and
+    writes nothing."""
+    caller = dict(os.environ if env is None else env)
+    child, _ = _child_base(request, caller)
+    return common.child_env(child, composition, moxi_modules.session_env())
+
+
+def settable_rows(harness: str) -> tuple[str, ...]:
+    """The name of every row a `harness` launch request may type or leave out: the
+    launcher's own settable rows, then the harness's, from the shipped catalogs. A
+    caller that leaves out each row it doesn't type holds every other row at its shipped
+    default, a row added to a catalog later included."""
+    names_ = [row.name for row in catalog.launcher() if row.settable]
+    return tuple(dict.fromkeys(
+        names_ + [row.name for row in catalog.load(harness) if row.settable]))
 
 
 def exit_code(error: BaseException) -> int:
@@ -416,7 +547,12 @@ def _live_names(env: Mapping[str, str] | None) -> frozenset[str]:
     """The names of the live launches; none when the launch log was never made."""
     if not store.path(env).exists():
         return frozenset()
-    conn = store.connect(env=env, create=False)
+    try:
+        conn = store.connect(env=env, create=False)
+    except core_store.StoreTooNew:
+        raise
+    except core_store.StoreError:
+        return frozenset()  # removed since, or holds no launch log yet
     try:
         return names.taken(conn)
     finally:
@@ -426,17 +562,33 @@ def _live_names(env: Mapping[str, str] | None) -> frozenset[str]:
 #: The source recorded for a typed row whose value the caller filled in from an earlier
 #: launch.
 LAST = "last"
+#: The event a relaunch's launch records when it runs on a model pin: `model`, `how`.
+MODEL_PIN = "model-pin"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
 #: its own field, and a fresh launch's record of what its request gave.
-_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled")
+_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps")
 
 
 def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, object]:
-    """The values a launch's row records: `values` as they are for a replay; for a fresh
-    launch, with `sources` and `filled` (see the module's text)."""
+    """The values a launch's row records: `values` as they are for a replay, the stored
+    model put back over a model pin it applied; for a fresh launch, with `sources` and
+    `filled` (see the module's text)."""
+    stamps = dict(getattr(request, "stamps", None) or {})
     if getattr(request, "replay", False):
-        return values
+        if stamps and not request.fork_of:
+            # A headless resume's stamps, kept for the next one.
+            values = {**values, headless.STAMPS: stamps}
+        if getattr(resolved, "model_pin", None) is None:
+            return values
+        # The pin is the relaunch's alone: the row keeps the stored model.
+        kept = dict(values)
+        stored = request.row.values
+        if "model" in stored:
+            kept["model"] = stored["model"]
+        else:
+            kept.pop("model", None)
+        return kept
     sources = dict(resolved.sources)
     for name in getattr(request, "left_out", None) or ():
         sources.setdefault(str(name), presets.LEFT_OUT)
@@ -444,7 +596,18 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
               if sources.get(str(name)) == presets.TYPED]
     for name in filled:
         sources[name] = LAST
-    return {**values, "sources": sources, "filled": filled}
+    kept = {headless.STAMPS: stamps} if stamps else {}
+    return {**values, "sources": sources, "filled": filled, **kept}
+
+
+def _stamps_refusal(request) -> Refusal | None:
+    """The refusal a fresh request's `stamps` meet (a fork's rule), or None."""
+    stamps = getattr(request, "stamps", None)
+    if not stamps or getattr(request, "replay", False):
+        return None
+    from . import fork
+
+    return fork.stamp_refusal(stamps)
 
 
 #: The option rows a replay sets back to their default, with a warning, when the
@@ -474,11 +637,64 @@ def _unoffered_option(harness: str, target: str, values: dict, name: str) -> str
     return f"{name} {value} is not applied: {why[0]}"
 
 
+def _fork_of(request) -> str | None:
+    """The session id the launch `request` asks for forks: a fork's own `fork_of`, or,
+    for a resume, the `fork_of` of the row it resumes; None for any other launch."""
+    if not getattr(request, "replay", False):
+        return None
+    if request.fork_of:
+        return request.fork_of
+    return request.row.fork_of if request.resume_of else None
+
+
+def _forked(request: ReplayRequest) -> Replayed:
+    """A fork's resolved values: the row's by each row's `fork` class, in the request's
+    target and slot, its model the request's `model_pin` when the row names none, with no
+    preset, comms name, start posture, brief or handoff."""
+    row = request.row
+    if request.relaunch_of or request.resume_of:
+        raise ValueError("a fork is not a relaunch or a resume")
+    from . import fork
+
+    bad = fork.stamp_refusal(request.stamps) or fork.host_refusal(row.harness)
+    if bad is not None:
+        raise bad
+    target = request.target or "terminal"
+    if target not in ("terminal", "slot"):
+        raise catalog.BadValue("target", f"a fork runs in this terminal or a slot, not "
+                                         f"{target}", "fork it with --target terminal or "
+                                                      "--target slot")
+    values = {**catalog.forked(row.harness, {k: v for k, v in row.values.items()
+                                             if k not in _NOT_REPLAYED}),
+              "target": target}
+    if request.slot is not None:
+        values["slot"] = str(request.slot)
+    model_pin = request.model_pin if request.model_pin and not values.get("model") else None
+    if model_pin is not None:
+        values["model"] = model_pin
+    mode, turns, warnings = presets.mode_of(row.harness, target, identity=None)
+    links = {name for name, on in (
+        ("turns", turns), ("projects", bool(row.project_key)),
+        ("slots", target == "slot")) if on}
+    return Replayed(
+        harness=row.harness, mode=mode, values=MappingProxyType(values),
+        sources=MappingProxyType({}), chosen=frozenset(), preset_kind=None,
+        preset_name=None, cwd=row.cwd, scratch=bool(values.get("scratch")),
+        project_key=row.project_key, agents=(), identity=None, scope=None, posture="",
+        target=target, off_posture=bool(row.values.get("off_posture", False)),
+        links=frozenset(links), warnings=tuple(warnings), hold=request.hold,
+        model_pin=model_pin)
+
+
 def _replayed(request: ReplayRequest) -> Replayed:
     """A replay's resolved values: the stored row's `values_json` as they are, its brief
-    left out, its handoff the replay's, its slot the replay's, with the mode worked out
+    the replay's (none but a resume's), its handoff the replay's, its slot the replay's,
+    its model the replay's `model_pin` when the stored values name none, with the mode
+    worked out
     again for the modules installed now. A comms identity is dropped, with a warning, when
-    comms is no longer installed, as a fresh launch's is."""
+    comms is no longer installed, as a fresh launch's is. A fork's are `_forked`'s."""
+    if request.fork_of:
+        return _forked(request)
     row = request.row
     if request.relaunch_of and request.resume_of:
         raise ValueError("a replay is a relaunch or a resume, not both")
@@ -487,14 +703,18 @@ def _replayed(request: ReplayRequest) -> Replayed:
                                          ", and only a slot launch is respawned",
                                "replay it without respawn")
     stored = row.values
-    values = {k: v for k, v in stored.items() if k not in _NOT_REPLAYED}
-    values.update(brief="", brief_file="", handoff=request.handoff or "")
+    values, warnings = catalog.drop_retired(
+        row.harness, {k: v for k, v in stored.items() if k not in _NOT_REPLAYED})
+    values.update(brief=request.brief or "", brief_file=request.brief_file or "",
+                  handoff=request.handoff or "")
+    model_pin = request.model_pin if request.model_pin and not values.get("model") else None
+    if model_pin is not None:
+        values["model"] = model_pin
     slot = request.slot if request.slot is not None else (
         row.slot if request.respawn else None)
     if slot is not None:
         values["slot"] = str(slot)
     harness, target = row.harness, row.target
-    warnings: list[str] = []
     identity, scope = row.identity or None, row.scope or None
     if identity and not slots.links("comms"):
         warnings.append(f"identity {identity} is ignored: comms is not installed")
@@ -504,9 +724,20 @@ def _replayed(request: ReplayRequest) -> Replayed:
         dropped = _unoffered_option(harness, target, values, name)
         if dropped is not None:
             warnings.append(dropped)
+    if recycle.is_scratch_relaunch(values):
+        values["recycle_at_limit"] = "off"
+        warnings.append(f"recycle_at_limit relaunch is not applied: "
+                        f"{recycle.SCRATCH_RECYCLE[0]}")
     mode, turns, more = presets.mode_of(harness, target, identity=identity)
     warnings += more
-    posture = row.posture if request.posture is None else request.posture
+    if request.posture is not None:
+        posture = request.posture
+    elif request.resume_of:
+        # The posture the launch was configured with, which its values keep: a relaunch's
+        # row shows its own start posture in the column.
+        posture = str(stored.get("posture") or "")
+    else:
+        posture = row.posture
     links = {name for name, on in (
         ("turns", turns), ("comms", identity is not None),
         ("projects", bool(row.project_key)), ("slots", target == "slot"),
@@ -519,7 +750,9 @@ def _replayed(request: ReplayRequest) -> Replayed:
         scratch=bool(values.get("scratch")), project_key=row.project_key, agents=(),
         identity=identity, scope=scope, posture=str(posture or ""), target=target,
         off_posture=bool(stored.get("off_posture", False)), links=frozenset(links),
-        warnings=tuple(warnings), hold=request.hold)
+        warnings=tuple(warnings), hold=request.hold, model_pin=model_pin,
+        replacing=request.replacing,
+        replacing_pane=row.pane_id if request.replacing else None)
 
 
 def _child_base(request, caller: Mapping[str, str]) -> tuple[dict[str, str], str | None]:
@@ -531,7 +764,10 @@ def _child_base(request, caller: Mapping[str, str]) -> tuple[dict[str, str], str
     if not getattr(request, "replay", False):
         return caller, None
     names = _pass_env(director=bool(getattr(request, "director", False)))
-    terminal = bool(request.resume_of) and request.row.target == "terminal"
+    if request.fork_of:
+        terminal = (request.target or "terminal") == "terminal"
+    else:
+        terminal = bool(request.resume_of) and request.row.target == "terminal"
     stored = request.row.base_env
     if stored is None:
         return common.replay_env(common.short_env(caller), caller, names,
@@ -577,8 +813,8 @@ def _chain(conn, request, request_id: str) -> str:
 
 def _request_id_refusal(request_id: str | None) -> Refusal | None:
     """A refusal for a request id a caller gives that is not one plain file name, or None.
-    The id names the launch's scratch folder and run log, so one holding a separator or
-    `..` would put them outside the launcher's own folders."""
+    The id names the launch's run log, so one holding a separator or `..` would put it
+    outside the launcher's own folders."""
     if not request_id or common.plain_name(request_id):
         return None
     return catalog.BadValue("request_id", f"request id {request_id!r} is not a plain name",
@@ -594,7 +830,12 @@ def _known(request_id: str | None,
     left unmade."""
     if not request_id or not store.path(env).exists():
         return None
-    conn = store.connect(env=env, create=False)
+    try:
+        conn = store.connect(env=env, create=False)
+    except core_store.StoreTooNew:
+        raise
+    except core_store.StoreError:
+        return None  # removed since, or holds no launch log yet
     try:
         return store.get(conn, request_id)
     finally:
@@ -612,6 +853,10 @@ def _check(resolved, caller: Mapping[str, str]) -> list[Refusal]:
             found.append(ScratchRoot(
                 "scratch", f"a scratch launch can't use its folder: {problem}",
                 "move that folder away, or launch in a directory of your own"))
+        try:
+            catalog.refuse_scratch_recycle(getattr(resolved, "values", {}) or {})
+        except ScratchRecycle as exc:
+            found.append(exc)
     named = targets.named_slot(getattr(resolved, "values", {}) or {})
     if named is not None and resolved.target != "slot":
         found.append(catalog.BadValue(
@@ -619,16 +864,18 @@ def _check(resolved, caller: Mapping[str, str]) -> list[Refusal]:
                     "and only a slot launch takes a slot",
             "launch with --target slot, or name no slot"))
     if resolved.identity:
-        taken = _identity_taken(resolved.identity, resolved.scope)
+        taken = _identity_taken(resolved.identity, resolved.scope,
+                                replacing=getattr(resolved, "replacing", None))
         if taken is not None:
             found.append(taken)
     found += targets.get(resolved.target).check(resolved)
     return found
 
 
-def _identity_taken(name: str, scope: str | None) -> Refusal | None:
+def _identity_taken(name: str, scope: str | None, *,
+                    replacing: str | None = None) -> Refusal | None:
     """comms' word on whether `name` is free for this launch (`identity.check`)."""
-    return identity.check(name, scope, _comms_api())
+    return identity.check(name, scope, _comms_api(), replacing=replacing)
 
 
 def _comms_api():
@@ -653,7 +900,7 @@ def _with_ids(request, harness: str):
                                    request_id=request.request_id or str(uuid.uuid4()),
                                    session_id=session_id)
     names = ("seat", "project_preset", "typed", "extra", "off_posture", "left_out",
-             "filled", "cwd", "actor")
+             "filled", "cwd", "actor", "stamps")
     given = {name: getattr(request, name, None) for name in names}
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
@@ -680,7 +927,8 @@ def _actor(request, caller: Mapping[str, str]) -> str:
 
 def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
                 handoff_key: str | None = None) -> None:
-    """What a launch makes before its start: Claude's system prompt file, a scratch
+    """What a launch makes before its start: Claude's system prompt file and settings run
+    file, a scratch
     launch's directory (0700, never removed by the launcher), and the handoff folder its
     identity block names when it has a handoff key. The scratch folder's parent is made
     private first, which refuses one that is a link or another user's, in case one turned
@@ -692,10 +940,13 @@ def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
         files.private_dir(common.scratch_root())
         files.private_dir(where)
     if handoff_key and values.get("cwd"):
-        handoffs.handoff_dir(str(values["cwd"]), notes_dir=values.get("notes_dir") or None,
-                        env=env)
+        with contextlib.suppress(handoffs.NoNotesDir):
+            handoffs.handoff_dir(str(values["cwd"]), notes_dir=values.get("notes_dir") or None,
+                                 env=env)
     if composition.prompt_file is not None:
         common.write_prompt(composition.prompt_file)
+    if composition.settings_file is not None:
+        common.write_settings(composition.settings_file)
 
 
 def open_hold(request_id: str, name: str, *,
@@ -740,6 +991,52 @@ def launch_kinds(session_ids: Iterable[str], *,
     return store.kinds(session_ids, timeout=timeout_s)
 
 
+def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
+         stamps: Mapping[str, str] | None = None, request_id: str | None = None,
+         env: Mapping[str, str] | None = None,
+         warn: Callable[[str], None] | None = None) -> LaunchResult:
+    """Interface 3: fork the session `session_id` (`moxi launcher fork`), which may be
+    live, into this terminal or a slot (`target`; `slot` names one, else the lowest free
+    one). Returns the launch's result, whose `session_id` is the fork's: at once for
+    Claude Code, and for a Codex fork once its host is ready (a slot launch waits for
+    that). Raises a refusal with nothing written: `not-launched`, `no-session-id`,
+    `not-catalogued`, `not-yet`, or `bad-value` for a target, slot or stamp it can't take.
+
+    `stamps` are variables set on the fork's environment after the scrub. Each must be
+    one a present module lists in its `SESSION_ENV` under its own prefix
+    (`MOXI_<MODULE>_`): the prefix says which module owns it. The launcher's and turns'
+    are refused, since the launch stamps those itself. On Linux and macOS a fork into this
+    terminal does not return: the process becomes the harness."""
+    from . import fork as forks
+
+    result, _ = forks.start(session_id, target=target, slot=slot, stamps=stamps,
+                            request_id=request_id, caller_env=env, warn=warn)
+    return result
+
+
+def exit_session(session_id: str, *, dry_run: bool = False,
+                 env: Mapping[str, str] | None = None):
+    """Interface 3: exit the launched session `session_id` once it is quiet (`moxi
+    launcher exit-session`): Claude Code through turns' `exit`, Codex under turns' Codex
+    host by stopping its host. Returns the verdict (`relaunch.Result`, its
+    `data["outcome"]` `exited`, `held`, `at-dialog` or `not-exited`, its `exit_code` the
+    verb's); raises a refusal (`catalog.Refused`, `target.NotLaunched` for a session no
+    launch holds). A dry run takes the checks and the quiet read and writes nothing."""
+    from .exits import exit_session as exit_one
+
+    return exit_one(session_id, dry_run=dry_run, caller_env=env)
+
+
+def slots_here() -> bool:
+    """Interface 3: whether tmux slots run here, as the launcher reads it for a slot
+    launch and for a launch row's `when.slot` condition: slots is installed and its
+    `supported()` says so. False on native Windows, where slots refuse to run. Never
+    raises."""
+    from .catalog import slots_here as here
+
+    return here()
+
+
 @dataclass(frozen=True)
 class Running:
     """A launch that may be running, as `running` gives it: plain values only.
@@ -748,7 +1045,9 @@ class Running:
     `/clear` or a compact), else the one it was started with, and None when it never
     learned one. `name` is what the launch is called wherever it is listed
     (`names.shown`), `identity` its comms name or None, `created_at` when its row was
-    written, and `live` whether its process runs now."""
+    written, and `live` whether its process runs now. `model` and `effort` are the values
+    its row records for those rows, as the command line spells them, None where the
+    launch set none."""
 
     request_id: str
     harness: str
@@ -761,6 +1060,13 @@ class Running:
     identity: str | None
     created_at: str
     live: bool
+    model: str | None = None
+    effort: str | None = None
+
+
+def _spelled(value: object) -> str | None:
+    """A recorded value as the command line spells it; None for one that sets nothing."""
+    return None if value is None or value == "" else str(value)
 
 
 def running(*, live_only: bool = True, limit: int = 200,
@@ -788,7 +1094,8 @@ def running(*, live_only: bool = True, limit: int = 200,
                 session_id=known[-1][0] if known else row.session_id, target=row.target,
                 slot=row.slot, project_key=row.project_key, cwd=row.cwd,
                 name=names.shown(row), identity=row.identity, created_at=row.created_at,
-                live=is_live))
+                live=is_live, model=_spelled(row.values.get("model")),
+                effort=_spelled(row.values.get("effort"))))
     return tuple(found)
 
 
@@ -801,7 +1108,7 @@ def _result(composition: Composition, request_id: str, session_id: str | None,
         mode=composition.mode, reason=started.reason, pid=started.pid,
         argv=composition.argv, warnings=warnings,
         line=started.line or f"launch {request_id} {started.state}",
-        outcome=started.outcome, slot=started.slot, base=base)
+        outcome=started.outcome, slot=started.slot, base=base, finding=started.finding)
 
 
 def _stored(row: store.LaunchRow) -> LaunchResult:
@@ -815,9 +1122,41 @@ def _stored(row: store.LaunchRow) -> LaunchResult:
              "nothing was started again")
 
 
-__all__ = ["KINDS", "LAST", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_EXPIRY_ENV", "RELAUNCH_ENV",
-           "REQUEST_ENV", "SLOTS_ENV", "TURNS_ENV", "Busy", "CommsOffline", "CommsUnanswered", "IdentityRefused",
-           "IdentityTaken", "LaunchRequest", "LaunchResult", "NoDirectory", "Refusal",
-           "ReplayRequest", "Replayed", "Running", "ScratchRoot", "check", "exit_code",
-           "launch", "launch_kind", "launch_kinds", "open_hold", "preview", "release_hold",
-           "running"]
+__all__ = ["KINDS", "LAST", "MODEL_PIN", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_EXPIRY_ENV",
+           "RELAUNCH_ENV", "REQUEST_ENV", "SLOTS_ENV", "TURNS_ENV", "Busy", "CommsOffline",
+           "CommsUnanswered", "IdentityRefused", "IdentityTaken", "LaunchRequest",
+           "LaunchResult", "NoDirectory", "Refusal", "ReplayRequest", "Replayed", "Running",
+           "ScratchRecycle", "ScratchRoot", "check", "child_env", "exit_code", "exit_session", "fork",
+           "launch", "launch_kind", "launch_kinds", "open_hold", "prepare", "preview",
+           "release_hold", "running", "settable_rows", "slots_here"]
+
+
+#: What `end_headless` did (`headless.Ended`), and its outcomes.
+Ended = headless.Ended
+NotHeadless = headless.NotHeadless
+
+
+def continue_headless(session_id: str, text: str, *, request_id: str | None = None,
+                      by: str | None = None,
+                      env: Mapping[str, str] | None = None) -> LaunchResult:
+    """Interface 4: resume the headless session `session_id` with `text` as its prompt,
+    replaying its launch's stored values and the stamps its request gave, under
+    `request_id` (minted when None), the resume's idempotency key, launched by `by` (as a
+    `LaunchRequest`'s `actor`; the caller's identity when None). Raises a refusal with
+    nothing written: `not-launched`, `not-headless`, or `live` while the session runs."""
+    return headless.continue_headless(session_id, text, request_id=request_id, by=by,
+                                      env=env)
+
+
+def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:
+    """Interface 4: the run log of the launch `request_id`, where a headless launch's
+    output goes. Its path, whether or not it exists yet."""
+    return targets.run_log(request_id, env)
+
+
+def end_headless(request_id: str, *, env: Mapping[str, str] | None = None) -> Ended:
+    """Interface 4: end the running headless launch `request_id`'s whole process tree, on
+    every system, TERM first then KILL (`headless.end_tree`). Nothing is signalled when
+    the row's pid and start time no longer name a running process: `gone`. Never
+    raises."""
+    return headless.end_headless(request_id, env=env)

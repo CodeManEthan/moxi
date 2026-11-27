@@ -20,7 +20,6 @@ DEFAULTS = {
     "limits.codex_pull_after_s": 600,
     "limits.history_days": 8,
     "limits.projection_minutes": 60,
-    "marks.default": "off",
     "marks.max_age_days": 7,
     "marks.handler_wait_ms": 200,
     "restart_point.days": 21,
@@ -33,7 +32,7 @@ DEFAULTS = {
     "ceiling.return_tools": ["StructuredOutput"],
     "ceiling.handoff_roots": [],
     "ceiling.work_roots": [],
-    "ceiling.allow_commands": [],
+    "ceiling.allow_commands": [["moxi", "repo", "rules"]],
     "ceiling.max_age_days": 7,
 }
 
@@ -41,7 +40,8 @@ DEFAULTS = {
 def test_every_key_and_default():
     current = settings.current()
     keys = set(current)
-    assert keys == set(DEFAULTS) | {"ceiling.warning_text", "ceiling.deny_text"}
+    assert keys == set(DEFAULTS) | {"ceiling.warning_text", "ceiling.deny_text",
+                                    "stop.deny_text"}
     for key, value in DEFAULTS.items():
         assert current[key] == value, key
     for key in ("ceiling.warning_text", "ceiling.deny_text"):
@@ -49,6 +49,8 @@ def test_every_key_and_default():
     assert {"{growth}", "{current}", "{hard}"} <= {
         part for part in ("{growth}", "{current}", "{hard}")
         if part in current["ceiling.warning_text"]}
+    stop_text = current["stop.deny_text"]
+    assert "{mark}" in stop_text and "{folder}" in stop_text and "~" not in stop_text
 
 
 ROW = '[[model]]\nid = "m-1"\ninput = 1\noutput = 2\n'
@@ -96,8 +98,16 @@ def test_a_row_of_limits_or_provider_alone_needs_no_price():
 
 def test_config_check_runs_the_schema_first():
     with pytest.raises(ConfigError):
-        settings.check('[marks]\ndefault = "3x"\n')
-    settings.check('[marks]\ndefault = "1.5x"\n')
+        settings.check('[marks]\nmax_age_days = "soon"\n')
+    settings.check('[marks]\nmax_age_days = 3\n')
+
+
+def test_the_default_mark_is_refused_saying_where_a_mark_is_set():
+    # A session is warned only at the mark its launch stamps; no config stands in.
+    with pytest.raises(ConfigError) as caught:
+        settings.check('[marks]\ndefault = "2x"\n')
+    assert caught.value.key == "marks.default"
+    assert caught.value.fix.startswith("remove it:") and "warn_at" in caught.value.fix
 
 
 @pytest.mark.parametrize("text, key, said", [
@@ -148,8 +158,7 @@ def test_a_pass_may_wait_part_of_a_second():
 # -- page fields: how the settings page shows each key --------------------------------------
 
 #: The keys the settings page shows before More, in schema order.
-COMMON = ["claude.archive_roots", "prices.max_age_days", "marks.default",
-          "restart_point.measure_weekly", "ceiling.enabled", "ceiling.warn_tokens",
+COMMON = ["claude.archive_roots", "prices.max_age_days", "restart_point.measure_weekly", "ceiling.enabled", "ceiling.warn_tokens",
           "ceiling.hard_tokens"]
 #: The sub-heads behind More, in the order they first appear, and the keys under each.
 GROUPS = {
@@ -157,7 +166,7 @@ GROUPS = {
     "Reading": ["index.workers", "index.wait_s"],
     "Limits": ["limits.codex_pull_after_s", "limits.history_days",
                "limits.projection_minutes"],
-    "Marks": ["marks.max_age_days", "marks.handler_wait_ms"],
+    "Marks": ["marks.max_age_days", "marks.handler_wait_ms", "stop.deny_text"],
     "Restart point": ["restart_point.days", "restart_point.interactive_only",
                       "restart_point.interactive_originators"],
     "Worker ceiling": ["ceiling.return_tools", "ceiling.warning_text", "ceiling.deny_text",
@@ -187,7 +196,6 @@ def test_the_schema_passes_the_cores_check_with_its_page_fields():
 def test_show_json_gives_every_key_a_label(capsys):
     keys = show_json(capsys)
     assert all(key["label"] for key in keys.values())
-    assert keys["marks.default"]["label"] == "Warn when a session passes"
     assert keys["ceiling.enabled"]["label"] == "Worker ceiling"
     assert keys["limits.history_days"]["line"] == "They cannot be rebuilt."
     for key in keys.values():

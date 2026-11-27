@@ -6,12 +6,15 @@ The mode follows from the target and the links:
 |---|---|---|
 | turns absent | `interactive` (`codex`) | `exec` (`codex exec`) |
 | turns present | `host` (turns' Codex host) | `exec` |
+| a comms identity | `host` (comms' Codex wrapper) | `host`, with the wrapper's headless flags |
 
 Until turns' host can start (its entry installed, with turns' `codex` extra), a launch
 with turns runs as one without it (`interactive`, the brief as the opening prompt) and
 says so in one warning line. A launch with a comms identity runs comms' Codex wrapper,
-which takes the host's flags and execs the host, so it needs the host too; a headless one
-is refused until comms takes its headless flags.
+which takes the host's flags and execs the host, so it needs the host too. A headless one
+gives the wrapper `--headless`, one `--exit` per `headless_exit` value and its first turn
+on `--brief`, and is refused where comms' wrapper takes no headless flags
+(`Context.comms_headless`).
 
     interactive  codex [<opening prompt>] -c check_for_update_on_startup=false -C <cwd>
                    [-m M] -s <S> -a <A> [other rows] [extra flags]
@@ -19,11 +22,12 @@ is refused until comms takes its headless flags.
                    [-m M] -s <S> [--skip-git-repo-check] [other rows] [extra flags]
     host         moxi-turns-codex-host --cwd <cwd> [--model M] --sandbox <S>
                    [--option ...] [extra flags]
-    host, comms  moxi comms codex --name N [--scope S] [--director D ...] [--model M]
-                   --sandbox <S> [--option ...]
+    host, comms  moxi comms codex --name N [--scope S] [--director D ...]
+                   [--no-policy-directors] [--model M] --sandbox <S> [--option ...]
+                   [--headless [--exit W ...] --brief <first turn>]
 
-The host runs with its window, and applies turns' launch additions itself; the launcher
-passes none. A Codex session under the host gets its identity block and instructions from
+The host runs with its window (a headless launch's without one: comms' wrapper starts it
+so), and applies turns' launch additions itself; the launcher passes none. A Codex session under the host gets its identity block and instructions from
 the launcher's `start` listener, never on the argv. Without turns, or in `exec` mode, it
 gets neither, and a seat with instructions says so in one warning line; the posture line
 then goes on the opening prompt's second line.
@@ -33,6 +37,13 @@ key: `projects."<cwd>".trust_level` and `sandbox_workspace_write.writable_roots`
 host reads the key as TOML does, so the quoted directory stays one part, dots and all,
 and its quotes come off. Plain `codex -c` splits a key at every dot and keeps the quotes,
 which is why the other modes trust the directory with an inline table instead.
+
+**The folder's trust** is settled on the argv in every mode (`codex_trust`, read into
+`Context.codex_trust`): `trusted` for the launch folder with `trust_cwd` on, and with it
+off when the user's Codex config gives the folder no level; nothing when it gives one.
+The level goes with the `trust_cwd` row's spelling, and the case and the value passed are
+recorded as the launch's `trust` value, which the preview shows. The launcher
+never writes Codex's config.
 
 comms' wrapper takes its own grammar and nothing past it, so a launch with an identity
 passes no extra flags on: it is refused when it has any (`catalog.WrapperFlags`). The
@@ -45,8 +56,8 @@ check sees every posture: the host's `--permissions PROFILE` (until a permission
 has a row of its own), Codex's `--dangerously-bypass-approvals-and-sandbox` and
 `--approve-for-me` with their hidden aliases `--yolo` and `--not-so-yolo`, and a config override keyed `sandbox_mode` or `approval_policy`,
 passed on (`-c`, `--config`, `--option`) or as a `config` item (`catalog.POSTURE_FLAGS`,
-`catalog.POSTURE_KEYS`). The host's own `--resume`, `--no-window`, `--options-file` and
-`--instructions-file` are refused too (`catalog.HELD_FLAGS`).
+`catalog.POSTURE_KEYS`). The host's own `--resume`, `--fork`, `--no-window`,
+`--options-file` and `--instructions-file` are refused too (`catalog.HELD_FLAGS`).
 
 A resume (`Context.resume`, the session id the Codex thread's) is the host's own
 `--resume THREAD_ID`, after the rows. Only the host resumes a thread: a resume in another
@@ -54,6 +65,10 @@ mode is refused. An explicit resume of a launch with a comms name continues its 
 through comms' wrapper, which takes the same `--resume THREAD_ID` after its own flags; a
 comms whose wrapper can't resume a thread (`Context.comms_codex_resume` false) is
 refused. A relaunch, a repair and a recycle are not resumes, and start a new thread.
+
+A fork (`Context.fork_of`, the parent's thread id) is the host's own `--fork THREAD_ID`,
+after the rows: the host forks that thread into a new one and hosts the new one. Only
+the host forks a thread: a fork in another mode is refused.
 """
 
 from __future__ import annotations
@@ -69,6 +84,10 @@ HARNESS = "codex"
 ORDER = ("update_check", "cwd", "model", "sandbox", "approval", "skip_git_check",
          "profile", "search", "add_dir", "config", "trust_cwd")
 HOST_ORDER = ("cwd", "model", "sandbox", "update_check", "add_dir", "config", "trust_cwd")
+#: The row whose spelling passes the folder's trust level.
+TRUST_ROW = "trust_cwd"
+#: The value a Codex launch records its folder's trust under: the case and the level.
+TRUST = "trust"
 
 
 def comms_identity(values: Mapping[str, object], ctx: Context) -> str | None:
@@ -93,7 +112,8 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
                          "comms' headless wrapper flags, which this comms does not take "
                          "yet", "leave the identity out, or launch in this terminal or a "
                          "slot")
-        return "exec", ()
+        if not identity:
+            return "exec", ()
     if identity:
         if not ctx.comms_codex:
             from ..presets import needed
@@ -128,17 +148,21 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     scope = (str(values.get("scope") or "") or None) if identity else None
     cwd = common.cwd_of(values)
     host = mode_ == "host"
+    headless = bool(identity) and values.get("target") == "headless"
 
     posture = ctx.posture_of(values) or None
     if ctx.resume:
         _resumable(mode_, identity, ctx)
+    if ctx.fork_of and mode_ != "host":
+        raise NotYet("fork", "only turns' Codex host forks a Codex thread, and this launch "
+                     f"runs in {mode_} mode", "install moxi-turns with its codex extra")
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
                              handoff_text=ctx.handoff_text,
                              posture=None if host else posture,
                              relaunched=ctx.relaunched)
-    prompt, first = (None, text) if host else (text, None)
-    if mode_ == "exec" and prompt is None:
+    prompt, first = (None, text) if host and not headless else (text, None)
+    if (mode_ == "exec" or headless) and prompt is None:
         raise NoBrief("brief", "a headless launch needs a brief or a handoff to run",
                       "give it --brief, --brief-file or --handoff")
     if not host and ctx.instructions and ctx.instructions.strip():
@@ -154,21 +178,32 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     not_applied = fit.not_applied
     catalog.refuse_posture_keys(HARNESS, fit.applied.get("config") or (), mode_)
 
+    applied = dict(fit.applied)
+    trust = ctx.codex_trust
+    if trust is not None:
+        if trust.level is not None:
+            applied[TRUST_ROW] = True
+        else:
+            applied.pop(TRUST_ROW, None)
+
     rows = catalog.load(HARNESS).rows
     flags: list[str] = []
     for name in HOST_ORDER if host else ORDER:
-        if name in fit.applied and not (identity and name == "cwd"):
-            flags += rows[name].tokens(mode_, fit.applied[name], cwd=cwd)
+        if name in applied and not (identity and name == "cwd"):
+            flags += rows[name].tokens(mode_, applied[name], cwd=cwd)
     if ctx.resume:
         flags += ["--resume", str(ctx.session_id)]
+    if ctx.fork_of:
+        flags += ["--fork", str(ctx.fork_of)]
 
     if identity:
         argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
         if scope:
             argv += ["--scope", scope]
-        for director in values.get("director") or ():
-            argv += ["--director", str(director)]
+        argv += common.director_words(values, ctx)
         argv += flags
+        if headless:
+            argv += common.headless_words(values, str(prompt))
     elif host:
         argv = [str(ctx.host)] + flags + extra
     else:
@@ -181,6 +216,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                         granted=common.commands(values),
                         options=ctx.options(values))
     recorded = common.recorded(HARNESS, values, mode_, not_applied)
+    if trust is not None:
+        recorded[TRUST] = trust.recorded()
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
     return Composition(harness=HARNESS, mode=mode_,
@@ -206,4 +243,5 @@ def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
                      "install moxi-turns with its codex extra, or use codex resume")
 
 
-__all__ = ["HARNESS", "HOST_ORDER", "ORDER", "comms_identity", "compose", "mode"]
+__all__ = ["HARNESS", "HOST_ORDER", "ORDER", "TRUST", "TRUST_ROW", "comms_identity",
+           "compose", "mode"]

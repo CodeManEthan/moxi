@@ -18,6 +18,7 @@
     moxi comms cache [<name> | <session-id>] ...   (the policy's cache callers only)
     moxi comms doctor
     moxi comms migrate [--dry-run]
+    moxi comms exit-session <name> [--scope S | --global] [--wait-s 30]
 
 The fence the verbs keep: nothing agent-facing reaches the provisioner credential, and
 the verbs that ACT stay four (`send`, `reply`, `agents`, `history`).
@@ -48,6 +49,11 @@ comms' five directories under Moxi's roots (`moxi.paths`), the config file, the 
 and where it came from, the secrets chain, the adapter binaries
 on PATH and whether the daemon answers. It writes nothing, posts nothing, and exits 0
 unless the daemon is configured (a config file or `MOXI_COMMS_BACKEND`) and down.
+
+`exit-session` ends a headless session (`moxi comms codex --headless`) by its name: it
+finds the live claim file that holds the name and asks that adapter's claim socket to
+`end` the session, then waits for the name to be released. It refuses a name nobody
+holds and a session with a person in it. It posts nothing and reaches no credential.
 
 Send boundary, enforced here:
   * an unbound EPHEMERAL name is an honest error at the verb -- a retired agent-N is
@@ -89,15 +95,15 @@ Send boundary, enforced here:
     `[last reply]` on the replies that leave one and that close it. A read that fails
     or may be cut short lets the reply through with a NOTE.
   * the exempt sender: the operator (any lane whose sender is `operator`). No posture
-    refusal applies to him: a new send of his with no `--posture` is open, with no
-    `[open]`, and what he passes is written as passed. The `--cap` refusals still apply.
+    refusal applies: the operator's new send with no `--posture` is open, with no
+    `[open]`, and a posture passed is written as passed. The `--cap` refusals still apply.
   * the single-reply refusal: a plain `moxi comms send` whose
     recipients include someone holding a verified, unexpired `[reply-once]` ask to this
     sender, still unanswered in the record, posts nothing and names the cure --
     `moxi comms reply <id>`, or `--new` for a message on another subject. The daemon only
     nominates candidate asks; the verb decides on its own read of the record, and every
     read that fails lets the send through with a NOTE. This refusal never applies to the
-    exempt sender; the cold-cache hold below holds his message like anyone's.
+    exempt sender; the cold-cache hold below holds the operator's message like anyone's.
 Resolution is tier/route resolution, never a liveness check: nothing about delivery
 timing is inferred from it.
 
@@ -147,7 +153,7 @@ import time
 
 from moxi import exit as moxi_exit
 
-from . import (api, attribution, cache, cards, claimfile, claimhold, config,
+from . import (api, archive, attribution, cache, cards, claimfile, claimhold, config,
                directory, glossary, machine_line, policy, sending)
 from .client import DaemonClient, DaemonError, DaemonOffline, DaemonTimeout, VersionMismatch
 from .constants import BACKEND_ENV
@@ -187,9 +193,49 @@ def _offline(e: DaemonOffline) -> int:
 
 
 def cmd_send(args, ctx: Context) -> int:
-    """`moxi comms send`: the library's send, rendered. It decides nothing of its own."""
+    """`moxi comms send`: the library's send, rendered. It decides nothing of its own.
+    With `--as NAME`, a program's send under the send-only name NAME
+    (`cmd_send_under`)."""
     tags = [t.strip() for t in args.to.split(",") if t.strip()]
+    if getattr(args, "as_name", None) is not None:
+        return cmd_send_under(args, ctx, tags)
     return _render(ctx, sending.run(ctx, args, tags=tags))
+
+
+#: The send flags `--as` refuses, by their `args` field: each shapes a reply, an ask or
+#: a recipient check, and nobody replies to a send-only name.
+_NOT_WITH_AS = (("reply_to", "--reply-to"), ("standing", "--standing"),
+                ("audience", "--audience"), ("held", "--held"), ("cap", "--cap"),
+                ("no_cap", "--no-cap"), ("new", "--new"), ("new_name", "--new-name"))
+
+
+def cmd_send_under(args, ctx: Context, tags) -> int:
+    """`moxi comms send --as NAME TO TEXT`: a send under NAME, a send-only name a program
+    registered with `moxi comms send-only add`, with no claim socket: its token is read
+    through this process's credential chain, as `api.send_under` does. The posture is
+    always `none`; `--expires`, `--interrupt` and `--check` combine with it, and every
+    other send flag is a usage error."""
+    for field_name, flag in _NOT_WITH_AS:
+        if getattr(args, field_name, None):
+            ctx.say(f"--as doesn't take {flag}: nobody replies to a send-only name; "
+                    "nothing was sent")
+            return moxi_exit.USAGE
+    if args.posture not in (None, machine_line.POSTURE_NONE):
+        ctx.say(f"--as sends with posture none, not {args.posture}: nobody replies to a "
+                "send-only name; nothing was sent")
+        return moxi_exit.USAGE
+    if not tags:
+        ctx.say("send needs at least one recipient; nothing was sent")
+        return moxi_exit.USAGE
+    if args.expires is not None:
+        try:
+            sending.expiry_seconds(args.expires)
+        except ValueError as exc:
+            ctx.say(f"{exc}; nothing was sent")
+            return moxi_exit.USAGE
+    args.posture = machine_line.POSTURE_NONE
+    return _render(ctx, sending.run_reserved(ctx, args, module=None, name=args.as_name,
+                                             tags=tags))
 
 
 def cmd_reply(args, ctx: Context) -> int:
@@ -287,7 +333,8 @@ def cmd_history(args, ctx: Context) -> int:
             return moxi_exit.OK
     with ctx.db() as db:
         room = directory.room_by_name(db, NAMES)
-        msgs = ctx.record.history(room["room_id"], limit=args.limit)
+        # An older comms' record (`[archive] record`) reads as the start of this one.
+        msgs, from_archive = archive.timeline(ctx.record, room["room_id"], args.limit)
         rows = []
         # The effective audience of every message IN THIS PAGE, oldest first (the seam's
         # `history` is ascending), so a hand-typed reply can show the audience it
@@ -307,7 +354,8 @@ def cmd_history(args, ctx: Context) -> int:
             if author.qualified != identity and not addressed:
                 continue
             rows.append((m, ml, author, "from" if author.qualified == identity else "to"))
-        dropped = _history_dropped(db, [m.id for m, *_ in rows])
+        # The store's drop rows are comms.db's; an archive message has none.
+        dropped = _history_dropped(db, [m.id for m, *_ in rows if not from_archive(m)])
     if not rows:
         ctx.say(f"no {NAMES} history for {identity}.")
     for m, ml, author, direction in rows:
@@ -322,7 +370,8 @@ def cmd_history(args, ctx: Context) -> int:
                 + (f" re:{ml.reply_to}" if ml.reply_to else "")
                 + _history_audience(ml, effective)
                 + _history_marks(ml)
-                + _history_gone(m, dropped.get(str(m.id), {})))
+                + _history_gone(m, {} if from_archive(m)
+                                else dropped.get(str(m.id), {})))
         for line in ml.text.splitlines():
             ctx.say(f"      {line}")
     if window is not None:
@@ -454,7 +503,12 @@ def cmd_explain(args, ctx: Context) -> int:
             "comms' store and survives, so here is that much.", 76)))
         ctx.say("")
         qualified = identity_of(identity)
-        if args.message_id is not None:
+        older = None if args.message_id is None else archive.explained(
+            books.read_archive_skipped(), args.message_id, qualified)
+        if older is not None:
+            for line in _older_explain(qualified, args.message_id, older):
+                ctx.say(line)
+        elif args.message_id is not None:
             dropped = books.read_dropped(qualified, args.message_id)
             if dropped is not None:
                 from .daemon import CASE_REASONS
@@ -688,6 +742,29 @@ def _device_label() -> str:
 DOCTOR_DIRS = ("data", "state", "cache", "config", "runtime")
 
 
+#: The fix `moxi comms doctor` gives a policy director whose name holds no standing row.
+NOT_PROVISIONED = ("{name} is not provisioned, so it directs nobody; provision it with "
+                   "`moxi-comms-provision --standing {name}`, or check the spelling")
+
+
+def policy_rows(names, *, env=None) -> list:
+    """`moxi comms doctor`'s lines for `[policy] directors` (`names`, qualified): the
+    names, each marked by whether it holds a standing row now, then a warning with the
+    fix for each that doesn't. A policy director directs only once provisioned."""
+    from .directory import provisioned
+
+    if not names:
+        return [("directors", "policy: none ([policy] directors is empty)")]
+    held = provisioned(names, env=env)
+    if held is None:
+        return [("directors", f"policy: {', '.join(names)} (comms.db can't be read, so "
+                              "whether each is provisioned is unknown)")]
+    marked = [name if name in held else f"{name} (not provisioned)" for name in names]
+    return [("directors", f"policy: {', '.join(marked)}"),
+            *(("", "warning: " + NOT_PROVISIONED.format(name=name))
+              for name in names if name not in held)]
+
+
 def cmd_doctor(args, ctx: Context) -> int:
     """What this box's comms is and where it lives. Read-only."""
     import shutil
@@ -716,6 +793,8 @@ def cmd_doctor(args, ctx: Context) -> int:
             + ("" if tuple(cfg.credentials.chain) != tuple(secrets.default_chain())
                else " (the default)"))
         required = cfg.cache.required
+        for label, line in policy_rows(cfg.policy.directors, env=ctx.env):
+            row(label, line)
     except (config.ConfigError, RecordError) as exc:
         row("config", f"ERROR: {exc}")
         required = False
@@ -746,6 +825,12 @@ def cmd_doctor(args, ctx: Context) -> int:
             row("waiting", line)
     for line in _store_rows(ctx.env):
         row("store", line)
+    # A session whose adapter is gone while it runs: its mail has stopped.
+    from .checks import adapter_rows
+
+    for gone in adapter_rows(env=ctx.env):
+        row("adapter", f"{gone.name.removeprefix('adapter: ')}: {gone.detail}; "
+                       f"{gone.fix}")
     # turns' own rows (its config, the listeners registered with it, the live endpoints,
     # its Claude plugins) are turns' to declare; `moxi doctor` runs them. comms keeps the
     # bound sessions that have no endpoint, above.
@@ -786,19 +871,66 @@ def cmd_migrate(args, ctx: Context) -> int:
     return moxi_exit.OK
 
 
+def cmd_send_only(args, ctx: Context) -> int:
+    """`moxi comms send-only add|renew|remove NAME`: a program's send-only name, written
+    straight to comms.db and the credential chain under the reserved names' lock, so each
+    works while the daemon is down.
+
+    Exits: `OK`; `REFUSED` for a refusal, with nothing written, and when this process
+    can't read back the token of the name it registered or renewed (the name stays
+    registered: the lines say which step shadows it, or to renew from the environment
+    that sends under it); `TEMPFAIL` when another process holds the lock; `ERROR` when a
+    store or chain write fails."""
+    from moxi.files import LockTimeout
+    from moxi.store import StoreError
+
+    from . import reserved, secrets
+
+    verbs = {"add": lambda: reserved.register(args.name, take=args.take, env=ctx.env),
+             "renew": lambda: reserved.renew_program(args.name, env=ctx.env),
+             "remove": lambda: reserved.remove_program(args.name, env=ctx.env)}
+    try:
+        result = verbs[args.action]()
+    except reserved.Refused as exc:
+        ctx.say(f"{exc}; nothing was changed")
+        return moxi_exit.REFUSED
+    except LockTimeout as exc:
+        ctx.say(f"another comms process holds the reserved names' lock ({exc}); nothing "
+                "was changed. Try again in a moment")
+        return moxi_exit.TEMPFAIL
+    except (StoreError, secrets.SecretError, config.ConfigError) as exc:
+        ctx.say(f"refused: {exc}")
+        return getattr(exc, "exit_code", moxi_exit.ERROR)
+    for line in result.lines:
+        ctx.say(line)
+    if result.failed:
+        return moxi_exit.ERROR
+    return moxi_exit.REFUSED if result.unreadable else moxi_exit.OK
+
+
 def cmd_reserved(args, ctx: Context) -> int:
     """`moxi comms reserved renew NAME`: a fresh token for a reserved name, minted into
     the first writable step of this process's credential chain, its hash committed. The
-    one repair for a token a context can't read; nothing else ever replaces one."""
+    one repair for a token a context can't read; nothing else ever replaces one. With
+    `--word`, NAME is a word one module declares for scoped senders, and its token is
+    renewed the same way."""
     from moxi.files import LockTimeout
     from moxi.store import StoreError
 
     from . import reserved, secrets
 
     try:
-        result = reserved.renew(args.name, env=ctx.env)
+        if args.word:
+            result = reserved.renew_word(args.name, env=ctx.env)
+        else:
+            result = reserved.renew(args.name, env=ctx.env)
     except KeyError:
-        ctx.say(f"{args.name} isn't reserved for a module; nothing was changed")
+        ctx.say(f"no one module declares the word {args.name} for scoped senders; nothing "
+                "was changed" if args.word else
+                f"{args.name} isn't reserved for a module; nothing was changed")
+        return moxi_exit.REFUSED
+    except reserved.Refused as exc:
+        ctx.say(f"{exc}; nothing was changed")
         return moxi_exit.REFUSED
     except LockTimeout as exc:
         ctx.say(f"another comms process holds the reserved names' lock ({exc}); nothing "
@@ -886,6 +1018,10 @@ def _render_explain(info: dict) -> str:
 
     d = info["delivery"]
     about = "" if d is None else f"   message {d['message_id']}"
+    if info.get("archive") is not None:
+        return "\n".join(_older_explain(info["identity"], d["message_id"],
+                                        info["archive"])
+                         + _render_facts(info))
     lines = [f"{info['identity']}   "
              f"{info['case'] or 'no delivery to classify'}{about}", ""]
     if info["case"]:
@@ -897,7 +1033,55 @@ def _render_explain(info: dict) -> str:
         lines += _wrap(f"comms could not classify this message: "
                        f"{info['case_error']}. The cursor's own reason, below, is what "
                        "there is to go on.", 74, "  ") + [""]
+    return "\n".join(lines + _render_facts(info))
 
+
+def _older_explain(identity: str, message_id, older: dict) -> list[str]:
+    """The head of `explain` for a message from an older comms' record
+    (`archive.explained`): what that record's queue and the name's cursor file there say
+    of it for `identity`, and that the rest of its delivery is not read."""
+    queued, cursor = older.get("queued"), older.get("cursor")
+    if queued is None:
+        held = "That record can't be read now, so nothing of its delivery is known."
+    elif queued:
+        held = (f"That comms still held it in {identity}'s queue when it stopped, so "
+                "it had not reached that name then, and comms.db does not deliver it.")
+    else:
+        held = f"That comms was not holding it in {identity}'s queue when it stopped."
+    text = ("This message is from the older comms' record, read in place. " + held
+            + _older_cursor(identity, cursor)
+            + " The rest of its delivery (the hand-over, the injection) was that "
+            "daemon's memory, which is gone. The facts below are comms.db's, about this "
+            "name, not about this message.")
+    return ([f"{identity}   from the older comms' record   message {message_id}", ""]
+            + _wrap(text, 74, "  ") + [""])
+
+
+def _older_cursor(identity: str, cursor: dict | None) -> str:
+    """The older cursor file's sentence for `_older_explain`, led by a space."""
+    if cursor is None:
+        return ""
+    reason, at = cursor["reason"], cursor.get("updated_at")
+    when = f", written {at}" if at else ""
+    if reason == archive.ALREADY_PAST:
+        return (f" Its cursor file for {identity} stands at {cursor['position']}{when}: "
+                "at or past this message, so a turn of that name completed with it.")
+    if reason == archive.BEHIND:
+        return (f" Its cursor file for {identity} stands at {cursor['position']}{when}: "
+                "short of this message, so no turn of that name completed with it.")
+    if reason == archive.NO_CURSOR:
+        return f" It kept no cursor file for {identity}."
+    if reason == archive.NOT_AN_ID:
+        return (f" Its cursor file for {identity} holds {cursor['position']!r}, which is "
+                "not a message id, so nothing can be compared with it.")
+    return f" Its cursor file for {identity} can't be read as a cursor."
+
+
+def _render_facts(info: dict) -> list[str]:
+    """`explain`'s facts under the verdict: the binding, the delivery, the injection,
+    the activity, the queue and the cursor, then the text the identity was shown."""
+    d = info["delivery"]
+    lines = []
     b = info["binding"]
     if b is None:
         lines += _field("binding", "none. nothing holds this name right now",
@@ -906,7 +1090,7 @@ def _render_explain(info: dict) -> str:
         lines += _field("binding", f"{b['tier']}, adapter {b['adapter']}, "
                                    f"bound {_ago(b['bound_for'])}")
 
-    if d is None:
+    if d is None or info.get("archive") is not None:
         lines += _field("delivered", "nothing this daemon still knows about",
                         "a binding drops what it was handed when it ends, and the",
                         "daily trim drops a hand-over older than an hour")
@@ -939,7 +1123,7 @@ def _render_explain(info: dict) -> str:
     if info["digest"]:
         lines += ["", "  the text this identity was shown, verbatim:"]
         lines += _digest_lines(info["digest"])
-    return "\n".join(lines)
+    return lines
 
 
 def _digest_lines(digest: str, max_lines: int = 14, max_chars: int = 900) -> list[str]:
@@ -994,9 +1178,9 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                          "MOXI_COMMS_BACKEND, then the config file, then local)")
     sub = ap.add_subparsers(dest="verb", required=True)
 
-    # `claude` and `codex` are the wrappers (`adapters/session.py`,
-    # `adapters/codex_wrapper.py`), each with a parser of its own; `main` hands it every
-    # argument after the verb. Listed here so `--help` names them.
+    # `claude`, `codex` and `opencode` are the wrappers (`adapters/session.py`,
+    # `adapters/codex_wrapper.py`, `adapters/opencode.py`), each with a parser of its own;
+    # `main` hands it every argument after the verb. Listed here so `--help` names them.
     sub.add_parser("claude", add_help=False,
                    help="start a Claude Code session with a comms identity "
                         "(`claude --help` for its options). The options of "
@@ -1005,6 +1189,11 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="start a Codex session with a comms identity, through turns' "
                         "Codex host (`codex --help` for its options). The options of "
                         "`moxi comms` itself, such as --backend, do not apply to it")
+    sub.add_parser("opencode", add_help=False,
+                   help="start an OpenCode session for an identity in the config file's "
+                        "[opencode] roster, in this terminal (`opencode --help` for its "
+                        "options; experimental). The options of `moxi comms` itself, such "
+                        "as --backend, do not apply to it")
 
     s = sub.add_parser("send", help="message an identity by name")
     s.add_argument("to", help="name, or a comma-separated list (one post, one thread)")
@@ -1041,6 +1230,10 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                         "seen bound, and the message waits for its first session. Without "
                         "it such a send is refused")
     s.add_argument("--check", action="store_true", help=CHECK_HELP)
+    s.add_argument("--as", dest="as_name", metavar="NAME",
+                   help="send under NAME, a send-only name registered with `moxi comms "
+                        "send-only add`, from outside every session; the posture is "
+                        "none, and only --expires, --interrupt and --check go with it")
     s.set_defaults(func=cmd_send)
 
     r = sub.add_parser("reply", help="answer a message")
@@ -1146,10 +1339,42 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     rn = rs_sub.add_parser("renew", help="mint a fresh token for a reserved name into "
                                          "this process's credential chain")
     rn.add_argument("name")
+    rn.add_argument("--word", action="store_true",
+                    help="NAME is a word a module declares for scoped senders: renew the "
+                         "module's token for it")
     rs.set_defaults(func=cmd_reserved)
+
+    so = sub.add_parser("send-only", help="the send-only names programs register: nobody "
+                                          "mails them, and only the program sends under "
+                                          "them (moxi comms send --as NAME)")
+    so_sub = so.add_subparsers(dest="action", required=True)
+    sa = so_sub.add_parser("add", help="register NAME, its token in this process's "
+                                       "credential chain; again, it changes nothing")
+    sa.add_argument("name")
+    sa.add_argument("--take", action="store_true",
+                    help="register a name a session held before, or one with mail "
+                         "waiting, dropping that mail")
+    sr = so_sub.add_parser("renew", help="replace NAME's token; run it where the program "
+                                         "sends from")
+    sr.add_argument("name")
+    sx = so_sub.add_parser("remove", help="free NAME: it is an ordinary name again")
+    sx.add_argument("name")
+    so.set_defaults(func=cmd_send_only)
 
     wh = sub.add_parser("whoami", help="what comms identity this session holds")
     wh.set_defaults(func=cmd_whoami)
+
+    ex = sub.add_parser("exit-session", help="end a headless session by its name")
+    ex.add_argument("name", help="the session's comms name, bare; the scope goes in "
+                                 "--scope or --global (the global identity by default)")
+    where = ex.add_mutually_exclusive_group()
+    where.add_argument("--scope", metavar="S", help="the name's scope")
+    where.add_argument("--global", dest="global_", action="store_true",
+                       help="the global identity (the default)")
+    ex.add_argument("--wait-s", dest="wait_s", type=float, default=30.0, metavar="S",
+                    help="how long to wait for the name to be released, in seconds "
+                         "(default 30)")
+    ex.set_defaults(func=cmd_exit_session)
     sub.metavar = ("{" + ",".join(verb for verb in sub.choices if verb not in UNLISTED_VERBS)
                    + "}")
     return ap
@@ -1159,6 +1384,69 @@ def cmd_whoami(args, ctx: Context) -> int:
     """What comms identity this session holds, read from its claim, or why it holds
     none. Reads the claim socket and nothing else."""
     return claimhold.whoami(ctx.env, say=ctx.say)
+
+
+#: How often `exit-session` reads the claim files while it waits for the name to go.
+EXIT_SESSION_POLL_S = 0.2
+
+
+def _holding(qualified: str, env) -> dict | None:
+    """The live claim record that holds `qualified`, or None. When two hold it (a second
+    launch of the name is still binding, `offline` until refused), the `bound` one."""
+    held = [record for _key, record in claimfile.all_records(env)
+            if claimfile.held_identity(record) == qualified and claimfile.is_live(record)]
+    bound = [record for record in held if record.get("state") == claimfile.BOUND]
+    return (bound or held or [None])[0]
+
+
+def cmd_exit_session(args, ctx: Context) -> int:
+    """End a headless session by its name: ask its adapter's claim socket to `end` it,
+    then wait up to `--wait-s` for the name to leave the claim files.
+
+    Refused, exit `REFUSED`, when no live claim holds the name, or when the claim that
+    holds it is not a headless session's (a session with a person is exited where it
+    runs). Exit `OK` once the name has gone, `ERROR` when the socket did not answer or
+    the wait ran out. It posts nothing and reaches no credential."""
+    from .scoping import GLOBAL, NAME_RE, qualify
+
+    if "@" in args.name:
+        ctx.say(f"{args.name}: give the bare name; the scope goes in --scope or --global")
+        return moxi_exit.USAGE
+    if not NAME_RE.match(args.name) or (args.scope is not None
+                                        and not NAME_RE.match(args.scope)):
+        ctx.say(f"{args.name}{'@' + args.scope if args.scope else ''} is not a comms name")
+        return moxi_exit.USAGE
+    if args.wait_s < 0:
+        ctx.say("--wait-s is a number of seconds, 0 or more")
+        return moxi_exit.USAGE
+    who = qualify(args.name, args.scope or GLOBAL)
+    record = _holding(who, ctx.env)
+    if record is None:
+        ctx.say(f"{who} is not held")
+        return moxi_exit.REFUSED
+    if (record.get("claim") or {}).get("headless") is not True:
+        ctx.say(f"{who} is not a headless session; exit it where it runs")
+        return moxi_exit.REFUSED
+    try:
+        answer = claimhold.call(record.get("socket") or "", "end")
+    except (claimhold.ClaimUnreachable, claimhold.AdapterMismatch) as exc:
+        ctx.say(f"{who}: its adapter did not answer: {exc}")
+        return moxi_exit.ERROR
+    if not answer.get("ok"):
+        if answer.get("not_headless"):
+            ctx.say(f"{who} is not a headless session; exit it where it runs")
+            return moxi_exit.REFUSED
+        ctx.say(f"{who}: its adapter refused to end it: {answer.get('error') or answer}")
+        return moxi_exit.ERROR
+    deadline = time.monotonic() + args.wait_s
+    while _holding(who, ctx.env) is not None:
+        if time.monotonic() >= deadline:
+            ctx.say(f"{who} is ending but still held after {args.wait_s:g}s; its adapter's "
+                    "log says why")
+            return moxi_exit.ERROR
+        time.sleep(EXIT_SESSION_POLL_S)
+    ctx.say(f"{who} has ended")
+    return moxi_exit.OK
 
 
 #: Verbs that parse and run but no help list names: `moxi comms --help` leaves them out of
@@ -1176,6 +1464,9 @@ def main(argv=None, ctx: Context | None = None, *, prog: str = PROG) -> int:
     if argv[:1] == ["codex"]:
         from .adapters import codex_wrapper
         return codex_wrapper.main(argv[1:], prog=f"{prog} codex")
+    if argv[:1] == ["opencode"]:
+        from .adapters import opencode
+        return opencode.main(argv[1:], prog=f"{prog} opencode")
     args = build_parser(prog).parse_args(argv)
     ctx = ctx or Context(backend=getattr(args, "backend", None))
     try:

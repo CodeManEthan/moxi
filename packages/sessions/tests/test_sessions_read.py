@@ -4,13 +4,15 @@ and as JSON, for each harness, with what secrets redacts and what no flag prints
 from __future__ import annotations
 
 import json
+import random
+import string
 import time
 from datetime import datetime
 
 import pytest
 
 from moxi import modules
-from moxi_sessions import cli, view
+from moxi_sessions import catalog, cli, view
 from moxi_sessions.read import records
 from moxi_sessions.shape import SHAPE, SUMMARY_CHARS, tool_summary
 from moxi_sessions.source import Source
@@ -203,10 +205,68 @@ def test_all_goes_with_neither_turns_nor_around(env, capsys):
 
 
 def test_a_session_no_root_holds_exits_1_and_says_where_it_looked(env, capsys):
-    code, out, err = run(capsys, "read", "aaaaaaaa-1111-4111-8111-111111111111")
+    code, out, err = run(capsys, "read", "aaaaaaaa-1111-4111-8111-111111111111",
+                         "--harness", "claude")
     assert code == 1 and out == ""
     assert "no claude session aaaaaaaa-1111-4111-8111-111111111111 was found" in err
     assert str(env / ".claude" / "projects") in err
+
+
+# --- which harness, when none is named -------------------------------------------------------
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_without_harness_the_one_harness_that_holds_it_is_read(env, capsys, harness):
+    session = harness_session(env, harness)
+    code, out, err = run(capsys, "read", session, "--turns", "1")
+    assert code == 0, err
+    assert out.startswith(f"{view.HARNESS_LABELS[harness]} session {session}")
+    assert questions(out) == ["question 2"]
+    data = json.loads(run(capsys, "read", session, "--json")[1])
+    assert data["harness"] == harness and data["session"] == session
+
+
+def test_without_harness_a_session_no_harness_holds_exits_1_naming_each(env, capsys):
+    session = "aaaaaaaa-1111-4111-8111-111111111111"
+    code, out, err = run(capsys, "read", session)
+    assert code == 1 and out == ""
+    assert f"no session {session} was found in any harness" in err
+    for name, place in (("claude", env / ".claude" / "projects"),
+                        ("codex", env / ".codex" / "sessions"),
+                        ("opencode", env / ".local" / "share" / "opencode")):
+        assert f"{name}: {place}" in err
+
+
+def same_id_in_claude_and_codex(env) -> str:
+    r = codex(env)
+    t = ClaudeTranscript(env / ".claude" / "projects", session_id=r.thread_id)
+    t.user("question from claude")
+    t.assistant("answer from claude")
+    t.write()
+    return r.thread_id
+
+
+def test_without_harness_a_session_two_harnesses_hold_is_refused(env, capsys):
+    session = same_id_in_claude_and_codex(env)
+    code, out, err = run(capsys, "read", session)
+    assert code == 2 and out == ""
+    assert f"session {session} is held by claude and codex" in err
+    assert "--harness" in err
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_named_harness_is_the_one_read(env, capsys, harness):
+    session = same_id_in_claude_and_codex(env)
+    code, out, err = run(capsys, "read", session, "--harness", harness)
+    assert code == 0, err
+    assert out.startswith(f"{view.HARNESS_LABELS[harness]} session {session}")
+    assert ("question from claude" in out) is (harness == "claude")
+
+
+def test_a_named_harness_that_holds_none_is_not_found_where_another_holds_it(env, capsys):
+    session = codex(env).thread_id
+    code, out, err = run(capsys, "read", session, "--harness", "claude")
+    assert code == 1 and out == ""
+    assert f"no claude session {session} was found" in err
 
 
 def test_an_id_that_is_not_one_is_refused(env, capsys):
@@ -397,3 +457,245 @@ def test_the_read_redacts_with_credentials_and_broad():
     assert view.SETS == ("credentials", "broad")
     redact = view.redactor().redact
     assert redact("password = 'hunter2hunter2'") == "password = '[REDACTED:credential-assignment]'"
+
+
+# --- a marked line and a split token ---------------------------------------------------------
+
+def pat(r: random.Random) -> str:
+    """A token the credentials set knows by its shape, made at run time."""
+    return "ghp" + "_" + "".join(r.choice(string.ascii_letters + string.digits)
+                                 for _ in range(36))
+
+
+def mounted_key(r: random.Random) -> str:
+    """An `api_key=` assignment the broad set's generic-api-key redacts on its own."""
+    redact = view.redactor().redact
+    while True:
+        value = "api" + "_key=" + "".join(r.choice(string.ascii_letters + string.digits)
+                                          for _ in range(24))
+        if redact(value) == "api_key=[REDACTED:generic-api-key]":
+            return value
+
+
+def leaky_session(home):
+    """A session holding the secrets a same-line allow mark or an invisible character
+    once kept whole: a marked token in a prompt of one JSON line, tokens split by U+200B
+    and by U+00AD, and an `api_key=` value on a secret mount line. Returns the session
+    and each secret with what it would show in the clear."""
+    r = random.Random(7)
+    marked, zero_width, soft = pat(r), pat(r), pat(r)
+    key = mounted_key(r)
+    split_zw = zero_width[:10] + "\u200b" + zero_width[10:]
+    split_soft = soft[:10] + "\u00ad" + soft[10:]
+    t = ClaudeTranscript(home / ".claude" / "projects")
+    t.title(f"rotate {split_zw}")
+    t.user(json.dumps({"token": marked, "why": "gitleaks:allow"}), origin="human")
+    call = t.request().tool_use("Bash", {"command": f"RUN --mount=type=secret,id=a {key}"})
+    t.tool_result(call, "ok")
+    t.assistant(f"the old one was {split_zw}")
+    t.assistant(f"the new one is {split_soft}")
+    t.write()
+    shown = [marked, zero_width, soft, split_zw, split_soft, key.split("=", 1)[1]]
+    # What a placeholder short of the whole token would leave: the part past the split.
+    shown += [zero_width[10:], soft[10:]]
+    return t, shown
+
+
+@pytest.mark.parametrize("flags", [(), ("--all",), ("--json",), ("--all", "--json")],
+                         ids=lambda f: " ".join(f) or "default")
+def test_read_redacts_a_marked_line_and_a_split_token(env, capsys, flags):
+    t, shown = leaky_session(env)
+    code, out, err = run(capsys, "read", t.session_id, *flags)
+    assert code == 0 and err == ""
+    text = json.dumps(json.loads(out), ensure_ascii=False) if "--json" in flags else out
+    assert [s for s in shown if s in text] == []
+    assert text.count("[REDACTED:github-pat]") >= 4      # the title and the three tokens
+    assert "[REDACTED:generic-api-key]" in text
+
+
+def test_list_text_redacts_a_marked_line_and_a_split_token(env, capsys):
+    t, shown = leaky_session(env)
+    catalog.reset()
+    try:
+        code, out, err = run(capsys, "list", "--text")
+        assert code == 0 and t.session_id in out and "not redacted" not in err
+        assert [s for s in shown if s in out] == []
+        assert "rotate [REDACTED:github-pat]" in out
+        assert "agent: the new one is [REDACTED:github-pat]" in out
+        data = json.loads(run(capsys, "list", "--text", "--json")[1])
+        text = json.dumps(data, ensure_ascii=False)
+        assert data["redacted"] is True and [s for s in shown if s in text] == []
+        row, = data["rows"]
+        assert "[REDACTED:github-pat]" in row["prompt"]["text"]
+    finally:
+        catalog.reset()
+
+
+# --- tool output -----------------------------------------------------------------------------
+
+OUTPUT_KEYS = ("output", "output_cut_chars", "withheld_why")
+
+
+def without_output(out: str) -> str:
+    """A `--results` read's text with each result's output lines taken out."""
+    kept, in_output = [], False
+    for line in out.splitlines():
+        if in_output and line.startswith("  "):
+            continue
+        in_output = "Result:" in line
+        kept.append(line)
+    return "\n".join(kept)
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_results_shows_each_harnesss_tool_output(env, capsys, harness):
+    session = harness_session(env, harness)
+    code, out, err = run(capsys, "read", session, "--harness", harness, "--results")
+    assert code == 0 and err == ""
+    lines = out.splitlines()
+    for n in range(3):
+        at = lines.index(f"  {OUTPUT_ONLY} {n}")
+        assert "Result:" in lines[at - 1]
+    assert INPUT_ONLY not in out
+    data = json.loads(run(capsys, "read", session, "--harness", harness, "--results",
+                          "--json")[1])
+    results = [row for row in data["records"] if row["kind"] == "tool_result"]
+    assert [row["output"] for row in results] == [f"{OUTPUT_ONLY} {n}" for n in range(3)]
+    assert all(row["output_cut_chars"] == 0 and row["withheld_why"] is None
+               for row in results)
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("flags", FLAGS, ids=lambda f: " ".join(f) or "default")
+def test_without_results_the_read_is_the_results_read_less_its_output(env, capsys, harness,
+                                                                      flags):
+    session = harness_session(env, harness)
+    plain = run(capsys, "read", session, "--harness", harness, *flags)
+    shown = run(capsys, "read", session, "--harness", harness, "--results", *flags)
+    assert plain[0] == shown[0] == 0 and plain[2] == shown[2] == ""
+    if "--json" in flags:
+        rows = json.loads(shown[1])["records"]
+        assert any("output" in row for row in rows)
+        stripped = [{k: v for k, v in row.items() if k not in OUTPUT_KEYS} for row in rows]
+        assert stripped == json.loads(plain[1])["records"]
+    else:
+        assert OUTPUT_ONLY in shown[1]
+        assert without_output(shown[1]) == plain[1].rstrip("\n")
+
+
+def long_output_session(env, output: str) -> ClaudeTranscript:
+    t = ClaudeTranscript(env / ".claude" / "projects")
+    t.user("go")
+    call = t.request().tool_use("Bash", {"command": "cat build.log"})
+    t.tool_result(call, output)
+    t.write()
+    return t
+
+
+def test_a_long_output_keeps_its_first_and_last_4000_characters(env, capsys):
+    output = "H" * 3000 + "\n" + "h" * 2000 + "M" * 5000 + "t" * 3999 + "T"
+    t = long_output_session(env, output)
+    out = run(capsys, "read", t.session_id, "--results")[1]
+    assert "  [cut: 6,001 characters between the first and last 4,000]" in out
+    assert "M" not in out.split("[cut:")[1].split("\n", 1)[1].replace("MB", "")
+    data = json.loads(run(capsys, "read", t.session_id, "--results", "--json")[1])
+    row = next(r for r in data["records"] if r["kind"] == "tool_result")
+    assert row["output"] == output[:4000] + output[-4000:]
+    assert row["output_cut_chars"] == len(output) - 8000 == 6001
+
+
+@pytest.mark.parametrize("before", [view.OUTPUT_KEEP_CHARS - 10,
+                                    20000 - view.OUTPUT_KEEP_CHARS - 10])
+def test_a_credential_in_an_output_is_redacted_even_across_the_cut(env, capsys, before):
+    output = "a" * before + TOKEN + "b" * (20000 - before - len(TOKEN))
+    pieces = (TOKEN[:10], TOKEN[10:])
+    cut_first = view.redactor().redact(view.cut_output(output)[0])
+    assert any(piece in cut_first for piece in pieces)   # the order the read must not use
+    t = long_output_session(env, output)
+    for flags in ((), ("--json",)):
+        code, out, err = run(capsys, "read", t.session_id, "--results", *flags)
+        assert code == 0 and err == ""
+        assert not any(piece in out for piece in pieces)
+    row = next(r for r in json.loads(out)["records"] if r["kind"] == "tool_result")
+    assert row["output_cut_chars"] > 0
+
+
+def test_a_short_output_with_a_credential_is_redacted(env, capsys):
+    t = long_output_session(env, f"token={TOKEN}\n")
+    out = run(capsys, "read", t.session_id, "--results")[1]
+    assert TOKEN_HEAD not in out and "[REDACTED:github-pat]" in out
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_a_secret_path_calls_output_is_withheld(env, capsys, harness):
+    command, secret = "cat /work/project/.env", "DB_PASS=plain-words-no-pattern-knows"
+    if harness == "claude":
+        t = ClaudeTranscript(env / ".claude" / "projects")
+        t.user("go")
+        t.tool_result(t.request().tool_use("Bash", {"command": command}), secret)
+        t.write()
+        session = t.session_id
+    elif harness == "codex":
+        r = CodexRollout(env / ".codex" / "sessions")
+        r.turn()
+        r.user("go")
+        call = r.tool_call("shell", {"command": command}, kind="function_call")
+        r.tool_output(call, secret, kind="function_call_output")
+        r.turn_end()
+        r.write()
+        session = r.thread_id
+    else:
+        db = OpenCodeDb(env / ".local" / "share" / "opencode")
+        oc = db.session()
+        oc.user("go")
+        answer = oc.assistant()
+        answer.tool("bash", {"command": command}, output=secret)
+        answer.complete()
+        db.write()
+        session = oc.id
+    out = run(capsys, "read", session, "--harness", harness, "--results")[1]
+    assert secret not in out
+    assert f"  {view.WITHHELD_SECRET}" in out.splitlines()
+    data = json.loads(run(capsys, "read", session, "--harness", harness, "--results",
+                          "--json")[1])
+    row = next(r for r in data["records"] if r["kind"] == "tool_result")
+    assert row["output"] is None and row["withheld_why"] == view.WITHHELD_SECRET
+
+
+def test_a_result_whose_call_is_not_read_is_withheld(env, capsys):
+    t = ClaudeTranscript(env / ".claude" / "projects")
+    t.user("go")
+    t.tool_result("toolu_not_in_this_session", OUTPUT_ONLY)
+    t.write()
+    out = run(capsys, "read", t.session_id, "--results")[1]
+    assert OUTPUT_ONLY not in out and f"  {view.WITHHELD_UNSEEN}" in out.splitlines()
+
+
+def no_secrets(monkeypatch):
+    real = modules.load
+
+    def load(name, **kw):
+        if name == "secrets":
+            return modules.Found(name="secrets", state=modules.ABSENT,
+                                 reason="moxi-secrets is not installed")
+        return real(name, **kw)
+
+    monkeypatch.setattr(modules, "load", load)
+
+
+@pytest.mark.parametrize("flags", [(), ("--json",)])
+def test_results_without_redaction_refuses_with_exit_3(env, capsys, monkeypatch, flags):
+    t = claude(env, turns=2)
+    no_secrets(monkeypatch)
+    code, out, err = run(capsys, "read", t.session_id, "--results", *flags)
+    assert code == 3 and out == ""
+    assert "secrets module is absent" in err and "moxi install secrets" in err
+    assert run(capsys, "read", t.session_id, *flags)[0] == 0
+
+
+def test_results_refuses_when_secrets_offers_no_secret_path(env, capsys, monkeypatch):
+    t = claude(env, turns=2)
+    monkeypatch.setattr(view, "redactor", lambda: view.Redactor(lambda text: text))
+    code, out, err = run(capsys, "read", t.session_id, "--results")
+    assert code == 3 and out == ""
+    assert "no secret_path" in err and "moxi install secrets" in err

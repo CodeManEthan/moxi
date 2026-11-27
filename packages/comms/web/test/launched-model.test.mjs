@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 
 import {
-  answered, caseOf, expired, factOf, joinRunning, KEEP_WARM_PATH, keepWarmTitle, NO_PRESSES, NOT_KEPT, parseRunning,
+  answered, caseOf, expired, factOf, joinRunning, KEEP_ALIVE_DUE, keepAliveWords, KEEP_WARM_PATH, keepWarmTitle,
+  NEXT_KEEP_ALIVE, NO_PRESSES, NOT_KEPT, parseRunning,
   pressBody, pressed, pressNote, PRESS_WAIT_MS, RUNNING_PATH, runningLine, stampOf, valueCame, waitsWords, whereText,
 } from "../src/launched-model.ts";
 
@@ -23,6 +24,7 @@ const bound = (qualified, fields = {}) =>
 const entry = (request, fields = {}) => ({
   request_id: request, harness: "claude", session_id: null, name: `${request}-session`, identity: null,
   where: { target: "slot", slot: "4", project_key: "atlas-api", folder: "atlas-api" }, started_at: iso("12:00"),
+  model: null, effort: null,
   cache: { state: "warm", until: iso("19:22"), estimated: false }, waits: null, covered: false, coverable: null,
   activity: null, ...fields,
 });
@@ -76,6 +78,11 @@ test("launcher's words: where, the three cases, the fact with est., the lead, th
   assert.deepEqual([covered.fact, covered.uncovered, covered.waits, covered.cache.kept],
                    [{ text: "kept warm while 1 agent works", heavy: false }, false, null, "kept warm while 1 agent works"]);
   assert.equal(one({ waits: { kind: "subagents", count: 2 }, covered: true }).fact.text, "kept warm while 2 subagents run");
+  assert.equal(one({ waits: { kind: "holds", count: 1 }, covered: true }).fact.text, "kept warm while 1 hold is open");
+  assert.equal(one({ waits: { kind: "holds", count: 2 }, covered: true }).fact.text, "kept warm while 2 holds are open");
+  // A session at its cap with only holds open is loud, and a press would cover it.
+  const held = one({ waits: { kind: "holds", count: 1 }, coverable: { cap: 10 } });
+  assert.deepEqual([held.uncovered, held.waits, held.coverable], [true, "waiting on 1 open hold", true]);
   assert.deepEqual(one({}).fact, { text: "warm until 19:22", heavy: false });
   assert.equal(one({ cache: { state: "warm", until: null, estimated: true } }).fact.text, "warm, est.");
   assert.deepEqual(one({ cache: { state: "cold", until: iso("18:35"), estimated: false } }).fact, { text: "cold", heavy: false });
@@ -85,7 +92,7 @@ test("launcher's words: where, the three cases, the fact with est., the lead, th
   assert.equal(one({ cache: null }).fact, null);
   assert.equal(one({ cache: null }).cache, null);
   assert.deepEqual(one({ cache: { state: "cold", until: iso("18:35"), estimated: false } }).cache,
-                   { warm: false, until: Date.parse(iso("18:35")) / 1000, estimated: false, kept: null });
+                   { warm: false, until: Date.parse(iso("18:35")) / 1000, estimated: false, kept: null, next: null });
   assert.equal(whereText({ target: "terminal", slot: null, project_key: null, folder: "notes" }), "terminal · notes");
   assert.equal(whereText({ target: "slot", slot: null, project_key: "p", folder: "f" }), "slot · p");
 });
@@ -93,10 +100,47 @@ test("launcher's words: where, the three cases, the fact with est., the lead, th
 test("the Session line's facts: the launch's name and harness, and its transcript's route", () => {
   const one = (fields, rows = [bound("a", { session_id: "s/1" })]) =>
     joinRunning(running([entry("r1", { identity: "a", name: "builder one", ...fields })]), rows, when).get("a").session;
-  assert.deepEqual(one({ session_id: "s/1" }), { name: "builder one", harness: "claude", route: "claude/s%2F1" });
+  assert.deepEqual(one({ session_id: "s/1" }),
+                   { name: "builder one", harness: "claude", model: null, effort: null, route: "claude/s%2F1" });
   // The roster's session id stands in for a launch that sent none.
   assert.equal(one({}).route, "claude/s%2F1");
   assert.equal(one({}, [bound("a", { session_id: null })]).route, null);
+});
+
+test("the model and effort the launch was started with: present, null, or anything else as none", () => {
+  const one = (fields) =>
+    joinRunning(parseRunning(running([entry("r1", { identity: "a", ...fields })])), [bound("a")], when).get("a").session;
+  assert.deepEqual([one({ model: "opus", effort: "high" }).model, one({ model: "opus", effort: "high" }).effort],
+                   ["opus", "high"]);
+  assert.deepEqual([one({}).model, one({}).effort], [null, null]);
+  assert.deepEqual([one({ model: "", effort: "" }).model, one({ model: "", effort: "" }).effort], [null, null]);
+  assert.deepEqual([one({ model: 4, effort: {} }).model, one({ model: 4, effort: {} }).effort], [null, null]);
+  // An entry from before the route carried them reads as none.
+  const { model, effort, ...older } = entry("r1", { identity: "a" });
+  assert.deepEqual(parseRunning(running([older])).sessions[0].model, null);
+  // An entry that joins no row gives the page nothing of it.
+  const unmatched = joinRunning(running([entry("r1", { identity: "b", model: "opus", effort: "high" })]), [bound("a")], when);
+  assert.equal(unmatched.size, 0);
+});
+
+test("the next keep-alive: read as launcher sends it, a time or due, and nothing where it gives none", () => {
+  const covered = { identity: "a", waits: { kind: "agents", count: 1 }, covered: true };
+  const next = (fields) => joinRunning(parseRunning(running([entry("r1", { ...covered, ...fields })])), [bound("a")], when)
+    .get("a").cache.next;
+  assert.equal(next({ next_keep_alive_at: iso("19:49") }), Date.parse(iso("19:49")) / 1000);
+  // null, missing (an older launcher) and a value that is no time are none
+  assert.equal(next({ next_keep_alive_at: null }), null);
+  assert.equal(next({}), null);
+  assert.equal(next({ next_keep_alive_at: "soon" }), null);
+  assert.equal(next({ next_keep_alive_at: 1_790_000_000 }), null);
+  assert.equal(parseRunning(running([entry("r1")])).sessions[0].next_keep_alive_at, null);
+  const at = Date.parse(iso("19:49")) / 1000;
+  assert.equal(keepAliveWords(at, at - 1, when), "next keep-alive 19:49");
+  // the moment itself and after: due, since the next ask nudges
+  assert.equal(keepAliveWords(at, at, when), "next keep-alive due");
+  assert.equal(keepAliveWords(at, at + 600, when), "next keep-alive due");
+  assert.equal(keepAliveWords(null, at, when), null);
+  assert.deepEqual([NEXT_KEEP_ALIVE, KEEP_ALIVE_DUE], ["next keep-alive", "due"]);
 });
 
 test("Keep warm's words, path and wait are launcher's own", async () => {
@@ -131,7 +175,9 @@ test("Keep warm's words, path and wait are launcher's own", async () => {
   const entries = [entry("a"), uncovered("b"), uncovered("c", { covered: true }), uncovered("d", { coverable: null }),
                    entry("e", { cache: { state: "cold", until: null, estimated: false } }), entry("f", { cache: null }),
                    uncovered("g", { waits: { kind: "subagents", count: 1 }, cache: { state: "warm", until: null, estimated: true } }),
-                   uncovered("h", { covered: true, waits: { kind: "subagents", count: 2 } })];
+                   uncovered("h", { covered: true, waits: { kind: "subagents", count: 2 } }),
+                   uncovered("i", { waits: { kind: "holds", count: 2 } }),
+                   uncovered("j", { covered: true, waits: { kind: "holds", count: 1 } })];
   for (const one of entries) {
     const parsed = parseRunning(running([one])).sessions[0];
     const their = launcher.parseRunning(running([one])).sessions[0];

@@ -1,5 +1,136 @@
 # Changelog
 
+## 0.1.11 (unreleased)
+
+- `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the
+  core's `displaced/<stamp>/<harness>/`, the way a replace moves an occupant aside (one
+  rename, or a checked copy across volumes), and returns where it went.
+  `moxi.place.placed_targets()` gives every target any owner's placement holds.
+- `moxi config set MODULE KEY` and `unset` refuse with exit 3, writing nothing, when the
+  key is the switch of one of the module's timers, the change would turn it on, and an
+  agent's session started the run (`moxi.terminal.agent()`). Turning one off is never
+  refused. `moxi.units` gains `switched_timers(module, key)`, `timer_turned_on(module,
+  key, op, value)` and the refusal's words, `TIMER_ON_REFUSED`.
+- The skill placer (`moxi.place.apply`) compares an occupant with what it would place
+  before a replace moves it aside: a file by its bytes, a folder by its files' names and
+  bytes, a link by where it points. Equal, it replaces with no question. Different, it
+  replaces only with `accept_diff=True` or when `ask`, a new yes-or-no callback for a run
+  at a terminal, answers yes to a question naming what differs; otherwise it refuses
+  that occupant, naming `--accept-diff`. `moxi install` gains `--accept-diff` and asks at
+  a terminal. A caller that passed `replace=True` and wants today's replace of any
+  occupant passes `accept_diff=True` too; it needs `moxi>=0.1.11`.
+- A replace moves the occupant with one rename. Across volumes or filesystems it copies
+  it whole, checks the copy by hash, then removes the original; any other failure (a
+  file Windows holds locked) fails the move and places nothing. When placing after the
+  move fails, the placer removes what it wrote and moves the occupant back, and a move
+  back that fails names where the occupant is kept. A copy across volumes whose removal
+  of the original fails partway raises `moxi.place.PartlyMoved` (an `OSError` with
+  `path` and `copy`), whose words say what is left at the path may be only part of it
+  and where the whole copy is; the placer's line says so too.
+- New `moxi.terminal.agent(view=None, run=None)`: the agent test. It names the harness
+  (`claude`, `codex` or `opencode`) whose session started the run, or None, by the
+  terminal walk's agent signs: a harness's program above the run, Claude Code's or Codex's
+  Linux sandbox, or Claude Code's tool mark. Unlike the walk it climbs past a Moxi
+  program, a unit and the start mark, so a session a Moxi launcher started is still an
+  agent's. Where the walk can't go on, it names none. A module needs `moxi>=0.1.11`.
+- `moxi config` reaches a table a module keeps in a file of its own. A module names it in
+  its announcement's new `CONFIG_TABLES` (`{name: "package.module:NAME"}`; `moxi modules
+  --json` lists it as `config_tables`), and the hook it names lists the table's rows and
+  changes one. `moxi config <module> show` and `show --json` list the rows after the
+  module's own keys as `<table>.<row>`, with `table_title`, `table_line`, `table_file` and
+  `applies`, and `warning`, `refused` and `clear_only` where the module gives them. `moxi
+  config set` and `unset` of a row call the hook, with the same exit codes, `--json`
+  answer and history line as a config key, and print the module's warning lines after
+  their own (on stderr as `warning: <line>` with `--json`, so stdout stays one object).
+  `--add` and `--remove` on a row are refused. When the table's file can't be read,
+  `show --json` gives one item with `table_error` and `table_fix` in place of the rows
+  and exits 1; when the module's config file can't be read, its error object gains
+  `keys`, the tables' rows, which `set` still writes. A table named like a top-level key
+  of the module's own schema is refused when `moxi config` reads the tables. A module
+  with no `CONFIG_TABLES` shows exactly what it showed before.
+- New `moxi install <module> --setup-only`: runs an installed module's `SETUP` again in a
+  fresh process under the core lock and records the version it ran at in `setup.json`,
+  as an install's settle step does, and nothing else: no install, no index, no catalogue
+  gate, no home move, units, skills, questions or listeners. It works on a module the
+  catalogue marks unreleased, or one another tool installed. A module not installed here
+  is refused (exit 3); one that declares no `SETUP` is said and nothing is recorded; a
+  `SETUP` that fails exits 1 and leaves the record as it was. It takes no other option.
+- The doctor's `setup version` row names `moxi install <module> --setup-only` as its
+  fix, in place of `moxi install <module>`, which refuses a module not on PyPI. A module
+  that declares no `SETUP` no longer gets the row: it has no setup to run again.
+- The terminal walk's docstring names the person neutrally, never "his".
+- A `moxi.ipc` Unix server closed within a second of an accept failing at the
+  file-descriptor limit no longer logs errors after close: `close()` cancels the accept
+  retries asyncio still holds for its listener, each of which logged
+  `Invalid file descriptor: -1` with a traceback when it ran on the closed socket.
+- `moxi.proc.run` takes `first_signal` and `grace_s`: on POSIX a timed-out run sends its
+  group that signal first (`"SIGINT"`, which test runners stop cleanly on) and waits
+  `grace_s` seconds before the SIGKILL. The defaults, SIGTERM and `KILL_GRACE`, are
+  unchanged. A module that passes them needs `moxi>=0.1.11`.
+- On Windows `moxi doctor --costs` shows a module's daemons' open handles in a row of its
+  own, `cost handles`, as `N open handles`, and never compares them with the module's
+  `fds` budget, a POSIX fd limit: a handle count also holds events, threads and registry
+  keys, so the doctor no longer warns `232 open files, over its budget 64` with nothing
+  wrong. A Windows `Measure` has `handles` and `fds` None; elsewhere `handles` is None
+  and `fds` and its warning are unchanged.
+- On Windows, removing a unit (`moxi uninstall`, or a unit a module no longer declares)
+  ends its task and waits, up to 5 s, until the task no longer reads `Running` before it
+  deletes it, so the uninstall's package step no longer meets the daemon still holding
+  its `.exe` shim (os error 32). A task still running at 5 s is deleted anyway, with a
+  line saying so. When the task's state can't be read (no PowerShell, or a read that
+  fails, as over ssh), it is deleted without the wait, with a line saying why.
+- `moxi.proc.exec_env(lifeline_fd, env=None)` gives a process about to exec into a
+  program the `"fd"` lifeline `spawn` gives a child it starts: it makes the pipe's read
+  end inheritable and returns the environment with `MOXI_LIFELINE_FD` naming it, so the
+  program's `lifeline()` stops it when the process holding the write end closes it or
+  dies. POSIX only; on Windows it raises `OSError`. A module that calls it needs
+  `moxi>=0.1.11`.
+- New `moxi.modules.announced(name)`: what `load` finds for a module (its distribution,
+  its entry point, its announcement imported and checked) without importing its `API`
+  module. It shares `load`'s record and never raises; an absent or broken module's record
+  says so, with `segment` None.
+- The `SEGMENT` field says how a segment is called: `segment(session_id, now=None)`, or
+  `from_input(payload, now)` when the module defines it, given Claude's status line input
+  as parsed JSON. Each returns an object with `text` and `coloured()`, or None.
+- New `moxi.render`, the render audit hook, moved here from moxi-cache unchanged:
+  `install()`, `installed()`, `Refused` and `load_segment(name)`. A process that renders a
+  status line segment installs it first, and can then read and do nothing else.
+  Importing it loads no `urllib.parse`; only the check of a `sqlite3.connect`
+  URI does.
+- The catalogue lists statusline, the Claude Code status line, marked `unreleased`.
+  Its version is 7.
+- New `moxi.config.set_many(module, changes, by=, base=)`: several keys set in one write,
+  checked once as a whole, so keys bound to each other move together; any refusal writes
+  nothing. New `moxi.config.draft_text(module, changes, base=)`: the text `set_many`
+  would write, byte for byte, and the stamp of the file it was built over, with no lock
+  and no write. Given that stamp as `base`, either refuses with the new `ConfigChanged`
+  (exit code 75) once the file has changed.
+- New `moxi.paths.claude_home(env=None)`: Claude Code's folder, `$CLAUDE_CONFIG_DIR`
+  else `~/.claude`, read from the given environment alone. A leading `~` in the variable
+  is that environment's home folder.
+- The skill placer finds Claude's built-in skills and agents folders through
+  `claude_home`. What it places doesn't change.
+- New `moxi.harnessfile`, the writer for a harness's own files (Claude Code's
+  `settings.json` and the like), moved here from moxi-loadout so every module that writes
+  one shares one rule: `Doc` reads a file once, keeping a JSON file's key order and
+  indent; `write(doc, backups, keep)` drops the write when the file changed since it was
+  read, keeps the old bytes under `backups`, writes atomically in the file's own mode and
+  through a link, and leaves no lock file. Its refusal lines name no module. With
+  `keep_copy`, the write first hands the bytes it is about to replace to the caller, and
+  writes nothing when that raises `OSError`.
+- A `moxi.ipc` Unix server at the file-descriptor limit logs a failed accept once a minute
+  per errno, as one `moxi.ipc` warning naming the socket, with a count of the failures
+  held back since the last line, in place of asyncio's traceback for each failure (up to
+  101 per readiness event). `serve` puts a filter in front of the loop's exception handler
+  to do it; every other context reaches that handler as before.
+- A retired key may carry `left_out = true`, for a key in a file every process of the
+  module reads, where one stale line would stop them all. A file that still sets such a
+  key reads as though it didn't: the `Settings` list it in `left_out`, by name with its
+  `retired` words, in place of a `ConfigError`. `moxi config check` passes and warns,
+  naming the key and its `retired` words; `moxi config set` still refuses the key, and
+  `moxi config unset` removes its line from the file. A module that marks a key `left_out` needs `moxi>=0.1.11`: an older core refuses its
+  schema for the unknown field.
+
 ## 0.1.10 (unreleased)
 
 - `moxi.doctor.Row` gains `needs`, given by keyword: on an `off` row given because a
@@ -12,6 +143,8 @@
 - A daemon's `HEALTH` row keeps the `needs` of the row its target returned.
 - An extension's `off` row, an optional link to a module that is not installed, needs that
   module.
+- The catalogue gains `memory` (`moxi-memory`), marked unreleased, so `moxi install memory`
+  and `moxi modules --available` know it by name. Its version is 6.
 
 ## 0.1.9 (unreleased)
 

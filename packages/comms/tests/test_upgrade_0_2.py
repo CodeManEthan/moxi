@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import CHECKS_MODE_BITS
 from moxi_comms import cli, paths, provision, store, tokens
 from moxi_comms.local_record import LocalRecord, META_OPERATOR_TOKEN_HASH, token_hash
 from moxi_comms.store import upgrade_0_2
@@ -119,7 +120,8 @@ def test_the_move_carries_every_row_and_makes_rows_for_row_less_mail(soon):
     assert set(rows("SELECT name, scope, status, kind FROM identities")) == {
         ("reviewer", "proj-a", "active", "agent"), ("planner", "global", "active", "agent"),
         ("old", "proj-a", "retired", "agent")}
-    assert rows("SELECT name, module, state FROM reserved") == [("herald", None, "unowned")]
+    assert rows("SELECT name, module, state, holder FROM reserved") == [
+        ("herald", None, "unowned", None)]
     assert rows("SELECT user_id, name FROM operators") == [
         (MADE["operator_user_id"], "operator")]
     assert rows("SELECT value FROM meta WHERE key = 'migrated_from'") == [("0.2",)]
@@ -151,7 +153,9 @@ def test_the_operator_token_and_provisioning_carry_over(soon, checkout):
     record = LocalRecord()
     try:
         token = paths.tokens_dir() / "operator"
-        assert stat.S_IMODE(token.stat().st_mode) == tokens.FILE_MODE, "left as 0.2 left it"
+        if CHECKS_MODE_BITS:
+            assert stat.S_IMODE(token.stat().st_mode) == tokens.FILE_MODE, (
+                "left as 0.2 left it")
         held = token.read_text().split('"')[3]
         assert record.meta_get(META_OPERATOR_TOKEN_HASH) == token_hash(held)
         before = rows("SELECT * FROM identities ORDER BY name")

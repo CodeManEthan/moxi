@@ -59,8 +59,29 @@ def test_the_flag_with_a_piece_missing_or_disabled_fails(repo, names):
 def test_a_piece_without_the_flag_fails(repo, names):
     enabled(repo)
     git(repo, "config", "--unset", "moxi-publishing.public")
+    git(repo, "config", "--unset", "moxi-publishing.clean")
     [(state, detail)] = states(repo)
-    assert state == "fail" and "isn't marked public" in detail
+    assert state == "fail" and "marked neither clean nor public" in detail
+
+
+def test_the_push_piece_in_a_clean_repo_that_isnt_public_fails(repo, names):
+    enabled(repo)
+    git(repo, "config", "--unset", "moxi-publishing.public")
+    [(state, detail)] = states(repo)
+    assert state == "fail"
+    assert detail == ("publishing/push is registered, but the repo isn't marked public, "
+                      "so it refuses every push")
+
+
+def test_a_repo_left_out_of_project_add_has_its_own_ok_row(repo, names):
+    from moxi_publishing import projects_link
+
+    enabled(repo)
+    projects_link.leave_out(str(repo))
+    rows = [(r.state, r.detail) for r in doctor.rows() if r.name == f"repo {repo} project add"]
+    assert rows == [("ok", "left out of project add (moxi-publishing.left-out): a project "
+                           "add turns neither clean history nor push approval on here")]
+    assert states(repo) == [("ok", "marked public; the three pieces are enabled")]
 
 
 def test_with_nothing_public_one_ok_row():
@@ -241,3 +262,110 @@ def test_with_no_other_key_anywhere_the_fix_says_to_name_one(repo, names):
     fix = later_hook_row(repo).fix
     assert fix.startswith("name a key other than Commit-Check on drop-trailer")
     assert fix.endswith("--set pass-trailer=Commit-Check --set drop-trailer=KEY")
+
+
+# -- standing branches --------------------------------------------------------------------
+
+def standing(repo, url="git@github.com:operator/proj-a.git"):
+    """`enabled` with `standing-branch=ci/*` and `origin` at `url`, when one is given."""
+    if url is not None:
+        git(repo, "remote", "add", "origin", url)
+    return enabled(repo, "standing-branch=ci/*", "standing-branch=ci-full/*")
+
+
+@pytest.mark.parametrize("url", ["git@github.com:operator/proj-a.git",
+                                 "https://github.com/operator/proj-a",
+                                 "ssh://git@github.com:22/operator/proj-a.git"])
+def test_standing_branches_to_a_reducing_origin_are_named_on_the_ok_row(repo, names, url):
+    standing(repo, url)
+    assert states(repo) == [("ok", "marked public; the three pieces are enabled; standing "
+                                   "branches: ci/* ci-full/*")]
+
+
+def test_a_bad_standing_pattern_fails_naming_the_fix(repo, names):
+    standing(repo)
+    git(repo, "config", "--add", "moxi-repo.piece.publishing/push.standing-branch", "ci*")
+    [row] = [r for r in doctor.rows() if r.name == f"repo {repo}"]
+    assert row.state == "fail"
+    assert "'ci*' is not a fixed prefix" in row.detail
+    assert "refuses every push" in row.detail
+    assert row.fix == f"moxi publishing enable {repo} --set 'standing-branch=ci/*' (or " \
+                      "--set standing-branch= to remove it)"
+
+
+def test_a_standing_pattern_without_the_github_repo_fails(repo, names):
+    standing(repo)
+    git(repo, "config", "--unset", "moxi-publishing.github")
+    rows = [r for r in doctor.rows() if r.name == f"repo {repo}"]
+    [failed] = [r for r in rows if r.state == "fail"]
+    assert "moxi-publishing.github is unset, so no push of main waits for CI on a " \
+           "standing branch" in failed.detail
+    assert failed.fix == f"moxi publishing enable {repo} --github OWNER/REPO"
+
+
+@pytest.mark.parametrize("url", ["git@github.com/operator/proj-a.git",
+                                 "http://github.com/operator/proj-a.git",
+                                 "git@github.com:operator/proj-a.git/",
+                                 "git@github.com:operator/other.git"])
+def test_an_origin_that_does_not_reduce_warns_naming_its_url(repo, names, url):
+    standing(repo, url)
+    assert states(repo)[0] == (
+        "warn", f"no push URL of origin ({url}) reduces to operator/proj-a "
+                "(moxi-publishing.github) in one of the three forms git sends to GitHub, "
+                "so a push of main there waits for no CI on ci/* ci-full/*")
+    assert states(repo)[-1][0] == "ok"
+
+
+def test_the_push_url_is_read_as_git_pushes_to_it(repo, names):
+    standing(repo, "gh:operator/proj-a")
+    assert states(repo)[0][0] == "warn"
+    # insteadOf rewrites the URL git pushes to and hands the hook.
+    git(repo, "config", "url.git@github.com:.insteadOf", "gh:")
+    assert states(repo)[0][0] == "ok"
+    # pushInsteadOf rewrites it for a push only, and before insteadOf.
+    git(repo, "config", "url.git@example.test:.pushInsteadOf", "gh:")
+    assert "no push URL of origin (git@example.test:operator/proj-a)" in states(repo)[0][1]
+    git(repo, "config", "--unset", "url.git@example.test:.pushInsteadOf")
+    # A pushurl is where the push goes, whatever url says.
+    git(repo, "config", "remote.origin.pushurl", "git@example.test:operator/proj-a.git")
+    assert "no push URL of origin (git@example.test:operator/proj-a.git)" in \
+        states(repo)[0][1]
+
+
+def test_one_reducing_push_url_of_several_is_enough(repo, names):
+    standing(repo)
+    git(repo, "config", "--add", "remote.origin.pushurl", "git@example.test:mirror.git")
+    git(repo, "config", "--add", "remote.origin.pushurl", "git@github.com:operator/proj-a")
+    assert states(repo) == [("ok", "marked public; the three pieces are enabled; standing "
+                                   "branches: ci/* ci-full/*")]
+
+
+def test_no_origin_warns(repo, names):
+    standing(repo, None)
+    assert states(repo)[0] == (
+        "warn", "the repo has no remote origin with a URL, so no push of main there "
+                "waits for CI on ci/* ci-full/*")
+
+
+def test_a_shown_push_url_drops_its_userinfo(repo, names):
+    url = "https:/" + "/alice:" + "pw" + "@example.test/operator/proj-a.git"
+    standing(repo, url)
+    detail = states(repo)[0][1]
+    assert "pw" not in detail and "(https://example.test/operator/proj-a.git)" in detail
+
+
+def test_a_leftover_word_required_fails_and_names_both_commands(repo, names):
+    enabled(repo)
+    git(repo, "config", "moxi-repo.piece.publishing/push.word-required", "true")
+    [row] = [r for r in doctor.rows() if r.name == f"repo {repo}" and r.state == "fail"]
+    assert "still holds word-required = true, which is retired" in row.detail
+    assert row.fix == (f"moxi publishing approval enable {repo} --branch PATTERN, then "
+                       f"moxi publishing enable {repo} --set word-required=")
+
+
+def test_a_leftover_word_required_that_is_false_warns(repo, names):
+    enabled(repo)
+    git(repo, "config", "moxi-repo.piece.publishing/push.word-required", "false")
+    assert states(repo)[0] == ("warn", "the push piece still holds the retired "
+                                       "word-required (false), which nothing reads")
+    assert states(repo)[-1][0] == "ok"

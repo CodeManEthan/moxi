@@ -50,22 +50,24 @@ def head(repo, rev="HEAD"):
 
 # -- the word -------------------------------------------------------------------------------
 
-def test_the_word_when_required(repo, names, remote):
-    public_repo(repo, PIECE, sets=("main=main", "word-required=true"))
+def test_the_push_piece_asks_for_no_word_and_logs_one_given(repo, names, remote):
+    public_repo(repo, PIECE, sets=("main=main",))
     commit(repo, "Add")
-    refused(push(repo, "origin", "main"), "MOXI_PUBLISHING_PUSH_WORD")
-    refused(push(repo, "origin", "main", env={"MOXI_PUBLISHING_PUSH_WORD": "two words"}),
-            "push.word_pattern")
-    passed(push(repo, "origin", "main", env={"MOXI_PUBLISHING_PUSH_WORD": "comms:1"}))
-    assert log_lines()[-1]["word"] == "comms:1"
+    passed(push(repo, "origin", "main"))
+    assert log_lines()[-1]["word"] is None
+    commit(repo, "Again")
+    passed(push(repo, "origin", "main", env={"MOXI_PUBLISHING_PUSH_WORD": "two words"}))
+    assert log_lines()[-1]["word"] == "two words"
 
 
-def test_the_word_pattern_is_the_users(repo, names, remote):
-    write_config("publishing", "[push]\nword_pattern = '^ok-[0-9]+$'\n")
-    public_repo(repo, PIECE, sets=("main=main", "word-required=true"))
+def test_a_leftover_word_required_refuses_every_push(repo, names, remote):
+    public_repo(repo, PIECE, sets=("main=main",))
+    git(repo, "config", "moxi-repo.piece.publishing/push.word-required", "true")
     commit(repo, "Add")
-    refused(push(repo, "origin", "main", env={"MOXI_PUBLISHING_PUSH_WORD": "comms:1"}))
-    passed(push(repo, "origin", "main", env={"MOXI_PUBLISHING_PUSH_WORD": "ok-12"}))
+    refused(push(repo, "origin", "main", env={"MOXI_PUBLISHING_PUSH_WORD": "comms:1"}),
+            "still holds word-required = true")
+    git(repo, "config", "moxi-repo.piece.publishing/push.word-required", "false")
+    passed(push(repo, "origin", "main"))
 
 
 # -- branches -------------------------------------------------------------------------------
@@ -167,12 +169,42 @@ def test_a_ref_outside_the_commit_and_tag_chain_is_refused(repo, names, remote):
     refused(push(repo, "origin", "docs/tree"), "not a commit")
 
 
-def test_four_tags_in_one_push_are_refused(repo, names, remote):
+@pytest.mark.parametrize("count", [2, 3, 4])
+def test_a_push_creating_more_than_one_tag_is_refused_naming_the_count(
+        repo, names, remote, count):
     public_repo(repo, PIECE, sets=("main=main", "free-ref=refs/tags/docs/*"))
-    for n in range(4):
+    for n in range(count):
         git(repo, "tag", f"docs/t{n}")
-    refused(push(repo, "origin", *[f"docs/t{n}" for n in range(4)]), "4 tags")
-    passed(push(repo, "origin", *[f"docs/t{n}" for n in range(3)]))
+    done = push(repo, "origin", *[f"docs/t{n}" for n in range(count)])
+    refused(done, f"the push creates {count} tags; a push creates at most one tag, so "
+                  "each gets its own push event and release run: push them one at a time")
+    assert git(remote, "tag", "--list").stdout == ""
+    assert log_lines() == []
+    # One at a time, each passes.
+    for n in range(count):
+        passed(push(repo, "origin", f"docs/t{n}"))
+
+
+def test_one_tag_per_push_counts_tags_of_every_kind(repo, names, remote):
+    public_repo(repo, PIECE, sets=("main=main", "free-ref=refs/tags/docs/*",
+                                   "free-ref=refs/tags/note-*"))
+    git(repo, "tag", "docs/light")
+    git(repo, "tag", "-a", "-m", "annotated", "note-annotated")
+    refused(push(repo, "origin", "docs/light", "note-annotated"), "creates 2 tags")
+
+
+def test_one_tag_per_push_counts_only_tags_it_creates(repo, names, remote):
+    public_repo(repo, PIECE, sets=("main=main", "free-ref=refs/tags/docs/*"))
+    for name in ("docs/old", "docs/moved"):
+        git(repo, "tag", name)
+    passed(push(repo, "origin", "docs/old"))
+    passed(push(repo, "origin", "docs/moved"))
+    commit(repo, "Add")
+    git(repo, "tag", "-f", "docs/moved")
+    git(repo, "tag", "docs/new")
+    # One created, one moved, one deleted, and a branch: one tag created, so it passes.
+    passed(push(repo, "-f", "origin", "main", "docs/new", "docs/moved", ":refs/tags/docs/old"))
+    assert sorted(git(remote, "tag", "--list").stdout.split()) == ["docs/moved", "docs/new"]
 
 
 def test_a_ref_name_holding_a_private_name_is_refused(pub):
@@ -342,6 +374,16 @@ def test_commit_rules_are_applied_at_push(repo, names, remote):
     git(repo, "reset", "-q", "--hard", "HEAD~1")
     # -m keeps a comment-prefixed line, so it is the commit's own and is judged.
     git(repo, "commit", "-q", "--allow-empty", "-m", "Fix it", "-m", f"# per {TAG}")
+    refused(push(repo, "origin", "main"), TAG)
+
+
+def test_commit_rules_reach_the_trailers_at_push_as_the_repo_sets(repo, names, remote):
+    public_repo(repo, PIECE, "repo/commit-rules",
+                sets=("main=main", "tag-pattern=" + r"\[[A-Z][0-9]+\]"))
+    commit(repo, f"Add\n\nBody.\n\nNote: see {TAG}\n", flags=("--no-verify",))
+    passed(push(repo, "origin", "main"))
+    git(repo, "config", "moxi-repo.piece.repo/commit-rules.tag-check-trailers", "true")
+    commit(repo, f"Add more\n\nBody.\n\nNote: also {TAG}\n", flags=("--no-verify",))
     refused(push(repo, "origin", "main"), TAG)
 
 

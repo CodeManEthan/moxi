@@ -15,6 +15,12 @@ cache-read price over its input price), both from the model table:
     C(1.5x) = S + g(1.5 + sqrt(1.25))N*     ~= S + 2.618gN*
     C(2x)   = S + g(2 + sqrt(3))N*          ~= S + 3.732gN*
 
+Each is one equation at one point. The mark `<k>x` is the restart interval at which the read
+cost per call is k times the least it can be, and it sits at `k + sqrt(k^2 - 1)` times N*.
+Besides the three named marks, a threshold may be asked for at any multiple `<k>x`, k a
+decimal of at most two places and at least 1 (`2.5x`, `3x`), on the same equation
+(`multiple`); the named marks are the multiples 1, 1.5 and 2.
+
 The exact coefficients are used, not the rounded ones. A mark's threshold is the smallest
 whole token count at or above the exact C (`ceil`), so `tokens >= threshold.tokens` on an
 integer count is the same comparison as `tokens >= C` on the real number.
@@ -24,6 +30,12 @@ and population (`moxi_usage.measure` writes them; a subagent population with no 
 its own carries the same model's `main` row, marked `fallback: main`), a read multiplier
 from the model table, and parameters that give a restart point. Without all three the
 answer is `unavailable` with the reason, and no mark is computed.
+
+**A borrowed row.** A model named in `BORROWED_ROW` that has no measured row of its own
+for a population uses the named model's row for that population. Only `s`, `p` and `g`
+come from that row: `r` is the model's own, and `w` is worked out from the model's own
+prices at the borrowed row's 1-hour share of writes. The model's own row wins as soon as
+the measure writes one, and the answer names the lender in `borrowed_from`.
 
 For a caller on a hook path (the warn-at listener): this module imports only `math` and
 `os`, and reads the measure and the model table at the first call that needs them.
@@ -48,6 +60,8 @@ MARK_MULTIPLES = {
 }
 MARKS = tuple(MARK_MULTIPLES)
 OFF = "off"
+#: The most decimal places the k of a multiple `<k>x` may have.
+MULTIPLE_PLACES = 2
 
 #: The populations a measure has rows for: a main session, and a subagent (a workflow's
 #: agents included).
@@ -64,6 +78,13 @@ PARAMS_SCHEMA = 1
 
 MEASURE_FIX = "run `moxi usage restart-point --measure`"
 
+#: A model with no measured row of its own uses the named model's row until it has one
+#: (the measure needs 20 files of a population in its window). Drop an entry once the
+#: model is measured.
+BORROWED_ROW = {
+    "claude-fable-5-2": "claude-opus-5-5",
+}
+
 
 class ParamsError(Exception):
     """The measure's file is there and is not something the equations can read."""
@@ -73,16 +94,19 @@ class Threshold:
     """One mark for one model and population, or why there is none.
 
     `model` is the base model the row is keyed by (a bracket suffix and a date suffix
-    taken off), `mark` one of `MARKS`, `population` `main` or `subagent`. `tokens` is the
-    threshold, None exactly when the mark is unavailable, and then `reason` says why.
+    taken off), `mark` one of `MARKS` or a multiple `<k>x`, `population` `main` or
+    `subagent`. `tokens` is the threshold, None exactly when the mark is unavailable, and
+    then `reason` says why.
     `exact` is C as a real number. `fallback` is `main` when a subagent's mark comes from
-    the model's main row."""
+    a main row. `borrowed_from` names the model whose row the mark was worked out from,
+    None unless the row was borrowed (`BORROWED_ROW`)."""
 
-    __slots__ = ("model", "mark", "population", "tokens", "reason", "exact", "fallback")
+    __slots__ = ("model", "mark", "population", "tokens", "reason", "exact", "fallback",
+                 "borrowed_from")
 
     def __init__(self, model: str | None, mark: str, population: str, tokens: int | None,
                  reason: str | None = None, exact: float | None = None,
-                 fallback: str | None = None):
+                 fallback: str | None = None, borrowed_from: str | None = None):
         self.model = model
         self.mark = mark
         self.population = population
@@ -90,6 +114,7 @@ class Threshold:
         self.reason = reason
         self.exact = exact
         self.fallback = fallback
+        self.borrowed_from = borrowed_from
 
     @property
     def available(self) -> bool:
@@ -105,6 +130,8 @@ class Threshold:
             out["exact"] = self.exact
         if self.fallback is not None:
             out["fallback"] = self.fallback
+        if self.borrowed_from is not None:
+            out["borrowed_from"] = self.borrowed_from
         return out
 
     def __eq__(self, other: object) -> bool:
@@ -175,10 +202,41 @@ def optimum_calls(restart: float, r: float, g: float) -> float:
     return math.sqrt(2.0 * restart / (r * g))
 
 
+def cost_multiple(mark: object) -> float | None:
+    """k of a mark written `<k>x`, k a decimal of at most `MULTIPLE_PLACES` places and at
+    least 1 (`1x`, `2x`, `2.5x`, `3.25x`); None for anything else. A named mark is read
+    the same way: `1.5x` is 1.5."""
+    if not isinstance(mark, str) or not mark.endswith("x"):
+        return None
+    whole, dot, places = mark[:-1].partition(".")
+    if not (whole.isascii() and whole.isdigit()):
+        return None
+    if dot and not (places.isascii() and places.isdigit()
+                    and 1 <= len(places) <= MULTIPLE_PLACES):
+        return None
+    k = float(mark[:-1])
+    return k if math.isfinite(k) and k >= 1.0 else None
+
+
+def multiple(mark: object) -> float | None:
+    """The multiple of N* at which `mark` sits: a named mark's (`MARK_MULTIPLES`), or for
+    a mark `<k>x`, `k + sqrt(k^2 - 1)`; None for anything that is not a mark."""
+    if isinstance(mark, str) and mark in MARK_MULTIPLES:
+        return MARK_MULTIPLES[mark]
+    k = cost_multiple(mark)
+    if k is None:
+        return None
+    return k + math.sqrt(k * k - 1.0)
+
+
 def mark_exact(s: float, p: float, g: float, w: float, r: float, mark: str) -> float:
-    """C(mark) as a real number of context tokens."""
+    """C(mark) as a real number of context tokens, for a named mark or a multiple
+    `<k>x`. Raises `ValueError` for anything that is not a mark."""
+    at = multiple(mark)
+    if at is None:
+        raise ValueError(f"{mark!r} is not a mark")
     restart = restart_cost(s, p, w, r)
-    return s + g * MARK_MULTIPLES[mark] * optimum_calls(restart, r, g)
+    return s + g * at * optimum_calls(restart, r, g)
 
 
 # --- model ids --------------------------------------------------------------------------
@@ -333,14 +391,16 @@ _UNSET: Any = object()
 
 def threshold(model: Any, mark: str, population: str = MAIN, *, doc: Any = _UNSET,
               table: Any = None, env: Mapping[str, str] | None = None) -> Threshold:
-    """The token threshold for `model` at `mark` in `population` (`main` or
-    `subagent`), or `unavailable` with its reason.
+    """The token threshold for `model` at `mark` (a named mark or a multiple `<k>x`) in
+    `population` (`main` or `subagent`), or `unavailable` with its reason.
 
     `doc` is the measure's document (None for no measure); left out, it is the measure
     in effect (`params`). `table` is the model table; left out, the table in effect.
     Both `r` and `w` come from that table (`w` with the row's measured 1-hour share).
-    A config or model table that cannot be read gives `unavailable` with why."""
-    if mark not in MARK_MULTIPLES:
+    A model in `BORROWED_ROW` with no row of its own for `population` uses the lender's
+    row for it, and the answer's `borrowed_from` names the lender. A config or model
+    table that cannot be read gives `unavailable` with why."""
+    if multiple(mark) is None:
         return Threshold(None, mark, population, None, f"{mark!r} is not a mark")
     if population not in POPULATIONS:
         return Threshold(None, mark, population, None,
@@ -356,12 +416,19 @@ def threshold(model: Any, mark: str, population: str = MAIN, *, doc: Any = _UNSE
     if doc is None:
         return Threshold(base, mark, population, None,
                          f"the restart point has not been measured; {MEASURE_FIX}")
-    models = doc.get("models")
-    rows = models.get(base) if isinstance(models, Mapping) else None
-    row = rows.get(population) if isinstance(rows, Mapping) else None
-    if not isinstance(row, Mapping):
+    row = measured_row(doc, base, population)
+    lender = None
+    if row is None and base in BORROWED_ROW:
+        lender = BORROWED_ROW[base]
+        row = measured_row(doc, lender, population)
+        if row is None:
+            return Threshold(base, mark, population, None,
+                             f"the restart-point measure has no {population} row for "
+                             f"{base}, nor for {lender}, whose row it borrows")
+    if row is None:
         return Threshold(base, mark, population, None,
                          f"the restart-point measure has no {population} row for {base}")
+    whose = f"{base} (row borrowed from {lender})" if lender else base
     fallback = row.get("fallback") if row.get("fallback") == FALLBACK_MAIN else None
     try:
         if table is None:
@@ -384,14 +451,25 @@ def threshold(model: Any, mark: str, population: str = MAIN, *, doc: Any = _UNSE
     s, p, g = _number(row.get("S")), _number(row.get("P")), _number(row.get("g"))
     if s is None or p is None or g is None or w is None:
         return Threshold(base, mark, population, None,
-                         f"the measured {population} row for {base} is incomplete",
+                         f"the measured {population} row for {whose} is incomplete",
                          fallback=fallback)
     if g <= 0 or r <= 0 or restart_cost(s, p, w, r) <= 0:
         return Threshold(base, mark, population, None,
-                         f"the measured {population} row for {base} gives no restart "
+                         f"the measured {population} row for {whose} gives no restart "
                          "point", fallback=fallback)
     exact = mark_exact(s, p, g, w, r, mark)
-    return Threshold(base, mark, population, math.ceil(exact), None, exact, fallback)
+    return Threshold(base, mark, population, math.ceil(exact), None, exact, fallback,
+                     lender)
+
+
+def measured_row(doc: Mapping[str, Any], model: str, population: str
+                 ) -> Mapping[str, Any] | None:
+    """The measure's own row for `model` in `population` in `doc`, or None; never a
+    borrowed one."""
+    models = doc.get("models")
+    rows = models.get(model) if isinstance(models, Mapping) else None
+    row = rows.get(population) if isinstance(rows, Mapping) else None
+    return row if isinstance(row, Mapping) else None
 
 
 def all_marks(model: Any, population: str = MAIN, *, doc: Any = _UNSET, table: Any = None,
@@ -406,8 +484,9 @@ def all_marks(model: Any, population: str = MAIN, *, doc: Any = _UNSET, table: A
             for mark in MARKS}
 
 
-__all__ = ["MARK_MULTIPLES", "MARKS", "OFF", "MAIN", "SUBAGENT", "POPULATIONS",
-           "FALLBACK_MAIN", "PARAMS_FILE",
+__all__ = ["MARK_MULTIPLES", "MARKS", "OFF", "MULTIPLE_PLACES", "cost_multiple", "multiple",
+           "MAIN", "SUBAGENT", "POPULATIONS",
+           "FALLBACK_MAIN", "PARAMS_FILE", "BORROWED_ROW", "measured_row",
            "PARAMS_SCHEMA", "ParamsError", "Threshold", "write_multiplier",
            "measured_write_multiplier", "restart_cost",
            "optimum_calls", "mark_exact", "base_model", "population_of", "params_path",

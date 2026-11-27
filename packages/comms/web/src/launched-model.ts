@@ -4,8 +4,8 @@
 // the bound row whose address is its identity. The joined address then takes launcher's
 // words: where it runs, its cache fact (which wins over comms', so Home and this page say
 // the same), the `Session` line, and launcher's three cache cases. A session that waits on
-// agents or subagents while its cache is warm is `covered` when keep-warm will nudge it
-// before the cache goes cold, and `uncovered` when nothing will: that one is loud.
+// agents, subagents or open holds while its cache is warm is `covered` when keep-warm will
+// nudge it before the cache goes cold, and `uncovered` when nothing will: that one is loud.
 //
 // An uncovered session that a press would cover (`coverable`) gets `Keep warm`. A press
 // posts its request id to launcher's `KEEP_WARM_PATH` and waits, the button disabled, for
@@ -15,6 +15,14 @@
 //
 // Launcher's cache times are date strings, not epoch seconds: each is parsed as a date and
 // worded by the page's `when`, never mixed with comms' own `until` in one fact.
+//
+// A session keep-warm covers carries when its next keep-alive is due, launcher's
+// `next_keep_alive_at`: the opened `Cache` line says `next keep-alive 19:49`, or `next
+// keep-alive due` once that time has come, since the nudge then goes at keep-warm's next
+// ask. Where launcher gives no such time the piece is not drawn.
+//
+// The `Session` line carries the model and effort the launch was started with, where
+// launcher gives them.
 //
 // Every string here goes into the page as text.
 
@@ -35,9 +43,10 @@ export interface Cache {
   estimated: boolean;
 }
 
-/** What a running launch waits on while its own turn is closed. */
+/** What a running launch waits on while its own turn is closed: subagents, else agents it
+ * directs, else its open holds. */
 export interface Waits {
-  kind: "agents" | "subagents";
+  kind: "agents" | "subagents" | "holds";
   count: number;
 }
 
@@ -49,11 +58,16 @@ export interface RunningEntry {
   name: string;
   identity: string | null;
   where: Where;
+  /** The model and effort the launch was started with; null where it set none. */
+  model: string | null;
+  effort: string | null;
   cache: Cache | null;
   waits: Waits | null;
   covered: boolean;
   /** At most `cap` nudges in a row a press would send; null where a press would not cover it. */
   coverable: { cap: number } | null;
+  /** When keep-warm's next nudge is due, as launcher writes it; null where it gives none. */
+  next_keep_alive_at: string | null;
 }
 
 /** The value of launcher's `/api/running`. */
@@ -98,13 +112,19 @@ function text(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
+function word(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
 function parseCache(value: unknown): Cache | null {
   if (!isTable(value) || (value.state !== "warm" && value.state !== "cold")) return null;
   return { state: value.state, until: text(value.until), estimated: value.estimated === true };
 }
 
 function parseWaits(value: unknown): Waits | null {
-  if (!isTable(value) || (value.kind !== "agents" && value.kind !== "subagents")) return null;
+  if (!isTable(value) || (value.kind !== "agents" && value.kind !== "subagents" && value.kind !== "holds")) {
+    return null;
+  }
   const count = typeof value.count === "number" && Number.isInteger(value.count) ? value.count : 0;
   return count > 0 ? { kind: value.kind, count } : null;
 }
@@ -125,10 +145,13 @@ function parseEntry(value: unknown): RunningEntry | null {
     identity: text(value.identity),
     where: { target: text(where.target) ?? "", slot: text(where.slot), project_key: text(where.project_key),
              folder: text(where.folder) ?? "" },
+    model: word(value.model),
+    effort: word(value.effort),
     cache: parseCache(value.cache),
     waits: parseWaits(value.waits),
     covered: value.covered === true,
     coverable: parseCoverable(value.coverable),
+    next_keep_alive_at: word(value.next_keep_alive_at),
   };
 }
 
@@ -145,8 +168,8 @@ export function stampOf(at: string | null): number | null {
   return Number.isNaN(when) ? null : when / 1000;
 }
 
-/** Launcher's three cases: `uncovered` and `covered` wait on agents or subagents with the
- * cache warm; every other session is `ordinary`. */
+/** Launcher's three cases: `uncovered` and `covered` wait on agents, subagents or open
+ * holds with the cache warm; every other session is `ordinary`. */
 export function caseOf(entry: RunningEntry): "ordinary" | "covered" | "uncovered" {
   if (entry.waits === null || entry.cache === null || entry.cache.state !== "warm") return "ordinary";
   return entry.covered ? "covered" : "uncovered";
@@ -157,14 +180,19 @@ function plural(n: number, one: string, many: string): string {
 }
 
 function waited(waits: Waits): string {
+  if (waits.kind === "holds") return plural(waits.count, "open hold", "open holds");
   return waits.kind === "agents" ? plural(waits.count, "agent", "agents") : plural(waits.count, "subagent", "subagents");
 }
 
-/** `kept warm while <n> agent(s) work(s)`, launcher's words for a covered session. */
+/** `kept warm while <n> agent(s) work(s)` (or subagents run, or holds are open), launcher's
+ * words for a covered session. */
 export function keptWords(waits: Waits): string {
-  const work = waits.kind === "agents"
-    ? `${plural(waits.count, "agent", "agents")} ${waits.count === 1 ? "works" : "work"}`
-    : `${plural(waits.count, "subagent", "subagents")} ${waits.count === 1 ? "runs" : "run"}`;
+  const one = waits.count === 1;
+  const work = waits.kind === "holds"
+    ? `${plural(waits.count, "hold", "holds")} ${one ? "is" : "are"} open`
+    : waits.kind === "agents"
+      ? `${plural(waits.count, "agent", "agents")} ${one ? "works" : "work"}`
+      : `${plural(waits.count, "subagent", "subagents")} ${one ? "runs" : "run"}`;
   return `kept warm while ${work}`;
 }
 
@@ -206,19 +234,35 @@ export function keepWarmTitle(cap: number): string {
 }
 
 /** The cache line of an opened row, as launcher reads it: its value, and the tail after it
- * (`kept warm while …` when covered). */
+ * (`kept warm while …` when covered, then the next keep-alive). */
 export interface LaunchedCache {
   warm: boolean;
   /** When a warm cache goes cold, or a cold one went cold; null when launcher gives none. */
   until: number | null;
   estimated: boolean;
   kept: string | null;
+  /** When keep-warm's next nudge is due, epoch seconds; null when launcher gives none. */
+  next: number | null;
+}
+
+/** How the `Cache` line's piece of the next keep-alive begins. */
+export const NEXT_KEEP_ALIVE = "next keep-alive";
+/** What it says once the time has come. */
+export const KEEP_ALIVE_DUE = "due";
+
+/** The next keep-alive in words: `next keep-alive <time>`, or `next keep-alive due` at or
+ * after that time (`now`, epoch seconds), since the nudge then goes at keep-warm's next
+ * ask. Null with no time. */
+export function keepAliveWords(next: number | null, now: number, when: (at: number) => string): string | null {
+  if (next === null) return null;
+  return `${NEXT_KEEP_ALIVE} ${next <= now ? KEEP_ALIVE_DUE : when(next)}`;
 }
 
 /** What launcher says of the launch running at an address. `fact` and `where` are its row's
  * words; `uncovered` is launcher's loud case, with `waits` leading line two; `coverable`
- * draws `Keep warm` with `title`; `session` is the `Session` line, with the route of the
- * Sessions page's transcript when the launch has a session id. */
+ * draws `Keep warm` with `title`; `session` is the `Session` line, with the model and effort
+ * the launch was started with and the route of the Sessions page's transcript when the
+ * launch has a session id. */
 export interface Launched {
   where: string | null;
   fact: { text: string; heavy: boolean } | null;
@@ -227,7 +271,7 @@ export interface Launched {
   coverable: boolean;
   title: string | null;
   request_id: string;
-  session: { name: string; harness: string; route: string | null };
+  session: { name: string; harness: string; model: string | null; effort: string | null; route: string | null };
   cache: LaunchedCache | null;
 }
 
@@ -247,11 +291,12 @@ function launchedOf(entry: RunningEntry, row: RosterRow, when: (at: number) => s
     coverable: kind === "uncovered" && entry.coverable !== null,
     title: kind === "uncovered" && entry.coverable !== null ? keepWarmTitle(entry.coverable.cap) : null,
     request_id: entry.request_id,
-    session: { name: entry.name, harness: entry.harness,
+    session: { name: entry.name, harness: entry.harness, model: entry.model, effort: entry.effort,
                route: sessionRoute(entry.harness, entry.session_id ?? row.session_id) },
     cache: cache === null ? null : {
       warm: cache.state === "warm", until: stampOf(cache.until), estimated: cache.estimated,
       kept: kind === "covered" ? keptWords(entry.waits as Waits) : null,
+      next: stampOf(entry.next_keep_alive_at),
     },
   };
 }

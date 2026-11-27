@@ -519,6 +519,66 @@ def test_the_table_comes_from_turns_config_and_custom_files(turns_env, tmp_path)
         runner.close()
 
 
+#: How many times `counted_sessions` was asked, and what it answers.
+SESSIONS_ASKED = []
+SESSIONS_ANSWER = {"value": True}
+
+
+def counted_sessions(env):
+    SESSIONS_ASKED.append(env.get("TEST_GUARD_STAMP"))
+    return SESSIONS_ANSWER["value"]
+
+
+def test_a_sessions_function_is_asked_once_and_kept_across_reloads(turns_env, monkeypatch,
+                                                                   caplog):
+    from moxi_turns import guards
+
+    real = guards.load
+    rows = [Guard("kept", {"claude": ("Bash",)}, deny="no",
+                  sessions="test_guard_run:counted_sessions"),
+            Guard("broken", {"claude": ("Read",)}, deny="no",
+                  sessions="nowhere_at_all.mod:fn")]
+
+    def load(on, **kw):
+        return real(on, entries=[SimpleNamespace(name="mod", load=lambda: SimpleNamespace(
+            GUARDS=rows))], switches=lambda module, key: (False, None), **kw)
+
+    monkeypatch.setattr(guards, "load", load)
+    SESSIONS_ASKED.clear()
+    SESSIONS_ANSWER["value"] = True
+    runner = GuardRunner("claude", env={"TEST_GUARD_STAMP": "1"},
+                         settings=lambda: ([], 3000))
+    try:
+        with caplog.at_level("WARNING", logger="moxi.turns.guards"):
+            assert [e["id"] for e in runner.reload()] == ["mod.kept"]
+            SESSIONS_ANSWER["value"] = False
+            assert [e["id"] for e in runner.reload()] == ["mod.kept"]
+        assert runner.entries[0].by == ("sessions",)
+        assert SESSIONS_ASKED == ["1"]
+        said = [r.getMessage() for r in caplog.records
+                if "nowhere_at_all.mod:fn reads off" in r.getMessage()]
+        assert len(said) == 1
+    finally:
+        runner.close()
+    # A new runner is a new session: it asks again.
+    other = GuardRunner("claude", env={}, settings=lambda: ([], 3000))
+    try:
+        assert other.reload() == [] and SESSIONS_ASKED == ["1", None]
+    finally:
+        other.close()
+
+
+def test_a_guard_on_by_its_sessions_function_alone_has_no_off_fix():
+    from moxi_turns.guards.run import _off_fix
+
+    g = Guard("g", {"claude": ("Bash",)}, deny="no", switch="mod.sw", sessions="a.b:c")
+    found = Found("mod.g", g, "module", module="mod")
+    assert _off_fix(Entry.of("mod.g", {"calls": ["Bash"]}, found=found,
+                             by=("sessions",))) is None
+    assert _off_fix(Entry.of("mod.g", {"calls": ["Bash"]}, found=found,
+                             by=("switch", "sessions"))) == "moxi config set mod mod.sw false"
+
+
 # -- on the Claude leg -------------------------------------------------------------------
 
 @pytest.fixture
@@ -546,10 +606,10 @@ def leg_rig(turns_env, rig):
         w.close()
 
 
-def test_the_hello_carries_claudes_table_and_the_leg_is_4(leg_rig):
+def test_the_hello_carries_claudes_table_and_the_leg_is_5(leg_rig):
     ep, runner, r = leg_rig(judged("a", lambda c: None, match={"command": "rm"}),
                             data_only("b", "no", calls=("Agent",)))
-    assert leg.LEG == 4 and runner.first["leg"] == 4
+    assert leg.LEG == 5 and runner.first["leg"] == 5
     assert leg.PATH_GUARD == "/ask/guard" and leg.PATH_GUARD in leg.PATHS
     assert runner.first["guards"] == [
         {"id": "t.a", "calls": ["Bash"], "who": "any", "match": {"command": "rm"},
@@ -751,3 +811,89 @@ def test_ask_guard_at_the_ask_step_carries_the_mode_and_the_record_path(leg_rig)
     status, _ = post(runner.mod_sock, leg.PATH_GUARD, {"call": {"tool": "Bash"},
                                                         "guards": [], "step": "later"})
     assert status == 400
+
+
+# -- the record of the last table ----------------------------------------------------------
+
+def test_an_ask_step_entry_records_ask_step(leg_rig):
+    from moxi_turns.guards import seen
+
+    g = Guard(name="prompt", calls={"claude": ("*",)}, deny="no", step="ask")
+    leg_rig(Found("t.prompt", g, "py", path="/g/t.py"))
+    record = seen.read_record()
+    assert {k: record[k] for k in seen.FACTS} == {
+        "removal": False, "no_nested_agents": False, "ask_step": True}
+
+
+def test_a_record_that_cant_be_written_costs_no_line(turns_env, rig, tmp_path, caplog):
+    blocked = tmp_path / "a-file"
+    blocked.write_text("")
+    r = rig(data_only("b", "no"))
+    rd, w = pipe_pair()
+    harness = ClaudeHarness(w, pid=os.getpid(), cwd="/work", guards=r.runner,
+                            seen_path=blocked / "guards-seen.json")
+    ep = Endpoint(harness, registry=Registry())
+    try:
+        ep.prepare()
+        harness.serve(str(ep.dir / protocol.MOD_SOCK))
+        runner = FakeRunner(rd)
+        assert harness.first_line()
+        runner.wait_first()
+        assert [e["id"] for e in runner.first["guards"]] == ["t.b"]
+        assert "the record of the guard table was not written" in caplog.text
+    finally:
+        ep.stop("the test ended")
+        w.close()
+
+
+def test_a_config_that_wont_read_leaves_the_last_record_standing(turns_env, tmp_path,
+                                                                   caplog):
+    from moxi_turns.guards import seen
+
+    path = tmp_path / "guards-seen.json"
+    seen.write_record([{"id": "turns.removal", "step": "call"}], path=path, now=5.0)
+
+    def unreadable():
+        raise ValueError("turns.toml does not parse")
+    runner = GuardRunner("claude", settings=unreadable,
+                         load=lambda on: Loaded(problems=()))
+    rd, w = pipe_pair()
+    harness = ClaudeHarness(w, pid=os.getpid(), cwd="/work", guards=runner, seen_path=path)
+    ep = Endpoint(harness, registry=Registry())
+    try:
+        ep.prepare()
+        harness.serve(str(ep.dir / protocol.MOD_SOCK))
+        fake = FakeRunner(rd)
+        assert harness.first_line()
+        fake.wait_first()
+        assert fake.first["guards"] == [] and runner.config_ok is False
+        assert seen.read_record(path)["removal"] is True
+        assert "turns' config does not read" in caplog.text
+    finally:
+        ep.stop("the test ended")
+        w.close()
+        runner.close()
+
+
+def test_facts_of_reads_ids_and_steps_alone():
+    from moxi_turns.guards import seen
+
+    assert seen.facts_of([]) == dict.fromkeys(seen.FACTS, False)
+    assert seen.facts_of([{"id": "turns.removal", "step": "call"},
+                          {"id": "x.y", "step": "ask"}]) == {
+        "removal": True, "no_nested_agents": False, "ask_step": True}
+
+
+def test_read_record_takes_only_a_whole_record(turns_env, tmp_path):
+    from moxi_turns.guards import seen
+
+    path = tmp_path / "r.json"
+    assert seen.read_record(path) is None
+    path.write_text("not json")
+    assert seen.read_record(path) is None
+    path.write_text('{"removal": true, "no_nested_agents": false}')
+    assert seen.read_record(path) is None
+    seen.write_record([{"id": "turns.no-nested-agents", "step": "call"}], path=path, now=5.0)
+    assert seen.read_record(path) == {"at": 5.0, "removal": False,
+                                      "no_nested_agents": True, "ask_step": False}
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]

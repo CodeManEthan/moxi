@@ -1,6 +1,6 @@
 """A stand-in for one turns session, shaped as `moxi_turns.Session` is on turns' protocol
 version 2: `capabilities`, `facts`, `watch` (with `.facts`), `handle_stops`, `deliver`
-and `steer` with a `ref`, and the values turns hands back. The test drives the session's
+and `steer` with a `ref`, `by` and `senders`, `agents` (its busy count), and the values turns hands back. The test drives the session's
 turns by hand, as turns' Codex host would report them.
 
 It imports nothing of turns: comms reaches turns only through its public API, and the
@@ -139,12 +139,26 @@ class StopFacts:
 
 
 class Handed(NamedTuple):
-    """One hand-in, as the session recorded it. `steer` says it came by `steer`."""
+    """One hand-in, as the session recorded it. `steer` says it came by `steer`; `by`
+    and `senders` are the module that asked and the names the text speaks for."""
 
     id: str | None
     text: str
     steer: bool
     ref: str | None
+    by: str | None = None
+    senders: tuple = ()
+
+
+class FakeAgents:
+    """`Session.agents()`'s answer, as far as comms reads it: `busy()`, the count of busy
+    entries, None for a list turns can't vouch for."""
+
+    def __init__(self, count):
+        self.count = count
+
+    def busy(self, *, include_shells=True):
+        return self.count
 
 
 class FakeDelivery:
@@ -238,6 +252,10 @@ class FakeSession:
         #: Each `mcp_reload` call's `timeout`, and what it answers (or raises).
         self.reload_calls: list = []
         self.reload_answer = {"reloaded": False, "servers": {"comms": "connected"}}
+        #: What `agents()` answers as its busy count (None: a list not complete), and
+        #: how many times it was asked.
+        self.busy = 0
+        self.agents_calls = 0
         self._events: queue.Queue = queue.Queue()
         self._ids = itertools.count(1)
         self._turns = itertools.count(1)
@@ -272,25 +290,33 @@ class FakeSession:
             raise answer
         return dict(answer)
 
-    def deliver(self, text, *, ref=None, only_if_idle=False, if_turn_number=None,
-                refuse_draft=False, refuse_agents=False):
-        return self._hand(text, ref, "deliver")
+    def agents(self):
+        if "agents" not in self.capabilities:
+            raise RuntimeError("the session does not offer agents (the capability error)")
+        with self._lock:
+            self.agents_calls += 1
+            return FakeAgents(self.busy)
 
-    def steer(self, text, *, ref=None):
+    def deliver(self, text, *, ref=None, only_if_idle=False, if_turn_number=None,
+                refuse_draft=False, refuse_agents=False, by=None, senders=()):
+        return self._hand(text, ref, "deliver", by, senders)
+
+    def steer(self, text, *, ref=None, by=None, senders=()):
         if "steer" not in self.capabilities:
             raise RuntimeError("the session does not offer steer (the capability error)")
-        return self._hand(text, ref, "steer")
+        return self._hand(text, ref, "steer", by, senders)
 
-    def _hand(self, text, ref, method):
+    def _hand(self, text, ref, method, by=None, senders=()):
+        asker = (by, tuple(senders))
         with self._lock:
             step = self.script.pop(0) if self.script else self.answer
             kind, reason = (step, None) if isinstance(step, str) else step
             if kind == "gone":
-                self.delivered.append(Handed(None, text, method != "deliver", ref))
+                self.delivered.append(Handed(None, text, method != "deliver", ref, *asker))
                 return FakeDelivery(None, ref, started=Refused("gone"),
                                     ended=Refused("gone"))
             did = f"d{next(self._ids)}"
-            self.delivered.append(Handed(did, text, method != "deliver", ref))
+            self.delivered.append(Handed(did, text, method != "deliver", ref, *asker))
             if kind == "refuse":
                 value = Refused(reason or "busy-turn", did, ref)
                 return FakeDelivery(did, ref, started=value, ended=value)

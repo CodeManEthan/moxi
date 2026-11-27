@@ -1,4 +1,6 @@
-"""comms' interface 2: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 and 3: the module other code reaches (`moxi_comms.api`).
+Interface 3 is interface 2 plus scoped senders (below), so a module for which comms is
+optional loads comms with `interface=3` to tell an older comms without them.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -11,7 +13,12 @@ outside comms.
   `SendResult`. `check(...)`, with the same arguments, runs every check and posts
   nothing (`moxi comms send --check`).
 * `send_as(module, name, to, text, *, expires, interrupt)` sends under a send-only name
-  reserved for `module`, from that module's own code, outside every session.
+  reserved for `module`, from that module's own code, outside every session. Given a
+  name a program registered, it is refused `not-reserved`.
+* `send_under(name, to, text, *, expires, interrupt)` sends under a send-only name a
+  program registered (`moxi comms send-only add`), outside every session, as `moxi
+  comms send --as` does. Refused `not-registered` for a name no program registered,
+  `module-reserved` for a module's, and `credential` when the token can't be read.
 * `Sender`: who sends. `Sender.session()` (this process's stamps and its session's claim
   socket), `Sender.socket(path)`, `Sender.claim(server)` (a `ClaimServer` this process
   holds) or `Sender.operator(user_id)` (the operator's lane).
@@ -19,8 +26,42 @@ outside comms.
   `message_id`, `recipients` (one `Recipient` per resolved name, its `delivery` one of
   `DELIVERIES`), `refusal` (a `Refusal`, `code` and `text`, when nothing was posted),
   `notes`, and `lines()`, the verb's text. Branch on the data, never on the text.
-* `send`, `check`, `send_as` and `delete` each close the record they opened before they
-  return, so no connection to it outlives the call.
+* `send`, `check`, `send_as`, `send_under`, `send_scoped` and `delete` each close the
+  record they opened before they return, so no connection to it outlives the call.
+
+**Scoped senders (interface 3).** A scoped sender is a send-only name comms forms from one
+parent comms name and a word a module declares (an entry point in the group
+`moxi.comms.scoped_senders`, named by the word, its target a one-line description in plain
+stdlib data): for the parent `builder@acme` and the word `digest`, `builder-digest@acme`.
+Only the declaring module's code sends under it, from a process outside every session, to
+its parent alone; nobody mails it, no session binds it, no program registers it, and no
+roster lists it.
+
+* `send_scoped(module, parent, to, text, *, word, expires, interrupt)` sends under
+  `module`'s scoped sender for `parent`, to `to`, which must name the parent alone. The
+  posture is always `[no reply]`. A refusal is the result's `outcome` and `refusal`:
+  `scoped-undeclared` (the module declares no such word), `scoped-conflict` (the word is
+  declared by two modules, or something already holds the name), `scoped-unreadable`
+  (comms' store can't be read), `scoped-recipient` (`to` names anyone but the parent),
+  `name-reserved` (sent from inside a session), `credential` (the token can't be read
+  or doesn't match: `moxi comms reserved renew --word WORD`, from this environment;
+  the miss is recorded for `moxi doctor`) or `protocol-mismatch` (a running daemon
+  older than scoped senders). It raises `ValueError` for a parent that is not a comms
+  name, and when `word` is None and the module declares more than one word.
+* `scoped_sender(name)` reads a sender name back: a `ScopedSender` (`qualified`,
+  `module`, `word`, `parent`) while it is an active scoped sender, else None. A name of
+  the form that a session or a program holds, or whose word no module declares now (or
+  two do), reads back as None.
+* `scoped_state(module, parent, *, word=None)` says whether `module`'s scoped sender for
+  `parent` can send now: a `ScopedState` (`module`, `parent`, `word`, `qualified`,
+  `can_send`, `reason`, one of `SCOPED_REASONS` when it can't, and `why` in words).
+* Both reads open comms' store read-only and never ask the daemon, so a listener can ask
+  at each prompt.
+* `delivered_messages(text)` reads a text a session was handed (a delivered digest, with
+  whatever its harness put around it) back into the messages comms framed in it: one
+  `DeliveredMessage` (`message_id`, and `start` and `end`, where it runs in the text,
+  frame line to closing line) per message, in order. It reads the text alone, never the
+  store or the daemon, and a body's text names no message.
 
 **The other surfaces.**
 
@@ -28,17 +69,35 @@ outside comms.
 * Reads: `attributed(message_id)`, `session(identity)`, `session_of(identity)`,
   `roster()` (a `Roster`: `bound`, `standing`, and `waiting`, one `Waiting` per name
   with mail queued), `owner(session_id)`, `roster_rows()` (one `RosterRow` per address: the
-  roster joined with each live name's session, its cache (a `CacheFact`) and whom it
-  awaits),
+  roster joined with each live name's session, its cache (a `CacheFact`), whom it
+  awaits and, for the connector's binding, comms' words for it in `via`). A send-only
+  entry of either carries `holder`: `module`, `program`, or None for a name an older
+  comms kept,
   `identity_state(name, scope=None)`,
   `caller_identity(env=None)`, `record_dir()`, `daemon_socket()`.
 * Names: `GLOBAL`, `qualify`, `split_tag`, `NAME_RE`.
+* Directors: `policy_directors()`, the names the box's `[policy] directors` sets that
+  hold a standing row now, qualified (empty when comms' config or its directory can't be
+  read), and `effective(declared, *, own, use_policy)`, the one merge of a launch's own
+  directors with the box's policy directors, for an adapter kind built outside comms
+  (it loads the box's comms config; a comms caller may pass its own second): it returns
+  the whole list and the part only the policy gave, which the adapter's holder writes
+  into its claim as `directors` and `policy_directors`.
+  `Agent`, `Owner` and `RosterRow` carry both lists, read from the claim files.
 * `CODEX_RESUME`: True when the Codex wrapper, `moxi comms codex --name N`, takes
   `--resume THREAD_ID`; a comms without it has no resume.
 * `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
   its bind isn't answered in the wrapper's wait, and never starts the harness without
   the name. A comms without it has wrappers that start the harness anyway.
+* `HEADLESS`: a frozenset of harness names, `{"codex"}`: the harnesses whose comms
+  wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session with
+  no window that holds its name and ends by its exit rule. A comms without it has no
+  headless launch.
+* `parse_exit(values, *, harness)`: the one parser of a headless launch's exit rule (the
+  `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
+  the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
+  once the cache is cold waits for the name's next holder.
 * `BIND_WAIT`: the longest a wrapper the launcher starts (Claude's or Codex's) waits for
   its bind, in seconds, read from the wrappers' own waits.
 * `DaemonError`, `DaemonOffline`: what a read raises when the daemon refuses or is down.
@@ -54,29 +113,36 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+from moxi import modules as _modules
+
 from .. import cache as _cache
+from .. import delivered as _delivered
 from .. import claimfile as _claimfile
 from .. import config as _config
+from .. import directors as _directors
 from .. import directory as _directory
+from .. import kinds as _kinds
 from .. import machine_line as _machine_line
 from .. import paths as _paths
 from .. import reserved as _reserved_mod
+from .. import scoped as _scoped
 from .. import sending as _sending
 from .. import wire as _wire
 from ..adapters import codex_wrapper as _codex_wrapper
 from ..adapters import session as _claude_wrapper
+from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
 from ..client import DaemonError, DaemonOffline
 from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_ENV,
                          GLOBAL_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
-                         PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
+                         POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The interface this module is.
-INTERFACE = 2
+#: The newest interface this module is (it offers 2 and 3).
+INTERFACE = 3
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -178,22 +244,142 @@ def send_as(module: str, name: str, to, text: str, *, expires=None,
     presented to the daemon, which refuses a sender inside a live session. The posture is
     always `[no reply]`, since nobody can mail a reserved name. A refusal is the result's
     `outcome` and `refusal` (`credential` when the token can't be read: run `moxi
-    doctor`), as for `send`; it raises only for arguments `send` would refuse."""
+    doctor`; `not-reserved` for a name a program registered), as for `send`; it raises
+    only for arguments `send` would refuse."""
+    return _send_only("send_as", str(module), name, to, text, expires=expires,
+                      interrupt=interrupt, timeout_s=timeout_s)
+
+
+def send_under(name: str, to, text: str, *, expires=None, interrupt: bool = False,
+               timeout_s: float = 30.0) -> SendResult:
+    """Send `text` to `to` under `name`, a send-only name a program registered with
+    `moxi comms send-only add`: its token is read through this process's credential
+    chain and presented to the daemon, which refuses a sender inside a live session (so
+    does this call, before it reads the token). The posture is always `[no reply]`. A
+    refusal is the result's `outcome` and `refusal`: `not-registered` for a name no
+    program registered, `module-reserved` for a module's name (`send_as` sends under
+    those), `credential` when the token can't be read (`moxi comms send-only renew
+    NAME`, from this environment); it raises only for arguments `send` would refuse."""
+    return _send_only("send_under", None, name, to, text, expires=expires,
+                      interrupt=interrupt, timeout_s=timeout_s)
+
+
+def _send_only(verb: str, module, name, to, text, *, expires, interrupt: bool,
+               timeout_s: float) -> SendResult:
+    """`send_as` (with `module`) and `send_under` (without): one send under a send-only
+    name, with no reply."""
+    args, tags = _no_reply(verb, to, text, expires=expires, interrupt=interrupt)
+    ctx = _sending.Context(env=dict(os.environ), deadline=timeout_s)
+    try:
+        return _sending.run_reserved(ctx, args, module=module, name=str(name), tags=tags)
+    finally:
+        ctx.close()
+
+
+def _no_reply(verb: str, to, text, *, expires, interrupt: bool):
+    """The verb's fields and the recipients of one send with no reply."""
     if expires is not None:
         _sending.expiry_seconds(expires)          # a bad duration raises ValueError
     names = to.split(",") if isinstance(to, str) else [str(t) for t in to]
     tags = [t.strip() for t in names if t.strip()]
     if not tags:
-        raise ValueError("send_as needs `to` to name at least one recipient")
+        raise ValueError(f"{verb} needs `to` to name at least one recipient")
     args = SimpleNamespace(text=str(text), posture=_machine_line.POSTURE_NONE, cap=None,
                            no_cap=False, audience=None, new=False, held=False,
                            standing=False, new_name=False, interrupt=bool(interrupt),
                            expires=expires, check=False, reply_to=None, message_id=None)
+    return args, tags
+
+
+# --------------------------------------------------------------------------- scoped senders
+
+#: Why a scoped sender can't send (`ScopedState.reason`): `undeclared`, the module
+#: declares no such word; `conflict`, two modules declare the word, or something holds
+#: the name; `unreadable`, comms' store can't be read.
+SCOPED_REASONS = _scoped.REASONS
+
+#: Whether a module's scoped sender for a parent can send now (`scoped_state`).
+ScopedState = _scoped.State
+
+
+@dataclass(frozen=True)
+class ScopedSender:
+    """An active scoped sender: its name, the module that declares its word, the word,
+    and the parent it reaches, each qualified as comms writes it."""
+
+    qualified: str
+    module: str
+    word: str
+    parent: str
+
+
+def send_scoped(module: str, parent: str, to, text: str, *, word: str | None = None,
+                expires=None, interrupt: bool = False,
+                timeout_s: float = 30.0) -> SendResult:
+    """Send `text` under `module`'s scoped sender for `parent` (of `word`, or of the one
+    word `module` declares), as that module's own code, to `to`, which must name the
+    parent alone. comms forms the name; its token is read through this process's
+    credential chain and presented to the daemon, which refuses a sender inside a live
+    session. The posture is always `[no reply]`, and the message is delivered as any
+    message is (`interrupt`, `expires` as for `send`).
+
+    A refusal is the result's `outcome` and `refusal`, posted nothing:
+    `scoped-undeclared`, `scoped-conflict`, `scoped-unreadable`, `scoped-recipient`,
+    `name-reserved`, `credential` (recorded for `moxi doctor`) or `protocol-mismatch`.
+    Raises `ValueError` for a parent that is not a comms name, for a word that is not
+    one, when `word` is None and `module` declares more than one word, and for arguments
+    `send` would refuse."""
+    args, tags = _no_reply("send_scoped", to, text, expires=expires, interrupt=interrupt)
     ctx = _sending.Context(env=dict(os.environ), deadline=timeout_s)
     try:
-        return _sending.run_reserved(ctx, args, module=str(module), name=str(name), tags=tags)
+        return _sending.run_scoped(ctx, args, module=str(module), parent=str(parent),
+                                   word=word, tags=tags)
     finally:
         ctx.close()
+
+
+def scoped_sender(name: str) -> ScopedSender | None:
+    """The active scoped sender `name` is, or None: a name that isn't of a declared
+    word's form, whose word two modules declare, that a session or a program holds, or
+    that can't be read (comms' store missing or unreadable). `name` is a sender name as
+    a delivery's `senders` carry it (`builder-digest@acme`; bare for the global scope).
+    Reads comms' store, never the daemon."""
+    import sqlite3
+
+    from ..store import StoreRefused
+    from ..store.open import open_read
+
+    if not isinstance(name, str) or name.endswith("@"):
+        return None
+    parts = _scoped.split(name)
+    if parts is None:
+        return None
+    parent, word = parts
+    qualified = _scoped.form(parent, word)
+    try:
+        conn = open_read()
+    except (StoreRefused, sqlite3.Error, OSError):
+        return None
+    try:
+        found = _scoped.sender_of(conn, qualified)
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if found is None:
+        return None
+    module, word, parent = found
+    return ScopedSender(qualified=qualified, module=module, word=word, parent=parent)
+
+
+def scoped_state(module: str, parent: str, *, word: str | None = None) -> ScopedState:
+    """Whether `module`'s scoped sender for `parent` (of `word`, or of the one word
+    `module` declares) can send now, without a send and without the daemon: a
+    `ScopedState` whose `can_send` is True, or whose `reason` (one of `SCOPED_REASONS`)
+    and `why` say why not. Raises `ValueError` for a parent that is not a comms name,
+    for a word that is not one, and when `word` is None and `module` declares more than
+    one word."""
+    return _sending._scoped_state(str(module), str(parent), word, dict(os.environ))
 
 
 def delete(sender: Sender, message_id, *, timeout_s: float = 30.0) -> DeleteResult:
@@ -282,8 +468,8 @@ def caller_identity(env=None) -> str | None:
 
 @dataclass(frozen=True)
 class Agent:
-    """A bound name: its binding as the daemon holds it, and the directors its session
-    declared at launch."""
+    """A bound name: its binding as the daemon holds it, the directors its session runs
+    with, and the part of them only the box's `[policy] directors` gave."""
 
     qualified: str
     name: str
@@ -291,20 +477,23 @@ class Agent:
     tier: str | None
     adapter: str | None
     directors: tuple = ()
+    policy_directors: tuple = ()
 
 
 @dataclass(frozen=True)
 class Standing:
-    """A standing identity: a directory row (`kind` `agent`), or a reserved name (`kind`
+    """A standing identity: a directory row (`kind` `agent`), or a send-only name (`kind`
     `send-only`: active, or kept from an older comms). `module` names the module the name
     is reserved for, or declared by when it is in conflict; None for a name no module
-    owns."""
+    owns. `holder` says who holds a send-only name: `module`, `program` (a name a program
+    registered, with no module), or None (one an older comms kept)."""
 
     qualified: str
     name: str
     scope: str
     kind: str
     module: str | None = None
+    holder: str | None = None
 
 
 @dataclass(frozen=True)
@@ -331,18 +520,20 @@ class Roster:
 @dataclass(frozen=True)
 class Owner:
     """Which identity owns one session id now (`identity` None when no live binding
-    does), its adapter kind, the directors it declared, and whom it awaits."""
+    does), its adapter kind, its directors (and the policy part of them), and whom it
+    awaits."""
 
     session_id: str
     identity: str | None
     adapter: str | None = None
     directors: tuple = ()
     awaiting: tuple = ()
+    policy_directors: tuple = ()
 
 
 def _declared_directors() -> dict:
-    """qualified -> the directors its live claim declares. Claim files that can't be
-    read declare none: the daemon's answer stands without them."""
+    """qualified -> (the directors its live claim holds, the policy part of them). Claim
+    files that can't be read declare none: the daemon's answer stands without them."""
     out = {}
     try:
         records = _claimfile.live_records()
@@ -352,12 +543,40 @@ def _declared_directors() -> dict:
         qualified = _claimfile.held_identity(record)
         if qualified:
             claim = record.get("claim") or {}
-            out.setdefault(qualified, tuple(claim.get("directors") or ()))
+            out.setdefault(qualified, (tuple(claim.get("directors") or ()),
+                                       tuple(claim.get("policy_directors") or ())))
     return out
 
 
+def policy_directors() -> tuple:
+    """The names the box's `[policy] directors` sets that hold a standing row now,
+    qualified, in the setting's order: the policy directors that can direct. Empty when
+    comms' config or its directory can't be read (`moxi comms doctor` says why)."""
+    try:
+        names = _config.load().policy.directors
+    except _config.ConfigError:
+        return ()
+    held = _directory.provisioned(names)
+    return tuple(name for name in names if name in held) if held else ()
+
+
+def effective(declared, config=None, *, own: str, use_policy: bool) -> tuple[list, list]:
+    """A launch's directors and the part of them only the box's policy gave
+    (`directors.effective`): `declared` then the policy directors not already there, when
+    `use_policy`, without `own`, the launching session's qualified identity.
+
+    `config` is left out by a caller outside comms: the box's comms config is then
+    loaded when `use_policy`, as comms' own wrappers load it. A comms caller holding one
+    already passes it. Raises `moxi.config.ConfigError` when that config can't be read,
+    and `ValueError` for a declared name that is not a name."""
+    if config is None and use_policy:
+        config = _config.load()
+    return _directors.effective(declared, config, own=own, use_policy=use_policy)
+
+
 def roster(*, timeout_s: float = READ_DEADLINE) -> Roster:
-    """The bound agents with their declared directors, the standing names (the
+    """The bound agents with their directors (the launch-declared ones and the policy
+    ones, `policy_directors` saying which), the standing names (the
     directory's standing rows and the reserved send-only names) and the mail waiting per
     name, as the daemon's `agents` answer lists them. Raises `DaemonOffline` or
     `DaemonError`."""
@@ -369,11 +588,12 @@ def roster(*, timeout_s: float = READ_DEADLINE) -> Roster:
     directors = _declared_directors()
     bound = tuple(Agent(qualified=b["qualified"], name=b.get("name"), scope=b.get("scope"),
                         tier=b.get("tier"), adapter=b.get("adapter"),
-                        directors=directors.get(b["qualified"], ()))
+                        directors=directors.get(b["qualified"], ((), ()))[0],
+                        policy_directors=directors.get(b["qualified"], ((), ()))[1])
                   for b in answer.get("bindings") or ())
     standing = tuple(Standing(qualified=s["qualified"], name=s.get("name"),
                               scope=s.get("scope"), kind=s.get("kind"),
-                              module=s.get("module"))
+                              module=s.get("module"), holder=s.get("holder"))
                      for s in answer.get("standing") or ())
     waiting = tuple(Waiting(qualified=q, count=w.get("count"), oldest=w.get("oldest"))
                     for q, w in (answer.get("waiting") or {}).items())
@@ -385,16 +605,17 @@ SEND_ONLY = _reserved_mod.SEND_ONLY
 
 
 def _reserved_rows(conn) -> dict:
-    """qualified -> (the module each reserved name is reserved for, or None when no
-    module owns it; its state), for every row not freed."""
-    return {row["name"]: (row["module"], row["state"]) for row in conn.execute(
-        "SELECT name, module, state FROM reserved WHERE freed_at IS NULL")}
+    """qualified -> (the module each send-only name is reserved for, or None when no
+    module owns it; its state; its holder), for every row not freed."""
+    return {row["name"]: (row["module"], row["state"], row["holder"])
+            for row in conn.execute("SELECT name, module, state, holder FROM reserved "
+                                    "WHERE freed_at IS NULL")}
 
 
-def _reserved(qualified: str) -> tuple[bool, str | None]:
-    """Whether `qualified` is a reserved name (a `reserved` row not freed: active, in
-    conflict or unowned, each of which the daemon's bind refuses), and its module. A
-    store that can't be read holds none."""
+def _reserved(qualified: str) -> tuple[bool, str | None, str | None]:
+    """Whether `qualified` is a send-only name (a `reserved` row not freed: active, in
+    conflict or unowned, each of which the daemon's bind refuses), its module, and its
+    holder. A store that can't be read holds none."""
     import sqlite3
 
     from ..store.open import Unmoved
@@ -402,29 +623,31 @@ def _reserved(qualified: str) -> tuple[bool, str | None]:
     try:
         conn = _directory.connect(_paths.comms_db(), read_only=True)
     except (sqlite3.Error, Unmoved, OSError):
-        return False, None
+        return False, None, None
     try:
         rows = _reserved_rows(conn)
     except sqlite3.Error:
-        return False, None
+        return False, None, None
     finally:
         conn.close()
-    return (qualified in rows), rows.get(qualified, (None,))[0]
+    module, _state, holder = rows.get(qualified, (None, None, None))
+    return (qualified in rows), module, holder
 
 
 def owner(session_id: str, *, timeout_s: float = READ_DEADLINE) -> Owner:
-    """Which identity owns `session_id` now, with its declared directors and whom it
-    awaits. Raises `DaemonOffline`, or `DaemonError` (an empty id among them)."""
+    """Which identity owns `session_id` now, with its directors (launch-declared and
+    policy, `policy_directors` saying which) and whom it awaits. Raises `DaemonOffline`,
+    or `DaemonError` (an empty id among them)."""
     client = _daemon(timeout_s)
     try:
         answer = client.call("owner", {"session_id": str(session_id)})
     finally:
         client.close()
     identity = answer.get("owner")
+    held, policy = _declared_directors().get(identity, ((), ())) if identity else ((), ())
     return Owner(session_id=answer.get("session_id", session_id), identity=identity,
-                 adapter=answer.get("adapter"),
-                 directors=_declared_directors().get(identity, ()) if identity else (),
-                 awaiting=tuple(answer.get("awaiting") or ()))
+                 adapter=answer.get("adapter"), directors=held,
+                 awaiting=tuple(answer.get("awaiting") or ()), policy_directors=policy)
 
 
 @dataclass(frozen=True)
@@ -443,13 +666,18 @@ class RosterRow:
     """One address on the roster: a name a live session holds (`live`), or a standing
     name nobody holds now.
 
-    `kind` and `module` are the name's standing row's (`agent`, or `send-only` with the
-    module it is reserved for), None with no standing row. `tier`, `adapter` and
+    `kind`, `module` and `holder` are the name's standing row's (`agent`, or `send-only`
+    with the module it is reserved for and who holds it), None with no standing row. `tier`, `adapter` and
     `directors` are the binding's, so a standing row has none. `session_id`, `bound_at`
     (the daemon's clock, epoch seconds), `awaiting` (whom that session waits on) and
     `cache` (a `CacheFact`) are a live row's, empty when the daemon couldn't say. `cache`
     is None too for any read but `warm` or `cold`, and for one with no age or lifetime,
-    so it is None for every row on a box without the cache module."""
+    so it is None for every row on a box without the cache module. `policy_directors` is
+    the part of a live row's `directors` only the box's `[policy] directors` gave. `via`
+    is comms' words
+    for what a live row's binding is when its adapter kind says so: `Claude's apps,
+    through the connector` for the connector's kind while the connector module is
+    installed; None for every other row."""
 
     qualified: str
     name: str
@@ -464,6 +692,21 @@ class RosterRow:
     bound_at: float | None = None
     awaiting: tuple = ()
     cache: CacheFact | None = None
+    holder: str | None = None
+    via: str | None = None
+    policy_directors: tuple = ()
+
+
+#: The module that hosts comms' tools in the Claude apps, which bind as the connector kind.
+_CONNECTOR_MODULE = "connector"
+
+
+def _via(adapter: str | None) -> str | None:
+    """comms' words for a binding of kind `adapter`: the connector's words for its kind
+    while the connector module can be imported here, else None."""
+    if adapter != _kinds.CONNECTOR_KIND or not _modules.available(_CONNECTOR_MODULE):
+        return None
+    return _kinds.CONNECTOR_VIA
 
 
 def roster_rows(*, timeout_s: float = READ_DEADLINE, with_roster: bool = False):
@@ -474,7 +717,8 @@ def roster_rows(*, timeout_s: float = READ_DEADLINE, with_roster: bool = False):
     `waiting` too asks the daemon for `agents` once.
 
     A bound name is a live row, carrying its standing row's `kind` and `module` when it
-    has one; a standing name nobody holds is a standing row. Live rows come first, then
+    has one, and `via` when its adapter kind is the connector's; a standing name nobody
+    holds is a standing row. Live rows come first, then
     each group by `qualified`. `timeout_s` goes to every daemon call.
 
     Raises `DaemonOffline` the first time any call does, making no further call, and
@@ -498,11 +742,15 @@ def roster_rows(*, timeout_s: float = READ_DEADLINE, with_roster: bool = False):
             kind=kept.kind if kept else None,
             module=getattr(kept, "module", None) if kept else None,
             tier=agent.tier, adapter=agent.adapter, directors=tuple(agent.directors),
-            session_id=session_id, bound_at=bound_at, awaiting=awaiting, cache=cache))
+            session_id=session_id, bound_at=bound_at, awaiting=awaiting, cache=cache,
+            holder=getattr(kept, "holder", None) if kept else None,
+            via=_via(agent.adapter),
+            policy_directors=tuple(getattr(agent, "policy_directors", ()) or ())))
     for row in standing.values():
         rows.append(RosterRow(
             qualified=row.qualified, name=row.name, scope=row.scope, live=False,
-            kind=row.kind, module=getattr(row, "module", None), tier=None, adapter=None))
+            kind=row.kind, module=getattr(row, "module", None), tier=None, adapter=None,
+            holder=getattr(row, "holder", None)))
     rows = tuple(sorted(rows, key=lambda r: (not r.live, r.qualified)))
     return (rows, got) if with_roster else rows
 
@@ -566,15 +814,16 @@ class IdentityState:
 
     `state` is one of `IDENTITY_STATES`: `free`; `held` by a live binding (`holder`, a
     `Holder`); `standing` (a standing identity's directory row, not bound now);
-    `reserved` for a module (`module`, None for a name no module owns); `retired`; or
-    `offline`, when the daemon can't be asked (`reason` says why). Branch on `state`,
-    never on text."""
+    `reserved` as a send-only name (`module`, None for a name no module owns, and
+    `registered` True for a name a program registered); `retired`; or `offline`, when
+    the daemon can't be asked (`reason` says why). Branch on `state`, never on text."""
 
     qualified: str
     state: str
     holder: Holder | None = None
     module: str | None = None
     reason: str | None = None
+    registered: bool = False
 
 
 def identity_state(name: str, scope: str | None = None, *,
@@ -605,9 +854,10 @@ def identity_state(name: str, scope: str | None = None, *,
         return IdentityState(qualified, "offline", reason=str(exc))
     finally:
         client.close()
-    reserved, module = _reserved(qualified)
+    reserved, module, holder = _reserved(qualified)
     if reserved:
-        return IdentityState(qualified, "reserved", module=module)
+        return IdentityState(qualified, "reserved", module=module,
+                             registered=holder == _reserved_mod.PROGRAM_HOLDER)
     if answer.get("standing_row"):
         return IdentityState(qualified, "standing")
     return IdentityState(qualified, "free")
@@ -630,6 +880,15 @@ def _launch_name(name, scope) -> tuple[str, str]:
     return name, scope
 
 
+DeliveredMessage = _delivered.DeliveredMessage
+
+
+def delivered_messages(text: str) -> tuple[DeliveredMessage, ...]:
+    """The messages comms framed in `text`, a text a session was handed, in order: each
+    one's id and where it runs in `text`. Empty for a text that holds none."""
+    return _delivered.read(text)
+
+
 def record_dir() -> Path:
     """The directory that holds the box's record file (`[local] record`, else comms.db
     under comms' state directory)."""
@@ -643,13 +902,16 @@ def daemon_socket() -> Path:
 
 
 __all__ = [
-    "INTERFACE", "send", "send_as", "check", "delete", "DeleteResult", "Sender", "SendResult",
+    "INTERFACE", "send", "send_as", "send_under", "check", "delete", "DeleteResult", "Sender", "SendResult",
+    "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
+    "SCOPED_REASONS", "delivered_messages", "DeliveredMessage",
     "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
-    "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
+    "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",
     "Standing", "Waiting", "Owner", "roster_rows", "RosterRow", "CacheFact",
     "identity_state", "IdentityState", "Holder", "IDENTITY_STATES", "record_dir",
-    "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE",
+    "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE", "policy_directors",
+    "effective", "POLICY_DIRECTORS_ENV",
     "DaemonError", "DaemonOffline", "BACKEND_ENV", "CLAIM_SOCKET_ENV", "COMMAND_ENV",
     "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV", "OPERATOR_ENV",
     "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV", "SHELL_REACH_ENV",

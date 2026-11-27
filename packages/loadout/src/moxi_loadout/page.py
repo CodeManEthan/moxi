@@ -16,7 +16,8 @@
     GET  /api/projects    the projects a project section can name by key
     GET  /api/drift       how many items aren't `ok` or `off`
     GET  /api/job         one page job: running, done (with its outcome) or interrupted
-    POST /api/add         `moxi loadout add KIND NAME [--project P]`, as a job (202)
+    POST /api/add         `moxi loadout add KIND NAME [--project P] [--harness H]...`, as a
+                          job (202)
     POST /api/remove      `moxi loadout remove KIND NAME [--project P]`, as a job (202)
     POST /api/enable      `moxi loadout enable ID [--user | --project P]`, as a job (202)
     POST /api/disable     `moxi loadout disable ID [--user | --project P]`, as a job (202)
@@ -142,7 +143,10 @@ KEPT = lb.Out("table", items={
 })
 
 #: What a run came to, as `--json` prints it: its rows, the lines said on the way, notes,
-#: the counts, the exit code, and what it kept (none for `status`).
+#: the counts, the exit code, what it kept (none for `status`), and, for `status`, the
+#: git hook's record of a failed reinstall, `{at, text}`, while it stands (else null),
+#: and the strays, each entry of a harness folder loadout places into that no placement
+#: holds, with its `path`, `harness` and `kind` (none for an install).
 OUTCOME = {
     "rows": lb.Out("list", items=ROW),
     "lines": _LINES,
@@ -150,6 +154,9 @@ OUTCOME = {
     "counts": COUNTS,
     "exit": lb.Out("int"),
     "kept": lb.Out("list", items=KEPT),
+    "reinstall_failed": lb.Out("table", items={"at": _TEXT, "text": _SAYS}, nullable=True),
+    "strays": lb.Out("list", items=lb.Out("table", items={"path": _PATH, "harness": _TEXT,
+                                                          "kind": _TEXT})),
 }
 
 #: One item a section lists: `harnesses` null for every harness; `source` a path, `module
@@ -165,11 +172,14 @@ ITEM = lb.Out("table", items={
 })
 
 #: One section of the manifest: `where` is `user`, `path` or `key`; `root` a path
-#: section's absolute root, else null. A section is named to an act by `name`.
+#: section's absolute root, else null; `project` the key of the project a path section's
+#: root is in (at its root or under it), as projects maps it, else null (always null
+#: without projects). A section is named to an act by `name`.
 SECTION = lb.Out("table", items={
     "name": _SAYS,
     "where": _TEXT,
     "root": _MAYBE_PATH,
+    "project": _MAYBE,
 })
 
 #: One global file: the `harness` that reads it and the `parts` it reads through loadout
@@ -252,7 +262,9 @@ VIEW_GLOBAL = lb.Out("table", items={
 #: Everything the page's items draw, from the one plan `status` builds: `status`'s
 #: `rows`, `lines`, `notes` and `counts`; `note`, the drift block's; the `home` folder,
 #: the loadout `folder` and its `manifest`; `harnesses`, the harness table's names in its
-#: order; `resolved_all`, whether every section resolved; the `sections` and `items` as
+#: order; `present`, those on this machine, and `shown`, those the page draws (the present
+#: ones and any other something stands in), each in that order; `resolved_all`, whether
+#: every section resolved; the `sections` and `items` as
 #: `/api/list` gives them, with what the view adds; the notes on each item for each
 #: harness (`item_notes`); and `global` as `/api/global` gives it, with its source and
 #: forms. The paths are null only with `problem` set, and `home` when nothing places a
@@ -267,6 +279,8 @@ VIEW = {
     "folder": _MAYBE_PATH,
     "manifest": _MAYBE_PATH,
     "harnesses": lb.Out("list", items=_TEXT),
+    "present": lb.Out("list", items=_TEXT),
+    "shown": lb.Out("list", items=_TEXT),
     "resolved_all": lb.Out("bool"),
     "sections": lb.Out("list", items=VIEW_SECTION),
     "items": lb.Out("list", items=VIEW_ITEM),
@@ -292,19 +306,17 @@ SOURCE_DIR = {
 #: What a Replace of one row would do, for the confirm: `case` (`moves`: the placer moves
 #: what is there aside under `displaced/` and places loadout's; `keeps`: loadout keeps a
 #: copy of the file there, then writes it; null when the row isn't replaceable), the
-#: `target`, `kept_in` (the folder the copy goes to), `tracked` (git tracks what is
-#: there), `others` (how many other rows the run changes), the unified `diff` of what is
-#: there (-) against what loadout writes (+) and its `lines`, `label` (`file`, or
-#: `entry` for an MCP server its harness's CLI writes, whose diff is its entry), and
-#: `skipped`, each path the diff leaves out and `why` (`link`, `large`, `binary`,
-#: `many`). `target` and `kept_in` are null only with `problem` set, or `target` with
+#: `target`, `kept_in` (the folder the copy goes to), `others` (how many other rows the
+#: run changes), the unified `diff` of what is there (-) against what loadout writes (+)
+#: and its `lines`, `label` (`file`, or `entry` for an MCP server its harness's CLI
+#: writes, whose diff is its entry), and `skipped`, each path the diff leaves out and
+#: `why` (`link`, `large`, `binary`, `many`). `target` and `kept_in` are null only with `problem` set, or `target` with
 #: no case.
 REPLACE_PREVIEW = {
     "problem": _PROBLEM,
     "case": _MAYBE,
     "target": _MAYBE_PATH,
     "kept_in": _MAYBE_PATH,
-    "tracked": lb.Out("bool"),
     "others": lb.Out("int"),
     "label": _TEXT,
     "diff": _SAYS,
@@ -339,6 +351,9 @@ _SECTIONS = lb.Field("list", required=False, max=LIST_MAX,
                      items=lb.Field("string", max=PATH_MAX))
 _USER = lb.Field("bool", required=False)
 _ITEM_BODY = {"kind": lb.Field("enum", values=KINDS), "name": _NAME, "project": _SECTION}
+#: Add's body: an item's, and the `harnesses` it is listed for (every one when absent).
+_ADD_BODY = {**_ITEM_BODY, "harnesses": lb.Field("list", required=False, max=LIST_MAX,
+                                                 items=lb.Field("string", max=NAME_MAX))}
 _ID_BODY = {"id": _NAME, "user": _USER, "project": _SECTION}
 #: The id the page mints for one press of an act: 32 hex characters.
 _JOB = lb.Field("string", max=JOB_ID_CHARS)
@@ -376,7 +391,7 @@ PAGE = lb.Page(
         lb.Route("/api/drift", "read", _target("drift"), returns=DRIFT),
         lb.Route(JOB_ROUTE, "read", _target("job"),
                  query={"job": lb.Field("string", max=64)}, returns=JOB),
-        _act("/api/add", "add", _ITEM_BODY),
+        _act("/api/add", "add", _ADD_BODY),
         _act("/api/remove", "remove", _ITEM_BODY),
         _act("/api/enable", "enable", _ID_BODY),
         _act("/api/disable", "disable", _ID_BODY),

@@ -14,6 +14,8 @@ from moxi import modules
 from moxi.config import ConfigError
 
 from moxi_launcher import catalog, presets
+from moxi_launcher.catalog import NeedsModule
+from moxi_launcher.compose import common
 from moxi_launcher.presets import Request
 
 
@@ -181,6 +183,56 @@ def test_a_plain_launch_takes_the_shipped_defaults():
     assert got.preset_kind is None and got.chosen == frozenset()
     assert got.cwd == "/work" and got.values["cwd"] == "/work"
     assert got.target == "terminal"
+
+
+def test_a_launch_with_usage_warns_at_2x_unless_it_sets_another_mark(monkeypatch):
+    """Every launch with usage installed is stamped with a mark: its own, else the shipped
+    default of 2x. An install without usage neither offers the row nor stamps it."""
+    from moxi_launcher import compose
+    from moxi_launcher.compose import Context
+
+    def stamped(got):
+        ctx = Context(request_id="r1", session_id="5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f",
+                      actor="ann", runs_dir="/runs", windows=False)
+        return compose.compose(dict(got.values), ctx).env.get("MOXI_USAGE_WARN_AT")
+
+    with_usage = only("usage")
+    got = resolve(available=with_usage)
+    assert got.values["warn_at"] == "2x" and got.sources["warn_at"] == presets.SHIPPED
+    assert "usage" in got.links and stamped(got) == "2x"
+    assert stamped(resolve(available=with_usage, typed={"warn_at": "1.5x"})) == "1.5x"
+    assert stamped(resolve(available=with_usage, typed={"warn_at": "off"})) == "off"
+
+    real = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" else real(name, **kw)))
+    got = resolve()
+    assert "warn_at" not in catalog.offered("claude", NONE)
+    assert "warn_at" not in got.values and "usage" not in got.links
+    assert stamped(got) is None
+
+
+def test_a_seat_or_codex_launch_warns_only_at_a_mark_it_sets():
+    """The 2x default reaches one-off, project and scratch launches only. A seat outside
+    a scratch folder, or a Codex launch, holds no mark unless `[defaults]`, its preset or
+    a flag sets one; then it holds that mark."""
+    with_usage = only("usage")
+    seat = '[seat.s]\nmodel = "opus"\n'
+
+    def mark(text="", **request):
+        got = resolve(text, available=with_usage, **request)
+        return got.values["warn_at"], "usage" in got.links
+
+    assert mark(seat, seat="s") == ("", False)
+    assert mark(seat, seat="s", left_out=["warn_at"]) == ("", False)
+    assert mark(typed={"harness": "codex"}) == ("", False)
+    assert mark('[seat.s]\nwarn_at = "1x"\n', seat="s") == ("1x", True)
+    assert mark(seat, seat="s", typed={"warn_at": "1.5x"}) == ("1.5x", True)
+    assert mark('[defaults]\nwarn_at = "off"\n' + seat, seat="s") == ("off", True)
+    assert mark(typed={"harness": "codex", "warn_at": "2x"}) == ("2x", True)
+    assert mark() == ("2x", True)
+    assert mark('[project.p]\nmodel = "opus"\n', project_preset="p") == ("2x", True)
+    assert mark('[seat.s]\nscratch = true\n', seat="s") == ("2x", True)
 
 
 def test_each_later_layer_wins():
@@ -508,6 +560,119 @@ def test_the_with_posture_needs_comms():
         resolve(typed={"posture": "later"})
 
 
+def test_a_go_launch_with_nothing_to_start_on_is_refused():
+    # Go with no brief is refused, since nobody directs the session.
+    with pytest.raises(presets.PostureBrief) as caught:
+        resolve(typed={"posture": "go"})
+    assert (caught.value.code, caught.value.row) == ("posture-brief", "brief")
+    assert "posture go needs a brief" in caught.value.problem
+    with pytest.raises(presets.PostureBrief):
+        resolve(typed={"posture": "go", "brief": "  \n"})
+
+
+@pytest.mark.parametrize("first", [{"brief": "Build it."}, {"brief_file": "/w/brief.md"},
+                                   {"handoff": "/w/handoff.md"}])
+def test_a_go_launch_with_a_first_turn_resolves(first):
+    assert resolve(typed={"posture": "go", **first}).posture == "go"
+
+
+def test_a_go_launch_with_no_identity_starts_on_the_words_typed_after_the_dashes():
+    # On a launch that binds no comms identity, any words typed after `--` carry the
+    # task, flags alone included: they go last on the harness's argv.
+    for tail in (["Carry on."], ["--verbose", "Carry on."], ["--verbose"]):
+        got = resolve(typed={"posture": "go"}, extra=tail, tail=tail)
+        assert got.posture == "go"
+    # comms not installed: the identity is ignored, so the launch binds none.
+    assert resolve(typed={"posture": "go", "identity": "builder"},
+                   extra=["Carry on."], tail=["Carry on."]).posture == "go"
+
+
+def test_a_go_launch_does_not_start_on_flags_passed_on_but_not_typed_after_the_dashes():
+    # Unknown flags typed before `--`, the page's field (both reach `extra` with no
+    # tail), a preset's `extra_flags` and `[defaults]`' carry no first turn.
+    with pytest.raises(presets.PostureBrief) as caught:
+        resolve(typed={"posture": "go"}, extra=["--add-dir", "Carry on."])
+    assert "or its task after --" in caught.value.hint
+    with pytest.raises(presets.PostureBrief):
+        resolve('[seat.s]\nposture = "go"\nextra_flags = ["--add-dir", "/x"]\n', seat="s")
+    with pytest.raises(presets.PostureBrief):
+        resolve('[defaults]\nextra_flags = ["--append-system-prompt", "be terse"]\n',
+                typed={"posture": "go"})
+
+
+def test_a_go_launch_that_binds_an_identity_does_not_start_on_words_passed_on():
+    with pytest.raises(presets.PostureBrief) as caught:
+        resolve(typed={"posture": "go", "identity": "builder"}, extra=["Carry on."],
+                tail=["Carry on."], available=only("comms"))
+    assert "after --" not in caught.value.hint
+
+
+def test_a_brief_under_with_is_refused():
+    # Under with:<agent> that agent sends the first message.
+    for first in ({"brief": "Build it."}, {"brief_file": "/w/brief.md"}):
+        with pytest.raises(presets.PostureBrief) as caught:
+            resolve(typed={"posture": "with:lead", **first}, available=only("comms"))
+        assert caught.value.code == "posture-brief"
+        assert caught.value.problem == ("posture with:lead takes no brief: lead sends the "
+                                        "first message")
+    got = resolve(typed={"posture": "with:lead"}, available=only("comms"))
+    assert got.posture == "with:lead"
+
+
+def test_a_handoff_under_with_is_sent_first_and_the_director_follows():
+    # A typed handoff is the session's first turn under any posture; under
+    # with:<agent> the director's message comes after it.
+    for posture in ("with:lead", "operator", ""):
+        got = resolve(typed={"posture": posture, "handoff": "/w/handoff.md"},
+                      available=only("comms"))
+        assert (got.posture, got.values["handoff"]) == (posture, "/w/handoff.md")
+
+
+def test_a_resume_of_a_go_launch_needs_a_brief():
+    # A resumed session does not wake itself either.
+    with pytest.raises(presets.PostureBrief) as caught:
+        presets.check_resume_brief("go", brief="  \n")
+    assert (caught.value.code, caught.value.row) == ("posture-brief", "brief")
+    assert caught.value.problem == ("posture go needs a brief on a resume: a resumed "
+                                    "session does not wake itself either, so with no "
+                                    "first turn it sits idle")
+    assert caught.value.hint == "give the resume --brief or --brief-file"
+    presets.check_resume_brief("go", brief="Carry on.")
+    presets.check_resume_brief("go", brief_file="/w/brief.md")
+
+
+def test_a_resume_takes_the_brief_as_a_launch_does_under_each_posture():
+    for first in ({"brief": "Go."}, {"brief_file": "/w/brief.md"}):
+        with pytest.raises(presets.PostureBrief) as caught:
+            presets.check_resume_brief("with:lead", **first)
+        assert caught.value.problem == ("posture with:lead takes no brief: lead sends the "
+                                        "first message")
+    presets.check_resume_brief("with:lead")
+    for posture in ("operator", ""):
+        presets.check_resume_brief(posture)
+        presets.check_resume_brief(posture, brief="Read the design.")
+    with pytest.raises(presets.BadValue) as caught:
+        presets.check_resume_brief("go", brief="Go.", brief_file="/w/brief.md")
+    assert (caught.value.row, caught.value.problem, caught.value.hint) == (
+        "brief", "both brief and brief_file are given", "give one of them")
+
+
+def test_a_brief_under_operator_or_no_posture_is_sent():
+    # Under operator the session reads its brief and waits, as the operator ruled; with no
+    # posture the brief goes as it always did. Neither needs one.
+    for posture in ("operator", ""):
+        assert resolve(typed={"posture": posture, "brief": "Read the design."}).posture \
+            == posture
+        assert resolve(typed={"posture": posture}).posture == posture
+
+
+def test_a_go_posture_from_a_seat_needs_the_brief_too():
+    with pytest.raises(presets.PostureBrief):
+        resolve('[seat.s]\nposture = "go"\n', seat="s")
+    assert resolve('[seat.s]\nposture = "go"\n', seat="s",
+                   typed={"brief": "Go."}).posture == "go"
+
+
 @pytest.mark.parametrize("harness, target, links, mode, turns", [
     ("claude", "terminal", (), "interactive", False),
     ("claude", "slot", ("turns",), "interactive", True),
@@ -561,12 +726,249 @@ def test_codex_with_turns_but_no_host_runs_without_turns(monkeypatch):
     assert any(presets.CODEX_HOST in w for w in got.warnings)
 
 
+def headless_comms(*harnesses, cold_gap_ok=True):
+    """A comms whose `HEADLESS` names `harnesses` (None: a comms older than the name), and
+    whose `parse_exit` takes the grammar of comms' own and records each call."""
+    calls = []
+
+    def parse_exit(values, *, harness):
+        calls.append((list(values), harness))
+        for value in values:
+            kind, _, rest = value.partition("=")
+            if value not in ("done", "cold") and not (
+                    kind in ("idle", "after") and rest[:-1].isdigit() and rest[-1:] in "smh"
+                    and rest[-1:]):
+                raise ValueError(f"--exit {value}: give done, cold, idle=<D> or after=<D>, "
+                                 "D like 90m or 2h")
+        gap = any(v.startswith(("idle=", "after=")) for v in values) and "cold" not in values
+        return SimpleNamespace(cold_gap=gap)
+
+    api = SimpleNamespace(parse_exit=parse_exit, calls=calls)
+    if harnesses != (None,):
+        api.HEADLESS = frozenset(harnesses)
+    return api
+
+
+def headless_launch(monkeypatch, comms_api, **typed):
+    monkeypatch.setattr(presets, "comms_api", lambda: comms_api)
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    typed = {"harness": "codex", "target": "headless", "identity": "x", **typed}
+    return resolve(typed=typed, available=only("comms", "turns", "cache"))
+
+
 @pytest.mark.parametrize("harness", ["claude", "codex"])
-def test_a_headless_launch_with_an_identity_waits_on_comms(harness):
+@pytest.mark.parametrize("comms_api", [None, headless_comms(None), headless_comms()],
+                         ids=["no-comms-api", "older-comms", "names-none"])
+def test_a_headless_launch_with_an_identity_waits_on_comms(monkeypatch, harness, comms_api):
+    monkeypatch.setattr(presets, "comms_api", lambda: comms_api)
     with pytest.raises(presets.NotYet, match="headless") as caught:
         resolve(typed={"harness": harness, "target": "headless", "identity": "x"},
                 available=only("comms"))
     assert caught.value.exit_code == codes.REFUSED
+
+
+def test_the_headless_refusal_lifts_only_for_a_harness_comms_names(monkeypatch):
+    comms_api = headless_comms("codex")
+    got = headless_launch(monkeypatch, comms_api)
+    # Codex headless with an identity runs comms' wrapper, which execs turns' host.
+    assert got.mode == "host" and {"turns", "comms"} <= got.links and got.identity == "x"
+    with pytest.raises(presets.NotYet, match="headless"):
+        headless_launch(monkeypatch, comms_api, harness="claude")
+    # Claude stays print where comms names it; the host's absence refuses Codex as today.
+    assert headless_launch(monkeypatch, headless_comms("claude", "codex"),
+                           harness="claude").mode == "print"
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    with pytest.raises(presets.NotYet, match="Codex host"):
+        resolve(typed={"harness": "codex", "target": "headless", "identity": "x"},
+                available=only("comms", "turns"))
+
+
+def test_a_headless_launch_without_an_identity_keeps_its_mode(monkeypatch):
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
+    assert resolve(typed={"harness": "codex", "target": "headless"},
+                   available=only("comms", "turns")).mode == "exec"
+
+
+def test_the_defaults_refuse_the_policy_opt_out_by_name_with_comms_installed():
+    # One line there would opt every seat out; a seat opts out on its own.
+    found = errors('[defaults]\ntakes_policy_directors = true\n', available=only("comms"))
+    assert [(p.where, p.key, p.code) for p in found] == [
+        ("defaults", "takes_policy_directors", "per-seat")]
+    assert "every seat" in found[0].problem
+    assert errors('[seat.s]\nidentity = "s"\ntakes_policy_directors = false\n',
+                  available=only("comms")) == []
+    with pytest.raises(presets.BadPreset) as raised:
+        resolve('[defaults]\ntakes_policy_directors = false\n', available=only("comms"))
+    assert raised.value.found.code == "per-seat"
+
+
+def test_a_seat_opted_out_resolves_and_records_false():
+    got = resolve('[seat.s]\nidentity = "s"\ntakes_policy_directors = false\n',
+                  available=only("comms"), seat="s")
+    assert got.values["takes_policy_directors"] is False
+    assert resolve("", available=only("comms")).values["takes_policy_directors"] is True
+
+
+def test_comms_has_policy_probes_for_the_call():
+    assert presets.comms_has_policy(SimpleNamespace(policy_directors=lambda: ())) is True
+    assert presets.comms_has_policy(SimpleNamespace()) is False
+    assert presets.comms_has_policy(None) is False
+
+
+@pytest.mark.parametrize("value, want", [
+    (None, frozenset()), ("codex", frozenset()), (3, frozenset()),
+    (["codex"], frozenset({"codex"})), (frozenset({"claude", "codex"}),
+                                        frozenset({"claude", "codex"}))])
+def test_comms_headless_reads_comms_list_with_a_type_guard(value, want):
+    api = SimpleNamespace() if value is None else SimpleNamespace(HEADLESS=value)
+    assert presets.comms_headless(api) == want
+    assert presets.comms_headless(None) == frozenset()
+
+
+def test_the_exit_rule_is_checked_with_comms_parser(monkeypatch):
+    comms_api = headless_comms("codex")
+    got = headless_launch(monkeypatch, comms_api, headless_exit=["idle=90m", "cold"])
+    assert got.values["headless_exit"] == ["idle=90m", "cold"]
+    assert comms_api.calls == [(["idle=90m", "cold"], "codex")]
+    assert not any("cold" in w for w in got.warnings)
+
+
+@pytest.mark.parametrize("rule", [["idle=90"], ["soon"], ["after=0x"]])
+def test_an_exit_rule_comms_refuses_is_refused_at_resolve(monkeypatch, rule):
+    with pytest.raises(catalog.BadValue) as caught:
+        headless_launch(monkeypatch, headless_comms("codex"), headless_exit=rule)
+    assert caught.value.exit_code == codes.USAGE and caught.value.row == "headless_exit"
+    # comms' own words, naming the fix.
+    assert f"--exit {rule[0]}: give done, cold" in caught.value.problem
+
+
+def test_check_refuses_an_exit_rule_comms_refuses(monkeypatch, tmp_path):
+    from moxi_launcher import api, slots
+
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(slots, "links", lambda name: name in ("comms", "turns"))
+    (refused,) = api.check(api.LaunchRequest(
+        typed={"harness": "codex", "target": "headless", "identity": "x", "brief": "b",
+               "headless_exit": ["idle=90"]}, cwd=str(tmp_path)))
+    assert isinstance(refused, catalog.BadValue) and refused.row == "headless_exit"
+
+
+def test_no_exit_rule_asks_comms_nothing_and_leaves_its_default(monkeypatch):
+    comms_api = headless_comms("codex")
+    got = headless_launch(monkeypatch, comms_api)
+    assert got.values["headless_exit"] == [] and comms_api.calls == []
+
+
+@pytest.mark.parametrize("rule, gap", [
+    (["idle=90m"], True), (["after=2h"], True), (["done", "after=2h"], True),
+    (["idle=90m", "cold"], False), (["done"], False), (["cold"], False)])
+def test_idle_or_after_without_cold_warns_of_the_cold_gap(monkeypatch, rule, gap):
+    got = headless_launch(monkeypatch, headless_comms("codex"), headless_exit=rule)
+    assert (presets.COLD_GAP in got.warnings) is gap
+
+
+@pytest.mark.parametrize("typed", [
+    {"target": "terminal"}, {"identity": ""}, {"target": "slot"}],
+    ids=["terminal", "no-identity", "slot"])
+def test_an_exit_rule_on_any_other_launch_is_left_out_with_a_warning(monkeypatch, typed):
+    comms_api = headless_comms("codex")
+    got = headless_launch(monkeypatch, comms_api, headless_exit=["idle=90m"], **typed)
+    assert got.values["headless_exit"] == [] and comms_api.calls == []
+    assert any(w.startswith("headless_exit is ignored") for w in got.warnings)
+    assert presets.COLD_GAP not in got.warnings
+
+
+def test_an_exit_rule_from_defaults_is_left_out_without_a_warning(monkeypatch):
+    monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
+    got = resolve('[defaults]\nheadless_exit = ["cold"]\n',
+                  typed={"harness": "codex"}, available=only("comms"))
+    assert got.values["headless_exit"] == []
+    assert not any("headless_exit" in w for w in got.warnings)
+
+
+def test_the_exit_rule_needs_comms(monkeypatch):
+    monkeypatch.setattr(presets, "comms_api", lambda: None)
+    with pytest.raises(NeedsModule):
+        resolve(typed={"harness": "codex", "target": "headless",
+                       "headless_exit": ["cold"]}, available=only("turns"))
+
+
+@pytest.mark.parametrize("row, value", [("recycle_on_expiry", "clear"),
+                                        ("recycle_on_expiry", "compact")])
+def test_the_cache_timer_rows_are_left_out_of_a_headless_launch_with_an_identity(
+        monkeypatch, row, value):
+    monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
+    got = headless_launch(monkeypatch, headless_comms("claude", "codex"), harness="claude",
+                          brief="b", **{row: value})
+    assert got.values[row] == "off"
+    assert f"{row} {value} is left out: a headless session with an identity ends by its " \
+           "exit rule" in " ".join(got.warnings)
+    # Without the identity the row stays.
+    plain = headless_launch(monkeypatch, headless_comms("claude", "codex"),
+                            harness="claude", identity="", brief="b", **{row: value})
+    assert plain.values[row] == value
+
+
+@pytest.mark.parametrize("value", ["on", "off"])
+def test_a_headless_launch_with_an_identity_keeps_its_keep_warm(monkeypatch, value):
+    """Its nudges start the exit rule's idle count again, as any turn does, so the
+    session ends by its rule once they stop: the row is kept, with no warning."""
+    monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
+    got = headless_launch(monkeypatch, headless_comms("claude", "codex"), harness="claude",
+                          brief="b", keep_warm=value)
+    assert got.values["keep_warm"] == value
+    assert not any("keep_warm" in w for w in got.warnings)
+
+
+# -- keep_warm: a launch setting, off unless set ------------------------------------------
+
+WARM = only("turns", "cache", "slots")
+
+
+@pytest.fixture
+def warm_rows(monkeypatch):
+    monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
+    monkeypatch.setattr(catalog, "slots_here", lambda: True)
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+def test_a_launch_that_sets_no_keep_warm_holds_it_off(warm_rows, target):
+    got = resolve(typed={"target": target, "brief": "b"}, available=WARM)
+    assert got.values["keep_warm"] == "off"
+    assert not any("keep_warm" in w for w in got.warnings)
+
+
+@pytest.mark.parametrize("setting", ["off", "on"])
+@pytest.mark.parametrize("where", ["typed", "preset", "preset-slot", "defaults",
+                                   "defaults-headless"])
+def test_keep_warm_from_any_layer_launches_as_given(warm_rows, setting, where):
+    """`off` as well as `on`, typed, in a preset or from `[defaults]`, on any target: no
+    refusal, no warning, and the value kept."""
+    line = f'keep_warm = "{setting}"\n'
+    text, request_ = {
+        "typed": ("", {"typed": {"keep_warm": setting}}),
+        "preset": ("[seat.s]\n" + line, {"seat": "s"}),
+        "preset-slot": ('[seat.s]\ntarget = "slot"\n' + line, {"seat": "s"}),
+        "defaults": ("[defaults]\n" + line, {}),
+        "defaults-headless": ("[defaults]\n" + line,
+                              {"typed": {"target": "headless", "brief": "b"}}),
+    }[where]
+    got = resolve(text, available=WARM, **request_)
+    assert got.values["keep_warm"] == setting
+    assert not any("keep_warm" in w for w in got.warnings)
+
+
+def test_presets_check_takes_keep_warm_off_and_on_on_any_seat(warm_rows):
+    text = ('[seat.s]\nkeep_warm = "off"\n'
+            '[seat.h]\ntarget = "headless"\nkeep_warm = "off"\n'
+            '[seat.o]\nkeep_warm = "on"\n')
+    assert not [p for p in errors(text, WARM) if p.key == "keep_warm"]
+
+
+def test_keep_warm_is_left_alone_on_a_codex_launch_and_where_it_is_not_offered(warm_rows):
+    assert "keep_warm" not in resolve(typed={"harness": "codex"}, available=WARM).values
+    assert "keep_warm" not in resolve(available=only("turns")).values
 
 
 @pytest.mark.parametrize("target", ["terminal", "slot"])
@@ -700,6 +1102,10 @@ def test_a_good_file_checks_clean(tmp_path):
     ('[seat.s]\nsession_id = "x"\n', "seat.s", "session_id", "owned"),
     ('[seat.s]\nslot = "1"\n', "seat.s", "slot", "needs-module"),
     ('[seat.s]\ndirector = ["a"]\n', "seat.s", "director", "needs-module"),
+    ('[seat.s]\ntakes_policy_directors = false\n', "seat.s", "takes_policy_directors",
+     "needs-module"),
+    ('[defaults]\ntakes_policy_directors = false\n', "defaults",
+     "takes_policy_directors", "per-seat"),
     ('[seat.s]\ninstructions_file = "rel/x.md"\n', "seat.s", "instructions_file",
      "bad-value"),
     ('[seat.s]\ninstructions = "a"\ninstructions_file = "/x.md"\n', "seat.s",
@@ -1098,13 +1504,585 @@ def test_leaving_out_the_harness_is_refused_since_a_launch_needs_one():
         assert caught.value.row == "harness" and "a launch needs one" in caught.value.problem
 
 
-def test_a_word_enum_left_out_ends_a_seats_recycling():
-    available = only("turns", "usage")
-    text = '[seat.s]\nrecycle_at_limit = "compact"\nlimit_at = "2x"\n'
-    assert resolve(text, available, seat="s").values["limit_at"] == "2x"
-    with pytest.raises(catalog.NeedsModule, match="limit_at needs recycle_at_limit"):
-        resolve(text, available, seat="s", typed={"recycle_at_limit": "off"})
-    got = resolve(text, available, seat="s", typed={"recycle_at_limit": "off"},
-                  left_out=("limit_at",))
-    assert got.values["recycle_at_limit"] == "off" and got.values["limit_at"] == "1x"
-    assert got.sources["limit_at"] == presets.LEFT_OUT and "limit_at" not in got.chosen
+def test_a_word_enum_left_out_ends_a_seats_recycling(recyclable):
+    available = SLOTTED
+    text = '[seat.s]\ntarget = "slot"\nrecycle_at_limit = "relaunch"\n'
+    assert resolve(text, available, seat="s").values["recycle_at_limit"] == "relaunch"
+    got = resolve(text, available, seat="s", left_out=("recycle_at_limit",))
+    assert got.values["recycle_at_limit"] == "off"
+    assert got.sources["recycle_at_limit"] == presets.LEFT_OUT
+    assert "recycle_at_limit" not in got.chosen
+
+
+# -- a scratch launch can't recycle itself --------------------------------------------------
+
+RECYCLES = only("turns", "usage")
+
+
+def test_a_preset_that_sets_scratch_and_relaunch_is_flagged():
+    found = errors('[seat.scratchy]\nscratch = true\nrecycle_at_limit = "relaunch"\n',
+                   RECYCLES)
+    assert [(p.where, p.key, p.code) for p in found] == [
+        ("seat.scratchy", "recycle_at_limit", "scratch-recycle")]
+    assert found[0].problem == "a scratch launch can't recycle itself"
+    assert found[0].hint == "set recycle_at_limit off, or launch in a directory"
+
+
+def test_a_defaults_relaunch_is_not_flagged_on_a_scratch():
+    # `[defaults]` reaches every launch, so its relaunch holds off on a scratch one.
+    for text in ('[defaults]\nscratch = true\nrecycle_at_limit = "relaunch"\n',
+                 '[defaults]\nrecycle_at_limit = "relaunch"\n[seat.s]\nscratch = true\n',
+                 '[defaults]\nscratch = true\nrecycle_at_limit = "relaunch"\n'
+                 '[seat.s]\nposture = "go"\n'):
+        assert "scratch-recycle" not in {p.code for p in problems(text, RECYCLES)}
+
+
+def test_a_preset_place_replaces_the_defaults_scratch_in_the_check():
+    text = ('[defaults]\nscratch = true\n'
+            '[seat.s]\ncwd = "/work"\nrecycle_at_limit = "relaunch"\n')
+    assert "scratch-recycle" not in {p.code for p in problems(text, RECYCLES)}
+
+
+def test_a_preset_meeting_the_defaults_in_the_pair_is_flagged():
+    text = '[defaults]\nscratch = true\n[seat.s]\nrecycle_at_limit = "relaunch"\n'
+    assert [(p.where, p.code) for p in errors(text, RECYCLES)] == [
+        ("seat.s", "scratch-recycle")]
+
+
+@pytest.mark.parametrize("text", [
+    '[seat.s]\nscratch = true\nrecycle_at_limit = "compact"\n',
+    '[seat.s]\nrecycle_at_limit = "relaunch"\n',
+    '[defaults]\nrecycle_at_limit = "relaunch"\n[seat.s]\nscratch = false\n'])
+def test_compact_on_a_scratch_and_relaunch_elsewhere_are_not_flagged(text):
+    assert "scratch-recycle" not in {p.code for p in problems(text, RECYCLES)}
+
+
+def test_resolve_refuses_a_scratch_set_to_relaunch():
+    with pytest.raises(catalog.ScratchRecycle) as caught:
+        resolve('[seat.s]\nscratch = true\n', RECYCLES, seat="s",
+                typed={"recycle_at_limit": "relaunch"})
+    assert caught.value.code == "scratch-recycle" and caught.value.exit_code == 3
+
+
+def test_resolve_refuses_a_scratch_whose_preset_sets_relaunch():
+    for text in ('[seat.s]\nscratch = true\nrecycle_at_limit = "relaunch"\n',
+                 '[defaults]\nscratch = true\n[seat.s]\nrecycle_at_limit = "relaunch"\n'):
+        with pytest.raises(catalog.ScratchRecycle):
+            resolve(text, RECYCLES, seat="s")
+
+
+@pytest.mark.parametrize("text, asked", [
+    ('[defaults]\nrecycle_at_limit = "relaunch"\n[seat.s]\nscratch = true\n',
+     {"seat": "s"}),
+    ('[defaults]\nrecycle_at_limit = "relaunch"\n', {"typed": {"scratch": True}}),
+    ('[defaults]\nscratch = true\nrecycle_at_limit = "relaunch"\n', {})])
+def test_a_defaults_relaunch_holds_off_on_a_scratch_with_a_warning(text, asked):
+    got = resolve(text, RECYCLES, **asked)
+    assert got.scratch and got.values["recycle_at_limit"] == "off"
+    assert got.sources["recycle_at_limit"] == presets.LEFT_OUT
+    assert presets.SCRATCH_RECYCLE_OFF in got.warnings
+    assert "recycle_at_limit" not in got.chosen
+
+
+def test_a_defaults_relaunch_stays_outside_a_scratch(monkeypatch):
+    monkeypatch.setattr(catalog, "slots_here", lambda: True)
+    got = resolve('[defaults]\nrecycle_at_limit = "relaunch"\n',
+                  only("turns", "usage", "slots"), typed={"target": "slot"})
+    assert got.values["recycle_at_limit"] == "relaunch"
+    assert presets.SCRATCH_RECYCLE_OFF not in got.warnings
+
+
+# -- relaunch, a setting off by default, and its marks ---------------------------------------
+
+#: turns, usage and slots installed: a slot launch here can recycle itself.
+SLOTTED = only("turns", "usage", "slots")
+#: A launch in a slot.
+IN_SLOT = {"target": "slot"}
+#: A seat in a slot that relaunches itself, warned at a mark of its own.
+RELAUNCH_SEAT = '[seat.s]\ntarget = "slot"\nrecycle_at_limit = "relaunch"\nwarn_at = "2x"\n'
+
+
+@pytest.fixture
+def recyclable(monkeypatch):
+    """slots runs here and notes is not installed, so the launcher keeps the handoffs."""
+    monkeypatch.setattr(catalog, "slots_here", lambda: True)
+    real = modules.available
+    monkeypatch.setattr(modules, "available", lambda name: name != "notes" and real(name))
+
+
+@pytest.mark.parametrize("text, asked", [
+    ('[seat.s]\ntarget = "slot"\nwarn_at = "2x"\n', {"seat": "s"}),
+    ("", {"typed": IN_SLOT}),
+    ("", {"typed": {"target": "terminal"}}),
+])
+def test_recycle_at_limit_ships_off(recyclable, text, asked):
+    # Nothing shipped turns relaunch on, even on a launch that could recycle itself.
+    got = resolve(text, SLOTTED, **asked)
+    assert got.values["recycle_at_limit"] == "off"
+    assert got.sources["recycle_at_limit"] == presets.SHIPPED
+    assert got.warnings == ()
+    # Not told: no crossing is stamped.
+    assert "MOXI_USAGE_CROSSING_AT" not in common.option_stamps(
+        {**got.values, "harness": got.harness})
+
+
+@pytest.mark.parametrize("text, asked, source", [
+    ("", {"typed": {"recycle_at_limit": "relaunch", **IN_SLOT}}, presets.TYPED),
+    (RELAUNCH_SEAT, {"seat": "s"}, presets.PRESET),
+    ('[defaults]\nrecycle_at_limit = "relaunch"\n', {"typed": IN_SLOT}, presets.DEFAULTS),
+])
+def test_a_relaunch_set_by_a_flag_a_preset_or_defaults_holds(recyclable, text, asked,
+                                                             source):
+    got = resolve(text, SLOTTED, **asked)
+    assert got.values["recycle_at_limit"] == "relaunch"
+    assert got.sources["recycle_at_limit"] == source
+    assert got.warnings == ()
+    # Told at its warn_at mark.
+    assert common.option_stamps({**got.values, "harness": got.harness})[
+        "MOXI_USAGE_CROSSING_AT"] == "2x"
+
+
+def no_notes_dir(monkeypatch):
+    from moxi_launcher import handoffs
+
+    def homeless(cwd, **kw):
+        raise handoffs.NoNotesDir(cwd)
+
+    monkeypatch.setattr(handoffs, "handoff_dir", homeless)
+
+
+#: The hint of `recycle_at_limit = compact`, and of `limit_at`.
+COMPACT_HINT = catalog.launcher()["recycle_at_limit"].retired_values["compact"]
+LIMIT_AT_HINT = catalog.launcher()["limit_at"].retired
+
+
+@pytest.mark.parametrize("text, asked, row", [
+    ("", {"typed": {"recycle_at_limit": "compact"}}, "recycle_at_limit"),
+    ('[seat.s]\nrecycle_at_limit = "compact"\n', {"seat": "s"}, "recycle_at_limit"),
+    ("", {"typed": {"limit_at": "1x"}}, "limit_at"),
+    ('[seat.s]\nlimit_at = "1x"\n', {"seat": "s"}, "limit_at"),
+])
+def test_a_retired_value_or_row_typed_or_in_a_preset_is_refused(recyclable, text, asked,
+                                                                 row):
+    with pytest.raises(catalog.Refused) as caught:
+        resolve(text, SLOTTED, **asked)
+    refused = caught.value
+    code = refused.found.code if isinstance(refused, presets.BadPreset) else refused.code
+    assert code == "retired" and refused.row == row
+    assert refused.hint == (COMPACT_HINT if row == "recycle_at_limit"
+                                 else LIMIT_AT_HINT)
+
+
+def test_a_defaults_compact_launches_holding_off_with_its_warning(recyclable):
+    from moxi_launcher import selfrecycle
+
+    got = resolve('[defaults]\nrecycle_at_limit = "compact"\n', SLOTTED, typed=IN_SLOT)
+    assert got.values["recycle_at_limit"] == "off"
+    assert got.sources["recycle_at_limit"] == presets.LEFT_OUT
+    assert got.warnings == (f"recycle_at_limit compact is left out: {COMPACT_HINT}",)
+    found = selfrecycle.missing(harness=got.harness, target=got.target, in_slot=True,
+                                cwd=got.cwd, values=got.values,
+                                source=got.sources["recycle_at_limit"])
+    assert found is not None and found.item == selfrecycle.OPTED_OUT
+    # A preset over it wins, and the stale [defaults] line is still named.
+    seat = resolve('[defaults]\nrecycle_at_limit = "compact"\n' + RELAUNCH_SEAT, SLOTTED,
+                   seat="s")
+    assert seat.values["recycle_at_limit"] == "relaunch"
+    assert seat.sources["recycle_at_limit"] == presets.PRESET
+    assert f"recycle_at_limit compact is left out: {COMPACT_HINT}" in seat.warnings
+
+
+def test_a_defaults_limit_at_is_left_out_with_its_warning_and_the_launch_goes_ahead(
+        recyclable):
+    got = resolve('[defaults]\nlimit_at = "1x"\n' + RELAUNCH_SEAT, SLOTTED, seat="s")
+    assert got.values["recycle_at_limit"] == "relaunch" and "limit_at" not in got.values
+    assert got.warnings == (f"limit_at is left out: {LIMIT_AT_HINT}",)
+    assert common.option_stamps({**got.values, "harness": got.harness})[
+        "MOXI_USAGE_CROSSING_AT"] == "2x"
+
+
+def test_a_launch_carries_the_config_files_left_out_warning(recyclable, monkeypatch):
+    from moxi_launcher import settings
+
+    from moxi.paths import Layout
+
+    path = Layout(settings.MODULE).config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[recycle]\nlimit_wait_s = 600\n")
+    got = resolve("", SLOTTED, typed=IN_SLOT)
+    words = settings.schema().keys["recycle.limit_wait_s"].retired
+    assert got.warnings == (f"recycle.limit_wait_s is left out: {words}",)
+
+
+@pytest.mark.parametrize("text, asked, source", [
+    ("", {"typed": {"recycle_at_limit": "relaunch", "warn_at": "off", **IN_SLOT}},
+     presets.TYPED),
+    ('[seat.s]\ntarget = "slot"\n', {"seat": "s", "typed": {"recycle_at_limit": "relaunch"}},
+     presets.TYPED),
+    (RELAUNCH_SEAT.replace('"2x"', '"off"'), {"seat": "s"}, presets.PRESET),
+    ('[seat.s]\ntarget = "slot"\nrecycle_at_limit = "relaunch"\n', {"seat": "s"},
+     presets.PRESET),
+    ('[defaults]\nwarn_at = "off"\n[seat.s]\ntarget = "slot"\n'
+     'recycle_at_limit = "relaunch"\n', {"seat": "s"}, presets.PRESET),
+    ('[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "off"\n', {"typed": IN_SLOT},
+     presets.DEFAULTS),
+    ('[defaults]\nrecycle_at_limit = "relaunch"\n[seat.s]\ntarget = "slot"\n',
+     {"seat": "s"}, presets.DEFAULTS),
+])
+def test_a_relaunch_with_no_warn_at_mark_launches_armed_and_untold(recyclable, text, asked,
+                                                                    source):
+    # Typed, preset or [defaults], with warn_at off or a seat that sets none: no refusal
+    # and no warning. The self arm accepts it, and no crossing is stamped, so it is never
+    # told.
+    from moxi_launcher import selfrecycle
+
+    got = resolve(text, SLOTTED, **asked)
+    assert got.values["recycle_at_limit"] == "relaunch"
+    assert got.sources["recycle_at_limit"] == source
+    assert got.values["warn_at"] in ("off", "")
+    assert got.warnings == ()
+    found = selfrecycle.missing(harness=got.harness, target=got.target, in_slot=True,
+                                cwd=got.cwd, values=got.values, source=source)
+    assert found is None
+    assert "MOXI_USAGE_CROSSING_AT" not in common.option_stamps(
+        {**got.values, "harness": got.harness})
+
+
+def test_the_presets_check_flags_the_retired_values_and_rows(recyclable):
+    found = problems('[defaults]\nrecycle_at_limit = "compact"\nlimit_at = "1x"\n'
+                     '[seat.s]\nrecycle_at_limit = "compact"\n[seat.t]\nlimit_at = "2x"\n',
+                     SLOTTED)
+    assert [(p.where, p.key, p.code, p.level) for p in found] == [
+        ("defaults", "recycle_at_limit", "retired", presets.WARNING),
+        ("defaults", "limit_at", "retired", presets.WARNING),
+        ("seat.s", "recycle_at_limit", "retired", presets.ERROR),
+        ("seat.t", "limit_at", "retired", presets.ERROR)]
+    # A preset over a [defaults] compact meets no error from the rules between rows.
+    assert not errors('[defaults]\nrecycle_at_limit = "compact"\n' + RELAUNCH_SEAT,
+                      SLOTTED)
+    assert not errors('[defaults]\nrecycle_at_limit = "compact"\n[seat.u]\n'
+                      'target = "slot"\n', SLOTTED)
+
+
+def test_the_presets_check_passes_a_relaunch_with_no_warn_at(recyclable):
+    seat = '[seat.s]\ntarget = "slot"\nrecycle_at_limit = "relaunch"\n'
+    assert not errors(seat, SLOTTED)
+    assert not errors(seat + 'warn_at = "off"\n', SLOTTED)
+    assert not errors('[defaults]\nrecycle_at_limit = "relaunch"\n[seat.s]\n'
+                      'target = "slot"\n', SLOTTED)
+
+
+@pytest.mark.parametrize("text, asked", [
+    ("", {"typed": {"recycle_at_limit": "relaunch", "harness": "codex", **IN_SLOT}}),
+    ('[seat.s]\nharness = "codex"\ntarget = "slot"\nrecycle_at_limit = "relaunch"\n',
+     {"seat": "s"}),
+    ('[defaults]\nrecycle_at_limit = "relaunch"\n',
+     {"typed": {"harness": "codex", **IN_SLOT}}),
+])
+def test_a_relaunch_set_for_a_launch_that_cannot_act_on_it_is_kept_with_a_warning(
+        recyclable, text, asked):
+    # Not refused, not stamped and not armed; the warning names what it fails. A Codex
+    # launch holds no warn_at, and is warned of its harness, not refused for its mark.
+    got = resolve(text, SLOTTED, **asked)
+    assert got.values["recycle_at_limit"] == "relaunch"
+    [said] = [w for w in got.warnings if w.startswith("recycle_at_limit relaunch does")]
+    assert said == ("recycle_at_limit relaunch does nothing on this launch: it is a codex "
+                    "launch, and only a Claude session can be exited and relaunched; launch "
+                    "the seat on Claude")
+
+
+def test_a_typed_relaunch_with_no_handoff_dir_is_warned_of(recyclable, monkeypatch):
+    no_notes_dir(monkeypatch)
+    got = resolve("", SLOTTED, typed={"recycle_at_limit": "relaunch", **IN_SLOT})
+    assert got.values["recycle_at_limit"] == "relaunch"
+    assert presets.RELAUNCH_NOT_APPLIED.format(
+        problem="has no notes directory (no notes_dir and none for /work), so it has no "
+                "handoffs/ to read from",
+        hint="launch it with notes_dir set, or in a folder notes keeps notes for",
+    ) in got.warnings
+
+
+def test_a_relaunch_that_can_act_says_nothing(recyclable):
+    got = resolve("", SLOTTED, typed={"recycle_at_limit": "relaunch", **IN_SLOT})
+    assert got.warnings == ()
+
+
+# -- the stop mark --------------------------------------------------------------------------
+
+
+#: A relaunch seat warned at 2x that stops at 2.5x.
+STOP_SEAT = RELAUNCH_SEAT + 'stop_at = "2.5x"\n'
+#: A typed relaunch launch in a slot, warned at 2x.
+TYPED_RELAUNCH = {"recycle_at_limit": "relaunch", "warn_at": "2x", **IN_SLOT}
+
+
+@pytest.mark.parametrize("text, asked, source", [
+    ("", {"typed": {**TYPED_RELAUNCH, "stop_at": "2.5x"}}, presets.TYPED),
+    (STOP_SEAT, {"seat": "s"}, presets.PRESET),
+    ('[defaults]\nstop_at = "2.5x"\n' + RELAUNCH_SEAT, {"seat": "s"}, presets.DEFAULTS),
+])
+def test_a_stop_past_warn_at_on_a_launch_that_relaunches_itself_is_taken(
+        recyclable, text, asked, source):
+    got = resolve(text, SLOTTED, **asked)
+    assert got.values["stop_at"] == "2.5x" and got.sources["stop_at"] == source
+    assert got.warnings == ()
+    stamped = common.option_stamps({**got.values, "harness": got.harness})
+    assert stamped["MOXI_USAGE_STOP_AT"] == "2.5x"
+    assert stamped["MOXI_USAGE_CROSSING_AT"] == "2x"
+
+
+@pytest.mark.parametrize("text, asked", [
+    ("", {"typed": {**TYPED_RELAUNCH, "warn_at": "off", "stop_at": "2.5x"}}),
+    # A seat holds no warn_at unless it sets one.
+    ('[seat.s]\ntarget = "slot"\nrecycle_at_limit = "relaunch"\nstop_at = "2.5x"\n',
+     {"seat": "s"}),
+    ('[defaults]\nstop_at = "2.5x"\nwarn_at = "off"\nrecycle_at_limit = "relaunch"\n',
+     {"typed": IN_SLOT}),
+])
+def test_a_stop_on_a_launch_with_no_warn_at_is_told_to_set_warn_at_first(
+        recyclable, text, asked):
+    with pytest.raises(catalog.StopMark) as caught:
+        resolve(text, SLOTTED, **asked)
+    assert caught.value.code == "stop-mark" and caught.value.row == "stop_at"
+    assert caught.value.hint == "set warn_at first (1x, 1.5x or 2x), then a stop_at past it"
+
+
+@pytest.mark.parametrize("stop, words", [
+    ("2x", "stop_at 2x is not past warn_at 2x"),
+    ("1.5x", "stop_at 1.5x is not past warn_at 2x"),
+    ("2.5", "stop_at cannot be '2.5'"),
+    ("soon", "stop_at cannot be 'soon'"),
+])
+def test_a_stop_at_or_below_warn_at_or_off_the_form_is_refused(recyclable, stop, words):
+    with pytest.raises(catalog.StopMark, match=words):
+        resolve("", SLOTTED, typed={**TYPED_RELAUNCH, "stop_at": stop})
+    with pytest.raises(catalog.StopMark, match=words):
+        resolve(RELAUNCH_SEAT + f'stop_at = "{stop}"\n', SLOTTED, seat="s")
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({"recycle_at_limit": "off"}, "has recycle_at_limit off, so it can't relaunch itself"),
+    ({"target": "terminal"}, "runs in its terminal, and only a slot launch is relaunched"),
+    ({"scratch": True, "recycle_at_limit": "off"},
+     "has recycle_at_limit off, so it can't relaunch itself"),
+])
+def test_a_stop_chosen_for_a_launch_that_cannot_relaunch_itself_is_refused(
+        recyclable, change, problem):
+    # The stop's one way out is the self relaunch; a stop with none would leave a session
+    # that can neither work nor leave.
+    with pytest.raises(catalog.StopMark) as caught:
+        resolve("", SLOTTED, typed={**TYPED_RELAUNCH, "stop_at": "2.5x", **change})
+    assert caught.value.problem == ("stop_at needs a launch that can relaunch itself, its "
+                                    f"one way out, and this launch {problem}")
+
+
+@pytest.mark.parametrize("text, asked", [
+    ("", {"typed": {**TYPED_RELAUNCH, "recycle_at_limit": "compact", "stop_at": "2.5x"}}),
+    (RELAUNCH_SEAT.replace('"relaunch"', '"compact"') + 'stop_at = "2.5x"\n',
+     {"seat": "s"}),
+])
+def test_a_stop_beside_a_retired_compact_meets_the_retired_refusal(recyclable, text,
+                                                                   asked):
+    # The retired value is refused for what it is, before the stop is looked at.
+    with pytest.raises(catalog.Refused) as caught:
+        resolve(text, SLOTTED, **asked)
+    refused = caught.value
+    code = refused.found.code if isinstance(refused, presets.BadPreset) else refused.code
+    assert code == "retired" and refused.row == "recycle_at_limit"
+
+
+@pytest.mark.parametrize("typed, problem", [
+    (IN_SLOT, "holds recycle_at_limit off, so it can't relaunch itself"),
+    ({**IN_SLOT, "scratch": True},
+     "works in a scratch folder, and a scratch launch can't recycle itself"),
+])
+def test_a_stop_beside_a_defaults_compact_is_refused_or_left_out(recyclable, typed,
+                                                                 problem):
+    # A [defaults] compact holds off, source left-out, so the launch can't relaunch
+    # itself: a stop chosen for it is refused naming that, one from [defaults] is left
+    # out, each beside the compact's own warning.
+    compact = '[defaults]\nrecycle_at_limit = "compact"\nwarn_at = "2x"\n'
+    with pytest.raises(catalog.StopMark) as caught:
+        resolve(compact, SLOTTED, typed={**typed, "stop_at": "2.5x"})
+    assert caught.value.problem == ("stop_at needs a launch that can relaunch itself, its "
+                                    f"one way out, and this launch {problem}")
+    got = resolve(compact + 'stop_at = "2.5x"\n', SLOTTED, typed=typed)
+    assert got.values["recycle_at_limit"] == "off" and got.values["stop_at"] == ""
+    assert got.sources["stop_at"] == presets.LEFT_OUT
+    assert f"recycle_at_limit compact is left out: {COMPACT_HINT}" in got.warnings
+    assert ("stop_at is left out: a stop needs a launch that can relaunch itself, and this "
+            f"launch {problem}") in got.warnings
+    assert "MOXI_USAGE_STOP_AT" not in common.option_stamps(
+        {**got.values, "harness": got.harness})
+
+
+def test_a_stop_on_a_launch_with_no_handoff_dir_is_refused(recyclable, monkeypatch):
+    no_notes_dir(monkeypatch)
+    with pytest.raises(catalog.StopMark, match="stop_at needs a launch that can relaunch"):
+        resolve("", SLOTTED, typed={**TYPED_RELAUNCH, "stop_at": "2.5x"})
+
+
+def test_a_stop_chosen_for_a_codex_launch_is_refused_for_its_harness(recyclable):
+    with pytest.raises(catalog.StopMark, match="is a codex launch"):
+        resolve("", SLOTTED, typed={**TYPED_RELAUNCH, "harness": "codex",
+                                    "stop_at": "2.5x"})
+
+
+@pytest.mark.parametrize("text, asked, problem", [
+    ('[defaults]\nstop_at = "2.5x"\n', {"typed": IN_SLOT},
+     "has recycle_at_limit off, so it can't relaunch itself"),
+    ('[defaults]\nstop_at = "2.5x"\nrecycle_at_limit = "relaunch"\n',
+     {"typed": {"scratch": True, **IN_SLOT}},
+     "works in a scratch folder, and a scratch launch can't recycle itself"),
+    ('[defaults]\nstop_at = "2.5x"\nrecycle_at_limit = "relaunch"\n',
+     {"typed": {"harness": "codex", **IN_SLOT}},
+     "is a codex launch, and only a Claude session can be exited and relaunched"),
+])
+def test_a_defaults_stop_is_left_out_of_a_launch_that_cannot_relaunch_itself(
+        recyclable, text, asked, problem):
+    # [defaults] serves every launch: its stop is left out where it can't act, with a
+    # warning, rather than refusing every such launch.
+    got = resolve(text, SLOTTED, **asked)
+    assert got.values["stop_at"] == "" and got.sources["stop_at"] == presets.LEFT_OUT
+    assert ("stop_at is left out: a stop needs a launch that can relaunch itself, and this "
+            f"launch {problem}") in got.warnings
+    assert "MOXI_USAGE_STOP_AT" not in common.option_stamps(
+        {**got.values, "harness": got.harness})
+
+
+def test_the_presets_check_flags_a_stop_with_no_warn_at_or_not_past_it(recyclable):
+    seat = '[seat.s]\ntarget = "slot"\nrecycle_at_limit = "relaunch"\n'
+    found = errors(seat + 'stop_at = "2.5x"\n', SLOTTED)
+    assert [(p.where, p.key, p.code) for p in found] == [("seat.s", "stop_at", "stop-mark")]
+    found = errors(RELAUNCH_SEAT + 'stop_at = "2x"\n', SLOTTED)
+    assert [(p.where, p.key, p.code) for p in found] == [("seat.s", "stop_at", "stop-mark")]
+    assert not errors(STOP_SEAT, SLOTTED)
+    assert not errors('[defaults]\nwarn_at = "2x"\n' + seat + 'stop_at = "2.5x"\n', SLOTTED)
+    # A project preset keeps the shipped 2x.
+    assert not errors('[project.p]\ntarget = "slot"\nrecycle_at_limit = "relaunch"\n'
+                      'stop_at = "2.5x"\n', SLOTTED)
+
+
+def stop_warnings(text, available=SLOTTED):
+    return [(p.where, p.key, p.code, p.problem, p.hint)
+            for p in problems(text, available) if p.level == presets.WARNING]
+
+
+@pytest.mark.parametrize("text, problem", [
+    ('[seat.s]\ntarget = "slot"\nwarn_at = "2x"\nstop_at = "2.5x"\n',
+     "has recycle_at_limit off, so it can't relaunch itself"),
+    ('[defaults]\nrecycle_at_limit = "compact"\n[seat.s]\ntarget = "slot"\n'
+     'warn_at = "2x"\nstop_at = "2.5x"\n',
+     "holds recycle_at_limit off, so it can't relaunch itself"),
+    ('[defaults]\nrecycle_at_limit = "compact"\n[seat.s]\ntarget = "slot"\n'
+     'warn_at = "2x"\nscratch = true\nstop_at = "2.5x"\n',
+     "works in a scratch folder, and a scratch launch can't recycle itself"),
+    ('[seat.s]\nharness = "codex"\n' + RELAUNCH_SEAT.removeprefix("[seat.s]\n")
+     + 'stop_at = "2.5x"\n',
+     "is a codex launch, and only a Claude session can be exited and relaunched"),
+    ('[defaults]\nrecycle_at_limit = "relaunch"\n[seat.s]\ntarget = "slot"\n'
+     'warn_at = "2x"\nscratch = true\nstop_at = "2.5x"\n',
+     "works in a scratch folder, and a scratch launch can't recycle itself"),
+])
+def test_the_presets_check_warns_of_a_stop_on_a_launch_that_cannot_relaunch_itself(
+        recyclable, text, problem):
+    # Every launch of such a preset refuses its stop_at; the check says so at the preset.
+    found = [w for w in stop_warnings(text) if w[1] == "stop_at"]
+    assert [w[:3] for w in found] == [("seat.s", "stop_at", "stop-mark")]
+    assert found[0][3] == ("stop_at needs a launch that can relaunch itself, its one way "
+                           f"out, and a launch of this preset {problem}, so each such "
+                           "launch refuses it")
+    assert not [p for p in errors(text, SLOTTED) if p.key == "stop_at"]
+
+
+def test_the_presets_check_names_a_preset_compact_beside_a_stop_only_as_retired(
+        recyclable):
+    text = ('[seat.s]\ntarget = "slot"\nwarn_at = "2x"\nrecycle_at_limit = "compact"\n'
+            'stop_at = "2.5x"\n')
+    assert [(p.key, p.code) for p in errors(text, SLOTTED)] == [
+        ("recycle_at_limit", "retired")]
+    assert not [w for w in stop_warnings(text) if w[1] == "stop_at"]
+
+
+@pytest.mark.parametrize("target", ['', 'target = "terminal"\n', 'target = "headless"\n'])
+def test_the_presets_check_refuses_a_stop_seats_relaunch_off_a_slot(recyclable, target):
+    # A relaunch off a slot is the check's error already; the stop adds no second word.
+    text = f'[seat.s]\n{target}warn_at = "2x"\nrecycle_at_limit = "relaunch"\n' \
+        'stop_at = "2.5x"\n'
+    assert [(p.key, p.code) for p in errors(text, SLOTTED)] == [
+        ("recycle_at_limit", "needs-module")]
+    assert not [w for w in stop_warnings(text) if w[1] == "stop_at"]
+
+
+def test_the_presets_check_refuses_a_stop_seats_relaunch_where_slots_does_not_run(
+        recyclable, monkeypatch):
+    monkeypatch.setattr(catalog, "slots_here", lambda: False)
+    assert [(p.key, p.code) for p in errors(STOP_SEAT, SLOTTED)] == [
+        ("recycle_at_limit", "needs-module")]
+    assert not [w for w in stop_warnings(STOP_SEAT) if w[1] == "stop_at"]
+
+
+def test_the_presets_check_leaves_the_handoff_dir_to_the_launch(recyclable, monkeypatch):
+    no_notes_dir(monkeypatch)
+    assert not [w for w in stop_warnings(STOP_SEAT) if w[1] == "stop_at"]
+    assert not [w for w in stop_warnings(STOP_SEAT) if w[2] == "stop-mark"]
+
+
+def test_the_presets_check_does_not_warn_of_a_defaults_stop(recyclable):
+    # A [defaults] stop_at is left out, with a warning, at a launch that can't take it.
+    text = '[defaults]\nstop_at = "2.5x"\nwarn_at = "2x"\n[seat.s]\ntarget = "slot"\n'
+    assert not [w for w in stop_warnings(text) if w[1] == "stop_at"]
+
+
+@pytest.mark.parametrize("text", [
+    '[defaults]\nstop_at = "2.5x"\n[seat.c]\nharness = "codex"\n',
+    '[defaults]\nrecycle_at_limit = "relaunch"\nstop_at = "2.5x"\ntarget = "slot"\n',
+])
+def test_the_presets_check_leaves_out_a_defaults_stop_as_the_launch_does(recyclable, text):
+    # A Codex launch with no warn_at of its own can't relaunch itself, so it leaves a
+    # [defaults] stop_at out rather than refusing it for want of a warn_at; nor does
+    # the check, for a preset or for a launch with no preset.
+    found = problems(text, SLOTTED)
+    assert not [p for p in found if p.key == "stop_at"]
+    assert not [p for p in found if p.level == presets.ERROR]
+    got = resolve(text, SLOTTED, **({"seat": "c"} if "seat.c" in text
+                                     else {"typed": {"harness": "codex"}}))
+    assert got.values["stop_at"] == "" and got.sources["stop_at"] == presets.LEFT_OUT
+
+
+# -- what a launch with no preset meets from [defaults] -----------------------------------
+
+def _bare(text: str, available) -> list[tuple]:
+    return [(p.where, p.key, p.level, p.problem, p.hint) for p in problems(text, available)
+            if p.where == "defaults"]
+
+
+def test_check_warns_of_a_defaults_value_a_bare_launch_refuses(monkeypatch):
+    monkeypatch.setattr(catalog, "slots_here", lambda: True)
+    found = _bare('[defaults]\nrecycle_at_limit = "relaunch"\n',
+                  only("turns", "usage", "slots"))
+    assert found == [("defaults", "recycle_at_limit", presets.WARNING,
+                      "a launch with no preset is refused: relaunch at limit needs slots "
+                      "and a slot launch",
+                      "launch it in a slot (--target slot) where tmux slots run, or "
+                      "set recycle_at_limit off")]
+    # A seat that launches in a slot meets no refusal, so only the warning is said.
+    assert not errors('[defaults]\nrecycle_at_limit = "relaunch"\n'
+                      '[seat.s]\ntarget = "slot"\n', only("turns", "usage", "slots"))
+
+
+def test_check_warns_of_an_unplaced_item_a_bare_launch_fails(monkeypatch):
+    monkeypatch.setattr(catalog, "slots_here", lambda: True)
+    found = _bare('[defaults]\nrecycle_at_limit = "relaunch"\ntarget = "slot"\n',
+                  only("turns", "usage", "slots"))
+    assert found == [("defaults", "recycle_at_limit", presets.WARNING,
+                      "recycle_at_limit relaunch does nothing on a Codex launch with no "
+                      "preset: it is a codex launch, and only a Claude session can be "
+                      "exited and relaunched", "launch the seat on Claude")]
+
+
+def test_check_says_nothing_of_defaults_a_bare_launch_takes(monkeypatch):
+    monkeypatch.setattr(catalog, "slots_here", lambda: True)
+    for text in ('[defaults]\npermission_mode = "plan"\n',
+                 '[defaults]\nscratch = true\nrecycle_at_limit = "relaunch"\n'):
+        assert _bare(text, only("turns", "usage", "slots")) == []

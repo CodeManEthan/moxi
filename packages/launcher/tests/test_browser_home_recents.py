@@ -19,12 +19,14 @@ import sys
 from pathlib import Path
 
 import pytest
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120),
+_copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="projects' picker is checked in a browser on Linux")]
 
@@ -153,7 +155,8 @@ def pick_project(piece, key: str) -> None:
 
 def started(fake, count: int) -> dict:
     """The fake's start once it has had `count` of them."""
-    wait_for(lambda: len(fake.starts()) >= count, 10, what=f"start {count} in the fake slots")
+    wait_for(lambda: len(fake.starts()) >= count,
+             PROC_WAIT_S, what=f"start {count} in the fake slots")
     return fake.starts()[count - 1]
 
 
@@ -253,7 +256,7 @@ def test_the_changed_line_sits_above_the_recents(page):
 
 
 def test_where_the_default_is_the_terminal_a_click_copies_the_recents_command(context, fake, shell):
-    kit.ready_copying(context)
+    _copying.ready_copying(context)
     page = context.pages[0]
     fake.script(supported={"ok": False, "why": "tmux is not on PATH"})
     piece = kit.open_home(page)
@@ -266,7 +269,7 @@ def test_where_the_default_is_the_terminal_a_click_copies_the_recents_command(co
     body = run_again(page, piece)
     assert body["values"]["target"] == "terminal" and "slot" in body["leave_out"], body
     expect(piece.locator('.said [data-line="copied"]')).to_have_text(COPIED)
-    command = kit.copied(page)
+    command = _copying.copied(page)
     assert command.startswith("moxi launcher run ") and brief in command, command
     assert len(fake.starts()) == before
 

@@ -9,7 +9,9 @@ Every value a user may set lives in its module's one config file,
 `<config root>/<module>/config.toml` (see `moxi.paths`), and every key in that file is
 declared in the module's schema: a `settings.toml` shipped in the module's package and
 named by its announcement's `SETTINGS`. The core's own settings are declared the same
-way, in `moxi/settings.toml`, and read and set as module `moxi`.
+way, in `moxi/settings.toml`, and read and set as module `moxi`. The one exception is a
+table a module keeps in a file of its own and reads and checks itself (Tables, below):
+`moxi config` shows and changes it through the module's hook.
 
 The schema
 ----------
@@ -47,6 +49,10 @@ and `[local] retain_days = 7`. A key's fields:
     items    optional, on a list or a table: the type of each item (or entry value),
              "str", "int", "bool" or "float"; without it the module checks the contents
     retired  on a key the module has dropped: what to do now. Setting it is an error.
+    left_out optional, a bool on a retired key: true reads a file that still sets the
+             key as though it did not, and lists the key in the `Settings`' `left_out`
+             instead of raising; `moxi config set` still refuses it. For a key in a file
+             every process of the module reads, where one stale line would stop them all.
 
 A `path` expands `~` and is refused when relative. A key holds no keys: declaring one
 under another key's path is refused when the schema is read.
@@ -88,7 +94,9 @@ Reading
 from (`default`, `file` or `env`). An `env` override wins over the file, which wins over
 the default. The file is parsed again only when its size or modification time changes. A
 missing file means every default. A malformed file, an unknown key, a retired key or a
-value of the wrong type raises `ConfigError` naming the file, the key and the fix.
+value of the wrong type raises `ConfigError` naming the file, the key and the fix; a
+retired key marked `left_out` raises nothing, and the `Settings` list it in `left_out`,
+each with its `retired` words.
 `path=` reads that file in place of the module's own.
 
 `check_text(module, schema, text)` is the same reader over a config file's text alone: no
@@ -118,6 +126,50 @@ checks over the file as it is. Every change appends one line, `{module, key, op,
 at}`, to the core's settings history (`history()` reads it); the line never holds a
 value. Each refusal raises `ConfigError` with the problem and its fix.
 
+`set_many(module, changes, by=, base=)` sets several keys in one write: each change is
+coerced and checked as `set_value` checks it, all are applied in order, and the checks run once
+over the whole result, so keys that must change together (a pair with a bound between
+them) change together or not at all. `draft_text(module, changes, base=)` is the same step
+with no lock and no write: it returns the text `set_many` would write and the stamp of the
+file it was built over, so a preview shows what a save would write, byte for byte. Given
+that stamp back as `base`, either one refuses with `ConfigChanged` when the file has
+changed since.
+
+Tables
+------
+
+A module may also keep settings in a file of its own, as one TOML table whose rows the
+module alone reads and checks, and declare it in its announcement's `CONFIG_TABLES`:
+`{name: "package.module:NAME"}`. `moxi config` shows the table's rows after the module's
+own keys, each named `<table>.<row>`, the row being everything after the first dot. A
+`set` or `unset` of such a key goes to the table's hook in place of the module's config
+file, with the same exit codes, `--json` answer and history line as a config key; `--add`
+and `--remove` are refused there, since a page and a terminal send a row's whole value.
+A table's name may not be a top-level name of the module's own schema. The hook, `NAME`
+in that module, is imported only by `moxi config`, and is an object with:
+
+    title    one line naming the table
+    line     one line said once above its rows
+    applies  one line: when a change of a row reaches what reads it
+    file(env) -> Path
+             the file that holds the table
+    keys(env) -> list[dict]
+             one dict per row the hook offers, in `moxi config <module> show --json`'s
+             shape and named by the row alone; a row may add `warning` and `refused`
+             (one line each: the module's words for a value some or all of its uses
+             refuse) and `clear_only` (true on a row that can only be removed). Raises
+             `ConfigError` when the file can't be read.
+    change(row, op, value, *, by, env) -> (changed, warnings)
+             `op` is "set" (`value` as the command line spells it) or "unset"; returns
+             whether the file changed and the module's warning lines for what it holds
+             now. Raises `ConfigError` for a refusal, keyed by the row; a held lock
+             (`moxi.files.LockTimeout`) and a file that is not TOML (a `ValueError` from
+             `moxi.files.edit_toml`) pass through, and `change_table` answers them as a
+             config file's.
+
+`table_hooks(found)` imports a module's hooks, `table_of(module, key)` names the table a
+key is a row of, and `change_table(module, key, op, value, by=)` makes one change.
+
 This module imports only what is already loaded when Python starts; everything else it
 needs is imported inside the function that needs it, so a hook may read config through it.
 """
@@ -135,7 +187,7 @@ READS = ("start", "use")
 PAGE_FIELDS = ("label", "line", "common", "group", "unit", "choices", "pick", "hurts",
                "terminal", "elsewhere")
 FIELDS = ("type", "default", "doc", "read", "values", "env", "retired", "needs",
-          "items") + PAGE_FIELDS
+          "items", "left_out") + PAGE_FIELDS
 #: The most keys one schema may mark `common`.
 COMMON_MAX = 7
 #: The item types a `list` or `table` key may declare as its `items`.
@@ -167,7 +219,7 @@ class ConfigError(Exception):
 
     `exit_code` is what a command that stops on it exits with: 2 (a bad key or value)
     unless the refusal says otherwise, 3 for a module that is absent, broken or has no
-    settings, 75 when the file stays locked.
+    settings, 75 when the file stays locked or has changed since it was read (try again).
     """
 
     exit_code = 2
@@ -185,6 +237,14 @@ class ConfigError(Exception):
 
 class SchemaError(ConfigError):
     """A module's schema that does not hold to the format. The module's own bug."""
+
+
+class ConfigChanged(ConfigError):
+    """A config file whose bytes are no longer those a draft was built over: someone
+    changed it since it was read. Nothing was written; read it again and redo the change.
+    Its `exit_code` is 75, as a held lock's is, and only this refusal is of this type."""
+
+    exit_code = 75
 
 
 class _Frozen:
@@ -231,16 +291,16 @@ class Key(_Frozen):
     """One declared key. Its page fields are None when the schema does not give them."""
 
     __slots__ = ("name", "type", "default", "doc", "read", "values", "env", "retired",
-                 "needs", "items") + PAGE_FIELDS
+                 "needs", "items") + PAGE_FIELDS + ("left_out",)
 
     def __init__(self, name, value_type, default, doc, read, values=None, env=None,
                  retired=None, needs=None, items=None, *, label=None, line=None,
                  common=None, group=None, unit=None, choices=None, pick=None, hurts=None,
-                 terminal=None, elsewhere=None):
+                 terminal=None, elsewhere=None, left_out=False):
         for field, value in zip(self.__slots__, (name, value_type, default, doc, read, values,
                                                  env, retired, needs, items, label, line,
                                                  common, group, unit, choices, pick, hurts,
-                                                 terminal, elsewhere)):
+                                                 terminal, elsewhere, left_out)):
             object.__setattr__(self, field, value)
 
 
@@ -381,17 +441,21 @@ def _core_schema() -> Schema:
 
 
 class Settings(_Frozen):
-    """A module's settings at one reading: every live key's value and its source.
+    """A module's settings at one reading: every live key's value and its source, and
+    `left_out`, each retired key marked `left_out` that the file still sets, by name, with
+    its `retired` words.
 
     A switch table's entry reads by its name, `settings["rows.backup"]`: its bool, or
     false when the table holds no such entry.
     """
 
-    __slots__ = ("module", "file", "schema", "values", "sources")
+    __slots__ = ("module", "file", "schema", "values", "sources", "left_out")
     __hash__ = None
 
-    def __init__(self, module, file, schema, values, sources):
-        for field, value in zip(self.__slots__, (module, file, schema, values, sources)):
+    def __init__(self, module, file, schema, values, sources, left_out=None):
+        left_out = _MappingProxy(dict(left_out or {}))
+        for field, value in zip(self.__slots__, (module, file, schema, values, sources,
+                                                 left_out)):
             object.__setattr__(self, field, value)
 
     def __getitem__(self, key: str):
@@ -558,8 +622,9 @@ def _parsed(path) -> dict | None:
 def _settings(module, schema, path, data, env) -> Settings:
     schema.check_env(module)
     from_file: dict = {}
+    left_out: dict = {}
     if data is not None:
-        _walk_file(data, "", schema, path, from_file, env)
+        _walk_file(data, "", schema, path, from_file, env, left_out)
     values: dict = {}
     sources: dict = {}
     for key in schema.live():
@@ -573,7 +638,8 @@ def _settings(module, schema, path, data, env) -> Settings:
         else:
             values[key.name] = _default_value(key, env)
             sources[key.name] = DEFAULT
-    return Settings(module, path, schema, _MappingProxy(values), _MappingProxy(sources))
+    return Settings(module, path, schema, _MappingProxy(values), _MappingProxy(sources),
+                    left_out)
 
 
 def _copied(value):
@@ -585,12 +651,15 @@ def _copied(value):
     return value
 
 
-def _walk_file(table, prefix, schema, path, out, env) -> None:
+def _walk_file(table, prefix, schema, path, out, env, left_out) -> None:
     fix_unknown = "remove it, or check its spelling against the module's schema"
     for name, value in table.items():
         dotted = f"{prefix}{name}"
         key = schema.keys.get(dotted)
         if key is not None:
+            if key.retired is not None and key.left_out:
+                left_out[dotted] = key.retired
+                continue
             if key.retired is not None:
                 raise ConfigError(path, dotted, "is retired", key.retired)
             out[dotted] = _check_value(key, value, path, env)
@@ -598,7 +667,7 @@ def _walk_file(table, prefix, schema, path, out, env) -> None:
             if not isinstance(value, dict):
                 raise ConfigError(path, dotted, "is a table of settings, not a value",
                                   f"write it as [{dotted}] with its keys under it")
-            _walk_file(value, f"{dotted}.", schema, path, out, env)
+            _walk_file(value, f"{dotted}.", schema, path, out, env, left_out)
         else:
             raise ConfigError(path, dotted, "is not a setting of this module", fix_unknown)
 
@@ -771,6 +840,9 @@ def _key(name, spec, source) -> Key:
         raise bad(f"has unknown field(s) {', '.join(unknown)}",
                   f"use only {', '.join(FIELDS)}")
     retired = spec.get("retired")
+    left_out = spec.get("left_out", False)
+    if not isinstance(left_out, bool):
+        raise bad(f"has left_out {left_out!r}", "give left_out true or false")
     if retired is not None:
         if not isinstance(retired, str) or not retired.strip():
             raise bad("has an empty retired", "say what to do now instead")
@@ -779,7 +851,11 @@ def _key(name, spec, source) -> Key:
             raise bad(f"is retired but has {', '.join(shown)}",
                       "remove the page fields; a retired key is not shown")
         return Key(name=name, value_type=spec.get("type"), default=spec.get("default"),
-                   doc=spec.get("doc", ""), read=spec.get("read"), retired=retired)
+                   doc=spec.get("doc", ""), read=spec.get("read"), retired=retired,
+                   left_out=left_out)
+    if left_out:
+        raise bad("has left_out but is not retired",
+                  "remove left_out; it goes only on a retired key")
 
     for required in ("type", "default", "doc", "read"):
         if required not in spec:
@@ -967,7 +1043,9 @@ def unset(module: str, key: str, *, by: str) -> list:
     """Remove `key` from module `module`'s config file, so it reads its default (a switch
     table's entry then reads false). Returns the units applied, as `set_value` does. A key the
     file does not hold changes nothing: no file is made or written and no history line is
-    added, though the file is still checked as it is (a missing one as the empty text)."""
+    added, though the file is still checked as it is (a missing one as the empty text). A
+    retired key marked `left_out` can be unset, which removes its line; `set_value` still
+    refuses it."""
     _change(module, key, "unset", None, by=by)
     return apply_units(module, key)
 
@@ -999,6 +1077,73 @@ def remove_item(module: str, key: str, item, *, by: str) -> None:
     """Remove every item equal to `item` from list key `key`. Raises `ConfigError` when
     the list holds none."""
     _change(module, key, "remove", item, by=by)
+
+
+def set_many(module: str, changes, *, by: str, base: str | None = None) -> list:
+    """Set several keys of module `module`'s config file in one write.
+
+    `changes` is a sequence of `(key, value)` pairs, each taken as `set_value` takes it and
+    applied in order (a later change of a key wins). The checks `set_value` runs over the new
+    text run once, over the text with every change made, so two keys bound to each other
+    can be moved together where either alone would be refused. Under the file's lock,
+    when `base` is given and the file's stamp (see `draft_text`) is no longer `base`, it
+    raises `ConfigChanged`. Any refusal writes nothing; otherwise the text is written
+    once, and one history line is added per key changed, each naming `by`. Returns the
+    units applied for each key, one list, as `set_value` returns them. No changes write nothing
+    and make no file, though the file is still read and checked as `draft_text` does.
+    Raises `ConfigError`; a refusal of the whole text, not of one value, names no key
+    unless the module's check names one.
+    """
+    _need_by(by, None)
+    changes = _pairs(changes)
+    if not changes:
+        draft_text(module, changes, base=base)
+        return []
+    from . import files
+
+    path = _config_file(module)
+    schema, check, steps = _resolved(module, changes, path)
+    named = _named(changes)
+    try:
+        with files.edit_toml(path, timeout_s=LOCK_TIMEOUT) as doc:
+            # The lock is held, so the bytes read here are the bytes `doc` was parsed from.
+            if base is not None and _stamp_of(_raw(path)) != base:
+                raise _changed(path)
+            _drafted(module, schema, check, steps, doc, path, named)
+    except (files.LockTimeout, ValueError) as exc:
+        raise _edit_refused(exc, path, named) from None
+    keys = list(dict.fromkeys(key for key, _ in changes))
+    _record_changes(module, keys, "set", by)
+    return [applied for key in keys for applied in apply_units(module, key)]
+
+
+def draft_text(module: str, changes, *, base: str | None = None) -> tuple:
+    """The text `set_many(module, changes, base=base)` would write now, and the stamp of
+    the file it was built over: `(text, stamp)`.
+
+    The file is read as `set_many` reads it (a missing file is the empty text), the same
+    changes are made and the same checks run, so for the same file the text is what
+    `set_many` writes, byte for byte, and a draft it refuses is one `set_many` refuses.
+    Nothing is written, no lock is taken and no file or folder is made. The stamp is the
+    SHA-256 hex digest of the file's bytes (of no bytes for a missing file); with `base`
+    given and the stamp now different, it raises `ConfigChanged`. Raises `ConfigError`.
+    """
+    from ._vendor import tomlkit
+
+    changes = _pairs(changes)
+    path = _config_file(module)
+    schema, check, steps = _resolved(module, changes, path)
+    named = _named(changes)
+    raw = _raw(path)
+    try:
+        doc = tomlkit.document() if raw is None else tomlkit.parse(_decoded(raw))
+        stamp = _stamp_of(raw)
+        if base is not None and stamp != base:
+            raise _changed(path)
+        text = _drafted(module, schema, check, steps, doc, path, named)
+    except ValueError as exc:
+        raise _edit_refused(exc, path, named) from None
+    return text, stamp
 
 
 def history(module: str, key: str | None = None, *, tail: int | None = 200) -> list:
@@ -1056,11 +1201,13 @@ def _refused(where, problem, fix, code, key=None) -> ConfigError:
     return exc
 
 
-def _resolve(schema, module, key, path):
-    """Step 2: the declared, live key `key` names, with the switch entry it names."""
+def _resolve(schema, module, key, path, *, unset=False):
+    """Step 2: the declared, live key `key` names, with the switch entry it names. With
+    `unset`, a retired key marked `left_out` is named too, so the line its warning asks to
+    remove can be removed; any other retired key is refused."""
     found = schema.keys.get(key)
     if found is not None:
-        if found.retired is not None:
+        if found.retired is not None and not (unset and found.left_out):
             raise ConfigError(path, key, "is retired", found.retired)
         return found, None
     hit = schema.entry(key)
@@ -1191,21 +1338,135 @@ class _Unchanged(Exception):
     """Raised inside `edit_toml`'s block when a change would change nothing."""
 
 
-def _change(module, key, op, value, *, by, text=False) -> bool:
-    """Make one change; returns False when there was nothing to change."""
+def _need_by(by, key) -> None:
+    """Refuse a change that names no one as making it."""
     if not isinstance(by, str) or not by.strip():
         raise ConfigError(None, key, "has no one named as making the change",
                           "pass by=, who makes it (cli, ui, moxi install)")
+
+
+def _prepared(schema, module, key, value, path, *, text) -> tuple:
+    """Steps 2 and 3 of a set: the key `key` names, and `value` coerced and checked as its
+    type. Returns `(target, entry, new)`; `entry` is the switch entry `key` names, or
+    None."""
+    target, entry = _resolve(schema, module, key, path)
+    new = _coerce(target, entry, key, value, path, text)
+    if entry is None:
+        _check_value(target, new, path, os.environ)
+    return target, entry, new
+
+
+def _put(doc, target, entry, new, path) -> None:
+    """Write the value `new` of `target` (or of its switch `entry`) into `doc`."""
+    parts = target.name.split(".")
+    if entry is not None:
+        parts.append(entry)
+    node = _container(doc, parts[:-1], path, create=True)
+    node[parts[-1]] = _item(new)
+
+
+def _pairs(changes) -> list:
+    """`changes` as a list of `(key, value)` pairs."""
+    return [(key, value) for key, value in changes]
+
+
+def _named(changes) -> str | None:
+    """The key a refusal of the whole text names: the one key changed, else none."""
+    return changes[0][0] if len(changes) == 1 else None
+
+
+def _resolved(module, changes, path) -> tuple:
+    """The first half of the step `set_many` and `draft_text` share: the module's schema
+    and `CONFIG_CHECK`, and each change prepared as `set_value` prepares it."""
+    schema, check = _schema_of(module)
+    steps = [_prepared(schema, module, key, value, path, text=False)
+             for key, value in changes]
+    return schema, check, steps
+
+
+def _drafted(module, schema, check, steps, doc, path, key) -> str:
+    """The second half: every prepared change put into `doc` in order, then the new text
+    checked once, whole, as a change's text is. Returns the text."""
+    from ._vendor import tomlkit
+
+    for target, entry, new in steps:
+        _put(doc, target, entry, new, path)
+    text = tomlkit.dumps(doc)
+    _check_file(module, schema, check, text, path, key)
+    return text
+
+
+def _raw(path) -> bytes | None:
+    """The bytes of the file `path` points to, or None when there is none."""
+    try:
+        with open(os.path.realpath(path), "rb") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+
+
+def _decoded(raw: bytes) -> str:
+    """`raw` as text, read as `moxi.files.edit_toml` reads a file: UTF-8, with each line
+    ending made a newline."""
+    import io
+
+    return io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8").read()
+
+
+def _stamp_of(raw: bytes | None) -> str:
+    """The stamp of a file's bytes `raw`: their SHA-256 hex digest (of no bytes for
+    None)."""
+    import hashlib
+
+    return hashlib.sha256(raw or b"").hexdigest()
+
+
+def _changed(path) -> ConfigChanged:
+    return ConfigChanged(path, None, "has changed since it was read",
+                         "read it again and make the change over what it holds now")
+
+
+def _edit_refused(exc, path, key) -> ConfigError:
+    """The refusal for an edit of `path` that failed with `exc`: a lock held past the
+    wait, a file that is not valid TOML, or a value TOML cannot hold."""
+    from . import files
+
+    if isinstance(exc, files.LockTimeout):
+        who = f"pid {exc.holder}" if exc.holder else "another process"
+        return _refused(path, f"is locked by {who}", "try again once it is free", 75, key)
+    from ._vendor.tomlkit.exceptions import ParseError
+
+    if isinstance(exc, ParseError):
+        return ConfigError(path, None, f"is not valid TOML ({exc})",
+                           "correct the file's TOML syntax")
+    return ConfigError(path, key, f"cannot be written as TOML ({exc})",
+                       "give a value TOML can hold")
+
+
+def _record_changes(module, keys, op, by) -> None:
+    """One history line per key in `keys`."""
+    import time
+
+    from . import files
+
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for key in keys:
+        files.append_record(_history_file(), {
+            "module": module, "key": key, "op": op, "by": by, "at": at})
+
+
+def _change(module, key, op, value, *, by, text=False) -> bool:
+    """Make one change; returns False when there was nothing to change."""
+    _need_by(by, key)
     from . import files
 
     schema, check = _schema_of(module)
     path = _config_file(module)
-    target, entry = _resolve(schema, module, key, path)
     if op == "set":
-        new = _coerce(target, entry, key, value, path, text)
-        if entry is None:
-            _check_value(target, new, path, os.environ)
-    elif op in ("add", "remove"):
+        target, entry, new = _prepared(schema, module, key, value, path, text=text)
+    else:
+        target, entry = _resolve(schema, module, key, path, unset=(op == "unset"))
+    if op in ("add", "remove"):
         if entry is not None:
             raise ConfigError(path, key, "is a switch, not a list",
                               "set it to true or false")
@@ -1217,40 +1478,26 @@ def _change(module, key, op, value, *, by, text=False) -> bool:
         return False
     try:
         with files.edit_toml(path, timeout_s=LOCK_TIMEOUT) as doc:
-            parts = target.name.split(".")
-            if entry is not None:
-                parts.append(entry)
             if op == "set":
-                node = _container(doc, parts[:-1], path, create=True)
-                node[parts[-1]] = _item(new)
-            elif op == "unset":
-                dropped = _drop(doc, parts)
+                _drafted(module, schema, check, [(target, entry, new)], doc, path, key)
             else:
-                _edit_list(doc, parts, target, op, item, path, module, key)
-            from ._vendor import tomlkit
+                parts = target.name.split(".")
+                if entry is not None:
+                    parts.append(entry)
+                if op == "unset":
+                    dropped = _drop(doc, parts)
+                else:
+                    _edit_list(doc, parts, target, op, item, path, module, key)
+                from ._vendor import tomlkit
 
-            _check_file(module, schema, check, tomlkit.dumps(doc), path, key)
-            if op == "unset" and not dropped:
-                raise _Unchanged
+                _check_file(module, schema, check, tomlkit.dumps(doc), path, key)
+                if op == "unset" and not dropped:
+                    raise _Unchanged
     except _Unchanged:
         return False
-    except files.LockTimeout as exc:
-        who = f"pid {exc.holder}" if exc.holder else "another process"
-        raise _refused(path, f"is locked by {who}", "try again once it is free", 75,
-                       key) from None
-    except ValueError as exc:
-        from ._vendor.tomlkit.exceptions import ParseError
-
-        if isinstance(exc, ParseError):
-            raise ConfigError(path, None, f"is not valid TOML ({exc})",
-                              "correct the file's TOML syntax") from None
-        raise ConfigError(path, key, f"cannot be written as TOML ({exc})",
-                          "give a value TOML can hold") from None
-    import time
-
-    files.append_record(_history_file(), {
-        "module": module, "key": key, "op": op, "by": by,
-        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    except (files.LockTimeout, ValueError) as exc:
+        raise _edit_refused(exc, path, key) from None
+    _record_changes(module, [key], op, by)
     return True
 
 
@@ -1345,19 +1592,20 @@ def _item(value, *, inline=False):
     return tomlkit.item(value)
 
 
-def _check_file(module, schema, check, text, path, key) -> None:
+def _check_file(module, schema, check, text, path, key) -> Settings:
     """The two checks of a config file's text, each given the text alone: `check_text`'s
-    reader, then the module's `CONFIG_CHECK` target `check` when it names one. Raises
-    `ConfigError` naming `path`, the module's config file; `key` is the key being changed
-    (None when the file is checked as it is). A schema the reader refuses is the module's
-    own fault and exits 3, as a schema that cannot be read does."""
+    reader, then the module's `CONFIG_CHECK` target `check` when it names one. Returns the
+    reader's `Settings`, whose `left_out` names each retired key the text still sets that
+    is read as unset. Raises `ConfigError` naming `path`, the module's config file; `key`
+    is the key being changed (None when the file is checked as it is). A schema the reader
+    refuses is the module's own fault and exits 3, as a schema that cannot be read does."""
     try:
-        _read_text(module, schema, text, path)
+        settings = _read_text(module, schema, text, path)
     except SchemaError as exc:
         exc.exit_code = 3
         raise
     if check is None:
-        return
+        return settings
     import importlib
 
     target, _, name = check.partition(":")
@@ -1374,6 +1622,7 @@ def _check_file(module, schema, check, text, path, key) -> None:
     except Exception as exc:
         raise ConfigError(path, key, f"{module} refuses the file: {_first_line(exc)}",
                           "give a value the module accepts") from None
+    return settings
 
 
 def _first_line(exc: BaseException) -> str:
@@ -1391,9 +1640,10 @@ def _naming(exc: ConfigError, path) -> ConfigError:
     return exc
 
 
-def _check_config(module: str, schema: Schema, check) -> None:
+def _check_config(module: str, schema: Schema, check) -> Settings:
     """Module `module`'s config file as it is, through the same two checks a change runs
-    (a missing file is the empty text). Raises `ConfigError` naming the file."""
+    (a missing file is the empty text). Returns the file's `Settings`, whose `left_out`
+    the check prints as warnings. Raises `ConfigError` naming the file."""
     path = _config_file(module)
     try:
         with open(path, encoding="utf-8") as fh:
@@ -1403,10 +1653,109 @@ def _check_config(module: str, schema: Schema, check) -> None:
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(path, None, f"cannot be read ({exc})",
                           "make the file a readable TOML file, or remove it") from None
-    _check_file(module, schema, check, text, path, None)
+    return _check_file(module, schema, check, text, path, None)
+
+
+# -- tables a module keeps in files of its own -----------------------------------------
+
+def table_hooks(found) -> dict:
+    """The hook of each table module `found` declares in `CONFIG_TABLES`, by name, in the
+    order it declares them, each imported. `found` is a `moxi.modules.Found` in the
+    `present` state. Raises `SchemaError` (exit 3) when a table's name is also a
+    top-level name of the module's own schema, or a hook can't be imported."""
+    if not found.config_tables:
+        return {}
+    schema = schema_for(found)
+    top = set() if schema is None else {name.split(".")[0] for name in schema.keys}
+    hooks = {}
+    for table, target in found.config_tables.items():
+        if table in top:
+            exc = SchemaError(found.target, table, f"declares the table {table!r} in "
+                              "CONFIG_TABLES, and its settings schema also uses that name",
+                              "rename the table or the settings key")
+            exc.exit_code = 3
+            raise exc
+        hooks[table] = _imported_hook(found.name, target, table)
+    return hooks
+
+
+def _imported_hook(module, target, table):
+    import importlib
+
+    where, _, name = target.partition(":")
+    try:
+        return getattr(importlib.import_module(where), name)
+    except Exception as exc:
+        raise _refused(module, f"cannot run {module}'s CONFIG_TABLES {target} "
+                       f"({_first_line(exc)})", "reinstall or repair the module", 3,
+                       table) from None
+
+
+def table_of(module: str, key: str) -> str | None:
+    """The table of module `module` that `key` names: its part before the first dot,
+    when the module is present and declares that table in `CONFIG_TABLES`; else None.
+    Reads the announcement alone."""
+    from . import modules, names
+
+    if not names.is_module_name(module) or module == names.HARNESS:
+        return None
+    found = modules.announced(module)
+    table = key.partition(".")[0]
+    if found.state != modules.PRESENT or table not in found.config_tables:
+        return None
+    return table
+
+
+def change_table(module: str, key: str, op: str, value=None, *, by: str,
+                 env=None) -> tuple[bool, list[str]]:
+    """Make one change of the row `key` names, `<table>.<row>`, through its table's hook:
+    `op` "set" with `value`, or "unset". Returns whether the file changed and the
+    hook's warning lines. A change appends the same history line as a config key's, key
+    `<table>.<row>`, and reads no config file. Raises `ConfigError` with the exit code a
+    config key's change would take: 2 for a refusal (an `add` or `remove`, a key that
+    names no row), 3 for a module that is absent or a hook that can't run, 75 for a held
+    lock."""
+    _need_by(by, key)
+    from . import files, modules
+
+    env = os.environ if env is None else env
+    table, _, row = key.partition(".")
+    found = modules.load(module)
+    if found.state != modules.PRESENT or table not in found.config_tables:
+        raise _refused(module, found.reason or f"declares no table {table!r}",
+                       f"install it: moxi install {module}"
+                       if found.state == modules.ABSENT else
+                       f"`moxi config {module}` lists its settings", 3, key)
+    hook = table_hooks(found)[table]
+    path = hook.file(env)
+    if op in ("add", "remove"):
+        raise ConfigError(path, key, f"is a row of {module}'s {table} table, which takes "
+                          "a whole value", "change the whole value")
+    if not row:
+        raise ConfigError(path, key, f"names {module}'s {table} table, not one of its "
+                          "rows", f"name one row: {table}.<row>")
+    try:
+        changed, warnings = hook.change(row, op, value, by=by, env=env)
+    except ConfigError as exc:
+        raise _keyed(exc, row, key) from None
+    except (files.LockTimeout, ValueError) as exc:
+        raise _edit_refused(exc, path, key) from None
+    if changed:
+        _record_changes(module, [key], op, by)
+    return bool(changed), list(warnings)
+
+
+def _keyed(exc: ConfigError, row: str, key: str) -> ConfigError:
+    """`exc`, raised by a table's hook for `row`, naming the whole key `key` instead."""
+    if exc.key == row:
+        exc.key = key
+        where = (exc.file or "config") + f": key {key!r}"
+        exc.args = (f"{where}: {exc.problem}; fix: {exc.fix}",)
+    return exc
 
 
 __all__ = ["TYPES", "READS", "FIELDS", "PAGE_FIELDS", "COMMON_MAX", "ITEMS", "DEFAULT",
            "FILE", "ENV", "HISTORY", "ConfigError", "SchemaError", "Key", "Schema", "Settings",
            "is_switch_table", "is_entry_name", "schema_for", "check_text", "load", "Config",
-           "set_value", "unset", "add_item", "remove_item", "history"]
+           "set_value", "unset", "add_item", "remove_item", "history", "set_many", "draft_text",
+           "ConfigChanged", "table_hooks", "table_of", "change_table"]

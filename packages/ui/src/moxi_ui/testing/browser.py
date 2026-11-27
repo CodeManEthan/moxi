@@ -1,8 +1,10 @@
 """The browser checks every module runs on its own components: the contract check and the
-360 px width check.
+360 px width check; the two helpers a test uses to read back what its page copied,
+`ready_copying` and `copied`, in any engine; and `press`, the click that waits until no
+read that decides the page's layout is out (`settled`).
 
-Both take a Playwright page (the sync API) already on the shell's document, signed in
-(`TestShell.sign_in`). They call only the page's own methods, so this module imports
+Both checks take a Playwright page (the sync API) already on the shell's document, signed
+in (`TestShell.sign_in`). They call only the page's own methods, so this module imports
 nothing of Playwright. A failed check raises `AssertionError` saying what was wrong.
 """
 
@@ -30,6 +32,13 @@ QUIET_S = 0.3
 SETTLE_S = 3.0
 #: The shell's push channel, which `subscribe` reaches through.
 PUSH_PATH = "/m/ui/api/push"
+#: The attribute `client.js` keeps on the page root (the shell's `#moxi-panel`) while reads
+#: that decide the page's layout are out: their count. It is gone when none is.
+READING_MARK = "data-reading"
+#: Milliseconds between two looks at the mark while a read is out.
+_LOOK_MS = 20
+_READING = ("() => (document.getElementById('moxi-panel') ?? document.documentElement)"
+            f".getAttribute('{READING_MARK}')")
 
 # The colour properties a token can reach: a component that takes a token shows it in one
 # of these somewhere in its shadow tree.
@@ -389,3 +398,76 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
         raise AssertionError(f"{what} reaches past the right edge at {width} px, cut off "
                              "where it doesn't scroll: " + "; ".join(seen["wide"]))
     return seen
+
+
+# The page's copies, kept where a test can read them back. The kit grants the clipboard
+# only on Chromium (Firefox refuses a `clipboard-read` grant and WebKit a `clipboard-write`
+# one), so elsewhere each document wraps `navigator.clipboard.writeText` to keep the last
+# text in `window.__copied`, then calls the real one. Guarded, so a second run in the same
+# document wraps nothing.
+_KEEP_COPIED = """(() => {
+  const clipboard = navigator.clipboard;
+  if (!clipboard || clipboard.__keepsCopied) return;
+  const write = clipboard.writeText.bind(clipboard);
+  clipboard.writeText = (text) => { window.__copied = text; return write(text); };
+  clipboard.__keepsCopied = true;
+})()"""
+
+
+def _on_chromium(context: Any) -> bool:
+    return context.browser.browser_type.name == "chromium"
+
+
+def ready_copying(context: Any) -> None:
+    """Ready the Playwright browser `context` for a test that reads back what its page
+    copies, in any engine: on Chromium, grant `clipboard-read` and `clipboard-write`;
+    elsewhere, keep the text each copy passes to `navigator.clipboard.writeText`, in every
+    document the context opens from now on and in each page already open. Read it back
+    with `copied`."""
+    if _on_chromium(context):
+        context.grant_permissions(["clipboard-read", "clipboard-write"])
+        return
+    context.add_init_script(_KEEP_COPIED)
+    for page in context.pages:
+        page.evaluate(_KEEP_COPIED)
+
+
+def copied(page: Any) -> str | None:
+    """The text `page` last copied, in a context `ready_copying` readied: the clipboard's
+    on Chromium, the text the document last passed to `navigator.clipboard.writeText`
+    elsewhere (None when it copied nothing)."""
+    if _on_chromium(page.context):
+        return page.evaluate("navigator.clipboard.readText()")
+    return page.evaluate("window.__copied ?? null")
+
+
+def settled(page: Any, *, wait_ms: int = WAIT_MS) -> None:
+    """Wait until the page root of `page` has no `READING_MARK`: no read that decides the
+    page's layout is out. Raises `AssertionError` naming the mark and its count when one
+    is still out after `wait_ms`."""
+    _settle_by(page, time.monotonic() + wait_ms / 1000, wait_ms)
+
+
+def _settle_by(page: Any, deadline: float, wait_ms: int) -> None:
+    """`settled` until `deadline` (on `time.monotonic`), saying `wait_ms` when it fails."""
+    while True:
+        count = page.evaluate(_READING)
+        if count is None:
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"the page never settled: its root still has {READING_MARK}=\"{count}\" after "
+                f"{wait_ms} ms, so {count} read(s) that decide its layout are out and the "
+                "press did not click")
+        page.wait_for_timeout(_LOOK_MS)
+
+
+def press(locator: Any, *, wait_ms: int = WAIT_MS, **click_args: Any) -> None:
+    """Click `locator` (Playwright's sync API) once it is visible and its page has settled
+    (`settled`), so no late answer moves another control under the click. `click_args` go
+    to `locator.click`. Raises `AssertionError` naming `READING_MARK` when the page has
+    not settled within `wait_ms`, the visible wait included."""
+    deadline = time.monotonic() + wait_ms / 1000
+    locator.wait_for(state="visible", timeout=wait_ms)
+    _settle_by(locator.page, deadline, wait_ms)
+    locator.click(**click_args)

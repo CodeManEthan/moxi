@@ -1,9 +1,16 @@
-"""sessions' interfaces 2 to 5, the module other Moxi modules import
+"""sessions' interfaces 2 to 7, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
 plus the list's reads (`sessions_list`, `sessions_more`, `sessions_newest`,
-`session_dirs`, `session_opened`); interface 5 is interface 4 plus `session_facts`.
+`session_dirs`, `session_opened`); interface 5 is interface 4 plus `session_facts`;
+interface 6 is interface 5 plus the archive folders: `corpus`, `find`'s
+`include_archives`, `Found.unknown`, a listing's `is_archive`, `absent`, `empty` and
+`shadowed`, `archive_dirs`, `archive_answers` and `ArchiveAnswer`, and `Retention`'s
+`archive_dirs`; interface 7 is interface 6 plus who wrote a message and what it opens
+with (`writer`, `WRITERS`, `OPENING`, `opening`, `OUTPUT_WRAPPERS`, `opens_with_output`,
+`opens_with_tag`) and the local-path cut (`cut_local`). Every call of interface 6 behaves
+as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
 The one shape (`moxi_sessions.shape`):
@@ -15,10 +22,15 @@ The one shape (`moxi_sessions.shape`):
 
 Finding sessions:
 
-* `find(harness, session_id, *, root=None)`: where a harness keeps a session's records,
-  with every root asked and its outcome (`Found`, `Probe`, `Hit`).
+* `find(harness, session_id, *, root=None, include_archives=False)`: where a harness keeps
+  a session's records, with every root asked and its outcome (`Found`, `Probe`, `Hit`).
+  With no root it asks the live root only; `include_archives=True` asks the archive
+  folders after it (interface 6), and `Found.unknown` says a folder didn't answer.
 * `sources(harness, *, root=None, modified_since=None, heads=True)`: every source under a
   root, with its reuse keys (`Listing`, `Listed`).
+* `corpus(harness, *, since=None, heads=True)` (interface 6): every folder of a harness,
+  the live root and then its archive folders, one `Listing` each, a later folder leaving
+  out the sessions an earlier one holds.
 * `subagents(source)`: a session's subagents, `listed`, `none`, `unreadable` or
   `unsupported` (`SubagentListing`, `Subagent`).
 * `Source`, `Header`, `Unreadable`; `root(harness, environ)` and `root_origin(harness)`,
@@ -35,6 +47,16 @@ Reading one source (`Read`, `Back`, `LastRequest`, `Batch`, `Window`):
   written since a cursor (`CURSOR_VERSION`), and the cursor to hand back.
 * `window(source, *, turns=5, before=None, limit=WINDOW_LIMIT)`: the last turns, with a
   position to page back.
+
+Archive folders (interface 6; `moxi_sessions.archives` says how a folder answers):
+
+* `archive_dirs(harness)`: the archive folders sessions' config names for a harness, in
+  order (`claude.archives`, `codex.archives`; none for OpenCode).
+* `archive_answers(paths, *, fresh=False, wait_s=None)`: whether each folder answers
+  now (`ArchiveAnswer`: `ok`, `reason`, `empty`), all tested together within one
+  `archives.answer_wait_s`; `fresh` takes no answer this process kept.
+
+sessions never writes, moves, deletes or locks anything in an archive folder.
 
 Each harness's transcript retention (interface 3):
 
@@ -76,8 +98,29 @@ process has read; a caller in another process pays its own cold reads on its fir
 Writing records for tests:
 
 * `testing`: the builders other modules' tests write harness records with
-  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`; see `moxi_sessions.testing`). A test
-  reaches them through this module, as it reaches every other name sessions offers.
+  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`), and `archive_tests` and
+  `forget_archive_answers`, which hold how sessions tests archive folders for a test's
+  block (see `moxi_sessions.testing`). A test reaches them through this module, as it
+  reaches every other name sessions offers.
+
+Who wrote a message (interface 7; `moxi_sessions.writer` says each value):
+
+* `writer(record)`: who a message or tool call's harness says wrote it, from its role,
+  `injected`, `origin_kind` and flags, never its text: `person`, `model`, `peer`,
+  `coordinator`, `unknown`, `channel`, `hook`, `task`, `harness` or `summary` (`WRITERS`);
+  None for any other record.
+* `OPENING`: the characters every test of what a message opens with skips first, as one
+  string (U+0000 to U+0020, U+007F to U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029,
+  U+202F, U+205F, U+3000 and every Cf character), and `opening(text)`, the text without
+  them at its front. Claude Code's and Codex's wrapper tests skip exactly these.
+* `OUTPUT_WRAPPERS`: the tags a harness or a fleet tool puts around output in a user
+  message; `opens_with_output(text)` and `opens_with_tag(text)` (`<` and a letter of
+  any script), each after the opening characters.
+* `cut_local(text, env=None)`: the text with each loopback origin made `local` and each
+  local path (under the home folder `env` names, `~/`, `$HOME/`, `/home/`, `/tmp/`,
+  `/root/`, `/etc/`, `/var/`, `/usr/`, `/opt/`, `/mnt/`, `/media/`, `/run/` or `/srv/`)
+  cut to its last segment, a redaction placeholder in it taken whole, as text leaving
+  the machine needs (`moxi_sessions.pathcut`).
 
 Each harness's mapping, and the line reads under the records:
 
@@ -117,9 +160,13 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("sessions_list", "sessions_more", "sessions_newest",
                      "session_dirs", "session_opened", "session_facts"), "lists"),
     **dict.fromkeys(("read_back",), "reader"),
+    **dict.fromkeys(("writer", "WRITERS", "OPENING", "opening", "OUTPUT_WRAPPERS",
+                     "opens_with_output", "opens_with_tag"), "writer"),
+    **dict.fromkeys(("cut_local",), "pathcut"),
     **dict.fromkeys(("Unreadable",), "errors"),
     **dict.fromkeys(("Source", "Header", "root", "root_origin"), "source"),
-    **dict.fromkeys(("find", "sources", "subagents", "Found", "Probe", "Hit", "Listing",
+    **dict.fromkeys(("archive_dirs", "archive_answers", "ArchiveAnswer"), "archives"),
+    **dict.fromkeys(("find", "sources", "corpus", "subagents", "Found", "Probe", "Hit", "Listing",
                      "Listed", "SubagentListing", "Subagent"), "find"),
     **dict.fromkeys(("records", "records_back", "last_request", "records_since",
                      "window", "Read", "Back", "LastRequest", "Batch", "Window",

@@ -9,8 +9,8 @@ one of these of a name:
 | `free` | no one holds it | goes on |
 | `standing` | a standing identity's own name, not bound now | goes on: its session binds it |
 | `offline` | comms' daemon can't be asked | refused as a try-again: the wrapper would stop |
-| `held` | a live session holds it | refused, naming the holder |
-| `reserved` | a module's send-only name | refused, naming the module |
+| `held` | a live session holds it | refused, naming the holder; not refused for a relaunch's check when the holder is the session it replaces |
+| `reserved` | a send-only name | refused, naming the module or a program |
 | `retired` | a scoped name comms no longer binds | refused, with comms' words |
 
 comms raises `ValueError` for what is not a name a launch can claim (refused with its
@@ -28,28 +28,32 @@ from .catalog import Refused
 
 #: The states a launch is refused in: the name is someone else's, or not anyone's to take.
 TAKEN = ("held", "reserved", "retired")
+#: The holder a relaunch's check names when the name's binding has reported no session id.
+NO_SESSION_YET = "a binding that has reported no session yet"
 
 
 class IdentityTaken(Refused):
     """The comms name a launch asks for is held, reserved or retired. `holder` is who
-    holds it, `module` the module it is reserved for, `reason` comms' words."""
+    holds it, `module` the module it is reserved for, `registered` whether a program
+    registered it as a send-only name, `reason` comms' words."""
 
     code = "identity-taken"
 
     def __init__(self, name: str, state: str, holder: str | None = None, *,
-                 module: str | None = None, reason: str | None = None):
+                 module: str | None = None, reason: str | None = None,
+                 registered: bool = False):
         self.name, self.state, self.holder = name, state, holder
-        self.module, self.reason = module, reason
+        self.module, self.reason, self.registered = module, reason, registered
         if state == "held":
             hint = "pick another identity, or wait until that session ends"
         elif state == "reserved":
-            hint = "pick another identity: no session binds a reserved name"
+            hint = "pick another identity: no session binds a send-only name"
         elif state == "retired":
             hint = "launch it under its bare name with no scope, or pick another identity"
         else:
             hint = "pick another identity, or wait until it is free"
         super().__init__("identity", words(name, state, holder, module=module,
-                                           reason=reason), hint)
+                                           reason=reason, registered=registered), hint)
 
 
 class IdentityRefused(Refused):
@@ -93,10 +97,13 @@ class CommsOffline(Refused):
 
 
 def words(name: str, state: str, holder: str | None = None, *,
-          module: str | None = None, reason: str | None = None) -> str:
+          module: str | None = None, reason: str | None = None,
+          registered: bool = False) -> str:
     """One state of a name, in a few words."""
     if state == "held":
         return f"identity {name} is held by {holder or 'a live session'}"
+    if state == "reserved" and registered:
+        return f"identity {name} is a send-only name a program registered"
     if state == "reserved":
         return (f"identity {name} is reserved for {module}" if module else
                 f"identity {name} is reserved, and no module owns it")
@@ -120,9 +127,11 @@ def ask(name: str, scope: str | None, comms: Any) -> Any:
     return None if call is None else call(name, scope=scope)
 
 
-def check(name: str, scope: str | None, comms: Any) -> Refused | None:
+def check(name: str, scope: str | None, comms: Any, *,
+          replacing: str | None = None) -> Refused | None:
     """The refusal a launch claiming `name` in `scope` meets, from `comms` (comms' API, or
-    None), or None when the launch goes on. See the module's text."""
+    None), or None when the launch goes on. See the module's text. `replacing` is the
+    session a relaunch takes over: the name held by it is not refused."""
     if comms is None or getattr(comms, "identity_state", None) is None:
         return None
     named = shown(name, scope)
@@ -138,10 +147,21 @@ def check(name: str, scope: str | None, comms: Any) -> Refused | None:
     if state.state not in TAKEN:
         return None
     holder = getattr(state, "holder", None)
+    if state.state == "held" and replacing:
+        held_by = getattr(holder, "session_id", None)
+        if held_by == replacing:
+            return None
+        if not held_by:
+            taken = IdentityTaken(getattr(state, "qualified", None) or named, "held",
+                                  NO_SESSION_YET)
+            taken.hint = ("arm the relaunch again once the session's comms binding has "
+                          "reported its session")
+            return taken
     return IdentityTaken(getattr(state, "qualified", None) or named, state.state,
                          str(holder) if holder else None,
                          module=getattr(state, "module", None),
-                         reason=getattr(state, "reason", None))
+                         reason=getattr(state, "reason", None),
+                         registered=bool(getattr(state, "registered", False)))
 
 
 def daemon_errors(comms: Any) -> tuple[type[BaseException], ...]:
@@ -150,5 +170,5 @@ def daemon_errors(comms: Any) -> tuple[type[BaseException], ...]:
     return (error,) if isinstance(error, type) and issubclass(error, BaseException) else ()
 
 
-__all__ = ["TAKEN", "CommsOffline", "CommsUnanswered", "IdentityRefused", "IdentityTaken",
-           "ask", "check", "daemon_errors", "shown", "words"]
+__all__ = ["NO_SESSION_YET", "TAKEN", "CommsOffline", "CommsUnanswered", "IdentityRefused",
+           "IdentityTaken", "ask", "check", "daemon_errors", "shown", "words"]

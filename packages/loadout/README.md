@@ -61,11 +61,17 @@ and `moxi loadout status` says what has drifted.
    when the manifest sets none and someone is at the keyboard.
 9. With repo installed (`moxi install loadout --with repo`) and the folder in a git work
    tree, install registers two git hook pieces there, so a commit or a merge that
-   changes the folder runs `moxi loadout install` in that work tree, on whatever branch.
+   changes the folder runs `moxi loadout install` in that work tree, while it is on the
+   repo's main branch (the one `origin/HEAD` names, else git's `init.defaultBranch`
+   where the repo has that branch, else whichever of `main` and `master` it has, `main`
+   first). On another branch it prints one line and installs nothing; the change
+   is placed when it reaches the main branch.
    The install runs with git's own variables taken out of its environment; one that
    fails prints the command to run and leaves a doctor record, which the next clean
-   install clears. `moxi config set loadout reinstall_on_commit false` turns it off, and
-   the next install removes the pieces. Without repo, run `moxi loadout install` after a
+   install clears. While the record stands, `moxi loadout status` prints first `The last
+   automatic reinstall failed (<when>): run moxi doctor loadout`, and its `--json` gives
+   the record as `reinstall_failed` (`{at, text}`, else null). `moxi config set loadout
+   reinstall_on_commit false` turns it off, and the next install removes the pieces. Without repo, run `moxi loadout install` after a
    commit.
 10. `moxi uninstall loadout` takes out everything it placed or wrote: harness entries, the
     global part, placements, its ignore files and the OpenCode row. Module skills from
@@ -76,7 +82,22 @@ and `moxi loadout status` says what has drifted.
 11. `status`, `add`, `remove`, `enable`, `disable` and `list` show or change the manifest,
     each with `--json`, and `moxi doctor` shows loadout's rows: the manifest, entries
     not ok, the global file, hook programs, the projects link, the git hook pieces and
-    Codex's switches.
+    Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
+    only, in that section alone: the section's `disabled` switches it off for each other
+    harness, so `enable` and `disable` change it later, and `remove` takes those switches
+    out with the item. A plain `add` is for every harness. The line `add` prints names the
+    harnesses the item is on for. A harness the core's table has no row for is refused,
+    and so is one an item's own `harnesses` leaves out.
+12. `status` lists, after its rows and under `not loadout's:`, each entry of a harness's
+    skills or agents folder (the user's, and each project section's) that no placement
+    holds: not loadout's, not a module's, not tracked by git, and not a dotted name of
+    the harness's or the tools' own. It is information; the exit code doesn't change, and
+    `--json` gives them as `strays` (`path`, `harness`, `kind`). `moxi loadout take PATH
+    [--user | --project P]` copies one into the folder as a source (`skills/<name>/`, or
+    `agents/<name>.md`), lists it in its own section unless you name one, and installs
+    it, keeping the original under `displaced/` first. `moxi loadout move-aside PATH`
+    moves one under `displaced/` and prints the command that puts it back; a move across
+    volumes that copies it whole but removes it only partly says so, naming the copy.
 
 ## Install
 
@@ -121,7 +142,15 @@ copy stays until you delete it.
   refused and left as it is.
 - **A placement.** What stands where loadout places something, an edited copy, or a file
   saved over loadout's link is moved aside by the core's placer, which says so on its own
-  line (`moved <it> to <copy>`).
+  line (`moved <it> to <copy>`). A `--replace` first compares what is there with what
+  loadout would place (a file's bytes, a folder's file names and bytes, where a link
+  points). Equal, it goes ahead. Different, `moxi loadout install` asks at a terminal,
+  naming what differs, and refuses without one; `--accept-diff` goes ahead without
+  asking, and the page's Replace, which shows what it moves aside first, passes it. If
+  placing fails after the move, the placer puts what was there back. A path git tracks
+  is never replaced: the row reads `would-commit`, and a `--replace` naming it is
+  refused (`<path> is tracked by git in <repo>; untracking it is a commit in that
+  repo`), since placing over it would leave a deletion in that repo's `git status`.
 - **An entry in a harness's file** (Claude Code's `settings.json` and `.claude.json`,
   Codex's `hooks.json` and `config.toml`, OpenCode's `opencode.json`, a managed global
   file), when you edited it or loadout didn't write it (one you had before loadout
@@ -156,7 +185,9 @@ same.
 With the `ui` extra (`moxi-ui`, the browser UI shell), loadout has a page in the shell,
 at `/m/loadout/`, and a block on the shell's home that counts the items that
 aren't ok and links to the page. An item counts once, however many of its harnesses
-aren't ok. The page draws no colour of warning: what needs you rises to the top and is
+aren't ok. The page draws a column for each harness on this machine (its home folder is
+there), and for one that isn't while something of loadout's, or in its way, still
+stands there; a harness it doesn't draw isn't counted, on the page or in the block. The page draws no colour of warning: what needs you rises to the top and is
 set heavier.
 
 - **Placed** says what needs you, one line per problem: the item and one word for its
@@ -180,12 +211,29 @@ set heavier.
   else the run changes, and what the diff leaves out. Every Replace keeps what it
   replaces (see "What a write keeps").
 - **Not listed**: the skills and agents in your folder that no section lists, each with
-  Add, which lists it in a section and places it at once. Add something by its name
+  Add, which lists it in a section, for every harness or one harness on this machine
+  (`For`), and places it at once. Add something by its name
   instead, always there, takes a kind, a name and a section: a hook, a permission rule,
   an MCP server, or an item another section lists already.
 - With projects installed, `/m/loadout/project/<key>` shows only what that project's
-  sessions load: its own section and your items, with a menu of every project and a link
+  sessions load: its own sections and your items, with a menu of every project and a link
   to the project's page.
+
+With projects' page in the shell too, a project opened there has a `Loadout` row naming
+the items its own section lists, in the manifest's order and with each kind in this
+page's words (`skill release-checklist · permission rule git-push`; past eight, the first
+seven and how many more), and a `Loadout` link to
+`/m/loadout/project/<key>`. A project's sections are the one named by its key and each
+one whose path is its folder or a folder under it, as projects places that path. Loadout
+places a section under the folder into that subfolder, which only sessions there load, so
+the row names the items of each, the key section's first, and an item two list once; that
+address shows the same sections, the one at the folder under the project's key and one
+under it by its path, which says where its items load. An item switched
+off for every harness there reads `off` after its name, as its cells do on this page. A
+project loadout lists nothing for has no row. The row comes from loadout's `project-facts`
+component, which reads only `/api/list`, from the manifest alone: when the Projects page
+places it, every minute while that page is shown, and once when it is shown again. While
+the manifest can't be read, the row is left out.
 
 Each change runs the same `moxi loadout` command you would run in a terminal, in a
 process of its own, and a line under the act then says the command and how it ended,

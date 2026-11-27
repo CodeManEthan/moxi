@@ -19,7 +19,8 @@ page's writes are not refused.
 
 The fixture's page server answers the report in `report.json` in its state directory, or
 null while there is none; `say` writes it, `fail` makes the read fail, `hold` makes its
-link with projects refuse every remove, and `reads` counts the reads it answered.
+link with projects refuse every remove, `asks` makes an add put its two questions (and
+`answers` reads what was answered), and `reads` counts the reads it answered.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
+from urllib.parse import parse_qs, urlsplit
 
 from moxi import modules
 
@@ -176,6 +178,27 @@ def given(shell: Any, rows: tuple[Row, ...] = SEVEN) -> list[dict[str, Any]]:
              "associated": list(row.associated)} for row in rows]
 
 
+#: What turns' own `project-facts` component asks of turns: its script, its one route and
+#: that route's topic. A turns request the page makes in a full install is one of these.
+TURNS_PATHS = ("/m/turns/project-facts.js", "/m/turns/api/sessions")
+TURNS_TOPICS = ("turns.sessions",)
+
+
+def turns_asked(requests: list[str]) -> list[str]:
+    """Each of `requests` that asks turns for anything but its `project-facts` component's
+    own script, route and topic: the contract admits only those."""
+    stray = []
+    for url in requests:
+        parts = urlsplit(url)
+        if parts.path.startswith("/m/turns/") and parts.path not in TURNS_PATHS:
+            stray.append(url)
+        elif parts.path == "/m/ui/api/push":
+            topics = ",".join(parse_qs(parts.query).get("topics", [])).split(",")
+            if any(topic.startswith("turns.") and topic not in TURNS_TOPICS for topic in topics):
+                stray.append(url)
+    return stray
+
+
 # --- the fixture ---------------------------------------------------------------------------
 
 def _state(shell: Any) -> Path:
@@ -211,6 +234,23 @@ def hold(shell: Any, *, enabled: bool = True) -> None:
     _flag(shell, "hold", enabled=enabled)
 
 
+def asks(shell: Any, *, enabled: bool = True) -> None:
+    """While on, an add puts the fixture's two questions, and `answers` reads what was
+    answered."""
+    _flag(shell, "asks", enabled=enabled)
+    if not enabled:
+        (_state(shell) / "answers.jsonl").unlink(missing_ok=True)
+
+
+def answers(shell: Any) -> list[list[str]]:
+    """Each answer the fixture's link acted on, `[key, question, value]`, in order."""
+    try:
+        text = (_state(shell) / "answers.jsonl").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    return [json.loads(line) for line in text.splitlines()]
+
+
 def held_sentence(key: str) -> str:
     return f"the fixture holds {key}; let it go on the fixture's page"
 
@@ -228,6 +268,7 @@ def reset(shell: Any) -> None:
     say(shell, None)
     fail(shell, enabled=False)
     hold(shell, enabled=False)
+    asks(shell, enabled=False)
 
 
 #: How long ago each project was last active in the full report, in seconds.

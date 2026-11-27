@@ -16,7 +16,7 @@ import pytest
 from moxi.config import ConfigError
 
 from moxi_rounds import (checking, ci, commissioning, doctor, log, opening, paths,
-                         settings, showing, steps)
+                         queue_ci, settings, showing, steps)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -107,6 +107,348 @@ def test_a_path_the_ids_do_not_name_reads_absent():
     assert (each[0]["id"], each[0]["reading"], whole) == (None, ci.ABSENT, ci.ABSENT)
 
 
+def job(name: str, **fields) -> dict:
+    found = {"name": name, "status": "completed", "conclusion": "success",
+             "url": f"https://example.test/job/{name}"}
+    found.update(fields)
+    return found
+
+
+def by_jobs(names, jobs, **fields):
+    asked = []
+
+    def jobs_of(one):
+        asked.append(one["databaseId"])
+        return jobs
+
+    each, whole = ci.reading([ci.Workflow(FLOW, tuple(names))], IDS, [run(**fields)], TIP,
+                             jobs_of=jobs_of)
+    return each[0], whole, asked
+
+
+def test_a_workflow_read_by_its_jobs_reads_only_the_jobs_it_names():
+    jobs = [job("linux"), job("browser (ui, chromium)", conclusion="failure")]
+
+    flow, whole, asked = by_jobs(["linux"], jobs, conclusion="failure")
+
+    assert (flow["reading"], whole, asked) == (ci.GREEN, ci.GREEN, [1])
+    assert flow["jobs"] == [{"name": "linux", "reading": ci.GREEN,
+                             "url": "https://example.test/job/linux"}]
+    assert by_jobs(["linux", "browser (ui, chromium)"], jobs)[1] == ci.RED
+
+
+@pytest.mark.parametrize("fields, run_fields, word", [
+    ({"status": "in_progress", "conclusion": ""}, {}, ci.PENDING),
+    ({"conclusion": "cancelled"}, {}, ci.RED),
+    ({"conclusion": "skipped"}, {}, ci.RED),
+    (None, {"status": "in_progress", "conclusion": ""}, ci.PENDING),
+    (None, {}, ci.ABSENT),
+])
+def test_a_named_job_reads_from_the_first_job_of_that_name(fields, run_fields, word):
+    jobs = [job("linux (x)"), job("other")]
+    if fields is not None:
+        jobs += [job("linux", **fields), job("linux")]
+
+    flow, whole, _asked = by_jobs(["linux"], jobs, **run_fields)
+
+    assert (flow["jobs"][0]["reading"], flow["reading"], whole) == (word, word, word)
+
+
+def test_a_workflow_read_by_its_jobs_with_no_run_at_the_tip_reads_absent_unasked():
+    flow, whole, asked = by_jobs(["linux"], [job("linux")], headSha="b" * 40)
+
+    assert (flow["reading"], whole, asked) == (ci.ABSENT, ci.ABSENT, [])
+    assert flow["jobs"] == [{"name": "linux", "reading": ci.ABSENT, "url": None}]
+
+
+# -- a scoped run: the pick job, a matrix by name pattern, skipped jobs --------------------
+
+QUEUE = ci.Workflow(FLOW, ("pick", "scoped", "web (ubuntu-latest)"), ("browser (*)",),
+                    "pick", reads_candidates=True)
+
+
+def scoped(jobs, picked=("ui",), flow=QUEUE, picked_for=None, **fields):
+    asked = []
+
+    def picked_of(one):
+        asked.append(one["name"])
+        return {None: list(picked), **(picked_for or {})}
+
+    each, whole = ci.reading([flow], IDS, [run(**fields)], TIP, jobs_of=lambda one: jobs,
+                             picked_of=picked_of)
+    return each[0], whole, asked
+
+
+def readings(flow) -> list[tuple[str, str]]:
+    return [(one["name"], one["reading"]) for one in flow["jobs"]]
+
+
+FIXED = [job("pick"), job("scoped"), job("web (ubuntu-latest)")]
+
+
+def test_a_matrix_is_read_by_its_pattern_and_the_picked_packages_recorded():
+    jobs = [*FIXED, job("browser (ui, chromium)"), job("browser (ui, firefox)"),
+            job("browserish")]
+
+    flow, whole, asked = scoped(jobs)
+
+    assert (flow["reading"], whole, asked) == (ci.GREEN, ci.GREEN, ["pick"])
+    assert readings(flow)[3:] == [("browser (ui, chromium)", ci.GREEN),
+                                  ("browser (ui, firefox)", ci.GREEN)]
+    assert flow["jobs"][3]["matrix"] == "browser (*)"
+    assert (flow["picked"], flow["pick"], flow["matrix"]) == (["ui"], "pick",
+                                                               ["browser (*)"])
+    # What the record names is what the setting names, so CI's form of the gate agrees.
+    assert ci._named(flow) == QUEUE.named
+    jobs[4] = job("browser (ui, firefox)", conclusion="failure")
+    assert scoped(jobs)[1] == ci.RED
+
+
+def test_a_matrix_job_the_pick_did_not_run_reads_skipped_and_counts_green():
+    skipped = job("browser", conclusion="skipped")
+
+    flow, whole, _asked = scoped([*FIXED, skipped], picked=())
+
+    assert whole == ci.GREEN and flow["picked"] == []
+    assert readings(flow)[3] == ("browser (*)", ci.SKIPPED)
+    flow, whole, _asked = scoped([*FIXED, job("browser (, )", conclusion="skipped")])
+    assert (readings(flow)[3], whole) == (("browser (, )", ci.SKIPPED), ci.GREEN)
+
+
+@pytest.mark.parametrize("picked, picked_for, reading", [
+    ((), None, ci.SKIPPED),
+    (("ui",), None, ci.ABSENT),
+    (("repo",), {"browser (*)": []}, ci.SKIPPED),
+    ((), {"browser (*)": ["ui"]}, ci.ABSENT),
+])
+def test_an_unmatched_pattern_reads_skipped_only_where_the_pick_picked_nothing_for_it(
+        picked, picked_for, reading):
+    flow, whole, _asked = scoped(FIXED, picked=picked, picked_for=picked_for)
+
+    assert readings(flow)[3] == ("browser (*)", reading)
+    assert whole == (ci.GREEN if reading == ci.SKIPPED else ci.ABSENT)
+
+
+def test_a_pattern_with_no_match_in_a_failed_run_reads_absent():
+    # A matrix that failed to expand: GitHub names its one failed job `browser`.
+    jobs = [*FIXED, job("browser", conclusion="failure")]
+
+    flow, whole, _asked = scoped(jobs, conclusion="failure",
+                                 picked_for={"browser (*)": ["ui"]})
+
+    assert (readings(flow)[3], whole) == (("browser (*)", ci.ABSENT), ci.ABSENT)
+
+
+@pytest.mark.parametrize("name", ["scoped", "web (ubuntu-latest)"])
+def test_a_job_the_entry_names_as_itself_concluded_skipped_reads_red(name):
+    jobs = [job(name, conclusion="skipped") if one["name"] == name else one
+            for one in FIXED]
+
+    flow, whole, _asked = scoped([*jobs, job("browser (ui, chromium)")])
+
+    assert (dict(readings(flow))[name], flow["reading"], whole) == (ci.RED, ci.RED,
+                                                                     ci.RED)
+
+
+def test_a_job_the_pick_ran_that_is_missing_reads_absent():
+    flow, whole, _asked = scoped([job("pick"), job("web (ubuntu-latest)")])
+
+    assert (readings(flow)[1], whole) == (("scoped", ci.ABSENT), ci.ABSENT)
+
+
+@pytest.mark.parametrize("pick", [{"conclusion": "failure"}, {"conclusion": "skipped"}])
+def test_with_the_pick_not_green_nothing_reads_skipped_and_nothing_is_picked(pick):
+    jobs = [job("pick", **pick), job("scoped", conclusion="skipped"),
+            job("web (ubuntu-latest)")]
+
+    flow, whole, asked = scoped(jobs)
+
+    assert whole == ci.RED and asked == [] and "picked" not in flow
+    assert readings(flow)[1] == ("scoped", ci.RED)
+    assert readings(flow)[3] == ("browser (*)", ci.ABSENT)
+
+
+def test_with_no_pick_a_skipped_job_reads_red_and_an_unmatched_pattern_absent():
+    flow = ci.Workflow(FLOW, ("web",), ("browser (*)",))
+
+    found, whole, asked = scoped([job("web", conclusion="skipped")], flow=flow)
+
+    assert readings(found) == [("web", ci.RED), ("browser (*)", ci.ABSENT)]
+    assert (whole, asked) == (ci.RED, [])
+
+
+def test_while_the_run_goes_an_unmatched_pattern_is_pending_and_the_log_unread():
+    flow, whole, asked = scoped(FIXED, status="in_progress", conclusion="")
+
+    assert (readings(flow)[3], whole, asked) == (("browser (*)", ci.PENDING),
+                                                 ci.PENDING, [])
+
+
+@pytest.mark.parametrize("pattern, name, matched", [
+    ("browser (*)", "browser (ui, chromium)", True),
+    ("browser (*)", "browser", False),
+    ("browser (*, firefox)", "browser (ui, chromium)", False),
+    ("a.b", "axb", False),
+    ("*", "anything", True),
+])
+def test_a_pattern_s_star_stands_for_any_text_and_the_rest_for_itself(pattern, name,
+                                                                       matched):
+    assert ci.matches(pattern, name) is matched
+
+
+def test_the_picks_are_the_last_picked_lines_of_the_log():
+    log = "\n".join([
+        'pick\tthe packages\t2026-11-23T10:00:00Z echo "picked: $picked"',
+        'pick\tthe packages\t2026-11-23T10:00:00Z echo "picked for browser (*): $b"',
+        'pick\tthe packages\t2026-11-23T10:00:01Z picked: ["moxi"]',
+        'pick\tthe packages\t2026-11-23T10:00:02Z picked: ["moxi", "rounds"]',
+        'pick\tthe packages\t2026-11-23T10:00:02Z picked for browser (*): ["ui"]',
+        'pick\tthe packages\t2026-11-23T10:00:02Z picked for browser (*): ["rounds"]',
+        "pick\tthe packages\t2026-11-23T10:00:03Z picked: [not json]"])
+
+    assert ci.picks_in(("gh",), log) == {None: ["moxi", "rounds"],
+                                         "browser (*)": ["rounds"]}
+    with pytest.raises(ci.ReadFailed) as caught:
+        ci.picks_in(("gh", "run"), "pick\tstep\tnothing here")
+    assert "printed no line picked:" in str(caught.value)
+    with pytest.raises(ci.ReadFailed):
+        ci.picks_in(("gh", "run"), 'pick\tstep\tpicked for browser (*): []')
+
+
+def printing(data) -> list[str]:
+    return [PY, "-c", f"print({json.dumps(json.dumps(data))})"]
+
+
+def test_a_candidate_is_read_by_its_workflows_and_a_full_run_by_the_rest(monkeypatch):
+    full = ci.Workflow(OTHER, ("linux",))
+    queue = ci.Workflow(FLOW, ("pick", "scoped"), ("browser (*)",), "pick",
+                        reads_candidates=True, stands_for=(("scoped", "linux"),))
+    jobs = [{**job("pick"), "databaseId": 5}, job("scoped"), job("linux"),
+            job("browser (rounds, chromium)")]
+    found = ci.Declared(
+        workflows=(full, queue), local=None, local_timeout_s=None, remote=None,
+        status=tuple(printing([run(), run(workflowDatabaseId=12, url="u2")])),
+        ids=tuple(printing([{"id": 11, "path": FLOW}, {"id": 12, "path": OTHER}])),
+        jobs=tuple(printing(jobs)), status_timeout_s=30)
+    monkeypatch.setattr(ci, "PICK_LOG", (PY, "-c", "import sys; print(sys.argv[1:])",
+                                         ci.JOB))
+    with pytest.raises(ci.ReadFailed) as caught:
+        ci.read_runs(found, values={"tip": TIP}, cwd=None, is_candidate=True)
+    assert caught.value.command[-1] == "5"
+    assert "printed no line picked:" in str(caught.value)
+    monkeypatch.setattr(ci, "PICK_LOG", (PY, "-c", "print('x\\tpicked: [\"rounds\"]')"))
+
+    candidate, _runs = ci.read_runs(found, values={"tip": TIP}, cwd=None, is_candidate=True)
+    whole, _runs = ci.read_runs(found, values={"tip": TIP}, cwd=None)
+
+    assert [one["path"] for one in candidate.workflows] == [FLOW]
+    assert candidate.workflows[0]["picked"] == ["rounds"]
+    assert candidate.workflows[0]["stands_for"] == {"scoped": "linux"}
+    assert [one["path"] for one in whole.workflows] == [OTHER]
+    assert ci.now_of(found, {}).workflows == (full,)
+    # With no workflow marked, a candidate is read as a full run is.
+    plain = ci.Declared(**{**found.__dict__, "workflows": (full,)})
+    assert plain.candidate_workflows == plain.full_workflows == (full,)
+
+
+def whole_runs(*runs: dict) -> ci.Declared:
+    """A setting reading `FLOW` and `OTHER` whole, its `status` printing `runs`."""
+    return ci.Declared(
+        workflows=(ci.Workflow(FLOW), ci.Workflow(OTHER)), local=None,
+        local_timeout_s=None, remote=None, status=tuple(printing(list(runs))),
+        ids=tuple(printing([{"id": 11, "path": FLOW}, {"id": 12, "path": OTHER}])),
+        status_timeout_s=30)
+
+
+def test_read_runs_names_runs_with_no_url():
+    found = whole_runs({**run(databaseId=7), "url": None},
+                       {key: value for key, value in run(databaseId=8,
+                                                          workflowDatabaseId=12).items()
+                        if key != "url"})
+    _reading, runs = ci.read_runs(found, values={"tip": TIP}, cwd=None)
+    assert [one["databaseId"] for one in runs] == [7, 8]
+
+
+@pytest.mark.parametrize("second", [
+    {"conclusion": "cancelled"},
+    {"conclusion": "failure"},
+], ids=["cancelled", "red"])
+def test_a_queue_read_is_pending_while_any_run_it_names_has_not_completed(second):
+    going = run(databaseId=7, status="in_progress", conclusion="")
+    found = whole_runs(going, run(databaseId=8, workflowDatabaseId=12, **second))
+    read = queue_ci.QueueCi(found, local_log=Path("local.log")).read_full(None, TIP)
+    assert (read.word, read.runs, read.running) == (ci.PENDING, ("7", "8"), ("7",))
+
+
+def test_a_queue_read_absent_while_a_run_it_names_goes_is_pending():
+    # The other workflow's run may start later, so it is not absent yet.
+    going = run(databaseId=7, status="in_progress", conclusion="")
+    read = queue_ci.QueueCi(whole_runs(going), local_log=Path("local.log")).read_full(
+        None, TIP)
+    assert (read.word, read.runs, read.running) == (ci.PENDING, ("7",), ("7",))
+
+
+def test_failures_refuses_a_running_read(monkeypatch):
+    ran = []
+    monkeypatch.setattr(ci, "run_jobs", lambda *args, **kwargs: ran.append(args))
+    monkeypatch.setattr(queue_ci, "_said", lambda *args, **kwargs: ran.append(args))
+    read = queue_ci.Read(ci.RED, ("7",), running=("7",))
+    with pytest.raises(ci.ReadFailed) as caught:
+        queue_ci.QueueCi(whole_runs(), local_log=Path("local.log")).failures(
+            None, TIP, read)
+    assert "7 has not completed" in str(caught.value) and ran == []
+
+
+def test_the_setting_reads_a_scoped_entry(write_config):
+    write_config(
+        '[projects.proj-a]\ncheck = { command = "make" }\nci = { workflows = ['
+        '".github/workflows/ci.yml", { path = ".github/workflows/queue.yml", '
+        'jobs = ["pick", "scoped"], matrix = ["browser (*)"], pick = "pick", '
+        'reads_candidates = true, stands_for = { scoped = "linux" } }, '
+        '{ path = "b.yml", matrix = ["x (*)"] }], local = "none" }\n')
+    declared = ci.declared(settings.load(), "proj-a")
+
+    assert declared.candidate_workflows == (ci.Workflow(
+        ".github/workflows/queue.yml", ("pick", "scoped"), ("browser (*)",), "pick",
+        reads_candidates=True, stands_for=(("scoped", "linux"),)),)
+    assert declared.full_workflows == (ci.Workflow(".github/workflows/ci.yml"),
+                                       ci.Workflow("b.yml", (), ("x (*)",)))
+
+
+@pytest.mark.parametrize("entry, key, said", [
+    ('{ path = "q.yml", jobs = ["a"], pick = "b" }', "ci.workflows.pick",
+     "which jobs does not name"),
+    ('{ path = "q.yml", matrix = ["x"], pick = "x" }', "ci.workflows.pick",
+     "which jobs does not name"),
+    ('{ path = "q.yml", matrix = [] }', "ci.workflows.matrix",
+     "is not a list of name patterns"),
+    ('{ path = "q.yml", matrix = ["x", "x"] }', "ci.workflows.matrix", "names a job twice"),
+    ('{ path = "q.yml", jobs = ["a"], reads_candidates = "yes" }',
+     "ci.workflows.reads_candidates", "not true or false"),
+    ('{ path = "q.yml", jobs = ["a"], stands_for = "linux" }',
+     "ci.workflows.stands_for", "not a table of job names"),
+    ('{ path = "q.yml", jobs = ["a"], stands_for = { a = 1 } }',
+     "ci.workflows.stands_for", "not a table of job names"),
+    ('{ path = "q.yml", jobs = ["a"], stands_for = { a = "" } }',
+     "ci.workflows.stands_for", "not a table of job names"),
+])
+def test_the_config_check_refuses_a_scoped_entry_it_can_t_read(entry, key, said):
+    with pytest.raises(ConfigError) as caught:
+        settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["a.yml", '
+                            f'{entry}], local = "none" }}\n')
+
+    assert key in str(caught.value) and said in str(caught.value)
+
+
+def test_the_config_check_refuses_workflows_that_all_read_candidates():
+    with pytest.raises(ConfigError) as caught:
+        settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = [{{ path = '
+                            f'"q.yml", jobs = ["a"], reads_candidates = true }}], '
+                            f'local = "none" }}\n')
+
+    assert "none reads a full run" in str(caught.value)
+
+
 # -- the setting -------------------------------------------------------------------------
 
 CHECK = 'check = { command = "make check" }\n'
@@ -132,7 +474,25 @@ CHECK = 'check = { command = "make check" }\n'
     (CHECK + 'ci = { workflows = ["a.yml"], local = "none", ids = [] }\n', "ci.ids",
      "is not a command"),
     (CHECK + 'ci = { workflows = ["a.yml"], local = "none", jobs = [] }\n', "ci.jobs",
-     "is not a key of ci"),
+     "is not a command"),
+    (CHECK + 'ci = { workflows = ["a.yml"], local = "none", builds = [] }\n',
+     "ci.builds", "is not a key of ci"),
+    (CHECK + 'ci = { workflows = [{ path = "a.yml" }], local = "none" }\n',
+     "ci.workflows.jobs", "is missing"),
+    (CHECK + 'ci = { workflows = [{ path = "a.yml", jobs = [] }], local = "none" }\n',
+     "ci.workflows.jobs", "is not a list of job names"),
+    (CHECK + 'ci = { workflows = [{ path = "a.yml", jobs = ["x", ""] }], local = "none" }\n',
+     "ci.workflows.jobs", "is not a list of job names"),
+    (CHECK + 'ci = { workflows = [{ path = "a.yml", jobs = ["x", "x"] }], local = "none" }\n',
+     "ci.workflows.jobs", "names a job twice"),
+    (CHECK + 'ci = { workflows = [{ path = "a.yml", jobs = ["x"], all = true }], '
+     'local = "none" }\n', "ci.workflows.all", "is not a key of a workflow entry"),
+    (CHECK + 'ci = { workflows = [{ path = "../a.yml", jobs = ["x"] }], local = "none" }\n',
+     "ci.workflows", "not a path inside the repo"),
+    (CHECK + 'ci = { workflows = [{ jobs = ["x"] }], local = "none" }\n',
+     "ci.workflows", "not a path inside the repo"),
+    (CHECK + 'ci = { workflows = ["a.yml"], local = "none", ref = "ci/{branch}" }\n',
+     "ci.ref", "no remote"),
 ])
 def test_the_config_check_refuses_a_ci_it_can_t_read(table, key, said):
     with pytest.raises(ConfigError) as caught:
@@ -151,6 +511,95 @@ def test_a_ci_remote_that_is_not_a_name_is_refused_in_words_that_agree(remote, p
     assert caught.value.key == "projects.proj-a.ci.remote"
     assert caught.value.problem == problem
     assert caught.value.fix == "give a remote's name, or leave the key out"
+
+
+@pytest.mark.parametrize("ref", [
+    "{branch}", "ci{branch}", "/{branch}", "ci/{branch}/x", "ci/{branch}{branch}",
+    "ci/{tip}/{branch}", "refs/heads/ci/{branch}", "a..b/{branch}", "ci x/{branch}",
+    "ci//{branch}", ".ci/{branch}", "ci.lock/{branch}", "-ci/{branch}", "ci/", ""])
+def test_the_config_check_refuses_a_ref_that_is_not_a_prefix_then_the_branch(ref):
+    with pytest.raises(ConfigError) as caught:
+        settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["a.yml"], '
+                            f'local = "none", remote = "origin", ref = "{ref}" }}\n')
+
+    assert caught.value.key == "projects.proj-a.ci.ref"
+
+
+@pytest.mark.parametrize("ref", ["ci/{branch}", "ci-full/{branch}", "a/b/{branch}"])
+def test_a_ref_of_a_prefix_then_the_branch_is_taken(ref):
+    settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["a.yml"], '
+                        f'local = "none", remote = "origin", ref = "{ref}" }}\n')
+
+    assert ci.ref_for(ref, "a/b") == ref.replace("{branch}", "a/b")
+
+
+FULL_BESIDE = 'local = "none", remote = "origin", ref = "ci/{{branch}}", full_ref = "{}"'
+
+
+@pytest.mark.parametrize("full_ref", [
+    "{branch}", "ci-full{branch}", "ci-full/{branch}/x", "ci-full/{tip}/{branch}",
+    "refs/heads/ci-full/{branch}", "ci full/{branch}", ".ci-full/{branch}", "ci-full/"])
+def test_the_config_check_refuses_a_full_ref_that_is_not_a_prefix_then_the_branch(full_ref):
+    with pytest.raises(ConfigError) as caught:
+        settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["a.yml"], '
+                            + FULL_BESIDE.format(full_ref) + " }\n")
+
+    assert caught.value.key == "projects.proj-a.ci.full_ref"
+    assert 'full_ref = "ci-full/{branch}"' in caught.value.fix
+
+
+@pytest.mark.parametrize("full_ref", ["ci/{branch}", "ci/full/{branch}", "ci/ci-full/{branch}"])
+def test_the_config_check_refuses_a_full_ref_whose_prefix_and_ref_s_start_alike(full_ref):
+    with pytest.raises(ConfigError) as caught:
+        settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["a.yml"], '
+                            + FULL_BESIDE.format(full_ref) + " }\n")
+
+    assert caught.value.key == "projects.proj-a.ci.full_ref"
+    assert "one starts with the other" in caught.value.problem
+
+
+def test_the_config_check_refuses_a_ref_that_starts_with_full_ref_s_prefix():
+    with pytest.raises(ConfigError) as caught:
+        settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["a.yml"], '
+                            'local = "none", remote = "origin", ref = "ci/full/{branch}", '
+                            'full_ref = "ci/{branch}" }\n')
+
+    assert caught.value.key == "projects.proj-a.ci.full_ref"
+    assert "one starts with the other" in caught.value.problem
+
+
+def test_the_config_check_refuses_a_full_ref_with_no_ref():
+    with pytest.raises(ConfigError) as caught:
+        settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["a.yml"], '
+                            'local = "none", remote = "origin", '
+                            'full_ref = "ci-full/{branch}" }\n')
+
+    assert caught.value.key == "projects.proj-a.ci.full_ref"
+    assert caught.value.problem == "is set with no ref beside it"
+
+
+@pytest.mark.parametrize("full_ref", ["ci-full/{branch}", "full/{branch}", "cix/{branch}"])
+def test_a_full_ref_beside_a_ref_of_another_prefix_is_taken(full_ref):
+    settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["a.yml"], '
+                        + FULL_BESIDE.format(full_ref) + " }\n")
+
+
+def test_the_setting_gives_both_templates_ref_s_first(write_config):
+    write_config(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["a.yml"], '
+                 + FULL_BESIDE.format("ci-full/{branch}") + " }\n")
+
+    found = ci.declared(settings.load(), "proj-a")
+
+    assert (found.ref, found.full_ref) == ("ci/{branch}", "ci-full/{branch}")
+    assert found.templates == ("ci/{branch}", "ci-full/{branch}")
+
+
+def test_a_setting_that_reads_named_jobs_and_pushes_to_a_ci_ref_is_taken():
+    settings.check_text(
+        f'[projects.proj-a]\n{CHECK}ci = {{ remote = "origin", ref = "ci/{{branch}}", '
+        'local = "none", jobs = ["gh", "run", "view", "{run}", "--json", "jobs"], '
+        f'workflows = [{{ path = "{FLOW}", jobs = [\n  "linux",\n  "web (ubuntu-latest)"] }},'
+        f'\n  "{OTHER}"] }}\n')
 
 
 def test_a_ci_with_the_defaults_is_read_with_gh():
@@ -180,6 +629,7 @@ class Stub:
         self.script.write_text(STUB, encoding="utf-8")
         self.ids({FLOW: 11})
         self.runs([])
+        self.jobs([])
 
     def argv(self, kind: str, *more: str) -> list[str]:
         return [PY, str(self.script), str(self.stub_dir), kind, *more]
@@ -189,6 +639,9 @@ class Stub:
 
     def runs(self, found: list) -> None:
         self._write("status", found)
+
+    def jobs(self, found: list) -> None:
+        self._write("jobs", found)
 
     def _write(self, kind: str, data) -> None:
         (self.stub_dir / f"{kind}.json").write_text(json.dumps(data), encoding="utf-8")
@@ -212,19 +665,29 @@ def setup(repo, stub, write_config, tmp_path, capsys):
     done: list = []
 
     def configure(local: str = "print('local ran')", *, remote: str | None = None,
-                  workflows=(FLOW,), status=None):
+                  workflows=(FLOW,), status=None, ref: str | None = None,
+                  full_ref: str | None = None, extra: str = ""):
         full = shlex.join([PY, "-c", "print('full ran')"])
         if local == ci.NONE:
             local_toml = '"none"'
         else:
             local_toml = f"{{ command = {json.dumps(shlex.join([PY, '-c', local]))} }}"
         status = stub.argv("status", "{tip}") if status is None else status
-        table = (f"workflows = {json.dumps(list(workflows))}, local = {local_toml}, "
-                 f"status = {json.dumps(status)}, ids = {json.dumps(stub.argv('ids'))}")
+        flows = ", ".join(
+            json.dumps(one) if isinstance(one, str)
+            else f"{{ path = {json.dumps(one[0])}, jobs = {json.dumps(list(one[1]))} }}"
+            for one in workflows)
+        table = (f"workflows = [{flows}], local = {local_toml}, "
+                 f"status = {json.dumps(status)}, ids = {json.dumps(stub.argv('ids'))}, "
+                 f"jobs = {json.dumps(stub.argv('jobs', '{run}'))}")
         if remote is not None:
             table += f", remote = {json.dumps(remote)}"
+        if ref is not None:
+            table += f", ref = {json.dumps(ref)}"
+        if full_ref is not None:
+            table += f", full_ref = {json.dumps(full_ref)}"
         write_config(f"[projects.proj-a]\ncheck = {{ command = {json.dumps(full)} }}\n"
-                     f"ci = {{ {table} }}\n")
+                     f"{extra}ci = {{ {table} }}\n")
         if done:
             return done[0]
         opening.open_round(ROUND, description="a placeholder round", by="planner",
@@ -419,6 +882,252 @@ def test_the_check_pushes_to_the_remote_first_and_the_pre_push_hook_runs(
     assert done.pushed == "origin"
     assert repo.git("--git-dir", str(bare), "rev-parse", "refs/heads/work") == tree.rev()
     assert (tmp_path / "hook-ran").read_text() == "pushed\n"
+
+
+def test_a_check_reads_the_jobs_named_and_records_each(setup, stub):
+    path, tree, _made = setup(ci.NONE, workflows=[(FLOW, ("linux", "web (ubuntu-latest)"))])
+    green_at(stub, tree.rev(), databaseId=77, conclusion="failure")
+    stub.jobs([job("linux"), job("web (ubuntu-latest)"),
+               job("browser (ui, chromium)", conclusion="failure")])
+
+    done = checking.check(ROUND, "B1", by="coder")
+
+    [read] = events(path, ci.READ)
+    assert done.passed and read["reading"] == ci.GREEN
+    assert read["jobs_argvs"] == [stub.argv("jobs", "77")]
+    assert [(one["name"], one["reading"]) for one in read["workflows"][0]["jobs"]] == [
+        ("linux", ci.GREEN), ("web (ubuntu-latest)", ci.GREEN)]
+    assert check_step(path).state == steps.DONE
+
+    setup(ci.NONE, workflows=[(FLOW, ("linux",))])
+    owes = check_step(path).owes[1]
+    assert f"for {FLOW} (jobs linux, web (ubuntu-latest))" in owes
+    assert f"named now are {FLOW} (jobs linux)" in owes
+    setup(ci.NONE, workflows=[FLOW])
+    assert "the workflows named now are" in check_step(path).owes[1]
+
+
+def test_with_no_run_at_the_tip_a_workflow_read_by_its_jobs_owes_ci_reading_absent(
+        setup, stub):
+    path, tree, _made = setup(ci.NONE, workflows=[(FLOW, ("linux", "web (ubuntu-latest)"))])
+    stub.runs([])
+
+    checking.check(ROUND, "B1", by="coder")
+
+    [read] = events(path, ci.READ)
+    assert [(one["name"], one["reading"]) for one in read["workflows"][0]["jobs"]] == [
+        ("linux", ci.ABSENT), ("web (ubuntu-latest)", ci.ABSENT)]
+    assert check_step(path).owes[1] == f"by CI: CI reads absent at {tree.rev()[:12]}"
+
+
+def test_a_failed_job_read_records_nothing(setup, stub):
+    path, tree, _made = setup(ci.NONE, workflows=[(FLOW, ("linux",))])
+    green_at(stub, tree.rev())
+    stub.jobs([{"name": "linux"}])
+    before = path.read_bytes()
+
+    with pytest.raises(Refused) as caught:
+        checking.check(ROUND, "B1", by="coder")
+
+    assert "printed a job with no status, conclusion" in str(caught.value)
+    assert path.read_bytes() == before
+
+
+def bare_remote(repo, tmp_path, hook: str = "") -> Path:
+    bare = tmp_path / "remote.git"
+    repo.git("init", "-q", "--bare", str(bare))
+    repo.git("remote", "add", "origin", str(bare))
+    if hook:
+        hooks = Path(repo.git("rev-parse", "--git-common-dir"))
+        hooks = (hooks if hooks.is_absolute() else repo.root / hooks) / "hooks"
+        hooks.mkdir(exist_ok=True)
+        (hooks / "pre-push").write_text(hook)
+        (hooks / "pre-push").chmod(0o755)
+    return bare
+
+
+def test_with_a_ref_the_tip_is_forced_to_ci_s_own_branch_and_recorded(
+        setup, stub, repo, tmp_path, capsys):
+    bare = bare_remote(repo, tmp_path,
+                       f"#!/bin/sh\ncat >> {tmp_path / 'hook-read'}\n")
+    path, tree, _made = setup(remote="origin", ref="ci/{branch}")
+    green_at(stub, tree.rev())
+
+    assert main(["check", ROUND, "B1"]) == 0
+
+    assert "pushed: origin ci/work, forced" in capsys.readouterr().out
+    assert repo.git("--git-dir", str(bare), "rev-parse", "refs/heads/ci/work") == tree.rev()
+    assert repo.git("--git-dir", str(bare), "branch", "--list", "work") == ""
+    [local] = events(path, "check.ran")
+    [read] = events(path, ci.READ)
+    assert local["pushed"] == read["pushed"] == {"remote": "origin", "ref": "ci/work"}
+
+    tree.git("commit", "-q", "--amend", "-m", "the work, reworded")
+    green_at(stub, tree.rev())
+    assert checking.check(ROUND, "B1", by="coder").ref == "ci/work"
+    assert repo.git("--git-dir", str(bare), "rev-parse", "refs/heads/ci/work") == tree.rev()
+    assert f"{tree.rev()} {tree.rev()} refs/heads/ci/work" in (tmp_path / "hook-read").read_text()
+
+
+def test_the_check_never_pushes_the_name_full_ref_gives(setup, stub, repo, tmp_path,
+                                                        capsys):
+    bare = bare_remote(repo, tmp_path,
+                       f"#!/bin/sh\ncat >> {tmp_path / 'hook-read'}\n")
+    path, tree, _made = setup(remote="origin", ref="ci/{branch}",
+                              full_ref="ci-full/{branch}")
+    green_at(stub, tree.rev())
+
+    assert main(["check", ROUND, "B1"]) == 0
+
+    assert "pushed: origin ci/work, forced" in capsys.readouterr().out
+    pushed = repo.git("--git-dir", str(bare), "for-each-ref", "--format=%(refname)")
+    assert pushed.split() == ["refs/heads/ci/work"]
+    assert "ci-full" not in (tmp_path / "hook-read").read_text()
+    [local] = events(path, "check.ran")
+    [read] = events(path, ci.READ)
+    assert local["pushed"] == read["pushed"] == {"remote": "origin", "ref": "ci/work"}
+
+
+#: A pre-push hook that, like a push guard, refuses a push with no ref lines, and keeps
+#: each line it reads.
+NEEDS_A_LINE = ("#!/bin/sh\nread line || {{ echo 'no ref lines' >&2; exit 1; }}\n"
+                "echo \"$line\" >> {}\n")
+
+
+def test_a_check_again_at_a_tip_the_ref_already_holds_pushes_nothing_and_reads_ci(
+        setup, stub, repo, tmp_path, capsys):
+    read = tmp_path / "hook-read"
+    bare = bare_remote(repo, tmp_path, NEEDS_A_LINE.format(read))
+    path, tree, _made = setup(remote="origin", ref="ci/{branch}")
+    green_at(stub, tree.rev())
+    assert main(["check", ROUND, "B1"]) == 0
+    capsys.readouterr()
+
+    assert main(["check", ROUND, "B1"]) == 0
+
+    said = capsys.readouterr().out
+    assert "pushed: nothing, origin ci/work is already at the tip" in said
+    assert len(read.read_text().splitlines()) == 1
+    assert repo.git("--git-dir", str(bare), "rev-parse", "refs/heads/ci/work") == tree.rev()
+    reads = events(path, ci.READ)
+    assert len(reads) == 2
+    assert reads[-1]["pushed"] == {"remote": "origin", "ref": "ci/work"}
+
+
+def test_a_ref_at_another_commit_is_pushed_again(setup, stub, repo, tmp_path):
+    read = tmp_path / "hook-read"
+    bare = bare_remote(repo, tmp_path, NEEDS_A_LINE.format(read))
+    _path, tree, _made = setup(remote="origin", ref="ci/{branch}")
+    repo.git("push", "-q", "--no-verify", "origin", "main:refs/heads/ci/work")
+    green_at(stub, tree.rev())
+
+    assert checking.check(ROUND, "B1", by="coder").already is False
+
+    assert repo.git("--git-dir", str(bare), "rev-parse", "refs/heads/ci/work") == tree.rev()
+    assert len(read.read_text().splitlines()) == 1
+
+
+def test_a_branch_ls_remote_lists_by_its_tail_alone_is_not_taken_for_the_ref(
+        setup, stub, repo, tmp_path):
+    bare = bare_remote(repo, tmp_path)
+    _path, tree, _made = setup(remote="origin", ref="ci/{branch}")
+    repo.git("push", "-q", "origin", f"{tree.rev()}:refs/heads/x/refs/heads/ci/work")
+    green_at(stub, tree.rev())
+
+    assert checking.check(ROUND, "B1", by="coder").already is False
+
+    assert repo.git("--git-dir", str(bare), "rev-parse", "refs/heads/ci/work") == tree.rev()
+
+
+def test_without_a_ref_a_branch_already_at_the_tip_is_not_pushed_again(
+        setup, stub, repo, tmp_path):
+    read = tmp_path / "hook-read"
+    bare_remote(repo, tmp_path, NEEDS_A_LINE.format(read))
+    _path, tree, _made = setup(remote="origin")
+    green_at(stub, tree.rev())
+    assert checking.check(ROUND, "B1", by="coder").already is False
+
+    assert checking.check(ROUND, "B1", by="coder").already is True
+
+    assert len(read.read_text().splitlines()) == 1
+
+
+def test_a_push_url_apart_from_the_fetch_url_is_pushed_though_the_fetch_url_is_at_the_tip(
+        setup, stub, repo, tmp_path):
+    bare_remote(repo, tmp_path)
+    _path, tree, _made = setup(remote="origin", ref="ci/{branch}")
+    repo.git("push", "-q", "--no-verify", "origin", f"{tree.rev()}:refs/heads/ci/work")
+    pushed_to = tmp_path / "push-only.git"
+    repo.git("init", "-q", "--bare", str(pushed_to))
+    repo.git("remote", "set-url", "--push", "origin", str(pushed_to))
+    green_at(stub, tree.rev())
+
+    assert checking.check(ROUND, "B1", by="coder").already is False
+
+    assert repo.git("--git-dir", str(pushed_to), "rev-parse", "refs/heads/ci/work") == tree.rev()
+
+
+def test_a_push_is_skipped_only_when_every_push_url_is_at_the_tip(
+        setup, stub, repo, tmp_path):
+    read = tmp_path / "hook-read"
+    bare = bare_remote(repo, tmp_path, f"#!/bin/sh\ncat >> {read}\n")
+    _path, tree, _made = setup(remote="origin", ref="ci/{branch}")
+    second = tmp_path / "second.git"
+    repo.git("init", "-q", "--bare", str(second))
+    repo.git("remote", "set-url", "--add", "--push", "origin", str(bare))
+    repo.git("remote", "set-url", "--add", "--push", "origin", str(second))
+    repo.git("push", "-q", "--no-verify", str(bare), f"{tree.rev()}:refs/heads/ci/work")
+    green_at(stub, tree.rev())
+
+    assert checking.check(ROUND, "B1", by="coder").already is False
+    assert repo.git("--git-dir", str(second), "rev-parse", "refs/heads/ci/work") == tree.rev()
+    assert len(read.read_text().splitlines()) == 1
+
+    assert checking.check(ROUND, "B1", by="coder").already is True
+    assert len(read.read_text().splitlines()) == 1
+
+
+def test_without_a_ref_the_push_goes_to_the_branch_name_and_records_no_ref(
+        setup, stub, repo, tmp_path):
+    bare = bare_remote(repo, tmp_path)
+    path, tree, _made = setup(remote="origin")
+    green_at(stub, tree.rev())
+
+    assert checking.check(ROUND, "B1", by="coder").ref is None
+
+    assert repo.git("--git-dir", str(bare), "rev-parse", "refs/heads/work") == tree.rev()
+    assert all("pushed" not in one for one in events(path, ci.READ))
+
+
+def test_a_push_to_ci_s_ref_a_guard_refuses_records_nothing_and_names_the_way_on(
+        setup, stub, repo, tmp_path):
+    bare_remote(repo, tmp_path, "#!/bin/sh\necho 'a secret in abc123' >&2\nexit 1\n")
+    path, tree, _made = setup(remote="origin", ref="ci/{branch}")
+    green_at(stub, tree.rev())
+    before = path.read_bytes()
+
+    with pytest.raises(Refused) as caught:
+        checking.check(ROUND, "B1", by="coder")
+
+    said = str(caught.value)
+    assert "a secret in abc123" in said and "was refused, so nothing is recorded" in said
+    assert "give this text to your lead" in said and "--no-verify" in said
+    assert path.read_bytes() == before
+
+
+def test_a_build_on_the_target_is_refused_before_any_push(setup, stub, repo, tmp_path):
+    bare = bare_remote(repo, tmp_path)
+    path, tree, _made = setup(remote="origin", ref="ci/{branch}")
+    setup(remote="origin", ref="ci/{branch}", extra='into = "work"\n')
+    green_at(stub, tree.rev())
+    before = path.read_bytes()
+
+    with pytest.raises(Refused) as caught:
+        checking.check(ROUND, "B1", by="coder")
+
+    assert "ci/work is the lead's to push" in str(caught.value)
+    assert repo.git("--git-dir", str(bare), "for-each-ref") == ""
+    assert path.read_bytes() == before
 
 
 def test_a_refused_push_records_nothing(setup, stub, repo, tmp_path):

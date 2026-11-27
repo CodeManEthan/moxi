@@ -64,8 +64,10 @@ project key; see [Projects](#projects).
 
 Exit codes: 0 done; 1 a git or config failure, or `refresh` found a problem; 2 a usage
 error, such as an unknown piece or a path that isn't a git work tree; 3 refused: a
-declaration repo refuses, git older than 2.39, or a shim that can't be placed. A refused
-command writes nothing.
+declaration repo refuses, git older than 2.39, or a shim that can't be placed; 75 another
+command is changing the same repo's hooks and didn't finish within 10 seconds (each holds
+`moxi-repo/hooks.lock` in the repo's common git dir while it writes). A refused command
+writes nothing.
 
 ### Where things live
 
@@ -254,8 +256,9 @@ only what its prepare step judged.
   key, is a trailer stranded in the body. Every trailer has a value. A key on the repo's
   refused list is refused.
 - **No tags.** The subject and body, without the block's trailers, comment lines and
-  anything below the scissors line, are matched against the repo's tag patterns. With no
-  pattern there is no tag check. A comment line is any line that starts with the repo's
+  anything below the scissors line, are matched against the repo's tag patterns; with
+  `tag-check-trailers` on, the block's trailers are matched too. With no pattern there is
+  no tag check. A comment line is any line that starts with the repo's
   comment prefix, whatever git's cleanup mode: a line that starts with `#` is not checked
   even under `git commit -m` or `--cleanup=verbatim`, where git keeps it in the message, and
   with `core.commentChar=auto` the prefix is taken as `#`.
@@ -264,19 +267,26 @@ only what its prepare step judged.
 repo: commit-msg refused by repo/commit-rules: no tags: line 3 has "TAG-12"; say it in plain words
 ```
 
-Its three settings live in each repo's git config, and only a command that names the
-repo changes them. Each takes any number of values:
+Its settings live in each repo's git config, and only a command that names the repo
+changes them. The first three take any number of values:
 
 - `refused-trailer`: a trailer key the repo refuses, matched ignoring case.
 - `tag-pattern`: a regular expression a tag matches.
 - `rule`: one of the repo's own rules for a committer, free text. The piece checks none
   of them; `moxi repo rules` prints them.
+- `tag-check-trailers`: one value, `true` or `false` as git spells a bool (`yes`, `on`,
+  `1`, `no`, `off`, `0`). When true, the tag patterns are matched against every line of
+  the trailer block as well, continuation lines included, so a trailer such as
+  `Note: see TAG-12` is refused. Unset, it is false and the trailers are not read for
+  tags. `add` refuses any other value; one written into git config by hand reads as true
+  and refuses every commit, naming the fix.
 
 ```sh
 moxi repo git-hooks add ~/src/app repo/commit-rules \
     --set refused-trailer=Signed-off-by --set 'tag-pattern=\bTAG-[0-9]+\b' \
     --set 'rule=say what changed and why in plain words'
 moxi repo git-hooks add ~/src/app repo/commit-rules --set tag-pattern=   # no tag check
+moxi repo git-hooks add ~/src/app repo/commit-rules --set tag-check-trailers=true
 ```
 
 Two config keys turn it on more widely:
@@ -308,7 +318,7 @@ at PATH, or in the one you are in. It reads the two pieces above from the repo's
 config and always exits 0 on a repo:
 
 ```text
-commit rules for /home/alice/src/app
+commit rules for /home/you/src/app
 - trailers this repo refuses: Round, Reconciles
 - no text matching: \bTAG-[0-9]+\b
 - say what changed and why in plain words
@@ -317,7 +327,8 @@ Commit-Check: 3fa1c2d4e5b6
 
 - The heading names the work tree PATH is in, a linked work tree's own top.
 - Where `repo/commit-rules` is registered: the trailer keys it refuses on one line, a line
-  for each tag pattern, then each `rule` value as written. A kind with no value prints no
+  for each tag pattern (`- no text matching, trailers included:` where
+  `tag-check-trailers` is on), then each `rule` value as written. A kind with no value prints no
   line. Where the piece is disabled its lines still print, under one line saying so:
   `repo/commit-rules is disabled in this repo: nothing checks a commit against the lines
   below`.
@@ -368,8 +379,13 @@ git commit -m 'notes: add today' -m 'Commit-Check: 3fa1c2d4e5b6'
   the work tree to run it in:
 
 ```text
-repo: commit-msg refused by repo/commit-proof: commit proof: line 3 doesn't match the tree being committed in /home/alice/src/app: the index changed after the line was printed, or the line is another repo's; stage first, run: moxi repo rules /home/alice/src/app, and commit with the line it prints
+repo: commit-msg refused by repo/commit-proof: commit proof: line 3 doesn't match the tree being committed in /home/you/src/app: the index changed after the line was printed, or the line is another repo's; stage first, run: moxi repo rules /home/you/src/app, and commit with the line it prints
 ```
+
+- **The line once read** is dropped: a message the piece passes loses the `Commit-Check`
+  lines it read, with any line continuing one, and the commit is made without them. On a
+  clean merge only the lines holding that merge's own value go. A refused message is
+  left as it was written, and so is a commit repo's committer makes.
 
 The piece checks the tree that will land. Under `git commit PATH` and `git commit -a` git
 commits a temporary index, so the line for the work tree's whole index doesn't match when
@@ -506,8 +522,8 @@ when its condition ends; `moxi doctor --clear repo KEY` removes one by hand.
 Running `moxi install repo` again is how you upgrade repo, and each run runs repo's
 setup: `refresh` over every indexed repo, so an install that moved the
 environment rewrites every hook entry, shim and launcher to name the new interpreter. The
-doctor flags repo when its setup last ran at another version, with `moxi install repo` as
-the fix. One repo's problem, such as a repo that no longer exists, is printed with its
+doctor flags repo when its setup last ran at another version, with `moxi install repo
+--setup-only` as the fix: it runs repo's setup again without installing anything. One repo's problem, such as a repo that no longer exists, is printed with its
 fix and stays as a doctor row; the install still finishes. The setup fails only when it
 can't run at all: no git 2.39 or later while repos are indexed, or repo's config or its
 index can't be read.
@@ -557,12 +573,52 @@ whether to remove repo's index and its ledger of records.
 
 ## The git hooks page
 
-With the `ui` extra, the browser UI shell shows a git hooks page: for each indexed repo,
-its problems, each git event with its pieces in the order they run, the existing git hook
-and the chain line's state, each committer spec's last pass, last commit and pushes, and
-the doctor records repo has open. The page reads what `moxi repo git-hooks list --json`
-and `moxi repo specs --json` print, and changes nothing: each action is a `moxi repo`
-command to copy and run in a terminal.
+With the `ui` extra, the browser UI shell shows a git hooks page in three parts. `Hooks`
+says in one line whether every repo runs its hooks, and lists what needs you: a piece
+with no module left, a hook entry gone, an auto-commit that keeps failing, a chain line
+to add, an open record. Each says where, and how to fix it, with the command to copy
+where a command fixes it. `Repos` has a row per repo, by its project's name with the
+projects module installed and by its folder without it. A row opens in place: each git
+event with its pieces in the order they run, today's records, the auto-commit's last
+pass, commit and pushes, the repo's rules, git's version and mode, and its commands.
+`Pieces` lists every piece the installed modules offer, where each is in use, and what
+happens when one breaks. The page reads the same facts as `moxi repo git-hooks list
+--json` and `moxi repo specs --json`.
+
+The page can do three things itself: add pieces to a repo (or add the repo alone to the
+list), turn a registered piece on, and refresh a repo, each only where it would change
+something. Each first reads what it would write, the same plan `moxi repo git-hooks
+add`, `enable` and `refresh` make, and draws every key, hook file and index entry of it,
+with the old value of any key it puts back. What you press sends that plan's digest, and
+the verb writes only if the plan it makes again, under the repo's lock, has the same one;
+otherwise it writes nothing and shows the new plan. A press sent twice writes nothing the second time. Before writing, the page
+checks with ui that it would write where your terminal does, as every page that writes
+does. The page doesn't disable, remove or change a setting; those are commands to copy
+and run in a terminal.
+
+Who can press them: anyone holding the page server's token, as with every page act. Any
+process running as you can already run `moxi repo git-hooks add`, so the page reaches no
+repo that process couldn't.
+
+In a copy of Moxi (one whose environment sets `MOXI_ANCHOR_HOME`, such as a preview), the
+page changes no repo outside the copy's folder: a repo whose work tree, git folder or hooks
+folder lies outside it is refused, and the page only reads it. A `moxi repo` command typed
+in the copy's terminal acts as typed.
+
+**On the Projects page.** With projects' page in the shell too, repo places a
+`project-facts` component on the Projects page. A project whose repo has a broken git
+hook says so on its closed row, heavy: `a git hook broke at <time>`, at the newest
+breakage's time. Broken means a failing check of the repo, a piece whose run broke, a push
+that failed, or an auto-commit pass that ended in an error. A refusal is not breakage: a
+piece or hook that refused a commit did its job. An opened project gets a `Git hooks`
+row. For each repo it says what broke first, then what else needs saying (a refused
+auto-commit, a warning), then the repo's pieces in run order by this page's names, with
+`<piece> is switched off here` for each one switched off. With two or more repos each
+line starts with the repo's folder, and past six lines the sixth ends `<n> more`. The
+row's `Git hooks` link opens this page at `project/<key>`, with the project's first repo
+open. The component reads only `/api/repos`, when it is placed, every 60 seconds while
+the tab is visible, and once when the tab is shown again. A read that fails, or an answer
+that isn't `up`, leaves out everything of repo's until the next good read.
 
 ## Install
 
@@ -593,4 +649,4 @@ The `ui` extra (`moxi-ui`, the browser UI shell) adds the git hooks page; see
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-repo-v0.1.2/packages/repo/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-repo-v0.1.3/packages/repo/LICENSE).

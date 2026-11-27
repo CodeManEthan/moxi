@@ -1028,14 +1028,19 @@ def test_a_stray_warns_with_both_commands(d, monkeypatch):
     assert row.fix == "moxi install demo, then: uv tool uninstall moxi-demo"
 
 
+#: A `SETUP` that does nothing, for a module whose setup version the doctor reads.
+SETUP = {"setup.py": "def run():\n    return None\n"}
+WITH_SETUP = dict(settings=None, files_=SETUP, SETUP="'moxi_demo.setup:run'")
+
+
 @pytest.mark.parametrize("held", [{"demo": "0.0.9"}, {"demo": {"version": "0.0.9"}}])
 def test_a_setup_version_that_differs_warns(d, held):
-    d.module(settings=None)
+    d.module(**WITH_SETUP)
     path = moxi.paths.core().state_dir() / "setup.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(held))
     row = d.rows("demo")[("demo", "setup version")]
-    assert (row.state, row.fix) == ("warn", "moxi install demo")
+    assert (row.state, row.fix) == ("warn", "moxi install demo --setup-only")
     path.write_text(json.dumps({"demo": "0.1.0"}))
     assert ("demo", "setup version") not in d.rows("demo")
 
@@ -1043,7 +1048,7 @@ def test_a_setup_version_that_differs_warns(d, held):
 def test_the_doctor_reads_the_setup_version_the_settle_step_writes(d, monkeypatch):
     from moxi import _settle
 
-    d.module(settings=None)
+    d.module(**WITH_SETUP)
     _settle.record_setup("demo", "0.0.9")
     assert d.rows("demo")[("demo", "setup version")].state == "warn"
     moved = d.tmp / "elsewhere" / "setup.json"
@@ -1052,6 +1057,27 @@ def test_the_doctor_reads_the_setup_version_the_settle_step_writes(d, monkeypatc
     assert ("demo", "setup version") not in d.rows("demo")
     _settle.record_setup("demo", "0.0.8")
     assert "0.0.8" in d.rows("demo")[("demo", "setup version")].detail
+
+
+def test_the_setup_only_fix_quiets_the_setup_version_row(d, capsys):
+    """The row's fix, run as it says, records the installed version, and the row goes."""
+    from moxi import _settle
+
+    d.module(**WITH_SETUP)
+    _settle.record_setup("demo", "0.0.9")
+    assert d.rows("demo")[("demo", "setup version")].fix == _settle.setup_command("demo")
+    assert _settle.setup_only("demo") == 0, capsys.readouterr()
+    assert ("demo", "setup version") not in d.rows("demo")
+
+
+def test_a_module_that_declares_no_setup_has_no_setup_version_row(d):
+    """Its setup can't be run again, so a version an earlier install recorded for it
+    never warns."""
+    from moxi import _settle
+
+    d.module(settings=None)
+    _settle.record_setup("demo", "0.0.9")
+    assert ("demo", "setup version") not in d.rows("demo")
 
 
 def test_records_are_fail_rows_until_cleared(d):
@@ -1351,7 +1377,9 @@ def test_the_process_read_counts_a_real_child():
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         got = _run.process_measure(child.pid)
-        assert got.memory > 0 and got.fds >= 0 and got.cpu >= 0
+        opened = got.handles if _run._WINDOWS else got.fds
+        assert got.memory > 0 and opened >= 0 and got.cpu >= 0
+        assert (got.fds is None, got.handles is None) == (_run._WINDOWS, not _run._WINDOWS)
         assert got.started == pytest.approx(time.time(), abs=60)
     finally:
         child.kill()
@@ -1376,6 +1404,74 @@ def test_costs_rows_against_budgets_and_the_samples_kept(d, monkeypatch):
     assert [(s["unit"], s["cpu_s"]) for s in samples] == [("demo/relay", 18.0)]
     # Without --costs nothing is measured or kept.
     assert not any(name.startswith("cost") for _, name in d.rows("demo"))
+
+
+class _FakeProcess:
+    """A psutil process as `process_measure` reads it, with one child: each has 50 open
+    fds, or 116 open handles where psutil counts handles."""
+
+    def __init__(self, pid):
+        self.pid = pid
+
+    def children(self, *, recursive):
+        return [_FakeProcess(self.pid + 1)] if self.pid == 50 else []
+
+    def create_time(self):
+        return 1000.0
+
+    def oneshot(self):
+        import contextlib
+
+        return contextlib.nullcontext()
+
+    def cpu_times(self):
+        return types.SimpleNamespace(user=1.0, system=0.5)
+
+    def memory_info(self):
+        return types.SimpleNamespace(rss=1024)
+
+    def memory_full_info(self):
+        return types.SimpleNamespace(swap=0)
+
+    def num_fds(self):
+        return 50
+
+    def num_handles(self):
+        return 116
+
+
+@pytest.mark.parametrize(("windows", "fds", "handles"), [(True, None, 232), (False, 100, None)])
+def test_a_windows_measure_has_handles_and_no_fds(monkeypatch, windows, fds, handles):
+    import psutil
+
+    monkeypatch.setattr(psutil, "Process", _FakeProcess)
+    monkeypatch.setattr(_run, "_WINDOWS", windows)
+    got = _run.process_measure(50)
+    assert (got.fds, got.handles) == (fds, handles)
+    assert (got.cpu, got.memory, got.started) == (3.0, 2048, 1000.0)
+
+
+def _costs_with(d, monkeypatch, got):
+    d.installed(DAEMONS=DAEMON, BUDGETS="{'fds': 64}")
+    monkeypatch.setattr(_run, "floor_ms", lambda: 12.5)
+    monkeypatch.setattr(_run, "measure", lambda state: got)
+    return d.rows("demo", costs=True)
+
+
+def test_open_handles_far_over_the_fds_budget_read_as_handles_and_never_warn(d, monkeypatch):
+    got = _costs_with(d, monkeypatch, _run.Measure(1.0, 1024, None, time.time() - 3600,
+                                                   handles=232))
+    handles = got[("demo", "cost handles")]
+    assert (handles.state, handles.detail) == ("ok", "232 open handles")
+    assert ("demo", "cost fds") not in got
+    assert [row.name for row in got.values() if "fds" in row.detail] == []
+
+
+def test_open_fds_over_the_fds_budget_still_warn(d, monkeypatch):
+    got = _costs_with(d, monkeypatch, _run.Measure(1.0, 1024, 232, time.time() - 3600))
+    fds = got[("demo", "cost fds")]
+    assert (fds.state, fds.detail) == ("warn", "232 open files, over its budget 64")
+    assert ("demo", "cost handles") not in got
 
 
 def test_floor_ms_is_measured_once(monkeypatch):

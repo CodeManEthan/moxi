@@ -4,8 +4,10 @@ a person would, in a browser, through a real shell that starts cache's real page
 1. Is my session still warm, and until when?
 2. What goes cold next?
 3. How many are warm and how many cold?
-4. What does going cold cost? Nothing on the page says.
-5. Is anything keeping a session warm? Nothing on the page says.
+4. What does going cold cost? Nothing on the page says here: no launch runs these
+   sessions and usage holds no index of them; the page's reads of launcher and usage
+   are walked in test_browser_others.py.
+5. Is anything keeping a session warm? Nothing on the page says here, for the same reason.
 6. Can I trust these readings?
 
 Each walk starts at the page's own address and reads only what the page shows. Each runs
@@ -44,7 +46,7 @@ from playwright.sync_api import expect
 import page_kit
 from page_kit import put, record
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(300),
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(300, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="cache runs on Linux only")]
 
@@ -71,7 +73,7 @@ CACHE_LINE = re.compile(r"^A session shows here from its first request")
 NAMES_FAILED = "Moxi couldn't read these sessions' names"
 READ_TAIL = "not rewritten since; this reading may be old"
 
-#: Words of pieces no fact of this page carries: a cost, and what keeps a session warm.
+#: Words of pieces no fact these walks write carries: a cost, and what keeps a session warm.
 LEFT_OUT = re.compile(r"\$|re-read|keep warm|kept warm|keep-alive|\bslot\b|\bproject\b", re.I)
 
 #: The Sessions page's rule for a row's name, in that page's own source.
@@ -283,16 +285,19 @@ def named_by_rule(panel, names: dict[str, tuple[str, str | None]]) -> None:
 
 
 @pytest.fixture
-def on_both(installs, ui_contexts, moment):
+def on_both(installs, ui_contexts, moment, ui_days):
     """`on_both(walk, *, still=True, **context_args)` runs `walk(page, shell)` on the
     small install and on the full one, each in a context of its own. Unless `still` is
     false, the context's browser clock stands still at `moment` (its timers still run),
     so the page's clock reads `moment` at every step and each time it shows, a countdown
-    among them, is the same on both installs however long a step takes. A walk returns
+    among them, is the same on both installs however long a step takes. The page words a
+    day against its server's date, which the `clocks` topic brings and no route stub can
+    pin, so the two walks start clear of midnight and run on one date. A walk returns
     what the page showed at each of its steps; the two must be the same, hold no element
     that is not cache's page or the row, no session's id and no word of a cost or of
     keeping a session warm. Returns what was shown."""
     def run(walk, *, still: bool = True, **context_args) -> list:
+        ui_days.wait_out_midnight()
         seen = {}
         for name, shell in installs.items():
             context = ui_contexts(shell, **context_args)

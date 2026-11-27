@@ -9,10 +9,25 @@ Other modules call it to put input into a session (a new turn, a delivery held u
 running turn ends, a steer into the running turn, `/clear`, `/compact` and `/exit`,
 optionally stopping the session's background shells) and to take session events out: the
 session ready, a turn started, steered or ended, naming each delivery it took by the
-caller's `ref`, and the session gone. A caller can also read the session's subagents,
-teammates and Codex background terminals; the list says `complete` false when turns could
-not read it whole. A holder can be asked at each Stop before the turn ends, and a
-registered module can add context at a session's start or at a prompt.
+caller's `ref`, and the session gone. A delivery can name the module that asked and the
+names its text speaks for, and its end carries the turn's final text. A caller can also
+read the session's subagents, teammates and Codex background terminals; the list says
+`complete` false when turns could not read it whole. A holder can be asked at each Stop
+before the turn ends, and a registered module can add context at a session's start or at
+a prompt. A prompt says whether the person typed it, which delivery it is when turns
+handed it in, and whether it opens a turn or joins one already running.
+
+A caller can also fork a Claude Code session's main loop: `fork` starts an agent that
+holds the conversation so far and runs a task beside the main loop's turns, and
+`fork_continue` gives that agent its next round once it has answered. Each round is a
+delivery whose end carries the round's answer; Claude Code tells the main loop of each
+answer itself, and turns adds nothing to that. The caller sets how long each round may
+run before it reads lost (`round_timeout_s`), 120 s when it sets none. The fork's tool
+calls are judged by the guards like any agent's, and get no after-tool ask. A delivery or
+fork asked with `keep` has its end kept in turns' state folder until the caller acks its
+`ref`: a later wait reads the same end, even after the session's endpoint has ended, and
+turns removes none by age. Each kept delivery needs a `ref` of its own: turns refuses a
+`keep` under a `ref` whose kept end is not acked yet.
 
 Each session turns can reach has an endpoint with a Unix socket and a ledger of the
 session's turns (a small process of its own for a Claude Code session, and part of the
@@ -22,12 +37,14 @@ under the runtime directory is too long for a Unix socket (a long `MOXI_HOME`, s
 listens at a short hashed path instead. Claude Code sessions are reached through two
 Claude Code plugins that ship inside the package; Codex sessions run under a host turns
 launches, in its caller or as a process of its own (the internal entry
-`moxi-turns-codex-host`, installed with the `codex` extra); OpenCode sessions run under a
-host that is experimental: no real run has confirmed it yet.
+`moxi-turns-codex-host`, installed with the `codex` extra), which starts a thread, resumes
+one (`--resume THREAD_ID`) or forks one (`--fork THREAD_ID`: a new thread holding a copy
+of its conversation, live or not); OpenCode sessions run under a host that is
+experimental: no real run has confirmed it yet.
 
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
-[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.4/packages/turns/contracts/socket-protocol.md).
+[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.9/packages/turns/contracts/socket-protocol.md).
 
 ## Install
 
@@ -74,16 +91,72 @@ its switch, for example `moxi config set turns guards.removal true`:
 - **Question mode** (`turns.question-mode`, switch `guards.question_mode`): lets Claude
   Code's `AskUserQuestion` run only in a turn where you typed something that mentions a
   question, and never from a subagent. A prompt that asks to go through open questions
-  gets a one-line reminder of this.
+  gets a one-line reminder of this. Until the session's endpoint has sent its guards,
+  Claude Code's runner can't tell whether question mode is on, so it refuses every
+  `AskUserQuestion` call and tells the agent to ask in prose.
+
+Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
+among them. Only the runner's own calls skip the guards, and a call counts as the runner's
+only when it comes from turns' plugin and carries no agent id. The runner holds a fork's
+agent id from the fork's start until the fork's own turn ends for its open round; a
+`/clear`, a compaction or a resume lets go of nothing. A round that runs past its bound
+reads lost at once, but the fork may still be running, so its id stays held until that
+turn ends, and a `fork_continue` for it is refused meanwhile. While the runner holds the
+id, that fork's calls get no after-tool ask. A call from an agent id the runner does not
+hold is judged and asked after as any agent's.
 
 Other modules ship guards too (sessions' `sessions.transcript-read`, usage's
 `usage.ceiling`), and a guard can also be a file of your own. `guards.run` lists the
-guards that run beyond the switches: guard ids or paths to guard files.
+guards that run beyond the switches: guard ids or paths to guard files. A module's guard
+can also name the sessions it runs in, by a function of the session's environment that
+turns asks once, when the session starts; it then runs in those sessions with no switch
+and no entry on `guards.run`. `moxi doctor turns` asks that function in its own
+environment, so a guard on only in certain sessions reads off there.
+
+A guard's judge that needs to know where a call writes reads it with
+`touched_files(call)`: one `TouchedFile(path, kind, text)` per file the call touches, in
+its order. Claude Code's `Write` and `Edit` and OpenCode's `write` and `edit` give one
+`write` entry; a Codex `apply_patch` gives one per section, `add`, `update` or `delete`,
+and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the
+call names it, not joined with its working directory, and any other call gives none.
+
+A judge that reads a shell command reads it with `read_shell(text, dialect="sh")`
+(`"powershell"` and `"cmd"` too), which gives its commands, words, redirects and
+substitutions as the shell would read them and runs nothing (a word's `fields` are the
+words bash splits an unquoted `${x:-default}` into), with `command_word_index`
+for the word that names what a command runs (past a wrapper's options, short or long, and
+in PowerShell past an assignment's `$x =`) and `shell_scripts` for the text it hands
+another shell. What needs evaluating to know what runs (a variable, `eval`, `printf`'s
+escapes, a script file) is not read; each guard decides that itself.
 
 A guard runs at the call step, before a tool call runs, unless it says `step = "ask"`:
 then it runs when Claude Code is about to ask you to approve a call, and it can refuse
 that ask (Claude Code denies the call and the agent reads why) but never approve one.
 Only Claude Code has an ask step.
+
+Each time a Claude Code session's endpoint hands its runner the guard table, it records
+which guards the table held in `guards-seen.json` under turns' state directory: whether
+the removal guard was in it, whether the no-nested-agents guard was, and whether any guard
+runs at the ask step. The record holds no guard's text, and the last session to load a
+table writes it, except while turns' config doesn't read: that table is empty for want of
+the list, so the record before it stands. A launch names its path to the runner in `MOXI_TURNS_GUARDS_SEEN`; a
+user-scope install finds it through `guards_seen` in the plugin's `endpoint.json`, which
+`moxi install turns` writes.
+
+Until the endpoint has sent a session its first table, Claude Code's runner can't ask any
+guard, so it refuses at once what those guards could have refused, and says the guard table
+didn't load and what to do:
+
+- a subagent's `Agent` or `Task` call, when the record says the no-nested-agents guard was on;
+- a shell command with an `rm` or `rmdir` word (the removal guard's pre-filter), when the
+  record says the removal guard was on;
+- a permission prompt in a bypass session (other than entering or leaving plan mode), when
+  the record says an ask-step guard was on: nobody is there to answer it.
+
+With no usable record (none yet, or one it can't read) it refuses all three. Question
+mode's refusal of `AskUserQuestion` before a table holds whatever the record says. Once a
+table has come, even an empty one, only the table decides, and a headless session is
+refused none of this.
 
 ## Settings
 
@@ -98,16 +171,18 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
 - `stop_handler.wait_ms`: how long a Stop waits for the session's stop handler, in
   milliseconds. Default 2000.
 - `listen.wait_ms`: how long an event waits for the registered listeners, in
-  milliseconds. Default 2000.
+  milliseconds. Default 2000. A module's prompt listener can ask for a longer wait on a
+  prompt in the sessions it serves; that session's prompt then waits the longer bound,
+  on Claude Code and Codex alike.
 - `start.order`: what adds context when a session starts, resumes, is cleared or is
   compacted, in order: module names, file paths and run entries. A module not installed
   is skipped. A run entry, `run:<path>`, runs that program at each start, with the
   start's source as its argument and the session's facts as JSON on stdin; what it prints
   on exit 0 is added. It has the listeners' `listen.wait_ms` to finish and is then
   killed, so a program with longer work starts it in a session of its own and exits.
-  Default `["launcher", "comms", "notes"]`; setting it replaces the whole list. Add
-  `turns` to the list to give each session its own id at every start, resume, clear and
-  compaction.
+  Default `["launcher", "comms", "notes", "memory"]`; setting it replaces the whole list.
+  Add `turns` to the list to give each session its own id at every start, resume, clear
+  and compaction.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
   harness's own ceiling. Default 0.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
@@ -118,28 +193,123 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   Default 3000.
 - `after_tool.wait_ms`: how long the after-tool listeners may take on one tool call,
   together, in milliseconds. Default 300.
-- `question_mode.origins`: the prompt origins question mode counts as yours. Default
-  `["composer"]`, a prompt typed at this terminal.
+- `prompt.own_origins`: the prompt origins that count as yours, which question mode and
+  every prompt listener read (a `prompt` event's `own`). Default `["composer", "bridge"]`:
+  `composer` is a prompt typed at this terminal, `bridge` one sent from the Claude apps
+  through Remote Control. On Codex a prompt typed in the window is `composer`, except
+  while a delivery the host handed in is still out and the prompt's text matches none:
+  then it carries no origin.
 - `question_mode.prose_words`: words that ask for prose: a prompt holding one gets no
-  question-mode reminder. Default `["prose"]`.
+  question-mode reminder. Default `["prose", "pros"]`.
 
 `hold.wait_ms` is retired: a file that still sets it is told to set
-`stop_handler.wait_ms` instead.
+`stop_handler.wait_ms` instead. `question_mode.origins` is renamed: a file that still sets
+it is told to set `prompt.own_origins` instead.
 
 ## The panel
 
 With the `ui` extra (`moxi-ui`), turns has a panel in the browser UI shell at `/m/turns/`:
-the live list of every running session turns can reach. Each row shows the session's
-harness, the start of its session id, its working directory, when it started, its turn
-number and whether a turn is open, how many agents are busy, a draft in the prompt box,
-its last ready and its versions; a reading taken while the turn moved is marked stale. A
-session's trouble, and any session turns can't watch or read, are said on its row, and
-its agents are listed under it with their state and whether it is final. The list follows
-the sessions as they start, turn and end, through the shell's push channel.
+the live list of every running session turns can reach. It only reads: nothing on it puts
+input into a session or acts on one. Its page server finds sessions by rescanning turns'
+runtime directory every 2 s and holds one watch per session; turns adds no daemon for it.
+With `moxi-sessions` installed, the Sessions page shows each running session's state from
+this list, and `Live sessions` leaves the shell's band of pages; `/m/turns/` still opens
+the panel.
 
-The panel only reads: nothing on it puts input into a session or acts on one. Its page
-server finds sessions by rescanning turns' runtime directory every 2 s and holds one watch
-per session; turns adds no daemon for it.
+- **Groups and order.** A session is in the first group that holds: `problem` (its link to
+  Moxi has trouble, or Moxi can't read its live state), `idle` (read, no turn open) or
+  `working` (read, a turn open). The labels are `1 problem` or `<n> problems`, `<n> idle`
+  and `<n> working`; a group with no row isn't drawn. Within a group the latest change
+  comes first. A session with no first read yet isn't drawn until it has one.
+- **A row.** Line one is the session's name, a dim `where`, and at the right when it
+  came into its state (`since 09:40`, with a day word when it isn't today); a problem
+  row says its state there too (`idle since 09:40`). An idle session's time is when its
+  last turn ended, as its endpoint keeps it, so a session found already idle has one too.
+  The name is the one typed for the session in Claude Code (`--name` at start, or
+  `/rename`), else the working directory's last segment and when the session started
+  (`parser · started today 08:20`); a session with no directory is `Claude Code session`
+  or its harness's name. Line two is what is busy: `1 subagent busy` and `1 teammate
+  busy` with the entry's description, `<n> shells running`, `draft not sent` for a Claude
+  Code session with text in its prompt box. A problem row says its lead and reason
+  instead (`Its link to Moxi has trouble`, `Moxi can't read its live state`, then why,
+  such as `the session did not answer in time`). A row with nothing to say is one line.
+- **The opened row.** `Open` opens one row at a time and writes `session/<key>` to the
+  address, so a link opens that row and Back leaves the page; the address survives a
+  `/clear`. The opened row adds a line each for `Now` (`working on turn 4 since 09:40`),
+  `Agents` (each subagent, teammate and shell with its state, busy ones in the text
+  colour, and `not known` when the list could not be read whole), `Prompt box` (`draft
+  not sent`, `empty`, or `not known` when the box could not be read), `Session` (harness, start, working directory) and `Details`
+  (process id, ready time and source, turns' version and the runner's), and `Copy id`,
+  which copies the session id.
+- **The reach line.** Under the list, one dim line says which sessions show here and
+  which don't, from what turns finds: an interactive Claude Code session shows from its
+  start once its plugins are installed, a Claude Code session started by hand before
+  `moxi install turns` can't show yet, and a Codex or OpenCode session shows only when
+  Moxi launched it in a terminal or a slot, a Codex one only with turns' Codex host
+  installed (the `codex` extra). With Claude Code missing it says to run
+  `moxi install turns` once it is installed. Where the line names the command it carries
+  `Copy`. `Settings › turns` sits at its right.
+- **Launcher's join.** With `moxi-launcher` installed, a session Moxi launched in a
+  terminal or a slot takes its launch's name (`kestrel-builder`) and its `where`
+  (`slot 2 · kestrel-web`), paired by session id. A launch with no session id, or an id
+  two rows share, names nothing.
+- **States.** A read still out after 400 ms shows `Reading…`. When the page server stops
+  answering, the first row says `Moxi can't read the live sessions` and what it answered,
+  with when the list was last read, and the last rows stay dim with no `Open`. A scan that
+  fails says `Moxi couldn't look for sessions` over the rows last read. With no session,
+  `No session is running.` and the reach line; with Claude Code missing and no launcher,
+  `No session can show here yet.` An address that names no listed session opens the list
+  with `That session isn't running now.` While a session's watch is down but its reads
+  answer, its row keeps its group and says `read every 30 s` on a dim line of its own:
+  the page server reads every session again within 30 s.
+- **Reading.** The list follows the shell's push channel as sessions start, turn and end,
+  is read again when the tab is shown, and is redrawn once a minute for its day words.
+  A Claude Code run with no window (headless) spawns no endpoint and is not listed.
+
+### The sessions route
+
+`/m/turns/api/sessions` is what the panel draws: `listed`, `reach`, and one entry per
+session. Besides its harness, ids, folder and state, an entry carries:
+
+- `typed_name`: the name typed for a Claude Code session (`--name`, or `/rename` in this
+  or another process of the same session), read from Claude Code's own record of the
+  process in its config folder (`CLAUDE_CONFIG_DIR`, else `.claude` in the home folder) as
+  the page server's environment places it; null when there is none, the record is of
+  another session, or the name was not typed (made from the folder, written by the model,
+  changed to tell it from another session's, or set by a hook). It is marked `redact`.
+- `ended_at`: while no turn is open, when the last turn ended: the endpoint's own time
+  (`facts.ended_at`), else the time the page server's watch saw it end; null otherwise.
+- `facts.draft`: true for a draft in the prompt box, false for an empty box, null when the
+  box was not read.
+- `facts.live_error`: why the live part did not read, `timeout` (the session did not
+  answer in time) or `failed` (the session gave no answer Moxi could use: the line to it
+  closed, or it answered with an error or with something that could not be read); null
+  when it did.
+- `read_error`: null while every read answers; with one failed, one sentence for the kind
+  of failure: `the session did not answer in time`, `Moxi can't reach it`, `its link
+  closed during the read`, `the session is ending`, `it speaks another version of turns`,
+  `it refused the read`, `its answer could not be read`, or `the read failed`. While only
+  the watch is down it says the session is read on a timer.
+
+### On the Projects page
+
+With `moxi-projects` in the shell too, turns' `project-facts` component tells the Projects
+page which sessions are in a turn now. turns knows a session's folder, not its project,
+so it names no project: its report (`order` 20, no `activity`, an empty `projects`)
+carries `live`, by session claim (`<harness>/<session id>`, such as `claude/<id>`), each
+`{in_turn, state}`: `in_turn` is whether the session's facts say a turn is open, and
+`state` the panel's word for it, `working` or `idle`. The page joins it onto the lines
+that claim the same session; a running session launched by `moxi-launcher` reads
+`working` there in place of when it was last active.
+
+A session is in `live` only when turns can say: it has a harness and a session id, its
+facts were read under that same id and are one moment (not stale), and no run of unread
+readings is going on. Two sessions with one claim are both left out, and past 100,
+newest first, the rest are. The component reads only turns' own `/api/sessions`, when
+it is placed, on the `sessions` topic and every 30 seconds; while the page is hidden it
+reads nothing. A read that fails, is refused (the route is not the phone gateway's), or
+comes before the first scan has finished reports nothing, and the page draws its lines as
+the other modules give them.
 
 ## Requirements
 
@@ -159,4 +329,4 @@ per session; turns adds no daemon for it.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.4/packages/turns/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.9/packages/turns/LICENSE).

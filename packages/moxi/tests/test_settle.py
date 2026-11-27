@@ -941,6 +941,65 @@ def test_setup_ran_reads_a_broken_record_as_never_run(text):
     assert modules.setup_ran("demo") is False
 
 
+# -- the setup alone (`moxi install MODULE --setup-only`) ------------------------------------
+
+def setup_only(capsys, monkeypatch, *, setup="ok", module="demo"):
+    monkeypatch.setenv("MOXITEST_SETUP", setup)
+    code = _settle.setup_only(module)
+    out, err = capsys.readouterr()
+    return code, out + err
+
+
+def test_setup_only_runs_setup_and_records_the_version_and_nothing_else(w, capsys,
+                                                                        monkeypatch):
+    w.installed(DAEMONS=ONE)
+    w.module(DAEMONS=TWO, version="0.2.0")      # a unit the full settle step would add
+    old = w.legacy()
+    code, out = setup_only(capsys, monkeypatch)
+    assert code == 0, out
+    assert "setup demo: running moxi_demo.setup:run" in out and "setup demo: done" in out
+    assert _settle.setup_version("demo") == "0.2.0"
+    assert w.sup.calls == []                     # no unit stopped, written or started
+    assert (old / "data.txt").exists()           # no home move
+    assert not (w.root / "moxi-demo-aux.service").exists()
+
+
+@pytest.mark.parametrize("setup", ["fail", "exit"])
+def test_a_failed_setup_only_exits_1_names_itself_and_records_nothing(w, capsys,
+                                                                       monkeypatch, setup):
+    w.installed(DAEMONS=ONE)
+    before = _settle.setup_path().read_bytes()
+    w.module(DAEMONS=ONE, version="0.2.0")
+    code, out = setup_only(capsys, monkeypatch, setup=setup)
+    assert code == 1
+    assert "run `moxi install demo --setup-only` again once the cause is fixed" in out
+    assert _settle.setup_path().read_bytes() == before
+
+
+def test_setup_only_of_a_module_without_setup_says_so_and_records_nothing(w, capsys,
+                                                                         monkeypatch):
+    w.module(DAEMONS=ONE, SETUP="None")
+    code, out = setup_only(capsys, monkeypatch)
+    assert code == 0, out
+    assert "setup demo: the module declares no SETUP; nothing ran and nothing was " \
+           "recorded" in out
+    assert not _settle.setup_path().exists()
+
+
+def test_setup_only_of_a_module_not_installed_exits_1(w, capsys, monkeypatch):
+    code, out = setup_only(capsys, monkeypatch, module="nothere")
+    assert code == 1 and "setup nothere: not run, the module is absent" in out
+    assert not _settle.setup_path().exists()
+
+
+def test_the_setup_only_child_argv_and_its_parse():
+    argv = _settle.child_argv("/py", "demo", setup_only=True)
+    assert argv == ["/py", "-m", "moxi._settle", "--setup-only", "demo"]
+    args = _settle._parse(argv[3:])
+    assert args.setup_only and args.module == "demo" and not args.teardown
+    assert _settle.setup_command("demo") == "moxi install demo --setup-only"
+
+
 # -- the timer switches ------------------------------------------------------------------------
 
 def test_a_new_switched_timer_is_off_with_nobody_at_the_keyboard(w, capsys, monkeypatch):
@@ -1633,8 +1692,9 @@ def sk(w, monkeypatch):
     return w
 
 
-def place_settle(w, capsys, *, skills=None, replace=False):
-    code = _settle.settle("demo", replace=replace, install_skills=skills)
+def place_settle(w, capsys, *, skills=None, replace=False, accept_diff=False):
+    code = _settle.settle("demo", replace=replace, accept_diff=accept_diff,
+                          install_skills=skills)
     out, err = capsys.readouterr()
     return code, out + err
 
@@ -1983,6 +2043,9 @@ def test_an_occupant_is_refused_and_exits_1_and_replace_moves_it_aside(sk, capsy
     assert (mine / "SKILL.md").read_text() == "# mine\n"
     assert is_link(sk.codex("moxi-demo-send"))
     code, out = place_settle(sk, capsys, replace=True)
+    assert code == 1 and "pass --accept-diff to replace it" in out
+    assert (mine / "SKILL.md").read_text() == "# mine\n"
+    code, out = place_settle(sk, capsys, replace=True, accept_diff=True)
     assert code == 0, out
     assert is_link(mine) and f"demo: moved {mine} to " in out
     displaced = moxi.paths.core().data_dir() / "displaced"
@@ -2009,10 +2072,28 @@ def test_an_occupant_git_tracks_is_refused_and_replace_moves_it_aside(sk, capsys
     assert code == 1
     assert (f"demo: moxi-demo-send for claude not placed: {mine} is a folder the placer "
             f"did not mark, and git tracks it") in out
-    code, out = place_settle(sk, capsys, replace=True)
+    code, out = place_settle(sk, capsys, replace=True, accept_diff=True)
     assert code == 0, out
     assert is_link(mine) and f"demo: moved {mine} to " in out
     assert f"demo: placed skill moxi-demo-send for claude ({mine})" in out
+
+
+def test_at_a_terminal_a_different_occupant_is_asked_about_once(sk, capsys, monkeypatch):
+    sk.skills("moxi-demo-send")
+    mine = sk.claude("moxi-demo-send")
+    mine.mkdir(parents=True)
+    (mine / "SKILL.md").write_text("# mine\n")
+    asked = []
+    monkeypatch.setattr(_settle.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda q: asked.append(q) or "n")
+    code, out = place_settle(sk, capsys, skills=True, replace=True)
+    assert code == 1 and len(asked) == 1
+    assert asked[0].startswith(f"{mine} differs from what would be placed")
+    assert (mine / "SKILL.md").read_text() == "# mine\n"
+    monkeypatch.setattr("builtins.input", lambda q: asked.append(q) or "y")
+    code, out = place_settle(sk, capsys, skills=True, replace=True)
+    assert code == 0, out
+    assert len(asked) == 2 and is_link(mine)
 
 
 def test_a_skills_dir_not_on_disk_or_a_broken_ledger_fails_the_step(sk, capsys,

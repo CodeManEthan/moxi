@@ -2,7 +2,8 @@
 
 The mode follows from the target: `interactive` (`claude`) in this terminal or a slot,
 `print` (`claude -p`) headless. A headless launch with a comms identity needs comms'
-headless wrapper flags, and is refused until comms takes them.
+headless wrapper flags, and is refused where comms' Claude wrapper takes none
+(`Context.comms_headless`).
 
 Without comms (`print` adds `-p` after `claude`):
 
@@ -14,11 +15,18 @@ Without comms (`print` adds `-p` after `claude`):
 
 With comms and an identity, comms' wrapper runs claude, with the claude argv after `--`:
 
-    moxi comms claude --name N [--scope S] [--director D ...] --session-id <U>
-      [--native-name L] -- [<opening prompt>] --append-system-prompt-file <F> ...
+    moxi comms claude --name N [--scope S] [--director D ...] [--no-policy-directors]
+      --session-id <U> [--native-name L] -- [<opening prompt>]
+      --append-system-prompt-file <F> ...
 
 The claude argv then carries neither `-n` (the native name goes to `--native-name`) nor
-turns' launch additions, which the wrapper asks for itself.
+turns' launch additions, which the wrapper asks for itself. A headless launch (`print`)
+gives the wrapper its headless flags and carries its opening prompt on `--brief`, not in
+the claude argv, which then holds no `-p` either:
+
+    moxi comms claude --name N [--scope S] [--director D ...] [--no-policy-directors]
+      --session-id <U> [--native-name L] --headless [--exit W ...]
+      --brief <opening prompt> -- --append-system-prompt-file <F> ...
 
 **The display name** (`-n`, or the wrapper's `--native-name`) is the `native_name` row
 when `[defaults]`, a preset or a flag set it, else the launch's own `name`. The launch
@@ -27,6 +35,18 @@ records each row as it was resolved, so a `native_name` nothing set stays unset 
 A resume (`Context.resume`) passes `--resume <U>` where `--session-id` goes and no
 `--session-id` to claude, so the session keeps the id it resumes. With comms the wrapper
 still names that same id with its own `--session-id`, which it takes from `--resume`.
+
+A fork (`Context.fork_of`, the session it forks) passes `--session-id <U>`, the id minted
+for it, then `--resume <parent> --fork-session`: Claude Code starts the new session from a
+copy of the parent's conversation and leaves the parent as it is.
+
+**The bypass warning's skip key.** A slot launch in `bypassPermissions` (the mode its
+argv passes) carries `skipDangerousModePermissionPrompt: true` for that launch only, in a
+run file of its own, `<runs>/<request id>.settings.json`, passed as `--settings <file>`
+after the rows. When the launch passes a `--settings` of its own among its extra flags, the
+run file holds those settings with the key added (the user's file is read, never changed),
+and the run file's `--settings` takes the place of the user's, so the argv holds one. A
+terminal or headless launch, or one in another mode, carries no key.
 
 **No positional word follows a flag.** The opening prompt comes right after the command
 (and `-p`), before every flag, and begins with its header line, so no flag placed later
@@ -53,6 +73,8 @@ ORDER = ("session_id", "resume", "append_system_prompt_file", "agent", "model", 
          "add_dir", "native_name", "remote_control", "permission_mode")
 #: Rows the comms wrapper sets itself: they leave the claude argv.
 WRAPPER_ROWS = frozenset({"session_id", "native_name"})
+#: The flag that makes a resume a fork: a new session from a copy of the conversation.
+FORK_FLAG = "--fork-session"
 
 
 def comms_identity(values: Mapping[str, object], ctx: Context) -> str | None:
@@ -76,7 +98,7 @@ def mode(values: Mapping[str, object], ctx: Context) -> str:
         return ctx.mode
     if (values.get("target") or "terminal") != "headless":
         return "interactive"
-    if comms_identity(values, ctx):
+    if comms_identity(values, ctx) and not ctx.comms_headless:
         raise NotYet("identity", "a headless Claude launch with an identity needs comms' "
                      "headless wrapper flags, which this comms does not take yet",
                      "leave the identity out, or launch in this terminal or a slot")
@@ -120,12 +142,21 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
     owned = {"resume" if ctx.resume else "session_id": ctx.session_id,
              "append_system_prompt_file": prompt_file.path}
+    if ctx.fork_of:
+        if ctx.resume:
+            raise ValueError("a launch is a resume or a fork, not both")
+        owned["resume"] = ctx.fork_of
     shown_as = display_name(values)
     fit = catalog.fit(HARNESS, mode_, {**values, "native_name": shown_as, **owned},
                       ctx.chosen)
     additions = ctx.additions if (turns and not identity) else None
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(HARNESS, extra, mode_)
+    settings_file = None
+    if mode_ == "interactive" and common.skip_key_owed(HARNESS, values):
+        settings_file = common.settings_file(ctx.runs_dir, ctx.request_id,
+                                             ctx.user_settings)
+        extra = common.without_settings(extra)
 
     rows = catalog.load(HARNESS).rows
     flags: list[str] = []
@@ -134,17 +165,23 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             flags += list(additions.argv) if additions is not None else []
         elif name in fit.applied and not (identity and name in WRAPPER_ROWS):
             flags += rows[name].tokens(mode_, fit.applied[name], cwd=cwd)
-    tail = ([prompt] if prompt is not None else []) + flags + extra
+            if name == "resume" and ctx.fork_of:
+                flags.append(FORK_FLAG)
+    if settings_file is not None:
+        flags += [catalog.SETTINGS_FLAG, settings_file.path]
+    headless = bool(identity) and mode_ == "print"
+    tail = ([prompt] if prompt is not None and not headless else []) + flags + extra
 
     if identity:
         argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
         if scope:
             argv += ["--scope", scope]
-        for director in values.get("director") or ():
-            argv += ["--director", str(director)]
+        argv += common.director_words(values, ctx)
         argv += ["--session-id", ctx.session_id]
         if shown_as:
             argv += ["--native-name", shown_as]
+        if headless:
+            argv += common.headless_words(values, str(prompt))
         argv += ["--", *tail]
     else:
         argv = [HARNESS] + (["-p"] if mode_ == "print" else []) + tail
@@ -163,9 +200,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        target=str(values.get("target") or "terminal"), argv=tuple(argv),
                        env=env, values=recorded, prompt=prompt, first=first,
                        brief=ctx.brief, prompt_file=prompt_file,
-                       not_applied=fit.not_applied,
+                       settings_file=settings_file, not_applied=fit.not_applied,
                        warnings=tuple(warnings))
 
 
-__all__ = ["ADDITIONS", "HARNESS", "ORDER", "WRAPPER_ROWS", "comms_identity", "compose",
+__all__ = ["ADDITIONS", "FORK_FLAG", "HARNESS", "ORDER", "WRAPPER_ROWS", "comms_identity",
+           "compose",
            "display_name", "mode"]

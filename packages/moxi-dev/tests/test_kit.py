@@ -4,11 +4,13 @@ public names."""
 
 from __future__ import annotations
 
+import contextlib
 import enum
 import os
 import socket
 import socketserver
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -66,7 +68,9 @@ def test_served_serves_and_stops_within_its_poll(kind):
         where = None
         if kind is _Unix:
             where = Path(server.server_address).parent
-            assert len(server.server_address) < 40
+            # The test's short dir sits in its process's short process dir:
+            # /var/tmp/mx-<6>/<1>, 20 characters, and a short_dir inside it.
+            assert len(server.server_address) < 44
             assert where.is_dir()
         began = time.monotonic()
     stopped = time.monotonic() - began
@@ -88,11 +92,14 @@ def test_short_dir_is_short_and_goes():
     with short_dir() as where:
         assert where.is_dir()
         if hasattr(socket, "AF_UNIX"):
-            assert len(str(where)) < 30
+            # <root>/mx-<6>/<1>/mx-<8>: 24 bytes past the temp root, however the system
+            # spells the root (macOS's /tmp is /private/tmp).
+            root = where.parents[2]
+            assert len(str(where)) - len(str(root)) == 24, where
         else:
             # The bound is for a Unix socket's path, and Python has no Unix sockets here
             # (Windows): the directory is a short name right in the short root.
-            assert where.parent == Path(testing._short_root()) and len(where.name) < 16
+            assert where.parent == Path(testing.short_root()) and len(where.name) < 16
     assert not where.exists()
 
 
@@ -161,6 +168,69 @@ def test_a_slack_that_is_not_a_factor_of_at_least_one_stops_the_run(slack_probe,
     assert repr(value) in result.stderr.str()
 
 
+# --- a bench module's corpus -------------------------------------------------------------
+
+BENCH_MODULE = """
+import shutil
+
+import pytest
+
+
+@pytest.fixture(scope="module")
+def corpus(tmp_path_factory):
+    corpus_dir = tmp_path_factory.mktemp("bench")
+    (corpus_dir / "transcript.jsonl").write_text("{}\\n" * 1000)
+    yield corpus_dir
+    shutil.rmtree(corpus_dir, ignore_errors=True)
+
+
+def test_one(corpus):
+    assert (corpus / "transcript.jsonl").exists()
+
+
+def test_two(corpus):
+    assert (corpus / "transcript.jsonl").exists()
+"""
+
+AFTER_MODULE = """
+def test_the_bench_modules_corpus_is_gone_when_the_next_module_runs(tmp_path_factory):
+    base = tmp_path_factory.getbasetemp()
+    assert not [path for path in base.iterdir()
+                if path.name.startswith("bench") and path.is_dir()]
+"""
+
+KEPT_MODULE = """
+import pytest
+
+
+@pytest.fixture(scope="module")
+def corpus(tmp_path_factory):
+    return tmp_path_factory.mktemp("kept")
+
+
+def test_one(corpus):
+    assert corpus.is_dir()
+"""
+
+
+def corpora(base: Path, prefix: str) -> list[Path]:
+    """The directories under `base` named `prefix...`, leaving out pytest's
+    `<prefix>current` link to the newest one."""
+    return [path for path in base.rglob(f"{prefix}*")
+            if path.is_dir() and not path.is_symlink()]
+
+
+def test_a_bench_module_leaves_no_corpus_behind_in_the_base_temp(pytester):
+    pytester.makepyfile(test_a_bench=BENCH_MODULE, test_b_after=AFTER_MODULE,
+                        test_c_kept=KEPT_MODULE)
+    base = pytester.path / "basetemp"
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-p", "no:randomly",
+                                           f"--basetemp={base}")
+    result.assert_outcomes(passed=4)
+    assert corpora(base, "bench") == []
+    assert len(corpora(base, "kept")) == 1          # the listing sees a corpus left behind
+
+
 def test_fsync_is_a_no_op_in_a_plain_test(tmp_path):
     assert os.fsync is not testing._REAL_FSYNC
     fd = os.open(tmp_path / "f", os.O_WRONLY | os.O_CREAT, 0o600)
@@ -200,16 +270,16 @@ def test_an_honest_fsync_reaches_the_disk(tmp_path):
     os.fsync; the kernel accepts it on the file and on its directory; then the file's
     cached pages are dropped (POSIX_FADV_DONTNEED drops clean pages only, so they had
     been written back) and a fresh descriptor reads every byte back. The file is in
-    tmp_path, so it is skipped when pytest's temp root is in memory (tmpfs, as /tmp
-    often is): there a pass would show nothing reached a disk. Run with a disk-backed
-    root (PYTEST_DEBUG_TEMPROOT=/var/tmp) and the read comes from the device. It does
-    not prove the bytes survive a power cut: the drive's own cache is beyond what a test
-    can see. On Windows a directory can't be opened as a file, so its fsync is left out,
+    tmp_path, so it is skipped when pytest's temp root is in memory (tmpfs, as a
+    MOXI_TEST_TEMP=ram run's is): there a pass would show nothing reached a disk. Run
+    with the temp on disk (MOXI_TEST_TEMP=disk, the default) and the read comes from the
+    device. It does not prove the bytes survive a power cut: the drive's own cache is
+    beyond what a test can see. On Windows a directory can't be opened as a file, so its fsync is left out,
     and there is no call that drops the file's cached pages."""
     kind = filesystem_type(tmp_path)
     if kind in MEMORY_FILESYSTEMS:
-        pytest.skip(f"tmp_path is on {kind}, which has no disk; set PYTEST_DEBUG_TEMPROOT "
-                    "to a disk-backed directory")
+        pytest.skip(f"tmp_path is on {kind}, which has no disk; set {testing.TEMP_ENV}=disk "
+                    "to keep the run's temp on disk")
     assert os.fsync is testing._REAL_FSYNC
     data = os.urandom(256 * 1024)
     path = tmp_path / "durable"
@@ -385,3 +455,186 @@ def test_the_core_no_longer_holds_the_check():
     import importlib.util
 
     assert importlib.util.find_spec("moxi.contract") is None
+
+
+# --- stacks ----------------------------------------------------------------------------
+
+#: Imports the kit, says so, reads the stacks time from stdin, arms, prints the file it
+#: armed, and sleeps.
+ARMED = """\
+import os, sys, time
+from moxi_dev import testing
+print("ready", flush=True)
+at = sys.stdin.readline().strip()
+print(testing.arm_stacks({**os.environ, testing.STACKS_AT_ENV: at}), flush=True)
+time.sleep(60)
+"""
+
+
+def test_a_process_still_running_at_the_stacks_time_writes_every_threads_stack(tmp_path):
+    import subprocess
+
+    stacks_dir = tmp_path / "stacks"
+    env = {**os.environ, testing.STACKS_ENV: str(stacks_dir), "PYTEST_XDIST_WORKER": "gw3"}
+    child = subprocess.Popen([sys.executable, "-c", ARMED], env=env, text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert child.stdout.readline().strip() == "ready"
+        child.stdin.write(f"{time.time() + 0.5}\n")
+        child.stdin.flush()
+        path = Path(child.stdout.readline().strip())
+        assert path == stacks_dir / f"gw3-{child.pid}.txt"
+        wait_for(lambda: "most recent call first" in path.read_text(), testing.PROC_WAIT_S,
+                 what="the armed process to write its stacks")
+        assert 'File "<string>", line 6 in <module>' in path.read_text()
+        assert child.poll() is None
+    finally:
+        child.kill()
+        child.communicate()
+
+
+#: A run whose first test fails and second errors in setup, so pytest's faulthandler
+#: plugin cancels the process's dump twice, and whose third outlives the dump time: it
+#: finds its file still empty, then waits for the stacks to land in it. The fence keeps
+#: the run's variables from the tests, so the folder is written into the module.
+FAILS_THEN_HANGS = """\
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+STACKS = Path(STACKS_DIR)
+
+
+@pytest.fixture
+def broken():
+    raise RuntimeError("a setup that errors")
+
+
+def test_a_fails():
+    assert False, "a test that fails"
+
+
+def test_b_errors(broken):
+    pass
+
+
+def test_c_hangs_past_the_dump_time():
+    name = os.environ.get("PYTEST_XDIST_WORKER") or "main"
+    path = STACKS / f"{name}-{os.getpid()}.txt"
+    assert path.read_text() == "", "the dump came before the failures"
+    end = time.monotonic() + 30
+    while "most recent call first" not in path.read_text() and time.monotonic() < end:
+        time.sleep(0.05)
+    print(f"stacks={path}")
+"""
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "1")], ids=["serial", "xdist"])
+def test_a_process_that_saw_a_failure_still_writes_its_stacks_at_the_time(
+        pytester, monkeypatch, tmp_path, workers):
+    stacks_dir = tmp_path / "stacks"
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_hangs=FAILS_THEN_HANGS.replace(
+        "STACKS_DIR", repr(str(stacks_dir))))
+    monkeypatch.setenv(testing.STACKS_ENV, str(stacks_dir))
+    monkeypatch.setenv(testing.STACKS_AT_ENV, f"{time.time() + 8:.3f}")
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)    # this run's own
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-p", "no:randomly",
+                                           "-s", *workers)
+    result.assert_outcomes(passed=1, failed=1, errors=1)
+    written = {path.name: path.read_text() for path in stacks_dir.iterdir()}
+    hung = [name for name, text in written.items()
+            if "test_c_hangs_past_the_dump_time" in text]
+    assert hung, written
+    assert hung[0].startswith("gw0-" if workers else "main-")
+    assert "most recent call first" in written[hung[0]]
+
+
+#: A test that starts a child that sleeps, notes its own pid and the child's in `pids`
+#: in its tmp_path, and sleeps.
+SLEEPS = """\
+import os
+import subprocess
+import sys
+import time
+
+
+def test_sleeps(tmp_path):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    (tmp_path / "pids").write_text(f"{os.getpid()} {child.pid}")
+    time.sleep(120)
+"""
+
+#: Starts the pytest run its arguments give, with this process as the run's parent, notes
+#: the run's pid and sleeps.
+STARTER = """\
+import os, subprocess, sys, time
+from moxi_dev import testing
+run = subprocess.Popen(sys.argv[2:], cwd=sys.argv[1],
+                       env={**os.environ, testing.PARENT_PID_ENV: str(os.getpid())},
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(run.pid, flush=True)
+time.sleep(120)
+"""
+
+
+def _running(pid: int) -> bool:
+    from moxi import proc
+
+    found = proc.identity(pid)
+    return found is not None and proc.alive(found)
+
+
+def test_a_run_whose_parent_is_killed_ends_with_every_process_under_it(pytester, tmp_path):
+    from moxi import proc
+
+    base = tmp_path / "base"
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_sleeps=SLEEPS)
+    starter = subprocess.Popen(
+        [sys.executable, "-c", STARTER, str(pytester.path), sys.executable, "-m", "pytest",
+         "-p", "no:cacheprovider", "-p", "no:randomly", "-n", "1", f"--basetemp={base}"],
+        stdout=subprocess.PIPE, text=True)
+
+    def noted() -> list[int]:
+        for path in base.rglob("pids"):
+            said = path.read_text().split()
+            if len(said) == 2:
+                return [int(one) for one in said]
+        return []
+
+    pids: list[int] = []
+    try:
+        pids.append(int(starter.stdout.readline()))
+        pids.extend(wait_for(noted, testing.PROC_WAIT_S,
+                             what="the run's test to start its child"))
+        assert all(_running(pid) for pid in pids)
+        starter.kill()                      # SIGKILL, TerminateProcess: nothing it can catch
+        starter.wait()
+        wait_for(lambda: not any(_running(pid) for pid in pids), testing.PROC_WAIT_S,
+                 what="the run, its worker and the worker's child to end")
+    finally:
+        starter.kill()
+        starter.wait()
+        for pid in pids:
+            found = proc.identity(pid)
+            if found is not None and proc.alive(found):
+                with contextlib.suppress(OSError):
+                    os.kill(pid, 9)
+
+
+@pytest.mark.parametrize("given", [
+    {},
+    {testing.STACKS_AT_ENV: "9999999999"},
+    {testing.STACKS_ENV: "{stacks}"},
+    {testing.STACKS_ENV: "{stacks}", testing.STACKS_AT_ENV: "{past}"},
+    {testing.STACKS_ENV: "{stacks}", testing.STACKS_AT_ENV: "soon"},
+])
+def test_without_a_stacks_dir_and_a_time_to_come_nothing_is_armed(tmp_path, given):
+    stacks_dir = tmp_path / "stacks"
+    env = {key: value.format(stacks=stacks_dir, past=time.time() - 1)
+           for key, value in given.items()}
+    assert testing.arm_stacks(env) is None
+    assert not stacks_dir.exists()

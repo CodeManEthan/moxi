@@ -21,6 +21,13 @@ PLUGINS = ("moxi-turns", "moxi-turns-gate")
 needs_claude = pytest.mark.skipif(shutil.which("claude") is None, reason="Claude Code is not on PATH")
 
 
+@pytest.fixture(autouse=True)
+def stub_claude():
+    """These tests run Claude Code's own plugin checks on the package's folders, so they
+    keep the `claude` PATH finds in place of conftest's stand-in. Each runs in the fence's
+    tmp home."""
+
+
 def test_the_local_marketplace_lists_both_plugins_by_relative_path():
     doc = json.loads((CLAUDE_DIR / ".claude-plugin" / "marketplace.json").read_text())
     assert doc["name"] == "moxi-turns"
@@ -39,10 +46,11 @@ def test_the_runner_reports_the_version_its_manifest_names():
     assert f"const MOD_VERSION = '{manifest['version']}'" in source
 
 
-#: The runner version that speaks each leg. Claude Code runs a user-scope plugin from a
-#: cache kept per version, so a runner on a new leg needs a new version, or an install
-#: made before it keeps running the old leg.
-RUNNER_VERSION_OF_LEG = {4: "0.2.0"}
+#: The runner version that speaks each leg, the latest when a leg had several. Claude Code
+#: runs a user-scope plugin from a cache kept per version, so a runner on a new leg, or a
+#: runner changed on the same leg, needs a new version, or an install made before it keeps
+#: running the old one.
+RUNNER_VERSION_OF_LEG = {5: "0.3.3"}
 
 
 def test_the_runner_speaks_the_endpoints_leg_under_the_version_named_for_it():
@@ -83,3 +91,13 @@ def test_claude_plugin_test_passes(name):
     out = _claude("test", str(CLAUDE_DIR / name), timeout=420)
     assert out.returncode == 0, (out.stdout + out.stderr)[-4000:]
     assert " 0 fail" in out.stdout + out.stderr
+
+
+def test_the_runners_copy_of_the_removal_pre_filter_is_the_guards():
+    import re
+
+    from moxi_turns.guards import REMOVAL_MATCH
+
+    source = (CLAUDE_DIR / "moxi-turns" / "hooks" / "register.ts").read_text()
+    found = re.search(r"export const REMOVAL_MATCH = String\.raw`([^`]*)`", source)
+    assert found is not None and found.group(1) == REMOVAL_MATCH

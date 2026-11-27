@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressPath, addressRoute, addressWrite, limitAddress, NOTHING_OPEN, parseAddress, sameAddress,
-  sessionAddress, SESSIONS, settled,
+  addressPath, addressRoute, addressWrite, addsHistoryEntry, historyView, limitAddress, NOTHING_OPEN, parseAddress,
+  projectAddress, sameAddress, sessionAddress, SESSIONS, settled, UNKNOWN_ADDRESS,
 } from "../src/address-model.ts";
 
 /** Every address the page has, with the piece it opens. */
@@ -22,6 +22,8 @@ const KNOWN = [
   ["models", { piece: "models" }],
   ["kinds", { piece: "kinds" }],
   ["prices", { piece: "prices" }],
+  ["project/atlas-api", { piece: "project", key: "atlas-api" }],
+  ["project/kestrel.web_2", { piece: "project", key: "kestrel.web_2" }],
 ];
 
 test("every address opens one piece and is written back as the same address", () => {
@@ -55,7 +57,7 @@ test("a route the page does not have is unknown and opens nothing", () => {
     "limit/claude/plan/5h", "limit/claude/plan/-300", "limit/claude/plan/3e2", "limit/claude/plan/300/more",
     "limit/claude//300", "limit/claude/plan/99999999999999999999",
     "sessions/claude", "sessions/claude/s1/agent/more", "sessions//s1", "sessions/claude/%E0%A4%A",
-    "projects/proj-a", "models/m-a", "kinds/x", "prices/x", "folders/x", "Sessions", "session",
+    "projects/proj-a", "project", "project/a/b", "project//", "models/m-a", "kinds/x", "prices/x", "folders/x", "Sessions", "session",
   ];
   for (const route of unknown) {
     assert.deepEqual(parseAddress(route), { piece: "unknown" }, route);
@@ -94,4 +96,49 @@ test("the page rewrites the entry it is on, only when the address is another, on
   assert.equal(addressWrite(SESSIONS, "/m/ui/"), null);
   assert.equal(addressWrite(SESSIONS, "/m/usagex/"), null);
   assert.equal(addressWrite(SESSIONS, "/"), null);
+});
+
+test("a move adds a history entry only from one view of the page to another", () => {
+  const five = limitAddress("claude", "plan", 300);
+  const opus = limitAddress("claude", "opus", 10080);
+  const first = sessionAddress("claude", "s1");
+  const second = sessionAddress("claude", "s2");
+  const agent = sessionAddress("claude", "s1", "a1");
+  const other = sessionAddress("claude", "s1", "a2");
+  const sections = ["models", "kinds"].map(piece => ({ piece }));
+  // The page itself: nothing open, a limit row, Models, Kinds, an address it does not have.
+  for (const a of [NOTHING_OPEN, five, opus, { piece: "unknown" }, ...sections]) {
+    assert.equal(historyView(a), "");
+    for (const b of [NOTHING_OPEN, five, opus, { piece: "unknown" }, ...sections]) {
+      assert.equal(addsHistoryEntry(a, b), false, `${addressRoute(a)} -> ${addressRoute(b)}`);
+    }
+  }
+  // Projects and Folders are one view, and a subagent and another of the same session.
+  assert.equal(addsHistoryEntry({ piece: "projects" }, { piece: "folders" }), false);
+  assert.equal(addsHistoryEntry(agent, other), false);
+  // Every other move is to another view.
+  const views = [NOTHING_OPEN, SESSIONS, first, agent, second, { piece: "projects" }, { piece: "prices" }];
+  for (const a of views) {
+    for (const b of views) assert.equal(addsHistoryEntry(a, b), a !== b, `${addressRoute(a)} -> ${addressRoute(b)}`);
+  }
+  for (const a of [five, ...sections]) {
+    assert.equal(addsHistoryEntry(a, SESSIONS), true);
+    assert.equal(addsHistoryEntry(first, a), true);
+    assert.equal(addsHistoryEntry({ piece: "prices" }, a), true);
+  }
+});
+
+test("a project's address sets its filter and opens nothing: it is the page itself in history", () => {
+  const atlas = projectAddress("atlas-api");
+  assert.deepEqual(atlas, { piece: "project", key: "atlas-api" });
+  assert.equal(addressPath(atlas), "/m/usage/project/atlas-api");
+  assert.equal(historyView(atlas), "");
+  assert.equal(addsHistoryEntry(atlas, NOTHING_OPEN), false);
+  assert.equal(addsHistoryEntry(atlas, { piece: "unknown" }), false);
+  assert.equal(addsHistoryEntry(atlas, SESSIONS), true);
+  assert.equal(sameAddress(atlas, projectAddress("kestrel-web")), false);
+  assert.deepEqual(settled(atlas, true), atlas, "only Projects and Folders are settled");
+  assert.deepEqual(parseAddress("project/a%2Fb"), { piece: "project", key: "a/b" });
+  assert.equal(addressRoute(projectAddress("a/b")), "project/a%2Fb");
+  assert.deepEqual(UNKNOWN_ADDRESS, { piece: "unknown" });
 });

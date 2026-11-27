@@ -11,10 +11,12 @@ packages/connector/src/moxi_connector/oauth.py	AuthorizationHandler	the MCP Pyth
 packages/connector/src/moxi_connector/oauth.py	OAuthAuthorizationServerProvider	the MCP Python SDK's OAuth provider interface
 packages/connector/src/moxi_connector/oauth.py	TokenVerifier	the MCP Python SDK's bearer token verifier interface
 packages/connector/src/moxi_connector/oauth.py	create_auth_routes	the MCP Python SDK's function that builds its OAuth routes
+packages/memory/src/moxi_memory/recall_guard.py	yield_time_ms	the argument of Codex's exec_command tool that sets how long a command runs before it yields
 packages/moxi-dev/src/moxi_dev/testing.py	--markers	pytest's flag that lists the registered markers
 packages/moxi/src/moxi/_settle.py	nohup	the POSIX command that starts a program with hang-ups ignored
 packages/moxi/src/moxi/ipc/_pipe.py	INFINITE	the Windows API's constant for a wait with no timeout
 packages/moxi/src/moxi/modules.py	EntryPoint.load	the method of importlib.metadata's EntryPoint class that imports the entry point
+packages/moxi/src/moxi/place.py	ERROR_NOT_SAME_DEVICE	the Windows API's error code for a move from one volume to another
 packages/moxi/src/moxi/proc.py	KERN_PROC_PID	the macOS sysctl name for one process's kinfo_proc
 packages/moxi/src/moxi/proc.py	kp_eproc.e_ppid	the parent pid field of macOS's struct kinfo_proc
 packages/moxi/src/moxi/proc.py	kp_proc.p_pid	the pid field of macOS's struct kinfo_proc
@@ -23,6 +25,7 @@ packages/moxi/src/moxi/proc.py	p_pid	the pid field of macOS's struct kinfo_proc
 packages/moxi/src/moxi/terminal/_walk.py	hidepid	the Linux /proc mount option that hides other users' processes
 packages/moxi/tests/test_run.py	CommandLineToArgvW	the Windows API function whose rules split a command line
 packages/moxi/tests/test_settle_procs.py	nohup	the POSIX command that starts a program with hang-ups ignored
+packages/publishing/src/moxi_publishing/doctor.py	pushInsteadOf	git's config key that rewrites a remote's URL for pushes only
 packages/repo/src/moxi_repo/commit_rules.py	core.commentString	a git config key, the comment prefix of commit messages
 packages/repo/src/moxi_repo/commit_rules.py	find_separator	the function in git's trailer code that finds a trailer's separator
 packages/secrets/src/moxi_secrets/_generate.py	unicode.SimpleFold	the Go standard library function for Unicode simple case folding
@@ -52,3 +55,4 @@ packages/ui/src/moxi_ui/loopback/serve.py	cr_version	the version field of macOS'
 packages/ui/src/moxi_ui/testing/phone.py	SSLSocket.shutdown	the shutdown method of the ssl module's SSLSocket class
 packages/ui/tests/squatter.py	Server.close_clients	the asyncio Server method added in Python 3.13
 packages/ui/web/src/passkey.ts	toJSON	the WebAuthn method that gives a credential as JSON
+packages/secrets/src/moxi_secrets/paths.py	--env-file	an example of a flag joined to a path by "=", as container tools take it

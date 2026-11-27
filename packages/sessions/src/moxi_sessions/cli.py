@@ -5,12 +5,19 @@ the newest sessions, and one session's turns.
     moxi sessions root [--json]
     moxi sessions list [--harness H] [--since TIME] [--folder PATH] [--limit N] [--text]
                        [--json]
-    moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all] [--json]
+    moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all]
+                       [--results] [--json]
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
 file of a Codex thread, or the OpenCode database that holds the session), or every root it
-probed and why each held none, and exits 1 then. `root` prints the root each harness is
-read from when a caller names none, and where that root came from. With `--json`, each
+probed and why each held none, and exits 1 then. It asks the live root, then the archive
+folders sessions' config names for the harness (`claude.archives`, `codex.archives`), then
+each `--root`. Asking for a session this way is asking the archives: when the live root
+doesn't hold it, the archive folders are tested together first, waiting at most
+`archives.answer_wait_s`. When no folder holds the session and one didn't answer, the session is
+unknown, not absent: it says so, names that folder, and exits 1. `root` prints the root
+each harness is read from when a caller names none, where that root came from, and its
+archive folders, testing none. With `--json`, each
 prints one JSON object whose first key is `shape`, the shape version, as every JSON
 document sessions writes has.
 
@@ -33,12 +40,29 @@ not a failure: nothing is printed for it.
 `read` prints part of one session the way sessions' page shows it (`moxi_sessions.view`):
 the last `--turns` turns (5 unless asked, at most 50), or with `--around TIME` the turns
 around that time, or with `--all` the whole session. A tool call prints as its one-line
-summary and a tool result as its size and whether it failed, with every flag: no flag
-prints a tool's input past its summary, or its output. With the secrets module each
-message, tool call line and title is redacted with secrets' `credentials` and `broad` sets
-before it is cut; without it the read prints as written and says so once, on stderr.
-`--json` prints the same rows as one JSON object. A session no root holds, or a source
-that can't be read, exits 1 with the reason.
+summary and a tool result as its size and whether it failed: no flag prints a tool's input
+past its summary. With the secrets module each message, tool call line and title is
+redacted with secrets' `credentials` and `broad` sets before it is cut; without it the
+read prints as written and says so once, on stderr. `--json` prints the same rows as one
+JSON object.
+
+`--results` also prints each tool result's output below its `Result:` line (and gives
+each tool result row of `--json` its `output`, `output_cut_chars` and `withheld_why`,
+as `moxi_sessions.view` says): redacted the same way, then cut to its first and last
+4,000 characters with a line naming how many were cut between them. A result whose call's
+input names a secret path, or whose call is not among the records read, prints why its
+output is withheld instead. `--results` needs the redaction: without the secrets module
+(or with one that offers no `secret_path`) it refuses, exit 3, naming why and
+`moxi install secrets`. Without `--harness`, `read` asks each
+harness's live root for the session, the way `find` does, and reads the one that holds it;
+only when no live root holds it does it test every harness's archive folders together (one
+wait) and ask them. With `--harness`, it asks that harness's live root, then its archive
+folders. When more than one harness holds the session, it names them and exits 2 for
+`--harness` to choose. When one harness holds it and another harness's archive folder
+didn't answer, it reads the one it found and names the folder it couldn't ask. A session
+no folder holds, or a source that can't be read, exits 1 with the reason; a session no
+folder holds while one didn't answer is unknown, and the read says so, names the folder,
+and exits 1.
 """
 
 from __future__ import annotations
@@ -53,8 +77,10 @@ from datetime import datetime
 from moxi.config import ConfigError
 
 from . import claude, view
+from .archives import archive_dirs
 from .errors import Unreadable
-from .find import find
+from .find import Found, find
+from .locate import locate
 from .shape import CLAUDE, CODEX, HARNESSES, document
 from .source import root, root_origin
 
@@ -115,12 +141,13 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
         "read", help="print part of one session",
         description="Print a session's last turns, the turns around a time, or the whole "
                     "session, the way sessions' page shows them: a tool call as its "
-                    "summary line and a tool result as its size, never a tool's input or "
-                    "output. Redacted with secrets' credentials and broad sets when the "
-                    "secrets module is installed.")
+                    "summary line and a tool result as its size, never a tool's input, "
+                    "and its output only with --results. Redacted with secrets' "
+                    "credentials and broad sets when the secrets module is installed.")
     reader.add_argument("session", metavar="SESSION", help="the session or thread id")
-    reader.add_argument("--harness", choices=HARNESSES, default=CLAUDE,
-                        help="whose session it is (default: claude)")
+    reader.add_argument("--harness", choices=HARNESSES,
+                        help="whose session it is (default: the harness whose root holds "
+                             "it)")
     which = reader.add_mutually_exclusive_group()
     which.add_argument("--around", metavar="TIME",
                        help="the turns around TIME: ISO 8601 (2026-11-06T14:03:22Z; no "
@@ -128,6 +155,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
     which.add_argument("--all", action="store_true", help="the whole session")
     reader.add_argument("--turns", type=int, metavar="N",
                         help=f"how many turns (default {TURNS_DEFAULT}, at most {TURNS_MAX})")
+    reader.add_argument("--results", action="store_true",
+                        help="also print each tool result's output, redacted, its first "
+                             "and last 4,000 characters when long (needs the secrets "
+                             "module)")
     reader.add_argument("--json", action="store_true", help="print one JSON object")
 
     args = parser.parse_args(argv)
@@ -151,21 +182,32 @@ def _find(args, prog: str) -> int:
     if not claude.SAFE_ID_RE.match(session):
         print(f"{prog} find: {session!r} is not a session id", file=sys.stderr)
         return 2
-    roots = claude.search_roots(live=root(args.harness), extra=args.root)
-    found = find(args.harness, session, root=roots)
+    found = find(args.harness, session, include_archives=True)
+    asked = {probe.root for probe in found.probes}
+    extra = [each for each in claude.search_roots(live=root(args.harness),
+                                                  extra=args.root)[1:]
+             if str(each) not in asked]
+    if not found.found and extra:
+        more = find(args.harness, session, root=extra)
+        found = Found(args.harness, session, found.probes + more.probes)
     paths = [hit.source.path for hit in found.hits]
     if args.json:
         probes = [{"root": probe.root, "outcome": probe.outcome,
                    "paths": [hit.source.path for hit in probe.hits]}
                   for probe in found.probes]
         print(json.dumps(document(harness=args.harness, session=session,
-                                  found=found.found, paths=paths,
+                                  found=found.found, unknown=found.unknown, paths=paths,
                                   compressed=[hit.source.path for hit in found.hits
                                               if hit.compressed],
                                   probes=probes), indent=2))
     elif paths:
         for path in paths:
             print(path)
+    elif found.unknown:
+        print(f"{session} is unknown: no folder asked holds its {RECORD[args.harness]}, "
+              "and a folder that didn't answer may; probed:")
+        for probe in found.probes:
+            print(f"  {probe.root}: {probe.outcome}")
     else:
         print(f"no {RECORD[args.harness]} for {session}; probed:")
         for probe in found.probes:
@@ -177,15 +219,19 @@ def _find(args, prog: str) -> int:
 
 def _root(args) -> int:
     origins = [root_origin(harness) for harness in HARNESSES]
+    kept = {origin.harness: list(archive_dirs(origin.harness)) for origin in origins}
     if args.json:
         print(json.dumps(document(**{origin.harness: {"root": str(origin.path),
                                                       "source": origin.source,
-                                                      "detail": origin.detail}
+                                                      "detail": origin.detail,
+                                                      "archives": kept[origin.harness]}
                                      for origin in origins}), indent=2))
         return 0
     for origin in origins:
         print(f"{origin.harness}: {origin.path}")
         print(f"  from: {origin.detail}")
+        for archive_dir in kept[origin.harness]:
+            print(f"  archive: {archive_dir}")
     return 0
 
 
@@ -290,15 +336,34 @@ def _iso(value: str) -> float:
     return moment.timestamp()
 
 
-def _source(harness: str, session: str, prog: str):
-    """The session's source, or the reason there is none."""
-    found = find(harness, session)
-    hits = found.hits
-    if not hits:
-        said = "; ".join(f"{probe.root}: {probe.outcome}" for probe in found.probes)
-        return None, f"{prog} read: no {harness} session {session} was found ({said})"
-    hit = next((h for h in hits if not h.compressed), hits[0])
-    return hit.source, None
+def _unknown(prog: str, session: str, offline: list[str]) -> str:
+    return (f"{prog} read: session {session} is unknown: no folder asked holds it, and "
+            f"{'; '.join(offline)} didn't answer, so it may be there")
+
+
+def _source(harness: str | None, session: str, prog: str):
+    """The harness and source to read, or the reason and the exit code when there is none.
+    `locate` says which roots are asked; the one harness that holds the session is read,
+    and more than one is refused."""
+    at = locate(harness, session)
+    offline = [f"{archive_dir} ({why})" for archive_dir, why in at.offline]
+    if at.source is not None:
+        if offline and harness is None:
+            print(f"{prog} read: {at.harness} holds session {session}; "
+                  f"{'; '.join(offline)} didn't answer, so whether another harness holds "
+                  "it too is not known", file=sys.stderr)
+        return at.harness, at.source, None, 0
+    if len(at.held) > 1:
+        names = " and ".join(at.held)
+        return None, None, (f"{prog} read: session {session} is held by {names}; give "
+                            "--harness to say which to read"), 2
+    if offline:
+        return None, None, _unknown(prog, session, offline), 1
+    if harness is not None:
+        return None, None, (f"{prog} read: no {harness} session {session} was found "
+                            f"({at.probed})"), 1
+    return None, None, (f"{prog} read: no session {session} was found in any harness "
+                        f"({at.probed})"), 1
 
 
 def _shown_line(shown: view.Shown, count: int) -> str:
@@ -340,21 +405,33 @@ def _read(args, prog: str) -> int:
         except ValueError as exc:
             print(f"{prog} read: {exc}", file=sys.stderr)
             return 2
-    source, why = _source(args.harness, session, prog)
+    redactor = view.redactor() if args.results else None
+    outputs = None
+    if redactor is not None:
+        why = (redactor.reason if redactor.redact is None
+               else "the secrets module offers no secret_path"
+               if redactor.secret_path is None else None)
+        if why is not None:
+            print(f"{prog} read: --results needs the redaction, and there is none: {why}; "
+                  "run moxi install secrets", file=sys.stderr)
+            return 3
+        outputs = view.Outputs(redactor.secret_path)
+    harness, source, why, code = _source(args.harness, session, prog)
     if source is None:
         print(why, file=sys.stderr)
-        return 1
-    redactor = view.redactor()
+        return code
+    args.harness = harness
+    redactor = redactor or view.redactor()
     if redactor.redact is None:
         print(f"{prog} read: not redacted: {redactor.reason}; install the secrets module "
               "to redact what this prints", file=sys.stderr)
     try:
         if args.all:
-            shown = view.whole(source, redactor.redact)
+            shown = view.whole(source, redactor.redact, outputs=outputs)
         elif at is not None:
-            shown = view.around(source, at, turns, redactor.redact)
+            shown = view.around(source, at, turns, redactor.redact, outputs=outputs)
         else:
-            shown = view.last(source, turns, redactor.redact)
+            shown = view.last(source, turns, redactor.redact, outputs=outputs)
         if args.json:
             _read_json(args, session, source, shown, redactor)
         else:

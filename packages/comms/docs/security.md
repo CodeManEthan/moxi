@@ -12,8 +12,10 @@ running as your user said so, and nothing more.
 Any process running as your user can:
 
 - read the credential chain's token store (`STATE/comms/tokens/`) or the user's
-  keychain, and post as any holder in it, the operator and a module's reserved name
-  included;
+  keychain, and post as any holder in it, the operator and every send-only name (a
+  module's or a program's) included;
+- register, take over, renew or remove a program's send-only name (`moxi comms
+  send-only`) from outside every session;
 - read and write comms' store (`STATE/comms/comms.db`) directly;
 - connect to the daemon's socket and bind any name that isn't held or reserved;
 - connect to a session's Moxi turns endpoint and report a turn end that never happened,
@@ -67,7 +69,7 @@ Files from the 0.1.x posting-key layout that remain in a store outside comms' ow
 store are not accepted by the 0.2.0 posting path. The migration removes the retired
 files from comms' own store when they match the old format, while leaving unrelated
 files alone. Every message is written by the daemon, after it has checked the sender's
-credential: a live binding's token, the operator's, or a reserved name's.
+credential: a live binding's token, the operator's, or a send-only name's.
 
 A reserved name's token is minted when its module installs and rests in the credential
 chain for that module, as `comms/reserved/<name>`. No session is given it. The daemon
@@ -85,6 +87,36 @@ mints a new token. Renew from the environment that failed: a token minted in you
 keychain may still be out of the service's reach. comms' uninstall removes every
 reserved-name token it can find, including one a freed name left behind.
 
+A name a program registers with `moxi comms send-only add` has a token of its own, minted
+into the first writable step of the registering process's credential chain for the holder
+`send-only`, as `comms/send-only/<name>`; the daemon keeps only its hash. A process inside
+a session, or one comms can't place, may only register a name nobody uses (plain `add`):
+taking a name over (`add --take`), renewing its token and removing it are refused there,
+before anything is touched, and are for your own shell. Any process of your user outside
+every session may do all four, and may send under one. A session can't send under one: the
+daemon refuses it as it does a module's name, and `moxi comms send --as` refuses it before
+reading the token. When a send under a program's name finds no token it can use, comms
+leaves the same doctor record, whose fix is `moxi comms send-only renew NAME` run where
+the program sends from. Renewing from a shell that reads the chain differently would move
+the token out of the program's reach; when the doctor finds a stale copy in an earlier
+step (an environment variable, a keychain entry), it names that step, and removing the
+copy there is the cure. comms' uninstall frees every program's name and removes every
+`comms/send-only/` token too.
+
+A word a module declares for scoped senders has a token minted for that module when the
+word is read (the module's install, the daemon's start, `moxi doctor`), as
+`comms/scoped/<word>`; the daemon keeps only its hash. One token sends under the module's
+scoped sender for every parent, and only to that parent: the daemon refuses any other
+recipient before anything is posted. As for a module's name, no session is given it, a
+session's binding token never sends under a scoped sender, and the daemon refuses a send
+under one from any process inside a live session, or one whose ancestry it can't read. A
+process of your user that reads the token and leaves every session's process tree can
+still send under it, to a parent. When a send finds no token it can use, comms leaves a
+doctor record naming the process, until a send under the word works again or `moxi comms
+reserved renew --word WORD`, run from that environment, mints a new token. A word no
+module declares any more is freed and its token removed, and so are the tokens of a word
+two modules declare.
+
 comms' config file, `config.toml`, holds non-secret values only. comms refuses to load
 it when a key looks like a token.
 
@@ -100,9 +132,32 @@ indented. The rule a model is taught is that only the left margin is comms speak
 `moxi comms whois` cards are read the same way: a card is its holder's own claim, budgeted
 and rendered in the same envelope, and never a source of authority.
 
-A declared director's message is shown as a directive only when its attribution is
-verified. That calibrates how a model weighs a message. It doesn't stop a model from
+A director's message is shown as a directive only when its attribution is verified. The
+grant is the receiving side's: the session's launch (`--director`, a roster row's
+`directors`) and its machine's own comms config (`[policy] directors`), never a sender's
+claim. That calibrates how a model weighs a message. It doesn't stop a model from
 obeying a stranger or ignoring its director, and it isn't access control.
+
+**Policy directors and the provisioning guard.** `[policy] directors` (by default the
+plain name `fleet-lead`) directs every comms session on the box that doesn't opt out
+(`--no-policy-directors`, `takes_policy_directors = false`). comms lets any session bind
+any unheld name that isn't reserved or retired, and the daemon then stamps its messages
+verified, so a shipped name alone would let the first session that binds it direct every
+agent. A policy director's message is therefore a directive only when its author is at
+the standing tier: the name holds a standing row, which only provisioning writes
+(`moxi-comms-provision --standing fleet-lead`). Until then its messages are information,
+`moxi comms doctor` warns that the name isn't provisioned, and the launcher grants it no
+relaunch and sends it no notices. A launch-declared director keeps its own rule: verified,
+at any tier.
+
+The risk the guard leaves: a standing row holds no credential. Once a policy name is
+provisioned, any session that binds it while the real holder isn't running gets directive
+standing over every agent that didn't opt out, and the launcher lets it run a director's
+relaunch of any seat and sends it the failure notices, since the launcher proves the
+caller's name from its claim, not which session holds it. That is the exposure every
+`--director` name has, but box-wide. Closing it needs a credential on a chosen name, which
+comms doesn't have. Keep the list to names you provision and run, and empty it
+(`[policy] directors = []`) on a box that runs no fleet lead.
 
 ## The Codex adapter (experimental)
 
@@ -119,7 +174,11 @@ from the internet through the connector, behind its sign-in.
 
 - They send as their own name, `[connector] identity` (`claude-app` by default), never as
   you. Agents see that name's mail as information, not your directives, unless a launch
-  makes it a director. `check_messages` and `send_and_wait` read only mail sent to that
+  makes it a director, or `[policy] directors` names it: the connector provisions its
+  name as a standing identity when it starts, so as a policy director its mail is a
+  directive in every agent that didn't opt out. As a recipient it can't be directed: it
+  delivers into no agent turn, renders no standing, and its tools label every message as
+  information. `check_messages` and `send_and_wait` read only mail sent to that
   name, from its queue or the record, never mail to `operator`.
 - Message bodies, and the names you send to, cross Anthropic's servers and the tunnel
   provider's.

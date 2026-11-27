@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.1.7 (unreleased)
+
+- With launcher installed, a warm row whose launch carries launcher's `next_keep_alive_at`
+  ends line two in it, in place of the cost: `next keep-alive 19:49`, or `next keep-alive
+  due` once that time has come. A null or missing time, or a failed read, draws nothing.
+- With launcher installed, the page reads launcher's `/api/running` and `/api/state` and,
+  at the desk, follows its topics `running` and `sessions`. A row a running launch holds
+  is named and placed by the launch (`slot 4 · atlas-api`), carries launcher's keep-warm
+  case while warm (`kept warm while …`, or `goes cold at` with `waiting on N agents`, the
+  row first, and `Keep warm`, which posts to launcher's `/api/keep-warm`), and opened, the
+  effort on its `Session` line and a `Keep warm` line.
+- With usage installed, the page reads usage's `/api/session` and `/api/prices`: line two
+  ends in what going cold costs, and an opened row has an `If cold` line with a `Usage`
+  link. Without either module, or while its read fails, its pieces are not drawn.
+- A Claude or Codex clock carries `response_s`: the clock request's stamp minus the
+  stamp of the input it answered, the newest prompt or tool result written before it.
+  The input is written before the request is sent, so `response_s` is never shorter than
+  the response; adding it to `age_s` gives the cache's age from the request's start.
+  None where the read finds no such input. `kind`, `age_s` and `ttl_s` read as before.
+- The render audit hook moved to the core as `moxi.render`; `moxi_cache.render` is
+  gone. `moxi cache segment` installs the core's hook, which refuses the same things.
+- cache needs moxi 0.1.11 or later, for that hook.
+- `Segment` is a plain class, not a dataclass, so loading the segment module no longer
+  loads `dataclasses`. It keeps its fields, equality, hash, `coloured()` and `as_dict()`,
+  and still refuses assignment, now with a plain `AttributeError` (`dataclasses`'
+  `FrozenInstanceError` was one).
+- `Segment`'s `dim` is keyword-only: `Segment(text, band, age_s, ttl_s, dim=True)`.
+- `records.Watching` is a plain class, not a dataclass, for the same reason: the segment
+  module imports `records`. It keeps its fields, equality, hash and repr, and refuses
+  assignment with a plain `AttributeError`.
+
 ## 0.1.6 (unreleased)
 
 - Every setting carries page fields, which `moxi config cache show --json` prints and
