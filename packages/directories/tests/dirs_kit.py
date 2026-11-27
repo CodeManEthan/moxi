@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import io
 import subprocess
-from contextlib import redirect_stderr, redirect_stdout
+import sys
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import moxi.cli
@@ -87,3 +88,31 @@ def hide_module(monkeypatch, name: str) -> None:
     real = moxi.modules.available
     monkeypatch.setattr(moxi.modules, "available",
                         lambda module: False if module == name else real(module))
+
+
+#: The audit events that start another process.
+_STARTS = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn",
+           "os.fork", "os.forkpty", "os.startfile", "pty.spawn")
+_guard = {"on": False, "started": []}
+_hooked = []
+
+
+def _no_start(event: str, args: tuple) -> None:
+    if _guard["on"] and event in _STARTS:
+        _guard["started"].append(event)
+        raise RuntimeError(f"no process may start here: {event}")
+
+
+@contextmanager
+def no_subprocess():
+    """Fail any process start in the block. The audit hook can't be removed, so it
+    checks a flag this sets for the block; the block fails when something started."""
+    if not _hooked:
+        sys.addaudithook(_no_start)
+        _hooked.append(True)
+    _guard["on"], _guard["started"] = True, []
+    try:
+        yield
+    finally:
+        _guard["on"] = False
+    assert not _guard["started"], _guard["started"]
