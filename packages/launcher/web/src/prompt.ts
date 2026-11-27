@@ -23,9 +23,10 @@
 // set here and of the values filled from the last launch, which are the first harness's
 // own; the comms identity for the harness picked fills, unless one was set here.
 //
-// `Project preset` beside the place, and `Seat preset` at the line's right end, each once
-// `/api/presets` lists a preset of its kind, name the one preset the launch starts from,
-// `none` dim on the trigger whose kind is not applied. Each opens a palette of its own kind
+// `Project preset` beside the place, and `Seat preset` at the line's right end, each while
+// `/api/presets` lists a preset of its kind, one of its kind is applied or the presets file
+// has a problem of its own, name the one preset the launch starts from, `none` dim on the
+// trigger whose kind is not applied. Each opens a palette of its own kind
 // (opening one closes the other): a find field, `No project preset` or `No seat preset`,
 // then each preset with where it puts the launch and what it sets, a preset with a problem
 // at level `error` marked `needs a fix` and the presets file's own problems at the foot.

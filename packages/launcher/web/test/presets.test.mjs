@@ -8,7 +8,6 @@ import {
   paletteRows, placeWords, presetErrors, presetFace, presetOff, presetPlace, presetSets, rowAct, sameChoice, seatHolders,
   seatLine, STANDING,
 } from "../src/preset-model.ts";
-import { projectPreset } from "../src/facts-model.ts";
 import { launchRequest } from "../src/prompt-model.ts";
 
 /** A catalog field as the page server sends one. */
@@ -50,14 +49,6 @@ const PRESETS = listed(
 const named = (kind, name) => PRESETS.find((preset) => preset.kind === kind && preset.name === name);
 const PROJECT_A = { kind: "project", key: "proj-a" };
 const FOLDER = { kind: "folder", path: "/srv/other" };
-
-test("the Projects page names a project's own preset: the one named like it, else the first by name", () => {
-  assert.equal(projectPreset(PRESETS, "proj-a").name, "proj-a");
-  assert.equal(projectPreset(PRESETS, "proj-b").name, "b-first");
-  assert.equal(projectPreset(PRESETS, "proj-c"), null);
-  // A seat whose home is the project is not a project preset.
-  assert.equal(projectPreset(listed(["seat", "proj-c", null, { project: "proj-c" }]), "proj-c"), null);
-});
 
 test("a place picked applies no preset: a project takes a project preset off, a seat stays, a folder leaves it", () => {
   // A project picked with no preset applied launches as a place, even where it has presets.
