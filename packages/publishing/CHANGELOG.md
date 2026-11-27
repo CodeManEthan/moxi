@@ -136,5 +136,7 @@ The first version.
   no whole tree, and a branch it deletes has its record dropped. The
   record holds no name. `moxi publishing list` (`full_scan_owed` in `--json`) and `moxi
   doctor publishing` (an `ok` row, `repo <root> full scan`) show a public repo whose next
-  push owes the full scan. publishing needs moxi-secrets 0.1.1, the first with
-  `names_fingerprint()`.
+  push owes the full scan, reading only the records of branches the repo still has, as
+  its own or as a remote's, so the old record of a branch deleted outside a push no
+  longer keeps the scan owed once the branch is gone from both. publishing needs
+  moxi-secrets 0.1.1, the first with `names_fingerprint()`.

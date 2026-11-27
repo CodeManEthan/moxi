@@ -265,7 +265,10 @@ name in secrets' `private_names.allowed`), and push again. Once every tree passe
 fingerprint is recorded for each branch scanned. A push that only deletes, or only
 pushes tags, scans no whole tree; a branch it deletes has its record dropped. `moxi
 publishing list` and `moxi doctor publishing` show a repo whose next push owes the full
-scan. The scan runs only on your machine: CI's scan has no private names.
+scan; they read only the records of branches the repo still has, as its own branches or a
+remote's as the last fetch or push left them, so the record of a branch deleted outside a
+push (and pruned) keeps nothing owed. The scan runs only on your machine: CI's scan has
+no private names.
 
 ### Pushing tags
 

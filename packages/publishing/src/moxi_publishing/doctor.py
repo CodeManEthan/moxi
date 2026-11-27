@@ -37,7 +37,8 @@ Read-only, and no row uses the network. For each repo repo has indexed:
   patterns where there are some.
 - `ok`, one row more, for a public repo whose push piece is enabled and which has no
   record of a passing whole-tree scan, or a branch's record that differs from secrets'
-  private names (`push.scan_owed`): a full scan is owed at the next push, which a hit there refuses.
+  private names (`push.scan_owed`, which reads only branches the repo still has): a full
+  scan is owed at the next push, which a hit there refuses.
 - `ok`, one row more, for a repo left out of project add (`moxi-publishing.left-out`),
   saying a project add turns neither clean history nor push approval on there.
 

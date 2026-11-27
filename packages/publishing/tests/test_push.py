@@ -483,6 +483,29 @@ def test_scan_owed_follows_the_record(pub):
     assert piece.scan_owed(str(pub)) is None
 
 
+def test_scan_owed_reads_only_the_branches_the_repo_still_holds(pub, remote):
+    from moxi_publishing import push as piece
+
+    commit(pub, "Add")
+    git(pub, "branch", "gone")
+    passed(push(pub, "origin", "main", "gone", "main:refs/heads/ci/main"))
+    later_names()
+    commit(pub, "More", name="more.md")
+    passed(push(pub, "origin", "main"))
+    git(remote, "branch", "-D", "gone")
+    git(pub, "branch", "-D", "gone")
+    # ci/main is held as origin's branch only, yet its record still counts.
+    assert recorded(pub, "main") == names_fingerprint()
+    assert piece.scan_owed(str(pub)) is True
+    passed(push(pub, "origin", "main:refs/heads/ci/main"))
+    assert recorded(pub, "ci/main") == names_fingerprint()
+    # gone's record differs, but the branch went outside a push, here and on origin.
+    git(pub, "fetch", "-q", "--prune", "origin")
+    assert recorded(pub, "gone") is not None
+    assert recorded(pub, "gone") != names_fingerprint()
+    assert piece.scan_owed(str(pub)) is False
+
+
 # -- messages and headers -------------------------------------------------------------------
 
 def test_a_message_is_judged_as_at_commit(pub):

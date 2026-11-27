@@ -940,26 +940,49 @@ def _recorded(git, branch: str) -> str | None:
     return value or None
 
 
-def _all_recorded(git) -> list[str]:
-    """Every branch's record in the repo, blank ones left out. Raises `content.ScanError`
-    when git config can't be read."""
+def _all_recorded(git) -> dict[str, str]:
+    """Every branch's record in the repo by branch name, blank ones left out. Raises
+    `content.ScanError` when git config can't be read."""
     # git reads a POSIX extended regex; both names are plain letters and `-`.
     pattern = rf"^{_RECORDS}\..*\.{NAMES_SCANNED}$"
     done = git("config", "--get-regexp", pattern)
     _config_failed(done)
-    out = []
+    head, tail = len(_RECORDS) + 1, len(NAMES_SCANNED) + 1
+    out = {}
     for line in done.stdout.decode("utf-8", "surrogateescape").splitlines():
-        _key, _, value = line.partition(" ")
-        if value.strip():
-            out.append(value.strip())
+        key, _, value = line.partition(" ")
+        if value.strip() and len(key) > head + tail:
+            out[key[head:-tail]] = value.strip()
     return out
+
+
+def _branches_held(git) -> set[str]:
+    """The branch names the repo still knows: its own branches, and each remote's
+    branches as its last fetch or push left them. Raises `content.ScanError` when git
+    can't list them."""
+    from moxi_publishing.content import ScanError, _first_line
+
+    remotes = git("remote")
+    refs = git("for-each-ref", "--format=%(refname)", _HEADS, "refs/remotes/")
+    for done in (remotes, refs):
+        if done.returncode != 0:
+            raise ScanError(f"git can't list the repo's branches: "
+                            f"{_first_line(done.stderr)}")
+    prefixes = [f"refs/remotes/{name}/" for name in
+                remotes.stdout.decode("utf-8", "surrogateescape").split()]
+    return {ref[len(prefix):]
+            for ref in refs.stdout.decode("utf-8", "surrogateescape").splitlines()
+            for prefix in [_HEADS, *prefixes] if ref.startswith(prefix)}
 
 
 def scan_owed(root: str) -> bool | None:
     """Whether a push from the repo at `root` owes a whole-tree scan for the private names
     as they are now: no branch has a record yet, or a branch's record differs from them.
-    (A branch with no record of its own is scanned whole at its first push in any case.)
-    None when the list or the repo's git config can't be read."""
+    Only the records of branches the repo still holds count, as its own branches or as a
+    remote's (`_branches_held`): a record left by a branch gone from both is never pushed
+    again, so it owes nothing. (A branch with no record of its own is scanned whole at its
+    first push in any case.) None when the list, the repo's git config or its branches
+    can't be read."""
     import subprocess
 
     from moxi_repo.api import git as _git
@@ -969,7 +992,11 @@ def scan_owed(root: str) -> bool | None:
 
     try:
         fingerprint = names_fingerprint()
-        records = _all_recorded(lambda *args: _git(root, *args, binary=True))
+        def run(*args):
+            return _git(root, *args, binary=True)
+
+        held = _branches_held(run)
+        records = [value for branch, value in _all_recorded(run).items() if branch in held]
     except (SetUnavailable, ScanError, OSError, subprocess.SubprocessError):
         return None
     return not records or any(value != fingerprint for value in records)
