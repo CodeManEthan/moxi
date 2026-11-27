@@ -156,8 +156,8 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
 
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
-    assert exported["assets"] == ["build-stamp.txt", "page.js", "project-facts.js", "prompt.js",
-                                  "running.js", "sessions.js", "state.js"]
+    assert exported["assets"] == ["build-stamp.txt", "launches.js", "page.js", "project-facts.js",
+                                  "prompt.js", "running.js", "sessions.js", "state.js"]
 
 
 def test_no_answer_declares_an_env_a_brief_or_a_process():

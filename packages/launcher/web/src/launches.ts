@@ -17,7 +17,10 @@
 // It reads `/api/launches` and `/api/state` each time it is connected and each time the
 // document is shown again, then follows the topics `launches` and `sessions`, as the
 // launcher's page does. A `launches` value that leaves out a row shown now is read again
-// from the route instead. The words are worked out in `launches-model.ts`.
+// from the route instead. What it read before stays drawn while it reads again, so Home
+// moving its host (which disconnects and connects it) draws no gap: a null line there
+// would hide the row, and Home would move the host again. The words are worked out in
+// `launches-model.ts`.
 //
 // Through the gateway, which doesn't reach the launch log, it reports nothing.
 
@@ -36,6 +39,14 @@ import { dropsShown, launchesView, olderLaunchesPath } from "./panel.ts";
 import type { LaunchesView } from "./panel.ts";
 
 const TAG = "moxi-launcher-launches";
+
+/** Starts `to` from what `from` had read, so it draws that until its own read answers. */
+function carry<V>(from: Feed<V>, to: Feed<V>): void {
+  to.value = from.value;
+  to.failure = from.failure;
+  to.gone = from.gone;
+  to.loading = from.loading;
+}
 
 export class LauncherLaunches extends LitElement {
   static styles = css`
@@ -99,6 +110,8 @@ export class LauncherLaunches extends LitElement {
   sought: { request: string; row: LaunchRow | null; missing: boolean } | null = null;
   #launches: Feed<Launches> | null = null;
   #states: Feed<States> | null = null;
+  /** The feeds of the last connection, whose values the next one starts from. */
+  #before: [Feed<Launches>, Feed<States>] | null = null;
   #stops: Array<() => void> = [];
   #told = "";
   /** A read of the sought launch by its id is under way. */
@@ -121,6 +134,10 @@ export class LauncherLaunches extends LitElement {
     const changed = (): void => this.requestUpdate();
     const launches = new Feed<Launches>(() => api("launcher", "api/launches"), parseLaunches, () => this.#read());
     const states = new Feed<States>(() => api("launcher", "api/state"), parseStates, changed);
+    if (this.#before !== null) {
+      carry(this.#before[0], launches);
+      carry(this.#before[1], states);
+    }
     this.#launches = launches;
     this.#states = states;
     void launches.refresh().then(() => {
@@ -143,13 +160,13 @@ export class LauncherLaunches extends LitElement {
     super.disconnectedCallback();
     this.#launches?.close();
     this.#states?.close();
+    if (this.#launches !== null && this.#states !== null) this.#before = [this.#launches, this.#states];
     this.#launches = null;
     this.#states = null;
     for (const stop of this.#stops) stop();
     this.#stops = [];
     document.removeEventListener("visibilitychange", this.#shown);
     removeEventListener("hashchange", this.#addressed);
-    this.#told = "";
   }
 
   /** After a read of the newest page: whether an older page may hold more, unless one has
