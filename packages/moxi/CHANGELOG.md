@@ -16,6 +16,9 @@
   for the zone and clock in use and where each came from; `zone()` for cutting days. The
   zone and clock are resolved at each call, so a long-running process follows a change.
   `tests/time_cases.json` holds the cases it is tested against.
+- `moxi.times.duration(length_s)` or `duration(start=, end=)` shows a length of time the
+  same in every zone and clock: `<1m`, `14m`, `3h 05m` (minutes kept below ten hours),
+  `2d 4h` (hours kept below ten days); a negative length is `0m`.
 - `moxi.times.read_local` and `read_day` read back what the formatter prints, in either
   clock, so a time a command shows pastes back into one that takes a time: a `moment`,
   `near` or `clock` text, ISO 8601 (a zone-less one in the zone) and epoch seconds; a

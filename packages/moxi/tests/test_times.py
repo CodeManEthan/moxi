@@ -329,3 +329,16 @@ def test_reading_back_on_the_localtime_route(monkeypatch):
     assert times.zone() is None
     assert times.read_local("2026-11-01 1:30 AM") == times._epoch("2026-11-01T06:30:00Z")
     assert times.read_local("2026-03-08 2:30 AM") == times._epoch("2026-03-08T08:30:00Z")
+
+
+# -- durations --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("case", CASES["durations"],
+                         ids=lambda c: f"{c.get('length_s')}-{c.get('start')}-{c.get('end')}")
+@pytest.mark.parametrize(("zone", "clock"), [("Asia/Kolkata", "12-hour"), ("UTC", "24-hour")])
+def test_duration_case(monkeypatch, case, zone, clock):
+    shown_in(monkeypatch, zone, clock)
+    if "length_s" in case:
+        assert times.duration(case["length_s"]) == case["text"]
+    else:
+        assert times.duration(start=case["start"], end=case["end"]) == case["text"]

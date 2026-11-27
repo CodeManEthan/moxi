@@ -23,6 +23,9 @@ second) in the zone, with English month and weekday names and ISO dates in both 
     day        2026-11-08
     date       Nov 5 this year; 2025-11-05 another year
 
+A length of time has its own form, `duration`, which reads no zone or clock: `<1m`,
+`14m`, `3h 05m` (minutes kept below ten hours), `2d 4h` (hours kept below ten days).
+
 `clock`, `near` and `moment` take `show_seconds`. `at` is epoch seconds or ISO 8601 text
 with a zone (`2026-11-08T14:03:09Z`); text that doesn't parse comes back as given. `now`
 is the same, the time now without one. "Today", "the next six days" and "this year" are
@@ -473,6 +476,39 @@ def _clock_parts(found, text):
     if hour > 23 or minute > 59 or (second is not None and second > 59):
         raise ValueError(f"{text!r} is not a time of day")
     return hour, minute, second
+
+
+def duration(length_s=None, *, start=None, end=None) -> str:
+    """A length of time: `length_s` seconds, or from moment `start` to moment `end`
+    (each as `at` takes it). `<1m` under a minute; `14m`; `3h` and `3h 05m`, the minutes
+    kept below ten hours; `2d` and `2d 4h`, the hours kept below ten days. A negative
+    length is `0m`. It reads no zone or clock. A length that isn't a number, or a moment
+    that doesn't parse, comes back as given."""
+    if length_s is None:
+        first, last = _epoch(start), _epoch(end)
+        if first is None:
+            return str(start)
+        if last is None:
+            return str(end)
+        length_s = last - first
+    elif isinstance(length_s, bool) or not isinstance(length_s, (int, float)):
+        return str(length_s)
+    if length_s < 0:
+        return "0m"
+    minutes = int(length_s // 60)
+    if minutes < 1:
+        return "<1m"
+    if minutes < 60:
+        return f"{minutes}m"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 10:
+        return f"{hours}h {minutes:02d}m" if minutes else f"{hours}h"
+    if hours < 24:
+        return f"{hours}h"
+    days, hours = divmod(hours, 24)
+    if days < 10:
+        return f"{days}d {hours}h" if hours else f"{days}d"
+    return f"{days}d"
 
 
 # -- what is typed back -----------------------------------------------------------------
