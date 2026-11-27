@@ -71,6 +71,14 @@ export type ConfirmOutcome = {
     outcome: "desk";
     text: string;
 };
+/** How a sheet's line is marked: a line a change adds, a line it removes, or a line it
+ * leaves as it is, shown among them. */
+export type LineMark = "added" | "removed" | "same";
+/** One line of a confirm sheet: a paragraph, or a marked line of a change. */
+export type SheetLine = string | {
+    text: string;
+    mark: LineMark;
+};
 /** The theme modes: `system` follows the browser's colour scheme. */
 export type ThemeMode = "system" | "light" | "dark";
 /** One entry of a switch table, as `moxi config show --json` lists it. */
@@ -288,6 +296,40 @@ export declare function api(module: string, path: string, body?: object): Promis
  * and its Close resolves `{outcome: "desk", text}`.
  */
 export declare function confirm(module: string, path: string, body: object, sheet?: readonly string[]): Promise<ConfirmOutcome>;
+/** The sheet `confirmRun` shows. */
+export interface RunSheet {
+    /** The sheet's title: what the act does, or the page's name. */
+    title: string;
+    /** Each plain line a paragraph; a run of lines marked `added`, `removed` or `same` is
+     * drawn as one block of a change, each line with its sign. */
+    lines: readonly SheetLine[];
+    /** The confirming button's words (`Replace the file`, `Move in`); `Confirm` when not
+     * given. */
+    label?: string;
+}
+/** What `confirmRun` resolves with: `done` with what `run` gave, `cancelled` when the
+ * sheet was closed and `run` never ran, or `desk` on the phone, where nothing ran. */
+export type RunOutcome<T> = {
+    outcome: "done";
+    value: T;
+} | {
+    outcome: "cancelled";
+} | {
+    outcome: "desk";
+    text: string;
+};
+/**
+ * Asks before an act the page runs itself (a page job's start through `api`), in
+ * `<moxi-ui-confirm>`, the sheet `confirm` shows: the title, the lines and Cancel beside
+ * the confirming button. The button runs `run` once and the sheet waits for it, then
+ * closes and resolves `{outcome: "done", value}`; when `run` fails, the sheet closes and
+ * the promise rejects with its error. Cancel and Escape resolve `{outcome: "cancelled"}`
+ * and `run` never runs. On the phone the sheet has no confirming button: it says the act is
+ * done at the desk, and its Close resolves `{outcome: "desk", text}`. It throws a
+ * TypeError for a title that is not a string, lines that are not sheet lines, or a `run`
+ * that is not a function.
+ */
+export declare function confirmRun<T>(sheet: RunSheet, run: () => Promise<T>): Promise<RunOutcome<T>>;
 /**
  * Calls `fn` with each value of `module`'s topic `topic`: first its current value, then
  * each value that replaces it. Returns the function that ends the subscription; call it

@@ -22,11 +22,11 @@
 // no late answer moves a control under its press.
 //
 // It also defines `<moxi-ui-form>`, the one form renderer, `<moxi-ui-confirm>`, the
-// confirm sheet, `<moxi-ui-row>`, the two-line row of a list, and `<moxi-ui-rail>` with its
+// one dialog, which `confirm` and `confirmRun` show, `<moxi-ui-row>`, the two-line row of a list, and `<moxi-ui-rail>` with its
 // `<moxi-ui-mark>` cells, a line of step markers, so every page can use them.
 
 import { defineConfirm } from "./confirm.ts";
-import { isConfirmed, mintKey, outcomeOf, pagePath, SIGNED_OUT } from "./confirm-model.ts";
+import { DESK_RUN, isConfirmed, isSheetLines, MAY_HAVE_ACTED, mintKey, outcomeOf, pagePath, SIGNED_OUT } from "./confirm-model.ts";
 import { defineForm } from "./form.ts";
 import { bandText, endingReach, gatewayConfirm, gatewayInfo, reachOf } from "./gateway-model.ts";
 import type { Reach } from "./gateway-model.ts";
@@ -102,6 +102,13 @@ export type ConfirmOutcome =
   | { outcome: "unknown"; text: string }
   | { outcome: "cancelled" }
   | { outcome: "desk"; text: string };
+
+/** How a sheet's line is marked: a line a change adds, a line it removes, or a line it
+ * leaves as it is, shown among them. */
+export type LineMark = "added" | "removed" | "same";
+
+/** One line of a confirm sheet: a paragraph, or a marked line of a change. */
+export type SheetLine = string | { text: string; mark: LineMark };
 
 /** The theme modes: `system` follows the browser's colour scheme. */
 export type ThemeMode = "system" | "light" | "dark";
@@ -527,11 +534,11 @@ export async function confirm(module: string, path: string, body: object,
   if (here.gateway) {
     return await gatewayConfirm(here, location.hostname, module, pagePath(module, target), body, {
       post: (path, sent) => gatewayPost(path, sent),
-      ask: (shown, send) => sheetFor().ask({ title, lines, body: shown }, send),
+      ask: async (shown, send) => await sheetFor().ask({ title, lines, body: shown }, send, mayHaveActed),
       desk: (pointer) => sheetFor().ask({ title, lines, body, desk: pointer }),
     });
   }
-  return await sheetFor().ask({ title, lines, body }, async () => {
+  return await sheetFor().ask<ConfirmOutcome>({ title, lines, body }, async () => {
     const value = key();
     if (!value) {
       markSignedOut();
@@ -544,7 +551,63 @@ export async function confirm(module: string, path: string, body: object,
     const answer = await fetched(target, { method: "POST", headers, body: data,
                                            credentials: "same-origin", cache: "no-store" });
     return outcomeOf(answer.status, answer.data);
-  });
+  }, mayHaveActed);
+}
+
+/** A send that failed in the browser: the module may have acted. */
+function mayHaveActed(): ConfirmOutcome {
+  return { outcome: "unknown", text: MAY_HAVE_ACTED };
+}
+
+/** The sheet `confirmRun` shows. */
+export interface RunSheet {
+  /** The sheet's title: what the act does, or the page's name. */
+  title: string;
+  /** Each plain line a paragraph; a run of lines marked `added`, `removed` or `same` is
+   * drawn as one block of a change, each line with its sign. */
+  lines: readonly SheetLine[];
+  /** The confirming button's words (`Replace the file`, `Move in`); `Confirm` when not
+   * given. */
+  label?: string;
+}
+
+/** What `confirmRun` resolves with: `done` with what `run` gave, `cancelled` when the
+ * sheet was closed and `run` never ran, or `desk` on the phone, where nothing ran. */
+export type RunOutcome<T> =
+  | { outcome: "done"; value: T }
+  | { outcome: "cancelled" }
+  | { outcome: "desk"; text: string };
+
+/**
+ * Asks before an act the page runs itself (a page job's start through `api`), in
+ * `<moxi-ui-confirm>`, the sheet `confirm` shows: the title, the lines and Cancel beside
+ * the confirming button. The button runs `run` once and the sheet waits for it, then
+ * closes and resolves `{outcome: "done", value}`; when `run` fails, the sheet closes and
+ * the promise rejects with its error. Cancel and Escape resolve `{outcome: "cancelled"}`
+ * and `run` never runs. On the phone the sheet has no confirming button: it says the act is
+ * done at the desk, and its Close resolves `{outcome: "desk", text}`. It throws a
+ * TypeError for a title that is not a string, lines that are not sheet lines, or a `run`
+ * that is not a function.
+ */
+export async function confirmRun<T>(sheet: RunSheet, run: () => Promise<T>): Promise<RunOutcome<T>> {
+  if (typeof sheet !== "object" || sheet === null || typeof sheet.title !== "string") {
+    throw new TypeError("confirmRun's sheet has a title");
+  }
+  if (!isSheetLines(sheet.lines)) {
+    throw new TypeError("confirmRun's lines are strings or {text, mark} with mark added, removed or same");
+  }
+  if (sheet.label !== undefined && (typeof sheet.label !== "string" || sheet.label === "")) {
+    throw new TypeError("confirmRun's label is words");
+  }
+  if (typeof run !== "function") throw new TypeError("confirmRun runs a function");
+  const element = document.createElement("moxi-ui-confirm");
+  document.body.append(element);
+  const info = { title: sheet.title, lines: [...sheet.lines], label: sheet.label };
+  if (here.gateway) {
+    return await element.ask({ ...info, desk: [DESK_RUN] }) as RunOutcome<T>;
+  }
+  // The sheet resolves only `done`, `cancelled` or `desk` here: `run`'s value is wrapped.
+  return await element.ask<RunOutcome<T>>(info, async () => ({ outcome: "done", value: await run() })) as RunOutcome<T>;
 }
 
 /** One POST of `body` to the gateway's own `path`, with the session key. */
