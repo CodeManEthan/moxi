@@ -64,7 +64,8 @@ from pathlib import Path
 
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
-from moxi_loadout import adoption, displaced, entries, homes, ignores, ledger, planner, repo_link
+from moxi_loadout import (adoption, codex_skills, displaced, entries, homes, ignores, ledger,
+                          planner, repo_link)
 from moxi_loadout import strays as strays_mod
 from moxi_loadout.manifest import USER, ManifestError, parse_id
 from moxi_loadout.planner import FINE, Row, Scope
@@ -92,7 +93,10 @@ class Outcome:
     (`reinstall_failed`, `{at, text}`; None for `install`), whose line its text puts
     first, and the entries of the harness folders it places into that no placement holds
     (`strays`, `moxi_loadout.strays`; none for `install`), which its text lists after the
-    rows under `not loadout's`, as information: they change no exit code."""
+    rows under `not loadout's`, as information: they change no exit code. `status` of
+    the whole manifest or of the user section also gives the skills Codex brings itself
+    (`codex_skills`, `moxi_loadout.codex_skills`; none for `install`), in `--json` only:
+    they are Codex's, not a want or a stray, and change no exit code."""
 
     rows: list[Row] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
@@ -105,6 +109,7 @@ class Outcome:
     kept: list[dict] = field(default_factory=list)
     reinstall_failed: dict | None = None
     strays: list = field(default_factory=list)
+    codex_skills: list = field(default_factory=list)
 
     def as_json(self) -> dict:
         counts: dict[str, int] = {}
@@ -113,7 +118,8 @@ class Outcome:
         return {"rows": [r.as_json() for r in self.rows], "lines": self.lines,
                 "notes": self.notes, "counts": counts, "exit": self.code, "kept": self.kept,
                 "reinstall_failed": self.reinstall_failed,
-                "strays": [s.as_json() for s in self.strays]}
+                "strays": [s.as_json() for s in self.strays],
+                "codex_skills": [s.as_json() for s in self.codex_skills]}
 
     def text(self) -> list[str]:
         out = [] if self.reinstall_failed is None else [
@@ -188,7 +194,8 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                       code, orphans(plan, plan.ledger), run.global_lines,
                       reinstall_failed=reinstall_failed(),
                       strays=[s for s in strays_mod.find(plan, git)
-                              if _stray_shown(scope, s)])
+                              if _stray_shown(scope, s)],
+                      codex_skills=codex_skills.find() if _user_shown(scope) else [])
     return Status(plan, run, outcome, [src for _, src in sourced])
 
 
@@ -199,6 +206,15 @@ def _stray_shown(scope: Scope, stray) -> bool:
         return False
     named = scope.sections()
     return named is None or stray.section in named
+
+
+def _user_shown(scope: Scope) -> bool:
+    """Whether status in `scope` covers the user section, whose home Codex's own skills
+    are in: a whole status and one naming the user section do, one item's doesn't."""
+    if scope.item is not None:
+        return False
+    named = scope.sections()
+    return named is None or USER in named
 
 
 def reinstall_failed() -> dict | None:

@@ -132,3 +132,59 @@ def test_a_link_to_a_skill_dir_reads_and_a_dangling_one_is_left_out(tmp_path):
     (system_dir() / "gone").symlink_to(tmp_path / "missing", target_is_directory=True)
     assert found() == [{"name": "atlas", "path": os.fspath(system_dir() / "atlas"),
                         "description": "Maps."}]
+
+
+# -- served by status ----------------------------------------------------------------------
+
+@pytest.fixture
+def lo(loadout_dir):
+    import loadout_kit as kit
+
+    from moxi_loadout import install
+
+    kit.configure(loadout_dir)
+    kit.skill(loadout_dir / "skills", "review")
+    kit.manifest(loadout_dir, '[user]\nskills = ["review"]\n')
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert out.as_json()["codex_skills"] == []
+    return loadout_dir
+
+
+def test_status_json_gives_codex_skills_and_its_text_and_code_leave_them_out(lo, capsys):
+    import json
+
+    from moxi_loadout import cli, install
+
+    system_dir().mkdir(parents=True)
+    before = install.status()
+    assert before.as_json()["codex_skills"] == []
+    atlas = codex_skill("atlas", "name: atlas\ndescription: Maps.")
+    out = install.status()
+    assert out.as_json()["codex_skills"] == [
+        {"name": "atlas", "path": os.fspath(atlas), "description": "Maps."}]
+    assert out.code == before.code
+    assert out.text() == before.text()
+    assert out.as_json()["strays"] == before.as_json()["strays"]
+    assert cli.main(["status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["codex_skills"] == out.as_json()["codex_skills"]
+
+
+def test_a_scoped_status_gives_them_with_the_user_section_only(lo, tmp_path):
+    import loadout_kit as kit
+
+    from moxi_loadout import install
+    from moxi_loadout.planner import Scope
+
+    root = tmp_path / "app"
+    root.mkdir()
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{root}"]\nskills = []\n')
+    codex_skill("atlas", "name: atlas\ndescription: Maps.")
+
+    def names(scope):
+        return [s["name"] for s in install.status(scope).as_json()["codex_skills"]]
+
+    assert names(Scope(user=True)) == ["atlas"]
+    assert names(Scope(user=True, projects=(str(root),))) == ["atlas"]
+    assert names(Scope(projects=(str(root),))) == []
+    assert names(Scope(item=("skill", "review"))) == []
