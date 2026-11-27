@@ -784,6 +784,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+turns = [
+    { name = "moxi-turns" },
+]
 ui = [
     { name = "moxi-ui" },
 ]
@@ -800,9 +803,10 @@ dev = [
 requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-sessions", editable = "packages/sessions" },
+    { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
 ]
-provides-extras = ["ui"]
+provides-extras = ["ui", "turns"]
 
 [package.metadata.requires-dev]
 dev = [

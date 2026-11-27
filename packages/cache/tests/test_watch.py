@@ -772,3 +772,106 @@ def test_a_tick_below_one_second_ticks_every_second(own_roots, sessions, caplog)
 def test_main_takes_no_arguments(capsys):
     assert watch.main(["--now"]) == 2
     assert watch.main(["--help"]) == 0
+
+
+# --- the sessions turns hosts -----------------------------------------------------------------
+
+class Hosted:
+    """A settable `turns.sessions()`, as the watcher reads it: its live Claude sessions."""
+
+    def __init__(self, live=()):
+        self.live = list(live)
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        if isinstance(self.live, Exception):
+            raise self.live
+        return self.live
+
+
+def test_a_session_only_turns_lists_gets_a_record_with_the_hosts_pid(root, sessions):
+    hosted = Hosted([watch.Live(77, B)])
+    live = make(Fake([entry(11, A)]), sessions, hosted=hosted).tick()
+    assert live == [watch.Live(11, A), watch.Live(77, B)]
+    assert rec(B)["pid"] == 77 and rec(A)["pid"] == 11
+
+
+def test_a_session_both_list_gets_one_record_by_claude_agents(root, sessions):
+    hosted = Hosted([watch.Live(77, A)])
+    live = make(Fake([entry(11, A)]), sessions, hosted=hosted).tick()
+    assert live == [watch.Live(11, A)]
+    assert rec(A)["pid"] == 11
+
+
+def test_turns_is_asked_only_at_a_tick_that_reads_the_list(root, sessions):
+    hosted = Hosted([watch.Live(77, B)])
+    fake = Fake([entry(11, A)])
+    w = make(fake, sessions, hosted=hosted)
+    for _ in range(watch.AGENTS_EVERY):
+        w.tick()
+    assert (fake.calls, hosted.calls) == (1, 1)
+    hosted.live = []
+    w.tick()
+    assert (fake.calls, hosted.calls) == (2, 2)
+    assert rec(B) is None, "a hosted session that ended loses its record"
+
+
+def test_a_raising_turns_keeps_claude_agents_list_and_logs_once(root, sessions, caplog):
+    hosted = Hosted()
+    hosted.live = RuntimeError("probe failed")
+    fake = Fake([entry(11, A)])
+    w = make(fake, sessions, hosted=hosted)
+    with caplog.at_level(logging.WARNING, logger="moxi.cache"):
+        assert w.tick() == [watch.Live(11, A)]
+        hosted.live = RuntimeError("probe failed again")
+        poke(sessions)
+        assert w.tick() == [watch.Live(11, A)]
+        hosted.live = [watch.Live(77, B)]
+        poke(sessions)
+        assert w.tick() == [watch.Live(11, A), watch.Live(77, B)]
+        hosted.live = RuntimeError("and again")
+        poke(sessions)
+        w.tick()
+    lines = [r.getMessage() for r in caplog.records if "turns' live sessions" in
+             r.getMessage()]
+    assert lines == ["turns' live sessions could not be listed (probe failed); the tick "
+                     "keeps claude agents' list",
+                     "turns' live sessions could not be listed (and again); the tick "
+                     "keeps claude agents' list"]
+
+
+@pytest.mark.parametrize("doc", [watch.AgentsUnreadable("no claude"), {"sessions": []}])
+def test_an_unreadable_list_writes_nothing_turns_sessions_included(root, sessions, doc):
+    hosted = Hosted([watch.Live(77, B)])
+    assert make(Fake(doc), sessions, hosted=hosted).tick() == []
+    assert rec(B) is None and hosted.calls == 0
+
+
+class _TurnsSession:
+    def __init__(self, harness, pid, session_id):
+        self.harness, self.pid, self.session_id = harness, pid, session_id
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def test_hosted_sessions_reads_turns_claude_sessions_and_closes_each(monkeypatch):
+    from types import SimpleNamespace
+
+    listed = [_TurnsSession("claude", 77, B), _TurnsSession("codex", 78, C),
+              _TurnsSession("claude", 79, None), _TurnsSession("claude", None, A)]
+    api_ = SimpleNamespace(sessions=lambda: listed)
+    monkeypatch.setattr(watch.modules, "load",
+                        lambda name: SimpleNamespace(ok=name == "turns", api=api_))
+    assert watch.hosted_sessions() == [watch.Live(77, B)]
+    assert all(s.closed for s in listed)
+    monkeypatch.setattr(watch.modules, "load",
+                        lambda name: SimpleNamespace(ok=False, api=None))
+    assert watch.hosted_sessions() == [], "without turns, nothing"
+
+
+def test_hosted_sessions_lists_a_live_turns_endpoint():
+    """The real `turns.sessions()` in the test's own runtime folder: none to begin with."""
+    assert watch.hosted_sessions() == []

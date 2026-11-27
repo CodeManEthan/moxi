@@ -2,6 +2,12 @@
 
 ## 0.1.7 (unreleased)
 
+- With turns installed (the new `turns` extra), the watcher gives a clock record to each
+  live Claude session turns lists that `claude agents --json` does not, such as a
+  headless session turns' Claude host runs, with the host's pid: each tick that reads the
+  live list also calls `turns.sessions()`. A `turns.sessions()` that raises is logged once
+  until it answers again, and the tick keeps `claude agents`' list; a list that can't be
+  read still writes nothing, turns' sessions included.
 - With launcher installed, a warm row whose launch carries launcher's `next_keep_alive_at`
   ends line two in it, in place of the cost: `next keep-alive 19:49`, or `next keep-alive
   due` once that time has come. A null or missing time, or a failed read, draws nothing.
