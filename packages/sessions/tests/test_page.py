@@ -637,6 +637,148 @@ def test_a_codex_subagent_thread_opens_as_a_session_of_its_own(roots):
     assert _texts(opened)[-2:] == ["explore", "explored"]
 
 
+def notification(call_id: str, status: str = "completed", *, interim: bool = False) -> str:
+    """A task notification as Claude Code writes one into the parent."""
+    note = ("This agent stopped with background work of its own still running. It may "
+            "resume on its own when that work completes or reports, and the same task-id "
+            "notifies again if it does; the result below may be interim."
+            if interim else "A task-notification fires each time this agent stops.")
+    return (f"<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>{call_id}"
+            f"</tool-use-id>\n<status>{status}</status>\n<summary>Agent finished"
+            f"</summary>\n<note>{note}</note>\n<result>done</result>\n"
+            "</task-notification>")
+
+
+def spawned(t: ClaudeTranscript, agent: str, *, background: bool,
+            parent: ClaudeTranscript | None = None) -> str:
+    """An `Agent` call in `parent` (else `t`), its subagent's file beside `t` saying
+    something, and the call's result: a background launch's acknowledgement, or a
+    foreground subagent's answer. Returns the call id."""
+    spawner = parent or t
+    call = spawner.request().tool_use("Agent", {"prompt": "look", "description": "look"})
+    sub = t.subagent(agent, tool_use_id=call,
+                     parent_agent_id=None if parent is None else "a0190b00000000a1")
+    sub.user("look")
+    sub.assistant("found it")
+    if background:
+        spawner.tool_result(call, "Async agent launched successfully.\nagentId: x",
+                            toolUseResult={"isAsync": True, "status": "async_launched",
+                                           "agentId": agent})
+    else:
+        spawner.tool_result(call, [{"type": "text", "text": "found it"}],
+                            toolUseResult={"status": "completed", "agentId": agent})
+    return call
+
+
+def by_agent(body: dict) -> dict[str, dict]:
+    return {entry["agent_id"]: entry for entry in body["entries"]}
+
+
+def test_each_claude_subagent_carries_its_start_last_record_and_where_it_ended(roots):
+    t = claude_turns(roots["claude"], 1)
+    spawned(t, "a0190b0000000001", background=False)
+    done = spawned(t, "a0190b0000000002", background=True)
+    interim = spawned(t, "a0190b0000000003", background=True)
+    spawned(t, "a0190b0000000004", background=True)            # still running
+    t.user(notification(done), origin="task-notification")
+    t.user(notification(interim), origin="task-notification")
+    t.user(notification(interim, interim=True), origin="task-notification")
+    t.write()
+
+    entries = by_agent(listing("claude", SESSION))
+
+    fore = entries["a0190b0000000001"]
+    assert fore["started"] is not None and fore["last_at"] >= fore["started"]
+    assert fore["ended"]["status"] == "completed" and fore["ended"]["at"] is not None
+    assert entries["a0190b0000000002"]["ended"]["status"] == "completed"
+    assert entries["a0190b0000000003"]["ended"] is None      # its newest is interim
+    assert entries["a0190b0000000004"]["ended"] is None      # only the launch's reply
+    for entry in entries.values():
+        assert entry["started"] is not None and entry["last_at"] is not None
+
+
+def test_a_later_notification_ends_a_subagent_whose_last_one_was_interim(roots):
+    t = claude_turns(roots["claude"], 1)
+    call = spawned(t, "a0190b0000000002", background=True)
+    t.user(notification(call, interim=True), origin="task-notification")
+    t.write()
+    assert listing("claude", SESSION)["entries"][0]["ended"] is None
+
+    t.user(notification(call, "failed"), origin="task-notification")
+    t.flush()
+    assert listing("claude", SESSION)["entries"][0]["ended"]["status"] == "failed"
+
+
+def test_a_subagent_a_subagent_spawned_ends_where_its_spawner_says(roots):
+    t = claude_turns(roots["claude"], 1)
+    spawned(t, "a0190b00000000a1", background=False)
+    middle = t.subagent("a0190b00000000a1")         # the same file, written on
+    middle.lines = []
+    middle.user("look")
+    spawned(t, "a0190b0000000005", background=False, parent=middle)
+    t.write()
+
+    entries = by_agent(listing("claude", SESSION))
+    assert entries["a0190b0000000005"]["ended"]["status"] == "completed"
+
+
+def test_a_subagents_times_are_kept_and_its_spawner_is_read_on_as_it_grows(roots):
+    from moxi_sessions import catalog as catalog_module
+
+    catalog_module.reset()
+    t = claude_turns(roots["claude"], 1)
+    call = spawned(t, "a0190b0000000002", background=True)
+    t.write()
+    listing("claude", SESSION)
+    cat = catalog_module.shared()
+    reads = (cat.time_reads, cat.end_reads)
+    kept = cat._ends[str(t.path)]
+
+    listing("claude", SESSION)
+    assert (cat.time_reads, cat.end_reads) == reads             # nothing changed
+
+    t.user(notification(call), origin="task-notification")
+    t.flush()
+    [entry] = listing("claude", SESSION)["entries"]
+    assert entry["ended"]["status"] == "completed"
+    assert (cat.time_reads, cat.end_reads) == (reads[0], reads[1] + 1)
+    assert cat._ends[str(t.path)].offset > kept.offset == kept.size
+    catalog_module.reset()
+
+
+def test_a_codex_child_ends_where_the_parent_rollout_says_it_completed(roots):
+    r = codex_turns(roots["codex"], 1)
+    for thread, completed in ((CHILD_THREAD, True), (THREAD[:-1] + "7", False)):
+        child = r.spawn(thread, f"explore-{completed}", completed=completed)
+        child.turn()
+        child.user("explore")
+        child.assistant("explored")
+        child.write()
+    r.write()
+
+    entries = by_agent(listing("codex", THREAD))
+
+    done = entries[CHILD_THREAD]
+    assert done["ended"]["status"] == "completed" and done["ended"]["at"] is not None
+    assert done["started"] is not None and done["last_at"] is not None
+    assert entries[THREAD[:-1] + "7"]["ended"] is None
+
+
+def test_an_opencode_child_has_times_and_no_end(roots):
+    db, s = opencode_turns(roots["opencode"], 1)
+    child = s.child(title="look into it")
+    child.user("look")
+    a = child.assistant()
+    a.step(text="looked", input_tokens=5, output=3)
+    a.complete()
+    db.write()
+
+    [entry] = listing("opencode", s.id)["entries"]
+
+    assert entry["started"] is not None and entry["last_at"] is not None
+    assert entry["ended"] is None
+
+
 def test_a_codex_child_named_but_not_found_is_a_part_that_could_not_be_read(roots):
     r = codex_turns(roots["codex"], 1)
     r.spawn(CHILD_THREAD, "explore")

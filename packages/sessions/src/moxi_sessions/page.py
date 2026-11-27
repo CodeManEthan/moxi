@@ -376,7 +376,15 @@ WINDOW = {
 #: `window` block's attributes), and `route` the page's route for it:
 #: `claude/<session>/<agent>` for a Claude Code subagent, `<harness>/<its own id>` for an
 #: OpenCode child session or a Codex subagent thread. A label the harness did not say is
-#: absent and named in `unknown`.
+#: absent and named in `unknown`. `started` is the time the subagent's record starts
+#: at, `last_at` the time of the newest record of its last turn, each null where it was
+#: not read. `ended` is `{at, status}`, where the harness says the subagent stopped, else
+#: null: for Claude Code the newest task notification naming its starting call (null
+#: when it says the agent stopped with background work of its own still running), or,
+#: with none, the call's tool result, never a background launch's acknowledgement; for
+#: Codex the parent rollout's newest spawn item naming the child, when it is `completed`
+#: or `interrupted`; OpenCode records no end. Each is read for every subagent, kept per
+#: file, and a spawning transcript that grew is read on from where it was read to.
 SUBAGENT = lb.Out("table", items={
     "agent_id": _TEXT,
     "session": _TEXT,
@@ -390,6 +398,10 @@ SUBAGENT = lb.Out("table", items={
     "spawn_depth": _MAYBE_INT,
     "parent_agent_id": _MAYBE,
     "workflow_id": _MAYBE,
+    "started": _MAYBE_FLOAT,
+    "last_at": _MAYBE_FLOAT,
+    "ended": lb.Out("table", nullable=True,
+                    items={"at": _MAYBE_FLOAT, "status": _MAYBE}),
     "unknown": _WORDS,
 })
 

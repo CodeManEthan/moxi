@@ -125,6 +125,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import threading
 import time
 from collections import Counter, OrderedDict
@@ -135,13 +136,13 @@ from typing import Any
 
 from moxi.config import ConfigError
 
-from . import claude
+from . import claude, codex
 from .errors import Unreadable
 from .find import Listed, Listing, sources
 from .read import window
 from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, UNKNOWN, Marker, Message, Request
 from .view import TEXT_MAX, view_row
-from .writer import PERSON, writer
+from .writer import PERSON, opening, writer
 from .source import (claude_header, claude_named_head, codex_head, codex_header,
                      root_origin)
 
@@ -703,6 +704,189 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
     return Start(*stamp, offset, settled, tuple(hooks))
 
 
+# --- a subagent's times ----------------------------------------------------------------------
+
+#: The tag a Claude Code task notification opens with, and the note it carries when the
+#: agent stopped with background work of its own still running, so its result is interim
+#: and the same task notifies again.
+NOTIFICATION = "<task-notification>"
+INTERIM_NOTE = "background work of its own still running"
+#: A Claude Code tool result's `toolUseResult.status` when it is the acknowledgement of
+#: a background launch, not the subagent's end.
+LAUNCHED = "async_launched"
+#: The Codex spawn item kinds that end a child thread's run.
+CODEX_ENDS = frozenset({"completed", "interrupted"})
+
+_TAG = re.compile(r"<(tool-use-id|status|note)>(.*?)</\1>", re.S)
+_END_BYTES = {CLAUDE: (NOTIFICATION.encode(), b'"toolUseResult"'),
+              CODEX: (codex.SPAWN_ITEM_BYTES,)}
+
+
+@dataclass(frozen=True)
+class Ends:
+    """What one forward read of a spawning transcript found of its subagents' ends.
+
+    * `dev`, `ino`, `size`, `mtime_ns`, `offset`: as `Start` has them.
+    * `found`: by the id a subagent is matched on (a Claude Code subagent's starting
+      call, a Codex child's thread id), the newest end-telling line read for it, as
+      `(how, at, status, interim)`: `how` is `result` for a Claude Code tool result,
+      `note` for a task notification and `item` for a Codex spawn item.
+    """
+
+    dev: int
+    ino: int
+    size: int
+    mtime_ns: int
+    offset: int
+    found: Mapping[str, tuple[str, float | None, str | None, bool]]
+
+    @property
+    def stamp(self) -> tuple[int, int, int, int]:
+        return (self.dev, self.ino, self.size, self.mtime_ns)
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(block["text"] for block in content if isinstance(block, dict)
+                         and isinstance(block.get("text"), str))
+    return ""
+
+
+def _claude_ends(entry: dict, found: dict) -> None:
+    """A Claude Code line's ends: a task notification's, and a subagent's tool result
+    that is not a background launch's acknowledgement."""
+    if entry.get("type") != "user":
+        return
+    message = entry.get("message")
+    if not isinstance(message, dict):
+        return
+    at = claude.parse_timestamp(entry.get("timestamp"))
+    content = message.get("content")
+    text = _content_text(content)
+    if opening(text).startswith(NOTIFICATION):
+        tags: dict[str, str] = {}
+        for name, value in _TAG.findall(text):
+            tags.setdefault(name, value.strip())
+        if tags.get("tool-use-id"):
+            found[tags["tool-use-id"]] = ("note", at, tags.get("status") or None,
+                                          INTERIM_NOTE in tags.get("note", ""))
+        return
+    result = entry.get("toolUseResult")
+    if not isinstance(result, dict) or "agentId" not in result \
+            or result.get("status") == LAUNCHED or not isinstance(content, list):
+        return
+    status = result.get("status") if isinstance(result.get("status"), str) else None
+    for block in content:
+        if (isinstance(block, dict) and block.get("type") == "tool_result"
+                and isinstance(block.get("tool_use_id"), str)):
+            held = found.get(block["tool_use_id"])
+            if held is None or held[0] == "result":
+                found[block["tool_use_id"]] = ("result", at, status, False)
+
+
+def _codex_ends(entry: dict, found: dict, thread_id: str | None) -> None:
+    """A Codex line's spawn item: the child's newest item, its kind as the status."""
+    payload = entry.get("payload")
+    if (entry.get("type") != "event_msg" or not isinstance(payload, dict)
+            or payload.get("type") != "item_completed"):
+        return
+    item = payload.get("item")
+    if not isinstance(item, dict) or item.get("type") != codex.SPAWN_ITEM:
+        return
+    child, writer_id = item.get("agent_thread_id"), payload.get("thread_id")
+    if not isinstance(child, str) or not child or (
+            isinstance(writer_id, str) and thread_id is not None and writer_id != thread_id):
+        return
+    kind = item.get("kind") if isinstance(item.get("kind"), str) else None
+    found[child] = ("item", claude.parse_timestamp(entry.get("timestamp")), kind, False)
+
+
+def read_ends(source: Any, kept: Ends | None = None) -> Ends:
+    """The end-telling lines of a Claude Code transcript or a Codex rollout that spawns
+    subagents, among its complete lines; only lines holding `_END_BYTES` are decoded.
+    With the `Ends` of an earlier read of the same path, a file whose device, inode,
+    size and mtime are the kept ones is not read, and one that is the same device and
+    inode and no smaller is read on from the kept offset (lines read once are taken to
+    stay as they were read, as `read_start` takes them); anything else is read from the
+    start. Raises Unreadable when the file cannot be opened or read."""
+    marks = _END_BYTES[source.harness]
+    try:
+        with open(source.path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            end = st.st_size
+            stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
+            if kept is not None and kept.stamp == stamp:
+                return kept
+            same = (kept is not None and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)
+                    and kept.size <= end)
+            offset, found = (kept.offset, dict(kept.found)) if same else (0, {})
+            fh.seek(offset)
+            while offset < end:
+                line = fh.readline(end - offset)
+                if not line.endswith(b"\n"):
+                    break                        # the last line is still being written
+                offset += len(line)
+                if not any(mark in line for mark in marks):
+                    continue
+                entry = claude.parse_line(line)
+                if entry is None:
+                    continue
+                if source.harness == CLAUDE:
+                    _claude_ends(entry, found)
+                else:
+                    _codex_ends(entry, found, source.session_id)
+    except OSError as exc:
+        raise Unreadable(
+            f"{source.path} cannot be read ({exc.strerror or exc})") from exc
+    return Ends(*stamp, offset, found)
+
+
+def _ended(held: tuple[str, float | None, str | None, bool] | None
+           ) -> dict[str, Any] | None:
+    """A subagent's `ended` from the newest end-telling line read for it: None for none,
+    for a notification that says its result is interim, and for a Codex item that does
+    not end the run."""
+    if held is None:
+        return None
+    how, at, status, interim = held
+    if interim or (how == "item" and status not in CODEX_ENDS):
+        return None
+    return {"at": at, "status": status}
+
+
+def _stamp(path: str) -> tuple | None:
+    """What tells that a file, and a database's write-ahead log beside it, are as they
+    were; None when the file cannot be looked at."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    try:
+        wal = os.stat(f"{path}-wal")
+        log = (wal.st_size, wal.st_mtime_ns)
+    except OSError:
+        log = None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, log)
+
+
+def read_times(sub: Any) -> tuple[float | None, float | None]:
+    """A subagent's `(started, last_at)`: the time its record's head starts at, and the
+    time of the newest record of its last turn; each None where it was not read."""
+    try:
+        page = window(sub, turns=1)
+    except (Unreadable, OSError, ValueError):
+        return None, None
+    last_at = next((_time(r.time) for r in reversed(page.records)
+                    if _time(r.time) is not None), None)
+    try:
+        started = _time(page.header.started)
+    except (Unreadable, OSError, ValueError):
+        started = None
+    return started, last_at
+
+
 # --- the entries -----------------------------------------------------------------------------
 
 def _absent(path: Path) -> bool:
@@ -830,6 +1014,10 @@ class Catalog:
         self._prompts: OrderedDict[str, Kept] = OrderedDict()
         self._starts: OrderedDict[str, Start] = OrderedDict()
         self.start_reads = 0
+        self._ends: OrderedDict[str, Ends] = OrderedDict()
+        self._times: OrderedDict[tuple[str, str], tuple[tuple, tuple]] = OrderedDict()
+        self.end_reads = 0
+        self.time_reads = 0
         self.head_reads = 0
         self.tail_reads = 0
         self.prompt_reads = 0
@@ -1149,6 +1337,83 @@ class Catalog:
                     self._starts.popitem(last=False)
         return [dict(hook) for hook in found.hooks]
 
+    def _kept_ends(self, source: Any) -> Ends | None:
+        path = source.path
+        with self._lock:
+            kept = self._ends.get(path)
+        try:
+            found = read_ends(source, kept)
+        except (Unreadable, ValueError):
+            with self._lock:
+                self.end_reads += 1
+            return None
+        if found is not kept:
+            with self._lock:
+                self.end_reads += 1
+                self._ends[path] = found
+                self._ends.move_to_end(path)
+                while len(self._ends) > OPENED_MAX:
+                    self._ends.popitem(last=False)
+        return found
+
+    def _kept_times(self, sub: Any) -> tuple[float | None, float | None]:
+        key = (sub.source.path, sub.agent_id)
+        stamp = _stamp(sub.source.path)
+        with self._lock:
+            kept = self._times.get(key)
+            if kept is not None and stamp is not None and kept[0] == stamp:
+                self._times.move_to_end(key)
+                return kept[1]
+        times = read_times(sub)
+        with self._lock:
+            self.time_reads += 1
+            if stamp is not None and times != (None, None):
+                self._times[key] = (stamp, times)
+                self._times.move_to_end(key)
+                while len(self._times) > self._tail_max:
+                    self._times.popitem(last=False)
+        return times
+
+    def subagent_times(self, listing: Any) -> dict[str, dict[str, Any]]:
+        """`{started, last_at, ended}` for every subagent of a listing
+        (`find.subagents`), by its agent id: `started` and `last_at` from its own record
+        (`read_times`), each kept while its file (an OpenCode child's database) is as it
+        was; `ended` from the transcript that spawned it (`read_ends`), kept per
+        transcript for at most `OPENED_MAX` of them and read on as it grows.
+
+        * Claude Code: a subagent's starting call (its sidecar's `toolUseId`) is looked
+          for in the main transcript, or in the file of the subagent that spawned it. The
+          newest task notification naming the call gives `{at, status}` (its `status`),
+          or None when it says the agent stopped with background work of its own still
+          running. With none, the call's tool result does, with `toolUseResult.status`;
+          a background launch's acknowledgement is never an end.
+        * Codex: the newest spawn item naming the child thread in the parent rollout,
+          when its kind is `completed` or `interrupted`, which is the `status`.
+        * OpenCode records no end: None.
+        """
+        source = listing.source
+        by_id = {sub.agent_id: sub for sub in listing.entries}
+        ends: dict[str, Ends | None] = {}
+        out: dict[str, dict[str, Any]] = {}
+        for sub in listing.entries:
+            started, last_at = self._kept_times(sub)
+            ended = None
+            if source.harness == CLAUDE:
+                spawner = (source if sub.parent_agent_id is None
+                           else getattr(by_id.get(sub.parent_agent_id), "source", None))
+                key = sub.tool_use_id
+            elif source.harness == CODEX:
+                spawner, key = source, sub.agent_id
+            else:
+                spawner = key = None
+            if spawner is not None and isinstance(key, str):
+                if spawner.path not in ends:
+                    ends[spawner.path] = self._kept_ends(spawner)
+                read = ends[spawner.path]
+                ended = _ended(read.found.get(key)) if read is not None else None
+            out[sub.agent_id] = {"started": started, "last_at": last_at, "ended": ended}
+        return out
+
     def details(self, entry: Entry) -> Details:
         """What a row shows of `entry`: its head facts, its last turn's and its prompt,
         each read now unless a kept read stands. Never raises for a session that cannot
@@ -1193,4 +1458,6 @@ __all__ = ["REUSE_S", "TAIL_MAX", "ACTIVITY_BYTES", "WINDOW", "TYPED", "YOU", "A
            "Entry", "Unread", "Gathered", "Head", "Said", "Details", "Tail", "Kept",
            "PromptRead", "Catalog", "shared", "reset", "by_program", "cut", "row_head",
            "read_head", "reads_prompt", "read_prompt", "read_tail", "NAME_MAX", "Facts",
-           "read_name", "OPENED_MAX", "START_HOOK_KEYS", "Start", "read_start"]
+           "read_name", "OPENED_MAX", "START_HOOK_KEYS", "Start", "read_start", "Ends",
+           "read_ends", "read_times", "NOTIFICATION", "INTERIM_NOTE", "LAUNCHED",
+           "CODEX_ENDS"]

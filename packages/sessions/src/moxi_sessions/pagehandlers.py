@@ -62,7 +62,7 @@ from typing import Any
 from moxi import modules
 from moxi.config import ConfigError
 
-from . import find as finding, lists, settings
+from . import catalog, find as finding, lists, settings
 from .catalog import ACTIVITY_BYTES, cut
 from .errors import Unreadable
 from .find import LISTED, Found
@@ -211,20 +211,23 @@ def _entry(harness: str, session: str, entry: Any) -> dict[str, Any]:
 
 def subagents(call: Any) -> dict[str, Any]:
     """`GET /api/subagents?harness=&session=`: the session's subagents, with the
-    listing's state and reason."""
+    listing's state and reason, and each one's times (`Catalog.subagent_times`), read
+    through the process's one catalog, which keeps them."""
     harness, session = call.query["harness"], call.query["session"]
     source = _source(harness, session)
     try:
         listing = finding.subagents(source)
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
+    times = catalog.shared().subagent_times(listing)
     return {
         "shape": SHAPE,
         "harness": harness,
         "session": session,
         "state": listing.state,
         "reason": listing.reason,
-        "entries": [_entry(harness, session, entry) for entry in listing.entries],
+        "entries": [{**_entry(harness, session, entry), **times[entry.agent_id]}
+                    for entry in listing.entries],
         "unreadable_parts": [{"where": str(where), "reason": str(why)}
                              for where, why in listing.unreadable_parts],
     }
