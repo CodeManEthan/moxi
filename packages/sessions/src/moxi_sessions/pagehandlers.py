@@ -17,7 +17,9 @@ keeps no more of either than is sent.
 interface 2, whose `for_paths` says which project holds each folder; this module never
 imports projects. Without it the answer's `state` is `off`; when projects raises (its
 store can't be read, is busy or too new), `error`, with a fixed sentence that names no
-file, the error logged once per kind. Either way the lists are empty.
+file, the error logged once per kind. Either way the lists are empty. The `project`
+filter of `listing`, `more` and `work_dirs` loads it the same way, and is refused with
+the `off` sentence without it, or with the `error` one when projects raises.
 
 **The home folder.** The list's answer and an opened session's carry `home`, the home
 folder of the account this server runs as (`Path.home()`), so the page can word a folder
@@ -265,7 +267,28 @@ def _filters(query: Any, *, work_dir: bool = True) -> dict[str, Any]:
            "until": _seconds(query, "until"), "find": query.get("find")}
     if work_dir:
         out["work_dir"] = query.get("folder")
+    project = query.get("project")
+    if project is not None:
+        out["project"], out["for_paths"] = project, _for_paths()
     return out
+
+
+def _for_paths() -> Any:
+    """projects' `for_paths`, for the `project` filter; a refusal with `PROJECTS_OFF`
+    when projects is not installed or offers no interface 2. When projects raises, the
+    error is logged once and the read is refused with `PROJECTS_UNREADABLE`."""
+    found = modules.load("projects", interface=PROJECTS_INTERFACE)
+    if not found.ok:
+        raise lb.Refused(PROJECTS_OFF)
+
+    def for_paths(folders: list[str]) -> Any:
+        try:
+            return found.api.for_paths(folders)
+        except Exception as exc:  # noqa: BLE001 - an optional module's failure
+            _log_once(exc, "sessions' page couldn't fold the sessions into projects")
+            raise lb.Refused(PROJECTS_UNREADABLE) from None
+
+    return for_paths
 
 
 def _row(row: dict[str, Any]) -> dict[str, Any]:
@@ -279,8 +302,8 @@ def _group(group: dict[str, Any]) -> dict[str, Any]:
 
 
 def listing(call: Any) -> dict[str, Any]:
-    """`GET /api/list[?harness=][&since=][&until=][&folder=][&find=]`: the list's counts
-    and its groups, with the first rows of each."""
+    """`GET /api/list[?harness=][&since=][&until=][&folder=][&find=][&project=]`: the
+    list's counts and its groups, with the first rows of each."""
     recent_s, filters = _recent_s(), _filters(call.query)
     try:
         answer = lists.list_sessions(recent_s=recent_s, **filters)
@@ -333,8 +356,8 @@ def session(call: Any) -> dict[str, Any]:
 
 
 def work_dirs(call: Any) -> dict[str, Any]:
-    """`GET /api/folders[?harness=][&since=][&until=][&find=]`: the folders the sessions
-    under the filters ran in, newest change first."""
+    """`GET /api/folders[?harness=][&since=][&until=][&find=][&project=]`: the folders the
+    sessions under the filters ran in, newest change first."""
     try:
         answer = lists.list_work_dirs(**_filters(call.query, work_dir=False))
     except ValueError as exc:

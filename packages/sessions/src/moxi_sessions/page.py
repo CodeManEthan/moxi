@@ -53,8 +53,13 @@ The filters, each optional, are the same on `/api/list` and `/api/more`: `harnes
 `since` (changed at or after it) and `until` (changed before it), epoch seconds as a
 number; `folder`, an absolute path a session's own record names (compared as written,
 but for the slashes at its end); `find`, text of 2 characters or more that a session's id
-starts with or the last segment of its folder contains, without regard to case. `/api/folders` takes them all but `folder`. `folder`,
-`find` and `/api/folders` read the head of every session not read yet, once for the
+starts with or the last segment of its folder contains, without regard to case;
+`project`, a project's key, for the sessions whose folder that project holds, as
+`/api/projects` folds them (one `for_paths` call to projects over the distinct folders).
+`/api/folders` takes them all but `folder`. `project` is refused with the reason when
+projects is not installed or offers no interface 2 (the sentence `/api/projects` gives
+for `off`), and when projects can't answer (its `error` sentence). `folder`,
+`find`, `project` and `/api/folders` read the head of every session not read yet, once for the
 server's life; so does `/api/projects`, and no other request.
 
 *A row* (`LIST_ROW`): `harness`, `session`, `path`, `changed` (the last change, null for
@@ -575,6 +580,7 @@ _FILTERS = {
     "since": _SECONDS,
     "until": _SECONDS,
     "find": lb.Field("string", required=False, max=FIND_MAX),
+    "project": lb.Field("string", required=False, max=ID_MAX),
 }
 LIST_QUERY = {**_FILTERS, "folder": lb.Field("string", required=False, max=WORK_DIR_MAX)}
 MORE_QUERY = {

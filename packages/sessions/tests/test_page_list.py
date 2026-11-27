@@ -156,12 +156,13 @@ def test_the_list_routes_are_reads_and_none_is_the_gateways():
         assert route["kind"] == "read", path
         assert not (route["gateway"] or route["stream"] or route["confirmed"]), path
     assert set(found["/api/list"]["query"]) == {"harness", "since", "until", "folder",
-                                                "find"}
+                                                "find", "project"}
     assert set(found["/api/more"]["query"]) == {"group", "kind", "before", "now",
                                                 "harness", "since", "until", "folder",
-                                                "find"}
+                                                "find", "project"}
     assert set(found["/api/session"]["query"]) == {"harness", "session"}
-    assert set(found["/api/folders"]["query"]) == {"harness", "since", "until", "find"}
+    assert set(found["/api/folders"]["query"]) == {"harness", "since", "until", "find",
+                                                   "project"}
     assert found["/api/more"]["query"]["kind"]["values"] == ["main", "program"]
 
 
