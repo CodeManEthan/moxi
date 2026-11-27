@@ -66,7 +66,7 @@ class _Folds(dict):
         super().__init__((c, chr(c).lower() if chr(c).isalnum() else _SEPARATOR)
                          for c in range(128))
         self._lock = threading.Lock()
-        self._db: sqlite3.Connection | None = None
+        self._conn: sqlite3.Connection | None = None
         self._fts = True
 
     def __missing__(self, code: int) -> str:
@@ -76,21 +76,21 @@ class _Folds(dict):
 
     def _ask(self, ch: str) -> str:
         with self._lock:
-            if self._fts and self._db is None:
+            if self._fts and self._conn is None:
                 try:
-                    db = sqlite3.connect(":memory:", check_same_thread=False)
-                    db.execute("CREATE VIRTUAL TABLE f USING fts5(x, tokenize = "
-                               f"'{TOKENIZER}')")
-                    db.execute("CREATE VIRTUAL TABLE v USING fts5vocab(f, 'row')")
-                    self._db = db
+                    conn = sqlite3.connect(":memory:", check_same_thread=False)
+                    conn.execute("CREATE VIRTUAL TABLE f USING fts5(x, tokenize = "
+                                 f"'{TOKENIZER}')")
+                    conn.execute("CREATE VIRTUAL TABLE v USING fts5vocab(f, 'row')")
+                    self._conn = conn
                 except sqlite3.Error:
                     self._fts = False
-            if self._db is None:
+            if self._conn is None:
                 return _fold_alone(ch)
             try:
-                self._db.execute("DELETE FROM f")
-                self._db.execute("INSERT INTO f (x) VALUES (?)", (f"q{ch}q",))
-                terms = [t for (t,) in self._db.execute("SELECT term FROM v")]
+                self._conn.execute("DELETE FROM f")
+                self._conn.execute("INSERT INTO f (x) VALUES (?)", (f"q{ch}q",))
+                terms = [t for (t,) in self._conn.execute("SELECT term FROM v")]
             except (sqlite3.Error, UnicodeEncodeError):
                 return _SEPARATOR
         if len(terms) == 1 and len(terms[0]) >= 2:

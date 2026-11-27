@@ -53,15 +53,15 @@ def sqlite_words(text):
     """`text`'s words as memory's tokenizer, without its stemmer, cuts and folds them."""
     import sqlite3
 
-    db = sqlite3.connect(":memory:")
+    conn = sqlite3.connect(":memory:")
     try:
-        db.execute(f"CREATE VIRTUAL TABLE f USING fts5(x, tokenize = "
-                   f"'{search_mod.TOKENIZER}')")
+        conn.execute(f"CREATE VIRTUAL TABLE f USING fts5(x, tokenize = "
+                     f"'{search_mod.TOKENIZER}')")
     except sqlite3.OperationalError as exc:
         pytest.skip(f"this SQLite has no FTS5: {exc}")
-    db.execute("CREATE VIRTUAL TABLE v USING fts5vocab(f, 'instance')")
-    db.execute("INSERT INTO f (x) VALUES (?)", (text,))
-    return [t for (t,) in db.execute("SELECT term FROM v ORDER BY offset")]
+    conn.execute("CREATE VIRTUAL TABLE v USING fts5vocab(f, 'instance')")
+    conn.execute("INSERT INTO f (x) VALUES (?)", (text,))
+    return [t for (t,) in conn.execute("SELECT term FROM v ORDER BY offset")]
 
 
 def test_a_text_is_cut_and_folded_as_memory_s_tokenizer_does():

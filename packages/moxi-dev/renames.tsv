@@ -6149,7 +6149,7 @@ memory	packages/memory/src/moxi_memory/labels.py	_linked_label	name	folder	work_
 memory	packages/memory/src/moxi_memory/listener.py	-	name	_folder	_work_dir
 memory	packages/memory/src/moxi_memory/start.py	_marker	name	folder	turns_dir
 memory	packages/memory/src/moxi_memory/ingest.py	Ingest.ask_kind	kwonly	answered	answered
-memory	packages/memory/src/moxi_memory/ingest.py	source is gone (its file no longer exists, or `find` no longer names it)."""	keep	find	find
+memory	packages/memory/src/moxi_memory/ingest.py	source is gone (its file no longer exists, or `find` no longer names it), and	keep	find	find
 memory	packages/memory/src/moxi_memory/setup.py	timer_lines	kwonly	timer_on	timer_on
 memory	packages/memory/tests/test_index.py	-	name	test_the_writer_lock_is_a_file_in_memorys_state_directory	test_the_writer_lock_is_a_file_in_memorys_state_dir
 memory	packages/memory/tests/test_ingest.py	FakeLauncher.__init__	kwonly	fail	fail
@@ -8367,8 +8367,8 @@ notes	packages/notes/src/moxi_notes/connector/pathrules.py	if any(p.startswith("
 notes	packages/notes/src/moxi_notes/connector/pathrules.py	raise Refused("changed")	keep	changed	changed
 notes	packages/notes/src/moxi_notes/connector/pathrules.py	raise Refused("changed") from None	keep	changed	changed
 notes	packages/notes/src/moxi_notes/connector/pathrules.py	return Entry(dir_entry.name, "folder", None, st.st_mtime)	keep	folder	folder
-notes	packages/notes/src/moxi_notes/connector/search.py	if any(p.search(ln.casefold()) for p in found)), None)	keep	any	any
-notes	packages/notes/src/moxi_notes/connector/search.py	in_path = any(p.search(path_cf) for p in found)	keep	any	any
+notes	packages/notes/src/moxi_notes/connector/search.py	if any(p.search(fold(ln)) for p in found)), None)	keep	any	any
+notes	packages/notes/src/moxi_notes/connector/search.py	in_path = any(p.search(path_folded) for p in found)	keep	any	any
 notes	packages/notes/src/moxi_notes/connector/tools.py	"folder": _STR,	keep	folder	folder
 notes	packages/notes/src/moxi_notes/connector/tools.py	"folder": rel, "more": more, "hidden": hidden,	keep	folder	folder
 notes	packages/notes/src/moxi_notes/connector/tools.py	"folder": {"type": "string", "default": "",	keep	folder	folder
@@ -13783,6 +13783,7 @@ sessions	packages/sessions/tests/test_connector.py	"changed": 1_790_000_000.0, "
 sessions	packages/sessions/tests/test_connector.py	"folder"}	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"name": None, "folder": None, "started": None}])	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"name": f"deploy with {TOKEN}", "folder": "/home/someone/work/app/"}	keep	folder	folder
+sessions	packages/sessions/tests/test_connector.py	assert "personal-data" in got.get("moxi-secrets", set())	keep	set	set
 sessions	packages/sessions/tests/test_connector.py	assert first["changed"] == "2026-09-21T14:13:20Z"	keep	changed	changed
 sessions	packages/sessions/tests/test_connector.py	assert first["folder"] == "app" and second["folder"] is None	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	assert not any(n.startswith("moxi_connector") for n in names), path.name	keep	any	any
