@@ -18626,7 +18626,11 @@ loadout	packages/loadout/src/moxi_loadout/strays.py	seen: set[str] = set()	keep	
 loadout	packages/loadout/src/moxi_loadout/strays.py	tracked = _tracked(key, git) if names else set()	keep	set	set
 loadout	packages/loadout/src/moxi_loadout/strays.py	return set()	keep	set	set
 loadout	packages/loadout/src/moxi_loadout/strays.py	kind_dir.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
-loadout	packages/loadout/src/moxi_loadout/strays.py	__all__ = ["KIND_DIRS", "AGENT_SUFFIX", "Stray", "Refused", "place_dirs", "find", "stray_at",	keep	find	find
+loadout	packages/loadout/src/moxi_loadout/strays.py	__all__ = ["KIND_DIRS", "AGENT_SUFFIXES", "TOML_HARNESS", "Stray", "Refused", "place_dirs", "find", "stray_at",	keep	find	find
+loadout	packages/loadout/src/moxi_loadout/sourcedir.py	seen = set()	keep	set	set
+loadout	packages/loadout/tests/test_install.py	assert not any(os.path.lexists(claude_agents / f"coder{s}") for s in (".md", ".toml"))	keep	any	any
+loadout	packages/loadout/tests/test_install.py	assert set(states(install.status()).values()) == {"ok", "off"}	keep	set	set
+loadout	packages/loadout/tests/test_strays.py	assert not any(os.path.lexists(kit.claude("agents") / f"coder{s}")	keep	any	any
 memory	packages/memory/tests/test_delivered.py	session_id=f"0190b000-0000-7000-8000-{n:012d}", start=START)	keep	start	start
 memory	packages/memory/tests/test_delivered.py	assert set(writers()) == {"typed by the person"}	keep	set	set
 projects	packages/projects/tests/test_questions.py	return site.contribution("fake", ASKS.format(preset=preset or {}, fail=fail))	keep	fail	fail

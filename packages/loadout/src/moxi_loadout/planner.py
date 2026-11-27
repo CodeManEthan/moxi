@@ -16,17 +16,21 @@ Rule: loadout always plans the whole manifest; what it applies may be less.
   `off`, and a placement of it loadout still holds (the module's uninstall failed to
   remove it) is removed.
 
-Sources: an item's own `source` key wins; else `<folder>/skills/<n>/` or
-`<folder>/agents/<n>.md`; else, in a project section, the project's own copy in Claude's
-project folder for the kind (held: placed from where it is, and nothing is placed onto it).
-A copy loadout placed there itself (under a copy form) is not the project's own. An item
-found both in the folder and held is a clash, not an order. A missing or symlinked
-source, a frontmatter `name` that differs, or a clash is `bad-source`.
+Sources: an item's own `source` key wins; else `<folder>/skills/<n>/`, or
+`<folder>/agents/<n>.md` or `<folder>/agents/<n>.toml`; else, in a project section, the
+project's own copy in Claude's project folder for the kind (held: placed from where it is,
+and nothing is placed onto it). A copy loadout placed there itself (under a copy form) is
+not the project's own. An item found both in the folder and held, or an agent found in
+both forms, is a clash, not an order. A missing or symlinked source, a frontmatter (or
+`.toml`) `name` that differs, or a clash is `bad-source`.
 
 Targets: user scope takes the harness row's folder for the kind; project scope takes
-`<root>/<project_folders[harness][kind]>/<name>`. An agent file goes to Claude as it is and
-to Codex and OpenCode as a generated file (`moxi_loadout.convert`) under
-`STATE/loadout/generated/<harness>/` (a project's under a folder named for its root).
+`<root>/<project_folders[harness][kind]>/<name>`. A Markdown agent file goes to Claude (and
+to a harness row the core's table adds) as it is and to Codex and OpenCode as a generated
+file (`moxi_loadout.convert`) under `STATE/loadout/generated/<harness>/` (a project's under
+a folder named for its root). A Codex `.toml` agent goes to Codex as it is, and to no
+other harness: for each other one its want reads `off`, saying that harness doesn't read
+a `.toml` agent, so a placement of the item made there before is removed.
 
 A module skill, `<module>/<skill>` in `[user] skills`, is planned with the rest. When
 nobody has placed it, install places it as the module and takes it over
@@ -431,7 +435,17 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
         return _carry(plan, want, "bad-source", str(exc), ERROR,
                       filename=_filename(kind, name, harness), root=root, machine=machine)
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
-    if kind == "agent" and harness in convert.SUFFIX:
+    if kind == "agent" and convert.is_toml(source):
+        if harness != convert.TOML_HARNESS:
+            want.state = "off"
+            want.reason = (f"{source.name} is a Codex agent; {harness} doesn't read a "
+                           f"{convert.TOML_SUFFIX} agent")
+            return want
+        filename = name + convert.TOML_SUFFIX
+        if plan.manifest.item("agent", name).get(harness):
+            want.notes = (f"{harness} agent {name}: its [agent.{name}.{harness}] keys are "
+                          f"not used; {source.name} is placed as it is",)
+    elif kind == "agent" and harness in convert.SUFFIX:
         source, filename = _generate(plan, want, section, root, name, source, fields, body)
         held = False
     dest = None
@@ -492,7 +506,8 @@ class _BadSource(Exception):
 
 
 def _source(plan: Plan, machine, section: Section, root, kind, name):
-    """The item's source, whether it is held, and an agent's frontmatter and body."""
+    """The item's source, whether it is held, and an agent's frontmatter and body (a
+    `.toml` agent's keys, and no body)."""
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
     own = plan.manifest.source_of(kind, name)
     held = False
@@ -500,6 +515,13 @@ def _source(plan: Plan, machine, section: Section, root, kind, name):
         source = own
     else:
         mine = plan.loadout_dir / _KIND_DIRS[kind] / filename
+        if kind == "agent":
+            forms = [plan.loadout_dir / "agents" / (name + suffix)
+                     for suffix in convert.SOURCE_FORMS]
+            found = [p for p in forms if os.path.lexists(p)]
+            if len(found) > 1:
+                raise _BadSource(f"clash: {found[0]} and {found[1]}")
+            mine = found[0] if found else mine
         theirs = None
         if root is not None:
             claude = machine.project_dirs.get("claude", {}).get(_KIND_DIRS[kind])
@@ -522,7 +544,10 @@ def _source(plan: Plan, machine, section: Section, root, kind, name):
         raise _BadSource(f"no source at {source}")
     md = Path(source) / "SKILL.md" if kind == "skill" else Path(source)
     try:
-        fields, body = convert.read(md)
+        if kind == "agent" and convert.is_toml(md):
+            fields, body = convert.read_codex(md), None
+        else:
+            fields, body = convert.read(md)
     except (OSError, convert.FrontmatterError) as exc:
         raise _BadSource(f"{md} {_why(exc)}") from None
     if fields.get("name") != name:

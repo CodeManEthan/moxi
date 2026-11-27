@@ -1,7 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 (unreleased)
 
+- An agent can be a Codex agent's own file, `agents/<name>.toml` in the loadout folder
+  (or an item's `source` ending in `.toml`). Codex gets it as it is, at user scope and in
+  a project's `.codex/agents`; no other harness gets it, and its row for each reads `off`
+  with `<name>.toml is a Codex agent; <harness> doesn't read a .toml agent`, so a
+  Markdown form of the agent placed there before is removed. An agent found in both
+  forms, a `.toml` file that isn't TOML, or one whose `name` isn't the item's is
+  `bad-source`. `moxi loadout list` names the `.toml` source, and the page's Not listed
+  shows a `.toml` agent no section lists.
+- `moxi loadout take` takes a `.toml` agent from a Codex agents folder, copying it to
+  `agents/<name>.toml`; it refuses one in another harness's agents folder, and a name
+  the folder holds in either form.
 - `moxi loadout status` lists, after its rows and under `not loadout's:`, each entry of
   a harness's skills or agents folder that no placement holds (not loadout's, not any
   module's, not tracked by git, not a dotted name), as information that changes no exit
