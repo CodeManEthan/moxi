@@ -430,7 +430,7 @@ def _export(args, out, prog: str) -> int:
 def _import(args, out, prog: str) -> int:
     from . import importer
 
-    done = importer.import_export(args.folder)
+    done = importer.import_export(args.export_dir)
     for line in done.lines:
         print(line, file=out)
     return done.code
@@ -518,7 +518,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "moxi memory export wrote) instead of from "
                                      "transcripts, switch to it, and turn ingest off "
                                      "while config import.from names the folder.")
-    p.add_argument("folder", metavar="DIR", help="the export folder")
+    p.add_argument("export_dir", metavar="DIR", help="the export folder")
 
     from . import recall_cli
 

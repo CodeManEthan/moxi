@@ -54,7 +54,7 @@ def test_a_start_writes_the_row_with_its_label_and_the_time(conn):
                             written=100.0)
 
 
-def test_a_read_writes_the_working_folder_and_a_blank_one_keeps_it(conn):
+def test_a_read_writes_the_cwd_and_a_blank_one_keeps_it(conn):
     table.write_start(conn, "claude", "s1", "alpha", now=100.0)
     assert table.row(conn, "claude", "s1").cwd is None
     table.write_read(conn, "claude", "s1", newest=150.0, cwd="/home/you/alpha", now=151.0)
@@ -72,13 +72,13 @@ def test_a_read_writes_the_working_folder_and_a_blank_one_keeps_it(conn):
     assert (row.cwd, row.main_cwd) == ("/home/you/beta", None)
 
 
-def test_a_store_from_before_the_working_folder_gains_the_column():
-    old = store.connect(state.path())
-    store.migrate(old, state.SCHEMA[:4])
-    old.execute("INSERT INTO sessions (harness, session_id, label, settled, newest, written) "
+def test_a_store_from_before_the_cwd_gains_the_column():
+    old_conn = store.connect(state.path())
+    store.migrate(old_conn, state.SCHEMA[:4])
+    old_conn.execute("INSERT INTO sessions (harness, session_id, label, settled, newest, written) "
                 "VALUES ('claude', 's1', 'alpha', 0, 1.0, 1.0)")
-    old.commit()
-    old.close()
+    old_conn.commit()
+    old_conn.close()
     conn = state.connect()
     try:
         assert table.row(conn, "claude", "s1").cwd is None

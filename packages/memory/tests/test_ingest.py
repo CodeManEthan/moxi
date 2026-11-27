@@ -497,7 +497,7 @@ def test_a_rebuild_with_subagents_off_and_tails_lowered():
                for r in index_rows("tails"))
 
 
-def test_a_child_records_the_working_folder_and_a_rebuild_fills_a_row_without_one(
+def test_a_child_records_the_cwd_and_a_rebuild_fills_a_row_without_one(
         tmp_path):
     project = tmp_path / "proj"
     (project / ".git").mkdir(parents=True)

@@ -86,8 +86,8 @@ def _check(settings, file) -> None:
     if not sets or any(not s.strip() for s in sets):
         raise ConfigError(file, "export.sets", "names no set, or an empty one",
                           "name at least one secrets set, such as credentials")
-    for root, folder in settings["export.dirs"].items():
-        for what in (root, folder):
+    for root, out_dir in settings["export.dirs"].items():
+        for what in (root, out_dir):
             if not _absolute(what):
                 raise ConfigError(file, "export.dirs",
                                   f"entry {root!r} names {what!r}, which is not an "

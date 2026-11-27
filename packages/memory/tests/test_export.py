@@ -70,8 +70,8 @@ def names(*words):
     path.write_text(f"[private_names]\nwords = [{listed}]\n", encoding="utf-8")
 
 
-def files_in(folder):
-    return sorted(p.name for p in (folder / "sessions").iterdir())
+def files_in(out_dir):
+    return sorted(p.name for p in (out_dir / "sessions").iterdir())
 
 
 def lines_of(path):
@@ -134,7 +134,7 @@ def test_the_nearest_root_of_export_dirs_takes_a_nested_projects_sessions(world)
     assert done.ok and files_in(inner_out) == [f"{inner.session_id}.jsonl"]
 
 
-def test_a_session_with_no_folder_recorded_is_left_out_and_counted(world):
+def test_a_session_with_no_cwd_recorded_is_left_out_and_counted(world):
     t = session(world["a"], "old work")
     run()
     with state.connect() as sc:
@@ -210,7 +210,7 @@ def test_a_hit_is_redacted_in_the_file_and_counted(world):
     assert "acmecorp" not in body and "[REDACTED:" in body
 
 
-def test_the_root_folder_name_goes_through_the_filter(world):
+def test_the_root_dir_name_goes_through_the_filter(world):
     secret_root = repo(world["tmp"] / "acmecorp")
     names("acmecorp")
     session(secret_root, "plain work")
@@ -307,44 +307,44 @@ def clone(tmp_path):
     """A clone of an empty bare repo, the export folder a user keeps."""
     remote = tmp_path / "remote.git"
     git("init", "-q", "--bare", "-b", "main", str(remote))
-    folder = tmp_path / "clone"
-    git("clone", "-q", str(remote), str(folder))
-    git("-C", str(folder), "checkout", "-q", "-b", "main")
-    return folder, remote
+    clone_dir = tmp_path / "clone"
+    git("clone", "-q", str(remote), str(clone_dir))
+    git("-C", str(clone_dir), "checkout", "-q", "-b", "main")
+    return clone_dir, remote
 
 
 def test_an_export_commits_and_pushes_through_repos_committer(world, clone):
     from moxi_memory import api
 
-    folder, remote = clone
+    clone_dir, remote = clone
     assert links.repo().ready
     t = session(world["a"], "work to push")
     run()
-    done = api.export(world["a"], to=folder)
+    done = api.export(world["a"], to=clone_dir)
     assert done.ok and done.commit.startswith("repo: memory/export committed")
     assert "pushed main" in done.commit and done.lines[-1] == done.commit
     pushed = git("--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main")
     assert pushed.split() == ["export.json", f"sessions/{t.session_id}.jsonl"]
     assert "memory: export of api" in git("--git-dir", str(remote), "log", "-1",
                                           "--format=%s", "main")
-    again = api.export(world["a"], to=folder)
+    again = api.export(world["a"], to=clone_dir)
     assert again.ok and "nothing to commit" in again.commit
 
 
 def test_no_push_writes_the_files_and_commits_nothing(world, clone):
-    folder, remote = clone
+    clone_dir, remote = clone
     session(world["a"], "work")
     run()
-    done = export.export(world["a"], to=folder, push=False)
-    assert done.ok and done.commit is None and (folder / export.MANIFEST).is_file()
-    assert git("-C", str(folder), "status", "--porcelain").strip()
-    assert main(["export", "--root", str(world["a"]), "--to", str(folder),
+    done = export.export(world["a"], to=clone_dir, push=False)
+    assert done.ok and done.commit is None and (clone_dir / export.MANIFEST).is_file()
+    assert git("-C", str(clone_dir), "status", "--porcelain").strip()
+    assert main(["export", "--root", str(world["a"]), "--to", str(clone_dir),
                  "--no-push"]) == 0
 
 
-def test_a_folder_that_is_no_clones_top_is_refused_when_pushing(world, clone):
-    folder, _ = clone
-    inside = folder / "deeper"
+def test_an_export_dir_that_is_no_clones_top_is_refused_when_pushing(world, clone):
+    clone_dir, _ = clone
+    inside = clone_dir / "deeper"
     inside.mkdir()
     session(world["a"], "work")
     run()
@@ -454,14 +454,14 @@ def test_the_doctor_row_names_each_project_and_what_is_missing(world, clone):
         return next(r for r in doctor.rows() if r.name == "export")
 
     assert row().state == "off"
-    folder, _ = clone
-    configure(f'[export.dirs]\n"{world["a"]}" = "{folder}"\n'
+    clone_dir, _ = clone
+    configure(f'[export.dirs]\n"{world["a"]}" = "{clone_dir}"\n'
               f'"{world["b"]}" = "{world["tmp"] / "nowhere"}"\n')
     found = row()
     assert found.state == "warn" and "2 projects" in found.detail
     assert "nowhere isn't there" in found.detail
-    configure(f'[export.dirs]\n"{world["a"]}" = "{folder}"\n')
+    configure(f'[export.dirs]\n"{world["a"]}" = "{clone_dir}"\n')
     assert row().state == "ok"
-    configure(f'[import]\nfrom = "{folder}"\n')
+    configure(f'[import]\nfrom = "{clone_dir}"\n')
     found = row()
     assert found.state == "ok" and "came from the export" in found.detail

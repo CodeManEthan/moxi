@@ -382,16 +382,16 @@ def _export(config) -> Row:
                    "export stops on it", "moxi doctor secrets")
     repo = links.repo()
     problems, parts = [], []
-    for root, folder in sorted(dirs.items()):
-        place = os.path.realpath(os.path.expanduser(folder))
-        parts.append(f"{root} to {folder}")
+    for root, out_dir in sorted(dirs.items()):
+        place = os.path.realpath(os.path.expanduser(out_dir))
+        parts.append(f"{root} to {out_dir}")
         if not os.path.isdir(place):
-            problems.append(f"{folder} isn't there: clone the project's private export "
+            problems.append(f"{out_dir} isn't there: clone the project's private export "
                             "repo there")
         elif repo.ready and os.path.realpath(export.git_top(place) or "") != place:
-            problems.append(f"{folder} isn't the top of a git clone")
+            problems.append(f"{out_dir} isn't the top of a git clone")
         elif repo.ready and not _has_origin(place):
-            problems.append(f"{folder} has no {export.REMOTE} remote to push to")
+            problems.append(f"{out_dir} has no {export.REMOTE} remote to push to")
     text = f"{_plural(len(dirs), 'project')} ({'; '.join(parts)}), redacted with " \
            f"{', '.join(sets)}"
     if not repo.ready:
@@ -402,13 +402,13 @@ def _export(config) -> Row:
     return Row(MODULE, "export", "ok", text + "; each pushed through repo's committer")
 
 
-def _has_origin(folder: str) -> bool:
+def _has_origin(out_dir: str) -> bool:
     import subprocess
 
     from . import export
 
     try:
-        done = subprocess.run(["git", "-C", folder, "remote", "get-url", export.REMOTE],
+        done = subprocess.run(["git", "-C", out_dir, "remote", "get-url", export.REMOTE],
                               capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.SubprocessError):
         return False

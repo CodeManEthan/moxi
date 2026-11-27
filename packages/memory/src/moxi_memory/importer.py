@@ -76,13 +76,13 @@ def imported_from(config) -> str | None:
     return os.fspath(value) if value else None
 
 
-def read_manifest(folder: str | os.PathLike) -> dict:
-    """An export folder's `export.json`, checked. Raises `Refused`."""
-    path = Path(folder) / export.MANIFEST
+def read_manifest(export_dir: str | os.PathLike) -> dict:
+    """An export export_dir's `export.json`, checked. Raises `Refused`."""
+    path = Path(export_dir) / export.MANIFEST
     try:
         manifest = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise Refused(f"{folder} holds no {export.MANIFEST}; is it a memory export?") from None
+        raise Refused(f"{export_dir} holds no {export.MANIFEST}; is it a memory export?") from None
     except (OSError, ValueError) as exc:
         raise Refused(f"{path} can't be read: {exc}") from None
     if not isinstance(manifest, dict):
@@ -102,19 +102,19 @@ def read_manifest(folder: str | os.PathLike) -> dict:
     return manifest
 
 
-def import_export(folder: str | os.PathLike, *,
+def import_export(export_dir: str | os.PathLike, *,
                   env: Mapping[str, str] | None = None) -> Imported:
-    """Build the index from the export in `folder` and switch to it (see the module's
+    """Build the index from the export in `export_dir` and switch to it (see the module's
     text). Never raises for a case it refuses: the refusal is in the result."""
     from moxi import config as moxi_config
     from moxi.config import ConfigError
 
     if os.name == "nt":
         return _refused("memory runs on Linux and macOS only")
-    source = os.path.realpath(os.path.expanduser(os.fspath(folder)))
+    source = os.path.realpath(os.path.expanduser(os.fspath(export_dir)))
     try:
         if not os.path.isdir(source):
-            raise Refused(f"{folder} is not a folder")
+            raise Refused(f"{export_dir} is not a folder")
         manifest = read_manifest(source)
         done = _build(source, manifest, env)
     except Refused as exc:
@@ -126,13 +126,13 @@ def import_export(folder: str | os.PathLike, *,
     except ConfigError as exc:
         line = (f"memory import: the index is built, but config {FROM_KEY} can't be set, "
                 f"so ingest stays on: {exc}")
-        return Imported(False, **_counts(done), refused=line,
+        return Imported(ok=False, **_counts(done), refused=line,
                         lines=(*done.lines, line))
     return done
 
 
 def _refused(text: str) -> Imported:
-    return Imported(False, refused=text, lines=(f"memory import: refused: {text}",))
+    return Imported(ok=False, refused=text, lines=(f"memory import: refused: {text}",))
 
 
 def _counts(done: Imported) -> dict:
@@ -177,7 +177,7 @@ def _build(source: str, manifest: dict, env) -> Imported:
             f"{counts['rows']} rows and {counts['tails']} tails from {source}"
             + (f" (the export of {root_name})" if root_name else "")
             + f"; ingest stays off while config {FROM_KEY} is set")
-    return Imported(True, source=source, root_name=root_name, sessions=sessions,
+    return Imported(ok=True, source=source, root_name=root_name, sessions=sessions,
                     rows=counts["rows"], tails=counts["tails"], lines=(line,))
 
 

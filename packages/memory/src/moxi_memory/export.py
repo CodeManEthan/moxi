@@ -128,7 +128,7 @@ class Exported:
 
 def _refused(text: str, **known) -> Exported:
     line = f"memory export: refused: {text}"
-    return Exported(False, refused=text, lines=(line,), **known)
+    return Exported(ok=False, refused=text, lines=(line,), **known)
 
 
 # -- the root and the folder -----------------------------------------------------------
@@ -170,7 +170,7 @@ def project_root(root: str | os.PathLike | None = None, *,
 
 def _dirs(config) -> dict[str, str]:
     """`export.dirs` with each root resolved, mapped to its export folder resolved."""
-    return {_real(root): _real(folder) for root, folder in config["export.dirs"].items()}
+    return {_real(root): _real(out_dir) for root, out_dir in config["export.dirs"].items()}
 
 
 def export_dir(root: str, config) -> str | None:
@@ -251,18 +251,18 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
     try:
         config = settings.read(env)
         real_root = project_root(root, cwd=cwd)
-        folder = _real(to) if to is not None else export_dir(real_root, config)
-        if folder is None:
-            raise Refused(f"export.dirs names no export folder for {real_root}; set one "
+        out_dir = _real(to) if to is not None else export_dir(real_root, config)
+        if out_dir is None:
+            raise Refused(f"export.dirs names no export out_dir for {real_root}; set one "
                           "with moxi config memory, or give --to")
-        if not os.path.isdir(folder):
-            raise Refused(f"{folder} is not a folder; clone the project's private export "
+        if not os.path.isdir(out_dir):
+            raise Refused(f"{out_dir} is not a out_dir; clone the project's private export "
                           "repo there first")
-        if _inside(folder, real_root) and not os.path.lexists(os.path.join(folder, ".git")):
-            raise Refused(f"{folder} is inside the project and is no git clone of its own")
+        if _inside(out_dir, real_root) and not os.path.lexists(os.path.join(out_dir, ".git")):
+            raise Refused(f"{out_dir} is inside the project and is no git clone of its own")
         repo = links.repo() if push else None
-        if repo is not None and repo.ready and _real(git_top(folder) or "") != folder:
-            raise Refused(f"{folder} is not the top of a git clone; clone the project's "
+        if repo is not None and repo.ready and _real(git_top(out_dir) or "") != out_dir:
+            raise Refused(f"{out_dir} is not the top of a git clone; clone the project's "
                           "private export repo there, or give --no-push")
     except Refused as exc:
         return _refused(str(exc))
@@ -271,17 +271,17 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
     sets = tuple(config["export.sets"])
     try:
         with files.lock(settings.state_dir(env) / EXPORT_LOCK, timeout_s=LOCK_WAIT_S):
-            done = _write(real_root, folder, sets, _dirs(config), env)
+            done = _write(real_root, out_dir, sets, _dirs(config), env)
             if repo is not None:
                 done = _commit(done, repo)
             return done
     except files.LockTimeout:
         return _refused(f"another export held its lock for {LOCK_WAIT_S:g} s; try again")
     except Refused as exc:
-        return _refused(str(exc), root=real_root, to=folder)
+        return _refused(str(exc), root=real_root, to=out_dir)
 
 
-def _write(root: str, folder: str, sets: tuple[str, ...], dirs: dict[str, str],
+def _write(root: str, out_dir: str, sets: tuple[str, ...], dirs: dict[str, str],
            env) -> Exported:
     import moxi_secrets
     from moxi import files
@@ -350,7 +350,7 @@ def _write(root: str, folder: str, sets: tuple[str, ...], dirs: dict[str, str],
     manifest = _dump({"format": FORMAT, "redact_version": stored_version,
                       "export_redact_version": rows.redact_version(), "sets": list(sets),
                       "root_name": root_name})
-    sessions_dir = Path(folder) / SESSIONS_DIR
+    sessions_dir = Path(out_dir) / SESSIONS_DIR
     written = removed = 0
     for name, body in sorted(bodies.items()):
         path = sessions_dir / name
@@ -362,9 +362,9 @@ def _write(root: str, folder: str, sets: tuple[str, ...], dirs: dict[str, str],
             if path.suffix == ".jsonl" and path.name not in bodies and path.is_file():
                 path.unlink()
                 removed += 1
-    if _differs(Path(folder) / MANIFEST, manifest):
-        files.atomic_write(Path(folder) / MANIFEST, manifest, mode=0o644)
-    done = Exported(True, root=root, root_name=root_name, to=folder,
+    if _differs(Path(out_dir) / MANIFEST, manifest):
+        files.atomic_write(Path(out_dir) / MANIFEST, manifest, mode=0o644)
+    done = Exported(ok=True, root=root, root_name=root_name, to=out_dir,
                     sessions=len(bodies), written=written, removed=removed,
                     redactions=clean.hits, no_cwd=no_cwd, nested=nested, scratch=scratch,
                     unnamed=unnamed)
