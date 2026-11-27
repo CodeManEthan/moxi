@@ -1,7 +1,8 @@
 """notes' section of `startup`, `last-wrap-up`, and the provider over interface 2 with its
-fallback to 1: the newest wrap-up of the last 7 days that checks out, shown as when it was
-filed, its counts and its path, with no title and no item; anything else in the chats
-folder shown as nothing."""
+fallback to 1: the newest checkpoint of the last 7 days that checks out and whose path
+line shows whole and as it is, shown as its time and title, its path alone, and up to four
+items; anything else in the chats folder shown as nothing, and the next older one shown
+instead."""
 
 from __future__ import annotations
 
@@ -32,15 +33,16 @@ def root(tmp_path):
 
 
 def _write(root: Path, filed: datetime, *, slug: str = "plans", body: str = BODY,
-           stated: str | None = None, name: str | None = None) -> str:
+           stated: str | None = None, name: str | None = None, base: str = "") -> str:
     name = name or f"{filed:%Y-%m-%d-%H%M}Z-{slug}.md"
     head = (f"---\ndescription: Secret plans\nfiled_at: "
             f"{filed.strftime(chats.FILED_AT_FORMAT)}\ndigest: "
             f"{stated or chats.digest(body)}\n---\n")
-    path = root / "chats" / name
+    folder = f"{base}/chats" if base else "chats"
+    path = root / folder / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(head + body, encoding="utf-8", newline="")
-    return f"chats/{name}"
+    return f"{folder}/{name}"
 
 
 def _read(now: datetime | None = None):
@@ -57,7 +59,7 @@ def _ago(**kw) -> datetime:
 def test_over_interface_2_the_provider_declares_its_section():
     _, provider = build(API)
     assert provider.section.kind == "last-wrap-up"
-    assert provider.section.title == "Last wrap-up"
+    assert provider.section.title == "Last checkpoint"
     assert API.section_problem(provider.section) is None
 
 
@@ -94,17 +96,78 @@ def test_a_host_offering_neither_is_an_import_error(monkeypatch):
 
 # -- the reading ---------------------------------------------------------------------------
 
-def test_the_newest_wrap_up_shows_as_counts_and_its_path_only(root):
+def test_the_newest_checkpoint_shows_its_time_title_path_and_items(root):
     _write(root, _ago(days=2), slug="older")
     filed = _ago(hours=3)
     rel = _write(root, filed)
     reading = _read()
     assert reading.state == "ok"
     assert reading.counts == {"open": 3, "follow_ups": 1}
-    [line] = reading.lines
-    assert line == (f"Filed {lastwrapup.when(filed)}, with 3 open items and 1 follow-up. "
-                    f"read_note path: {rel}.")
-    assert "Secret plans" not in line and "first open item" not in line
+    assert reading.lines == (
+        f"Filed {lastwrapup.when(filed)}: Secret plans.",
+        f"read_note path: {rel}.",
+        "Open: the first open item",
+        "Open: the second",
+        "Open: a third",
+        "Follow-up: ring the lead (user)",
+    )
+    assert reading.unscanned == 0
+
+
+def test_items_past_four_are_counted_on_the_first_line(root):
+    body = ("\n# Plans\n\n## Open\n" + "".join(f"- open {n}\n" for n in range(7))
+            + "\n## Follow-ups\n" + "".join(f"- do {n} (user)\n" for n in range(2)))
+    filed = _ago(minutes=5)
+    _write(root, filed, body=body)
+    reading = _read()
+    assert reading.lines[0] == (f"Filed {lastwrapup.when(filed)}: Plans. Also 3 more open "
+                                f"and 2 more follow-ups.")
+    assert reading.lines[2:] == ("Open: open 0", "Open: open 1", "Open: open 2",
+                                 "Open: open 3")
+    assert reading.counts == {"open": 7, "follow_ups": 2}
+
+
+def test_follow_ups_fill_what_open_items_leave(root):
+    body = ("\n# Plans\n\n## Open\n- one\n\n## Follow-ups\n"
+            + "".join(f"- do {n}\n" for n in range(4)))
+    _write(root, _ago(minutes=5), body=body)
+    reading = _read()
+    assert reading.lines[0].endswith(": Plans. Also 1 more follow-up.")
+    assert reading.lines[2:] == ("Open: one", "Follow-up: do 0", "Follow-up: do 1",
+                                 "Follow-up: do 2")
+
+
+def test_a_long_item_is_cut_to_200_and_still_shown(root):
+    item = "w" * 300
+    _write(root, _ago(minutes=5), body=f"\n# Plans\n\n## Open\n- {item}\n")
+    [_, _, shown] = _read().lines
+    assert len(shown) == 200 and shown.startswith("Open: www") and shown.endswith("…")
+
+
+def test_lines_one_and_two_are_never_cut_at_the_longest_title_counts_and_prefix(root):
+    from notes_kit import configure
+
+    prefix = "p" * 50 + "/" + "/".join(["p" * 49] * 2)    # 150: no room for a slug
+    configure(prefix=prefix)
+    _, provider = build(API)
+    tools = {t.name: t for t in provider.tools}
+    items = [f"item {n}" for n in range(30)]
+    result, _ = call(tools["wrap_up"], {
+        "trigger": "milestone", "title": "T" * 120, "open": items,
+        "follow_ups": [{"what": i} for i in items]})
+    assert not result.is_error, result
+    lines = _read().lines
+    assert lines[0].endswith(f": {'T' * 120}. Also 26 more open and 30 more follow-ups.")
+    assert lines[1] == f"read_note path: {result.structured['path']}."
+    assert max(len(lines[0]), len(lines[1])) <= 200
+    assert len(result.structured["path"]) <= chats.CHAT_PATH_CHARS
+
+
+def test_a_title_past_120_characters_is_cut_by_the_section(root):
+    title = "x" * 150
+    _write(root, _ago(minutes=5), body=f"\n# {title}\n\n## Open\n- a\n")
+    first = _read().lines[0]
+    assert f": {'x' * 119}…." in first and "x" * 120 not in first
 
 
 def test_the_path_it_shows_is_one_read_note_takes(root):
@@ -119,7 +182,7 @@ def test_the_newest_is_found_by_filed_at_within_one_minute(root):
     base = _ago(minutes=30).replace(second=0)
     _write(root, base + timedelta(seconds=10), slug="zzz")
     newer = _write(root, base + timedelta(seconds=50), slug="aaa")
-    assert _read().lines[0].endswith(f"read_note path: {newer}.")
+    assert _read().lines[1].endswith(f"read_note path: {newer}.")
 
 
 def test_nothing_in_seven_days_gives_no_section(root):
@@ -151,7 +214,7 @@ def test_a_file_that_doesnt_check_out_shows_nothing_and_the_older_one_shows(root
         _write(root, filed, name="notes-on-plans.md")
     else:
         _write(root, filed, name=f"sub/{filed:%Y-%m-%d-%H%M}Z-fake.md")
-    assert _read().lines[0].endswith(f"read_note path: {older}.")
+    assert _read().lines[1].endswith(f"read_note path: {older}.")
 
 
 def test_at_most_twenty_files_are_opened(root, monkeypatch):
@@ -165,13 +228,51 @@ def test_at_most_twenty_files_are_opened(root, monkeypatch):
     assert len(opened) == lastwrapup.OPENED_MAX
 
 
+@pytest.mark.parametrize("kind", ["too long", "redaction changes it"])
+def test_a_hand_written_checkpoint_whose_path_line_fails_is_skipped(root, kind,
+                                                                   monkeypatch):
+    from notes_kit import configure
+
+    older = _write(root, _ago(days=1), slug="real")
+    filed = _ago(minutes=10)
+    if kind == "too long":
+        slug = "s" * 60                                       # past 180 with the prefix
+        configure(prefix="q" * 100)
+        older = _write(root, _ago(days=1), slug="real", base="q" * 100)
+        rel = _write(root, filed, slug=slug, base="q" * 100)
+        assert len(rel) > 180
+    else:
+        import moxi_secrets
+
+        rel = _write(root, filed, slug="hidden")
+        real = moxi_secrets.chat_redact
+        monkeypatch.setattr(moxi_secrets, "chat_redact",
+                            lambda text: text.replace("hidden", "[REDACTED:x]")
+                            if text.startswith("read_note path: ") else real(text))
+    assert chats.check(rel, (root / rel).read_text(encoding="utf-8")) is not None
+    assert _read().lines[1] == f"read_note path: {older}."
+
+
+def test_a_line_that_comes_back_unscanned_is_dropped_and_counted(root, monkeypatch):
+    import moxi_secrets
+
+    _write(root, _ago(minutes=5))
+    real = moxi_secrets.chat_redact
+    monkeypatch.setattr(moxi_secrets, "chat_redact",
+                        lambda text: "[REDACTED:unscanned]"
+                        if text.startswith("Open: the second") else real(text))
+    reading = _read()
+    assert "Open: the second" not in reading.lines and len(reading.lines) == 5
+    assert reading.unscanned == 1
+
+
 def test_crlf_line_endings_still_check_out(root):
     filed = _ago(minutes=2)
     name = f"{filed:%Y-%m-%d-%H%M}Z-crlf.md"
     _write(root, filed, name=name)
     path = root / "chats" / name
     path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
-    assert _read().lines[0].endswith(f"read_note path: chats/{name}.")
+    assert _read().lines[1].endswith(f"read_note path: chats/{name}.")
 
 
 def test_the_chats_dir_follows_the_prefix(root):
@@ -184,7 +285,7 @@ def test_the_chats_dir_follows_the_prefix(root):
     path = root / "home" / "chats" / name
     path.write_text(f"---\nfiled_at: {filed.strftime(chats.FILED_AT_FORMAT)}\ndigest: "
                     f"{chats.digest(BODY)}\n---\n{BODY}", encoding="utf-8")
-    assert _read().lines[0].endswith(f"read_note path: home/chats/{name}.")
+    assert _read().lines[1].endswith(f"read_note path: home/chats/{name}.")
 
 
 def test_redaction_off_gives_an_off_section(root, monkeypatch):
@@ -216,4 +317,6 @@ def test_a_wrap_up_filed_by_the_tool_is_the_one_shown(root):
     assert not result.is_error, result
     reading = asyncio.run(asyncio.to_thread(provider.section.read))
     assert reading.counts == {"open": 2, "follow_ups": 0}
-    assert reading.lines[0].endswith(f"read_note path: {result.structured['path']}.")
+    assert reading.lines[0].endswith(": Plans.")
+    assert reading.lines[1:] == (f"read_note path: {result.structured['path']}.",
+                                 "Open: a", "Open: b")

@@ -555,15 +555,45 @@ is written and the call refuses `too-late`. A `timeout` from the limit below mea
 likely wasn't filed, and calling again files it once. The answer gives the note's `path`,
 which `read_note` takes, the `counts` of each list, `redactions` and `already_filed`.
 
-**The `last-wrap-up` section.** Each new chat's `startup` shows the newest wrap-up of the
-last 7 days: when it was filed, how many open items and follow-ups it lists, and its path
-for `read_note`, with no title and no item. A file counts only when it checks out as
-`wrap_up`'s own: directly in the chats folder, with `filed_at` and a `digest` that
-matches its body. A note you or an agent wrote or edited there by hand is skipped, and
-the next older wrap-up is shown. Counting toward the hourly cap and the same-call check
-takes the same proof, so a file only named like a wrap-up does neither. The section opens
-at most 20 files, newest first by name, so twenty newer files named like wrap-ups hide
-the real one until they age out of the 7 days.
+**The `last-wrap-up` section.** Each new chat's `startup` shows the newest checkpoint of
+the last 7 days, under the title `Last checkpoint`, first among the sections:
+
+```text
+Last checkpoint
+Filed Nov 25, 21:40 UTC: Startup design. Also 3 more open and 2 more follow-ups.
+read_note path: home/chats/2026-11-25-2140Z-startup-design.md.
+Open: who checks the cap
+Open: the voice timing
+Follow-up: tell the lead (user)
+Follow-up: rerun the check
+```
+
+The first line gives when it was filed, to the minute in UTC (the time a new session's
+catch-up reads its previous session from), and the title, cut to 120 characters, with a
+count of the items not shown; the second the path `read_note` takes, alone; then up to
+four items, the open ones first, then the follow-ups, each line cut at 200 characters. A
+file counts only when it checks out as `wrap_up`'s own: directly in the chats folder, with
+`filed_at` and a `digest` that matches its body. A note you or an agent wrote or edited
+there by hand is skipped, and the next older checkpoint is shown. Of those, a file is
+shown only when its path line can be shown whole and as it is (the path at most 180
+characters, and a line the redaction leaves unchanged), the check `wrap_up` runs on every
+name it files; one that fails is skipped the same way. Counting toward the hourly cap and
+the same-as-newest check takes the same proof as the section, so a file only named like a
+checkpoint does neither. The section opens at most 20 files, newest first by name, so
+twenty newer files named like checkpoints hide the real one until they age out of the 7
+days.
+
+**The catch-up.** The line you put in the app's memory (the connector's README gives it)
+has a new session, once it has answered your first message and where its own tools can
+read its previous session, read that session from the last checkpoint's time on and file
+a `catch-up` checkpoint for anything it missed, restating that checkpoint. Moxi supplies
+only the line and the time; whether a session can read its previous one depends on the
+app.
+
+The section puts the title and items of the newest checkpoint into every new chat's start,
+unasked, for up to 7 days or until a newer one is filed. Since the app files checkpoints on
+its own, a chat steered by hostile text it read can file one that carries that text; the
+connector's security doc names this and what bounds it.
 
 **Redaction.** Every text an answer holds goes through secrets' `chat_redact`, which
 redacts with its chat sets (`credentials`, `broad` and `personal-data`) in strict mode,

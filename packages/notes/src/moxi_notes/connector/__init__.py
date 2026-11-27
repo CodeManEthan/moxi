@@ -18,8 +18,9 @@ first.
 * `list_notes`, `read_note` and `search_notes` (`tools`, `search`) only read;
   `wrap_up` (`wrapup`) files a checkpoint of a chat into the `chats` folder. All four
   run under one `Limit` of the host's.
-* The `last-wrap-up` section (`lastwrapup`), over interface 2: the newest wrap-up of the
-  last 7 days, as counts and its path.
+* The `last-wrap-up` section (`lastwrapup`), titled `Last checkpoint`, over interface
+  2: the newest checkpoint of the last 7 days, its time, title, path and up to four open
+  items and follow-ups.
 * `start(env)` checks the root and the chat redaction, and never raises: a tool refuses
   per call, and the status rows say why.
 * `status()` gives two rows: `root`, the notes root or why it can't be read, and

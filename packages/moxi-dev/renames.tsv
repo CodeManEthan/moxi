@@ -8616,7 +8616,6 @@ notes	packages/notes/tests/test_validate.py	code, _, err = moxi_cmd("config", "s
 notes	packages/notes/tests/test_validate.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 notes	packages/notes/tests/test_validate.py	test_vendored_folders_and_git_are_pruned_before_the_walk_descends.spy	name	folder	current_dir
 notes	packages/notes/tests/test_validate.py	types=(doctypes.DocType("t", (glob,), "record"),))	keep	record	record
-notes	packages/notes/src/moxi_notes/connector/lastwrapup.py	return max(got, key=lambda w: (w.filed, w.rel), default=None)	keep	default	default
 notes	packages/notes/tests/test_connector_section.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 notes	packages/notes/tests/test_connector_wrapup.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 notes	packages/notes/tests/test_connector_wrapup.py	assert _notes(root) == [] and not any(_chats(root).iterdir())	keep	any	any
