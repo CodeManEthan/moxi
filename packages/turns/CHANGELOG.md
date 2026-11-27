@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.10 (unreleased)
+
+- What a session hook raises on the endpoint and answers is one function,
+  `codex_hooks.answer_hook` (`answer_tool` for a tool hook), which the Codex host's
+  `HookServer` and the new `IpcHookServer` both call. The Codex server keeps its raw
+  socket, its line frames and its socket paths, so no hook command or trust hash
+  changes.
+- `IpcHookServer` serves a host's hooks over `moxi.ipc`'s whole protocol (JSON-RPC 2.0,
+  the `rpc.hello` first) at `moxi.ipc.address("turns", "<endpoint name>-hooks")`, a Unix
+  socket on Linux and macOS and a named pipe on Windows. Its method `hook` answers the
+  line to print in Claude Code's hook form and whether it is a Stop block; the ping
+  calls `hook.printed` once it has printed a block.
+- `moxi-turns-ping --hooks NAME` takes that path in place of `--socket PATH` and makes
+  the address itself. `hook_command` writes such a hook command in one form that `sh`,
+  Git Bash and `cmd.exe` read alike: each word double-quoted, the ping's path with
+  forward slashes, and no word holding `"`, `$`, a backquote, `%`, `!`, `\` or a
+  control character (`CommandFormError` otherwise).
+- The ping forwards a hook's `prompt_id`, and a Stop's background list as `tasks`
+  (each entry's `id` and `type`) beside `task_types`.
+- The hooks kit's `run` arms no wall on a platform without `SIGALRM` (Windows) and
+  reports nothing there: the caller bounds its own blocking calls, as the ping's
+  `moxi.ipc` read does. A bound of zero or less is still a caller error.
+
 ## 0.2.9 (unreleased)
 
 - `command_word_index` reads every option of each wrapper that still runs the command,
