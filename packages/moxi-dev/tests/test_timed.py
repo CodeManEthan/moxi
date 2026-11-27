@@ -310,6 +310,15 @@ def test_the_record_names_the_systimes_gauge(repo):
     assert kept(repo)["runs"][0]["gauge"] == "systimes"
 
 
+def test_the_records_write_goes_through_the_cores_replace(repo, monkeypatch):
+    replaced = []
+    real = timed_record.files.replace
+    monkeypatch.setattr(timed_record.files, "replace",
+                        lambda src, dst: (replaced.append(Path(dst)), real(src, dst))[1])
+    assert go(repo, Stand(PLAN)).code == 0
+    assert replaced == [record_dir(repo) / "box" / f"{head(repo)}.json"]
+
+
 TOKEN = "0123456789abcdef0123456789abcdef"
 
 

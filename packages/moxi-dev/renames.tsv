@@ -18692,3 +18692,12 @@ moxi	packages/moxi/tests/test_units_task.py	assert root.find("t:Settings/t:Execu
 moxi	packages/moxi/tests/test_units_task.py	assert not any(os.path.exists(path) for path, _ in fake.files)	keep	any	any
 moxi	packages/moxi/tests/test_units_task.py	assert parsed(fake.tasks[TASK]).find("t:RegistrationInfo/t:Source", N).text == MARK	keep	find	find
 moxi	packages/moxi/tests/test_units_task.py	assert not any(c[0] in ("/end", "/delete") for c in fake.calls)	keep	any	any
+moxi-dev	packages/moxi-dev/src/moxi_dev/tick.py	proc = job.start(cmd, cwd=settings.tree, env=env, stdout=subprocess.PIPE,	keep	env	env
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	self.start_kw, self.terminated, self.closed = None, 0, False	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	self.closed = True	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert job.closed and job.terminated == 0	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert all(job.closed for job in windows.jobs)	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	clone_run.uv.plan(run={"sleep_s": 60, "ignore_int": True})	keep	run	run
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert job.terminated == 1 and job.closed	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	stdlib = set(sys.stdlib_module_names) | {"__future__"}	keep	set	set
+moxi-dev	packages/moxi-dev/tests/test_timed_tick.py	assert any(from_moxi for _, from_moxi, _ in moxi_imports(source))	keep	any	any
