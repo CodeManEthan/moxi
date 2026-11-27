@@ -102,7 +102,7 @@ def test_the_markdown_the_data_and_the_two_files_hold_the_same_entries(
     ask(text=OTHER, at=T2, blocks="B2")
     ask(text=THIRD, at=T3)
     park(A, "Q3", until="B2")
-    rule(text=RULED, at=T4)
+    rule(text=RULED, said="the operator's words", at=T4)
     out = tmp_path / "out"
 
     markdown = printed(capsys, A, "--questions")
@@ -138,7 +138,7 @@ def test_an_export_is_of_what_the_records_say_when_it_is_asked_for(rounds):
     ask()
     first = export.questions_of(A)
     ask(text=OTHER, at=T2)
-    rule(item="Q1", text="Prose follows the settings.", at=T3)
+    rule(item="Q1", text="Prose follows the settings.", said="the operator's words", at=T3)
 
     assert [entry.id for entry in first.entries] == ["Q1"]
     assert [entry.id for entry in export.questions_of(A).entries] == ["Q2"]
@@ -245,7 +245,7 @@ def test_no_form_of_an_export_changes_a_byte_of_a_log_or_of_the_index(
     ask(options=["a=one line", "b=another line"])
     ask("proj-a", at=T2)
     park(A, "Q1")
-    rule(text=RULED, at=T4)
+    rule(text=RULED, said="the operator's words", at=T4)
     before = store(rounds)
     assert any(path.endswith("index.db") for path in before)
 
@@ -442,7 +442,7 @@ def test_the_docket_holds_every_open_question_of_the_round(rounds):
     ask(text="Is a fourth one listed?", at=T4, options=["a=yes", "b=no"])
     ask(text="Is one that was ruled listed?", at=T4)
     ask(text="Is one that was withdrawn listed?", at=T4)
-    rule(item="Q5", text="No.", at=T5)
+    rule(item="Q5", text="No.", said="the operator's words", at=T5)
     rule(item="withdraw:Q6", at=T6)
     ask(B, at=T4)
 
@@ -537,7 +537,7 @@ def test_a_projects_export_holds_its_list_and_every_open_round(rounds, capsys):
     ask(B, text="Is one that was ruled listed?", at=T4)
     park("proj-a", "P2")
     park(A, "Q2", at=T6)
-    rule(B, item="Q2", text="No.", at=T6)
+    rule(B, item="Q2", text="No.", said="the operator's words", at=T6)
 
     found = export.questions_of("proj-a")
     markdown = printed(capsys, "proj-a", "--questions")
@@ -561,7 +561,7 @@ def test_a_projects_export_holds_no_question_of_a_round_that_was_dropped(
     ask(A, at=T2)
     ask(B, text=THIRD, at=T2)
     ask(B, text=OTHER, at=T2)
-    rule(B, item="Q2", text="It is.", at=T3)
+    rule(B, item="Q2", text="It is.", said="the operator's words", at=T3)
     dropping.drop(B, by="operator", record="comms:30", run_by="planner", at=T4)
     # An answer taken back after the drop leaves its question unanswered in a round
     # that takes no answer: it is not put to the operator from there.
@@ -625,10 +625,10 @@ def test_a_view_on_a_project_is_refused(rounds, capsys):
 def test_every_export_ends_with_the_rulings_not_yet_shown_which_are_no_entries(
         rounds, capsys):
     ask()
-    ruling.rule(A, text=RULED, record="comms:12", by="planner", at=T2)
-    ruling.rule("proj-a", text="Rows keep their format.", record="comms:13",
+    ruling.rule(A, text=RULED, said="the operator's words", record="comms:12", by="planner", at=T2)
+    ruling.rule("proj-a", text="Rows keep their format.", said="the operator's words", record="comms:13",
                 by="planner", at=T3)
-    ruling.rule(B, text="A ruling of the other round.", record="comms:15",
+    ruling.rule(B, text="A ruling of the other round.", said="the operator's words", record="comms:15",
                 by="planner", at=T4)
 
     for name in (A, B, "proj-a"):
@@ -653,10 +653,10 @@ def test_every_export_ends_with_the_rulings_not_yet_shown_which_are_no_entries(
 
 
 def test_a_ruling_shown_is_off_the_list_and_one_that_replaces_says_so(rounds, capsys):
-    ruling.rule(A, text=RULED, record="comms:12", by="planner", at=T1)
-    ruling.rule(A, text="Usage is shown in the status line.", record="comms:13",
+    ruling.rule(A, text=RULED, said="the operator's words", record="comms:12", by="planner", at=T1)
+    ruling.rule(A, text="Usage is shown in the status line.", said="the operator's words", record="comms:13",
                 by="planner", at=T2)
-    ruling.rule(A, text="Usage is shown nowhere.", record="comms:16", by="planner",
+    ruling.rule(A, text="Usage is shown nowhere.", said="the operator's words", record="comms:16", by="planner",
                 at=T3, supersedes="C2")
     ruling.rule("proj-a", item=f"readback={T1}", record="comms:20", by="planner",
                 at=T4)

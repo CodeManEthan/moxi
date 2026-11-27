@@ -152,10 +152,10 @@ def test_a_note_lists_the_questions_by_state_the_rulings_and_the_history(rounds)
     ask(options=["a=prose yes, parsed rows no", "b=both follow the settings"])
     ask(text=OTHER, by="helper", origin="https://example.com/thread/4", at=T3)
     ask(text=THIRD, at=T3)
-    rule(item="Q1", chose="a", text=ANSWER, at=T4)
-    rule(text=RULED, reason="it is only a display", at=T5)
+    rule(item="Q1", chose="a", text=ANSWER, said="the operator's words", at=T4)
+    rule(text=RULED, said="the operator's words", reason="it is only a display", at=T5)
     rule(item="park:Q2", record="comms:13", at=T5)
-    rule(text="Usage is shown in the status line.", supersedes="C2", record="comms:14",
+    rule(text="Usage is shown in the status line.", said="the operator's words", supersedes="C2", record="comms:14",
          at=T6)
     shown.mark(A, "C1", by="planner", record="comms:21", at=T7)
     rule("proj-a", item=f"readback={T5}", record="comms:30", at=T8)
@@ -187,7 +187,7 @@ fix: {steps()}
 
 - step: commission, waiting
 - waits for: Q3 holds every stage, so it holds B1 the moment commission declares it: {THIRD}
-- fix: the operator rules it (moxi rounds rule proj-a/a-round Q3 --text TEXT --record PTR), withdraws or parks it (moxi rounds rule proj-a/a-round withdraw:Q3 --record PTR, or park:Q3 --until WHAT), or narrows it (moxi rounds rule proj-a/a-round narrow:Q3=LIST|none --record PTR)
+- fix: the operator rules it (moxi rounds rule proj-a/a-round Q3 --text TEXT --said SAID --record PTR), withdraws or parks it (moxi rounds rule proj-a/a-round withdraw:Q3 --record PTR, or park:Q3 --until WHAT), or narrows it (moxi rounds rule proj-a/a-round narrow:Q3=LIST|none --record PTR)
 - close waits for: {HELD_CLOSE}
 
 ## Builds
@@ -307,7 +307,7 @@ No repair.
 
 def test_a_note_lists_what_showing_the_round_gives(rounds, capsys):
     ask()
-    rule(item="Q1", text=ANSWER, at=T3)
+    rule(item="Q1", text=ANSWER, said="the operator's words", at=T3)
     assert main(["show", A]) == 0
     printed = capsys.readouterr().out
     text = note(rounds).read_text(encoding="utf-8")
@@ -343,13 +343,13 @@ def test_a_description_that_is_not_plain_text_is_quoted_in_the_header(rounds):
 def test_a_note_names_no_dir_of_the_machine_it_was_written_on(rounds, tmp_path):
     ask()
     ask("proj-a", text=OTHER)
-    rule("proj-a", text=LASTING, at=T3)
+    rule("proj-a", text=LASTING, said="the operator's words", at=T3)
     for path in (note(rounds), rounds / "rulings.md", rounds / "questions.md"):
         assert str(tmp_path) not in path.read_text(encoding="utf-8")
 
 
 def test_a_sentence_of_several_lines_stays_inside_its_item(rounds):
-    rule(text="Usage is shown.\nIt is not calculated there.", at=T2)
+    rule(text="Usage is shown.\nIt is not calculated there.", said="the operator's words", at=T2)
     text = note(rounds).read_text(encoding="utf-8")
     assert "- C1: Usage is shown.\n  It is not calculated there.\n  - record:" in text
 
@@ -358,11 +358,11 @@ def test_a_sentence_of_several_lines_stays_inside_its_item(rounds):
 
 def test_the_register_is_the_rulings_of_substance_with_the_replaced_ones_marked(rounds):
     ask("proj-a", text=OTHER)
-    rule(text=LASTING, standing=True, scope="proj-a:packages/ui/**,proj-b", at=T3)
-    rule("proj-a", text=NEWER, supersedes="S1", reason="one line reads faster",
+    rule(text=LASTING, said="the operator's words", standing=True, scope="proj-a:packages/ui/**,proj-b", at=T3)
+    rule("proj-a", text=NEWER, said="the operator's words", supersedes="S1", reason="one line reads faster",
          record="comms:13", at=T4)
-    rule("proj-a", item="P1", text=ANSWER, record="comms:14", at=T5)
-    rule("proj-a", text=RULED, record="comms:15", at=T6)
+    rule("proj-a", item="P1", text=ANSWER, said="the operator's words", record="comms:14", at=T5)
+    rule("proj-a", text=RULED, said="the operator's words", record="comms:15", at=T6)
     rule("proj-a", item="revoke:S4", record="comms:16", at=T7)
     shown.mark("proj-a", "S2", by="planner", record="comms:21", at=T8)
     rule("proj-a", item=f"readback={T5}", record="comms:30", at=T9)
@@ -427,7 +427,7 @@ updated: 2026-01-02
 def test_an_act_on_the_process_is_no_entry_of_the_register(rounds):
     ask("proj-a", text=OTHER)
     ask("proj-a", text=THIRD)
-    rule("proj-a", text=LASTING, at=T3)
+    rule("proj-a", text=LASTING, said="the operator's words", at=T3)
     rule("proj-a", item="park:P1", at=T4)
     rule("proj-a", item="withdraw:P2", at=T5)
     rule("proj-a", item=f"readback={T3}", at=T6)
@@ -505,7 +505,7 @@ updated: 2026-01-02
 
 def test_a_project_with_nothing_recorded_on_it_has_no_file_of_its_own(rounds):
     ask()
-    rule(text=RULED, at=T3)
+    rule(text=RULED, said="the operator's words", at=T3)
     assert sorted(path.name for path in rounds.iterdir()) == ["a-round", "b-round"]
 
 
@@ -515,11 +515,11 @@ def test_every_write_to_a_round_writes_its_note_again(rounds):
     writes = [
         lambda: ask(),
         lambda: ask(text=OTHER, at=T3),
-        lambda: rule(item="Q1", text=ANSWER, at=T4),
+        lambda: rule(item="Q1", text=ANSWER, said="the operator's words", at=T4),
         lambda: rule(item="park:Q2", at=T5),
         lambda: marking.reopen(A, "Q2", by="helper", at=T6),
         lambda: shown.mark(A, "C1", by="planner", record="comms:21", at=T7),
-        lambda: rule(text=RULED, at=T8),
+        lambda: rule(text=RULED, said="the operator's words", at=T8),
     ]
     seen = [note(rounds).read_bytes()]
     for one in writes:
@@ -533,9 +533,9 @@ def test_every_write_to_a_round_writes_its_note_again(rounds):
 def test_every_write_to_a_projects_log_writes_its_two_files_again(rounds):
     writes = [
         lambda: ask("proj-a", text=SAID),
-        lambda: rule("proj-a", text=LASTING, at=T3),
-        lambda: rule(text=NEWER, standing=True, supersedes="S1", at=T4),
-        lambda: rule("proj-a", item="P1", text=ANSWER, at=T5),
+        lambda: rule("proj-a", text=LASTING, said="the operator's words", at=T3),
+        lambda: rule(text=NEWER, said="the operator's words", standing=True, supersedes="S1", at=T4),
+        lambda: rule("proj-a", item="P1", text=ANSWER, said="the operator's words", at=T5),
         lambda: shown.mark("proj-a", "S2", by="planner", record="comms:21", at=T6),
     ]
     seen = []
@@ -557,11 +557,11 @@ def test_a_write_to_one_log_leaves_the_files_of_the_others_as_they_were(rounds):
     before = stamps(*others)
 
     ask()
-    rule(text=RULED, at=T3)
+    rule(text=RULED, said="the operator's words", at=T3)
     assert stamps(*others) == before
 
     kept = stamps(note(rounds), note(rounds, "b-round"))
-    rule("proj-a", text=LASTING, at=T4)
+    rule("proj-a", text=LASTING, said="the operator's words", at=T4)
     assert stamps(note(rounds), note(rounds, "b-round")) == kept
 
 
@@ -571,8 +571,8 @@ def read_back(time, *, at=LATER):
 
 
 def test_a_read_back_writes_again_the_note_of_every_round_open_or_ended(rounds):
-    rule(text=RULED, at=T3)
-    rule(B, text=LASTING, at=T4)
+    rule(text=RULED, said="the operator's words", at=T3)
+    rule(B, text=LASTING, said="the operator's words", at=T4)
     dropping.drop(B, by="operator", record="comms:30", run_by="planner", at=T5)
     for slug in ("a-round", "b-round"):
         assert "  - not shown\n" in note(rounds, slug).read_text(encoding="utf-8")
@@ -590,8 +590,8 @@ def test_a_read_back_writes_again_the_note_of_every_round_open_or_ended(rounds):
 
 
 def test_a_read_back_leaves_a_note_saying_not_shown_only_of_a_later_ruling(rounds):
-    rule(text=RULED, at=T3)
-    rule(text=LASTING, at=T5)
+    rule(text=RULED, said="the operator's words", at=T3)
+    rule(text=LASTING, said="the operator's words", at=T5)
 
     read_back(T3)
 
@@ -601,7 +601,7 @@ def test_a_read_back_leaves_a_note_saying_not_shown_only_of_a_later_ruling(round
 
 
 def test_a_read_back_writes_into_no_dir_that_holds_no_log(rounds):
-    rule(text=RULED, at=T3)
+    rule(text=RULED, said="the operator's words", at=T3)
     theirs = rounds / "c-round" / "round-note.md"
     theirs.parent.mkdir()
     theirs.write_bytes(b"kept by another tool\n")
@@ -618,7 +618,7 @@ def test_a_read_back_writes_into_no_dir_that_holds_no_log(rounds):
 
 
 def test_a_read_back_passes_over_a_round_whose_log_cant_be_read(rounds):
-    rule(text=RULED, at=T3)
+    rule(text=RULED, said="the operator's words", at=T3)
     with log.round_log(rounds / "b-round").open("ab") as fh:
         fh.write(b"not an event\n")
     before = stamps(note(rounds, "b-round"), log.round_log(rounds / "b-round"))
@@ -631,8 +631,8 @@ def test_a_read_back_passes_over_a_round_whose_log_cant_be_read(rounds):
 
 def test_a_note_a_read_back_cant_write_keeps_the_read_back_and_the_other_notes(
         rounds, capsys):
-    rule(text=RULED, at=T3)
-    rule(B, text=LASTING, at=T4)
+    rule(text=RULED, said="the operator's words", at=T3)
+    rule(B, text=LASTING, said="the operator's words", at=T4)
     note(rounds).unlink()
     (note(rounds) / "in-the-way").mkdir(parents=True)
 
@@ -649,8 +649,8 @@ def test_a_note_a_read_back_cant_write_keeps_the_read_back_and_the_other_notes(
 
 def test_a_read_back_does_not_wait_long_for_a_round_another_process_holds(
         rounds, holder, monkeypatch):
-    rule(text=RULED, at=T3)
-    rule(B, text=LASTING, at=T4)
+    rule(text=RULED, said="the operator's words", at=T3)
+    rule(B, text=LASTING, said="the operator's words", at=T4)
     monkeypatch.setattr(rendering, "NOTE_WAIT_S", 0.2)
     holder(write.round_lock("proj-a", "a-round"))
     before = stamps(note(rounds))
@@ -666,10 +666,10 @@ def test_a_read_back_does_not_wait_long_for_a_round_another_process_holds(
 
 
 def test_a_ruling_that_is_no_read_back_leaves_every_note_as_it_was(rounds):
-    rule(text=RULED, at=T3)
+    rule(text=RULED, said="the operator's words", at=T3)
     kept = stamps(note(rounds), note(rounds, "b-round"))
 
-    rule("proj-a", text=LASTING, at=T4)
+    rule("proj-a", text=LASTING, said="the operator's words", at=T4)
     marking_shown = main(["mark", "proj-a", "S1", "--shown", "--record", "comms:91",
                           "--as", "planner"])
 
@@ -678,7 +678,7 @@ def test_a_ruling_that_is_no_read_back_leaves_every_note_as_it_was(rounds):
 
 
 def test_a_mark_of_a_standing_ruling_writes_the_register_again(rounds, capsys):
-    rule("proj-a", text=LASTING, at=T4)
+    rule("proj-a", text=LASTING, said="the operator's words", at=T4)
     assert "- not shown\n" in (rounds / "rulings.md").read_text(encoding="utf-8")
 
     assert main(["mark", "proj-a", "S1", "--shown", "--record", "comms:91",
@@ -712,9 +712,9 @@ def test_someones_own_file_in_the_dir_is_left_as_it_is(rounds):
     before = stamps(*own)
 
     ask()
-    rule(text=RULED, at=T3)
+    rule(text=RULED, said="the operator's words", at=T3)
     ask("proj-a", text=OTHER)
-    rule("proj-a", text=LASTING, at=T3)
+    rule("proj-a", text=LASTING, said="the operator's words", at=T3)
 
     assert stamps(*own) == before
     assert sorted(path.name for path in (rounds / "a-round").iterdir()) == [
@@ -746,10 +746,10 @@ def test_a_dir_with_no_log_is_never_written_into(rounds):
 
 def test_the_same_logs_give_the_same_bytes(rounds):
     ask()
-    rule(item="Q1", text=ANSWER, at=T3)
+    rule(item="Q1", text=ANSWER, said="the operator's words", at=T3)
     ask("proj-a", text=OTHER)
-    rule("proj-a", text=LASTING, at=T3)
-    rule(text=RULED, at=T4)
+    rule("proj-a", text=LASTING, said="the operator's words", at=T3)
+    rule(text=RULED, said="the operator's words", at=T4)
     paths = (note(rounds), rounds / "rulings.md", rounds / "questions.md")
     first = [path.read_bytes() for path in paths]
 
@@ -768,7 +768,7 @@ def test_the_same_logs_give_the_same_bytes(rounds):
 
 def test_the_same_events_in_another_dir_give_the_same_note(rounds, tmp_path):
     ask()
-    rule(text=RULED, at=T3)
+    rule(text=RULED, said="the operator's words", at=T3)
     events = log.read(log.round_log(rounds / "a-round"))
     elsewhere = tmp_path / "elsewhere" / "a-round"
     elsewhere.mkdir(parents=True)
@@ -809,7 +809,7 @@ def test_a_note_that_cant_be_written_keeps_the_event_and_the_next_write_repairs_
 
     (note(rounds) / "in-the-way").rmdir()
     note(rounds).rmdir()
-    assert not rule(text=RULED, at=LATER).failed
+    assert not rule(text=RULED, said="the operator's words", at=LATER).failed
     text = note(rounds).read_text(encoding="utf-8")
     assert text == from_the_logs(rounds)[0]
     assert text.encode() != stale
@@ -820,7 +820,7 @@ def test_one_file_that_cant_be_written_does_not_keep_the_others_from_being_writt
         rounds):
     (rounds / "rulings.md" / "in-the-way").mkdir(parents=True)
 
-    ruled = rule(text=LASTING, standing=True, at=T2)
+    ruled = rule(text=LASTING, said="the operator's words", standing=True, at=T2)
 
     assert len(ruled.failed) == 1
     assert note(rounds).read_text(encoding="utf-8") == from_the_logs(rounds)[0]
@@ -907,7 +907,7 @@ def test_a_note_names_the_projects_lead_as_the_projects(rounds):
     assert cli.main(["projects", "set", "proj-a", "--lead", "kestrel"]) == 0
     # A note is written again by the next write to its round.
     leads.mark(B, "builder-1", by="planner")
-    rule(text="Usage is shown in the status line.", at=T2)
+    rule(text="Usage is shown in the status line.", said="the operator's words", at=T2)
 
     assert lead_line(rounds) == "- lead: kestrel (the project's)"
     assert lead_line(rounds, "b-round") == "- lead: builder-1"
@@ -922,7 +922,7 @@ def test_a_note_says_the_lead_is_not_known_when_the_projects_list_cant_say(
         raise RoundsError("the projects list can't be read: it is locked")
 
     monkeypatch.setattr(folders, "lead", unread)
-    rule(text="Usage is shown in the status line.", at=T2)
+    rule(text="Usage is shown in the status line.", said="the operator's words", at=T2)
 
     assert lead_line(rounds) == ("- lead: not known (the projects list can't be read: "
                                  "it is locked)")

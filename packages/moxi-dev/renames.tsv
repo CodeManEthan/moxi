@@ -9831,6 +9831,7 @@ rounds	packages/rounds/src/moxi_rounds/cli.py	name = args.round	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	name = by_branch.find(os.getcwd(), verb="next").round	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	name, stage = args.round, args.stage	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	name, stage = found.round, found.stage	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/cli.py	parser.add_argument("--said", metavar="SAID", help=(	keep	help	help
 rounds	packages/rounds/src/moxi_rounds/cli.py	project, or of the one named, and `--json` gives it as data. `show` and `list` record	keep	show	show
 rounds	packages/rounds/src/moxi_rounds/cli.py	opened = opening.open_round(args.round, description=args.description,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	parser = verbs.add_parser("ask", help=said, description=said)	keep	help	help

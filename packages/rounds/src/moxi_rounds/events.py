@@ -125,12 +125,14 @@ TYPES = _types(
     # head it credits (`head`). A ruling of a decision the lead settled names the
     # settlement's line, `settlement`, which it replaces. A ruling
     # that replaces an earlier one names it in `supersedes`, and one that takes an
-    # earlier one back in `revokes`; the earlier ruling's line is never changed.
+    # earlier one back in `revokes`; the earlier ruling's line is never changed. `said`
+    # holds the operator's words, and the ask they answered, as whoever heard them
+    # wrote them down.
     EventType("ruling.recorded",
               ("id", "text", "record", "reason", "scope", "stages", "kind", "rules",
                "chose", "question", "state", "until", "blocks", "covers", "supersedes",
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
-               "settlement"),
+               "settlement", "said"),
               required=("id", "record", "kind")),
     # Rulings of this log were put in front of the operator: their ids, and the pointer
     # to where the operator was shown them.

@@ -393,7 +393,7 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
                            flow="quick")
         # Recorded before this second: a ruling of the second a list is read in waits
         # for the next list.
-        ruling.rule(quick, text="Quick rounds skip the docket.", record=page_kit.PTR, by="lead",
+        ruling.rule(quick, text="Quick rounds skip the docket.", said="the operator's words", record=page_kit.PTR, by="lead",
                     at="2026-01-02T00:00:00Z")
     page = ui_contexts(own).pages[0]
     panel = open_panel(page)
@@ -413,7 +413,7 @@ def test_a_sent_correction_reads_recorded_once_its_ruling_is_read_back(ui_shells
         page_kit.seed(page_kit.shell_home(own) / "notes")
         # The agent records the correction from the message, and it is read back
         # elsewhere before the page looks: it never waits to be read back.
-        ruling.rule(BUSY, text="Exports keep no header row.", supersedes="C1",
+        ruling.rule(BUSY, text="Exports keep no header row.", said="the operator's words", supersedes="C1",
                     record="comms:7000001", by="builder-1")
         shown.mark(BUSY, "C2", by="lead", record="comms:7000002")
     act = "c" * 43
@@ -447,9 +447,9 @@ def test_a_project_read_back_shows_a_closed_rounds_found_ruling(ui_shells, ui_sh
     with page_kit.under(own):
         rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
         opening.open_round(spare, description="a round that closes", by="planner")
-        ruling.rule(spare, text="Exports keep a header row.", record=page_kit.PTR, by="lead",
+        ruling.rule(spare, text="Exports keep a header row.", said="the operator's words", record=page_kit.PTR, by="lead",
                     at="2026-01-02T00:00:00Z")
-        ruling.rule(spare, text="Exports keep no header row.", supersedes="C1",
+        ruling.rule(spare, text="Exports keep no header row.", said="the operator's words", supersedes="C1",
                     record="comms:7000001", by="builder-1", at="2026-01-03T00:00:00Z")
         page_kit.append(rounds_dir / "spare", "round.closed")
     act = "d" * 43

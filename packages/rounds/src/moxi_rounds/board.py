@@ -1123,7 +1123,7 @@ def record(part_: Part, column: str, stage: str | None, items: Items, *,
 def answer_line(what: str, name: str, entry: Mapping) -> str:
     """The command that records an answer today, with `PTR` for the pointer."""
     if what == QUESTION:
-        how = "--chose K" if entry.get("options") else "--text TEXT"
+        how = "--chose K" if entry.get("options") else "--text TEXT --said SAID"
         return f"moxi rounds rule {name} {entry['id']} {how} --record PTR"
     if what == DECISION:
         return decisions.rule_line(name, entry["id"])

@@ -73,7 +73,7 @@ def rounds(kit):
     opening.open_round(LEADLESS, description="run the payroll", by="builder-1", flow="fix")
     asking.ask(LEADLESS, "Is the payroll weekly?", by="builder-1", origin=SAID,
                options=["a=weekly", "b=monthly"])
-    ruling.rule(ROUND, text="The export is a CSV file.", record=SAID, by="atlas-lead",
+    ruling.rule(ROUND, text="The export is a CSV file.", said="the operator's words", record=SAID, by="atlas-lead",
                 at=C1_AT)
     return kit
 

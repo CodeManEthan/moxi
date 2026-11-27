@@ -135,7 +135,7 @@ def test_the_step_the_round_is_at_is_shown_with_what_it_waits_for(rounds, capsys
     stage(rounds, "B1")
     ask(blocks="B1")
     held = {"reason": f"Q1 holds B1: {SAID}",
-            "fix": f"moxi rounds rule {A} Q1 --text TEXT --record PTR"}
+            "fix": f"moxi rounds rule {A} Q1 --text TEXT --said SAID --record PTR"}
     assert data(capsys)["step"] == {
         "step": "commission", "stage": "B1", "state": "waiting", "waits": [held],
         "questions": []}
@@ -286,9 +286,9 @@ def test_a_question_moved_away_is_shown_as_moved_with_where_it_went(rounds, caps
 
 def test_rulings_are_shown_with_their_pointers_and_whether_each_was_shown(
         rounds, capsys):
-    rule(text=RULED, at=T2, reason="it is only a display")
-    rule(text=RULED + " Again.", at=T3, record="https://example.test/said")
-    rule(text=RULED + " Thrice.", at=T5)
+    rule(text=RULED, said="the operator's words", at=T2, reason="it is only a display")
+    rule(text=RULED + " Again.", said="the operator's words", at=T3, record="https://example.test/said")
+    rule(text=RULED + " Thrice.", said="the operator's words", at=T5)
     shown.mark(A, "C2", record="comms:20", by="planner")
     rule("proj-a", item=f"readback={T2}", record="comms:90", at=T6)
 
@@ -320,8 +320,8 @@ not shown
 
 
 def test_a_ruling_replaced_or_taken_back_says_by_which(rounds, capsys):
-    rule(text=RULED, at=T2)
-    rule(text=RULED + " Again.", at=T3, supersedes="C1")
+    rule(text=RULED, said="the operator's words", at=T2)
+    rule(text=RULED + " Again.", said="the operator's words", at=T3, supersedes="C1")
     rule(item="revoke:C2", at=T4)
 
     found = data(capsys)["rulings"]
@@ -336,7 +336,7 @@ def test_a_ruling_replaced_or_taken_back_says_by_which(rounds, capsys):
 
 def test_the_history_is_every_event_oldest_first(rounds, capsys):
     ask()
-    rule(item="Q1", text=ANSWER, at=T3)
+    rule(item="Q1", text=ANSWER, said="the operator's words", at=T3)
     shown.mark(A, "C1", record="comms:20", by="curator", at=T4)
 
     assert printed(capsys, A).endswith(f"""\
@@ -352,7 +352,7 @@ history: 4 events
 def test_a_round_is_shown_alone(rounds, capsys):
     ask()
     ask(B, text=OTHER, at=T3)
-    rule("proj-a", text=RULED, at=T4)
+    rule("proj-a", text=RULED, said="the operator's words", at=T4)
 
     found = data(capsys, B)
     assert [one["text"] for one in found["questions"]] == [OTHER]
@@ -363,7 +363,7 @@ def test_a_round_is_shown_alone(rounds, capsys):
 
 def test_showing_changes_no_byte_of_a_log(rounds, capsys):
     ask()
-    rule(text=RULED, at=T3)
+    rule(text=RULED, said="the operator's words", at=T3)
     before = logs(rounds)
 
     for argv in ([A], [A, "--json"], [B]):
@@ -406,7 +406,7 @@ def test_a_round_is_shown_when_the_index_cant_be_written(rounds, capsys, monkeyp
 def test_a_round_that_cant_be_read_is_shown_as_unreadable_with_file_and_line(
         rounds, capsys):
     ask()
-    rule(text=RULED, at=T3)
+    rule(text=RULED, said="the operator's words", at=T3)
     file = log.round_log(rounds / "a-round")
     with file.open("ab") as fh:
         fh.write(b"not an event\n")
@@ -500,8 +500,8 @@ def test_a_log_changed_outside_this_machine_is_shown_with_the_notice(rounds, cap
 
 def test_with_the_projects_log_unreadable_a_ruling_is_not_said_to_be_unshown(
         rounds, capsys):
-    rule(text=RULED, at=T2)
-    rule(text=RULED + " Again.", at=T3)
+    rule(text=RULED, said="the operator's words", at=T2)
+    rule(text=RULED + " Again.", said="the operator's words", at=T3)
     shown.mark(A, "C1", record="comms:20", by="planner")
     with log.project_log(rounds).open("ab") as fh:
         fh.write(b"not an event\n")

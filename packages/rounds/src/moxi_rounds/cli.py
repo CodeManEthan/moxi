@@ -19,8 +19,8 @@
     moxi rounds ask ROUND|PROJECT ID --prepared FILE [--as NAME]
     moxi rounds ask ROUND --adopt P<n> [--blocks LIST [--record PTR]] [--as NAME]
     moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR] [--as NAME]
-    moxi rounds rule ROUND|PROJECT [ITEM] --record PTR [--text TEXT] [--chose K]
-                     [--reason TEXT] [--standing] [--scope SPEC] [--stages LIST]
+    moxi rounds rule ROUND|PROJECT [ITEM] --record PTR [--text TEXT] [--said SAID]
+                     [--chose K] [--reason TEXT] [--standing] [--scope SPEC] [--stages LIST]
                      [--until WHAT] [--supersedes C<n>|S<n>] [--as NAME]
     moxi rounds rule PROJECT readback=TIME --record PTR [--as NAME]
     moxi rounds mark ROUND Q<n> --blocks LIST|all | --reopen [--as NAME]
@@ -461,7 +461,9 @@ def _left(opened) -> list[str]:
 
 def _declare_rule(verbs) -> None:
     said = ("Record a ruling of the operator's: one plain sentence, with a pointer to "
-            "where the operator said it. On a round it is the round's own; with --standing, or on "
+            "where the operator said it and, in --said, the operator's own words and "
+            "the ask they answered; a sentence given with --text is refused without "
+            "them. On a round it is the round's own; with --standing, or on "
             "a project, it goes in the project's register and outlasts the round. With "
             "an ITEM it rules a question: answers it, parks it, narrows what it holds "
             "up, or withdraws it. A later ruling corrects an earlier one: with "
@@ -511,6 +513,11 @@ def _declare_rule(verbs) -> None:
                              "page; a ruling without one is refused")
     parser.add_argument("--text", metavar="TEXT",
                         help="the ruling, in a sentence or a few that read on their own")
+    parser.add_argument("--said", metavar="SAID", help=(
+        "the operator's words, and the ask they answered where no question on record holds "
+        "it, copied unchanged as whoever heard them wrote them, as "
+        "'Asked: \"...\" Said: \"...\"'; up to 2,000 characters, a quote and not a "
+        "transcript; any ruling takes it, and one given with --text is refused without it"))
     parser.add_argument("--chose", metavar="K",
                         help="with Q<n>, the key of the option the operator chose, one the "
                              "question offers now; with no --text the option's line "
@@ -544,7 +551,7 @@ def _rule(args, out) -> int:
                         text=args.text, reason=args.reason, standing=args.standing,
                         scope=args.scope, stages=args.stages, item=args.item,
                         until=args.until, chose=args.chose,
-                        supersedes=args.supersedes)
+                        supersedes=args.supersedes, said=args.said)
     for line in _recorded(ruled):
         print(line, file=out)
     if ruled.long:

@@ -349,7 +349,7 @@ def test_a_questions_record_holds_the_ruling_that_put_it_where_it_is(kit):
 def test_a_ruled_project_question_answers_from_the_projects_log(kit):
     from moxi_rounds import ruling
 
-    ruled = ruling.rule("kestrel", item="P1", text="The ledgers stay in kestrel.",
+    ruled = ruling.rule("kestrel", item="P1", text="The ledgers stay in kestrel.", said="the operator's words",
                         record=page_kit.PTR, by="lead")
     [_, (_, sent)] = run(("/api/rounds", None),
                          ("/api/record", {"what": "question", "round": "kestrel", "id": "P1"}))
@@ -386,7 +386,7 @@ def test_a_rulings_record_holds_the_newest_ruling_that_replaces_it_in_any_shown_
     assert (first["what"], first["holder"], first["ruling"]["id"]) == ("ruling", BUSY, "C1")
     assert (first["ruling"]["actor"], first["ruling"]["shown"]) == ("lead", False)
     assert first["replaced_by"] is None
-    second = ruling.rule(BUSY, text="Exports keep no header row.", supersedes="C1",
+    second = ruling.rule(BUSY, text="Exports keep no header row.", said="the operator's words", supersedes="C1",
                          record="comms:7000001", by="builder-1")
     [record] = _ruling_records(BUSY, "C1")
     assert record["replaced_by"] == _fields(second, by="builder-1", shown=False)
@@ -401,7 +401,7 @@ def test_a_rulings_record_holds_the_newest_ruling_that_replaces_it_in_any_shown_
     assert record["ruling"]["shown"] is False
     # A correction of a ruling replaced already replaces the one in its place, and the
     # first ruling's record follows to the newest.
-    third = ruling.rule(BUSY, text="Exports keep a header row, named.", supersedes=second.id,
+    third = ruling.rule(BUSY, text="Exports keep a header row, named.", said="the operator's words", supersedes=second.id,
                         record="comms:7000003", by="atlas")
     first, middle, newest = _ruling_records(BUSY, "C1", second.id, third.id)
     assert first["replaced_by"] == _fields(third, by="atlas", shown=False)
@@ -412,12 +412,12 @@ def test_a_rulings_record_holds_the_newest_ruling_that_replaces_it_in_any_shown_
 def test_a_project_rulings_record_answers_from_the_projects_log(kit):
     from moxi_rounds import ruling, shown
 
-    first = ruling.rule("kestrel", text="Ledgers stay in kestrel.", record=page_kit.PTR,
+    first = ruling.rule("kestrel", text="Ledgers stay in kestrel.", said="the operator's words", record=page_kit.PTR,
                         by="lead")
     [record] = _ruling_records("kestrel", first.id)
     assert (record["holder"], record["ruling"]["id"], record["replaced_by"]) == (
         "kestrel", first.id, None)
-    second = ruling.rule("kestrel", text="Ledgers move to osprey.", supersedes=first.id,
+    second = ruling.rule("kestrel", text="Ledgers move to osprey.", said="the operator's words", supersedes=first.id,
                          record="comms:7000004", by="builder-1")
     shown.mark("kestrel", second.id, by="lead", record="comms:7000005")
     [record] = _ruling_records("kestrel", first.id)
@@ -429,9 +429,9 @@ def test_a_closed_rounds_ruling_reads_shown_once_a_project_read_back_covers_it(k
 
     spare = "kestrel/spare"
     opening.open_round(spare, description="a round that closes", by="planner")
-    ruling.rule(spare, text="Exports keep a header row.", record=page_kit.PTR, by="lead",
+    ruling.rule(spare, text="Exports keep a header row.", said="the operator's words", record=page_kit.PTR, by="lead",
                 at="2026-01-02T00:00:00Z")
-    second = ruling.rule(spare, text="Exports keep no header row.", supersedes="C1",
+    second = ruling.rule(spare, text="Exports keep no header row.", said="the operator's words", supersedes="C1",
                          record="comms:7000001", by="builder-1", at="2026-01-03T00:00:00Z")
     page_kit.append(kit / "spare", "round.closed")
     [record] = _ruling_records(spare, "C1")
