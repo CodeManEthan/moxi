@@ -221,7 +221,7 @@ def project_for(path: str):
         return None, PROJECTS_UNREADABLE
 
 
-def _row_dir(kind, project):
+def row_dir(kind, project):
     """Rule 1: the folder a project's row names for `kind`, or None. A row keeps its
     folders in a `dirs` mapping, by kind name; one with no such mapping names none."""
     from pathlib import Path
@@ -246,7 +246,7 @@ def resolve(kind, path: str, project, warning: str | None, anchor) -> Resolution
     if not kind.enabled:
         return Resolution(None, "off")
     if project is not None:
-        named = _row_dir(kind, project)
+        named = row_dir(kind, project)
         if named is not None:
             return Resolution(named, "project", warning)
     if any(under(path, ex) for ex in kind.exclude):
@@ -307,4 +307,5 @@ def kind_dirs(path) -> dict[str, Resolution]:
 
 
 __all__ = ["RULES", "PROJECTS_UNREADABLE", "Resolution", "below", "under", "nested",
-           "computed", "git_top", "project_for", "resolve", "kind_dir", "kind_dirs"]
+           "computed", "git_top", "project_for", "row_dir", "resolve", "kind_dir",
+           "kind_dirs"]

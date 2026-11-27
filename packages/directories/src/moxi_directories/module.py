@@ -3,11 +3,16 @@
 A directory kind is a set of folders, one per project, under the kind's root: media is
 the first, and a user adds more with settings alone. The kinds are a table of their own,
 `kinds.toml`, which `moxi config directories` shows and changes as `kinds.<kind>.<setting>`.
+
+It offers interface 1, the API in `moxi_directories.api`: the kinds' settings and each
+session's folder of them. Its verb is `moxi directories`.
 """
 
-INTERFACES = frozenset()
-API = None
-CLI = None
+ANNOUNCES = 1
+INTERFACES = frozenset({1})
+API = "moxi_directories.api"
+#: What `moxi directories` runs, in process, as `main(argv, prog="moxi directories")`.
+CLI = "moxi_directories.cli:main"
 SUMMARY = ("Named directory kinds for every project, such as media: found for each "
            "session, named in its start context and backed up by a command you set.")
 OPTIONAL = {

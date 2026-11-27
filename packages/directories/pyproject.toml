@@ -7,10 +7,10 @@ requires-python = ">=3.12"
 license = "MIT"
 authors = [{ name = "CodeManEthan", email = "codemanethan@gmail.com" }]
 keywords = ["directories", "media", "backup", "agents", "claude-code"]
-# Add "Environment :: Console" once the module has a command, and an Operating System
-# classifier only for a system its README claims and CI runs.
+# An Operating System classifier only for a system its README claims and CI runs.
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
