@@ -349,6 +349,9 @@ test("a decision's, a job's and a read-back's popover words", () => {
                                                                record: "abc@2026", at: "2026-11-21T09:00:00Z" } }, ctx);
   assert.deepEqual([shown.title, shown.sub, shown.lines], ["Ruling C1, to read back", "kestrel, the project",
                                                            ["Recorded abc@2026.", "Ruled 09:00."]]);
+  const worded = itemView({ what: "shown", answer: "x", item: { holder: "kestrel", id: "C2", text: "ruled",
+    said: "yes, both", answers: { id: "P1", text: "Both?", chose: null, line: null }, record: "abc@2026" } }, ctx);
+  assert.deepEqual(worded.lines, ["Said: yes, both", "Answers P1: Both?", "Recorded abc@2026."]);
 });
 
 test("a round's card, open and closed", () => {

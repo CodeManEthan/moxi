@@ -195,11 +195,11 @@ EVENT = lb.Out("table", items={"n": lb.Out("int", nullable=True), "at": _s(), "b
 FINDINGS = lb.Out("table", items={"blocker": INT, "major": INT, "minor": INT,
                                   "note": INT})
 
-#: A ruling as a record gives it: its sentence, its pointer, who recorded it and when, and
-#: whether it is shown.
+#: A ruling as a record gives it: its sentence, its pointer, who recorded it and when,
+#: whether it is shown, the operator's words kept with it (`said`), and what it answers.
 RULING = lb.Out("table", nullable=True, items={
     "id": TEXT, "text": _s("scrub"), "record": _s("scrub"), "actor": _s(), "at": _s(),
-    "shown": BOOL})
+    "shown": BOOL, "said": _s("scrub"), "answers": ANSWERED})
 
 #: A step's record: its head (round, column, stage, the cell's state and word) and each
 #: section, empty or null when it has nothing. Keys of a card and of a waiting item's

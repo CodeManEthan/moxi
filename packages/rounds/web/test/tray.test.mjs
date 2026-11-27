@@ -147,9 +147,9 @@ test("with no comms the page's kinds say the page records them and own words sho
   assert.equal(chipOf(draft("pick", { chose: "a" }, "kestrel/ledger"), alone), "page records it");
   // The words stay out of the command, whatever they hold, so it reads the same in any shell.
   assert.equal(chipOf(draft("words", { text: 'say "b", costs $5 and `date`\nline two' }), alone),
-               "moxi rounds rule kestrel/billing-export Q1 --text TEXT --record PTR");
+               "moxi rounds rule kestrel/billing-export Q1 --text TEXT --said SAID --record PTR");
   assert.equal(chipOf(draft("correct", { text: "no" }, "kestrel/billing-export", "C2"), alone),
-               "moxi rounds rule kestrel/billing-export --text TEXT --supersedes C2 --record PTR");
+               "moxi rounds rule kestrel/billing-export --text TEXT --said SAID --supersedes C2 --record PTR");
   const mixed = [draft("words", { text: "x" }), draft("park"), draft("pick", { chose: "a" }, "kestrel/ledger")];
   assert.equal(sendable(mixed, alone).length, 2);
   assert.equal(sendWords(mixed, alone), "Record 2 answers");
@@ -334,6 +334,11 @@ test("a sent own-words draft reads recorded once a ruling with the message's poi
   assert.equal(readBackOf(ruled), "C7");
   const other = { ...sent, found: { ...ruled.found, record: "comms:m9" } };
   assert.deepEqual(lines(other).slice(2), ["Ruled as C7 from comms:m9, not from this message"]);
+  // The operator's words kept with it, and the question it answers, are said under it.
+  const worded = { ...sent, found: { ...ruled.found, said: "the second, but later",
+                                     answers: { id: "Q1", text: "Which one?", chose: "b", line: "the second" } } };
+  assert.deepEqual(lines(worded).slice(2), ["Recorded as C7: b, after B1", "Said: the second, but later",
+    "Answers Q1: Which one?", "Chose b: the second", "by atlas"]);
 });
 
 test("a sent correction reads recorded, by its actor, once the corrected ruling's record names what replaced it", () => {

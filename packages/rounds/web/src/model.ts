@@ -8,8 +8,8 @@
 // tests read the same words in any zone and locale.
 
 import type {
-  Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round, Shown,
-  Unreadable,
+  Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
+  Shown, Unreadable,
 } from "./feed.ts";
 
 // --- times ---------------------------------------------------------------------------------
@@ -921,6 +921,16 @@ export function holdsWords(item: { blocks?: string[]; blocks_word?: string | nul
   return "";
 }
 
+/** The lines said under a ruling's sentence: the operator's words kept with it, then the
+ * question or decision it answers, and the option it chose by key and line. */
+export function rulingWords(said: string | null | undefined, answers: Answered | null | undefined): string[] {
+  const lines = said ? [`Said: ${said}`] : [];
+  if (!answers) return lines;
+  lines.push(`Answers ${answers.id}: ${answers.text ?? ""}`.trim());
+  if (answers.chose) lines.push(`Chose ${answers.chose}${answers.line ? `: ${answers.line}` : ""}`);
+  return lines;
+}
+
 export function itemView(record: RecordValue, ctx: Context): ItemView {
   const item = record.item ?? ({} as NonNullable<RecordValue["item"]>);
   const kind = (record.what ?? "question") as ItemKind;
@@ -945,6 +955,7 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
                   item.at ? timeWord(item.at, ctx.today, ctx.clock) : ""].filter(Boolean).join(" ");
     lines.push(`${from}.`, HOLDS_CLOSE);
   } else {
+    lines.push(...rulingWords(item.said, item.answers));
     if (item.record) lines.push(`Recorded ${item.record}.`);
     if (item.at) lines.push(`Ruled ${timeWord(item.at, ctx.today, ctx.clock)}.`);
   }

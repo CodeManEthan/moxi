@@ -158,9 +158,9 @@ def test_a_done_note_is_in_the_message_and_nowhere_in_rounds(rounds, comms):
 
 
 @pytest.mark.parametrize(("kind", "item", "says"), [
-    (WORDS, "Q1", "moxi rounds rule atlas/billing-export Q1 --text TEXT "
+    (WORDS, "Q1", "moxi rounds rule atlas/billing-export Q1 --text TEXT --said SAID "
                   "--record comms:<this message>"),
-    (CORRECT, "C1", "--text TEXT --supersedes C1 --record comms:<this message>"),
+    (CORRECT, "C1", "--text TEXT --said SAID --supersedes C1 --record comms:<this message>"),
     (EXPLAIN, "Q1", "- atlas/billing-export Q1: When does the export run?"),
 ])
 def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kind, item,
@@ -375,7 +375,8 @@ def test_with_no_comms_own_words_are_kept_with_the_command_a_lead_runs(rounds):
     [receipt] = send([draft(WORDS, text="nightly")], comms=None)["receipts"]
 
     assert receipt["state"] == KEPT
-    assert receipt["fix"] == "moxi rounds rule atlas/billing-export Q1 --text TEXT --record PTR"
+    assert receipt["fix"] == ("moxi rounds rule atlas/billing-export Q1 --text TEXT --said SAID "
+                              "--record PTR")
     assert everything_logged(rounds) == before
 
 

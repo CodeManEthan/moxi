@@ -339,7 +339,11 @@ def test_a_questions_record_holds_the_ruling_that_put_it_where_it_is(kit):
     assert q1["record"]["item"]["state"] == "ruled"
     assert q1["record"]["ruling"] == {"id": ruled.id, "text": ruled.text,
                                       "record": page_kit.PTR, "actor": "lead",
-                                      "at": ruled.event["at"], "shown": False}
+                                      "at": ruled.event["at"], "shown": False,
+                                      "said": None,
+                                      "answers": {"id": "Q1",
+                                                  "text": "Which name does the export keep?",
+                                                  "chose": "new", "line": "the new name"}}
     assert (q2["record"]["item"]["state"], q2["record"]["ruling"]["id"]) == ("parked",
                                                                             parked.id)
     assert project["gone"] is False
@@ -376,7 +380,8 @@ def _ruling_records(holder: str, *ids: str) -> list[dict]:
 
 def _fields(ruled, *, by: str, shown: bool) -> dict:
     return {"id": ruled.id, "text": ruled.text, "record": ruled.event["record"],
-            "actor": by, "at": ruled.event["at"], "shown": shown}
+            "actor": by, "at": ruled.event["at"], "shown": shown,
+            "said": ruled.said, "answers": ruled.answers}
 
 
 def test_a_rulings_record_holds_the_newest_ruling_that_replaces_it_in_any_shown_state(kit):
