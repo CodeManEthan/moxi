@@ -295,13 +295,16 @@ def test_rulings_are_shown_with_their_pointers_and_whether_each_was_shown(
     assert f"""\
 rulings: 3
   C1: {RULED}
+    said: the operator's words
     record: comms:12   kind: substance   by: planner   at: {T2}   stages: all   \
 shown: read back through {T2}
     reason: it is only a display
   C2: {RULED} Again.
+    said: the operator's words
     record: https://example.test/said   kind: substance   by: planner   at: {T3}   \
 stages: all   shown: comms:20
   C3: {RULED} Thrice.
+    said: the operator's words
     record: comms:12   kind: substance   by: planner   at: {T5}   stages: all   \
 not shown
 """ in printed(capsys, A)
@@ -314,9 +317,37 @@ not shown
     assert found[0] == {
         "id": "C1", "text": RULED, "record": "comms:12",
         "reason": "it is only a display", "kind": "substance", "rules": None,
-        "stages": "all", "chose": None, "by": "planner", "at": T2, "supersedes": None,
+        "stages": "all", "chose": None, "by": "planner", "at": T2,
+        "said": "the operator's words", "answers": None, "supersedes": None,
         "revokes": None, "replaced_by": None, "revoked_by": None, "shown": True,
         "shown_record": None, "read_back": T2}
+
+
+def test_a_ruling_is_shown_with_the_operators_words_and_the_question_it_answers(
+        rounds, capsys):
+    ask(options=["a=prose yes, parsed rows no", "b=both follow the settings"])
+    ask(text=OTHER, at=T3)
+    rule(item="Q1", chose="a", at=T4)
+    rule(item="Q2", text=ANSWER, said="Asked: Q2. Said: \"yes, and\nkeep it short\"",
+         at=T5)
+
+    assert f"""\
+  C1: prose yes, parsed rows no
+    answers Q1: {SAID}
+    chose a: prose yes, parsed rows no
+    record: comms:12   kind: substance   by: planner   at: {T4}   rules: Q1   chose: a   \
+stages: all   not shown
+  C2: {ANSWER}
+    said: Asked: Q2. Said: "yes, and
+      keep it short"
+    answers Q2: {OTHER}
+    record: comms:12""" in printed(capsys, A)
+    found = data(capsys)["rulings"]
+    assert [(one["said"], one["answers"]) for one in found] == [
+        (None, {"id": "Q1", "text": SAID, "chose": "a",
+                "line": "prose yes, parsed rows no"}),
+        ('Asked: Q2. Said: "yes, and\nkeep it short"',
+         {"id": "Q2", "text": OTHER, "chose": None, "line": None})]
 
 
 def test_a_ruling_replaced_or_taken_back_says_by_which(rounds, capsys):

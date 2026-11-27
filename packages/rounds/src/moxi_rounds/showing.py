@@ -11,8 +11,9 @@ it, the checklist marks it made and where they come from (the opening or a froze
 version, `checklist.marks_of`) when it marked any or a project it is weighed against has
 a checklist (`checklist.is_said`), the skips that stand, the newest frozen version of its
 design with what that version took away, and its stages; then its records, a section
-for each kind: its questions by state, each with who asked it and when; its own rulings, each with its pointer and whether
-the operator was shown it; and its history, every event, oldest first.
+for each kind: its questions by state, each with who asked it and when; its own rulings, each with its pointer, the
+operator's words kept with it, the question or decision it answers with the option it
+chose, and whether the operator was shown it; and its history, every event, oldest first.
 
 A round that is open is shown with what its close waits for, since no verb closes a
 round: it closes on the write that leaves nothing waited for. A round that has ended
@@ -57,8 +58,8 @@ from pathlib import Path
 
 from moxi import store
 
-from . import (builds, checking, checklist, ci, closing, decisions, drift, findings,
-               finish_actions, folders,
+from . import (answering, builds, checking, checklist, ci, closing, decisions, drift,
+               findings, finish_actions, folders,
                index, leads, log, numbers,
                open_builds, places, questions, shown, sizing, skips, steps, tracing,
                versions, waits)
@@ -254,6 +255,7 @@ def _rulings(found: Shown) -> list:
             "stages": (list(ruling.stages) if isinstance(ruling.stages, tuple)
                        else ruling.stages),
             "chose": ruling.chose, "by": ruling.actor, "at": ruling.at,
+            "said": ruling.said, "answers": answering.of(ruling, found.state),
             "supersedes": ruling.supersedes, "revokes": ruling.revokes,
             "replaced_by": ruling.replaced_by, "revoked_by": ruling.revoked_by,
             "shown": was_shown,
@@ -283,6 +285,8 @@ def _ruling_lines(listed: list) -> list[str]:
         else:
             said.append("not shown")
         lines += [f"  {one['id']}: {one['rules'] if one['text'] is None else one['text']}",
+                  *(f"    {line}".replace("\n", "\n      ")
+                    for line in answering.lines(one["said"], one["answers"])),
                   f"    {'   '.join(said)}"]
         if one["reason"] is not None:
             lines.append(f"    reason: {one['reason']}")

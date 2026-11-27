@@ -387,7 +387,7 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
     assert found["not_shown"][1]["rows"] == [
         {"holder": "proj-b", "id": "S1", "text": RULED, "rules": None,
          "record": "https://example.test/said", "supersedes": None, "revokes": None,
-         "at": T3}]
+         "at": T3, "said": "the operator's words", "answers": None}]
 
 
 def test_every_question_that_waits_says_who_asked_it_and_when(rounds, capsys):

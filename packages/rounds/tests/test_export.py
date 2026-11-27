@@ -640,13 +640,15 @@ def test_every_export_ends_with_the_rulings_not_yet_shown_which_are_no_entries(
             (A, "C1"), ("proj-a", "S1"), (B, "C1")]
         assert found["read_back"]["rows"][0] == {
             "holder": A, "id": "C1", "text": RULED, "rules": None,
-            "record": "comms:12", "supersedes": None, "revokes": None, "at": T2}
+            "record": "comms:12", "supersedes": None, "revokes": None, "at": T2,
+            "said": "the operator's words", "answers": None}
         assert all(entry["id"].startswith(("Q", "P")) for entry in found["entries"])
         assert RULED not in json.dumps(found["entries"])
         last = markdown.split("\n## ")[-1]
         assert last.startswith("Rulings not yet shown to the operator\n")
         assert f"not yet shown, through {T4}\n" in last
-        assert f"- {A} C1: {RULED} (record: comms:12)" in last
+        assert (f"- {A} C1: {RULED} (record: comms:12)\n"
+                "  - said: the operator's words\n") in last
         assert f"moxi rounds rule proj-a readback={T4} --record PTR" in last
         assert "\n### " not in last
         assert RULED not in markdown.split("## Rulings not yet shown")[0]

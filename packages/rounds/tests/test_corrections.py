@@ -35,11 +35,17 @@ def rounds(tmp_path, add_project, capsys):
     return found
 
 
-def printed(ruling_id, said, holder="proj-a/a-round", *, question=None):
-    """What `rule` prints for one ruling: the sentence as recorded, the question it
-    answers, and how whoever recorded it says the operator was shown it."""
-    answers = "" if question is None else f"in answer to {question[0]}: {question[1]}\n"
-    return (f"Recorded as {ruling_id}: {said}\n{answers}"
+def printed(ruling_id, said, holder="proj-a/a-round", *, words="the operator's words",
+            question=None, chose=None):
+    """What `rule` prints for one ruling: the sentence as recorded, the operator's
+    `words` kept with it (None for none), the question it answers with the option
+    `chose`, `(key, line)`, it chose, and how whoever recorded it says the operator was
+    shown it."""
+    kept = "" if words is None else f"said: {words}\n"
+    answers = "" if question is None else f"answers {question[0]}: {question[1]}\n"
+    if chose is not None:
+        answers += f"chose {chose[0]}: {chose[1]}\n"
+    return (f"Recorded as {ruling_id}: {said}\n{kept}{answers}"
             'show the operator this under "Recorded as" in your next message, then:\n'
             f"  moxi rounds mark {holder} {ruling_id} --shown --record "
             "<pointer to that message>\n")
@@ -145,7 +151,7 @@ def test_an_answer_taken_back_leaves_the_question_open_and_holding_its_stages(
         "actor": "planner", "type": "ruling.recorded", "id": "C2", "question": "Q1",
         "state": "open", "revokes": "C1", "record": "comms:13", "kind": "process",
         "rules": "revoke:C1"}
-    assert capsys.readouterr().out == printed("C2", "revoke:C1")
+    assert capsys.readouterr().out == printed("C2", "revoke:C1", words=None)
     assert marks(rounds) == [("C1", None, "C2"), ("C2", None, None)]
     found = question(rounds)
     assert (found.state, found.chose, found.ruling) == ("open", None, "C2")
@@ -743,7 +749,7 @@ def test_a_correction_on_a_round_that_has_ended_is_recorded_and_reopens_nothing(
 
     assert main(["rule", ROUND, "revoke:C1", "--record", "comms:13"]) == 0
     out, err = capsys.readouterr()
-    assert out == printed("C3", "revoke:C1")
+    assert out == printed("C3", "revoke:C1", words=None)
     assert (f"note: proj-a/a-round was {how} and stays as it ended; C3 is recorded, "
             "and what follows from it is new work, in a new round") in err
     assert main(["rule", ROUND, "--text", "Shown there.", "--said", "the operator's words", "--record", "comms:13",

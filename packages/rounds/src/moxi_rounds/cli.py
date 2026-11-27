@@ -568,11 +568,12 @@ def _rule(args, out) -> int:
 
 def _recorded(ruled) -> list[str]:
     """What is printed for a ruling just recorded: its id and its sentence, exactly as
-    the log now holds it, or what it rules when it has no sentence; the sentence of
-    the question it answers; and what whoever recorded it does next, which is to show
+    the log now holds it, or what it rules when it has no sentence; the operator's
+    words kept with it; the sentence of the question or decision it answers, and the
+    option it chose; and what whoever recorded it does next, which is to show
     the operator the sentence and then mark the ruling as shown. A read-back is the
     operator's own word and is not shown to the operator."""
-    from . import stages
+    from . import answering, stages
 
     lines = [f"Recorded as {ruled.id}: "
              f"{ruled.event['rules'] if ruled.text is None else ruled.text}"]
@@ -580,8 +581,7 @@ def _recorded(ruled) -> list[str]:
         return [*lines, f"it covers every ruling of {ruled.holder} recorded at or "
                         f"before {ruled.read_back}; a read-back is the operator's own "
                         "word, and is not itself shown to the operator"]
-    if ruled.answers is not None:
-        lines.append(f"in answer to {ruled.answers[0]}: {ruled.answers[1]}")
+    lines += answering.lines(ruled.said, ruled.answers)
     if "covers" in ruled.event:
         stage = ruled.event["rules"].rpartition(":")[2]
         past = ", ".join(ruled.event["covers"]) or "no question, since none holds it"

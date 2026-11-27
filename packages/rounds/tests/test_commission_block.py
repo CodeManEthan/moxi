@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import pytest
 
-from moxi_rounds import (commission_block, freezing, log, next_step, opening, ruling,
-                         state, tracing)
+from moxi_rounds import (asking, commission_block, freezing, log, next_step, opening,
+                         ruling, state, tracing)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import NoLog
 
@@ -277,7 +277,8 @@ def test_with_no_design_the_block_and_next_give_the_rounds_rulings_for_the_stage
 
     said = commission_fix(capsys)
 
-    assert f"rulings this build follows:\n  {first}  {SAID} ({PTR})\n" in said
+    assert (f"rulings this build follows:\n  {first}  {SAID} ({PTR})\n"
+            "      said: the operator's words\n") in said
     assert "  S1  Logs are kept a year." not in said
     assert "not cited, check: S1 Logs are kept a year.\n" in said
 
@@ -289,13 +290,29 @@ def test_with_no_design_the_block_and_next_give_the_rounds_rulings_for_the_stage
     found = next_step.read("proj-a/a-fix")
     [group] = [one for one in found["groups"] if one["stage"] == "B1"]
     assert [one["id"] for one in group["changed"]] == [second, taken]
+    assert [(one["said"], one["answers"]) for one in group["changed"]] == [
+        ("the operator's words", None), (None, None)]
     said = next_step.as_text(found)
-    assert f"changed since your block: {second}: Logs are JSON lines.\n" in said
+    assert (f"changed since your block: {second}: Logs are JSON lines.\n"
+            "      said: the operator's words\n") in said
     assert f"changed since your block: {taken} takes back {first}: {SAID}\n" in said
     assert "Logs are kept a month." not in said
     assert [one.ruling.id for one in tracing.given(
         state.fold(log.read(log.round_log(fix_round))), register(fix_round),
         "B1")] == [second]
+
+
+def test_a_ruling_in_the_block_is_given_with_the_question_and_the_option_it_chose(
+        fix_round, capsys):
+    asking.ask("proj-a/a-fix", "Which zone are times shown in?", origin=PTR, by="scout",
+               options=["a=the reader's", "b=the server's"])
+    picked = rule("Q1", target="proj-a/a-fix", text=None, chose="a")
+
+    said = commission_fix(capsys)
+
+    assert (f"rulings this build follows:\n  {picked}  the reader's ({PTR})\n"
+            "      answers Q1: Which zone are times shown in?\n"
+            "      chose a: the reader's\n") in said
 
 
 def test_nothing_recorded_before_the_block_is_told_as_changed(round_dir, capsys):

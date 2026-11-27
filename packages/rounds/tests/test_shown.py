@@ -88,6 +88,7 @@ def test_a_ruling_is_printed_as_recorded_with_the_mark_that_says_the_operator_sa
                   if event["type"] == "ruling.recorded"]
     assert capsys.readouterr().out == (
         f"Recorded as C1: {recorded['text']}\n"
+        "said: the operator's words\n"
         'show the operator this under "Recorded as" in your next message, then:\n'
         f"  moxi rounds mark {ROUND} C1 --shown --record <pointer to that message>\n")
     assert recorded["text"] == said
@@ -111,8 +112,9 @@ def test_an_answer_is_printed_with_the_sentence_of_its_question(rounds, capsys):
 
     assert main(["rule", ROUND, "Q1", "--text", ANSWER, "--said", "the operator's words", "--record", "comms:12"]) == 0
 
-    assert capsys.readouterr().out.splitlines()[:2] == [
-        f"Recorded as C1: {ANSWER}", f"in answer to Q1: {ASKED}"]
+    assert capsys.readouterr().out.splitlines()[:3] == [
+        f"Recorded as C1: {ANSWER}", "said: the operator's words",
+        f"answers Q1: {ASKED}"]
 
 
 def test_a_correction_is_printed_the_same_way_and_is_not_shown(rounds, capsys):
@@ -125,6 +127,7 @@ def test_a_correction_is_printed_the_same_way_and_is_not_shown(rounds, capsys):
 
     assert capsys.readouterr().out == (
         "Recorded as C2: Said better.\n"
+        "said: the operator's words\n"
         'show the operator this under "Recorded as" in your next message, then:\n'
         f"  moxi rounds mark {ROUND} C2 --shown --record <pointer to that message>\n")
     found = shown.unshown("proj-a", now="9999-01-01T00:00:00Z").rows
@@ -143,12 +146,13 @@ def test_the_list_is_every_ruling_of_the_register_and_the_rounds_not_yet_shown(r
     assert found.project == "proj-a"
     assert found.rows == (
         shown.Row(holder=ROUND, id="C1", text=SAID, rules=None, record="comms:12",
-                  supersedes=None, revokes=None, at=T1),
+                  supersedes=None, revokes=None, at=T1, said="the operator's words"),
         shown.Row(holder="proj-a", id="S1", text="A standing one.", rules=None,
                   record="https://example.com/said", supersedes=None, revokes=None,
-                  at=T2),
+                  at=T2, said="the operator's words"),
         shown.Row(holder=OTHER, id="C1", text="Of the other round.", rules=None,
-                  record="comms:14", supersedes=None, revokes=None, at=T3))
+                  record="comms:14", supersedes=None, revokes=None, at=T3,
+                  said="the operator's words"))
     assert found.through == T3
     assert found.heading == f"not yet shown, through {T3}"
     assert found.unreadable == ()
@@ -767,7 +771,8 @@ def test_the_index_keeps_the_rulings_no_mark_names_and_the_read_backs(rounds):
     kept = index.read("proj-a", rounds, "a-round")
     assert kept.of(index.RULING) == (index.Item(index.RULING, "C2", {
         "text": SAID, "rules": None, "record": "https://example.test/said",
-        "supersedes": None, "revokes": None, "at": T2}),)
+        "supersedes": None, "revokes": None, "at": T2,
+        "said": "the operator's words", "answers": None}),)
     register = index.read("proj-a", rounds)
     # A ruling the operator's read-back covers has no mark, so it stays a row; a read-back is
     # a row of its own kind and never one of the rulings.

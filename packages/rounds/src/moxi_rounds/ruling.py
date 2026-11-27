@@ -83,8 +83,9 @@ decision's sentence and the option. An act on the process given as an item takes
 when the one recording has the words, and is never refused for lacking it.
 
 **Shown.** A ruling is recorded by someone else than the operator, so what is returned
-holds the sentence as the appended event has it, and the sentence of the question it
-answers, for whoever recorded it to put in front of the operator; `shown` has the mark
+holds the sentence as the appended event has it, the operator's words kept with it,
+and the sentence of the question or decision it answers with the option it chose, for
+whoever recorded it to put in front of the operator; `shown` has the mark
 that says the operator saw it. `readback=TIME`, on a project, is the operator's word of
 having read the project's list of rulings not yet shown through `TIME`. Each read-back
 is a ruling of its own, an act on the process: any number is recorded, the same time
@@ -97,8 +98,8 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
-from . import (builds, corrections, decisions, ending, folders, log, open_builds,
-               pointers, questions, shown, skips, stages, stepping, write)
+from . import (answering, builds, corrections, decisions, ending, folders, log,
+               open_builds, pointers, questions, shown, skips, stages, stepping, write)
 from . import options as choices
 from . import settings as own
 from . import state as states
@@ -181,8 +182,8 @@ class Ruled:
     `event` itself. `long` says the text is past `LONG` characters. `ended` is how the
     round had ended, `closed` or `dropped`, when the ruling corrects one of its own:
     the correction is recorded and the round stays as it ended. `answers` is the
-    question an answer is to, as `(id, sentence)`, None for a ruling that answers
-    none. `failed` pairs each after-append callback that raised with what it raised."""
+    question or decision it answers and the option it chose, as `answering.of_item`
+    gives them, None for a ruling that answers none. `failed` pairs each after-append callback that raised with what it raised."""
 
     id: str
     name: str
@@ -191,7 +192,7 @@ class Ruled:
     event: dict
     long: bool = False
     ended: str | None = None
-    answers: tuple[str, str | None] | None = None
+    answers: dict | None = None
     failed: tuple[tuple[Callable, Exception], ...] = ()
 
     @property
@@ -358,7 +359,7 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
             supersedes, form.rules, name=name, again=again,
             held=lambda view: view.project_state if standing else view.state))
     ended: list[str | None] = [None]
-    answers: list[tuple[str, str | None] | None] = [None]
+    answers: list[dict | None] = [None]
 
     def has_a_pointer(view):
         if record is None:
@@ -383,15 +384,9 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
             fields["supersedes"] = supersedes
         if said is not None:
             fields["said"] = said
-        if _QUESTION.fullmatch(form.rules or ""):
-            # The question as the operator was asked it goes with its answer to
-            # whoever shows the operator the sentence recorded.
-            asked_as = questions.find(held, form.rules)
-            answers[0] = None if asked_as is None else (asked_as.id, asked_as.text)
-        elif decisions.item(form.rules) is not None:
-            # So does a decision, with what the operator chose of it.
-            decided = decisions.find(held, decisions.item(form.rules))
-            answers[0] = None if decided is None else (decided.key, decided.text)
+        # The question or decision as the operator was asked it, and the option
+        # chosen, go with the ruling to whoever recorded it.
+        answers[0] = answering.of_item(form.rules, fields.get("chose"), held)
         if corrects and not standing:
             # Recorded all the same: it changes what is read, and reopens nothing.
             ended[0] = corrections.ended(view.state)

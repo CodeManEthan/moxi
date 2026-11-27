@@ -35,11 +35,17 @@ def run(target, *argv, text=SAID, record="comms:12"):
     return main(["rule", target, *said, *pointer, *argv])
 
 
-def printed(ruling_id, said, holder="proj-a/a-round", *, question=None):
-    """What `rule` prints for one ruling: the sentence as recorded, the question it
-    answers, and how whoever recorded it says the operator was shown it."""
-    answers = "" if question is None else f"in answer to {question[0]}: {question[1]}\n"
-    return (f"Recorded as {ruling_id}: {said}\n{answers}"
+def printed(ruling_id, said, holder="proj-a/a-round", *, words="the operator's words",
+            question=None, chose=None):
+    """What `rule` prints for one ruling: the sentence as recorded, the operator's
+    `words` kept with it (None for none), the question it answers with the option
+    `chose`, `(key, line)`, it chose, and how whoever recorded it says the operator was
+    shown it."""
+    kept = "" if words is None else f"said: {words}\n"
+    answers = "" if question is None else f"answers {question[0]}: {question[1]}\n"
+    if chose is not None:
+        answers += f"chose {chose[0]}: {chose[1]}\n"
+    return (f"Recorded as {ruling_id}: {said}\n{kept}{answers}"
             'show the operator this under "Recorded as" in your next message, then:\n'
             f"  moxi rounds mark {holder} {ruling_id} --shown --record "
             "<pointer to that message>\n")
@@ -459,7 +465,7 @@ def test_a_parking_is_an_act_on_the_process_and_needs_no_sentence(staged, capsys
         "state": "parked", "record": "comms:12", "kind": "process", "rules": "park:Q1"}
     found = question(round_log(staged))
     assert (found.state, found.until, found.blocks) == ("parked", None, ("B1",))
-    assert capsys.readouterr().out == printed("C1", "park:Q1")
+    assert capsys.readouterr().out == printed("C1", "park:Q1", words=None)
 
 
 def test_a_sentence_given_with_an_act_is_kept(staged, capsys):
@@ -904,7 +910,8 @@ def test_an_answer_names_the_key_the_operator_chose(staged, capsys):
     assert (found.state, found.ruling, found.chose) == ("ruled", "C1", "b")
     [recorded] = state.fold(log.read(round_log(staged))).rulings
     assert (recorded.chose, recorded.text) == ("b", ANSWER)
-    assert capsys.readouterr().out == printed("C1", ANSWER, question=("Q1", ASKED))
+    assert capsys.readouterr().out == printed("C1", ANSWER, question=("Q1", ASKED),
+                                              chose=("b", "everything"))
 
 
 def test_an_answer_that_only_names_a_key_records_the_options_line(staged, capsys):
@@ -916,7 +923,8 @@ def test_an_answer_that_only_names_a_key_records_the_options_line(staged, capsys
     assert (recorded["text"], recorded["chose"]) == ("prose yes, parsed rows no", "a")
     assert question(round_log(staged)).chose == "a"
     assert capsys.readouterr().out == printed("C1", "prose yes, parsed rows no",
-                                              question=("Q1", ASKED))
+                                              words=None, question=("Q1", ASKED),
+                                              chose=("a", "prose yes, parsed rows no"))
 
 
 def test_an_answer_with_no_key_leaves_none_chosen(staged):

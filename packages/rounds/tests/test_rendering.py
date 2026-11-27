@@ -238,6 +238,9 @@ No decision.
 ## Rulings
 
 - C1: {ANSWER}
+  - said: the operator's words
+  - answers Q1: {SAID}
+  - chose a: prose yes, parsed rows no
   - record: comms:12
   - kind: substance
   - by: planner
@@ -247,6 +250,7 @@ No decision.
   - stages: all
   - shown: comms:21
 - C2: {RULED}
+  - said: the operator's words
   - record: comms:12
   - kind: substance
   - by: planner
@@ -263,6 +267,7 @@ No decision.
   - rules: park:Q2
   - shown: read back through {T5}
 - C4: Usage is shown in the status line.
+  - said: the operator's words
   - record: comms:14
   - kind: substance
   - by: planner
@@ -351,7 +356,8 @@ def test_a_note_names_no_dir_of_the_machine_it_was_written_on(rounds, tmp_path):
 def test_a_sentence_of_several_lines_stays_inside_its_item(rounds):
     rule(text="Usage is shown.\nIt is not calculated there.", said="the operator's words", at=T2)
     text = note(rounds).read_text(encoding="utf-8")
-    assert "- C1: Usage is shown.\n  It is not calculated there.\n  - record:" in text
+    assert ("- C1: Usage is shown.\n  It is not calculated there.\n"
+            "  - said: the operator's words\n  - record:") in text
 
 
 # -- a project's register and its list ---------------------------------------------------
@@ -386,6 +392,7 @@ updated: 2026-01-02
 
 {LASTING}
 
+- said: the operator's words
 - record: comms:12
 - by: planner
 - at: {T3}
@@ -396,6 +403,7 @@ updated: 2026-01-02
 
 {NEWER}
 
+- said: the operator's words
 - record: comms:13
 - by: planner
 - at: {T4}
@@ -407,6 +415,7 @@ updated: 2026-01-02
 
 {ANSWER}
 
+- said: the operator's words
 - answers P1: {OTHER}
 - record: comms:14
 - by: planner
@@ -417,6 +426,7 @@ updated: 2026-01-02
 
 {RULED}
 
+- said: the operator's words
 - record: comms:15
 - by: planner
 - at: {T6}

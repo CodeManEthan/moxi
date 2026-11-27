@@ -113,10 +113,19 @@ WAIT = lb.Out("table", items={
     "report": _s("scrub"), "by": _s(), "at": _s(),
 })
 
-#: A ruling not yet shown to the operator, as a project's read-back list holds it.
+#: What a ruling answers: the question's or decision's id and sentence, the key or
+#: `accept` or `reject` it chose, and that option's line; null for a ruling that answers
+#: none.
+ANSWERED = lb.Out("table", nullable=True, items={
+    "id": TEXT, "text": _s("scrub"), "chose": _s(), "line": _s("scrub"),
+})
+
+#: A ruling not yet shown to the operator, as a project's read-back list holds it, with
+#: the operator's words kept with it (`said`) and what it answers.
 SHOWN = lb.Out("table", items={
     "holder": TEXT, "id": TEXT, "text": _s("scrub"), "rules": _s(), "record": _s("scrub"),
-    "supersedes": _s(), "revokes": _s(), "at": _s(),
+    "supersedes": _s(), "revokes": _s(), "at": _s(), "said": _s("scrub"),
+    "answers": ANSWERED,
 })
 
 #: What waits on the operator. Parked questions are not put to the operator: they are

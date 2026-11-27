@@ -7,7 +7,8 @@ folders, the scratch folder said to be for logs and probes only; each private fi
 copied into the worktree, with what an edit of it does and how to let it go; the
 commands the builder runs and the one way a question reaches the operator (through the
 lead); who finishes and what must be true first; what the build step reads; the rulings
-the build follows; the stage's slices; the operator's skips that reach it; the round's
+the build follows, each with the operator's words kept with it and the question or
+decision it answers; the stage's slices; the operator's skips that reach it; the round's
 checklist marks and the skills they name, with the items of a repo the round could not
 weigh (`checklist.told`); and the repo's own `brief` lines.
 
@@ -27,8 +28,8 @@ and is cited by no row, for the lead to check.
 **What changed since the block.** `changed(...)` gives, for a stage with an open build,
 each ruling recorded after the block was printed that is among the rulings the build
 follows (`tracing.follows`, the same definition the block reads), one that replaces
-such a ruling, and one that takes such a ruling back. `next` prints them with the
-stage, so a correction reaches a build already commissioned. With a design step, a
+such a ruling, and one that takes such a ruling back, each with the operator's words
+kept with it and what it answers. `next` prints them with the stage, so a correction reaches a build already commissioned. With a design step, a
 ruling no row cites is told once a version's row cites it.
 """
 
@@ -38,7 +39,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import checklist, corrections, flows, ruling, skips, stages, tracing
+from . import answering, checklist, corrections, flows, ruling, skips, stages, tracing
 from . import settings as own
 from . import shown as showings
 from . import state as states
@@ -152,11 +153,27 @@ def _finish_line(state: states.State, settings, *, repo: str, stage: str,
     return lines
 
 
-def _ruling_line(one: tracing.Given) -> str:
+def _ruling_lines(one: tracing.Given, held: states.State) -> list[str]:
+    """One ruling the build follows: its id, sentence and pointer, then the operator's
+    words kept with it and what it answers, read from `held`, the state of the log that
+    holds it."""
     named = one.ruling.id if one.replaces is None else (
         f"{one.ruling.id} replaces {one.replaces}")
     pointer = "" if one.ruling.record is None else f" ({one.ruling.record})"
-    return f"  {named}  {_text(one.ruling)}{pointer}"
+    return [f"  {named}  {_text(one.ruling)}{pointer}",
+            *_under(answering.lines(one.ruling.said, answering.of(one.ruling, held)))]
+
+
+def _under(said: Sequence[str]) -> list[str]:
+    """Lines printed under a ruling's, indented, a line break in one kept inside it."""
+    return [f"      {line}".replace("\n", "\n        ") for line in said]
+
+
+def _held(one: states.Ruling, state: states.State,
+          register: states.State | None) -> states.State | None:
+    """The state of the log that holds `one`: the round's for a ruling of its own, the
+    register's for a standing one."""
+    return register if (one.id or "").startswith(_STANDING) else state
 
 
 def _slices(stage: states.Stage) -> str:
@@ -209,7 +226,8 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
         *_finish_line(state, settings, repo=repo, stage=stage, target=target),
         f"reads: {'; '.join(_reads(_entry(state, BUILD))) or 'nothing named'}",
         "rulings this build follows:" + ("" if gives else " none"),
-        *(_ruling_line(one) for one in gives),
+        *(line for one in gives
+          for line in _ruling_lines(one, _held(one.ruling, state, register))),
         f"slices: {'none' if planned is None else _slices(planned)}",
         f"skipped by the operator: {_skipped(state, stage)}",
         *_checklist_lines(state, settings, project=project, repo=repo),
@@ -244,29 +262,35 @@ def _brought_line(one: Mapping) -> str:
 @dataclass(frozen=True)
 class Change:
     """A ruling recorded after a build's block that reaches its stage: its `ruling`,
-    the id it `replaces` or `revokes` (each None when it does neither), and the
-    sentence of the ruling it takes back, `was`, when it takes one back."""
+    the id it `replaces` or `revokes` (each None when it does neither), the sentence of
+    the ruling it takes back, `was`, when it takes one back, and what it `answers`, as
+    `answering.of` gives it."""
 
     ruling: states.Ruling
     replaces: str | None = None
     revokes: str | None = None
     was: str | None = None
+    answers: dict | None = None
 
     def data(self) -> dict:
         return {"id": self.ruling.id, "text": self.ruling.text,
                 "record": self.ruling.record, "replaces": self.replaces,
-                "revokes": self.revokes, "was": self.was}
+                "revokes": self.revokes, "was": self.was, "said": self.ruling.said,
+                "answers": self.answers}
 
 
-def line(change: Mapping) -> str:
-    """A change in words, as `next` prints it to the build."""
+def lines(change: Mapping) -> list[str]:
+    """A change in words, as `next` prints it to the build: its line, then the
+    operator's words kept with the ruling and what it answers."""
     if change["revokes"] is not None:
         was = "" if change["was"] is None else f": {change['was']}"
-        return (f"changed since your block: {change['id']} takes back "
+        head = (f"changed since your block: {change['id']} takes back "
                 f"{change['revokes']}{was}")
-    named = change["id"] if change["replaces"] is None else (
-        f"{change['id']} replaces {change['replaces']}")
-    return f"changed since your block: {named}: {change['text']}"
+    else:
+        named = change["id"] if change["replaces"] is None else (
+            f"{change['id']} replaces {change['replaces']}")
+        head = f"changed since your block: {named}: {change['text']}"
+    return [head, *_under(answering.lines(change.get("said"), change.get("answers")))]
 
 
 def _commissioned(state: states.State, stage: str) -> dict | None:
@@ -302,18 +326,20 @@ def changed(state: states.State, register: states.State | None,
         if one.revokes is not None:
             back = corrections.find(held, one.revokes)
             if back is not None and tracing.follows(state, register, back, stage):
-                said.append(Change(one, revokes=back.id, was=back.text))
+                said.append(Change(one, revokes=back.id, was=back.text,
+                                   answers=answering.of(one, held)))
             continue
         if one.kind != ruling.SUBSTANCE:
             continue
         earlier = None if one.supersedes is None else corrections.find(held, one.supersedes)
         if earlier is not None and (tracing.follows(state, register, earlier, stage)
                                     or tracing.follows(state, register, one, stage)):
-            said.append(Change(one, replaces=earlier.id))
+            said.append(Change(one, replaces=earlier.id,
+                               answers=answering.of(one, held)))
         elif earlier is None and tracing.follows(state, register, one, stage):
-            said.append(Change(one))
+            said.append(Change(one, answers=answering.of(one, held)))
     return tuple(said)
 
 
 __all__ = ["BUILD", "CHECK", "VERIFY_BUILD", "FINISH", "BUILDER", "Unshown", "Block",
-           "block", "Change", "changed", "line"]
+           "block", "Change", "changed", "lines"]
