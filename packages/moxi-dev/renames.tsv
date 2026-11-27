@@ -15769,9 +15769,13 @@ turns	packages/turns/tests/test_listeners.py	assert any("exited with 3" in m for
 turns	packages/turns/tests/test_listeners.py	assert any("not UTF-8" in m for m in logged)	keep	any	any
 turns	packages/turns/tests/test_listeners.py	assert ep.after_tool("Bash", tool_use_id="u1", agent_id="a1", is_error=True) \	keep	is_error	is_error
 turns	packages/turns/tests/test_listeners.py	assert not any(c[0] == "cache" for c in listener_targets.CALLS)	keep	any	any
+turns	packages/turns/tests/test_listeners.py	began.set()	keep	set	set
 turns	packages/turns/tests/test_listeners.py	env={"HOME": "/h"}, **kw)	keep	HOME	HOME
 turns	packages/turns/tests/test_listeners.py	ep, fake = make_endpoint(registry=reg, env=env)	keep	env	env
 turns	packages/turns/tests/test_listeners.py	ep.gone("the session ended")	use	gone	on_gone
+turns	packages/turns/tests/test_listeners.py	gates["after-tool"].set()	keep	set	set
+turns	packages/turns/tests/test_listeners.py	gates["after-tool"].set()                          # the older read finishes later	keep	set	set
+turns	packages/turns/tests/test_listeners.py	gates["ready"].set()	keep	set	set
 turns	packages/turns/tests/test_listeners.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
 turns	packages/turns/tests/test_listeners.py	reg = registry(Entry("bad", rows), Entry("good", [("ready", "listener_targets:cache")]))	keep	bad	bad
 turns	packages/turns/tests/test_opencode_host.py	"environ"})	keep	environ	environ
@@ -17183,7 +17187,7 @@ usage	packages/usage/src/moxi_usage/cli.py	"context", help="print how full a ses
 usage	packages/usage/src/moxi_usage/cli.py	"index", help="read what changed in the harnesses' records into the token index",	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	"marks", help="print a session's warn-at marks, or every session's fired marks",	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	"requests", help="one line per request of a session's agent, with its context "	keep	help	help
-usage	packages/usage/src/moxi_usage/cli.py	"restart-point", help="print the measured restart point and the warn-at marks",	keep	help	help
+usage	packages/usage/src/moxi_usage/cli.py	"restart-point", help="print a session's restart point and its warn-at marks",	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	"sessions": "tokens and cost by session, its subagents included",	keep	sessions	sessions
 usage	packages/usage/src/moxi_usage/cli.py	"sessions": [("session", lambda r: _session(r), 40)],	keep	sessions	sessions
 usage	packages/usage/src/moxi_usage/cli.py	"terms", help="every term of each cost: tokens x price per class, by model, day, "	keep	help	help
@@ -17205,7 +17209,6 @@ usage	packages/usage/src/moxi_usage/cli.py	help="print what would change and wri
 usage	packages/usage/src/moxi_usage/cli.py	help="read every source again from its start")	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	help="read the index as it is, without running its pass")	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	help="remove the snapshot layer, so the shipped table rules again")	keep	help	help
-usage	packages/usage/src/moxi_usage/cli.py	help="run the index's pass and the measure, and write it")	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	help="the first day to count (YYYY-MM-DD)")	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	help="the harness that holds the session; else each is asked")	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	help="the last day to count (YYYY-MM-DD), included")	keep	help	help
@@ -17227,14 +17230,13 @@ usage	packages/usage/src/moxi_usage/cli.py	prices.add_argument("--json", action=
 usage	packages/usage/src/moxi_usage/cli.py	prices.add_argument("--provider", help="the request's provider, for the lookup")	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	prices.add_argument("model", nargs="?", metavar="MODEL", help="a model id")	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	print(json.dumps({"reverted": path is not None and not args.dry_run,	keep	dry_run	dry_run
+usage	packages/usage/src/moxi_usage/cli.py	restart.add_argument("--agent", metavar="ID", help="one of the session's agents")	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	restart.add_argument("--json", action="store_true", help="print one JSON object")	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	result = prices.update(fetcher=fetcher, now=now, dry_run=args.dry_run)	keep	dry_run	dry_run
 usage	packages/usage/src/moxi_usage/cli.py	return f"${price:,.2f}" if round(price, 2) == price else f"${price:,.6g}"	keep	round	round
 usage	packages/usage/src/moxi_usage/cli.py	terms.add_argument("--by", choices=("model", "day", "month", "agent"), default="model",	keep	default	default
 usage	packages/usage/src/moxi_usage/cli.py	terms.add_argument("--session", metavar="ID", help="count one session only")	keep	help	help
 usage	packages/usage/src/moxi_usage/cli.py	verb = "would remove" if args.dry_run else "removed"	keep	dry_run	dry_run
-usage	packages/usage/src/moxi_usage/cli.py	restart.add_argument("--days", type=int, metavar="N",	keep	type	type
-usage	packages/usage/src/moxi_usage/cli.py	help="with --measure, measure over the last N days, this once "	keep	help	help
 usage	packages/usage/src/moxi_usage/context.py	seen: set[str] = set()	keep	set	set
 usage	packages/usage/src/moxi_usage/context.py	sessions finds the session's records (`find`), and for an agent its own file among the	keep	find	find
 usage	packages/usage/src/moxi_usage/convert.py	extra = sorted(set(row) - _MULTIPLIER_KEYS - {"source", "as_of"})	keep	set	set
@@ -17248,7 +17250,6 @@ usage	packages/usage/src/moxi_usage/cost.py	return any(name in tier for name in 
 usage	packages/usage/src/moxi_usage/doctor.py	facts = table.lookup(name, provider=provider, at=last)	keep	at	at
 usage	packages/usage/src/moxi_usage/doctor.py	found = loader.load(env=env).get(GUARD_ID)	keep	env	env
 usage	packages/usage/src/moxi_usage/doctor.py	names = set()	keep	set	set
-usage	packages/usage/src/moxi_usage/doctor.py	seen: set[tuple[str, str]] = set()	keep	set	set
 usage	packages/usage/src/moxi_usage/index.py	_under	name	directories	unreadable_dirs
 usage	packages/usage/src/moxi_usage/index.py	_under	name	directory	unreadable_dir
 usage	packages/usage/src/moxi_usage/index.py	env=run.env))	keep	env	env
@@ -17278,22 +17279,16 @@ usage	packages/usage/src/moxi_usage/limits.py	there is none; `fit` counts the re
 usage	packages/usage/src/moxi_usage/mark.py	-	name	CROSSING_AT	CROSSING_AT_ENV
 usage	packages/usage/src/moxi_usage/mark.py	-	name	WARN_AT	WARN_AT_ENV
 usage	packages/usage/src/moxi_usage/mark.py	_said: set[str] = set()	keep	set	set
+usage	packages/usage/src/moxi_usage/mark.py	for key in batch.closed:	keep	closed	closed
 usage	packages/usage/src/moxi_usage/mark.py	held = set()	keep	set	set
-usage	packages/usage/src/moxi_usage/mark.py	if main is not None and any(	keep	any	any
-usage	packages/usage/src/moxi_usage/mark.py	models = set(session.models)	keep	set	set
-usage	packages/usage/src/moxi_usage/mark.py	self.models: set[str] = set()	keep	set	set
 usage	packages/usage/src/moxi_usage/marks.py	FROM_RECORD = "record"	keep	record	record
 usage	packages/usage/src/moxi_usage/marks.py	fired	name	directory	marks_dir
 usage	packages/usage/src/moxi_usage/marks.py	return session.environ([listener.WARN_AT, listener.CROSSING_AT])	keep	environ	environ
 usage	packages/usage/src/moxi_usage/marks.py	return session.environ([listener.WARN_AT_ENV, listener.CROSSING_AT_ENV])	keep	environ	environ
 usage	packages/usage/src/moxi_usage/marks.py	return session.environ([listener.WARN_AT_ENV, listener.CROSSING_AT_ENV])	use	environ	env
+usage	packages/usage/src/moxi_usage/marks.py	return str(round(value, 3))	keep	round	round
 usage	packages/usage/src/moxi_usage/marks.py	session = found.api.find(session_id=session_id)	keep	find	find
 usage	packages/usage/src/moxi_usage/marks.py	sweep	name	directory	marks_dir
-usage	packages/usage/src/moxi_usage/measure.py	_row	name	P	p
-usage	packages/usage/src/moxi_usage/measure.py	_row	name	S	s
-usage	packages/usage/src/moxi_usage/measure.py	if any(c[1] is None or c[2] is None for c in each.calls):	keep	any	any
-usage	packages/usage/src/moxi_usage/measure.py	return harness == "codex" and originator is not None and originator in set(originators)	keep	set	set
-usage	packages/usage/src/moxi_usage/measure.py	return round(float(value), 3)	keep	round	round
 usage	packages/usage/src/moxi_usage/models.py	return [current.lookup(model, at=at) for model in current.ids(at=at)]	keep	at	at
 usage	packages/usage/src/moxi_usage/models.py	return sorted(set(self.rows) | exact)	keep	set	set
 usage	packages/usage/src/moxi_usage/models.py	return table(env).lookup(model, provider=provider, at=at)	keep	at	at
@@ -17301,6 +17296,7 @@ usage	packages/usage/src/moxi_usage/models.py	self._dated = any(row.dated for ro
 usage	packages/usage/src/moxi_usage/module.py	#: Interface 2 is interface 1 plus `report`'s `folder` filter, the `projects` report by	use	`folder`	`work_dir`
 usage	packages/usage/src/moxi_usage/module.py	#: folder, `saving` on a `terms` total and `opened` on a limits row. Interface 3 is 2 plus	keep	opened	opened
 usage	packages/usage/src/moxi_usage/page.py	"agent": lb.Field("string", required=False, max=512), **FILTERS},	keep	required	required
+usage	packages/usage/src/moxi_usage/page.py	"agent": lb.Field("string", required=False, max=512)},	keep	required	required
 usage	packages/usage/src/moxi_usage/page.py	"cost": lb.Out("table", nullable=True, items={	keep	nullable	nullable
 usage	packages/usage/src/moxi_usage/page.py	"first": lb.Out("table", nullable=True, items=_READING),	keep	nullable	nullable
 usage	packages/usage/src/moxi_usage/page.py	"folder": _ANY,	keep	folder	folder
@@ -17443,6 +17439,7 @@ usage	packages/usage/src/moxi_usage/reports.py	return _report("sessions", query,
 usage	packages/usage/src/moxi_usage/reports.py	row = rows[k] = make(values(found, extra))	keep	start	start
 usage	packages/usage/src/moxi_usage/reports.py	row the `projects` report shows under a `cwd` can be asked for by that `cwd`. `folder` is	use	`folder`	`work_dir`
 usage	packages/usage/src/moxi_usage/reports.py	row["cost"] = (round(self.cost, 10) if self.priced or not self.sums["unpriced_tokens"]	keep	round	round
+usage	packages/usage/src/moxi_usage/reports.py	seen: set[int] = set()	keep	set	set
 usage	packages/usage/src/moxi_usage/reports.py	self.models: set[str] = set()	keep	set	set
 usage	packages/usage/src/moxi_usage/reports.py	self.rules: set[str] = set()	keep	set	set
 usage	packages/usage/src/moxi_usage/reports.py	self.unpriced: set[str] = set()	keep	set	set
@@ -17470,8 +17467,6 @@ usage	packages/usage/src/moxi_usage/store.py	keys = set(keys)	keep	set	set
 usage	packages/usage/src/moxi_usage/store.py	return int(round(number * 1000))	keep	round	round
 usage	packages/usage/src/moxi_usage/store.py	unknown = sorted(set(fields) - set(FILE_COLUMNS))	keep	set	set
 usage	packages/usage/src/moxi_usage/store.py	wanted = sorted(set(lanes))	keep	set	set
-usage	packages/usage/src/moxi_usage/thresholds.py	context), `P` (the prefix a fresh session reads from cache), `g` (the growth per	use	P	p
-usage	packages/usage/src/moxi_usage/thresholds.py	dollar figure enters anywhere. For one population's measured parameters `S` (the settled	use	S	s
 usage	packages/usage/src/moxi_usage/thresholds.py	filled = set(facts.provenance.filled)	keep	set	set
 usage	packages/usage/src/moxi_usage/thresholds.py	mark_exact	name	P	p
 usage	packages/usage/src/moxi_usage/thresholds.py	mark_exact	name	S	s
@@ -17479,8 +17474,6 @@ usage	packages/usage/src/moxi_usage/thresholds.py	mark_exact	name	W	restart
 usage	packages/usage/src/moxi_usage/thresholds.py	optimum_calls	name	W	restart
 usage	packages/usage/src/moxi_usage/thresholds.py	restart_cost	name	P	p
 usage	packages/usage/src/moxi_usage/thresholds.py	restart_cost	name	S	s
-usage	packages/usage/src/moxi_usage/thresholds.py	threshold	name	P	p
-usage	packages/usage/src/moxi_usage/thresholds.py	threshold	name	S	s
 usage	packages/usage/tests/conftest.py	changed = sorted(path for path in set(now) | set(_AT_START)	keep	set	set
 usage	packages/usage/tests/conftest.py	if not any(real == base or base in real.parents for base in allowed):	keep	any	any
 usage	packages/usage/tests/conftest.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
@@ -17809,15 +17802,12 @@ usage	packages/usage/tests/test_context.py	r.request(token_usage(input=50_000, c
 usage	packages/usage/tests/test_context.py	t.assistant("ok", usage=usage(input=330, cache_read=400_000, cache_write=12_000))	use	input=	input_tokens=
 usage	packages/usage/tests/test_context.py	t.assistant("ok", usage=usage(input=330, cache_read=410_000, cache_write=2_000))	use	input=	input_tokens=
 usage	packages/usage/tests/test_convert.py	"minimax-m3.1-flash-free", "space-bunny-free"} <= set(own)	keep	set	set
-usage	packages/usage/tests/test_doctor.py	"restart_point", "marks", "turns"} <= set(names)	keep	set	set
+usage	packages/usage/tests/test_doctor.py	"marks", "turns"} <= set(names)	keep	set	set
 usage	packages/usage/tests/test_doctor.py	assert set(found.optional) == {"turns", "projects", "ui"}	keep	set	set
 usage	packages/usage/tests/test_doctor.py	assert set(found.session_env) == {"MOXI_USAGE_WARN_AT", "MOXI_USAGE_CROSSING_AT",	keep	set	set
 usage	packages/usage/tests/test_doctor.py	assert set(found.stores) == {"index", "index_lock", "readings", "marks", "ceiling",	keep	set	set
-usage	packages/usage/tests/test_doctor.py	assert set(found.timers) == {"measure"}	keep	set	set
-usage	packages/usage/tests/test_doctor.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 usage	packages/usage/tests/test_doctor.py	test_the_marks_row_sweeps_old_files_and_counts	name	directory	marks_dir
 usage	packages/usage/tests/test_doctor.py	touched: set[int] = set()	keep	set	set
-usage	packages/usage/tests/test_doctor.py	usage=usage(input=2, cache_read=1000 * k, cache_write=1000,	use	input=	input_tokens=
 usage	packages/usage/tests/test_end_to_end.py	assert {row[0] for row in stored} == set(THREADS)      # the pass sent both rollouts'	keep	set	set
 usage	packages/usage/tests/test_index.py	-	name	test_a_source_under_an_unreadable_directory_keeps_its_row	test_a_source_under_an_unreadable_dir_keeps_its_row
 usage	packages/usage/tests/test_index.py	Batch([marker(9)], reset=True, complete=True)])	keep	complete=	complete=
@@ -17871,25 +17861,22 @@ usage	packages/usage/tests/test_live.py	if "HOME" not in _STARTED_IN:	keep	HOME	
 usage	packages/usage/tests/test_live.py	if harness in counted and any(delta.values()):	keep	any	any
 usage	packages/usage/tests/test_live.py	if not any(path.exists() for path in roots.values()):	keep	any	any
 usage	packages/usage/tests/test_mark.py	"claude", 120_000, MODEL, "record")	keep	record	record
-usage	packages/usage/tests/test_mark.py	`SessionEvent`; transcripts are sessions' builders; the measure and the model rows are	keep	SessionEvent	SessionEvent
+usage	packages/usage/tests/test_mark.py	`SessionEvent`; transcripts are sessions' builders; the model rows are written into the	keep	SessionEvent	SessionEvent
+usage	packages/usage/tests/test_mark.py	assert agent.available and set(agent.marks) == {"1x", "1.5x", "2x"}	keep	set	set
+usage	packages/usage/tests/test_mark.py	assert set(doc["marks"]) == {"1x", "1.5x", "2x"}	keep	set	set
 usage	packages/usage/tests/test_mark.py	assert set(found.agents) == {AGENT} and set(found.agents[AGENT]) == {"notice"}	keep	set	set
-usage	packages/usage/tests/test_mark.py	child.assistant("found", usage=usage(input=tokens - 10, cache_read=10,	use	input=	input_tokens=
+usage	packages/usage/tests/test_mark.py	assert set(found.marks) == {"1x", "1.5x", "2x"} and found.available	keep	set	set
 usage	packages/usage/tests/test_mark.py	env={"MOXI_USAGE_WARN_AT": "1x"})	keep	env	env
 usage	packages/usage/tests/test_mark.py	env={"MOXI_USAGE_WARN_AT": "1x"}, tool="Bash", point="after",	keep	env	env
-usage	packages/usage/tests/test_mark.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+usage	packages/usage/tests/test_mark.py	first = set(state.open_ids)	keep	set	set
+usage	packages/usage/tests/test_mark.py	go.set()	keep	set	set
+usage	packages/usage/tests/test_mark.py	inside.set()	keep	set	set
 usage	packages/usage/tests/test_mark.py	release.set()	keep	set	set
 usage	packages/usage/tests/test_mark.py	reply.step(input=tokens - 1000, cache_read=1000, output=10)	keep	input	input
 usage	packages/usage/tests/test_mark.py	reply.step(input=tokens - 1000, cache_read=1000, output=10)	use	input=	input_tokens=
 usage	packages/usage/tests/test_mark.py	reply.step_finish(input=125_000)	keep	input	input
 usage	packages/usage/tests/test_mark.py	reply.step_finish(input=125_000)	use	input=	input_tokens=
-usage	packages/usage/tests/test_mark.py	self.t.assistant("ok", usage=usage(input=tokens - 1000, cache_read=1000,	use	input=	input_tokens=
 usage	packages/usage/tests/test_mark.py	test_the_floor_and_the_listener_take_turns_own_event	name	SessionEvent	session_event_type
-usage	packages/usage/tests/test_measure.py	reply.step(input=context_of(k) - read, cache_read=read, output=10)	keep	input	input
-usage	packages/usage/tests/test_measure.py	reply.step(input=context_of(k) - read, cache_read=read, output=10)	use	input=	input_tokens=
-usage	packages/usage/tests/test_measure.py	t.assistant("ok", request_id=f"req_{n}_{k}", usage=usage(input=2, cache_read=read,	use	input=	input_tokens=
-usage	packages/usage/tests/test_measure.py	usage=usage(input=2, cache_read=read,	use	input=	input_tokens=
-usage	packages/usage/tests/test_measure.py	usage=usage(input=2, cache_read=read, cache_write=write,	use	input=	input_tokens=
-usage	packages/usage/tests/test_measure.py	w = round(2.0 * 0.998 + 1.25 * 0.002, 3)	keep	round	round
 usage	packages/usage/tests/test_page.py	"/api/cost": ("read", set(), False),	keep	set	set
 usage	packages/usage/tests/test_page.py	"/api/events": ("read", set(), True),	keep	set	set
 usage	packages/usage/tests/test_page.py	"/api/limits": ("read", set(), False),	keep	set	set
@@ -18095,6 +18082,7 @@ usage	packages/usage/tests/test_reports.py	source(conn, db, [request("o1", t, ha
 usage	packages/usage/tests/test_reports.py	source(conn, db, [request("o2", t + 99, harness="opencode", input=9)],	use	input=	input_tokens=
 usage	packages/usage/tests/test_reports.py	touched: set[int] = set()	keep	set	set
 usage	packages/usage/tests/test_reports.py	assert found.filters == {"project": "key-app, /w/app", "folder": "/w/app, /w/app-wt"}	keep	folder	folder
+usage	packages/usage/tests/test_restart_point.py	assert found.reason == reason and not any(t.available for t in found.marks.values())	keep	any	any
 usage	packages/usage/tests/test_segment.py	@pytest.mark.parametrize("used", [True, "42", [42], float("nan"), float("inf")])	keep	used	used
 usage	packages/usage/tests/test_segment.py	@pytest.mark.parametrize(("used", "band", "colour"), [	keep	used	used
 usage	packages/usage/tests/test_settings.py	("[limits]\ncodex_pull_after_s = -1\n", "limits.codex_pull_after_s", "stale"),	keep	stale	stale
@@ -18107,13 +18095,11 @@ usage	packages/usage/tests/test_store.py	store.upsert_file(conn, lane="claude", 
 usage	packages/usage/tests/test_store.py	store.upsert_file(conn, lane="claude", path="/p", touched=set(), sizes=1)	keep	set	set
 usage	packages/usage/tests/test_store.py	t.assistant("one", usage=usage(input=3, cache_read=900, cache_write=50,	use	input=	input_tokens=
 usage	packages/usage/tests/test_store.py	touched: set[int] = set()	keep	set	set
-usage	packages/usage/tests/test_thresholds.py	assert not any(each.available for each in found.values())	keep	any	any
 usage	packages/usage/tests/test_thresholds.py	assert round(s + g * k * n_star) == ROUNDED[model][mark]	keep	round	round
-usage	packages/usage/tests/test_thresholds.py	assert set(found) == {"1x", "1.5x", "2x"}	keep	set	set
-usage	packages/usage/tests/test_thresholds.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+usage	packages/usage/tests/test_thresholds.py	old.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 usage	packages/usage/tests/test_thresholds.py	snapshot.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
-usage	packages/usage/tests/test_thresholds.py	test_the_exact_equations_on_the_measured_rows	name	P	p
-usage	packages/usage/tests/test_thresholds.py	test_the_exact_equations_on_the_measured_rows	name	S	s
+usage	packages/usage/tests/test_thresholds.py	test_the_exact_equations	name	P	p
+usage	packages/usage/tests/test_thresholds.py	test_the_exact_equations	name	S	s
 usage	packages/usage/tests/test_thresholds.py	test_the_rounded_coefficients_sit_a_few_tokens_under_the_exact_ones	name	P	p
 usage	packages/usage/tests/test_thresholds.py	test_the_rounded_coefficients_sit_a_few_tokens_under_the_exact_ones	name	S	s
 usage	packages/usage/tools/models_from_litellm.py	parser.add_argument("--date", required=True,	keep	required	required
@@ -18465,7 +18451,11 @@ launcher	packages/launcher/tests/test_wake.py	path.parent.mkdir(parents=True, ex
 launcher	packages/launcher/tests/test_wake.py	loaded = guards.load(on=["launcher.wake"], sessions=lambda target: (False, None))	keep	on	on
 launcher	packages/launcher/tests/test_wake.py	loaded = guards.load(on=["launcher.wake"], sessions=lambda target: (False, None))	keep	sessions	sessions
 launcher	packages/launcher/tests/test_wake.py	record=lambda *a: None, clear=lambda key: None)	keep	record	record
+usage	packages/usage/src/moxi_usage/mark.py	if any((p := main.purposes.get(name)) is not None and p.mark == mark	keep	any	any
+usage	packages/usage/src/moxi_usage/mark.py	if any(mark not in main.floors for mark in lowest):	keep	any	any
 usage	packages/usage/src/moxi_usage/mark.py	if any(name == CROSSING and fired(name, mark) for name, mark in wanted):	keep	any	any
+usage	packages/usage/src/moxi_usage/mark.py	reader.fold, reader.open_ids, reader.at = Fold(), set(), None	keep	set	set
+usage	packages/usage/src/moxi_usage/mark.py	self.open_ids: set[str] = set()	keep	set	set
 usage	packages/usage/tests/test_browser_project_facts.py	assert set(usage_reads(page)) <= {"/m/usage/project-facts.js", "/m/usage/api/projects"}, page.asked	keep	set	set
 usage	packages/usage/tests/test_browser_project_facts.py	done = subprocess.run(list(argv), env=shell.env, cwd=shell.env["HOME"], stdin=subprocess.DEVNULL,	keep	HOME	HOME
 usage	packages/usage/tests/test_browser_project_facts.py	home = Path(shell.env["HOME"])	keep	HOME	HOME
