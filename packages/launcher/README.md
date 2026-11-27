@@ -123,9 +123,8 @@ sends the brief as its first turn, once. If turns cannot say whether it went in,
 launch log says the brief is unconfirmed; it is never sent twice.
 
 **The start posture.** The `posture` row tells the agent how its session begins. The
-launcher writes it as one line, `start posture: <value>`, in the identity block the
-session starts with (the few lines naming its session id, directory, project and comms
-name, which Claude Code gets with its system prompt), or, where a session gets no
+launcher writes it as one line, `start posture: <value>`, in the identity lines the
+session starts with (see "The identity block" below), or, where a session gets no
 identity block (a Codex launch without turns, or a headless one), as the second line of
 its opening prompt. Past one check on the brief, the launcher does nothing else with it:
 the word is for the agent, and your own instructions can say more about each. Unset, the
@@ -222,6 +221,32 @@ sandbox = "workspace-write"
 Every key is a catalog row of the preset's harness or one of the launcher's rows. A seat's
 standing text is `instructions` or `instructions_file`, never both, and a preset names at
 most one place (`cwd`, `project`, `scratch`, or a seat's `home`).
+
+**The identity block.** A launched session gets a few lines that say who and where it is,
+then its seat's instructions, then the lines that are new at each launch:
+
+```text
+--- LAUNCH IDENTITY (stamped at launch) ---
+project cwd:   /home/you/work/site
+project key:   site
+identity:      planner@site
+handoff dir:   ...
+agent role:    reviewer
+keep warm:     on; ...
+
+<the seat's instructions>
+
+--- THIS LAUNCH (new at each launch) ---
+session id:    5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f
+start posture: go
+```
+
+A line shows only when it has a value. Claude Code gets all of it as an appended system
+prompt file (`<runs>/<request id>.prompt.md`). The session id and the start posture
+close the file because they change from one launch of a seat to the next: everything
+before them is the same each time, so Claude's prompt cache reuses it instead of writing
+it again. A Codex seat under turns gets the same lines in its start context, with the
+launch lines ahead of the instructions, since turns cuts a long answer from its end.
 
 **Policy directors.** comms' config names policy directors (`[policy] directors`) that
 direct every comms session on the box, on top of the directors its launch names. A seat
