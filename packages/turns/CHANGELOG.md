@@ -2,6 +2,10 @@
 
 ## 0.2.9 (unreleased)
 
+- `start.order`'s default is `["launcher", "comms", "notes", "directories", "memory"]`:
+  the directories module's line (such as the session's media folder) follows notes'. A
+  user without directories installed sees no change, since a module not installed is
+  skipped.
 - `command_word_index` reads every option of each wrapper that still runs the command,
   short and long, as the tool's own manual gives it, with a value in the next word or
   after `=`: `sudo`'s `-B`/`--bell`, `-N`/`--no-update`, `-T`/`--command-timeout`,
