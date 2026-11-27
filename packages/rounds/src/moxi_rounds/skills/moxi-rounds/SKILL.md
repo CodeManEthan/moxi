@@ -1,6 +1,6 @@
 ---
 name: moxi-rounds
-description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, which model tier does which step, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
+description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, which model tier does which step, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
 ---
 
 # Rounds
@@ -115,6 +115,20 @@ phone.
 - Say what it holds. Leaving `blocks` out holds every stage, which is the safe default.
   Name stages only when you know the others don't depend on the answer.
 - One fork per question. A question that bundles two gets one answer for both.
+
+## Asking the user
+
+A question for the user goes to the record the user sees, not the end of your output.
+
+- Ask through comms, `--ask` for a new question, `--asks` for a recorded one. The
+  message records it and carries it, so don't repeat it in your own words.
+- A question left open in a terminal is recorded with `moxi rounds ask`.
+- Read the rulings made since a question was asked, listed under it, before you put it.
+- Told a reply answered a question: word it and record it with `rule`, the reply as the
+  pointer, or `--reopen` it if the reply missed it.
+- Told a reply may answer several: `rule` each answer it gives, leave the rest.
+- Close a question an earlier ruling answers with `--answered-by`.
+- Never keep a count of open questions: quote `--summary` when you give one.
 
 ## What a re-check reads
 
