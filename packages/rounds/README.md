@@ -1703,19 +1703,22 @@ decisions for you` and holds at most six lines:
 ```text
 Questions and decisions for you
 5 questions and 2 decisions wait on you.
+Also 4 waits, which may include agents' own work, and 1 ruling not yet shown to you.
 Questions: search 3, page-filters 2.
 Decisions: search 2.
 search B1.M2, 2 hours ago: Keep the old flag for one release?
 page-filters Q2, 1 day ago: Should the page keep its filter after a reload?
-search Q3, 2 days ago: Should search read archived notes too?
 ```
 
-It counts the open questions and the major decisions not yet ruled, names the rounds
-they are in, most first, says when a round log couldn't be read, and fills the rest
-with the newest items. A round is named by its slug, with its project when more than
-one project has items. It reads `operator_items()` with no git, so it answers in well
-under the connector's 1.5 seconds. Parked questions, open waiting items, rulings not
-yet shown and builds are not in it.
+It counts the open questions and the major decisions not yet ruled; in one more line,
+the open waiting items and the rulings not yet shown to you, saying the waits may be
+agents' own work filed as yours (the line is left out when there are neither). Then it
+names the rounds the questions and decisions are in, most first, says when a round log
+couldn't be read, and fills the rest with the newest items. A round is named by its
+slug, with its project when more than one project has items. It reads
+`operator_items()` with no git, so it answers in well under the connector's 1.5
+seconds. Parked questions and builds are not in it, and the waits and rulings are only
+counted.
 
 Every line passes secrets' chat redaction, and each local path in a question is cut to
 its last segment by sessions. While either can't run the section is off, and

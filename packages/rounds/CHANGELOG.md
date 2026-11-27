@@ -8,7 +8,8 @@
   waiting items, rulings not yet shown and logs that can't be read as counts.
 - The `connector` extra, which brings the new `secrets` and `sessions` extras with it,
   gives the connector's `startup` tool its `questions` section, `Questions and decisions for you`: the counts,
-  the rounds with questions and with decisions, most first, a line when logs couldn't
+  one line counting the open waiting items and the rulings not yet shown, which says the
+  waits may be agents' own work, the rounds with questions and with decisions, most first, a line when logs couldn't
   be read, and the newest items, in at most six lines. Every line passes secrets' chat
   redaction with each local path cut to its last segment; while either can't run the
   section is off and its status row says why. rounds serves no tool there.

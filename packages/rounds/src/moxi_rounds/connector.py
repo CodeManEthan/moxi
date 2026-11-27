@@ -14,9 +14,10 @@ When neither loads, importing this module raises `ImportError` with the reason.
 The section reads `moxi_rounds.api.operator_items()` and nothing else, so it runs no git
 and no other process. It shows the open questions and the unruled major decisions, titled
 `Questions and decisions for you`, in the shape the connector's interface gives the
-`questions` kind: the counts; the questions by round, most first; the decisions the same
-way; a line when logs couldn't be read; then the newest items, filling what is left of
-`SECTION_MAX_LINES` lines. A round is named by its slug, with its project only when more
+`questions` kind: the counts; one line counting the open waiting items and the rulings not
+yet shown, which says the waits may be agents' own work, when there are any; the
+questions by round, most first; the decisions the same way; a line when logs couldn't be
+read; then the newest items, filling what is left of `SECTION_MAX_LINES` lines. A round is named by its slug, with its project only when more
 than one project has items; a question on a project's own list by its project.
 
 Every line goes through secrets' `chat_redact`, with sessions' `cut_local` as its step
@@ -138,6 +139,23 @@ def _cut(line: str) -> str:
     return line[:LINE_MAX_CHARS - len(CUT)] + CUT
 
 
+def _also(waits: int, not_shown: int) -> str | None:
+    """The line counting the open waiting items and the rulings not yet shown, or None
+    when there are neither. A wait may be an agent's own work filed as the user's, so
+    the line says so."""
+    parts = []
+    if waits == 1:
+        parts.append("1 wait, which may be an agent's own work")
+    elif waits:
+        parts.append(f"{waits} waits, which may include agents' own work")
+    if not_shown:
+        rulings = "ruling" if not_shown == 1 else "rulings"
+        parts.append(f"{not_shown} {rulings} not yet shown to you")
+    if not parts:
+        return None
+    return f"Also {', and '.join(parts)}."
+
+
 def _by_where(label: str, names: Sequence[str]) -> str:
     """`<label>: a 3, b 1.`: each name with its count, most first, then by name, as many
     as fit one line, the rest counted at the end."""
@@ -171,6 +189,9 @@ def section_lines(found: Mapping[str, Any], now: str,
                 f"{_counted(len(decisions), 'decision')} wait on you."]
     else:
         head = ["No questions or decisions wait on you in rounds."]
+    also = _also(int(found["waits"]), int(found["not_shown"]))
+    if also:
+        head.append(also)
     if questions:
         head.append(_by_where("Questions", [where(one) for one in questions]))
     if decisions:
@@ -242,8 +263,8 @@ class Questions:
 
     def read(self):
         """The section's `Reading`: `off` with no lines when redaction or the path cut
-        can't run, else the lines and the counts `questions`, `decisions` and
-        `unreadable`."""
+        can't run, else the lines and the counts `questions`, `decisions`, `waits`,
+        `not_shown` and `unreadable`."""
         reading = self.api.Reading
         try:
             redact = self.redaction()
@@ -259,6 +280,7 @@ class Questions:
         except Exception:  # noqa: BLE001 - a redaction that fails mid-read shows nothing
             return reading(state="off", why=NO_SECRETS)
         counts = {"questions": len(found["open"]), "decisions": len(found["decisions"]),
+                  "waits": int(found["waits"]), "not_shown": int(found["not_shown"]),
                   "unreadable": int(found["unreadable"])}
         return reading(lines=lines, counts=counts, unscanned=unscanned)
 
