@@ -10,6 +10,12 @@
   the step opened with `Next` folded, placed by `round` and `stage`, live on the topic
   `rounds`, one vertical rail at 720 px and under. The page draws its own round lines with
   the same code.
+- The `answers` block: the operator's open questions of one agent's name in a span
+  (`name`, `since`, `until`), or one `question`, each with its options, the recommended
+  one marked, and own words. Picks and typing go into the page's tray as they are made; a
+  document's blocks and the page share one tray, so a change shows in each at once.
+  `Send N answers` posts only the block's own drafts, to the name, and shows each
+  receipt. Desk only. The page draws its tray's rows with the same code.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job

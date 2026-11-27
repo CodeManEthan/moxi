@@ -62,8 +62,9 @@ STORES = {"index": {"root": "data", "path": "index.db", "kind": "sqlite", "priva
                      "lazy": True}}
 #: rounds' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_rounds.page:PAGE"
-#: What rounds offers the browser UI shell: its page, and the round block, one round as
-#: the page draws it, placed by attributes.
+#: What rounds offers the browser UI shell: its page; the round block, one round as the
+#: page draws it; and the answers block, open questions answered into the page's tray;
+#: each block placed by attributes.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Rounds", "contract": 1, "place": "page",
              "group": "daily", "order": 45,
@@ -78,4 +79,21 @@ COMPONENTS = {
                   "stage": {"type": "string",
                             "doc": "a stage whose line it shows, opened at its step"},
               }},
+    "answers": {"script": "answers.js", "title": "Answers", "contract": 1, "place": "block",
+                "doc": "The operator's open questions of one agent, or one question, each "
+                       "with its options to pick or own words, kept in the Rounds page's "
+                       "tray and sent together",
+                "attributes": {
+                    "name": {"type": "string",
+                             "doc": "the agent whose questions it holds, as comms "
+                                    "qualifies the name; the answers go to it"},
+                    "since": {"type": "string",
+                              "doc": "with name, the earliest a question was asked, a "
+                                     "time with its zone"},
+                    "until": {"type": "string",
+                              "doc": "with name, the latest a question was asked, a "
+                                     "time with its zone"},
+                    "question": {"type": "string",
+                                 "doc": "one question, as <round>/<id>"},
+                }},
 }

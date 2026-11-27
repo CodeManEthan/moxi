@@ -20,7 +20,9 @@
 //
 // At the desk the operator acts from an item's popover: an answer goes into the tray,
 // `Your answers` (`tray.ts`), kept in the browser's storage, and `Send` posts the tray to
-// `/api/answers`; the popover and the tray's row then show each receipt. A step of a
+// `/api/answers`; the popover and the tray's row then show each receipt. The tray is the
+// document's one (`sharedTray`), shared with every `answers` block, and its rows are drawn
+// with the blocks' code (`tray-view.ts`). A step of a
 // stage with an open build offers `Drop this build…`, behind a confirm read from
 // `/api/drop`, posted to `/api/drop/build`. The foot's parked questions open their list.
 // Nothing acts at phone width.
@@ -58,11 +60,14 @@ import {
 } from "./model.ts";
 import type { Address, Context, DropFacts, Filter, GroupView, Held, Item, ItemKind, ItemView, Piece, Section } from "./model.ts";
 import {
-  bodyOf, chipOf, correctionFound, draftOf, EACH, eachLeadWords, isAnswerable, isPageKind, kindWords, messageWords,
-  leadsKnown, mintId, overCap, postsOf, readBackOf, receiptLines, recipientWords, RULE_LINE, RULE_LINE_ALONE,
-  sameRuling, sendable, sendWords, Tray, trayKey,
+  chipOf, correctionFound, draftOf, EACH, eachLeadWords, isAnswerable, isPageKind, kindWords, messageWords,
+  leadsKnown, mintId, overCap, readBackOf, recipientWords, RULE_LINE, RULE_LINE_ALONE,
+  sameRuling, sendable, sendWords, sharedTray, Tray, trayKey,
 } from "./tray.ts";
-import type { Draft, Kind, Reach, Receipt, ReceiptLine, RulingOf, Store } from "./tray.ts";
+import type { Draft, Kind, Reach, Receipt, RulingOf, Store } from "./tray.ts";
+import { receiptView, sentRow, trayRow } from "./tray-view.ts";
+import { sendDrafts } from "./answers-model.ts";
+import type { TrayHost } from "./tray-view.ts";
 
 const TAG = "moxi-rounds-page";
 const MODULE = "rounds";
@@ -274,6 +279,7 @@ export class RoundsPage extends LitElement {
   /** Whether the popover just opened, so its marker may be scrolled into room once. */
   #reveal = false;
   #tray: Tray = new Tray(null, "");
+  #untray: (() => void) | null = null;
   #to = EACH;
   #agents: string[] | null = null;
   /** Whether comms is installed, as the page server finds it; null until it is read. */
@@ -294,14 +300,14 @@ export class RoundsPage extends LitElement {
     this.#media = window.matchMedia(`(max-width: ${PHONE_PX}px)`);
     this.#phone = this.#media.matches;
     this.#media.addEventListener("change", this.#onMedia);
-    this.#tray = new Tray(browserStore(), trayKey(location.origin));
+    this.#tray = sharedTray(browserStore(), trayKey(location.origin));
+    this.#untray = this.#tray.listen(() => this.requestUpdate());
     const feed = new Feed<Board>(() => api(MODULE, "api/rounds"), parseBoard, () => this.#onValue(feed));
     this.#feed = feed;
     void feed.refresh().then(() => {
       if (this.#feed === feed) this.#stop = subscribe(MODULE, "rounds", (data) => feed.topic(data));
     });
     if (installed("turns")) void this.#readSessions();
-    window.addEventListener("storage", this.#onStorage);
     void this.#readAgents();
     this.#timers.push(window.setTimeout(() => { this.#slow = true; this.requestUpdate(); }, READING_AFTER_MS),
                       window.setInterval(() => this.requestUpdate(), REDRAW_MS));
@@ -323,14 +329,9 @@ export class RoundsPage extends LitElement {
     window.removeEventListener("keydown", this.#onKey);
     window.removeEventListener("resize", this.#onMove);
     window.removeEventListener("scroll", this.#onMove, true);
-    window.removeEventListener("storage", this.#onStorage);
+    this.#untray?.();
+    this.#untray = null;
   }
-
-  /** Another tab of this page server changed the tray. */
-  #onStorage = (): void => {
-    this.#tray.load();
-    this.requestUpdate();
-  };
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (changed.has("route")) {
@@ -1137,17 +1138,8 @@ export class RoundsPage extends LitElement {
     this.#sendNote = null;
     this.requestUpdate();
     try {
-      const going = this.#tray.toSend(drafts.map((one) => one.act));
-      for (const post of postsOf(going, this.#to)) {
-        const answer = await api(MODULE, "api/answers", bodyOf(post, this.#to));
-        const receipts = answer.data?.receipts;
-        if (answer.status !== 200 || !Array.isArray(receipts)) {
-          this.#sendNote = `Not sent: ${failureWhy(answer.status)}. The answers stay in the tray; Send tries them again.`;
-          break;
-        }
-        this.#tray.take(receipts, Array.isArray(answer.data.messages) ? answer.data.messages : []);
-        this.#readAnswered(post);
-      }
+      this.#sendNote = await sendDrafts(this.#tray, drafts, this.#to, (body) => api(MODULE, "api/answers", body),
+                                        (post) => this.#readAnswered(post));
     } finally {
       this.#sending = false;
       this.requestUpdate();
@@ -1190,66 +1182,34 @@ export class RoundsPage extends LitElement {
   #trayView(value: Board): TemplateResult | typeof nothing {
     const tray = this.#tray;
     if (tray.drafts.length + tray.sent.length === 0 && this.#sendNote === null) return nothing;
-    const reach = this.#reach(value);
-    const going = sendable(tray.drafts, reach);
+    const host = this.#trayHost(value);
+    const going = sendable(tray.drafts, host.reach);
     return html`<section class="tray" aria-label="Your answers">
       <div><h2>Your answers</h2> <span class="dim">${tray.drafts.length}</span></div>
-      <div class="rule">${reach.comms ? RULE_LINE : RULE_LINE_ALONE}</div>
-      ${tray.drafts.map((draft) => this.#trayRow(draft, value, reach))}
+      <div class="rule">${host.reach.comms ? RULE_LINE : RULE_LINE_ALONE}</div>
+      ${tray.drafts.map((draft) => trayRow(draft, host))}
       <div class="sendrow">${this.#picker(value)}<span class="grow"></span>
         <button type="button" class="btn accent" ?disabled=${this.#sending || going.length === 0}
-          @click=${() => void this.#send(going)}>${sendWords(tray.drafts, reach)}</button></div>
+          @click=${() => void this.#send(going)}>${sendWords(tray.drafts, host.reach)}</button></div>
       ${this.#sendNote ? html`<div class="t-failed">${this.#sendNote}</div>` : nothing}
       ${tray.sent.length + tray.value.messages.length ? html`<div><span class="strong">Sent</span>
         <button type="button" class="linkish" @click=${() => { tray.clearSent(); this.requestUpdate(); }}>Clear</button></div>
-        ${tray.sent.map((draft) => html`<div class="trow" data-act=${draft.act}>
-          <div class="top"><span class="strong">${draft.holder} ${draft.item}</span><span>${kindWords(draft)}</span>
-            <span class="dim">${draft.receipt?.state ?? ""}</span></div>
-          ${this.#receiptView(draft, value)}</div>`)}
+        ${tray.sent.map((draft) => sentRow(draft, host))}
         ${tray.value.messages.length ? html`<div class="messages" aria-label="Messages sent">${tray.value.messages.map(
           (one) => html`<div class=${one.refused ? "t-failed" : "dim"}>${messageWords(one, { today: value.today })}</div>`)}
         </div>` : nothing}` : nothing}
     </section>`;
   }
 
-  #trayRow(draft: Draft, value: Board, reach: Reach): TemplateResult {
-    const tray = this.#tray;
-    const notTold = draft.receipt?.state === "recorded-not-told";
-    const editing = this.#editing === draft.act;
-    const to = recipientWords(draft, reach);
-    const over = overCap(draft);
-    const sendsAlone = over === null && (reach.comms ? to !== null : isPageKind(draft.kind));
-    return html`<div class="trow" data-act=${draft.act}>
-      <div class="top"><span class="strong">${draft.holder} ${draft.item}</span><span>${kindWords(draft)}</span>
-        ${draft.text && !editing ? html`<span>"${draft.text}"</span>` : nothing}</div>
-      ${editing ? html`<textarea aria-label="Edit your words" .value=${draft.text ?? ""} @change=${(event: Event) => {
-          tray.edit(draft.act, (event.target as HTMLTextAreaElement).value);
-          this.#editing = null;
-          this.requestUpdate();
-        }}></textarea>` : nothing}
-      <div class="chipline">${chipOf(draft, reach)}</div>
-      ${over ? html`<div class="t-failed">${over}</div>` : nothing}
-      ${draft.receipt ? this.#receiptView(draft, value) : nothing}
-      <div class="acts">
-        ${draft.text !== null && !notTold ? html`<button type="button" class="linkish"
-          @click=${() => { this.#editing = editing ? null : draft.act; this.requestUpdate(); }}>Edit</button>` : nothing}
-        ${notTold ? html`<button type="button" class="btn" ?disabled=${this.#sending} @click=${() => void this.#send([draft])}>
-          Send again</button>` : sendsAlone ? html`<button type="button" class="linkish" ?disabled=${this.#sending}
-          @click=${() => void this.#send([draft])}>${reach.comms ? `Send now to ${to}` : "Record now"}</button>`
-          : nothing}
-        ${notTold ? nothing : html`<button type="button" class="linkish" @click=${() => { tray.remove(draft.act); this.requestUpdate(); }}>
-          Remove</button>`}
-      </div></div>`;
-  }
-
-  /** A receipt's lines, with what they offer: Send again, and the read-back. */
-  #receiptView(draft: Draft, value: Board): TemplateResult {
-    const lines = receiptLines(draft, { today: value.today });
-    const line = (one: ReceiptLine) => html`<div class="${one.mono ? "mono well" : ""} ${one.tone ? `t-${one.tone}` : ""}">
-      ${one.text}</div>${one.offer === "send-again" ? html`<div class="acts"><button type="button" class="btn"
-        ?disabled=${this.#sending} @click=${() => void this.#send([draft])}>Send again</button></div>` : nothing}
-      ${one.offer === "read-back" ? this.#readBack(draft) : nothing}`;
-    return html`<div class="receipt">${lines.map(line)}</div>`;
+  /** The tray's rows' host: this page's tray, To choice, sending and read-back. */
+  #trayHost(value: Board): TrayHost {
+    return {
+      tray: this.#tray, reach: this.#reach(value), today: value.today, sending: this.#sending, editing: this.#editing,
+      edit: (act) => { this.#editing = act; this.requestUpdate(); },
+      send: (drafts) => void this.#send(drafts),
+      readBack: (draft) => this.#readBack(draft),
+      redraw: () => this.requestUpdate(),
+    };
   }
 
   /** `That's what I said` and `Not what I said…` on a recorded answer. */
@@ -1358,7 +1318,7 @@ export class RoundsPage extends LitElement {
       </div>` : nothing;
     const inTray = row && !row.receipt ? html`<div class="receipt"><span>In your answers: ${kindWords(row)}${row.text
         ? ` "${row.text}"` : ""}</span><span class="dim">${chipOf(row, reach)}</span></div>` : nothing;
-    return html`${inTray}${row?.receipt ? this.#receiptView(row, value) : nothing}
+    return html`${inTray}${row?.receipt ? receiptView(row, this.#trayHost(value)) : nothing}
       ${row?.receipt?.state === "kept" ? this.#keptActs(row, value, reach) : nothing}
       ${answerable ? html`<div class="answer">${form}</div>${acts}` : nothing}`;
   }

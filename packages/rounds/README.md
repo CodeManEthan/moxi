@@ -1632,7 +1632,31 @@ as the step's record gives them and its `Next` folded under them, and `Open on t
 Rounds page`. Placed with a `stage`, the block shows that stage's line and opens the step
 it is at. A marker opens its step under the lines and closes it again. At 720 px and
 under the lines are one vertical rail. The block follows the topic `rounds`, so it stays
-live, and only reads: answering is done on this page.
+live, and only reads: answering is the answers block's, or this page's.
+
+### The answers block
+
+Another module's page places the operator's open questions with
+`place(host, "rounds", "answers", {name, since, until})`, or one question with
+`{question}`, named `<round>/<id>` (`<project>/<id>` for a project's question). Placed
+with a name, the block holds the open questions that name asked, or that a round it
+leads holds, asked from `since` to `until`, each a time with its zone and each left out
+for no bound; with a question, that question while it is open. Each question shows its
+words, the prepared answer's line, its options with the one recommended marked, and a
+box for the operator's own words.
+
+A pick, or a word typed, goes into this page's tray (`Your answers`) as it is made. A
+document has one tray, shared by this page and every answers block in it, so a pick in
+one block shows in every other block and in the page's tray at once; another tab sees it
+through the browser's storage. Under each question its row in the tray is drawn as the
+page draws it. `Send N answers` posts the drafts of the block's own questions to
+`POST /api/answers` once, with `to` set to the name (each round's lead for a question
+placed alone), and leaves every other draft in the tray. Each receipt shows under its
+question, and under `Sent` once the question is no longer open. Answers to a name go to
+whichever session holds that name when they are sent, and the block says so. With no
+comms installed the button records the page's kinds (`Record N answers`) and keeps own
+words, as the page does. The block follows the topic `rounds`, and is desk only: through
+the phone's gateway it draws nothing.
 
 ### Acting from the page
 

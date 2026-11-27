@@ -18667,6 +18667,10 @@ rounds	packages/rounds/tests/test_browser_round.py	gone = placed(ui_page, ui_com
 rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": page_kit.FRESH})	keep	round	round
 rounds	packages/rounds/tests/test_browser_round.py	timeout=30_000)	keep	timeout	timeout
 rounds	packages/rounds/tests/test_browser_round.py	ui_width_check(page, module="rounds", name="round", attrs={"round": BUSY, "stage": "B1"},	keep	round	round
+rounds	packages/rounds/tests/test_browser_answers.py	assert any(url.endswith("/m/rounds/api/rounds") for url in check.requests), check.requests	keep	any	any
+rounds	packages/rounds/tests/test_browser_answers.py	expect(asked_card).to_be_visible(timeout=30_000)	keep	timeout	timeout
+rounds	packages/rounds/tests/test_browser_answers.py	expect(mine).to_contain_text("Recorded by this page", timeout=30_000)	keep	timeout	timeout
+rounds	packages/rounds/tests/test_browser_answers.py	expect(mine.locator('[data-line="none"]')).to_have_text("No open questions.", timeout=30_000)	keep	timeout	timeout
 rounds	packages/rounds/tests/test_page.py	calls += [{"what": what, "round": row["holder"], "id": row["id"]}	keep	round	round
 rounds	packages/rounds/tests/test_page.py	({"what": "ruling", "round": BUSY}, "id"),	keep	round	round
 rounds	packages/rounds/tests/test_page.py	*(("/api/record", {"what": "ruling", "round": holder, "id": one})	keep	round	round
