@@ -70,7 +70,8 @@ def test_a_lead_reads_every_event_of_its_rounds_and_their_open_questions(kit):
     assert (busy["leads"], busy["stages"]) == (True, [])
     assert {one["words"] for one in value["events"]} >= {"round opened", "question asked",
                                                           "commissioned", "lead changed"}
-    assert [one["n"] for one in value["events"]] == sorted(one["n"] for one in value["events"])
+    times = [by_name.when(one["at"]) for one in value["events"]]
+    assert times == sorted(times)
     assert [(one["holder"], one["id"]) for one in value["questions"]] == [
         (BUSY, "Q1"), (BUSY, "Q2")]
     assert value["questions"][0]["options"] == [{"key": "old", "text": "the old name"},
@@ -86,14 +87,17 @@ def test_a_name_matches_only_in_the_form_rounds_stores_it(kit):
 def test_the_questions_a_name_asked_are_its_own_where_rounds_records_the_asker(kit):
     value = named(name="scout", since=LONG_AGO)
     assert value["rounds"] == [] and value["events"] == []
-    assert [(one["holder"], one["id"]) for one in value["questions"]] == [
-        (BUSY, "Q1"), (BUSY, "Q2"), ("kestrel", "P1")]
+    asked = [(one["holder"], one["id"]) for one in value["questions"]]
+    assert sorted(asked) == sorted([(BUSY, "Q1"), (BUSY, "Q2"), ("kestrel", "P1")])
+    # Oldest asked first; asked at one time, by holder, then id.
+    order = [(by_name.when(one["at"]), one["holder"], one["id"]) for one in value["questions"]]
+    assert order == sorted(order)
 
 
 def test_only_what_falls_in_the_span_is_read(kit):
     leads.mark(FRESH, LEAD, by="planner")
     asking.ask(FRESH, "Which day does the ledger close?", by="scout",
-               at="2001-06-01T12:00:00Z")
+               origin=page_kit.PTR, at="2001-06-01T12:00:00Z")
     opening.open_round("kestrel/older", description="an older round", by="planner",
                        lead=LEAD, at="2001-06-01T11:00:00Z")
     early = named(name=LEAD, since="2001-06-01T00:00:00Z", until="2001-06-01T12:00:00+00:00")

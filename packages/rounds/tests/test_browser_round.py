@@ -108,7 +108,8 @@ def test_a_new_question_shows_without_a_reload(shell, ui_page, ui_component_chec
     block = placed(ui_page, ui_component_check, {"round": page_kit.FRESH})
     expect(block.locator(".head .slug")).to_have_text("ledger")
     with page_kit.under(shell):
-        asking.ask(page_kit.FRESH, "Which day does the ledger close?", by="scout")
+        asking.ask(page_kit.FRESH, "Which day does the ledger close?", by="scout",
+                   origin=page_kit.PTR)
     expect(block.locator(".q")).to_contain_text("Which day does the ledger close?",
                                                 timeout=30_000)
 
