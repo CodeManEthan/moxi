@@ -208,7 +208,9 @@ def test_every_string_leaf_is_plain_only_for_an_id_a_key_or_a_word():
         "/api/list groups[].key", "/api/list groups[].before",
         "/api/more group", "/api/more kind", "/api/more before",
         "/api/more groups[].key", "/api/more groups[].before",
-        "/api/session subagents[].agent_type", "/api/session resume.command"}
+        "/api/session subagents[].agent_type", "/api/session resume.command",
+        "/api/session start_hooks[].event", "/api/session start_hooks[].label",
+        "/api/session start_hooks[].outcome", "/api/session start_hooks[].unknown[]"}
     assert {k for k, v in every_leaf().items() if v is None} == plain
 
 
@@ -216,7 +218,8 @@ def test_what_a_person_or_a_model_wrote_is_redact_and_every_work_dir_and_path_is
     found = every_leaf()
     assert {k for k, v in found.items() if v == "redact"} == _in_rows(ROW_REDACT) | {
         "/api/list roots[].reason", "/api/session reply.text",
-        "/api/session subagents[].description", "/api/session subagents[].last"}
+        "/api/session subagents[].description", "/api/session subagents[].last",
+        "/api/session start_hooks[].text"}
     assert {k for k, v in found.items() if v == "path"} == _in_rows(ROW_PATH) | {
         "/api/list roots[].root", "/api/list home", "/api/session resume.folder",
         "/api/session home", "/api/folders folders[].folder"}
@@ -533,6 +536,107 @@ def test_an_opened_session_carries_its_reply_subagents_and_resume_command(roots)
                                 "folder": "/work/proj-a"}
 
 
+def relisting() -> catalog_module.Catalog:
+    """The page server's catalog, made to list its roots again on every call, so a file
+    that grew is seen at once."""
+    catalog_module._shared = catalog_module.Catalog(reuse_s=0)
+    return catalog_module._shared
+
+
+def test_an_opened_session_counts_the_messages_a_person_wrote_and_none_else(roots):
+    seed(roots)
+    t = ClaudeTranscript(roots["claude"], session_id=sid(5), cwd="/work/proj-a",
+                         project="-work-proj-a")
+    t.user("the first prompt", origin="human")
+    t.assistant("A reply.")
+    t.user("mail from a peer", origin="peer")
+    t.user("a channel delivery", origin="channel")
+    t.user("a hook's text", origin="human", isMeta=True)
+    t.user("a summary", origin="human", isCompactSummary=True)
+    t.user("who sent this")
+    t.user("the second prompt", origin="human")
+    t.assistant("Done.")
+    t.write()
+
+    opened = read("/api/session", f"harness=claude&session={sid(5)}")
+
+    assert opened["prompts"] == 2
+    assert opened["prompt"]["text"] == "the second prompt"
+
+
+def test_the_prompt_count_is_read_on_from_where_it_was_counted(roots):
+    t = ClaudeTranscript(roots["claude"], session_id=sid(5), cwd="/work/proj-a",
+                         project="-work-proj-a")
+    t.user("the first prompt", origin="human")
+    for n in range(12):
+        t.user(f"notice {n} " + "x" * 400, origin="task-notification")
+        t.assistant(f"Reply {n}.")
+    t.write()
+    cat = relisting()
+    query = f"harness=claude&session={sid(5)}"
+    assert read("/api/session", query)["prompts"] == 1
+    reads, whole = cat.prompt_reads, cat.prompt_whole
+
+    assert read("/api/session", query)["prompts"] == 1
+    assert (cat.prompt_reads, cat.prompt_whole) == (reads, whole)    # nothing grew
+
+    t.user("the second prompt", origin="human")
+    t.assistant("Done.")
+    t.flush()
+    assert read("/api/session", query)["prompts"] == 2
+    assert (cat.prompt_reads, cat.prompt_whole) == (reads + 1, whole)  # read on
+
+
+def test_an_opened_session_carries_the_hooks_before_its_first_turn(roots):
+    t = ClaudeTranscript(roots["claude"], session_id=sid(5), cwd="/work/proj-a",
+                         project="-work-proj-a")
+    t.other("mode", mode="default")
+    t.hook_added("the rules " + "é" * (LONG // 2), "who you are", event="SessionStart")
+    t.hook_added("a later start text", event="SessionStart", label=None)
+    t.user("the first prompt", origin="human")
+    t.hook_added("a turn's text")
+    t.assistant("Done.")
+    t.write()
+    cat = relisting()
+    query = f"harness=claude&session={sid(5)}"
+
+    hooks = read("/api/session", query)["start_hooks"]
+
+    assert [(h["event"], h["outcome"]) for h in hooks] == [("SessionStart", "added")] * 3
+    first, second, third = hooks
+    assert first["label"] == "SessionStart" and first["truncated"] is True
+    assert first["text_bytes"] == len(("the rules " + "é" * (LONG // 2)).encode())
+    assert len(first["text"].encode()) <= page.TEXT_MAX
+    assert second["text"] == "who you are" and second["truncated"] is False
+    assert second["time"] is not None and second["unknown"] == []
+    assert third["label"] is None and third["text"] == "a later start text"
+
+    done = cat.start_reads
+    t.hook_added("another turn's text")
+    t.flush()
+    assert read("/api/session", query)["start_hooks"] == hooks
+    assert cat.start_reads == done           # the first turn had begun: nothing read
+
+
+def test_the_start_hooks_of_a_session_with_no_turn_yet_grow_with_it(roots):
+    t = ClaudeTranscript(roots["claude"], session_id=sid(5), cwd="/work/proj-a",
+                         project="-work-proj-a")
+    t.hook_added("the rules", event="SessionStart")
+    t.write()
+    relisting()
+    query = f"harness=claude&session={sid(5)}"
+    assert [h["text"] for h in read("/api/session", query)["start_hooks"]] == ["the rules"]
+
+    t.hook_blocked("not yet", event="SessionStart")
+    t.user("the first prompt", origin="human")
+    t.hook_added("a turn's text")
+    t.flush()
+
+    hooks = read("/api/session", query)["start_hooks"]
+    assert [(h["text"], h["outcome"]) for h in hooks] == [("the rules", "added"),
+                                                         ("not yet", "refused")]
+
+
 def test_an_opened_session_with_nothing_read_is_nulls(roots):
     seeded = seed(roots)
 
@@ -540,15 +644,20 @@ def test_an_opened_session_with_nothing_read_is_nulls(roots):
     for key in ("folder", "started", "name", "model", "activity", "prompt", "reply"):
         assert silent[key] is None, key
     assert silent["subagents"] == [] and silent["more"] == 0
+    assert silent["prompts"] == 0 and silent["start_hooks"] == []
     assert silent["resume"] is None        # its command needs a folder that was not read
 
     codex = read("/api/session", f"harness=codex&session={tid(1)}")
     assert codex["reply"] == {"at": codex["reply"]["at"], "text": "Done.",
                               "truncated": False}
     assert codex["resume"] == {"command": f"codex resume {tid(1)}", "folder": None}
+    assert codex["prompts"] is None and codex["start_hooks"] is None
 
     opencode = read("/api/session", f"harness=opencode&session={seeded['opencode']}")
     assert opencode["reply"] is None and opencode["size"] is None
+    assert opencode["prompts"] is None and opencode["start_hooks"] is None
+    program = read("/api/session", f"harness=claude&session={sid(2)}")
+    assert program["prompts"] is None and program["start_hooks"] == []
 
 
 def test_an_opened_session_says_by_program_only_where_its_head_was_read(roots):

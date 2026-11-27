@@ -136,10 +136,19 @@ follows it, `text` cut at `TEXT_MAX` bytes; else null), `subagents` (the 8 that 
 last, newest first, each `{description, agent_type, started, last_at, last}`, `last`
 being its newest message cut at 300 bytes; null when they could not be listed), `more`
 (how many were not listed; null with `subagents`, and when some of them could not be
-listed) and `resume` (`{command, folder}`: the harness's command for picking the session
+listed), `resume` (`{command, folder}`: the harness's command for picking the session
 up again and the folder to run it in, null where it runs anywhere; `resume` itself is
 null for a harness with no command, and for one whose command must be run in the
-session's folder when that folder was not read), and `today` and `home`, as the list's. It says nothing of whether the session
+session's folder when that folder was not read), `prompts` (how many messages of the
+whole session have `writer` `person`, as a window's rows give it; null wherever the
+row's `prompt` is not read, so for every Codex and OpenCode session and a session a
+program started), `start_hooks` (the `hook` records before the session's first turn,
+oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
+unknown}` as a window's hook row; `text` is marked `redact` and cut at `TEXT_MAX`; null
+for Codex and OpenCode, whose records hold no hook, and when the transcript could not be
+read), and `today` and `home`, as the list's. The count and the start hooks are kept
+with the length of the transcript they were read to, so a read of an unchanged
+transcript reads none of it again, and a grown one is read on from that length. It says nothing of whether the session
 is working. An id that is not a main session's (a subagent's, a spawned Codex thread's,
 an unknown one) is refused.
 
@@ -480,10 +489,24 @@ SESSION_SUBAGENT = lb.Out("table", items={
     "last": _MAYBE_SAYS,
 })
 
+#: A hook record before an opened session's first turn, as a window's hook row has it.
+START_HOOK = lb.Out("table", items={
+    "time": _MAYBE_FLOAT,
+    "event": _MAYBE,
+    "label": _MAYBE,
+    "outcome": _TEXT,
+    "text": _SAYS,
+    "text_bytes": _INT,
+    "truncated": _BOOL,
+    "unknown": _WORDS,
+})
+
 #: `/api/session`: a row, and what an opened session shows under it.
 SESSION = {
     "shape": _INT,
     **_ROW,
+    "prompts": _MAYBE_INT,
+    "start_hooks": lb.Out("list", items=START_HOOK, nullable=True),
     "reply": MESSAGE,
     "subagents": lb.Out("list", items=SESSION_SUBAGENT, nullable=True),
     "more": _MAYBE_INT,
@@ -594,6 +617,6 @@ __all__ = ["AT", "BUDGET", "FIND_MAX", "WORK_DIRS", "WORK_DIRS_QUERY", "WORK_DIR
            "GROUP_MAX", "HEADER", "ID_MAX", "LIMIT_WINDOW", "LIST", "LIST_QUERY",
            "LIST_ROW", "MESSAGE", "MORE", "MORE_QUERY", "PAGE", "PLACE_MAX",
            "PROJECT_FACTS", "RECORD",
-           "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT",
+           "SAID", "SECONDS_MAX", "SESSION", "SESSION_QUERY", "SESSION_SUBAGENT", "START_HOOK",
            "SUBAGENT", "SUBAGENTS", "SUBAGENTS_QUERY", "TEXT_MAX", "TURNS_DEFAULT",
            "TURNS_MAX", "UNREADABLE_PART", "WINDOW", "WINDOW_QUERY"]

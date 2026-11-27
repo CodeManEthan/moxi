@@ -331,8 +331,10 @@ def _said(said: Said | None, *, prompt: bool) -> dict[str, Any] | None:
     return {"at": said.at, "who": said.who, "text": said.text}
 
 
-def _row(cat: Catalog, entry: Entry, cutoff: int) -> dict[str, Any]:
-    details: Details = cat.details(entry)
+def _row(cat: Catalog, entry: Entry, cutoff: int, details: Details | None = None
+         ) -> dict[str, Any]:
+    if details is None:
+        details = cat.details(entry)
     return {
         "harness": entry.harness, "session": entry.session, "path": entry.path,
         "changed": entry.changed, "size": entry.size, "subagents": entry.subagents,
@@ -813,6 +815,16 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
       again and the folder to run it in; `folder` is None where the command runs
       anywhere. None for a harness with no command, and for one whose command must be
       run in the session's folder when that folder was not read.
+    * `prompts`: how many messages of the whole session its record says a person wrote
+      (`writer` gives `person`). It is read with the row's `prompt`, so it is None where
+      `prompt` is not read: every Codex and OpenCode session, whose records carry no
+      such mark, and a session a program started; and where the read failed. The
+      catalog keeps the count with the offset it was counted to, and reads a grown file
+      on from there (`catalog`, "The prompt's read").
+    * `start_hooks`: the hook records before the session's first turn, oldest first,
+      each `{time, event, label, outcome, text, text_bytes, truncated, unknown}` as a
+      window's hook row has them (`Catalog.start_hooks`). None for a Codex or an
+      OpenCode session, whose records hold no hook, and when the read failed.
 
     None when the catalog holds no such main session."""
     cat = _catalog(cat)
@@ -821,7 +833,10 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
                   if e.harness == harness and e.session == session), None)
     if entry is None:
         return None
-    row = _row(cat, entry, cutoff)
+    details = cat.details(entry)
+    row = _row(cat, entry, cutoff, details)
+    row["prompts"] = details.prompts
+    row["start_hooks"] = cat.start_hooks(entry)
     row["reply"] = _reply(entry)
     listing = subagents(entry.listed)
     if listing.state in (LISTED, NONE):

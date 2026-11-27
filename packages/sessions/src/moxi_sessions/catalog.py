@@ -87,7 +87,12 @@ adding lines at its end, which is neither.
   a dropped file is read from its start the next time. A kept prompt is cut to
   `TEXT_MAX`, the most a caller is sent. A `Kept` is replaced whole, so its parts are
   always of one read; a read that ends after a later one of the same file has been kept
-  does not replace it.
+  does not replace it. The same read counts the messages a person wrote, and the count
+  is kept and read on with the prompt.
+* The start hooks of at most `OPENED_MAX` opened sessions (`Catalog.start_hooks`), by
+  path, least recently used dropped, each with the file's identity and the offset it
+  was read to. Once the first turn is reached they are settled, and a file that only
+  grew is not read again.
 * Each file's head facts, by path, device and inode. A head is read again when the file
   has grown and the earlier read left a fact open: one that ended at the file's end,
   where later lines can still add a folder, a start, an entrypoint or a name, or a Codex
@@ -135,7 +140,8 @@ from .errors import Unreadable
 from .find import Listed, Listing, sources
 from .read import window
 from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, UNKNOWN, Marker, Message, Request
-from .view import TEXT_MAX
+from .view import TEXT_MAX, view_row
+from .writer import PERSON, writer
 from .source import (claude_header, claude_named_head, codex_head, codex_header,
                      root_origin)
 
@@ -166,6 +172,16 @@ AGENT = "agent"
 
 #: How many sessions' names a catalog keeps, apart from their last-turn facts.
 NAME_MAX = 5000
+
+#: How many opened sessions' start hooks a catalog keeps.
+OPENED_MAX = 64
+
+#: The keys of a start hook (`Catalog.start_hooks`), as a window's hook row has them.
+START_HOOK_KEYS = ("time", "event", "label", "outcome", "text", "text_bytes", "truncated")
+
+#: What a line must hold to write a turn's `promptId` or a hook record, so the read of
+#: the start hooks decodes no other line.
+_START_BYTES = (b'"promptId"', *claude.MARKER_BYTES["hook"])
 
 
 # --- what a catalog hands out ---------------------------------------------------------------
@@ -304,6 +320,8 @@ class Details:
       injected, not one it leaves unmarked. None for a session that holds no such
       message; for a Codex or an OpenCode session, whose record carries no mark sessions
       reads; and for a session a program started.
+    * `prompts`: how many messages of the whole session its record says a person wrote
+      (`writer` gives `person`), read with `prompt` and None wherever it is.
     """
 
     work_dir: str | None = None
@@ -313,6 +331,7 @@ class Details:
     model: str | None = None
     activity: Said | None = None
     prompt: Said | None = None
+    prompts: int | None = None
 
 
 # --- reading one session ---------------------------------------------------------------------
@@ -487,6 +506,8 @@ class Kept:
       smaller than `WINDOW`.
     * `prompt`: the last typed message in the file up to `offset`, None when there is
       none.
+    * `prompts`: how many messages in the file up to `offset` its record says a person
+      wrote (`writer` gives `person`).
     """
 
     dev: int
@@ -496,6 +517,7 @@ class Kept:
     offset: int
     digest: bytes | None
     prompt: Said | None
+    prompts: int = 0
 
     @property
     def stamp(self) -> tuple[int, int, int, int]:
@@ -521,25 +543,31 @@ def reads_prompt(harness: str, *, program: bool | None) -> bool:
     return harness in TYPED and program is not True
 
 
-def _typed(raw: bytes, listed: Listed) -> Said | None:
-    """The message of one line that its record marks as typed by a person, else None."""
+def _typed(raw: bytes, listed: Listed) -> tuple[Said | None, int]:
+    """The message of one line that its record marks as typed by a person, else None,
+    and how many of the line's messages a person wrote (`writer` gives `person`, which
+    it gives only for a message the record marks as typed)."""
     if not claude.may_be_typed(raw):
-        return None
+        return None, 0
     source = listed.source
     _request, records, _turn = claude.line_records(
         raw, position={"line": None, "offset": None}, session_id=source.session_id,
         agent_id=source.agent_id)
-    said = None
+    said, count = None, 0
     for record in records:
         if _spoken(record) and record.role == "user" and record.injected is False:
             text = cut(record.text, TEXT_MAX)
             said = Said(_time(record.time), YOU, text, text != record.text)
-    return said
+        if writer(record) == PERSON:
+            count += 1
+    return said, count
 
 
 def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
     """The prompt of a Claude Code transcript: the last message, in the file's order,
-    that its record marks as typed by a person, among the file's complete lines.
+    that its record marks as typed by a person, among the file's complete lines; and how
+    many messages among them a person wrote. A read from the kept offset adds the new
+    lines' count to the kept one.
 
     With no `kept`, the file is streamed from its start to its last newline, whatever
     its size. With the `Kept` of an earlier read of the same path, the file is not read
@@ -561,7 +589,7 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
             if kept is not None and kept.stamp == (st.st_dev, st.st_ino, end,
                                                    st.st_mtime_ns):
                 return PromptRead(kept, whole=False, taken=0)
-            offset, prompt, before = 0, None, b""
+            offset, prompt, prompts, before = 0, None, 0, b""
             if (kept is not None and kept.offset >= WINDOW and kept.offset <= end
                     and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)):
                 fh.seek(kept.offset - WINDOW)
@@ -569,6 +597,7 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
                 if (len(held) == WINDOW
                         and hashlib.sha256(held).digest() == kept.digest):
                     offset, prompt, before = kept.offset, kept.prompt, held
+                    prompts = kept.prompts
             start = offset
             fh.seek(start)
             while offset < end:
@@ -581,7 +610,8 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
                 # `before` stays the last `WINDOW` bytes ahead of `offset`, from the
                 # bytes this read took, so the digest is of the same moment as the rest.
                 before = (line if len(line) >= WINDOW else before + line)[-WINDOW:]
-                said = _typed(line, listed)
+                said, count = _typed(line, listed)
+                prompts += count
                 if said is not None:
                     prompt = said
     except OSError as exc:
@@ -589,7 +619,88 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
             f"{source.path} cannot be read ({exc.strerror or exc})") from exc
     digest = hashlib.sha256(before).digest() if offset >= WINDOW else None
     return PromptRead(Kept(st.st_dev, st.st_ino, end, st.st_mtime_ns, offset, digest,
-                           prompt), start == 0, offset - start)
+                           prompt, prompts), start == 0, offset - start)
+
+
+# --- the start hooks -------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Start:
+    """What one read of a Claude Code transcript found of the hooks before its first
+    turn.
+
+    * `dev`, `ino`, `size`, `mtime_ns`: the file, from the handle the read opened.
+    * `offset`: the byte just after the last line read.
+    * `settled`: the read reached the first line that writes a `promptId`, which opens
+      the first turn; no later line can add a start hook.
+    * `hooks`: each hook record before that line as a row (`START_HOOK_KEYS`, plus
+      `unknown`), its text cut at `TEXT_MAX` bytes.
+    """
+
+    dev: int
+    ino: int
+    size: int
+    mtime_ns: int
+    offset: int
+    settled: bool
+    hooks: tuple[dict[str, Any], ...]
+
+    @property
+    def stamp(self) -> tuple[int, int, int, int]:
+        return (self.dev, self.ino, self.size, self.mtime_ns)
+
+
+def _start_row(record: Any) -> dict[str, Any]:
+    row = view_row(record)
+    out = {key: row[key] for key in START_HOOK_KEYS if key in row}
+    out["unknown"] = [key for key in row["unknown"] if key in START_HOOK_KEYS]
+    return out
+
+
+def read_start(listed: Listed, kept: Start | None = None) -> Start:
+    """The hook records of a Claude Code transcript before the first line that writes a
+    `promptId`, among its complete lines.
+
+    With the `Start` of an earlier read of the same path: a file whose device, inode,
+    size and mtime are the kept ones is not read; one that is the same device and inode
+    and no smaller is not read when the kept read was settled, and is read on from the
+    kept offset when it was not. Claude Code writes a transcript by adding lines at its
+    end, so lines read once are taken to stay as they were read, as a head's are.
+    Anything else is read from the start. Raises Unreadable when the file cannot be
+    opened or read."""
+    source = listed.source
+    try:
+        with open(source.path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            end = st.st_size
+            stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
+            same = (kept is not None and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)
+                    and kept.size <= end)
+            if kept is not None and (kept.stamp == stamp or (same and kept.settled)):
+                return kept if kept.stamp == stamp else Start(
+                    *stamp, kept.offset, kept.settled, kept.hooks)
+            offset, hooks = (kept.offset, list(kept.hooks)) if same else (0, [])
+            settled = False
+            fh.seek(offset)
+            while offset < end:
+                line = fh.readline(end - offset)
+                if not line.endswith(b"\n"):
+                    break                        # the last line is still being written
+                at = offset
+                offset += len(line)
+                if not any(mark in line for mark in _START_BYTES):
+                    continue
+                _request, records, turn = claude.line_records(
+                    line, position={"line": None, "offset": at},
+                    session_id=source.session_id, agent_id=source.agent_id)
+                if turn is not None:
+                    settled = True
+                    break
+                hooks.extend(_start_row(r) for r in records if r.kind == "hook")
+    except OSError as exc:
+        raise Unreadable(
+            f"{source.path} cannot be read ({exc.strerror or exc})") from exc
+    return Start(*stamp, offset, settled, tuple(hooks))
 
 
 # --- the entries -----------------------------------------------------------------------------
@@ -693,8 +804,10 @@ class Catalog:
     last turns the catalog has read, failed reads included. For the prompt,
     `prompt_reads` counts the reads of a file that was not found as it was kept, failed
     ones included; `prompt_whole` those of them that read the file from its start; and
-    `prompt_bytes` the bytes of complete lines they read through. `tail_max` bounds the
-    last-turn facts kept and, separately, the prompts' kept reads.
+    `prompt_bytes` the bytes of complete lines they read through. `start_reads` counts
+    the reads of a file's start hooks that read a line, failed ones included.
+    `tail_max` bounds the last-turn facts kept and, separately, the prompts' kept
+    reads.
     """
 
     def __init__(self, roots: Mapping[str, str | Path] | None = None, *,
@@ -715,6 +828,8 @@ class Catalog:
         self._heads: dict[str, Head] = {}
         self._tails: OrderedDict[tuple[str, str], tuple[tuple, Tail]] = OrderedDict()
         self._prompts: OrderedDict[str, Kept] = OrderedDict()
+        self._starts: OrderedDict[str, Start] = OrderedDict()
+        self.start_reads = 0
         self.head_reads = 0
         self.tail_reads = 0
         self.prompt_reads = 0
@@ -967,10 +1082,11 @@ class Catalog:
                     self._tails.popitem(last=False)
         return tail
 
-    def _prompt(self, entry: Entry, *, program: bool | None) -> Said | None:
-        """The entry's prompt: the kept one where the file is as it was kept, else what
-        a read now gives, which is then kept. None when the session is not read for one
-        or the read failed; a failed read leaves what was kept as it was."""
+    def _prompt(self, entry: Entry, *, program: bool | None) -> Kept | None:
+        """The entry's prompt read (its prompt and its count): the kept one where the
+        file is as it was kept, else what a read now gives, which is then kept. None
+        when the session is not read for one or the read failed; a failed read leaves
+        what was kept as it was."""
         if not reads_prompt(entry.harness, program=program):
             return None
         listed, path = entry.listed, entry.path
@@ -979,7 +1095,7 @@ class Catalog:
             if kept is not None:
                 self._prompts.move_to_end(path)
                 if kept.stamp == (listed.dev, listed.ino, listed.size, listed.mtime_ns):
-                    return kept.prompt
+                    return kept
         try:
             read = read_prompt(listed, kept)
         except (Unreadable, OSError, ValueError):
@@ -988,7 +1104,7 @@ class Catalog:
             return None
         found = read.kept
         if found is kept:
-            return found.prompt                  # the file is as it was kept
+            return found                         # the file is as it was kept
         with self._lock:
             self.prompt_reads += 1
             self.prompt_whole += read.whole
@@ -1003,7 +1119,35 @@ class Catalog:
                 self._prompts.move_to_end(path)
                 while len(self._prompts) > self._tail_max:
                     self._prompts.popitem(last=False)
-        return found.prompt
+        return found
+
+    def start_hooks(self, entry: Entry) -> list[dict[str, Any]] | None:
+        """The hook records of a Claude Code session before its first turn
+        (`read_start`), oldest first; kept for at most `OPENED_MAX` sessions, least
+        recently used dropped. None for Codex and OpenCode, whose records hold no hook,
+        and when the read failed, which keeps nothing new."""
+        if entry.harness != CLAUDE:
+            return None
+        path = entry.path
+        with self._lock:
+            kept = self._starts.get(path)
+            if kept is not None:
+                self._starts.move_to_end(path)
+        try:
+            found = read_start(entry.listed, kept)
+        except (Unreadable, ValueError):
+            with self._lock:
+                self.start_reads += 1
+            return None
+        if found is not kept:
+            with self._lock:
+                # A kept read that was only stamped again read no line.
+                self.start_reads += kept is None or found.hooks is not kept.hooks
+                self._starts[path] = found
+                self._starts.move_to_end(path)
+                while len(self._starts) > OPENED_MAX:
+                    self._starts.popitem(last=False)
+        return [dict(hook) for hook in found.hooks]
 
     def details(self, entry: Entry) -> Details:
         """What a row shows of `entry`: its head facts, its last turn's and its prompt,
@@ -1011,11 +1155,13 @@ class Catalog:
         be read: a fact that was not read is None."""
         head = self.head(entry) or Head()
         tail = self._tail(entry, program=head.by_program) or Tail()
+        kept = self._prompt(entry, program=head.by_program)
         return Details(work_dir=head.work_dir, started=head.started,
                        by_program=head.by_program,
                        name=(tail.name or head.name) if entry.harness == CLAUDE else None,
                        model=tail.model, activity=tail.activity,
-                       prompt=self._prompt(entry, program=head.by_program))
+                       prompt=None if kept is None else kept.prompt,
+                       prompts=None if kept is None else kept.prompts)
 
 
 # --- the process's catalog ------------------------------------------------------------------
@@ -1047,4 +1193,4 @@ __all__ = ["REUSE_S", "TAIL_MAX", "ACTIVITY_BYTES", "WINDOW", "TYPED", "YOU", "A
            "Entry", "Unread", "Gathered", "Head", "Said", "Details", "Tail", "Kept",
            "PromptRead", "Catalog", "shared", "reset", "by_program", "cut", "row_head",
            "read_head", "reads_prompt", "read_prompt", "read_tail", "NAME_MAX", "Facts",
-           "read_name"]
+           "read_name", "OPENED_MAX", "START_HOOK_KEYS", "Start", "read_start"]
