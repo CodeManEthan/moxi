@@ -81,8 +81,9 @@
   wall. It writes the record when its facts differ from the record's. turns places no
   hook that runs it (`moxi_turns.guards_ping`).
 - An OpenCode plugin file ships in turns (`opencode-plugin/moxi-turns-guards.js`): in
-  `tool.execute.before` it runs the guards-only ping on the call and throws its refusal.
-  When the ping doesn't answer within 10 s, exits without an answer or can't start, it
+  `tool.execute.before` it runs the guards-only ping on the call and throws its refusal,
+  acting on the ping's first answer line. A session whose parent can't be read (the read
+  throws or returns an error) counts as a subagent's. When the ping doesn't answer within 10 s, exits without an answer or can't start, it
   refuses a call the removal or no-nested-agents guard covers by the record, with its own
   copies of their cover rules and stand-in reasons, which tests hold equal to the Python
   ones, and lets every other call run. `moxi_turns.opencode_plugin.write_settings`

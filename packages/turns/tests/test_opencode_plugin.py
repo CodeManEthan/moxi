@@ -29,14 +29,18 @@ REAL_PING = [sys.executable, "-c",
              "--guards-only", "--harness", "opencode"]
 
 #: A fake OpenCode: a client whose `session.get` names a parent for a `child-` session,
-#: and the plugin's hook run on each case, each answer `null` (ran) or the thrown reason.
+#: returns an error result for an `error-` one and throws for a `throw-` one, and the
+#: plugin's hook run on each case, each answer `null` (ran) or the thrown reason.
 DRIVER = r"""
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 const [plugin, casesPath] = process.argv.slice(2)
 const mod = await import(pathToFileURL(plugin).href)
-const client = { session: { get: async ({ path: { id } }) =>
-  ({ data: id.startsWith('child-') ? { id, parentID: 'main-1' } : { id } }) } }
+const client = { session: { get: async ({ path: { id } }) => {
+  if (id.startsWith('throw-')) throw new Error('no server')
+  if (id.startsWith('error-')) return { error: { name: 'NotFoundError' } }
+  return { data: id.startsWith('child-') ? { id, parentID: 'main-1' } : { id } }
+} } }
 const hooks = await mod.MoxiTurnsGuards({ client, directory: process.cwd() })
 const out = { exports: Object.keys(mod), answers: [] }
 for (const c of JSON.parse(readFileSync(casesPath, 'utf8'))) {
@@ -56,6 +60,8 @@ SHELL_LS = {"tool": "bash", "session": "main-1", "args": {"command": "ls"}}
 CHILD_TASK = {"tool": "task", "session": "child-1",
               "args": {"description": "d", "prompt": "p", "subagent_type": "general"}}
 MAIN_TASK = {**CHILD_TASK, "session": "main-1"}
+#: A task from a session whose parent can't be read: by an error result, and by a throw.
+UNREAD_TASKS = [{**CHILD_TASK, "session": "error-1"}, {**CHILD_TASK, "session": "throw-1"}]
 
 
 def run_plugin(tmp_path, cases, *, ping, record=None, timeout=60) -> dict:
@@ -153,3 +159,25 @@ def test_a_ping_that_hangs_past_the_wall_refuses_a_covered_call(turns_env, tmp_p
     hang = [sys.executable, "-c", "import time; time.sleep(60)"]
     out = run_plugin(tmp_path, [SHELL_RM], ping=hang, timeout=90)
     assert out["answers"] == [seen.STAND_IN_REASONS["removal"]]
+
+
+@needs_node
+def test_a_session_whose_parent_cant_be_read_counts_as_a_subagents(turns_env, tmp_path):
+    write_config(turns_env, "[guards]\nno_nested_agents = true\n")
+    out = run_plugin(tmp_path, UNREAD_TASKS, ping=REAL_PING)
+    assert out["answers"] == [NO_NESTED_AGENTS_DENY] * 2
+    # And by the record, when the ping doesn't answer.
+    out = run_plugin(tmp_path, UNREAD_TASKS, ping=[sys.executable, "-c", "pass"])
+    assert out["answers"] == [seen.STAND_IN_REASONS["no_nested_agents"]] * 2
+
+
+@needs_node
+def test_the_first_answer_line_counts_though_the_ping_runs_on_past_the_wall(
+        turns_env, tmp_path):
+    # It answers at once, then runs on past the 10 s wall, as a ping writing its record on
+    # a slow machine may; the answer it printed is the one the plugin acts on.
+    late = [sys.executable, "-c",
+            "import json, time; print(json.dumps({'deny': 'refused by a guard'}), "
+            "flush=True); time.sleep(11)"]
+    out = run_plugin(tmp_path, [SHELL_LS], ping=late, timeout=90)
+    assert out["answers"] == ["refused by a guard"]

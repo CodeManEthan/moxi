@@ -7,6 +7,12 @@
 // session). The ping answers one JSON line, `{"deny": reason}` or `{}`. A refusal is
 // thrown, so the call doesn't run and the model reads the reason; the run goes on.
 //
+// The first full line that reads as an answer is the answer: the ping may go on writing
+// the record after it, and the plugin doesn't wait for that.
+//
+// A session whose parent can't be read (the read throws or returns an error) counts as a
+// subagent's, so a guard that covers subagents still judges its calls.
+//
 // When the ping doesn't answer within WALL_MS, exits without an answer, or can't start,
 // the plugin refuses a call the removal or no-nested-agents guard covers, by the record
 // of the last table (`guards-seen.json`), with its own copies of their cover rules and
@@ -71,8 +77,19 @@ function byRecord(call, facts) {
   return null
 }
 
-/** Run the ping on `call`: `{answered: true, deny}` from its last line, or
- *  `{answered: false}` when it can't start, exits without an answer or passes `wallMs`. */
+/** One output line as the ping's answer, `{answered: true, deny}`, or null when it
+ *  doesn't read as one. */
+function answerOf(line) {
+  let answer = null
+  try { answer = line ? JSON.parse(line) : null } catch {}
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) return null
+  return { answered: true,
+           deny: typeof answer.deny === 'string' && answer.deny ? answer.deny : null }
+}
+
+/** Run the ping on `call`: `{answered: true, deny}` from the first full line that reads
+ *  as an answer (or, at its exit, its last line), or `{answered: false}` when it can't
+ *  start, exits without an answer or passes `wallMs`. */
 function askPing(argv, call, wallMs) {
   return new Promise((resolve) => {
     let done = false
@@ -96,33 +113,38 @@ function askPing(argv, call, wallMs) {
       return
     }
     child.on('error', () => finish({ answered: false }))
-    child.stdout.on('data', (chunk) => { out += chunk })
+    child.stdout.on('data', (chunk) => {
+      out += chunk
+      if (done) return
+      const full = out.split('\n').slice(0, -1)
+      for (const line of full) {
+        const answer = answerOf(line.trim())
+        if (answer) {
+          finish(answer)
+          return
+        }
+      }
+    })
     child.on('close', () => {
       const line = out.split('\n').map((s) => s.trim()).filter(Boolean).pop()
-      let answer = null
-      try { answer = line ? JSON.parse(line) : null } catch {}
-      if (!answer || typeof answer !== 'object' || Array.isArray(answer)) {
-        finish({ answered: false })
-      } else {
-        finish({ answered: true,
-                 deny: typeof answer.deny === 'string' && answer.deny ? answer.deny : null })
-      }
+      finish(answerOf(line) ?? { answered: false })
     })
     child.stdin.on('error', () => {})
     child.stdin.end(JSON.stringify(call))
   })
 }
 
-/** The session's own id when it has a parent, else undefined. A parent that can't be
- *  read counts as none. */
+/** The session's own id when it has a parent, else undefined. A session whose read
+ *  throws, returns an error or returns no session counts as having one. */
 async function agentOf(client, sessionID) {
   try {
     const r = await client.session.get({ path: { id: sessionID } })
-    const session = r?.data ?? r
-    return session && typeof session.parentID === 'string' && session.parentID
-      ? sessionID : undefined
+    if (!r || r.error) return sessionID
+    const session = r.data ?? r
+    if (typeof session !== 'object' || typeof session.id !== 'string') return sessionID
+    return typeof session.parentID === 'string' && session.parentID ? sessionID : undefined
   } catch {
-    return undefined
+    return sessionID
   }
 }
 
