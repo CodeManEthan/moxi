@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `<moxi-ui-mark>` takes two more flags, `moving` and `stalled`, for a page that knows
+  whether the work on a step goes on. A moving mark draws a pulsing ring round its marker
+  and a stalled one a still dashed ring with a pause sign, on the full, small and vertical
+  rail alike; under the browser's reduced-motion setting the moving ring holds still and
+  solid. The rings take `--moxi-rail-moving` and `--moxi-rail-stalled`, set from the
+  theme's `--moxi-live` and `--moxi-warn`. The mark's name ends with `moving` or
+  `stalled`, after its `label` or its state words, and a mark carrying both reads
+  stalled.
+- A rail marker's hover title is its accessible name.
 - The Settings page draws a table a module keeps in a file of its own (the core's
   `CONFIG_TABLES`; the launcher's launch defaults) as one open block after the module's
   other settings and their `More` line: its title (`table_title`), its line

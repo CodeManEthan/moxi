@@ -43,13 +43,15 @@ drawn.
 | `state` | The marker's shape, one of the eight below. Unset, blank or any other word, the cell draws no marker and the line passes through it. |
 | `word` | A short word under the marker, 11 px, dim; in the done colour for `done`, the failed colour for `failed`, and the waiting colour at weight 600 for `yours`. |
 | `count` | A number at the marker's upper right, 11 px at weight 700: in the waiting colour on a `yours` marker, dim on any other. |
-| `label` | The marker's accessible name, used as given. Unset or blank, the name is the state in words, then the count and the word, each when set: `waiting on you, 3`. |
+| `label` | The marker's accessible name and hover title, used as given, then `moving` or `stalled` when the mark carries one. Unset or blank, the name is the state in words, then the count and the word, each when set, then the motion: `waiting on you, 3`, `owed by an agent, moving`. |
 | `key` | Nothing. It is opaque, and comes back in the event. |
 | `settled` | Flag. The step is settled, for the line (below). |
 | `here` | Flag. `▼` over the marker: the step the line is at. A line can have more than one. |
 | `open` | Flag. The page sets it while whatever the marker opened shows: the marker takes the accent's ring on the accent's soft fill, and its `aria-expanded` is `true`. |
 | `quiet` | Flag. The marker is drawn and named, as an image, but is no button and sends nothing. |
 | `wide` | Flag. The cell takes the label width and shows the mark's own children over the line, with no marker, whatever its `state`. |
+| `moving` | Flag. The step is being worked: a pulsing ring round the marker (below). |
+| `stalled` | Flag. The step has been left: a still dashed ring round the marker and a pause sign at its upper left (below). With `moving` as well, the mark is drawn and named stalled. |
 
 A flag is on when the attribute is present, whatever its value. Text is drawn as text: a
 `<` in a value is a `<` on the page.
@@ -67,6 +69,31 @@ A flag is on when the attribute is present, whatever its value. Text is drawn as
 
 Each state has its own shape, so a rail reads in greyscale. Only `done`, `yours` and
 `failed` take a colour; the other five are drawn in the text, dim and border colours.
+
+## Moving and stalled
+
+`moving` and `stalled` say how the work on a step goes, for a page that knows: a step
+being worked, or one left while it is still owed. The rail draws either on any mark with
+a marker, full, small or vertical, and on none without one (no state, or `wide`); it has
+no rule for which step carries one, which is the page's to set, usually on its `here`
+mark.
+
+- `moving`: a ring round the marker in `--moxi-rail-moving`, pulsing between full and
+  faint every 1.6 s. Under the browser's reduced-motion setting
+  (`prefers-reduced-motion: reduce`) the ring holds still, solid and full.
+- `stalled`: a still dashed ring in `--moxi-rail-stalled`, with a pause sign `❚❚` in the
+  same colour at the marker's upper left, clear of `▼` and the count.
+
+Each reads apart from the other in greyscale and without motion: solid against dashed,
+and only a stalled mark has the pause sign. The ring passes under the word and the count,
+which take the marker's background on a mark with either flag. The mark's name ends with
+`moving` or `stalled`, after its label or its state words, and so does its hover title.
+
+```html
+<moxi-ui-mark state="owed" here moving word="14m" key="check|B2" label="check of B2: owed for 14m"></moxi-ui-mark>
+```
+
+is named `check of B2: owed for 14m, moving`.
 
 ## The line
 
@@ -90,6 +117,9 @@ down sends nothing more, and a key held with Shift, Ctrl, Alt or Meta sends noth
 moves from marker to marker, in order, with a focus ring in the accent. `mark.focus()`
 focuses the mark's marker, so a page that closes what a marker opened can give it the
 focus back.
+
+Each marker's hover title is its accessible name, on a quiet mark and a small rail's
+pictures too, so the pointer shows what a screen reader says.
 
 The rail opens nothing itself. The page hears the event and sets `open` on the mark while
 it shows the step:
@@ -133,7 +163,11 @@ never small.
 
 The state colours are three custom properties at the top of the rail's stylesheet,
 `--moxi-rail-done`, `--moxi-rail-yours` and `--moxi-rail-failed`, set from the theme's
-`--moxi-state-done`, `--moxi-state-yours` and `--moxi-state-failed`. Those tokens are a
+`--moxi-state-done`, `--moxi-state-yours` and `--moxi-state-failed`. The two motion
+colours sit beside them: `--moxi-rail-moving`, from `--moxi-live`, and
+`--moxi-rail-stalled`, from `--moxi-warn`. Those are the text colour in `plain`, so there
+the rings are ink and read by their shape; in calm-workbench and midnight-neon they are a
+violet and an orange. Those tokens are a
 green, an amber and a red in every colour set, `plain` included, and nothing in the rail
 reaches a state colour through `--moxi-ok`, `--moxi-attention` or `--moxi-error`, which
 are the text colour in `plain`. The theme also has `--moxi-state-yours-soft`, an amber
