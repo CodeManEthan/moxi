@@ -22,7 +22,7 @@ moxi install usage
 `turns` (Claude limits, Codex limits pulled from its app-server, the warn-at mark, the
 worker ceiling and the stop), `projects` (a session's project in the reports), `ui` (the page),
 `connector` (`refresh_usage` in the Claude apps, below) and `secrets` (the redaction
-`refresh_usage` names today's dearest sessions through). Add
+`refresh_usage` names today's dearest sessions through, which `connector` brings). Add
 one later with `moxi install usage --with <extra>`. The core's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command.
@@ -715,9 +715,8 @@ no setting and runs no command but the pass.
 
 ## In the Claude apps
 
-With the `connector` and `secrets` extras (`moxi install usage --with connector,secrets`),
-usage gives the connector, Moxi's MCP door for the Claude apps, one tool:
-`refresh_usage`. Ask Claude how your usage stands, in text chat or voice mode, and it
+With its `connector` extra (`moxi install usage --with connector`), usage gives the
+connector, Moxi's MCP door for the Claude apps, one tool: `refresh_usage`. Ask Claude how your usage stands, in text chat or voice mode, and it
 answers from usage's own records on this machine:
 
 - each plan window of Claude and Codex, as `moxi usage limits --no-pull` shows it: the
@@ -759,8 +758,8 @@ folders above. No reason text, exception, full path or model id from usage's rec
 out, and the connector's own scrub still runs over the answer. The redaction is opened for
 each call: when secrets can't redact, the session rows are left out (`sessions_off` is
 `redaction-off`, and the text says so) and the rest of the answer still goes out. The
-`secrets` extra installs secrets with its `personal-data` set for this; without it the
-sessions are always left out. When usage's config can't be read, the tool refuses and
+`connector` extra brings usage's `secrets` extra, which installs secrets with its
+`personal-data` set for this. When usage's config can't be read, the tool refuses and
 says to run `moxi doctor usage`. `moxi connector status` shows usage's two rows,
 `limits` (each harness's newest reading) and `index` (the last pass); neither writes a
 file. The connector's `docs/security.md` covers the door itself.

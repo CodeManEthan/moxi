@@ -1702,6 +1702,7 @@ dependencies = [
 [package.optional-dependencies]
 connector = [
     { name = "moxi-connector" },
+    { name = "moxi-secrets", extra = ["personal-data"] },
 ]
 projects = [
     { name = "moxi-projects" },
@@ -1733,6 +1734,7 @@ requires-dist = [
     { name = "moxi-sessions", editable = "packages/sessions" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
+    { name = "moxi-usage", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/usage" },
     { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2025.2" },
 ]
 provides-extras = ["turns", "projects", "ui", "connector", "secrets"]

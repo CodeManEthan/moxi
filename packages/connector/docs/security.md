@@ -133,8 +133,9 @@ answers, so nothing reaches the chat that its redaction didn't see in that final
 ### The read tools
 
 Four modules give read-only tools, each through its own `connector` and `secrets` extras
-(`moxi install memory --with connector,secrets`, and the same for sessions, notes and
-usage). Without usage's `secrets` extra, `refresh_usage` still answers, with its session
+(`moxi install memory --with connector,secrets`, and the same for sessions and notes;
+usage's `connector` extra brings its `secrets` extra, so `moxi install usage --with
+connector` is enough). Without secrets, `refresh_usage` still answers, with its session
 rows left out:
 
 | tool | module | what it reaches |

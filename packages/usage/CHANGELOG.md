@@ -11,8 +11,9 @@
   12 seconds after the call began, `busy` without waiting when another pass runs). It
   names today's three dearest sessions from the `sessions` report, each name and folder
   through secrets' chat redaction with paths cut to their last part, which a new
-  `secrets` extra installs (`moxi-secrets[personal-data]`); without the redaction the
-  sessions are left out and the rest still answers. Every other string it sends is a number, time, fixed word or id. It
+  `secrets` extra installs (`moxi-secrets[personal-data]`) and the `connector` extra
+  brings with it; without the redaction the sessions are left out and the rest still
+  answers. Every other string it sends is a number, time, fixed word or id. It
   adds `limits` and `index` rows to `moxi connector status`.
 - A `project-facts` component for the Projects page: each project's cost today on its
   row, the opened project's `Cost` row (today, 7 days, 30 days) linking to Usage, and

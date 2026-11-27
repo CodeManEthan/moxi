@@ -16,9 +16,11 @@ OPTIONAL = {
                 "and --project keep one project across worktrees and harnesses",
     "ui": "the usage page, with its limits and cost blocks and its row on Home, in the "
           "browser UI shell",
-    "connector": "refresh_usage in the Claude apps, through the connector's MCP host",
+    "connector": "refresh_usage in the Claude apps, through the connector's MCP host; it "
+                 "brings the secrets extra with it",
     "secrets": "refresh_usage names today's dearest sessions, each name and folder "
-               "through secrets' chat redaction; without it the sessions are left out",
+               "through secrets' chat redaction; without it the sessions are left out. "
+               "The connector extra brings it",
 }
 GATED = {}
 #: The launcher stamps these per launch; usage reads them in the session's listener.
