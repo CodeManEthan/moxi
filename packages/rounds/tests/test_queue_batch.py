@@ -288,6 +288,12 @@ def test_the_check_gate_accepts_a_candidate_read_green_with_its_local_run(
     state = states.fold(log.read_round(round_log_of(tmp_path, ROUND)))
     local = events(tmp_path, ROUND, checking.RAN)[-1]
     assert local["step"] == ci.LOCAL and local["candidate"] == repo.rev("main")
+    base = events(tmp_path, ROUND, "build.commissioned")[-1]["base"]
+    first = repo.git("rev-list", "--first-parent", f"{base}..{tip}").split()[-1]
+    assert local["first_commit_at"] == log.stamp(
+        int(repo.git("log", "-1", "--format=%ct", first)))
+    assert events(tmp_path, ROUND, finishing.DONE)[-1]["first_commit_at"] == local[
+        "first_commit_at"]
     assert ci.candidate_why_not(state, "B1", tip=tip, has_local=True) is None
     without = states.fold([one for one in log.read_round(round_log_of(tmp_path, ROUND))
                            if one.get("step") != ci.LOCAL])

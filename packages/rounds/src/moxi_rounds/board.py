@@ -33,6 +33,9 @@ the order the flows list them, `verify-build`, `finish`), then `ratify`, `retro`
 - `child`: the step is not built and its stage stands for a child round.
 - `todo`: the rest, `close` with nothing above among them.
 
+Each cell carries its step's times (`timing`): `from_at`, when it last became due, and
+`done_at`, when it last became settled; the close's has neither.
+
 A cell is None where `steps.of` gives no step: a column the round's flow lacks, and
 the check of a stage whose repo declares none.
 
@@ -55,6 +58,7 @@ names its stage, from its commission on; the strip is the ten newest acts.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -65,7 +69,7 @@ from typing import Any
 
 from . import (builds, checking, ci, closing, corrections, decisions, drift, findings,
                finish_actions, flows, holds, leads, next_step, pointers, questions, report_block,
-               showing, shown, skips, stages, steps, versions, waits, workers)
+               showing, shown, skips, stages, steps, timing, versions, waits, workers)
 from . import state as states
 
 # -- the columns -------------------------------------------------------------------------
@@ -153,6 +157,12 @@ class Part:
     @property
     def name(self) -> str:
         return self.found.name
+
+    @functools.cached_property
+    def times(self) -> dict[tuple[str, str | None], timing.Times]:
+        """Each step's times, by `(step, stage)`, read once (`timing.of`)."""
+        return timing.of(self.state, self.every, self.seen,
+                         on_closed=self.found.on_closed)
 
     def step(self, column: str, stage: str | None) -> steps.Step | None:
         """The step of the column for the stage; None where the round has none."""
@@ -375,16 +385,19 @@ def _who(part_: Part, step: steps.Step) -> str | None:
     return checking.commission_of(part_.state, build).get("builder")
 
 
-def _cell(state_word: str, *, word=None, count=None, step=None, by=None, who=None) -> dict:
+def _cell(state_word: str, *, word=None, count=None, step=None, by=None, who=None,
+          times: timing.Times = timing.NO_TIMES) -> dict:
     return {"state": state_word, "word": word, "count": count,
             "settled": state_word in _SETTLED, "here": False,
-            "step_state": None if step is None else step.state, "by": by, "who": who}
+            "step_state": None if step is None else step.state, "by": by, "who": who,
+            **times.data()}
 
 
 def cell(part_: Part, step: steps.Step, items: Items) -> dict:
     """The cell of `step`: the first of `STATES` that fits it."""
     by, who = by_of(step), _who(part_, step)
-    made = {"step": step, "by": by, "who": who}
+    made = {"step": step, "by": by, "who": who,
+            "times": part_.times.get((step.step, step.stage), timing.NO_TIMES)}
     if step.step == steps.QUESTIONS and step.stage is None:
         count = len(items.questions) + len(items.not_shown)
         if count:

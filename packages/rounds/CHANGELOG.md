@@ -22,6 +22,11 @@
   each line's `workers` and `started_in`, each round's `started_in` and a stage step's
   record's two; `moxi rounds show` lists them for each open build, and `--json` for
   every build.
+- Each step's times: every cell of the page's board carries `from_at`, when its step
+  last became due, and `done_at`, when it last became settled, each null where rounds
+  can't name it. A build's step settles when its first commit past its base was
+  committed, read from git while its branch is there; `check.ran` and `finish.done`
+  record that time as `first_commit_at`, so it stays known once the branch is gone.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job

@@ -96,6 +96,37 @@ def test_a_check_runs_in_the_worktree_and_records_the_run(build, declare, repo):
     assert done.passed and done.output == output
 
 
+def committed(tree, rev: str) -> str:
+    return log.stamp(int(tree.git("log", "-1", "--format=%ct", rev)))
+
+
+def test_a_run_records_when_the_build_s_first_commit_was_made(build, declare):
+    path, tree, _made = build
+    first = tree.rev()
+    tree.commit("more.txt", "more work")
+    declare(PASS)
+
+    checking.check(ROUND, "B1", by="coder")
+
+    [event] = ran(path)
+    assert event["first_commit_at"] == committed(tree, first)
+    assert committed(tree, first) < committed(tree, tree.rev())
+
+
+def test_what_git_says_of_a_build_holds_its_first_commit_and_its_head_s_times(
+        build, declare):
+    path, tree, _made = build
+    first = tree.rev()
+    tree.commit("more.txt", "more work")
+    declare(PASS)
+    from moxi_rounds import settings as own
+
+    seen = checking.seen_of(states.fold(log.read(path)), ROUND, settings=own.load())
+
+    assert seen["B1"].first_commit_at == committed(tree, first)
+    assert seen["B1"].head_at == committed(tree, tree.rev())
+
+
 def test_the_placeholders_are_filled_for_the_build_and_other_braces_are_kept(
         build, declare, repo):
     path, tree, _made = build

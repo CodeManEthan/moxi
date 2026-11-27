@@ -27,7 +27,8 @@ tip as read (its head, once the branch is gone), in this order:
    findings, the check, questions, steps of the user's own) still hold at `T`; else
    refuse with what is owed. The build is read at `T` here, not at its branch's tip
    now: `T` is what the merge took, and a commit made on the branch while the actions
-   ran is not part of this finish.
+   ran is not part of this finish. The record holds when the build's first commit
+   past its base was committed (`first_commit_at`), where git gives it.
 6. Clean up (`_clean_up`), with the finish lock released. After a merge action that is
    `ok` or `found`, and only while the branch's tip is still `T`: remove the build's
    worktree, then its scratch folder, then delete the branch with `git branch -d`,
@@ -384,7 +385,8 @@ def _record_done(where: write.Where, name: str, stage: str, tip: str,
     def event(view, _result):
         if _ended(view.state, stage):
             return None
-        return write.Entry(DONE, {"stage": stage, "tip": tip})
+        return write.Entry(DONE, {"stage": stage, "tip": tip,
+                                  **_first_at(view.state, stage, tip)})
 
     return write.record(where, by=by, gates=[after], event=event, wait_s=wait_s, at=at,
                         env=env)
@@ -548,6 +550,19 @@ def open_build(state: states.State, name: str, stage: str) -> builds.Build:
                              "and no second finish is recorded",
                              f"moxi rounds show {name}")])
     return build
+
+
+def _first_at(state: states.State, stage: str, tip: str) -> dict:
+    """`finish.done`'s `first_commit_at` for the stage's build at `tip`, where git gives
+    it."""
+    build = builds.current(state, stage)
+    try:
+        _key, root = folders.root(build.repo) if build is not None else (None, None)
+    except RoundsError:
+        return {}
+    first = (None if root is None
+             else checking.first_commit_at(Git(root), build.base, tip))
+    return {} if first is None else {"first_commit_at": first}
 
 
 def _ended(state: states.State, stage: str) -> bool:

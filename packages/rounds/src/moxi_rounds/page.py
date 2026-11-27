@@ -61,11 +61,13 @@ WORDS = _list(TEXT)
 
 #: One step's cell: its state (one of the board's eight), its short word, the count of
 #: the operator's items, whether it is settled or where its line is, rounds' own state
-#: word for the step, who does it and, when known, that one's name. A null cell is a
-#: column the round has no step in.
+#: word for the step, who does it and, when known, that one's name, and when the step
+#: last became due (`from_at`) and settled (`done_at`), each null where not known. A
+#: null cell is a column the round has no step in.
 CELL = lb.Out("table", nullable=True, items={
     "state": TEXT, "word": _s(), "count": lb.Out("int", nullable=True),
     "settled": BOOL, "here": BOOL, "step_state": _s(), "by": _s(), "who": _s(),
+    "from_at": _s(), "done_at": _s(),
 })
 
 #: A "where it is" phrase: its parts in order, each with its weight (`yours`, `bad`,

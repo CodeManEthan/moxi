@@ -298,6 +298,25 @@ def test_a_stage_whose_repo_declares_no_check_has_no_check_cell(kit):
     assert ("check", "B1") not in board.cells(made, board.Items())
 
 
+def test_a_cell_carries_when_its_step_became_due_and_was_settled(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    history = log.read(log.round_log(round_dir))
+    verified_at = next(one["at"] for one in history if one["type"] == "verdict.recorded")
+    commissioned = next(one["at"] for one in history
+                        if one["type"] == "build.commissioned")
+    made = part(seen=seen_of("B1", first_commit_at=None))
+
+    found = cell_of(made, "commission", "B1")
+    assert (found["from_at"], found["done_at"]) == (verified_at, commissioned)
+    building = cell_of(made, "build", "B1")
+    assert (building["from_at"], building["done_at"]) == (commissioned, None)
+    assert cell_of(made, "retro")["from_at"] is None
+    closed = board.close_cell(made, board.Items())
+    assert (closed["from_at"], closed["done_at"]) == (None, None)
+
+
 def test_close_holds_the_operators_jobs_then_a_fix_owed(kit):
     kit()
     made = part()

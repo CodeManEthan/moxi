@@ -52,7 +52,8 @@ and to append:
    so. Otherwise `check.ran` is appended with the stage, the step, `T`, the merge-base,
    the argv as it ran, the exit code (None for a run ended at its time limit), the
    duration in seconds and the output file, each path under the home folder written
-   as `places.contract_home` gives it.
+   as `places.contract_home` gives it, and `first_commit_at`, when the build's first
+   commit past its base was committed (`first_commit_at`), where git gives it.
 
 A run the caller interrupts records nothing: the interrupt ends the run's tree and the
 verb before its append.
@@ -87,7 +88,7 @@ from pathlib import Path
 
 from moxi import files, proc
 
-from . import (builds, check_line, findings, flows, folders, gitreads, open_builds,
+from . import (builds, check_line, findings, flows, folders, gitreads, log, open_builds,
                paths, places, write)
 from . import settings as own
 from . import state as states
@@ -270,6 +271,31 @@ def report_steps(state: states.State) -> tuple[str, ...]:
                  if flows.is_user_step(entry) and entry.get("does") == flows.REPORT)
 
 
+def first_commit_at(git: Git, base: str | None, head: str | None) -> str | None:
+    """When the first commit of a build cut at `base` was committed, as the log writes
+    a time: the committer date of the oldest commit on the first-parent line from
+    `head` past `base` (`Git.oldest_past`). None with no such commit, or where git can't
+    read it."""
+    if not base or not head:
+        return None
+    try:
+        first = git.oldest_past(base, head)
+        return None if first is None else log.stamp(git.committed_at(first))
+    except GitError:
+        return None
+
+
+def committed_stamp(git: Git, commit: str | None) -> str | None:
+    """When `commit` was committed, as the log writes a time; None where git can't
+    read it."""
+    if not gitreads.is_id(commit):
+        return None
+    try:
+        return log.stamp(git.committed_at(commit))
+    except GitError:
+        return None
+
+
 def commission_of(state: states.State, build: builds.Build) -> dict:
     """The `build.commissioned` event of `build`."""
     return next(event for event in state.history if event["n"] == build.n)
@@ -356,6 +382,8 @@ def seen_of(state: states.State, name: str, *, settings,
                                              head=head, settings=settings, step=step)
                         for step in report_steps(state)}
             private = _private_held(settings, build, commissioned, Git(root), head)
+            first_at = first_commit_at(Git(root), build.base, head)
+            head_at = committed_stamp(Git(root), head)
         except RoundsError as exc:
             found[build.stage] = steps.Seen(problem=Unmet(
                 f"{build.stage} can't be read from git: {exc.reason}",
@@ -378,7 +406,8 @@ def seen_of(state: states.State, name: str, *, settings,
             check_on=own.build_setting(settings, build.repo, "check_on"),
             land=own.build_setting(settings, build.repo, "land"),
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
-            shares=tuple(now.shares), ratify=ratify, private=private)
+            shares=tuple(now.shares), ratify=ratify, private=private,
+            first_commit_at=first_at, head_at=head_at)
     return found
 
 
@@ -488,6 +517,7 @@ class _Look:
     ci: object = None
     local_argv: list[str] | None = None
     local_due: bool = False
+    first_commit_at: str | None = None
 
 
 def lock_file(env=None) -> Path:
@@ -566,7 +596,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             "stage": stage, "step": run_as, "commit": before.tip,
             "merge_base": before.merge_base, "argv": recorded_argv(before.argv),
             "exit_code": code, "duration_s": duration_s,
-            "output": places.contract_home(output)})
+            "output": places.contract_home(output), **_first_at(before)})
 
     def gate_and_keep(view):
         found = look(view)
@@ -862,7 +892,7 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
             "merge_base": before.merge_base, "argv": recorded_argv(before.local_argv),
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output),
-            **pushed}))
+            **pushed, **_first_at(before)}))
     if result.reading is not None:
         found = result.reading
         jobs = {} if not found.jobs_argvs else {
@@ -876,6 +906,12 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
     if not entries and result.failed is not None:
         raise Refused([_read_failed(name, stage, result.failed)])
     return entries
+
+
+def _first_at(before: _Look) -> dict:
+    """A run's `first_commit_at` field, where git gave it."""
+    return ({} if before.first_commit_at is None
+            else {"first_commit_at": before.first_commit_at})
 
 
 def _ci_checked(before: _Look, written, *, name: str, stage: str) -> CiChecked:
@@ -1127,11 +1163,12 @@ def _read_git(found: _Look, git: Git, worktree: Path, build: builds.Build,
     bases = () if target_head is None else git.merge_bases(tip, target_head)
     found.tip = tip
     found.merge_base = bases[0] if len(bases) == 1 else None
+    found.first_commit_at = first_commit_at(git, build.base, tip)
     return unmet
 
 
 __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEOUT_S",
            "GRACE_S", "LOCK_FILE", "lock_file", "fill", "declared",
            "values", "queued", "scoped", "fill_base", "argv_now", "runs", "newest", "why_not", "passes", "recorded_argv",
-           "step_entry", "report_steps", "commission_of",
+           "step_entry", "report_steps", "first_commit_at", "committed_stamp", "commission_of",
            "Tip", "read_tip", "seen_of", "Ran", "CiChecked", "PUSH_TIMEOUT_S", "check"]

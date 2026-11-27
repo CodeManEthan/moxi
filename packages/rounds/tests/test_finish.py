@@ -119,6 +119,8 @@ def test_a_ready_build_is_merged_into_the_target_recorded_and_finished(ready, re
         "landing": landing, "target_before": before}
     (finished,) = of_type(path, "finish.done")
     assert (finished["stage"], finished["tip"]) == ("B1", tip)
+    assert finished["first_commit_at"] == log.stamp(
+        int(repo.git("log", "-1", "--format=%ct", tip)))
     assert finished["n"] == action["n"] + 1
     assert done.tip == tip and done.event == finished
     assert [(one.id, one.state, one.landing) for one in done.actions] == [

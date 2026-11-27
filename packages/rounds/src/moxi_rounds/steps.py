@@ -196,7 +196,9 @@ class Seen:
     holds other bytes than its current version was frozen from (`versions.unchanged`),
     None when it holds the same or that was not read; `private`, each private file of
     the repo some commit finish would bring holds (`private_files.held`);
-    `problem`, what kept the build from being read, in which case nothing else is
+    `first_commit_at`, when the build's first commit past its base was committed, and
+    `head_at`, when `head` was, each as the log writes a time and None where git did
+    not give it (`checking.first_commit_at`); `problem`, what kept the build from being read, in which case nothing else is
     known. What was read for the round's own steps is kept under no stage (`None`),
     with `ratify` and `design` alone filled, so it is there with no build open."""
 
@@ -222,6 +224,8 @@ class Seen:
     ratify: str = "majors"
     design: Unmet | None = None
     private: tuple = ()
+    first_commit_at: str | None = None
+    head_at: str | None = None
     problem: Unmet | None = None
 
 

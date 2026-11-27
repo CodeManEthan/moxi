@@ -157,10 +157,11 @@ TYPES = _types(
     # its time limit), its duration and the file its output went to. A check by CI's
     # local part that pushed the tip to CI's own ref names the remote and that ref
     # (`pushed`). A queue member's run of `check.local` at its candidate, which the
-    # lander writes, names the candidate commit and the batch.
+    # lander writes, names the candidate commit and the batch. `first_commit_at` is when
+    # the build's first commit past its base was committed, written where git gave it.
     EventType("check.ran",
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
-               "output", "pushed", "candidate", "batch")),
+               "output", "pushed", "candidate", "batch", "first_commit_at")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the
@@ -192,8 +193,9 @@ TYPES = _types(
     # landed and the target's head before it.
     EventType("finish.action",
               ("stage", "tip", "id", "kind", "state", "landing", "target_before")),
-    # A build's finish completed at this tip.
-    EventType("finish.done", ("stage", "tip")),
+    # A build's finish completed at this tip; `first_commit_at` is when the build's first
+    # commit past its base was committed, written where git gave it.
+    EventType("finish.done", ("stage", "tip", "first_commit_at")),
     # A build of a queue project joined its repo's queue at its tip `tip`, the target's
     # head being `main`; `urgent` puts it ahead of every member that is not.
     EventType("queue.join", ("stage", "tip", "main", "urgent", "by"),

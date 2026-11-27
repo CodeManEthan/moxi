@@ -1659,6 +1659,24 @@ With turns installed, a builder's name in a build's record links to its row on L
 sessions when exactly one live session runs in the build's worktree. The page needs only
 ui, rounds and projects.
 
+**Each step's times.** Every cell of the board carries `from_at`, when its step last
+became due, and `done_at`, when it last became settled, each a UTC time as the log
+writes one, or null where rounds can't name it. A step not due yet has neither, one that
+is owed or waits only `from_at`, and a skipped one only `done_at`, its skip's ruling. A
+step's `done_at` is the event that settled it: the first freeze for the design, the
+verdict that verified it, the close of the last question, the commission, the newest
+passing check run at the tip it reads done on (with CI, the later of that and CI's read
+there), the verification and the last mark of a finding it left open, `finish.done` or
+the queue's landing, the last decision ruled, and the retro's verdict. A step's
+`from_at` is mostly the `done_at` of the one before it: the design is due from the
+round's opening, a commission from the newest of the design's verification, the close of
+each question that held its stage, the finish of each stage it comes after and a drop of
+its last build. A build's step settles when its first commit past its base was
+committed, read from git while its branch is there; `check.ran` and `finish.done`
+record that time as `first_commit_at`, so it stays known after the branch is gone. Once
+a check passed at one tip and the branch moved on, the check is due again from when its
+new head was committed. A step of your own carries neither.
+
 The page server reads and records rounds in process and never runs the `moxi rounds`
 command. Its routes, none open to the phone gateway:
 
