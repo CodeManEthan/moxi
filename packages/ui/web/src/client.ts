@@ -22,12 +22,14 @@
 // no late answer moves a control under its press.
 //
 // It also defines `<moxi-ui-form>`, the one form renderer, `<moxi-ui-confirm>`, the
-// one dialog, which `confirm` and `confirmRun` show, `<moxi-ui-row>`, the two-line row of a list, and `<moxi-ui-rail>` with its
-// `<moxi-ui-mark>` cells, a line of step markers, so every page can use them.
+// one dialog, which `confirm` and `confirmRun` show, `<moxi-ui-row>`, the two-line row of
+// a list, `<moxi-ui-rail>` with its `<moxi-ui-mark>` cells, a line of step markers, and
+// `<moxi-ui-frame>`, a list with a pane beside it, so every page can use them.
 
 import { defineConfirm } from "./confirm.ts";
 import { DESK_RUN, isConfirmed, isSheetLines, MAY_HAVE_ACTED, mintKey, outcomeOf, pagePath, SIGNED_OUT } from "./confirm-model.ts";
 import { defineForm } from "./form.ts";
+import { defineFrame } from "./frame.ts";
 import { bandText, endingReach, gatewayConfirm, gatewayInfo, reachOf } from "./gateway-model.ts";
 import type { Reach } from "./gateway-model.ts";
 import { fetchOpener, TabPush } from "./push.ts";
@@ -286,8 +288,37 @@ export interface RailMark {
   key: string | null;
 }
 
+/**
+ * `<moxi-ui-frame>`, a list and the pane that reads one thing beside it, defined by this
+ * script. The default slot holds the list; the `pane` slot holds what the pane reads.
+ *
+ * - At rest the list takes the frame's full width and the pane is not drawn.
+ * - `show(from)` opens the pane from any control, a list's selection or a button alike:
+ *   the list narrows to one column (432 px) and the pane takes the rest, at the right,
+ *   holding to the window's top while the page scrolls and scrolling on its own. The host
+ *   carries `open` while the pane is open, so the page can lay its list out for the column.
+ * - At 720 px and under, the open pane takes the whole screen, with a back link first:
+ *   `‹ ` and the `back` attribute's words (`Back` when unset).
+ * - `requestClose()` is the close signal, for the back link, Escape and a page's own
+ *   Close: it sends `moxi-pane-close` (bubbling, crossing shadow roots, cancelable, no
+ *   detail), and the pane closes unless the page calls `preventDefault`. `hide()` closes
+ *   it without asking. On closing, the focus goes back to the control that opened it.
+ * - `label` names the pane for a screen reader.
+ */
+export interface FrameElement extends HTMLElement {
+  /** Opens the pane, from `from`, the control that opened it, which gets the focus back
+   * when it closes. Opening an open pane changes nothing but that control. */
+  show(from?: Element | null): void;
+  /** Asks to close the pane: sends `moxi-pane-close`, and closes unless it is prevented.
+   * Gives whether the pane closed. */
+  requestClose(): boolean;
+  /** Closes the pane without asking. */
+  hide(): void;
+}
+
 declare global {
   interface HTMLElementTagNameMap {
+    "moxi-ui-frame": FrameElement;
     "moxi-ui-form": FormElement;
     "moxi-ui-row": RowElement;
     "moxi-ui-rail": RailElement;
@@ -835,6 +866,7 @@ defineForm(installed);
 defineConfirm();
 defineRow();
 defineRail();
+defineFrame();
 push.start();
 if (here.gateway) registerWorker();
 addEventListener("storage", (event) => {
