@@ -339,7 +339,8 @@ def hook_fields(data: dict, *, source: str | None = None, event: str | None = No
     and id, and `PreToolUse` its input; UserPromptSubmit the prompt's text; Claude
     Code's UserPromptSubmit and Stop their `prompt_id`. A Stop's background list is
     forwarded as its types (`task_types`) and as `tasks`, each entry's `id` and `type`
-    (`unknown` where it gives none)."""
+    (`unknown` where it gives none). Fields forwarded once read the same again: `tasks`
+    and `crons` pass through, so the `moxi.ipc` server can read the ping's fields."""
     fields: dict = {}
     for key in ("session_id", "turn_id", "prompt_id", "agent_id", "cwd",
                 "transcript_path", "tool_name", "tool_use_id"):
@@ -370,12 +371,23 @@ def hook_fields(data: dict, *, source: str | None = None, event: str | None = No
              else "unknown"}
             for item in tasks if isinstance(item, dict)
         ]
+    elif isinstance(data.get("tasks"), list):
+        # Forwarded already (the `moxi.ipc` server reads the ping's fields again).
+        fields["tasks"] = [
+            {"id": item.get("id") if isinstance(item.get("id"), str) else None,
+             "type": item.get("type") if isinstance(item.get("type"), str)
+             else "unknown"}
+            for item in data["tasks"] if isinstance(item, dict)
+        ]
+        fields["task_types"] = tuple(item["type"] for item in fields["tasks"])
     crons = data.get("session_crons")
     if isinstance(crons, list):
         fields["crons"] = sum(
             1 for cron in crons
             if not (isinstance(cron, dict) and cron.get("recurring") is True)
         )
+    elif isinstance(data.get("crons"), int) and not isinstance(data.get("crons"), bool):
+        fields["crons"] = data["crons"]
     return fields
 
 

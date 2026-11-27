@@ -1,0 +1,1084 @@
+"""`moxi-turns-claude-host`: its flags and refusals, its settings, and its runs against a
+stub `claude` (`fake_claude_stream.py`) that reads stream-json on stdin, writes the
+stream lines Claude Code writes and runs the hook commands of its `--settings`.
+
+The host's runs, turns and events are driven in this process (the harness and its
+endpoint, the hooks reaching it through the real ping); its life as a process (the
+lifeline, its signals and exit codes, a SIGKILL) runs it as one."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+import fake_claude_stream
+from conftest import end_endpoint
+from moxi_turns import claude_host, codex_hooks, listeners
+from moxi_turns.claude_host import ClaudeHostHarness, StartError, UsageError, parse
+from moxi_turns.endpoint import Endpoint
+from moxi_turns.results import Ended, Lost, Refused, Started
+
+needs_endpoint = pytest.mark.skipif(sys.platform == "win32",
+                                    reason="moxi.ipc's named pipe server comes later")
+#: How long a test waits for a turn or a run's end, in seconds.
+WAIT_S = 30.0
+SID = "0b6a3c34-6f8e-4a8e-9a43-2f7f6f0c1a11"
+OTHER = "5d0f8e2c-1b7a-4c1e-8f3a-9e2d7c6b5a40"
+
+
+def _until(read, timeout: float = WAIT_S):
+    deadline = time.monotonic() + timeout
+    while True:
+        value = read()
+        if value or time.monotonic() > deadline:
+            return value
+        time.sleep(0.05)
+
+
+def _gone(pid: int) -> bool:
+    from moxi import proc as moxi_proc
+
+    found = moxi_proc.identity(pid)
+    return found is None or not moxi_proc.alive(found)
+
+
+# -- the flags -----------------------------------------------------------------------------
+
+def _plan(tmp_path, *rest, own=(), env=None):
+    return parse(["--cwd", str(tmp_path), "--session-id", SID, *own, "--", *rest],
+                 env=env or {})
+
+
+def test_a_new_session_runs_with_its_id_and_every_later_run_resumes_it(tmp_path):
+    plan = _plan(tmp_path, "--model", "opus", "--plugin-dir", "/opt/p")
+    assert plan.first_words == ["--session-id", SID]
+    assert plan.later_words == ["--resume", SID]
+    assert plan.passthrough == ["--model", "opus", "--plugin-dir", "/opt/p"]
+    assert plan.plugin_dirs == ["/opt/p"]
+    assert plan.settings is None
+
+
+def test_a_continued_session_resumes_itself_from_its_first_run(tmp_path):
+    for words in (["--resume", SID], [f"--resume={SID}"], ["-r", SID]):
+        plan = _plan(tmp_path, *words, "--model", "opus")
+        assert plan.first_words == plan.later_words == ["--resume", SID]
+        assert plan.passthrough == ["--model", "opus"]
+
+
+def test_a_fork_names_its_new_id_and_the_session_it_forks(tmp_path):
+    plan = _plan(tmp_path, "--resume", OTHER, "--fork-session")
+    assert plan.first_words == ["--session-id", SID, "--resume", OTHER, "--fork-session"]
+    assert plan.later_words == ["--resume", SID]
+    assert plan.passthrough == []
+
+
+@pytest.mark.parametrize("words", [
+    ["-p"], ["--print"], ["--input-format", "text"], ["--input-format=text"],
+    ["--output-format", "json"], ["--session-id", SID], [f"--session-id={SID}"],
+    ["--bg"], ["--background"],
+    ["-c"], ["--continue"], ["--from-pr", "7"], ["--teleport"],
+    ["--resume"], ["--resume", "latest"], ["-r", "not-a-uuid"], ["--resume", OTHER],
+    ["--fork-session"],
+    ["--no-session-persistence"], ["-w"], ["--worktree"], ["--worktree=x"], ["--tmux"],
+    ["--bare"], ["--safe-mode"],
+    ["--settings", '{"disableAllHooks": true}'],
+    ["--settings", '{"allowManagedHooksOnly": true}'],
+    ["--settings", '{"env": {"CLAUDE_CODE_SIMPLE": "1"}}'],
+    ["--settings", '{"env": {"CLAUDE_CODE_SAFE_MODE": "yes"}}'],
+    ["--settings", '{"enabledPlugins": {"moxi-turns@moxi-turns": false}}'],
+    ["--settings", "[1, 2]"], ["--settings", "{not json"],
+    ["--settings", "/no/such/settings.json"],
+])
+def test_each_refused_word_or_setting_is_a_usage_error(tmp_path, words):
+    with pytest.raises(UsageError):
+        _plan(tmp_path, *words)
+
+
+@pytest.mark.parametrize("name", ["CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE"])
+def test_a_host_env_that_turns_hooks_off_is_refused(tmp_path, name):
+    with pytest.raises(UsageError, match=name):
+        _plan(tmp_path, env={name: "1"})
+    for off in ("", "0", "false", "False"):
+        _plan(tmp_path, env={name: off})
+
+
+def test_the_host_names_a_cwd_and_a_uuid(tmp_path):
+    with pytest.raises(UsageError):
+        parse(["--cwd", str(tmp_path / "none"), "--session-id", SID])
+    with pytest.raises(UsageError):
+        parse(["--cwd", str(tmp_path), "--session-id", "nope"])
+    with pytest.raises(UsageError):
+        parse(["--cwd", str(tmp_path)])
+
+
+def test_a_settings_file_passes_whole_and_the_last_one_wins(tmp_path):
+    first = tmp_path / "a.json"
+    first.write_text('{"model": "a"}')
+    plan = _plan(tmp_path, "--settings", str(first), "--settings", '{"model": "b"}')
+    assert plan.settings == {"model": "b"}
+    assert "--settings" not in plan.passthrough
+
+
+def test_main_exits_2_for_a_refused_word_before_anything_starts(tmp_path, capsys):
+    assert claude_host.main(["--cwd", str(tmp_path), "--session-id", SID, "--",
+                             "--bare"]) == 2
+    assert "--bare is refused" in capsys.readouterr().err
+
+
+# -- the checks ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("text", "version"), [
+    ("2.1.332 (Claude Code)", (2, 1, 332)), ("claude 3.0.0", (3, 0, 0)), ("", None),
+])
+def test_the_version_is_read_from_its_first_number(text, version):
+    assert claude_host.claude_version(text) == version
+
+
+@pytest.mark.parametrize(("printed", "ok"), [
+    ("2.1.332", True), ("2.2.0", True), ("2.1.331", False), ("garbled", False),
+])
+def test_a_claude_code_older_than_the_floor_cannot_start(tmp_path, monkeypatch, printed,
+                                                         ok):
+    fake_claude_stream.install(tmp_path / "bin")
+    plan = _plan(tmp_path)
+    plan.claude = str(tmp_path / "bin" / "claude")
+    env = {**os.environ, "FAKE_CLAUDE_VERSION": printed}
+    if ok:
+        claude_host.check_claude(plan, env)
+    else:
+        with pytest.raises(StartError, match="older than 2.1.332"):
+            claude_host.check_claude(plan, env)
+
+
+def test_a_missing_claude_cannot_start(tmp_path):
+    plan = _plan(tmp_path)
+    plan.claude = str(tmp_path / "no-claude")
+    with pytest.raises(StartError):
+        claude_host.check_claude(plan, dict(os.environ))
+
+
+def test_a_runner_without_the_guards_only_mode_cannot_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(claude_host, "runner_guards_only", lambda: False)
+    with pytest.raises(StartError, match="does not guard a run nobody attends"):
+        claude_host.guard_check(_plan(tmp_path))
+
+
+def test_the_host_adds_its_own_runner_unless_the_passthrough_loads_it(tmp_path,
+                                                                      monkeypatch,
+                                                                      claude_root):
+    from moxi_turns.claude_setup import claude_plugin_dirs
+
+    monkeypatch.setattr(claude_host, "runner_guards_only", lambda: True)
+    runner, gate = claude_plugin_dirs()
+    assert claude_host.guard_check(_plan(tmp_path)) == [
+        "--plugin-dir", str(runner), "--plugin-dir", str(gate)]
+    # A passthrough folder that holds no runner changes nothing.
+    other = tmp_path / "other"
+    other.mkdir()
+    assert claude_host.guard_check(_plan(tmp_path, "--plugin-dir", str(other)))[0] == \
+        "--plugin-dir"
+    # This turns' runner, named by the passthrough itself or by its parent: none added.
+    assert claude_host.guard_check(_plan(tmp_path, "--plugin-dir", str(runner))) == []
+
+
+def test_another_moxi_turns_runner_cannot_start(tmp_path, monkeypatch, claude_root):
+    monkeypatch.setattr(claude_host, "runner_guards_only", lambda: True)
+    stray = tmp_path / "stray" / "moxi-turns"
+    (stray / ".claude-plugin").mkdir(parents=True)
+    (stray / ".claude-plugin" / "plugin.json").write_text('{"name": "moxi-turns"}')
+    for plugin_dir in (stray, stray.parent):
+        with pytest.raises(StartError, match="another moxi-turns runner"):
+            claude_host.guard_check(_plan(tmp_path, "--plugin-dir", str(plugin_dir)))
+
+
+def test_the_rate_limit_windows_map_to_usage_entries():
+    assert claude_host.rate_limits({"unifiedWindows": {
+        "seven_day": {"utilization": 0.86, "resetsAt": 1795842000},
+        "five_hour": {"resetsAt": 5}, "junk": 3}}) == [
+        {"kind": "seven_day", "resetsAt": 1795842000, "percentUsed": 86.0},
+        {"kind": "five_hour", "resetsAt": 5}]
+    assert claude_host.rate_limits(None) == []
+
+
+# -- the runs ------------------------------------------------------------------------------
+
+class Hosted:
+    """A host's harness and endpoint in this process, its runs against the stub."""
+
+    def __init__(self, records: Path, work: Path, harness: ClaudeHostHarness,
+                 endpoint: Endpoint, events: list, fatal: list):
+        self.records = records
+        self.work = work
+        self.harness = harness
+        self.endpoint = endpoint
+        self.events = events
+        self.fatal = fatal
+
+    def deliver(self, text: str, **kwargs):
+        return self.endpoint.deliver(text, **kwargs)
+
+    def ended(self, handed, timeout: float = WAIT_S):
+        value = self.endpoint.wait(handed.id, "ended", timeout)
+        assert value is not None, f"delivery {handed.id} did not end"
+        return value
+
+    def lines(self, name: str) -> list[dict]:
+        path = self.records / name
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line]
+
+    def hooks(self, event: str | None = None) -> list[dict]:
+        return [h for h in self.lines("hooks.jsonl") if event is None or h["event"] == event]
+
+    def runs(self) -> list[dict]:
+        return self.lines("runs.jsonl")
+
+    def written(self) -> list[dict]:
+        return self.lines("stdin.jsonl")
+
+    def named(self, name: str) -> list:
+        return [e for e in list(self.events) if e.event == name]
+
+    def run_ended(self, number: int = 1, timeout: float = WAIT_S) -> bool:
+        def done():
+            run = self.harness._ending
+            return (self.harness._run is None and run is not None
+                    and run.number >= number and run.exited.is_set())
+        return bool(_until(done, timeout))
+
+
+def _registry(events: list, *, after_tool: bool = False):
+    def answer(event):
+        events.append(event)
+        if event.event in listeners.CONTEXT_EVENTS:
+            return f"context at {event.event}"
+        if event.event == listeners.AFTER_TOOL:
+            return "after the call"
+        return None
+
+    rows = [listeners.Listener("rec", frozenset(e for e in listeners.EVENTS
+                                                if after_tool or e != listeners.AFTER_TOOL),
+                               "rec.module:answer", _fn=answer)]
+    return listeners.Registry(tuple(rows), order=("rec",))
+
+
+@pytest.fixture
+def host(short_runtime, tmp_path, monkeypatch):
+    """`host(*passthrough, after_tool=False, hold_s=…)` starts a hosted session."""
+    from moxi.paths import script
+
+    records = tmp_path / "records"
+    records.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    bin_dir = tmp_path / "bin"
+    fake_claude_stream.install(bin_dir)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_STREAM_DIR", str(records))
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.332")
+    made = []
+
+    def start(*rest, after_tool=False, hold_s=claude_host.HOLD_S, session_id=SID,
+              env=None, **kwargs):
+        for name, value in (env or {}).items():
+            monkeypatch.setenv(name, value)
+        plan = parse(["--cwd", str(work), "--session-id", session_id, "--", *rest])
+        events: list = []
+        fatal: list = []
+        harness = ClaudeHostHarness(plan, ping=script("moxi-turns-ping"), hold_s=hold_s,
+                                    tick_s=0.1, out=open(os.devnull, "wb"),
+                                    on_fatal=fatal.append, **kwargs)
+        endpoint = Endpoint(harness, registry=_registry(events, after_tool=after_tool),
+                            session_id=session_id, env=harness.env).open()
+        harness.start()
+        hosted = Hosted(records, work, harness, endpoint, events, fatal)
+        made.append(hosted)
+        return hosted
+
+    yield start
+    for hosted in made:
+        end_endpoint(hosted.endpoint)
+        run = hosted.harness._ending
+        if run is not None and run.proc is not None:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                run.proc.wait(timeout=WAIT_S)
+    children = records_children(tmp_path / "records")
+    for pid in children:
+        if not _gone(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+def records_children(records: Path) -> list[int]:
+    path = records / "children.json"
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text())
+    return [data["child"], data["grandchild"]]
+
+
+@needs_endpoint
+def test_a_new_session_runs_its_first_turn_with_the_text_on_stdin(host):
+    hosted = host("--model", "opus")
+    text = "--looks-like-a-flag but is the turn's text"
+    handed = hosted.deliver(text)
+    ended = hosted.ended(handed)
+    assert isinstance(ended, Ended) and ended.outcome == "answer"
+    run = hosted.runs()[0]
+    argv = run["argv"]
+    assert argv[:7] == ["-p", "--input-format", "stream-json", "--output-format",
+                        "stream-json", "--verbose", "--replay-user-messages"]
+    assert argv[7:9] == ["--session-id", SID]
+    assert argv[argv.index("--settings") + 1] == str(hosted.harness.settings_path)
+    assert argv[-2:] == ["--model", "opus"]
+    assert text not in argv and run["cwd"] == str(hosted.work.resolve())
+    message = hosted.written()[0]
+    assert message["message"] == {"role": "user", "content": text}
+    assert message["priority"] == "later" and message["session_id"] == ""
+    assert message["parent_tool_use_id"] is None and uuid.UUID(message["uuid"])
+
+
+@needs_endpoint
+def test_load_and_ready_come_once_with_the_first_runs_source_and_its_context(host):
+    hosted = host(hold_s=0.2)
+    hosted.ended(hosted.deliver("one"))
+    assert hosted.run_ended(1)
+    hosted.ended(hosted.deliver("two"))
+    assert [run["argv"][7:9] for run in hosted.runs()] == [
+        ["--session-id", SID], ["--resume", SID]]
+    starts = hosted.hooks("SessionStart")
+    assert [h["input"]["source"] for h in starts] == ["startup", "resume"]
+    assert json.loads(starts[0]["stdout"])["hookSpecificOutput"]["additionalContext"] == \
+        "context at start"
+    assert starts[1]["stdout"] == ""
+    assert len(hosted.named("load")) == 1
+    assert [e.source for e in hosted.named("ready")] == ["startup"]
+
+
+@needs_endpoint
+def test_a_continued_session_loads_with_resume(host):
+    hosted = host("--resume", SID)
+    hosted.ended(hosted.deliver("brief"))
+    assert hosted.runs()[0]["argv"][7:9] == ["--resume", SID]
+    assert [e.source for e in hosted.named("ready")] == ["resume"]
+    assert len(hosted.named("load")) == 1
+
+
+@needs_endpoint
+def test_a_fork_forks_on_its_first_run_and_resumes_its_own_id_after(host):
+    hosted = host("--resume", OTHER, "--fork-session", hold_s=0.2)
+    hosted.ended(hosted.deliver("brief"))
+    assert hosted.run_ended(1)
+    hosted.ended(hosted.deliver("mail"))
+    assert [run["argv"][7:9 if i else 12] for i, run in enumerate(hosted.runs())] == [
+        ["--session-id", SID, "--resume", OTHER, "--fork-session"], ["--resume", SID]]
+
+
+@needs_endpoint
+def test_a_compaction_raises_ready_compact_with_its_context(host):
+    hosted = host()
+    hosted.ended(hosted.deliver("work [[compact]]"))
+    assert [e.source for e in hosted.named("ready")] == ["startup", "compact"]
+    compact = hosted.hooks("SessionStart")[-1]
+    assert json.loads(compact["stdout"])["hookSpecificOutput"]["additionalContext"] == \
+        "context at start"
+
+
+@needs_endpoint
+def test_a_prompt_per_main_loop_turn_and_none_for_a_subagents(host):
+    hosted = host()
+    handed = hosted.deliver("hello [[subprompt]]", by="comms")
+    hosted.ended(handed)
+    prompts = hosted.named("prompt")
+    assert len(prompts) == 1
+    assert prompts[0].delivery_by == "comms" and prompts[0].opens is True
+    first, sub = hosted.hooks("UserPromptSubmit")
+    assert json.loads(first["stdout"])["hookSpecificOutput"]["additionalContext"] == \
+        "context at prompt"
+    assert sub["input"]["agent_id"] == "agent-1" and sub["stdout"] == ""
+
+
+@needs_endpoint
+def test_after_tool_names_the_agent_and_answers_its_text(host):
+    hosted = host(after_tool=True)
+    settings = json.loads(hosted.harness.settings_path.read_text())
+    assert sorted(settings["hooks"]) == ["PostToolUse", "SessionStart", "Stop",
+                                         "UserPromptSubmit"]
+    hosted.ended(hosted.deliver("[[tool Bash]] [[subtool Read]]"))
+    calls = hosted.named(listeners.AFTER_TOOL)
+    assert [(c.tool, c.agent_id, c.point) for c in calls] == [
+        ("Bash", None, "after"), ("Read", "agent-1", "after")]
+    assert calls[0].record_path.endswith(f"{SID}.jsonl")
+    posted = hosted.hooks("PostToolUse")
+    assert json.loads(posted[0]["stdout"])["hookSpecificOutput"]["additionalContext"] == \
+        "after the call"
+
+
+@needs_endpoint
+def test_no_post_tool_hook_without_an_after_tool_row(host):
+    hosted = host()
+    settings = json.loads(hosted.harness.settings_path.read_text())
+    assert sorted(settings["hooks"]) == ["SessionStart", "Stop", "UserPromptSubmit"]
+    for groups in settings["hooks"].values():
+        command = groups[0]["hooks"][0]["command"]
+        assert '"--hooks"' in command and groups[0]["hooks"][0]["timeout"] > 5
+
+
+@needs_endpoint
+def test_a_passthrough_settings_file_is_merged_and_left_unchanged(host, tmp_path):
+    given = tmp_path / "mine.json"
+    text = json.dumps({"model": "opus", "hooks": {"Stop": [
+        {"hooks": [{"type": "command", "command": "true"}]}]}})
+    given.write_text(text)
+    hosted = host("--settings", str(given))
+    hosted.ended(hosted.deliver("one"))
+    settings = json.loads(hosted.harness.settings_path.read_text())
+    assert settings["model"] == "opus"
+    assert settings["hooks"]["Stop"][0]["hooks"][0]["command"] == "true"
+    assert '"Stop"' in settings["hooks"]["Stop"][1]["hooks"][0]["command"]
+    assert given.read_text() == text
+    assert hosted.runs()[0]["argv"].count("--settings") == 1
+
+
+@needs_endpoint
+def test_a_stop_block_keeps_the_same_run_and_turn(host):
+    hosted = host()
+    from moxi_turns.client import Session
+
+    session = Session(hosted.endpoint.address, hosted.endpoint.session(),
+                      endpoint_dir=hosted.endpoint.dir)
+    asked = []
+
+    def handler(facts):
+        asked.append(facts)
+        return "reply first" if len(asked) == 1 else None
+
+    hold = session.handle_stops(handler)
+    try:
+        ended = hosted.ended(hosted.deliver("one"))
+    finally:
+        hold.close()
+        session.close()
+    assert ended.outcome == "answer"
+    stops = hosted.hooks("Stop")
+    assert [s["input"]["stop_hook_active"] for s in stops] == [False, True]
+    assert json.loads(stops[0]["stdout"])["decision"] == "block"
+    assert len(hosted.runs()) == 1 and len(hosted.named("turn")) == 1
+
+
+@needs_endpoint
+def test_turn_outcomes_by_result_by_stop_and_by_a_run_that_dies(host):
+    hosted = host(hold_s=0.2)
+    assert hosted.ended(hosted.deliver("[[error]]")).outcome == "error"
+    # No result: the Stop ends the turn as an answer once the wait passes.
+    started = time.monotonic()
+    assert hosted.ended(hosted.deliver("[[noresult]]")).outcome == "answer"
+    assert time.monotonic() - started >= claude_host.RESULT_WAIT_S
+    # A run that exits mid-turn, with no Stop and no result.
+    assert hosted.ended(hosted.deliver("[[exit 3]]")).outcome == "error"
+    assert [e.outcome for e in hosted.named("turn")] == ["error", "answer", "error"]
+
+
+@needs_endpoint
+def test_a_late_result_is_matched_to_its_ended_turn(host, caplog):
+    hosted = host()
+    caplog.set_level("INFO", logger="moxi.turns.claude.host")
+    # A subagent holds the run, so the result comes to a run still alive.
+    handed = hosted.deliver("[[bg subagent a1 0]] [[resultlate 3]]")
+    assert hosted.ended(handed).outcome == "answer"
+    assert _until(lambda: "came after its end" in caplog.text, 10)
+    assert hosted.ended(hosted.deliver("two")).outcome == "answer"
+    assert len(hosted.named("turn")) == 2 and len(hosted.runs()) == 1
+
+
+@needs_endpoint
+def test_a_stopped_host_aborts_the_turn_in_flight(host):
+    hosted = host()
+    handed = hosted.deliver("[[hang]]")
+    assert isinstance(hosted.endpoint.wait(handed.id, "started", WAIT_S), Started)
+    hosted.harness.end_run("the test ends it", aborted=True)
+    assert hosted.ended(handed).outcome == "aborted"
+    assert hosted.run_ended(1)
+
+
+@needs_endpoint
+def test_the_usage_event_carries_the_mapped_windows_and_the_results_usage(host):
+    hosted = host(hold_s=0.2)
+    hosted.ended(hosted.deliver("one"))
+    assert hosted.run_ended(1)
+    usage = _until(lambda: hosted.named("usage"), 10)
+    assert usage[0].usage["rateLimits"] == [
+        {"kind": "seven_day", "resetsAt": 1795842000, "percentUsed": 50.0}]
+    assert usage[0].usage["usage"] == {"input_tokens": 10, "output_tokens": 5}
+    assert usage[0].usage["modelUsage"] == {"claude-stub": {"inputTokens": 10}}
+
+
+@needs_endpoint
+def test_the_host_is_found_by_its_own_pid(host):
+    from moxi_turns import client
+
+    hosted = host()
+    found = client.find(pid=os.getpid())
+    try:
+        assert found is not None and found.harness == "claude"
+        assert found.session_id == SID
+    finally:
+        if found is not None:
+            found.close()
+
+
+@needs_endpoint
+def test_a_run_whose_hooks_are_off_ends_and_the_host_fails(host):
+    hosted = host(env={"FAKE_STREAM_NO_HOOKS": "1"})
+    ended = hosted.ended(hosted.deliver("one"))
+    assert isinstance(ended, Ended) and ended.outcome == "error"
+    assert _until(lambda: hosted.fatal) == [claude_host.HOOKS_OFF_LINE]
+    assert hosted.harness.fatal == claude_host.HOOKS_OFF_LINE
+    assert hosted.run_ended(1)
+    # Nothing more runs: a later delivery is refused.
+    assert isinstance(hosted.ended(hosted.deliver("two")), Refused)
+    assert len(hosted.runs()) == 1
+
+
+@needs_endpoint
+def test_a_claude_code_that_reports_no_lifecycle_fails_the_host(host):
+    hosted = host(env={"FAKE_STREAM_NO_LIFECYCLE": "1"})
+    assert hosted.ended(hosted.deliver("one")).outcome == "error"
+    assert _until(lambda: hosted.fatal) == [claude_host.NO_LIFECYCLE_LINE]
+    assert hosted.run_ended(1)
+
+
+# -- Q1 (d): one live run takes the mail -----------------------------------------------------
+
+@needs_endpoint
+def test_mail_after_the_answer_goes_into_the_run_a_subagent_holds(host):
+    hosted = host()
+    first = hosted.ended(hosted.deliver("[[bg subagent a1 0]]"))
+    assert first.outcome == "answer"
+    agents = hosted.harness.agents()
+    assert [(a.id, a.kind) for a in agents.entries] == [("a1", "subagent")]
+    assert agents.complete
+    mail = hosted.ended(hosted.deliver("mail-one", only_if_idle=True))
+    assert mail.outcome == "answer"
+    assert len(hosted.runs()) == 1
+    assert [m["priority"] for m in hosted.written() if m["type"] == "user"] == [
+        "later", "later"]
+
+
+@needs_endpoint
+def test_a_report_turn_is_raised_with_no_delivery_and_the_run_ends_when_the_list_empties(
+        host):
+    hosted = host()
+    hosted.ended(hosted.deliver("[[bg subagent a1 1.5]]"))
+    turns = _until(lambda: len(hosted.named("turn")) >= 2 and hosted.named("turn"))
+    assert [t.outcome for t in turns] == ["answer", "answer"]
+    report = [p for p in hosted.named("prompt") if p.text.startswith("<task-notification")]
+    assert report and report[0].delivery_by is None
+    assert hosted.run_ended(1)
+
+
+@needs_endpoint
+def test_shells_are_stopped_at_the_turns_end_and_a_monitor_holds_the_run(host):
+    hosted = host()
+    hosted.ended(hosted.deliver("[[bg shell b1 0]] [[bg monitor m1 0]]"))
+    stops = _until(lambda: [m for m in hosted.written()
+                            if m.get("type") == "control_request"])
+    assert stops[0]["request"] == {"subtype": "stop_task", "task_id": "b1"}
+    # Claude Code answers the stopped shell with a turn of its own; the monitor holds.
+    assert _until(lambda: len(hosted.named("turn")) >= 2)
+    time.sleep(0.5)
+    assert hosted.harness._run is not None and hosted.harness._run.is_live
+    assert [a.id for a in hosted.harness.agents().entries] == ["m1"]
+
+
+@needs_endpoint
+def test_the_run_ends_an_hour_after_its_last_turn_whatever_it_holds(host):
+    hosted = host(hold_s=1.0)
+    hosted.ended(hosted.deliver("[[bg subagent a1 0]]"))
+    assert hosted.harness._run is not None
+    assert hosted.run_ended(1, timeout=10)
+    assert hosted.harness.agents().entries == ()
+
+
+@needs_endpoint
+def test_a_steer_joins_the_open_turn_and_its_result_names_both(host):
+    hosted = host()
+    handed = hosted.deliver("[[sleep 1.5]]")
+    assert isinstance(hosted.endpoint.wait(handed.id, "started", WAIT_S), Started)
+    steer = hosted.endpoint.steer("also this")
+    assert isinstance(hosted.endpoint.wait(steer.id, "started", WAIT_S), Started)
+    ended = hosted.ended(handed)
+    assert ended.outcome == "answer"
+    assert hosted.ended(steer).outcome == "answer"
+    written = [m for m in hosted.written() if m["type"] == "user"]
+    assert [m["priority"] for m in written] == ["later", "next"]
+    assert len(hosted.named("turn")) == 1
+    prompts = hosted.named("prompt")
+    assert [p.opens for p in prompts] == [True, False]
+
+
+@needs_endpoint
+def test_a_steer_its_turn_never_took_in_opens_a_turn_of_its_own(host):
+    hosted = host()
+    handed = hosted.deliver("[[tail 2]]")
+    assert isinstance(hosted.endpoint.wait(handed.id, "started", WAIT_S), Started)
+    time.sleep(0.5)
+    steer = hosted.endpoint.steer("too late")
+    assert hosted.ended(handed).outcome == "answer"
+    assert hosted.ended(steer).outcome == "answer"
+    assert len(hosted.named("turn")) == 2
+    # The held steer was written once: its turn took the text Claude Code held.
+    assert len([m for m in hosted.written() if m["type"] == "user"]) == 2
+
+
+@needs_endpoint
+def test_an_only_if_idle_delivery_a_report_turn_overtakes_is_withdrawn(host, monkeypatch):
+    hosted = host()
+    hosted.ended(hosted.deliver("[[bg subagent a1 1]]"))
+    # The report is due: write the only-if-idle mail just as the report turn opens.
+    real = hosted.harness._on_init
+    seen = threading.Event()
+
+    def on_init(run):
+        real(run)
+        seen.set()
+
+    monkeypatch.setattr(hosted.harness, "_on_init", on_init)
+    assert seen.wait(WAIT_S)
+    handed = hosted.deliver("only if idle", only_if_idle=True)
+    value = hosted.ended(handed)
+    assert isinstance(value, (Refused, Ended))
+
+
+@needs_endpoint
+def test_a_delivery_a_run_ended_before_taking_in_goes_to_the_next_run(host):
+    hosted = host(hold_s=0.2)
+    hosted.ended(hosted.deliver("[[bg subagent a1 0]]"))
+    run = hosted.harness._run
+    # The run exits on its own while the next delivery waits in its queue.
+    handed = hosted.deliver("[[sleep 0]]")
+    os.kill(run.proc.pid, signal.SIGKILL)
+    ended = hosted.ended(handed)
+    assert isinstance(ended, Ended)
+    resumed = [r["argv"][7:9] for r in hosted.runs()]
+    assert resumed[0] == ["--session-id", SID]
+    if len(resumed) > 1:
+        assert resumed[1] == ["--resume", SID]
+
+
+@needs_endpoint
+def test_a_child_in_a_session_of_its_own_ends_with_the_run(host):
+    hosted = host()
+    hosted.ended(hosted.deliver("[[child]] [[sleep 0.5]]"))
+    pids = _until(lambda: records_children(hosted.records))
+    assert all(not _gone(pid) for pid in pids)
+    hosted.harness.end_run("the test ends it")
+    assert _until(lambda: all(_gone(pid) for pid in pids), 15)
+
+
+# -- the stream, line by line (every system) -------------------------------------------------
+
+class _Calls:
+    """An endpoint that records what the harness tells it."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+
+    def is_waiting(self, delivery_id):
+        return True
+
+    def entering(self, delivery_id):
+        return None
+
+    def __getattr__(self, name):
+        def record(*args, **kwargs):
+            self.calls.append((name, *args))
+        return record
+
+    def named(self, name):
+        return [call[1:] for call in self.calls if call[0] == name]
+
+
+class _Proc:
+    pid = 1
+
+    def poll(self):
+        return None
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def stream(tmp_path):
+    """A harness with one fake live run, its stream fed by hand: `(harness, run, ep,
+    written, clock)`."""
+    clock = _Clock()
+    harness = ClaudeHostHarness(_plan(tmp_path), clock=clock, hold_s=3600.0)
+    ep = _Calls()
+    harness.endpoint = ep
+    run = claude_host._Run(1)
+    run.proc = _Proc()
+    # A run under way: its SessionStart called and a lifecycle line seen.
+    run.session_started = True
+    run.lifecycle_seen = True
+    written: list[dict] = []
+    run.write = written.append
+    harness._run = run
+    return harness, run, ep, written, clock
+
+
+def _write(harness, run, delivery_id, *, kind="deliver", only_if_idle=False):
+    msg = claude_host._Msg(str(uuid.uuid4()), delivery_id, kind, f"text of {delivery_id}",
+                           only_if_idle=only_if_idle, run=run)
+    harness._msgs[msg.uuid] = msg
+    return msg
+
+
+def _life(msg, state="started"):
+    return {"type": "command_lifecycle", "command_uuid": msg.uuid, "state": state}
+
+
+INIT = {"type": "system", "subtype": "init"}
+
+
+def _result(*msgs, ok=True):
+    line = {"type": "result", "subtype": "success" if ok else "error_during_execution",
+            "is_error": not ok, "result": "done"}
+    if msgs:
+        line["user_message_uuids"] = [m.uuid for m in msgs]
+    else:
+        line["origin"] = {"kind": "task-notification"}
+    return line
+
+
+def test_a_turn_is_tied_to_the_delivery_whose_start_came_before_its_init(stream):
+    harness, run, ep, written, clock = stream
+    msg = _write(harness, run, "d1")
+    for line in (_life(msg, "queued"), _life(msg), INIT, _result(msg)):
+        harness._on_line(run, line)
+    assert ep.named("turn_started") == [("r1t1", "d1")]
+    assert ep.calls[-1][0] == "turn_ended" or ep.named("turn_ended")
+    assert ep.named("turn_ended")[0][:2] == ("r1t1", "answer")
+
+
+def test_a_turn_with_no_start_before_its_init_is_claude_codes_own(stream):
+    harness, run, ep, written, clock = stream
+    harness._tasks = {"a1": "subagent"}
+    for line in (INIT, _result()):
+        harness._on_line(run, line)
+    assert ep.named("turn_started") == [("r1t1", None)]
+    assert ep.named("turn_ended")[0][:2] == ("r1t1", "answer")
+
+
+def test_a_result_names_its_turn_by_uuid_not_by_order(stream):
+    harness, run, ep, written, clock = stream
+    harness._tasks = {"a1": "subagent"}
+    mail = _write(harness, run, "mail")
+    # Claude Code's own report turn opens, the mail waits behind it (written later).
+    harness._on_line(run, INIT)
+    harness._on_line(run, _life(mail))
+    # The mail's start ends the report turn whose result has not come; the mail opens
+    # the next one.
+    harness._on_line(run, INIT)
+    harness._on_line(run, _result())                  # the report's, late
+    assert [c[1:3] for c in ep.calls if c[0] == "turn_ended"] == [("r1t1", "answer")]
+    harness._on_line(run, _result(mail, ok=False))
+    assert ep.named("turn_started") == [("r1t1", None), ("r1t2", "mail")]
+    assert [c[1:3] for c in ep.calls if c[0] == "turn_ended"] == [
+        ("r1t1", "answer"), ("r1t2", "error")]
+
+
+def test_a_report_joining_a_mail_turn_adds_no_turn(stream):
+    harness, run, ep, written, clock = stream
+    harness._tasks = {"a1": "subagent"}
+    mail = _write(harness, run, "mail")
+    harness._on_line(run, _life(mail))
+    harness._on_line(run, INIT)
+    harness._on_line(run, {"type": "system", "subtype": "background_tasks_changed",
+                           "tasks": []})
+    harness._on_line(run, _result(mail))
+    assert ep.named("turn_started") == [("r1t1", "mail")]
+    assert len(ep.named("turn_ended")) == 1
+    # The report joined the open turn: nothing more is owed, and the run ends.
+    assert harness._report_by is None and harness._run is None
+
+
+def test_a_subagent_that_drops_from_the_list_holds_the_run_for_its_report(stream):
+    harness, run, ep, written, clock = stream
+    harness._tasks = {"a1": "subagent"}
+    harness._on_line(run, {"type": "system", "subtype": "background_tasks_changed",
+                           "tasks": []})
+    assert harness._run is run and harness._report_by == clock.now + \
+        claude_host.REPORT_WAIT_S
+    harness._on_line(run, INIT)
+    assert harness._report_by is None
+    harness._on_line(run, _result())
+    assert harness._run is None and run.ended_by_host
+
+
+def test_an_only_if_idle_delivery_a_turn_overtakes_is_withdrawn(stream):
+    harness, run, ep, written, clock = stream
+    harness._tasks = {"a1": "subagent"}
+    msg = _write(harness, run, "idle-only", only_if_idle=True)
+    harness._on_line(run, INIT)                  # a report turn opens first
+    assert written == [{"type": "control_request", "request_id": "host-1", "request": {
+        "subtype": "cancel_async_message", "message_uuid": msg.uuid}}]
+    harness._on_line(run, {"type": "control_response", "response": {
+        "subtype": "success", "request_id": "host-1",
+        "response": {"cancelled": True, "message_uuid": msg.uuid}}})
+    assert ep.named("on_refused") == [("idle-only", "busy-turn")]
+    assert msg.uuid not in harness._msgs
+
+
+def test_an_only_if_idle_delivery_withdrawn_too_late_runs_as_written(stream):
+    harness, run, ep, written, clock = stream
+    harness._tasks = {"a1": "subagent"}
+    msg = _write(harness, run, "idle-only", only_if_idle=True)
+    harness._on_line(run, INIT)
+    harness._on_line(run, {"type": "control_response", "response": {
+        "subtype": "success", "request_id": "host-1",
+        "response": {"cancelled": False, "message_uuid": msg.uuid}}})
+    assert ep.named("on_refused") == []
+    harness._on_line(run, _result())
+    harness._on_line(run, _life(msg))
+    harness._on_line(run, INIT)
+    assert ep.named("turn_started")[-1] == ("r1t2", "idle-only")
+
+
+def test_a_steer_that_starts_in_its_turn_is_confirmed(stream):
+    harness, run, ep, written, clock = stream
+    mail = _write(harness, run, "mail")
+    harness._on_line(run, _life(mail))
+    harness._on_line(run, INIT)
+    harness.append(claude_host.Delivery("s1", "steer text", "steer"))
+    steer = next(m for m in harness._msgs.values() if m.delivery_id == "s1")
+    assert written[-1]["priority"] == "next" and written[-1]["uuid"] == steer.uuid
+    harness._on_line(run, _life(steer))
+    assert ep.named("on_steered") == [("s1",)]
+    harness._on_line(run, _result(mail, steer))
+    assert len(ep.named("turn_ended")) == 1 and ep.named("on_steer_held") == []
+
+
+def test_a_steer_its_turn_ended_without_is_held_and_ties_the_next_turn(stream):
+    harness, run, ep, written, clock = stream
+    harness._tasks = {"a1": "subagent"}
+    mail = _write(harness, run, "mail")
+    harness._on_line(run, _life(mail))
+    harness._on_line(run, INIT)
+    harness.append(claude_host.Delivery("s1", "late steer", "steer"))
+    steer = next(m for m in harness._msgs.values() if m.delivery_id == "s1")
+    harness._on_line(run, _result(mail))
+    assert ep.named("on_steer_held") == [("s1",)]
+    # The endpoint hands the held steer to submit: nothing more is written.
+    count = len(written)
+    harness.submit(claude_host.Delivery("s1", "late steer", "steer"))
+    assert len(written) == count
+    harness._on_line(run, _life(steer))
+    harness._on_line(run, INIT)
+    assert ep.named("turn_started")[-1] == ("r1t2", "s1")
+
+
+def test_a_held_steer_another_turn_takes_in_needs_no_turn_of_its_own(stream):
+    harness, run, ep, written, clock = stream
+    harness._tasks = {"a1": "subagent"}
+    mail = _write(harness, run, "mail")
+    harness._on_line(run, _life(mail))
+    harness._on_line(run, INIT)
+    harness.append(claude_host.Delivery("s1", "late steer", "steer"))
+    steer = next(m for m in harness._msgs.values() if m.delivery_id == "s1")
+    harness._on_line(run, _result(mail))
+    harness._on_line(run, INIT)                  # a report turn
+    harness._on_line(run, _life(steer))          # takes the held steer in
+    assert ep.named("on_steer_carried") == [("s1",)]
+
+
+def test_shells_are_stopped_at_each_turns_end(stream):
+    harness, run, ep, written, clock = stream
+    mail = _write(harness, run, "mail")
+    harness._on_line(run, _life(mail))
+    harness._on_line(run, INIT)
+    harness.stop_facts({"tasks": [{"id": "b1", "type": "shell"},
+                                  {"id": "m1", "type": "monitor"}]})
+    harness._on_line(run, _result(mail))
+    assert written[-1]["request"] == {"subtype": "stop_task", "task_id": "b1"}
+    # The monitor holds the run.
+    assert harness._run is run and not run.ended_by_host
+
+
+def test_the_run_ends_an_hour_after_the_last_turn_whatever_it_holds(stream):
+    harness, run, ep, written, clock = stream
+    harness._tasks = {"a1": "subagent"}
+    harness._last_end = clock.now
+    assert harness._holds(run) == "background work runs"
+    clock.now += 3599
+    assert harness._holds(run) is not None
+    clock.now += 1
+    assert harness._holds(run) is None
+
+
+def test_a_message_waiting_in_the_queue_holds_the_run(stream):
+    harness, run, ep, written, clock = stream
+    _write(harness, run, "mail")
+    assert harness._holds(run) == "a message waits"
+
+
+def test_a_run_that_exits_before_taking_a_delivery_in_hands_it_to_the_next(stream,
+                                                                          monkeypatch):
+    harness, run, ep, written, clock = stream
+    msg = _write(harness, run, "mail")
+    carried = []
+    monkeypatch.setattr(harness, "_write_in_a_run", carried.append)
+    harness._on_exit(run, 0)
+    assert _until(lambda: carried, 5)
+    assert carried[0].delivery_id == "mail" and carried[0].uuid == msg.uuid
+    assert ep.named("lost") == []
+
+
+def test_a_run_that_ends_with_the_host_loses_what_it_never_took(stream):
+    harness, run, ep, written, clock = stream
+    _write(harness, run, "mail")
+    harness._closing.set()
+    harness._on_exit(run, -15)
+    assert ep.named("lost") == [("mail", "gone: the run ended before it")]
+
+
+def test_a_steer_a_run_ended_before_taking_in_is_held(stream, monkeypatch):
+    harness, run, ep, written, clock = stream
+    _write(harness, run, "s1", kind="steer")
+    harness._on_exit(run, 0)
+    assert _until(lambda: ep.named("on_steer_held"), 5) == [("s1",)]
+
+
+# -- the host as a process -------------------------------------------------------------------
+
+#: Runs the host with its guard check passed: this branch's runner may predate the
+#: guards-only mode, which the check would refuse.
+_HOST = ("import sys\n"
+         "from moxi_turns import claude_host\n"
+         "claude_host.runner_guards_only = lambda: True\n"
+         "sys.exit(claude_host.main(sys.argv[1:]))\n")
+
+
+@pytest.fixture
+def proc_host(short_runtime, tmp_path, monkeypatch):
+    """`proc_host(lifeline="fd")` spawns the host as a process; returns it with `.out`,
+    the log path, and `.records`."""
+    from moxi import proc as moxi_proc
+
+    records = tmp_path / "records"
+    records.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    bin_dir = tmp_path / "bin"
+    fake_claude_stream.install(bin_dir)
+    env = dict(os.environ)
+    env.pop(moxi_proc.LIFELINE_ENV, None)
+    env.update({"PATH": f"{bin_dir}{os.pathsep}{env['PATH']}",
+                "FAKE_STREAM_DIR": str(records), "FAKE_CLAUDE_VERSION": "2.1.332"})
+    made = []
+
+    def spawn(*, lifeline="fd"):
+        out_path = tmp_path / f"host-{len(made)}.log"
+        with open(out_path, "wb") as out_fh:
+            proc = moxi_proc.spawn([sys.executable, "-c", _HOST, "--cwd", str(work),
+                                    "--session-id", SID], lifeline=lifeline, env=env,
+                                   stdout=out_fh, stderr=out_fh)
+        proc.out = out_path
+        proc.records = records
+        made.append(proc)
+        return proc
+
+    yield spawn
+    for proc in made:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    for pid in records_children(records):
+        if not _gone(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
+def _session(proc):
+    from moxi_turns import client
+
+    return _until(lambda: client.find(pid=proc.pid))
+
+
+def _run_tree(proc):
+    """Deliver a turn that leaves a process tree and a subagent holding the run; the
+    tree's pids and the run's `claude` pid."""
+    session = _session(proc)
+    assert session is not None, proc.out.read_text()
+    try:
+        delivery = session.deliver("[[child]] [[bg subagent a1 0]] [[sleep 0.3]]")
+        assert isinstance(delivery.wait_ended(WAIT_S), Ended), proc.out.read_text()
+    finally:
+        session.close()
+    pids = _until(lambda: records_children(proc.records))
+    runs = [json.loads(line) for line in
+            (proc.records / "runs.jsonl").read_text().splitlines()]
+    return [*pids, runs[0]["pid"]]
+
+
+def _exit_code(proc) -> int:
+    try:
+        return proc.wait(timeout=WAIT_S)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"the host did not end: {proc.out.read_text()}")
+
+
+@needs_endpoint
+def test_a_sigterm_ends_the_run_and_the_host_exits_0(proc_host):
+    host = proc_host()
+    pids = _run_tree(host)
+    assert all(not _gone(pid) for pid in pids)
+    host.send_signal(signal.SIGTERM)
+    assert _exit_code(host) == 0
+    assert _until(lambda: all(_gone(pid) for pid in pids), 15)
+    assert "the Claude host was stopped (SIGTERM)" in host.out.read_text()
+
+
+@needs_endpoint
+def test_a_closed_lifeline_ends_the_run_and_the_host_exits_0(proc_host):
+    host = proc_host()
+    pids = _run_tree(host)
+    host.lifeline.close()
+    assert _exit_code(host) == 0
+    assert _until(lambda: all(_gone(pid) for pid in pids), 15)
+    assert "its lifeline closed" in host.out.read_text()
+
+
+@needs_endpoint
+def test_a_sigkilled_hosts_run_and_its_children_end(proc_host):
+    host = proc_host()
+    pids = _run_tree(host)
+    host.kill()
+    host.wait(timeout=WAIT_S)
+    assert _until(lambda: all(_gone(pid) for pid in pids), 15)
+
+
+@needs_endpoint
+def test_the_host_exits_1_without_the_guards_only_runner(short_runtime, tmp_path,
+                                                         monkeypatch):
+    monkeypatch.setattr(claude_host, "runner_guards_only", lambda: False)
+    fake_claude_stream.install(tmp_path / "bin")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.332")
+    monkeypatch.setattr(signal, "signal", lambda *args: None)
+    assert claude_host.main(["--cwd", str(tmp_path), "--session-id", SID]) == 1

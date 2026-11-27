@@ -49,7 +49,8 @@ Stop's `background_tasks`; the stream's `background_tasks_changed` drops an id i
 longer lists and adds a new one as unknown. The run ends at a turn's end or a list
 change that leaves no subagent, monitor or unknown entry, while no turn is open and no
 message of the host's waits; or once no turn has run in it for an hour, whatever it
-holds. The end is decided under the lock `submit` takes, and a delivery after it starts
+holds. A subagent or monitor that drops from the list between turns reports with a turn
+of its own just after, so the run waits up to `REPORT_WAIT_S` for that turn. The end is decided under the lock `submit` takes, and a delivery after it starts
 the next run once the old run's `claude` has exited. Ending a run closes its lifeline:
 the core's watch ends `claude` and every descendant it has seen. A run that exits by
 itself, or whose stdin can't be written, with a message of the host's not yet started
@@ -127,6 +128,9 @@ RESULT_WAIT_S = 2.0
 HOLD_S = 3600.0
 #: How often the host looks at a held run's hour, in seconds.
 TICK_S = 5.0
+#: How long a run waits for the turn a finished subagent or monitor reports with, from
+#: the stream line that drops it from the list, in seconds.
+REPORT_WAIT_S = 10.0
 #: How long the host waits for a run's stdin to be opened, in seconds.
 OPEN_WAIT_S = 30.0
 #: How long `claude --version` may take, in seconds.
@@ -356,8 +360,8 @@ def runner_guards_only() -> bool:
         return False
 
 
-def _loads_runner(folder: Path) -> bool:
-    for candidate in (folder, *(child for child in _children(folder))):
+def _loads_runner(plugin_dir: Path) -> bool:
+    for candidate in (plugin_dir, *(child for child in _children(plugin_dir))):
         manifest = candidate / ".claude-plugin" / "plugin.json"
         try:
             data = json.loads(manifest.read_text(encoding="utf-8"))
@@ -368,9 +372,9 @@ def _loads_runner(folder: Path) -> bool:
     return False
 
 
-def _children(folder: Path):
+def _children(plugin_dir: Path):
     try:
-        return [child for child in folder.iterdir() if child.is_dir()]
+        return [child for child in plugin_dir.iterdir() if child.is_dir()]
     except OSError:
         return []
 
@@ -385,9 +389,9 @@ def guard_check(plan: Plan) -> list[str]:
 
     runner, gate = claude_plugin_dirs()
     loads = [Path(d) for d in plan.plugin_dirs if _loads_runner(Path(d))]
-    for folder in loads:
-        if folder.resolve() != Path(runner).resolve():
-            raise StartError(f"--plugin-dir {folder} loads another moxi-turns runner than "
+    for plugin_dir in loads:
+        if plugin_dir.resolve() != Path(runner).resolve():
+            raise StartError(f"--plugin-dir {plugin_dir} loads another moxi-turns runner than "
                              f"this turns' ({runner})")
     return [] if loads else ["--plugin-dir", str(runner), "--plugin-dir", str(gate)]
 
@@ -513,6 +517,7 @@ class ClaudeHostHarness(Harness):
         self.on_exit = on_exit
         self.fatal: str | None = None
         self.settings_path: Path | None = None
+        self._settings: dict = {}
         self.hook_server = None
         self._lock = threading.RLock()
         self._submit_lock = threading.RLock()
@@ -526,6 +531,8 @@ class ClaudeHostHarness(Harness):
         self._ended: deque[_Turn] = deque(maxlen=32)
         self._turns = 0
         self._tasks: dict[str, str] = {}
+        #: When a report a dropped subagent or monitor owes stops holding the run.
+        self._report_by: float | None = None
         self._last_end = clock()
         self._prompts: set[str] = set()
         self._context_tokens: int | None = None
@@ -570,14 +577,16 @@ class ClaudeHostHarness(Harness):
             before = merged.get(event)
             merged[event] = [*(before if isinstance(before, list) else []), *groups]
         settings["hooks"] = merged
+        self._settings = settings
         self.settings_path = Path(endpoint.dir) / SETTINGS_FILE
-        fd = os.open(self.settings_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(settings, fh, indent=1)
         self.hook_server = codex_hooks.IpcHookServer(self, hooks)
 
     def start(self) -> None:
-        """Serve the hooks and start the hour's ticker."""
+        """Write the runs' settings file in the endpoint's folder, which the endpoint
+        has made by now, serve the hooks and start the hour's ticker."""
+        fd = os.open(self.settings_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(self._settings, fh, indent=1)
         self.hook_server.start()
         self._ticker = threading.Thread(target=self._tick, daemon=True,
                                         name="turns-claude-host-hour")
@@ -619,7 +628,9 @@ class ClaudeHostHarness(Harness):
                         # A held steer Claude Code keeps in its queue: its turn ties it
                         # at its `started`, and nothing more is written.
                         return
-            msg = _Msg(str(uuid.uuid4()), delivery.id, delivery.kind, delivery.text,
+            # Whatever its kind, what `submit` writes opens a turn: a held steer here is
+            # a delivery of its own.
+            msg = _Msg(str(uuid.uuid4()), delivery.id, "deliver", delivery.text,
                        only_if_idle=delivery.only_if_idle)
             self._write_in_a_run(msg)
 
@@ -909,23 +920,35 @@ class ClaudeHostHarness(Harness):
                 # whatever its result says, and it opens the next one.
                 self._started.append(msg.uuid)
                 return
+            held = msg.turn == ""
             msg.turn = self._turn.id
             self._turn.uuids.add(msg.uuid)
             steered = msg.delivery_id
-        self.endpoint.on_steered(steered)
+        if held:
+            # A steer reported held that a turn of Claude Code's own took in: it needs
+            # no turn of its own.
+            self.endpoint.on_steer_carried(steered)
+        else:
+            self.endpoint.on_steered(steered)
 
     def _on_init(self, run: _Run) -> None:
         run.inits += 1
+        failed = None
         if run.inits == 1:
             with self._lock:
-                wrote = any(m.run is run for m in self._msgs.values())
-            if not run.session_started:
-                self._fail(run, HOOKS_OFF_LINE)
-                return
-            if wrote and not run.lifecycle_seen:
-                self._fail(run, NO_LIFECYCLE_LINE)
-                return
+                wrote = [m for m in self._msgs.values() if m.run is run]
+                if not run.session_started:
+                    failed = HOOKS_OFF_LINE
+                elif wrote and not run.lifecycle_seen:
+                    failed = NO_LIFECYCLE_LINE
+                if failed is not None:
+                    # The turn opening is the one the host wrote for: it reads error.
+                    for msg in wrote:
+                        if not msg.started:
+                            msg.started = True
+                            self._started.append(msg.uuid)
         with self._lock:
+            self._report_by = None
             before = self._turn
         if before is not None:
             # The last turn's result has not come: a new turn means it is over. Its
@@ -946,12 +969,15 @@ class ClaudeHostHarness(Harness):
                     turn.delivery_id = msg.delivery_id
             self._started = []
             self._turn = turn
-            for msg in self._msgs.values():
+            for msg in self._msgs.values() if failed is None else ():
                 if (msg.run is run and msg.only_if_idle and not msg.started
                         and not msg.withdrawing):
                     msg.withdrawing = True
                     withdraw.append(msg)
         self.endpoint.turn_started(turn.id, turn.delivery_id)
+        if failed is not None:
+            self._fail(run, failed)
+            return
         for msg in withdraw:
             log.info("only-if-idle delivery %s was overtaken by turn %s; withdrawing it",
                      msg.delivery_id, turn.id)
@@ -1026,8 +1052,14 @@ class ClaudeHostHarness(Harness):
             return
         listed = {t.get("task_id") for t in tasks if isinstance(t, dict)}
         with self._lock:
+            dropped = [tid for tid, kind in self._tasks.items()
+                       if tid not in listed and kind in HOLDING_KINDS]
             self._tasks = {tid: self._tasks.get(tid, "unknown")
                            for tid in listed if isinstance(tid, str)}
+            if dropped and self._turn is None:
+                # A subagent or monitor that ends reports with a turn of its own, which
+                # Claude Code opens just after this line: the run waits for it.
+                self._report_by = self.clock() + REPORT_WAIT_S
         self._maybe_end_run(run)
 
     def _on_control_response(self, response) -> None:
@@ -1056,6 +1088,8 @@ class ClaudeHostHarness(Harness):
             return "a message waits"
         if self.clock() - self._last_end >= self.hold_s:
             return None
+        if self._report_by is not None and self.clock() < self._report_by:
+            return "a report is due"
         if any(kind in HOLDING_KINDS for kind in self._tasks.values()):
             return "background work runs"
         return None
@@ -1073,11 +1107,16 @@ class ClaudeHostHarness(Harness):
         while not self._closing.wait(self.tick_s):
             with self._lock:
                 run = self._run
-                over = (run is not None and run.is_live
-                        and self.clock() - self._last_end >= self.hold_s
-                        and self._turn is None)
+                live = run is not None and run.is_live and self._turn is None
+                over = live and self.clock() - self._last_end >= self.hold_s
+                unreported = (live and self._report_by is not None
+                              and self.clock() >= self._report_by)
+                if unreported:
+                    self._report_by = None
             if over:
                 self.end_run(f"run {run.number} had no turn for an hour")
+            elif unreported:
+                self._maybe_end_run(run)
 
     def end_run(self, why: str, *, aborted: bool = False) -> None:
         """End the live run by closing its lifeline. A turn open in it reads `aborted`
@@ -1103,10 +1142,10 @@ class ClaudeHostHarness(Harness):
         log.error("run %s: %s", run.number, reason)
         self.fatal = reason
         with self._lock:
-            turn = self._turn if self._turn is not None else None
-        self.end_run(reason)
+            turn = self._turn
         if turn is not None:
             self._end_turn(run, turn, "error", None, has_result=False)
+        self.end_run(reason)
         if self.on_fatal is not None:
             self.on_fatal(reason)
 
@@ -1122,12 +1161,17 @@ class ClaudeHostHarness(Harness):
             if self._run is run:
                 self._run = None
             turn = self._turn
+            untaken = set(self._started)
             self._started = []
             self._tasks = {}
+            self._report_by = None
             for msg in list(self._msgs.values()):
-                if msg.run is run and not msg.started:
+                if msg.run is not run:
+                    continue
+                if not msg.started or msg.uuid in untaken:
+                    # Never started, or started with no turn opened for it.
                     carried.append(msg)
-                elif msg.run is run:
+                else:
                     del self._msgs[msg.uuid]
         if turn is not None:
             self._end_turn(run, turn, "aborted" if run.ended_by_host else "error", None,
@@ -1151,7 +1195,10 @@ class ClaudeHostHarness(Harness):
             with self._lock:
                 self._msgs.pop(msg.uuid, None)
             if msg.kind == "steer":
-                self.endpoint.on_steer_held(msg.delivery_id)
+                # One reported held already (`turn` "") waits for `submit`, which
+                # writes it again into the next run.
+                if msg.turn != "":
+                    self.endpoint.on_steer_held(msg.delivery_id)
                 continue
             if not self.endpoint.is_waiting(msg.delivery_id):
                 continue

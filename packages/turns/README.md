@@ -40,7 +40,11 @@ launches, in its caller or as a process of its own (the internal entry
 `moxi-turns-codex-host`, installed with the `codex` extra), which starts a thread, resumes
 one (`--resume THREAD_ID`) or forks one (`--fork THREAD_ID`: a new thread holding a copy
 of its conversation, live or not); OpenCode sessions run under a host that is
-experimental: no real run has confirmed it yet.
+experimental: no real run has confirmed it yet. A headless Claude Code session, one nobody
+sits in, runs under a host of its own too (the internal entry `moxi-turns-claude-host`,
+which comms' Claude wrapper execs): each delivered turn is one `claude -p` run on the
+session, its text written on the run's stdin, and mail that comes while a background
+subagent or monitor holds a run goes into that run as its next turn.
 
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
@@ -323,6 +327,9 @@ the other modules give them.
   TypeScript hook modules (`hooks/register.ts`) that Claude Code loads itself. They have
   been run against Claude Code 2.1.296; `moxi doctor turns` says `ok` for that version
   and warns on any other.
+- Headless Claude Code sessions (`moxi-turns-claude-host`) need Claude Code 2.1.332 or
+  later, the first that reports each message's turn (`command_lifecycle`), and a turns
+  whose Claude runner guards a run nobody attends; the host refuses to start otherwise.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
   older Codex is refused with one line naming that version.
 - OpenCode sessions (experimental) need `opencode` on PATH or in `~/.opencode/bin`.
