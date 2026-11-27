@@ -278,6 +278,10 @@ class Binding:
     replay_hwm: str = "0"     # the record's high-water mark when this binding was made
     delivered: set = field(default_factory=set)
     history_id: int | None = None   # the custody interval to close at deregistration
+    #: The open session span of `session_id` under this binding (`spans.py`), to end
+    #: when the session id changes or the binding is released; None while there is none
+    #: or it went unrecorded.
+    span_id: int | None = None
     #: The live Claude session behind this binding, as its own adapter last reported it,
     #: and when. Written only from the connection that holds this binding: an
     #: `activity` frame's identity is not authenticated, and a forged id would point
@@ -1224,6 +1228,8 @@ class Daemon:
             binding.history_id = self.binding_history.bind(
                 qualified=q, name=name, scope=scope, tier=tier,
                 adapter=adapter, at=binding.bound_at)
+            # The session the register named starts the binding's first span.
+            self._move_span(binding, at=binding.bound_at)
             # The name went to this claim: another claim's tool tokens for it are
             # revoked, so a session that lost its name loses its tools with it.
             self.mcp_tokens.name_bound(q, claim_key)
@@ -1607,6 +1613,7 @@ class Daemon:
                 # signal, so the connection's end is the release, here and nowhere else.
                 # Its tool tokens lose the binding in the same transaction.
                 self.binding_history.release(b.history_id)
+                self.binding_history.end_span(b.span_id)
                 self.mcp_tokens.on_released(b.history_id)
                 log.info("unbind %s: its connection from pid %s ended (a peer that stops "
                          "reading is dropped after %.0f s)", b.qualified,
@@ -3048,6 +3055,9 @@ class Daemon:
                 b.session_id = sid
                 b.turned = False
                 self.session_owner[sid] = b.qualified
+                # A register's span opens once its binding is recorded.
+                if not register:
+                    self._move_span(b, at=at)
         if isinstance(sid, str) and sid and sid == b.session_id:
             b.session_seen_at = at
             if frame.get("turned") is True:
@@ -3077,6 +3087,16 @@ class Daemon:
                 b.turned = True
             elif b.turned:
                 self.turned_ids.add(b.session_id)
+
+    def _move_span(self, b: Binding, *, at: float) -> None:
+        """`b`'s session id is new: its open span ends at `at` and one of the new id
+        starts there. Called under the lock."""
+        self.binding_history.end_span(b.span_id, at=at)
+        b.span_id = None
+        if b.session_id:
+            b.span_id = self.binding_history.start_span(
+                session_id=b.session_id, qualified=b.qualified, binding_id=b.history_id,
+                at=at)
 
     def _read(self, binding: Binding, *, quiet: bool = False):
         """The daemon's read of one binding's cache: `cache.clock_state`, comms' one

@@ -18661,3 +18661,16 @@ cache	packages/cache/tests/test_browser_others.py	self.answer: dict = {"refused"
 cache	packages/cache/tests/test_browser_others.py	self._fulfill(route, {"state": "up", "detail": None, "refused": None, "sessions": self.states})	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	stub.answer = {"refused": {"code": "unsupported", "problem": "turns can't nudge this session"}}	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	assert any(reads in url for url in check.requests), check.requests	keep	any	any
+comms	packages/comms/src/moxi_comms/daemon.py	self.binding_history.end_span(b.span_id, at=at)	keep	at	at
+comms	packages/comms/src/moxi_comms/daemon.py	at=at)	keep	at	at
+comms	packages/comms/src/moxi_comms/page.py	"until": lb.Out("float", nullable=True),	keep	nullable	nullable
+comms	packages/comms/src/moxi_comms/page.py	"until": lb.Field("int", required=False)},	keep	required	required
+comms	packages/comms/src/moxi_comms/pagereads.py	for msg in store.record.since(store.room, stamp(since)):	keep	record	record
+comms	packages/comms/tests/test_browser_send_block.py	assert any(url.endswith("/m/comms/api/check") for url in check.requests), check.requests	keep	any	any
+comms	packages/comms/tests/test_page.py	assert set(module.COMPONENTS) == {"page", "roster", "mail", "project-facts", "send"}	keep	set	set
+comms	packages/comms/tests/test_page.py	assert set(found.components) == {"page", "roster", "mail", "project-facts", "send"}	keep	set	set
+comms	packages/comms/tests/test_page.py	assert set(send["attributes"]) == {"to", "session"}	keep	set	set
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": after})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": shim.session_id})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": later})	keep	_client	_client

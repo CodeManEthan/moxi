@@ -181,6 +181,16 @@ containment (`bound_at <= T <= released_at`, second resolution). A daemon that s
 without releasing has its open intervals closed at its next start, marked fenced. A
 binding history that won't open costs verification and nothing else.
 
+Beside it the daemon keeps **session spans**, the `spans` table of `comms.db`: which
+session id each binding served, and from when to when. A span opens at the bind when the
+adapter names its session there, and whenever the binding's session id changes (a
+`/clear` starts a new one); it ends at the next change or the release, and the boot fence
+ends every span a daemon left open. The spans are kept within fixed bounds of their own,
+not `retain_days`: a span that ended more than 90 days ago is dropped, and past 10,000
+spans the oldest ended ones go first. Nothing about the spans touches the binding
+history, which the never-bound check reads. The page's `/api/name-of` answers a session's
+spans, so a page can name the session's name even after the binding has ended.
+
 ## What a model is shown
 
 One digest per turn. Each message gets a frame line, its body indented two spaces, and
