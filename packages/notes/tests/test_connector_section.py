@@ -38,11 +38,11 @@ def _write(root: Path, filed: datetime, *, slug: str = "plans", body: str = BODY
     head = (f"---\ndescription: Secret plans\nfiled_at: "
             f"{filed.strftime(chats.FILED_AT_FORMAT)}\ndigest: "
             f"{stated or chats.digest(body)}\n---\n")
-    folder = f"{base}/chats" if base else "chats"
-    path = root / folder / name
+    chats_rel = f"{base}/chats" if base else "chats"
+    path = root / chats_rel / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(head + body, encoding="utf-8", newline="")
-    return f"{folder}/{name}"
+    return f"{chats_rel}/{name}"
 
 
 def _read(now: datetime | None = None):
