@@ -480,6 +480,8 @@ plan = json.loads((here / "plan.json").read_text())
 kind = "take" if "take" in sys.argv else "run"
 call = {{"kind": kind, "argv": sys.argv[1:], "cwd": os.getcwd(),
         "fd": os.environ.get("MOXI_TEST_TIMED_LOCK_FD"),
+        "token": os.environ.get("MOXI_TEST_TIMED_LOCK_TOKEN"),
+        "holder": Path(plan["lock"]).read_bytes()[1:].decode("ascii", "replace"),
         "slack": os.environ.get("MOXI_TEST_TIMED_SLACK"),
         "commit_json": Path(".moxi-dev/timed/commit.json").exists()}}
 if call["fd"]:
@@ -615,6 +617,7 @@ def test_a_clone_tick_checks_out_main_and_runs_with_the_factor_and_the_descripto
 def test_the_env_names_the_tick_writes_are_the_kits():
     from moxi_dev import testing, timed
     assert tick.TIMED_LOCK_FD_ENV == testing.TIMED_LOCK_FD_ENV
+    assert tick.TIMED_LOCK_TOKEN_ENV == testing.TIMED_LOCK_TOKEN_ENV
     assert tick.TIMED_SLACK_ENV == testing.TIMED_SLACK_ENV
     assert tick.TREE_RUN_LOCK == timed.TREE_TIMED_DIR / timed.RUN_LOCK
     assert tick.COMMON_RUN_LOCK == Path("moxi-dev") / "timed" / timed.RUN_LOCK
@@ -666,6 +669,69 @@ def test_a_held_lock_leaves_a_synced_run_tree_as_it_was(synced_run):
         os.close(fd)
     assert snapshot(synced_run.tree) == before
     assert (synced_run.tree / tick.TREE_COMMIT).exists()
+
+
+class Msvcrt:
+    """`msvcrt`'s byte-range lock, standing in: byte 0 is held by another process while
+    `held`; every call is kept with the offset it locks at."""
+
+    LK_NBLCK, LK_UNLCK = 2, 0
+
+    def __init__(self, *, held=False):
+        self.held, self.calls = held, []
+
+    def locking(self, fd, mode, nbytes):
+        self.calls.append((mode, nbytes, os.lseek(fd, 0, os.SEEK_CUR)))
+        if mode == self.LK_NBLCK and self.held:
+            raise PermissionError(13, "Permission denied")
+
+
+@pytest.fixture
+def windows_lock(monkeypatch):
+    """The tick's run lock as on Windows: `msvcrt`'s, standing in, and no `fcntl`."""
+    fake = Msvcrt()
+    monkeypatch.setattr(tick, "fcntl", None)
+    monkeypatch.setattr(tick, "msvcrt", fake)
+    return fake
+
+
+def test_on_windows_the_tick_locks_byte_0_and_writes_its_token_before_the_tree(
+        clone_run, windows_lock, monkeypatch, tmp_path):
+    clone_run.settings(takes={"host-b": str(tmp_path / "moxi-timed-host-b")})
+    at_tree = []
+    tree = tick.Tick.tree
+
+    def tree_seen(self):
+        at_tree.append(clone_run.lock.read_bytes())
+        return tree(self)
+
+    monkeypatch.setattr(tick.Tick, "tree", tree_seen)
+    monkeypatch.setenv(tick.TIMED_LOCK_FD_ENV, "7")
+    assert clone_run.tick() == 0
+    run, take = clone_run.uv.calls()
+    assert re.fullmatch(r"[0-9a-f]{32}", run["token"])
+    assert at_tree == [b"\0" + run["token"].encode() + b"\n"]
+    assert run["holder"] == run["token"] + "\n"
+    # The run gets the token and no descriptor; a take gets neither.
+    assert run["fd"] is None
+    assert take["kind"] == "take" and take["token"] is None and take["fd"] is None
+    assert windows_lock.calls == [(Msvcrt.LK_NBLCK, 1, 0)]
+    assert clone_run.only_tick()[1]["steps"]["lock"] == "ok"
+
+
+def test_on_windows_a_held_lock_exits_2_with_its_line(clone_run, windows_lock, capsys):
+    windows_lock.held = True
+    assert clone_run.tick() == 2
+    assert ("moxi-dev timed tick: host-a: lock failed: another timed run is measuring in "
+            "this clone") in capsys.readouterr().out
+    assert clone_run.uv.calls() == []
+
+
+def test_each_tick_writes_a_fresh_token(clone_run, windows_lock):
+    assert clone_run.tick() == 0
+    assert clone_run.tick() == 0
+    first, second = (call["token"] for call in clone_run.uv.calls())
+    assert first != second
 
 
 def test_a_run_past_its_bound_is_cut_and_the_tick_exits_1(clone_run, monkeypatch):
@@ -774,7 +840,7 @@ def test_tick_imports_nothing_outside_the_standard_library():
 
 #: `tick.py`'s digest at this `TICK_VERSION`. A change to `tick.py` raises `TICK_VERSION`
 #: and pins its new digest here, since every machine's copy is as old as its schedule.
-TICK_DIGEST = (2, "eb2aa367c8f081594a06ef04986cf11c83d5ee2b69287df0f0b46672a0c0b01e")
+TICK_DIGEST = (3, "cd2f277c0980fd34f96b5bfbb11286a9ecbaae8294774a536c236eb9cbc04738")
 
 
 def test_tick_py_is_pinned_beside_its_version():

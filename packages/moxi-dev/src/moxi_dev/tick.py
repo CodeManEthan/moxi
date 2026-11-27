@@ -42,6 +42,7 @@ import hashlib
 import json
 import math
 import os
+import secrets
 import shutil
 import signal
 import stat
@@ -53,10 +54,14 @@ from pathlib import Path
 
 try:
     import fcntl
-except ImportError:                     # Windows: `show` reads the numbers below there
+except ImportError:                     # Windows: the run lock is `msvcrt`'s there
     fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
-TICK_VERSION = 2
+TICK_VERSION = 3
 TICK_FORMAT = 1
 STAMP_FORMAT = 1
 SCHEDULE_FORMAT = 1
@@ -401,6 +406,7 @@ def copy_tree(source: Path, tree: Path) -> str:
 #: The verb's environment names, written here once more since a tick imports nothing of
 #: moxi-dev; a test ties each to `moxi_dev.testing`'s.
 TIMED_LOCK_FD_ENV = "MOXI_TEST_TIMED_LOCK_FD"  # noqa: MX2 -- the tick runs from a copy that imports only the standard library
+TIMED_LOCK_TOKEN_ENV = "MOXI_TEST_TIMED_LOCK_TOKEN"  # noqa: MX2 -- the tick runs from a copy that imports only the standard library
 TIMED_SLACK_ENV = "MOXI_TEST_TIMED_SLACK"  # noqa: MX2 -- the tick runs from a copy that imports only the standard library
 #: The run lock under a clone's git common dir, and under a run tree with no git.
 COMMON_RUN_LOCK = Path("moxi-dev") / "timed" / ".run-lock"
@@ -427,6 +433,8 @@ class Tick:
         self.cut = False
         self.run_exit: int | None = None
         self.fd: int | None = None
+        #: On Windows, the holder line's token on the run lock this tick holds.
+        self.token: str | None = None
         self.common_dir: Path | None = None
 
     def fail(self, step: str, reason: str, *, needs_person: bool = True) -> None:
@@ -460,14 +468,17 @@ class Tick:
                 path = self.common_dir / COMMON_RUN_LOCK
             else:
                 path = settings.tree / TREE_RUN_LOCK
-            if fcntl is None:
-                raise TickError("this system has no flock")
+            if fcntl is None and msvcrt is None:
+                raise TickError("this system has no file lock")
             path.parent.mkdir(parents=True, exist_ok=True)
             self.fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-            try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise TickError("another timed run is measuring in this clone") from None
+            if fcntl is not None:
+                try:
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise TickError("another timed run is measuring in this clone") from None
+            else:
+                self.token = _lock_with_token(self.fd)
         except (TickError, OSError) as exc:
             self.fail("lock", str(exc))
             return False
@@ -524,8 +535,7 @@ class Tick:
             cmd += ["--record-dir", str(settings.record_dir)]
         if settings.idle_line is not None:
             cmd += ["--idle-line", f"{float(settings.idle_line):g}"]
-        env = {**os.environ, TIMED_LOCK_FD_ENV: str(self.fd),
-               TIMED_SLACK_ENV: f"{self.slack:g}"}
+        env = self.run_env()
         try:
             proc = subprocess.Popen(cmd, cwd=settings.tree, env=env, pass_fds=(self.fd,),
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -555,6 +565,18 @@ class Tick:
             self.fail("run", f"exit {code}", needs_person=False)
             self.run_exit = code if code in (1, 2) else 2
 
+    def run_env(self) -> dict[str, str]:
+        """The run's environment: this tick's, its slack, and the run lock handed on, as
+        the descriptor or, on Windows, the holder line's token."""
+        env = {key: value for key, value in os.environ.items()
+               if key not in (TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV)}
+        env[TIMED_SLACK_ENV] = f"{self.slack:g}"
+        if self.token is not None:
+            env[TIMED_LOCK_TOKEN_ENV] = self.token
+        else:
+            env[TIMED_LOCK_FD_ENV] = str(self.fd)
+        return env
+
     def _pump(self, proc: subprocess.Popen) -> None:
         for raw in proc.stdout:
             line = raw.decode("utf-8", "replace").rstrip("\n")
@@ -579,7 +601,8 @@ class Tick:
         settings = self.settings
         if not settings.takes:
             return
-        env = {key: value for key, value in os.environ.items() if key != TIMED_LOCK_FD_ENV}
+        env = {key: value for key, value in os.environ.items()
+               if key not in (TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV)}
         failed = False
         for name, results_dir in settings.takes.items():
             cmd = [settings.uv, "run", "--locked", "moxi-dev", "timed", "take",
@@ -644,6 +667,23 @@ class Tick:
         return where
 
 
+def _lock_with_token(fd: int) -> str:
+    """Lock byte 0 of the run lock open on `fd` without waiting (`msvcrt`), then write the
+    holder line at offset 1, a fresh token and a line break; the token. TickError when the
+    lock is held."""
+    os.lseek(fd, 0, os.SEEK_SET)
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        raise TickError("another timed run is measuring in this clone") from None
+    token = secrets.token_hex(16)
+    line = f"{token}\n".encode("ascii")
+    os.lseek(fd, 1, os.SEEK_SET)
+    os.write(fd, line)
+    os.ftruncate(fd, 1 + len(line))
+    return token
+
+
 # --- the command line ------------------------------------------------------------------
 
 def _say(machine: str, text: str) -> None:
@@ -673,14 +713,17 @@ def main(argv: list[str] | None = None, *, run_dir: Path | None = None) -> int:
 
     1. Lock: the run lock (a clone's `<git common dir>/moxi-dev/timed/.run-lock`, or the
        run tree's own `.moxi-dev/timed/.run-lock`), taken without waiting on a descriptor
-       the run inherits.
+       the run inherits. On Windows, where a lock can't be handed to a child, the tick
+       locks byte 0 (`msvcrt`) and holds it to its end, and writes a holder line at
+       offset 1, a fresh 32-hex-character token, which the run proves its lock by.
     2. Stamp, when `schedule.json` says this machine writes it: the stamp writer.
     3. Tree: on a clone, `git checkout --quiet --force --detach main` in the run tree; on
        a synced source, the verified copy. A copy that doesn't verify ends the tick `not
        measured: tree not settled: <cause>`, which is no failure.
     4. Run: `<uv> run --locked moxi-dev timed --scheduled --machine <name>`, with
-       `--record-dir` and `--idle-line` as set, and `MOXI_TEST_TIMED_LOCK_FD` and
-       `MOXI_TEST_TIMED_SLACK` set for it alone; its output goes to this tick's. Bound
+       `--record-dir` and `--idle-line` as set, and `MOXI_TEST_TIMED_LOCK_FD` (on
+       Windows `MOXI_TEST_TIMED_LOCK_TOKEN`) and `MOXI_TEST_TIMED_SLACK` set for it
+       alone; its output goes to this tick's. Bound
        at 35 minutes: SIGINT to its process group, SIGKILL 30 s later. A run that exits
        1 or 2 (or outside 0-3, read as 2) fails.
     5. Take, whatever the run did: `<uv> run --locked moxi-dev timed take DIR/NAME

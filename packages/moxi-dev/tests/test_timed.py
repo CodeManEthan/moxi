@@ -21,7 +21,7 @@ from moxi import _win
 
 from moxi_dev import tick, timed, timed_record, timed_show
 from moxi_dev.testing import (DURATIONS_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV, TIMED_JOB_ENV,
-                              TIMED_LOCK_FD_ENV, TIMED_SLACK_ENV)
+                              TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV, TIMED_SLACK_ENV)
 from test_check import LAYOUT, git, write_workspace
 
 SUMMARY = (r"moxi-dev timed: commit [0-9a-f]{12}(\+dirty)? on [A-Za-z0-9._-]+ \| "
@@ -308,6 +308,121 @@ def test_the_record_names_the_systimes_gauge(repo):
             "waited_s": 0.0}
     assert go(repo, Stand(PLAN, gate=gate)).code == 0
     assert kept(repo)["runs"][0]["gauge"] == "systimes"
+
+
+TOKEN = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.fixture
+def tick_lock(repo):
+    """The run lock as a Windows tick holds it: locked, its holder line at offset 1.
+    `tick_lock(token)` takes it on a descriptor of its own (flock here, as `_try_lock`
+    reads it on this system) and returns the descriptor; `tick_lock(None)` writes the line
+    and leaves the lock free."""
+    opened = []
+
+    def hold(token, line=TOKEN):
+        lock = record_dir(repo) / ".run-lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT)
+        opened.append(fd)
+        os.pwrite(fd, b"\0" + f"{line}\n".encode(), 0)
+        if token is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+
+    yield hold
+    for fd in opened:
+        os.close(fd)
+
+
+def lock_is_free(repo):
+    fd = os.open(record_dir(repo) / ".run-lock", os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def test_a_token_naming_the_held_lock_s_holder_runs_without_a_lock_of_its_own(repo,
+                                                                              tick_lock):
+    tick_lock(TOKEN)
+    stand = Stand(PLAN)
+    assert go(repo, stand, env={TIMED_LOCK_TOKEN_ENV: TOKEN}).code == 0
+    assert not lock_is_free(repo)                       # still the tick's
+    # The hand-off reaches the verb alone: no session sees the token or a descriptor.
+    assert stand.sessions()
+    assert all(TIMED_LOCK_TOKEN_ENV not in env and TIMED_LOCK_FD_ENV not in env
+               for _, _, env in stand.sessions())
+
+
+def test_a_token_with_the_lock_free_exits_2_and_leaves_it_free(repo, tick_lock, capsys):
+    tick_lock(None)
+    stand = Stand(PLAN)
+    assert go(repo, stand, env={TIMED_LOCK_TOKEN_ENV: TOKEN}).code == 2
+    assert stand.calls == []
+    assert (f"moxi-dev timed: {TIMED_LOCK_TOKEN_ENV} is set, but no tick holds the run lock"
+            in capsys.readouterr().err)
+    assert lock_is_free(repo)
+
+
+def test_a_token_that_isn_t_the_holder_s_exits_2(repo, tick_lock, capsys):
+    tick_lock(TOKEN, line="f" * 32)
+    stand = Stand(PLAN)
+    assert go(repo, stand, env={TIMED_LOCK_TOKEN_ENV: TOKEN}).code == 2
+    assert stand.calls == []
+    assert ("the run lock is held, but not by the tick that started this run"
+            in capsys.readouterr().err)
+
+
+def test_a_descriptor_handed_on_windows_exits_2_naming_the_token(repo, tick_lock,
+                                                                monkeypatch, capsys):
+    fd = tick_lock(TOKEN)
+    monkeypatch.setattr(timed, "WINDOWS", True)
+    stand = Stand(PLAN)
+    assert go(repo, stand, env={TIMED_LOCK_FD_ENV: str(fd)}).code == 2
+    assert stand.calls == []
+    err = capsys.readouterr().err
+    assert TIMED_LOCK_FD_ENV in err and TIMED_LOCK_TOKEN_ENV in err
+
+
+class Msvcrt:
+    """`msvcrt`'s byte-range lock, standing in: byte 0 of the lock file is held by
+    another process while `held`; every call is kept."""
+
+    LK_NBLCK, LK_UNLCK = 2, 0
+
+    def __init__(self, *, held):
+        self.held, self.calls = held, []
+
+    def locking(self, fd, mode, nbytes):
+        self.calls.append((mode, nbytes, os.lseek(fd, 0, os.SEEK_CUR)))
+        if mode == self.LK_NBLCK and self.held:
+            raise PermissionError(13, "Permission denied")
+
+
+@pytest.mark.parametrize(("held", "line", "code"), [(True, TOKEN, 0), (False, TOKEN, 2),
+                                                    (True, "f" * 32, 2)])
+def test_on_windows_the_token_is_checked_with_msvcrt_s_lock(repo, tick_lock, monkeypatch,
+                                                           held, line, code):
+    tick_lock(None, line=line)
+    fake = Msvcrt(held=held)
+    monkeypatch.setattr(timed, "fcntl", None)
+    monkeypatch.setattr(timed, "msvcrt", fake)
+    monkeypatch.setattr(timed, "WINDOWS", True)
+    lock, env = record_dir(repo) / ".run-lock", {TIMED_LOCK_TOKEN_ENV: TOKEN}
+    if code == 0:
+        assert timed.lock_run(lock, env) is None
+    else:
+        with pytest.raises(timed.TimedError):
+            timed.lock_run(lock, env)
+    # Byte 0 only; a free lock is let go at once.
+    assert fake.calls[0] == (Msvcrt.LK_NBLCK, 1, 0)
+    if not held:
+        assert fake.calls[1] == (Msvcrt.LK_UNLCK, 1, 0)
 
 
 @pytest.fixture

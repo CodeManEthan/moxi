@@ -8386,6 +8386,7 @@ moxi-dev	packages/moxi-dev/tests/test_timed.py	self.closed = True	keep	closed	cl
 moxi-dev	packages/moxi-dev/tests/test_timed.py	for job, package in zip(jobs.made, LAYOUT, strict=True):	keep	strict	strict
 moxi-dev	packages/moxi-dev/tests/test_timed.py	assert job.closed	keep	closed	closed
 moxi-dev	packages/moxi-dev/tests/test_timed.py	assert all(job.closed for job in jobs.made)	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	lock.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 notes	packages/notes/src/moxi_notes/api.py	handoffs_dir	name	folder	found_dir
 notes	packages/notes/src/moxi_notes/backfill.py	"complete": sum(1 for x in p if not x.additions and not x.refused),	keep	refused	refused
 notes	packages/notes/src/moxi_notes/backfill.py	"keys": sum(len(x.additions) for x in p if not x.refused)}	keep	refused	refused

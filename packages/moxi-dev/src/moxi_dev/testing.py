@@ -362,6 +362,9 @@ TIMED_JOB_ENV = "MOXI_TEST_TIMED_JOB"
 #: The descriptor, open on the run lock, that a scheduled tick hands the `moxi-dev timed`
 #: run it starts, which the run locks again in place of opening its own (`moxi_dev.timed`).
 TIMED_LOCK_FD_ENV = "MOXI_TEST_TIMED_LOCK_FD"
+#: On Windows, the token a scheduled tick writes on the run lock it holds for the whole
+#: tick, which the run it starts finds there in place of locking (`moxi_dev.timed`).
+TIMED_LOCK_TOKEN_ENV = "MOXI_TEST_TIMED_LOCK_TOKEN"
 #: Tiers this run never puts back, comma-separated (module doc, Selection).
 LEAVE_OUT_ENV = "MOXI_TEST_LEAVE_OUT"
 #: The directory each process of a run writes its stacks to (module doc, Stacks).
