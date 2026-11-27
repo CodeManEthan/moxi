@@ -18661,3 +18661,5 @@ cache	packages/cache/tests/test_browser_others.py	self.answer: dict = {"refused"
 cache	packages/cache/tests/test_browser_others.py	self._fulfill(route, {"state": "up", "detail": None, "refused": None, "sessions": self.states})	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	stub.answer = {"refused": {"code": "unsupported", "problem": "turns can't nudge this session"}}	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	assert any(reads in url for url in check.requests), check.requests	keep	any	any
+loadout	packages/loadout/src/moxi_loadout/codex_skills.py	__all__ = ["SYSTEM_DIR", "SKILL_FILE", "CodexSkill", "system_dir", "find"]	keep	find	find
+loadout	packages/loadout/tests/test_codex_skills.py	env = {"HOME": os.fspath(home), "USERPROFILE": os.fspath(home)}	keep	HOME	HOME
