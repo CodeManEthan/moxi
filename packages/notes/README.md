@@ -165,6 +165,12 @@ effect at the next pass; `moxi repo commit` runs it as last saved.
 Repo's doctor rows report the last snapshot against its interval, commits not pushed and
 paths left out for over an hour.
 
+The spec also says what runs it, for repo's Git hooks page: one line, `commits and pushes
+your notes on its own` (`commits your notes on its own` with no `snapshot.push`), and,
+while `snapshot.timer` is on, the timer `notes/snapshot`, which the page links to on the
+Services page when services is installed. With `snapshot.session_end` and the timer both
+off, only `moxi notes snapshot` takes a snapshot, and the spec says nothing.
+
 ## Secrets
 
 ### What is judged

@@ -285,7 +285,7 @@ def test_an_auto_commit_says_what_it_committed_and_what_it_pushed(
     lines = auto.locator("[data-line=auto]")
     expect(lines).to_have_count(2)
     expect(lines.nth(0)).to_have_text(re.compile(rf"^last commit {last[:7]} at "))
-    expect(lines.nth(1)).to_have_text(f"main pushed {pushed[:7]}")
+    expect(lines.nth(1)).to_have_text(re.compile(rf"^main pushed {pushed[:7]} at .+$"))
 
 
 def test_a_repo_says_what_else_runs_on_its_commits(cast, page):

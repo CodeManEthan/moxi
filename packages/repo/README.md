@@ -410,6 +410,8 @@ spec = moxi_repo.Spec(
     author=("notes-bot", "bot@example.invalid"),
     min_interval_s=300,                  # seconds since this author's last commit
     push="origin",                       # None: no push
+    doc="commits your notes on its own", # one line for the git hooks page, or None
+    timer="notes/snapshot",              # the timer that runs it, <module>/<name>, or None
 )
 result = moxi_repo.commit(spec)          # one pass; never raises
 print(result.line())
@@ -440,7 +442,10 @@ that text the commit's subject, and a callable `message` can't be saved.
   failed push, 3 when a pass was refused, 75 when `--wait-s` ran out on a busy lock, else 0.
 - `moxi repo specs [PATH] [--json]` lists saved specs, and specs that ran without being
   saved, each with its last result. Its JSON also gives a saved spec's last commit (its
-  author's newest) and each branch's last pushed commit.
+  author's newest), each branch's last pushed commit and when the committer pushed it
+  (`pushed_at`), and for each branch whose push is failing, the last failure and `since`,
+  when the failures in a row began. One `since` is kept per failing branch and dropped
+  once a push goes out.
 - `moxi repo specs remove PATH NAME` forgets a spec: its saved section, its state and its
   doctor records.
 
@@ -545,7 +550,10 @@ group), so a module's pieces in your repos follow the module:
   piece's function doesn't leave a closed piece refusing every commit.
 - **A module uninstalled.** `moxi uninstall <module>` removes that module's pieces from
   every indexed repo, and forgets its committer specs there, saved or not, with their
-  state and doctor records, as `moxi repo specs remove` does.
+  state and doctor records, as `moxi repo specs remove` does. repo notes when the module
+  was uninstalled (one time per module, forgotten when it is installed again), so a piece
+  it couldn't take out, because another process held that repo's lock, says when its
+  module went.
 
 A repo that can't be read (a broken git config, say) is named with the reason and left as
 it is; the other repos go on. A piece whose new declaration is refused is left as it was,
@@ -584,6 +592,15 @@ pass, commit and pushes, the repo's rules, git's version and mode, and its comma
 `Pieces` lists every piece the installed modules offer, where each is in use, and what
 happens when one breaks. The page reads the same facts as `moxi repo git-hooks list
 --json` and `moxi repo specs --json`.
+
+An auto-commit says whether it still pushes: a push that keeps failing is an item timed
+`since` the first failure in the row, with `last pushed <time>`, and the repo's row ends
+its news with `last pushed <time>` until everything is pushed again. Opened, an
+auto-commit whose module gives it a line says it first (`notes/snapshot · commits and
+pushes your notes on its own`), with a `Services` button to the timer that runs it when
+the module names one and services is installed. A piece left by a module that was
+uninstalled says `<module> was uninstalled at <time> and left its piece`, timed `since`
+then.
 
 The page can do three things itself: add pieces to a repo (or add the repo alone to the
 list), turn a registered piece on, and refresh a repo, each only where it would change

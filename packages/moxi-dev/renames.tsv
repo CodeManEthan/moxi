@@ -8528,7 +8528,7 @@ notes	packages/notes/src/moxi_notes/snapshot.py	backoff=float(spec.push_backoff)
 notes	packages/notes/src/moxi_notes/snapshot.py	help="also see an ended session's edits committed and pushed "	keep	help	help
 notes	packages/notes/src/moxi_notes/snapshot.py	interval=float(spec.min_interval) if spec else 0.0,	use	.min_interval	.min_interval_s
 notes	packages/notes/src/moxi_notes/snapshot.py	self.dir = paths.Layout(_settings.MODULE).runtime_dir(create=True)	keep	create	create
-notes	packages/notes/src/moxi_notes/spec.py	__all__ = ["NAME", "PREPARE", "PATHS", "author", "build", "same", "ensure_saved"]	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/spec.py	__all__ = ["NAME", "PREPARE", "PATHS", "TIMER", "author", "doc", "build", "same",	keep	NAME	NAME
 notes	packages/notes/src/moxi_notes/validate.py	_check	name	handle	fh
 notes	packages/notes/src/moxi_notes/validate.py	known = set(types.required) | {_doctypes.TYPE_KEY}	keep	set	set
 notes	packages/notes/src/moxi_notes/validate.py	walk	name	folder	current_dir
@@ -9363,6 +9363,8 @@ repo	packages/repo/tests/test_browser_project_facts.py	assert set(repo_reads(pag
 repo	packages/repo/tests/test_browser_project_facts.py	done = subprocess.run(list(argv), env=shell.env, cwd=cwd or shell.env["HOME"],	keep	HOME	HOME
 repo	packages/repo/tests/test_browser_project_facts.py	expect(lines.first).to_contain_text("refused")	keep	refused	refused
 repo	packages/repo/tests/test_browser_project_facts.py	root = Path(shell.env["HOME"]) / "code" / key	keep	HOME	HOME
+repo	packages/repo/tests/test_browser_pushing.py	config.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+repo	packages/repo/tests/test_browser_pushing.py	holder.wait(timeout=30)	keep	timeout	timeout
 repo	packages/repo/tests/test_browser_questions.py	for text in ("says no", "refused"):	keep	refused	refused
 repo	packages/repo/tests/test_browser_questions.py	(notes / "notes").mkdir(exist_ok=True)	keep	exist_ok	exist_ok
 repo	packages/repo/tests/test_browser_questions.py	assert "refused" in run_pass("c.md", {"DEMO_PREPARE": "refuse"})	keep	refused	refused
@@ -9493,6 +9495,7 @@ repo	packages/repo/tests/test_installs.py	demo.act(lint="raise", watch="record")
 repo	packages/repo/tests/test_installs.py	demo.act(watch="record")	keep	record	record
 repo	packages/repo/tests/test_installs.py	deny(bare, on=True)	use	on=	enabled=
 repo	packages/repo/tests/test_installs.py	site.module("ears", package="ears_module")	keep	package	package
+repo	packages/repo/tests/test_installs.py	holder.wait(timeout=30)	keep	timeout	timeout
 repo	packages/repo/tests/test_listing.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 repo	packages/repo/tests/test_listing.py	assert len(set(api.PROBLEM_CODES)) == len(api.PROBLEM_CODES) == 15	keep	set	set
 repo	packages/repo/tests/test_listing.py	("fail", "closed"), ("order", "10"), ("enabled", "true")):	keep	closed	closed

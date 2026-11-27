@@ -18,11 +18,11 @@ from __future__ import annotations
 import importlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-import moxi.files
 import moxi.modules
 import moxi_repo
 from moxi_repo import _records, api, committer, gitconf, shim
@@ -30,6 +30,7 @@ from moxi_repo import install as repo_install
 from tests.conftest import (GIT_FOUND, NEEDS_CONFIG_GIT, POSIX_ONLY, change, commit, git,
                             problems)
 from tests.test_committer import deny, make_remote, spec, write
+from tests.test_plan_sync import HOLD
 from tests.test_records import OPEN, doctor_records, key, left
 
 pytestmark = POSIX_ONLY
@@ -389,8 +390,15 @@ def test_a_piece_on_uninstall_cant_reach_says_when_its_module_was_uninstalled(
     ears.entries({})
     monkeypatch.setattr(api, "LOCK_WAIT_S", 0.2)
     monkeypatch.setattr(_uninstalls.time, "time", lambda: 1_700_000_000.0)
-    with moxi.files.lock(gitconf.resolve(repo).own_dir / api.HOOKS_LOCK):
+    lock = gitconf.resolve(repo).own_dir / api.HOOKS_LOCK
+    holder = subprocess.Popen([sys.executable, "-c", HOLD, str(lock)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
         uninstalled("ears")
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=30)
     assert "ears's pieces and specs there are left as they are" in capsys.readouterr().err
     assert _uninstalls.read() == {"ears": 1_700_000_000.0}
     [problem] = api.status(repo)[0]["problems"]
