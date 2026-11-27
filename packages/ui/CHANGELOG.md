@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The gateway's `scrub` mark finds host paths in every system's forms, the same on
+  Windows, macOS and Linux: a drive-letter path (`C:\x`, `c:/x`), a UNC or rooted
+  backslash path (`\\server\share\x`, `\x`), and a path glued after a quote, a bracket or
+  any other character but a letter, a digit, `_`, `.` or `-` (`"/srv/x"`, `(/srv/x)`). A
+  folder name with spaces no longer lets part of its path through: a path now runs
+  through the last later word of the text that holds a `/` or `\`, so a name such as
+  `hooks C:\Users\you\My Projects\repo` reaches the phone as `hooks repo`. The cost
+  falls on every field with the mark, prose included: the words between a path and that
+  last word go too (`hooks /a/x and /b/y` sends `hooks y`).
 - The Settings page draws a table a module keeps in a file of its own (the core's
   `CONFIG_TABLES`; the launcher's launch defaults) as one open block after the module's
   other settings and their `More` line: its title (`table_title`), its line

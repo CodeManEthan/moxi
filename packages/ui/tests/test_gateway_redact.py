@@ -384,6 +384,49 @@ def test_the_phones_ui_checks_topic_sends_each_name_scrubbed() -> None:
     asyncio.run(asyncio.wait_for(body(), 30))
 
 
+#: A kept doctor run whose rows name Windows paths: a drive letter through a folder name
+#: with a space in it, and a UNC share. The forms are the same on every system.
+KEPT_WINDOWS = {"at": "2026-11-15T08:00:00Z", "running": False,
+                "error": "C:\\Users\\someone\\doctor.log",
+                "rows": [{"module": "repo", "name": "hooks C:\\Users\\someone\\My Code\\proj-b",
+                          "state": "warn",
+                          "detail": "C:\\Users\\someone\\My Code\\proj-b has no hooks",
+                          "fix": None},
+                         {"module": "repo", "name": "spec \\\\server\\someone\\proj-c nightly",
+                          "state": "ok", "detail": None, "fix": None}]}
+#: What the phone gets of `KEPT_WINDOWS`.
+KEPT_WINDOWS_ON_THE_PHONE = {**KEPT_WINDOWS, "error": None, "rows": [
+    {"module": "repo", "name": "hooks proj-b", "state": "warn", "detail": None, "fix": None},
+    {"module": "repo", "name": "spec proj-c nightly", "state": "ok", "detail": None,
+     "fix": None}]}
+
+
+def test_the_phones_checks_cut_a_windows_path_in_a_name(tmp_path: Path) -> None:
+    gate = Gate(tmp_path).paired()
+    gate.page_answer = (200, JSON, json.dumps(KEPT_WINDOWS).encode())
+    answer = gate.get("/m/ui/api/checks")
+    assert answer.status == 200
+    assert answer.json() == KEPT_WINDOWS_ON_THE_PHONE
+    for word in (b"someone", b"Users", b"server", b"Code"):
+        assert word not in answer.body, word
+
+
+def test_the_phones_ui_checks_topic_cuts_a_windows_path_in_a_name() -> None:
+    async def body():
+        push = Push(FakeStarters([]), mounts=MOUNTS, client=FakeClient())
+        push.publish("checks", KEPT_WINDOWS)
+        desk = Reader(push, ask("ui.checks")).start()
+        phone = Reader(push.gateway_app(lambda: KEY), ask("ui.checks")).start()
+        assert (await _seen(desk, "ui.checks"))["ui.checks"] == KEPT_WINDOWS
+        assert (await _seen(phone, "ui.checks"))["ui.checks"] == KEPT_WINDOWS_ON_THE_PHONE
+        for reader in (desk, phone):
+            reader.leave()
+            await reader.task
+        await push.aclose()
+
+    asyncio.run(asyncio.wait_for(body(), 30))
+
+
 def test_every_answer_the_router_builds_carries_the_gateway_policy(tmp_path: Path) -> None:
     gate = Gate(tmp_path).paired()
     document = gate.get("/", navigate=True)
