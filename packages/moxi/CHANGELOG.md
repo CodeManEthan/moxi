@@ -16,6 +16,11 @@
   for the zone and clock in use and where each came from; `zone()` for cutting days. The
   zone and clock are resolved at each call, so a long-running process follows a change.
   `tests/time_cases.json` holds the cases it is tested against.
+- `moxi.times.read_local` and `read_day` read back what the formatter prints, in either
+  clock, so a time a command shows pastes back into one that takes a time: a `moment`,
+  `near` or `clock` text, ISO 8601 (a zone-less one in the zone) and epoch seconds; a
+  day as `2026-11-08`, `Nov 5` or `today`. A text with no year reads in the year that
+  puts it nearest now across the year's end; a weekday with no date is refused.
 - `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the
   core's `displaced/<stamp>/<harness>/`, the way a replace moves an occupant aside (one
   rename, or a checked copy across volumes), and returns where it went.

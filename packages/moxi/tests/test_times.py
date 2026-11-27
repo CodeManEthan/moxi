@@ -278,3 +278,54 @@ def test_a_named_zone_loads_zoneinfo():
     config.set_value("moxi", "time.zone", "Asia/Kolkata", by="test")
     added = _loaded_by("import moxi.times; moxi.times.clock(time.time())")
     assert "zoneinfo" in added
+
+
+# -- what is typed back -----------------------------------------------------------------
+
+def _shown_seconds(case) -> float:
+    """The case's moment cut to what its text shows: the second or the minute."""
+    at = times._epoch(case["at"])
+    step = 1 if case.get("options", {}).get("show_seconds") else 60
+    return float(int(at // step) * step)
+
+
+READ_BACK = [c for c in CASES["cases"]
+             if c["text"] != str(c["at"]) and not c.get("repeated")]
+
+
+@pytest.mark.parametrize("case", READ_BACK, ids=_case_id)
+def test_every_printed_text_reads_back(monkeypatch, case):
+    shown_in(monkeypatch, case["zone"], case["clock"])
+    if case["form"] in ("day", "date"):
+        expected = case["at"] if times._day_parts(case["at"]) else times.day(case["at"])
+        assert times.read_day(case["text"], now=case.get("now")) == expected
+    else:
+        now = case.get("now", case["at"])
+        assert times.read_local(case["text"], now=now) == _shown_seconds(case)
+
+
+@pytest.mark.parametrize("case", CASES["reads"],
+                         ids=lambda c: f"{c['read']}-{c['text']!r}-{c['zone']}")
+def test_read_case(monkeypatch, case):
+    shown_in(monkeypatch, case["zone"], "24-hour")
+    read = times.read_local if case["read"] == "local" else times.read_day
+    if case.get("error"):
+        with pytest.raises(ValueError):
+            read(case["text"], now=case.get("now"))
+    elif case["read"] == "local":
+        assert read(case["text"], now=case.get("now")) == times._epoch(case["at"])
+    else:
+        assert read(case["text"], now=case.get("now")) == case["day"]
+
+
+def test_a_bare_weekday_names_its_fix(monkeypatch):
+    shown_in(monkeypatch, "UTC", "12-hour")
+    with pytest.raises(ValueError, match="give the date, such as 2026-11-08 7:12 PM"):
+        times.read_local("Wed 23:58")
+
+
+def test_reading_back_on_the_localtime_route(monkeypatch):
+    fake_machine(monkeypatch, "America/Chicago")
+    assert times.zone() is None
+    assert times.read_local("2026-11-01 1:30 AM") == times._epoch("2026-11-01T06:30:00Z")
+    assert times.read_local("2026-03-08 2:30 AM") == times._epoch("2026-03-08T08:30:00Z")
