@@ -19,6 +19,15 @@ IN_SESSION = acts.Caller("claude", SESSION, sole=True)
 ACT = "0123456789abcdef"
 
 
+@pytest.fixture(autouse=True)
+def settlers(monkeypatch):
+    """Each settler an act would start, as `(verb, act, caller)`; none is started."""
+    started = []
+    monkeypatch.setattr(acts, "start_settler", lambda **given: started.append(
+        (given["verb"], given["act"], given["caller_"])))
+    return started
+
+
 @pytest.fixture
 def project(git_repo, tmp_path, capsys):
     """`proj-a` rooted at the test's git repo with its rounds under a notes folder of
@@ -82,7 +91,7 @@ def test_a_flow_of_the_user_s_own_gives_each_role_its_own_steps_name():
 # -- the claim ---------------------------------------------------------------------------
 
 def test_a_claim_records_the_build_role_session_and_act_and_prints_the_act_last(
-        built, monkeypatch, capsys):
+        built, monkeypatch, capsys, settlers):
     round_dir, made = built
     monkeypatch.setattr(acts, "caller", lambda: IN_SESSION)
     monkeypatch.setattr(acts, "new_act", lambda: ACT)
@@ -97,6 +106,9 @@ def test_a_claim_records_the_build_role_session_and_act_and_prints_the_act_last(
     printed = capsys.readouterr().out.splitlines()
     assert printed[-1] == f"claimed B1 of {ROUND} as builder; act {ACT}"
     assert acts.ends_with_act("\n".join(printed) + "\n\n", ACT)
+    # The commission's settler, then the claim's.
+    assert settlers[-1] == ("claim", ACT, IN_SESSION)
+    assert settlers[0][0] == "commission"
 
 
 def test_a_claim_with_no_session_is_recorded_and_says_none_will_show(

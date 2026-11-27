@@ -3,9 +3,10 @@
 `claim(name, stage, role=...)` names the stage's open build; a stage with none is
 refused with the fix. It writes `build.claimed` under the round's lock with the build's
 id, the role, the session turns found above the command and the agents gate's answer
-(`acts`), and a new act id, which the verb prints last (`act_line`). A claim never
-refuses for want of a session: where none is found the claim is recorded with none, and
-the build shows no session for it.
+(`acts`), and a new act id, which the verb prints last (`act_line`), then starts the
+act's settler, which settles which agent of the session ran it. A claim never refuses
+for want of a session: where none is found the claim is recorded with none, and the
+build shows no session for it.
 
 **The roles** a claim takes are the ones the round's flow gives one of a stage's steps
 from `build` on (`roles`), read the way the board reads who owes a step: rounds' own
@@ -133,6 +134,8 @@ def claim(name: str, stage: str, *, by: str, role: str | None = None,
         gates=[open_build, given_role],
         event=event, wait_s=wait_s, at=at)
     one = written.events[-1]
+    acts.start_settler(name=name, stage=stage, build=one["build"], act=act, verb="claim",
+                       caller_=caller_)
     return Claimed(name=name, stage=stage, build=one["build"], role=role,
                    caller=caller_, act=act, event=one, failed=written.failed)
 

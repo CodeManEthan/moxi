@@ -18,6 +18,10 @@ OPTIONAL = {
              "relative rounds folder.",
     "turns": "Runs the leftover sweep at a session's start, when sweep.at_start is on, "
              "and the watched-paths guard, when watched_paths_guard.enabled is on.",
+    "sessions": "Settles which agent of a session ran a claim or a commission, the "
+                "subagent where there is one, from the session's own records. Without "
+                "it a build records the session only, and its worker's agent is not "
+                "known.",
     "comms": "The merge queue's lander tells builders, leads and the project's director "
              "what became of their builds and of main, under the send-only name rounds. "
              "Without it, moxi rounds next and moxi rounds queue are the only places "

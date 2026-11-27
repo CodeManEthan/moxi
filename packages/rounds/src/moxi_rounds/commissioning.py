@@ -44,8 +44,8 @@ fails on a folder already there, and its marker first in it. Then it appends
 copied (`brought`), after the `stage.declared` of a stage declared here. A branch is
 percent-encoded in both paths (`places.encode`). Where turns finds a session above the
 command (`acts.caller`), the event also records it as `started_in`, `{harness, session,
-act, sole}` as a claim records its own (`claiming`), and the verb prints the act's line
-last.
+act, sole}` as a claim records its own (`claiming`), the verb prints the act's line
+last, and the act's settler is started as a claim's is.
 
 **A rerun after a stop.** A run stopped before its append left folders and no event. A
 rerun adopts the worktree at the place only when its marker names this round, stage,
@@ -287,6 +287,9 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         gates=[ending.takes_new_work(name, "a new build"), ready, has_a_pointer],
         act=make, event=event, wait_s=wait_s, at=at)
     one = written.events[-1]
+    if act is not None:
+        acts.start_settler(name=name, stage=one["stage"], build=one["build"], act=act,
+                           verb="commission", caller_=caller_)
     # The state the block is read from is the log as it stood under the lock with
     # this verb's own events: a stage declared here is in it.
     after = states.fold([*written.view.events, *written.events])

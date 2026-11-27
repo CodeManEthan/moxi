@@ -14,16 +14,28 @@ starts the build. Both run this module's steps the same way, on every harness:
    the main loop can have run the command; otherwise false.
 3. **The act's id** (`new_act`): 16 random hex. The verb writes it in its event and prints
    it on its last line (`act_line`), and nothing else in rounds prints it.
+4. **The settler** (`start_settler`): one detached process per act, which reads the
+   session's records through sessions until it sees the act's line as a call's result,
+   and records whose record held it (`settler.py`). It is started only where the act
+   has a session and sessions is installed.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
+import sys
+import time
 from dataclasses import dataclass
+
+#: How long the settler looks for the act's call result, from the act.
+SETTLE_S = 60
 
 #: The turns interface this module reads: `find(pid=)` and `Session.agents()`.
 TURNS_INTERFACE = 2
+#: The sessions interface the settler reads: `find`, `subagents` and `records_since`.
+SESSIONS_INTERFACE = 6
 
 #: An agents entry of this kind is a background shell, which runs no rounds command
 #: of its own.
@@ -52,6 +64,15 @@ def _turns():
     from moxi import modules
 
     found = modules.load("turns", interface=TURNS_INTERFACE)
+    return found.api if found.ok else None
+
+
+def sessions_api():
+    """sessions' API at the interface the settler reads, or None when sessions is not
+    installed or can't be loaded."""
+    from moxi import modules
+
+    found = modules.load("sessions", interface=SESSIONS_INTERFACE)
     return found.api if found.ok else None
 
 
@@ -115,5 +136,30 @@ def no_session_line(what: str) -> str:
             f"show no session for this {what}")
 
 
-__all__ = ["TURNS_INTERFACE", "SHELL", "Caller", "NO_SESSION", "caller", "is_sole",
-           "new_act", "act_line", "ends_with_act", "no_session_line"]
+def start_settler(*, name: str, stage: str, build: str, act: str, verb: str,
+                  caller_: Caller, at_s: float | None = None, spawn=None) -> bool:
+    """Start the act's settler, detached, and return at once: True when one started.
+    None starts for an act with no session, or where sessions is not installed; then
+    the act's agent is not known. `spawn` stands in for `moxi.proc.spawn`."""
+    if not caller_.has_session or sessions_api() is None:
+        return False
+    at_s = time.time() if at_s is None else at_s
+    given = {"round": name, "stage": stage, "build": build, "act": act, "verb": verb,
+             "harness": caller_.harness, "session": caller_.session,
+             "sole": caller_.sole, "deadline_s": at_s + SETTLE_S}
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    if spawn is None:
+        import moxi.proc
+
+        spawn = moxi.proc.spawn
+    try:
+        spawn([sys.executable, "-m", "moxi_rounds.settler", json.dumps(given)], env=env,
+              detached=True, output=os.devnull)
+    except OSError:
+        return False
+    return True
+
+
+__all__ = ["SETTLE_S", "TURNS_INTERFACE", "SESSIONS_INTERFACE", "SHELL", "Caller",
+           "NO_SESSION", "sessions_api", "caller", "is_sole", "new_act", "act_line",
+           "ends_with_act", "no_session_line", "start_settler"]

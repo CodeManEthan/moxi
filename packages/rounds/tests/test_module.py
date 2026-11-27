@@ -27,9 +27,9 @@ def test_the_announcement_names_the_command_the_settings_and_their_check():
     assert found.summary and "\n" not in found.summary
 
 
-def test_ui_notes_turns_and_comms_are_the_optional_modules():
+def test_ui_notes_turns_sessions_and_comms_are_the_optional_modules():
     found = modules.load("rounds")
-    assert sorted(dict(found.optional)) == ["comms", "notes", "turns", "ui"]
+    assert sorted(dict(found.optional)) == ["comms", "notes", "sessions", "turns", "ui"]
     assert dict(found.optional)["ui"] == (
         "The rounds page in the browser UI shell: every open round as a line of its "
         "steps.")

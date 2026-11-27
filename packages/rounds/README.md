@@ -217,6 +217,26 @@ A commission adds `started_in`, `{harness, session, act, sole}`, to its
 ROLE; act <id>` or `commissioned B<n> of ROUND; act <id>`; no other output prints an
 act's id.
 
+**Which agent.** After it records the act, the verb starts one detached process, the
+act's settler, and returns. Once a second for at most 60 s after the act, the settler
+reads through sessions what the session's records gained since its last read: the
+session's own record and each subagent's (Claude Code's `agent-<id>.jsonl`, a Codex
+spawned thread's own rollout, an OpenCode child session). It looks for a tool result
+whose last line with text is the act's line, from a call whose input names the verb. The
+first read that finds one settles the agent, and the settler appends `act.agent`,
+`{act, agent}`, and exits:
+
+- found in one subagent's record: that subagent, by the id its record carries, which is
+  the id the Sessions page opens it at;
+- found in the session's own record only: the main loop (`agent` null), but only when
+  the act was `sole` and every subagent record was read whole until then;
+- found in two records at once, or not found by the deadline: nothing is written, and the
+  agent is not known.
+
+Without sessions installed (rounds' `sessions` extra), or with no session found, no
+settler starts and the agent is not known. An act whose agent is not known stands for
+its session only. The settler leaves no file behind, and nothing runs on a tool call.
+
 **Who claims.** The commission block names `moxi rounds claim (first)` among the
 builder's commands, and the group `moxi rounds next` prints for a build's verification
 names `moxi rounds claim ROUND B<n> --role ROLE`, ROLE being the verify-build step's `by`
@@ -1764,7 +1784,7 @@ moxi install rounds
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds rounds beside it, with the projects module it needs, offers its optional
-extras, `notes`, `turns`, `ui` and `comms`, and offers to place its skill. The repository's README, at
+extras, `notes`, `turns`, `sessions`, `ui` and `comms`, and offers to place its skill. The repository's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
 lists the other modules.
 

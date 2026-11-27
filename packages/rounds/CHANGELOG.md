@@ -10,6 +10,11 @@
   `build.commissioned`. The commission block names `claim` as the builder's first
   command, and `next` names it, with the checker's role, where it says who verifies a
   build.
+- Each claim and each commission run in a session starts the act's settler: one
+  detached process, alive at most 60 s, that reads the session's records through
+  sessions and records which agent ran the act (`act.agent`), a subagent by its own
+  record's id, or the main loop only when no subagent was busy at the act. A new
+  optional extra, `sessions`, brings it.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job
