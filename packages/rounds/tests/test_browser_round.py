@@ -1,0 +1,126 @@
+"""rounds' round block in a browser, placed as another module's page places it, through a
+real shell that starts rounds' real page server over `page_kit`'s rounds. The shell has
+only ui, rounds and projects. One test per job of the block: the contract check, reading
+only rounds' own routes; a round's lines drawn as the page draws them, with its open
+questions; placed with a stage, that stage's step opened with its facts and `Next`
+folded; a mark opening its step and closing it again; the link to the round on the
+Rounds page; a round that is not open; a new question without a reload; and at 390 px
+one vertical rail, with nothing past the edge."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+import page_kit
+from moxi import modules
+from moxi_rounds import asking
+from page_kit import BUSY, SHUT
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
+
+#: The modules the shell keeps: a small install.
+SMALL = ("ui", "rounds", "projects")
+
+
+@pytest.fixture(scope="module")
+def ui_shell_options():
+    return {"leave_out": [found.name for found in modules.scan() if found.name not in SMALL]}
+
+
+@pytest.fixture(scope="module")
+def shell(ui_shell):
+    with page_kit.under(ui_shell):
+        page_kit.seed(page_kit.shell_home(ui_shell) / "notes")
+    return ui_shell
+
+
+def placed(ui_page, ui_component_check, attrs):
+    return ui_component_check(ui_page, "rounds", "round", attrs, keep=True,
+                              tokens=("text-dim",)).locator
+
+
+def test_the_block_keeps_the_contract(shell, ui_page, ui_component_check):
+    check = ui_component_check(ui_page, "rounds", "round", {"round": BUSY, "stage": "B1"},
+                               tokens=("text-dim",))
+    assert check.element == "moxi-rounds-round"
+    assert any(url.endswith("/m/rounds/api/rounds") for url in check.requests), check.requests
+
+
+def test_the_block_draws_the_rounds_lines_and_its_open_questions(shell, ui_page,
+                                                                 ui_component_check):
+    block = placed(ui_page, ui_component_check, {"round": BUSY})
+    section = block.locator(f'section[data-round="{BUSY}"]')
+    expect(section.locator(".head .slug")).to_have_text("billing-export")
+    expect(section.locator(f'moxi-ui-rail[data-round="{BUSY}"][data-line="0"]')).to_be_visible()
+    expect(section.locator(".labels")).to_contain_text("docket")
+    expect(section.locator('[data-part="questions"]')).to_contain_text("Questions")
+    expect(section.locator(".q").first).to_contain_text("Which name does the export keep?")
+    # Placed with no stage, nothing is opened.
+    expect(section.locator('[data-part="opened"]')).to_have_count(0)
+
+
+def test_placed_with_a_stage_it_opens_that_stages_step_with_next_folded(shell, ui_page,
+                                                                       ui_component_check):
+    block = placed(ui_page, ui_component_check, {"round": BUSY, "stage": "B1"})
+    opened = block.locator('[data-part="opened"]')
+    expect(opened).to_have_attribute("data-step", re.compile(r"\|B1$"))
+    expect(opened.locator(".title")).to_contain_text("of B1")
+    next_ = opened.locator('[data-action="next"]')
+    if next_.count():
+        expect(next_).to_have_attribute("aria-expanded", "false")
+        next_.click()
+        expect(next_).to_have_attribute("aria-expanded", "true")
+
+
+def test_a_mark_opens_its_step_and_closes_it_again(shell, ui_page, ui_component_check):
+    block = placed(ui_page, ui_component_check, {"round": BUSY})
+    mark = block.locator(f'moxi-ui-rail[data-round="{BUSY}"][data-line="0"] '
+                         'moxi-ui-mark[key="design"]')
+    mark.click()
+    opened = block.locator('[data-part="opened"]')
+    expect(opened).to_have_attribute("data-step", "design")
+    expect(opened.locator(".title")).to_have_text("design")
+    expect(opened).to_contain_text("What happened")
+    mark.click()
+    expect(opened).to_have_count(0)
+
+
+def test_the_link_opens_the_round_on_the_rounds_page(shell, ui_page, ui_component_check):
+    block = placed(ui_page, ui_component_check, {"round": BUSY})
+    block.get_by_role("link", name="Open on the Rounds page").click()
+    expect(ui_page).to_have_url(re.compile(r"/m/rounds/round/kestrel/billing-export$"))
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    expect(panel.locator(".pop .title")).to_be_visible()
+
+
+def test_a_round_not_open_says_so(shell, ui_page, ui_component_check):
+    block = placed(ui_page, ui_component_check, {"round": SHUT})
+    expect(block.locator('[data-line="not-open"]')).to_contain_text("archive closed")
+    expect(block.get_by_role("link", name="Open on the Rounds page")).to_be_visible()
+    gone = placed(ui_page, ui_component_check, {"round": "kestrel/nowhere"})
+    expect(gone.locator('[data-line="not-open"]')).to_have_text("nowhere is not an open round.")
+
+
+def test_a_new_question_shows_without_a_reload(shell, ui_page, ui_component_check):
+    block = placed(ui_page, ui_component_check, {"round": page_kit.FRESH})
+    expect(block.locator(".head .slug")).to_have_text("ledger")
+    with page_kit.under(shell):
+        asking.ask(page_kit.FRESH, "Which day does the ledger close?", by="scout")
+    expect(block.locator(".q")).to_contain_text("Which day does the ledger close?",
+                                                timeout=30_000)
+
+
+def test_at_390_px_the_block_is_one_vertical_rail_within_the_edge(shell, ui_contexts,
+                                                                 ui_width_check):
+    page = ui_contexts(viewport={"width": 390, "height": 844}).pages[0]
+    page.goto("/m/rounds/")
+    ui_width_check(page, module="rounds", name="round", attrs={"round": BUSY, "stage": "B1"},
+                   width=390)
+    block = page.locator("moxi-rounds-round")
+    expect(block.locator("moxi-ui-rail[vertical] moxi-ui-mark").first).to_be_visible()
+    expect(block.locator(".labels")).to_have_count(0)
+    expect(block.locator('[data-part="opened"]')).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390

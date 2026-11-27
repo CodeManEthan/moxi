@@ -10459,6 +10459,8 @@ rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	`round`, read now; writes
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	`round`, with the page pointer of `act`, then the round's lead told."""	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	name, stage = call.query.get("round"), call.query.get("stage")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	return await aio.offload(lambda: pageacts.drop(body["round"], body["stage"], act,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	for one in value.get("closed", ()):	keep	closed	closed
+rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	"record", "name", "events"]	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/places.py	"""What a marker names: the `build` id, and the `round`, `stage`, `repo` and	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/places.py	_FIELDS = ("build", "round", "stage", "repo", "branch", "at")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/questions.py	"PROJECT_ID", "STAGE", "UNTIL_ROUND", "UNSTAGE", "find", "next_id",	keep	find	find
@@ -18640,9 +18642,31 @@ publishing	packages/publishing/tests/test_disable.py	assert any(line.endswith("i
 publishing	packages/publishing/tests/test_list.py	assert set(mine["pieces"]) == {"publishing/message", "publishing/content",	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/board.py	"""A ruling as a record gives it: its `id`, its sentence, its pointer (`record`),	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/board.py	return {"id": ruling.id, "text": ruling.text or ruling.rules, "record": ruling.record,	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/by_name.py	return {"round": name, "stage": stage if stage is not None else event.get("stage"),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/by_name.py	led: set[str] = set()	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/by_name.py	"round": part_.name, "project": part_.found.project, "leads": leads_it,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/by_name.py	found_events.sort(key=lambda one: (when(one["at"]), one["round"], one["n"] or 0))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/by_name.py	rounds.sort(key=lambda one: one["round"])	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/corrections.py	"KINDS", "kind_of", "item_of", "stands", "live", "find", "newest_replacing",	keep	find	find
+rounds	packages/rounds/src/moxi_rounds/module.py	"round": {"script": "round.js", "title": "Round", "contract": 1, "place": "block",	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/module.py	"round": {"type": "string", "required": True,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/page.py	RULING = lb.Out("table", nullable=True, items={	keep	nullable	nullable
+rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "project": TEXT, "leads": BOOL, "stages": WORDS,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/page.py	"step": lb.Out("table", nullable=True, items={"step": _s("scrub"), "stage": _s(),	keep	nullable	nullable
+rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "stage": _s(), "step": _s(), "n": lb.Out("int", nullable=True),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "stage": _s(), "step": _s(), "n": lb.Out("int", nullable=True),	keep	nullable	nullable
+rounds	packages/rounds/src/moxi_rounds/page.py	"until": lb.Field("string", required=False, max=QUERY_MAX)}	keep	required	required
 rounds	packages/rounds/tests/test_browser_page.py	"id": "7000001", "delivery": "delivered"}}}	keep	delivered	delivered
+rounds	packages/rounds/tests/test_browser_round.py	return ui_component_check(ui_page, "rounds", "round", attrs, keep=True,	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	check = ui_component_check(ui_page, "rounds", "round", {"round": BUSY, "stage": "B1"},	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	assert any(url.endswith("/m/rounds/api/rounds") for url in check.requests), check.requests	keep	any	any
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": BUSY})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": BUSY, "stage": "B1"})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": SHUT})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	gone = placed(ui_page, ui_component_check, {"round": "kestrel/nowhere"})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": page_kit.FRESH})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	timeout=30_000)	keep	timeout	timeout
+rounds	packages/rounds/tests/test_browser_round.py	ui_width_check(page, module="rounds", name="round", attrs={"round": BUSY, "stage": "B1"},	keep	round	round
 rounds	packages/rounds/tests/test_page.py	calls += [{"what": what, "round": row["holder"], "id": row["id"]}	keep	round	round
 rounds	packages/rounds/tests/test_page.py	({"what": "ruling", "round": BUSY}, "id"),	keep	round	round
 rounds	packages/rounds/tests/test_page.py	*(("/api/record", {"what": "ruling", "round": holder, "id": one})	keep	round	round
@@ -18651,6 +18675,15 @@ rounds	packages/rounds/tests/test_page.py	return {"id": ruled.id, "text": ruled.
 rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "ruling", "round": BUSY, "id": "C9"}),	keep	round	round
 rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "ruling", "round": "kestrel/nowhere", "id": "C1"}))	keep	round	round
 rounds	packages/rounds/tests/test_page.py	assert missing == nowhere == {"gone": True, "record": None}	keep	record	record
+rounds	packages/rounds/tests/test_page_name.py	monkeypatch.setattr(ph, "_logged", set())	keep	set	set
+rounds	packages/rounds/tests/test_page_name.py	return next(one for one in value["rounds"] if one["round"] == name)	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert [one["round"] for one in value["rounds"]] == [BUSY]	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert all(one["round"] == BUSY for one in value["events"])	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert [(one["round"], one["stages"]) for one in small["rounds"]] == [(SMALL, ["B1"])]	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert {one["round"] for one in early["rounds"]} == {FRESH, "kestrel/older"}	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert [(one["round"], one["words"]) for one in early["events"]] == [	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert shelf["ended"]["how"] == "closed" and shelf["ended"]["at"]	keep	closed	closed
+rounds	packages/rounds/tests/test_page_name.py	assert {page.NAMED_ROUND.items[key].mark for key in ("round", "project")} == {None}	keep	round	round
 turns	packages/turns/src/moxi_turns/guards/seen.py	"ask_step": any(e.get("step") == "ask" for e in entries)}	keep	any	any
 cache	packages/cache/tests/test_browser_others.py	LAUNCHES = [{"request_id": "r-slot", "session": SLOT, "target": "slot", "slot": "4", "folder": "atlas-api",	keep	folder	folder
 cache	packages/cache/tests/test_browser_others.py	"folder": "kestrel-web", "values": {"name": "planner", "model": "sonnet"}}]	keep	folder	folder

@@ -2,6 +2,14 @@
 
 ## 0.1.5 (unreleased)
 
+- `GET /api/name?name=&since=&until=`: the rounds one agent's name leads or builds in,
+  with the step each is at, their events in the span and the operator's open questions
+  asked in it that are the name's (those it asked, and those of the rounds it leads). The
+  name is matched exactly, in comms' qualified form.
+- The `round` block: one round as the page draws it, its lines, its open questions and
+  the step opened with `Next` folded, placed by `round` and `stage`, live on the topic
+  `rounds`, one vertical rail at 720 px and under. The page draws its own round lines with
+  the same code.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job

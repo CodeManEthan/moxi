@@ -62,10 +62,20 @@ STORES = {"index": {"root": "data", "path": "index.db", "kind": "sqlite", "priva
                      "lazy": True}}
 #: rounds' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_rounds.page:PAGE"
-#: What rounds offers the browser UI shell: its page.
+#: What rounds offers the browser UI shell: its page, and the round block, one round as
+#: the page draws it, placed by attributes.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Rounds", "contract": 1, "place": "page",
              "group": "daily", "order": 45,
              "doc": "Every open round as a line of its steps: what waits on you, the "
                     "builds in flight, and each step's record."},
+    "round": {"script": "round.js", "title": "Round", "contract": 1, "place": "block",
+              "doc": "One round as the Rounds page draws it: its lines, its open questions "
+                     "and the step opened, with a link to the page",
+              "attributes": {
+                  "round": {"type": "string", "required": True,
+                            "doc": "the round, as <project>/<slug>"},
+                  "stage": {"type": "string",
+                            "doc": "a stage whose line it shows, opened at its step"},
+              }},
 }

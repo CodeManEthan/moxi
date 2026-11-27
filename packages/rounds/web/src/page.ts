@@ -35,23 +35,23 @@
 // It reads `/api/agents` once, and again when the To picker opens: the agents comms
 // knows, and whether the page server sends through comms at all.
 
-import { css, html, LitElement, noChange, nothing } from "lit";
+import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { Directive, directive, PartType } from "lit/directive.js";
-import type { ElementPart, PartInfo } from "lit/directive.js";
 import { api, installed, navigate, setAddress, subscribe } from "/m/ui/client.js";
 
 import { failureWhy, Feed, parseBoard, readRecord } from "./feed.ts";
-import type { Board, Cell, Column, Line, Recent, RecordRead, RecordValue, Round } from "./feed.ts";
+import { attributes, labelsRow, LINE_STYLES, roundLines, smallRail } from "./lines.ts";
+import type { LineHost } from "./lines.ts";
+import type { Board, Cell, Line, Recent, RecordRead, RecordValue, Round } from "./feed.ts";
 import {
   addressRoute, ageWord, ALL_PROJECTS, arrange, AT_DESK, CANT_READ, cardView, cellAt, chips, CLOSED_FOLD,
-  closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, foldsOf, footWords, holdOf, isManyProjects, isOpenNow,
+  closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdOf, isManyProjects, isOpenNow,
   isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_COLUMNS, KEY_HERE, KEY_STATES, KEY_TITLE,
-  LOCAL, linesShown, markAttributes, markKey, moreLabel, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
+  LOCAL, markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
   parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, phraseShown, placePopover, POP_WIDE, POP_WIDTH,
   popoverWidth, revealBy,
   READ_PASSAGE, READING, READING_AFTER_MS, recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, SHOW_LINE,
-  slugOf, stageOf, stateWords, stepHead, stepName, stepSections, STRIP_CAPTION, STRIP_EMPTY, STRIP_HEAD, stripCard, stripKey,
+  slugOf, stateWords, stepHead, stepName, stepSections, STRIP_CAPTION, STRIP_EMPTY, STRIP_HEAD, stripCard, stripKey,
   stripStep, stripTabs, UNREADABLE_LEAD, unreadableWords, WAITING_LEAD, waitingCounts, walkFoot, WALK_BUTTON,
   walkStep, dropLines, dropReceipt, hasOpenBuild, leadFromProject, leadOf, PARKED_HEAD, parkedGroups, parkedWords, parkingWords,
   preparedView, RECOMMENDED,
@@ -68,28 +68,6 @@ const TAG = "moxi-rounds-page";
 const MODULE = "rounds";
 /** How often the ages are drawn again, in ms. */
 const REDRAW_MS = 60_000;
-
-/** Sets each attribute of a map on the element it is bound to, and removes each one whose
- * value is null. */
-class Attributes extends Directive {
-  constructor(part: PartInfo) {
-    super(part);
-    if (part.type !== PartType.ELEMENT) throw new Error("attributes() binds to an element");
-  }
-
-  render(_values: Record<string, string | null>): unknown {
-    return noChange;
-  }
-
-  update(part: ElementPart, [values]: [Record<string, string | null>]): unknown {
-    for (const [name, value] of Object.entries(values)) {
-      if (value === null) part.element.removeAttribute(name);
-      else if (part.element.getAttribute(name) !== value) part.element.setAttribute(name, value);
-    }
-    return noChange;
-  }
-}
-const attributes = directive(Attributes);
 
 const DONE: Cell = { state: "done", word: null, count: null, settled: true, here: false, step_state: "done", by: null,
                      who: null };
@@ -138,7 +116,7 @@ function browserStore(): Store | null {
 export class RoundsPage extends LitElement {
   static properties = { route: { type: String } };
 
-  static styles = css`
+  static styles = [LINE_STYLES, css`
     :host { display: block; font: var(--moxi-font-size, 13px) var(--moxi-font-sans); color: var(--moxi-text);
             --moxi-rail-cell: 56px; --moxi-rail-label: 132px; position: relative; }
     button { font: inherit; color: inherit; }
@@ -183,38 +161,8 @@ export class RoundsPage extends LitElement {
                       border: 1px solid var(--moxi-border); border-radius: 6px; padding: 4px 8px; }
     .keybtn { cursor: pointer; }
 
-    .board { overflow-x: auto; --board-line: 38px; }
-    .inner { min-width: max-content; }
-    .labels, .line { display: flex; align-items: center; }
-    .labels { position: sticky; top: 0; z-index: 2; background: var(--moxi-bg); font-size: 11px;
-              color: var(--moxi-text-dim); border-bottom: 1px solid var(--moxi-border); height: 26px; }
-    .labels .col { width: var(--moxi-rail-cell); text-align: center; flex: none; white-space: nowrap; }
-    .stagecell { width: var(--moxi-rail-label); flex: none; box-sizing: border-box; padding: 0 4px; display: flex;
-                 gap: 6px; align-items: center; white-space: nowrap; overflow: hidden; }
-    .name { width: 180px; flex: none; position: sticky; left: 0; z-index: 1; background: inherit;
-            overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 4px; }
-    .labels .name { background: var(--moxi-bg); }
-    .phrase { flex: 1; min-width: 120px; contain: inline-size; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-              padding-left: 12px; }
-    .age { width: 44px; flex: none; text-align: right; color: var(--moxi-text-dim); padding-right: 4px; }
     .group { font-weight: 600; margin: 18px 0 4px; }
     .group .dim { font-weight: 400; margin-left: 6px; }
-    /* A board line is 4 px taller than its 34 px rail, which it centres, so a line's ▼ (1 px over its rail)
-       stays 5 px clear of the step words under the rail of the line above. */
-    .line { height: var(--board-line); background: var(--moxi-bg); --moxi-rail-bg: var(--moxi-bg); }
-    .line:hover { background: var(--moxi-bg-hover); --moxi-rail-bg: var(--moxi-bg-hover); }
-    .line.open { background: var(--moxi-accent-soft); --moxi-rail-bg: var(--moxi-accent-soft); }
-    .line .name button { font-size: 15px; }
-    .line .project { color: var(--moxi-text-dim); margin-left: 6px; }
-    moxi-ui-rail { flex: none; }
-    .line .stagecell { font-size: 13px; }
-    .stagecell .stage { color: var(--moxi-text-dim); }
-    .stagecell .branch { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-    .more { background: none; border: 0; padding: 0 2px; cursor: pointer; color: var(--moxi-text-dim); }
-    .w-yours { font-weight: 600; }
-    .w-bad { font-weight: 600; color: var(--moxi-state-failed); }
-    .fold { display: flex; align-items: center; gap: 8px; height: 26px; padding-left: 184px; }
-    .fold button { background: none; border: 0; cursor: pointer; padding: 0; }
     .line.unreadable { height: auto; min-height: var(--board-line); padding: 6px 0; box-sizing: border-box; }
     .unreadable .phrase { white-space: normal; }
     .closed .name { color: var(--moxi-text-dim); }
@@ -295,7 +243,7 @@ export class RoundsPage extends LitElement {
     .parkedrow { text-align: left; }
     .confirm { border: 1px solid var(--moxi-border-strong); border-radius: 8px; padding: 10px 12px;
                display: flex; flex-direction: column; gap: 8px; }
-  `;
+  `];
 
   route = "";
 
@@ -781,12 +729,6 @@ export class RoundsPage extends LitElement {
       label: stateWords(cell) })}></moxi-ui-mark></moxi-ui-rail>`;
   }
 
-  #smallRail(cells: readonly (Cell | null)[], label: string): TemplateResult {
-    return html`<moxi-ui-rail size="small" aria-label=${label}>${cells.map((cell) => html`<moxi-ui-mark
-      ${attributes(cell ? { state: cell.state, settled: cell.settled ? "" : null, quiet: "", label: stateWords(cell) }
-                        : { state: null, settled: null, quiet: "", label: null })}></moxi-ui-mark>`)}</moxi-ui-rail>`;
-  }
-
   #strip(value: Board): TemplateResult {
     const now = this.#feed?.now() ?? null;
     const open = this.#anchor.kind === "strip" && this.#address ? this.#anchor.card : null;
@@ -799,7 +741,7 @@ export class RoundsPage extends LitElement {
               aria-label=${card.label} @click=${() => this.#openStrip(entry)}>
             <span class="top"><span class="slug"><span class="strong">${card.slug}</span>
               <span class="dim">${card.stage}</span></span><span class="dim">${card.age}</span></span>
-            <span class="bottom">${this.#smallRail(entry.cells, card.label)}<span class="act">${card.act}</span></span>
+            <span class="bottom">${smallRail(entry.cells, card.label)}<span class="act">${card.act}</span></span>
           </button>`;
         })}</div>`}`;
   }
@@ -840,9 +782,7 @@ export class RoundsPage extends LitElement {
           @click=${() => this.#toggle({ kind: "key" })}>${KEY_TITLE}</button>
       </div>
       <div class="board"><div class="inner">
-        <div class="labels" aria-hidden="true"><span class="name">round</span><span class="stagecell">stage</span>
-          ${value.columns.map((column) => html`<span class="col">${column.label}</span>`)}
-          <span class="phrase">where it is</span><span class="age"></span></div>
+        ${labelsRow(value.columns)}
         ${groups.map((view) => this.#group(view, value, many))}
         ${this.#closedFold(value)}
       </div></div>`;
@@ -860,33 +800,21 @@ export class RoundsPage extends LitElement {
   }
 
   #round(round: Round, value: Board, many: boolean): TemplateResult {
-    const shown = linesShown(round, this.#unfolded);
-    const now = this.#feed?.now() ?? null;
-    const folds = foldsOf(round, value.columns);
-    const drawn = (line: Line): TemplateResult => {
-      const at = round.lines.indexOf(line);
-      const first = at === 0;
-      return html`<div class="line ${this.#isOpenLine(round, line) ? "open" : ""}">
-        <span class="name">${first ? html`<button type="button" class="link" data-name=${round.name}
-            aria-expanded=${this.#address?.kind === "round" && this.#address.round === round.name ? "true" : "false"}
-            @click=${() => this.#toggle({ kind: "round", round: round.name })}>${round.slug}</button>${many
-            ? html`<span class="project">${round.project}</span>` : nothing}` : nothing}</span>
-        ${this.#stageCell(round, line, first)}${this.#rail(round, line, at, value.columns)}
-        <span class="phrase">${phraseShown(first ? round.phrase : line.phrase, { roundLine: first }).map((part, i) => html`${i ? ", " : ""}<span
-          class="w-${part.weight}">${part.text}</span>`)}</span>
-        <span class="age">${first ? ageWord(round.last_at, now) : ""}</span>
-      </div>`;
+    return roundLines(round, value.columns, this.#lineHost(many));
+  }
+
+  /** The board's side of its lines: a mark or a name opens its popover, and a fold is
+   * the page's. */
+  #lineHost(many: boolean): LineHost {
+    return {
+      unfolded: this.#unfolded, many, now: this.#feed?.now() ?? null,
+      flip: (key) => this.#flip(key),
+      isOpenLine: (round, line) => this.#isOpenLine(round, line),
+      openKey: (round, line) => this.#openKey(round, line),
+      onMark: (event, round) => this.#onMark(event, round),
+      isCardOpen: (round) => this.#address?.kind === "round" && this.#address.round === round.name,
+      onName: (round) => this.#toggle({ kind: "round", round: round.name }),
     };
-    // A fold's lines are drawn under its own line, so the fold still shows, opened.
-    const folded = new Set(folds.map((fold) => fold.fold));
-    return html`${shown.filter((line) => line.fold === null || !folded.has(line.fold)).map(drawn)}${folds.map((fold) => {
-      const key = foldKey(round.name, fold.fold);
-      const open = this.#unfolded.has(key);
-      return html`<div class="fold"><button type="button" aria-expanded=${open ? "true" : "false"}
-          @click=${() => this.#flip(key)}>${open ? "▾" : "▸"} ${fold.text}</button>
-        ${this.#smallRail(fold.cells, fold.text)}${fold.more ? html`<span class="dim">+${fold.more}</span>` : nothing}</div>
-        ${open ? shown.filter((line) => line.fold === fold.fold).map(drawn) : nothing}`;
-    })}`;
   }
 
   #flip(key: string): void {
@@ -905,29 +833,6 @@ export class RoundsPage extends LitElement {
     }
     const item = address.kind === "walk" ? address.item : "id" in address ? address : null;
     return item !== null && item.holder === round.name && line.kind === "round";
-  }
-
-  /** A line's stage cell, beside its rail and never on it: the stage's id and branch, and
-   * on the round line the `+N` that unfolds the round's other stages. */
-  #stageCell(round: Round, line: Line, first: boolean): TemplateResult {
-    const more = first ? moreLabel(round, this.#unfolded) : null;
-    return html`<span class="stagecell">${line.stage ? html`<span class="stage">${line.stage}</span>
-        <span class="branch">${line.branch ?? ""}</span>` : nothing}${more ? html`<button type="button" class="more"
-        aria-label=${more.label} aria-expanded=${this.#unfolded.has(foldKey(round.name, "more")) ? "true" : "false"}
-        @click=${() => this.#flip(foldKey(round.name, "more"))}>${more.text}</button>` : nothing}</span>`;
-  }
-
-  /** One line's rail: a mark per column and nothing else, so its line runs unbroken. */
-  #rail(round: Round, line: Line, at: number, columns: readonly Column[]): TemplateResult {
-    const openKey = this.#openKey(round, line);
-    return html`<moxi-ui-rail data-round=${round.name} data-line=${at}
-        @moxi-rail-mark=${(event: Event) => this.#onMark(event, round)}>${columns.map((column, i) => {
-      const stage = stageOf(column, line);
-      const cell = line.cells[i] ?? null;
-      const key = markKey(column.id, stage);
-      return html`<moxi-ui-mark ${attributes(
-        markAttributes(column, stage, round.slug, cell, { open: key === openKey }))}></moxi-ui-mark>`;
-    })}</moxi-ui-rail>`;
   }
 
   /** The key of the mark on this line whose popover is open, if any. */
@@ -1532,7 +1437,7 @@ export class RoundsPage extends LitElement {
     const recent = html`<div class="group">${STRIP_HEAD}</div>${value.recent.slice(0, 5).map((entry) => {
       const card = stripCard(entry, now);
       return html`<div class="recent"><span class="strong">${card.slug}</span><span class="dim">${card.stage}</span>
-        ${this.#smallRail(entry.cells, card.label)}<span class="act">${card.act}</span>
+        ${smallRail(entry.cells, card.label)}<span class="act">${card.act}</span>
         <span class="dim">${card.age}</span></div>`;
     })}`;
     return html`<div class="phone ${this.#feed?.failure ? "stale" : ""}">
@@ -1544,7 +1449,7 @@ export class RoundsPage extends LitElement {
         ${view.rounds.map((round) => html`<button type="button" class="round" data-name=${round.name}
             @click=${() => this.#open({ kind: "round", round: round.name })}>
           <span class="slug">${round.slug}</span>
-          <span class="top">${this.#smallRail(round.lines[0].cells, round.slug)}<span class="grow"></span>
+          <span class="top">${smallRail(round.lines[0].cells, round.slug)}<span class="grow"></span>
             <span class="dim">${ageWord(round.last_at, now)}</span></span>
           <span class="phrase">${phraseShown(round.phrase).map((part, i) => html`${i ? ", " : ""}<span
             class="w-${part.weight}">${part.text}</span>`)}</span></button>`)}

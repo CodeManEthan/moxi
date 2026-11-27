@@ -1590,6 +1590,7 @@ command. Its routes, none open to the phone gateway:
 | `GET /api/rounds` | the whole board, with the server's clock |
 | `GET /api/record` | one marker's record, a waiting item's or a round's card; `{"gone": true}` for a round no longer open. A question answers in every state, with the ruling that put it there; a ruling (`what=ruling`) answers whether or not it was shown, with the newest ruling that replaces it |
 | `GET /api/events` | the stream, topic `rounds`: the board, published when it changes |
+| `GET /api/name` | `?name=&since=&until=`: the rounds one agent's name leads or builds in, with the step each is at, their events from `since` to `until` (left out: to now), and the operator's open questions asked in that span that the name asked or that its rounds hold (below) |
 | `GET /api/agents` | the agents comms knows, for the To picker, and whether the server sends through comms |
 | `GET /api/drop` | what dropping one open build would remove and keep, read now |
 | `POST /api/answers` | the tray sent: a receipt for each draft, and the messages sent |
@@ -1600,6 +1601,38 @@ round's log, its project's log, its `design.md` and the config file. Git can cha
 no file written, so once a minute it also reads git again for every round with an open
 build. A question's text, and every other free text, is cut to a fixed length before it
 is sent.
+
+### One agent's rounds
+
+`GET /api/name` answers for one agent's name, as comms qualifies it (`name@scope`, bare
+for a global name), over a span of time, `since` to `until`, each a time with its zone.
+The name is matched exactly against the leads and builders rounds stores, so a name
+recorded in another form doesn't match. A round is the name's when the name is its lead
+now (its own, else its project's), or the builder of one of its builds that was
+commissioned by the span's end and is open or was acted on in the span. The open rounds
+are read, and those that ended in or after the span, with how and when they ended.
+
+For each round it gives whether the name leads it, the stages it builds and the step the
+round is at; then the rounds' events in the span, each with its round, stage, step, time
+and what it did in words (all of a led round's events, and of a round it only builds in,
+those of its stages), the newest 500 oldest first with a count of any older; then the
+operator's open questions asked in the span: those the name asked, where rounds records
+who asked, and those of the rounds it leads. A session that held the name earlier
+doesn't see questions asked after its span. Rounds' words (an event's, a step's, a
+question's and its options) are marked `scrub`, as the board's are; names, rounds,
+stages and times carry no mark.
+
+### The round block
+
+Another module's page places one round as this page draws it, with
+`place(host, "rounds", "round", {round, stage})`: the round's lines (the round line and a
+line for each build in flight, each with its stage, its rail and its phrase, drawn by the
+page's own code), then the round's open questions, then the step opened, with its facts
+as the step's record gives them and its `Next` folded under them, and `Open on the
+Rounds page`. Placed with a `stage`, the block shows that stage's line and opens the step
+it is at. A marker opens its step under the lines and closes it again. At 720 px and
+under the lines are one vertical rail. The block follows the topic `rounds`, so it stays
+live, and only reads: answering is done on this page.
 
 ### Acting from the page
 
