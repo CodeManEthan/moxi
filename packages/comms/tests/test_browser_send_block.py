@@ -60,8 +60,9 @@ def test_the_block_keeps_the_contract(page_shell, rig, ui_contexts, ui_component
     bound(rig, P)
     shell = page_shell()
     roster_kit.current(shell, holding([P]))
+    # Placed on the page the shell opens with, whose own blocks have loaded by now: a page
+    # opened anew loads the shell's blocks while the check counts the box's requests.
     page = ui_contexts(shell).pages[0]
-    page.goto(HOST_PAGE)
     check = ui_component_check(page, "comms", "send", {"to": P}, tokens=("accent", "border-strong"))
     assert check.element == "moxi-comms-send"
     # It checks how a message would go as it is placed, and reads nothing but comms'.

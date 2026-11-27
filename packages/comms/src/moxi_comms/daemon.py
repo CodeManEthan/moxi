@@ -1612,8 +1612,7 @@ class Daemon:
                 # the close of the custody interval: the connection IS the liveness
                 # signal, so the connection's end is the release, here and nowhere else.
                 # Its tool tokens lose the binding in the same transaction.
-                self.binding_history.release(b.history_id)
-                self.binding_history.end_span(b.span_id)
+                self.binding_history.release(b.history_id, span_id=b.span_id)
                 self.mcp_tokens.on_released(b.history_id)
                 log.info("unbind %s: its connection from pid %s ended (a peer that stops "
                          "reading is dropped after %.0f s)", b.qualified,
@@ -3042,6 +3041,7 @@ class Daemon:
         frame with neither field leaves `projects_root` as it was.
         """
         sid = frame.get("session_id")
+        moved = False
         if isinstance(sid, str) and sid and sid != b.session_id:
             owner = self.session_owner.get(sid)
             holder = self.bindings.get(owner) if owner is not None else None
@@ -3055,9 +3055,9 @@ class Daemon:
                 b.session_id = sid
                 b.turned = False
                 self.session_owner[sid] = b.qualified
-                # A register's span opens once its binding is recorded.
-                if not register:
-                    self._move_span(b, at=at)
+                # A register's span opens once its binding is recorded; any other new
+                # id's opens once the binding's fields below are set, since it writes.
+                moved = not register
         if isinstance(sid, str) and sid and sid == b.session_id:
             b.session_seen_at = at
             if frame.get("turned") is True:
@@ -3087,16 +3087,15 @@ class Daemon:
                 b.turned = True
             elif b.turned:
                 self.turned_ids.add(b.session_id)
+        if moved:
+            self._move_span(b, at=at)
 
     def _move_span(self, b: Binding, *, at: float) -> None:
         """`b`'s session id is new: its open span ends at `at` and one of the new id
-        starts there. Called under the lock."""
-        self.binding_history.end_span(b.span_id, at=at)
-        b.span_id = None
-        if b.session_id:
-            b.span_id = self.binding_history.start_span(
-                session_id=b.session_id, qualified=b.qualified, binding_id=b.history_id,
-                at=at)
+        starts there, in one write. Called under the lock."""
+        b.span_id = self.binding_history.move_span(
+            b.span_id, session_id=b.session_id, qualified=b.qualified,
+            binding_id=b.history_id, at=at)
 
     def _read(self, binding: Binding, *, quiet: bool = False):
         """The daemon's read of one binding's cache: `cache.clock_state`, comms' one

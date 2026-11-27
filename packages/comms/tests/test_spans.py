@@ -113,7 +113,7 @@ def test_the_boot_fence_ends_every_open_span_and_keeps_the_bindings_rows(tmp_pat
     history = bindings.BindingHistory(target, clock=lambda: T0)
     assert history.open()
     row = history.bind(qualified=P, name=P, scope="global", tier="chosen", adapter="claude-shim")
-    span = history.start_span(session_id="s-1", qualified=P, binding_id=row)
+    span = history.move_span(None, session_id="s-1", qualified=P, binding_id=row)
     assert span is not None
     history.close()
     later = bindings.BindingHistory(target, clock=lambda: T0 + 60)
