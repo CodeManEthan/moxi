@@ -476,8 +476,9 @@ def _state_of(change, state) -> tuple[str, str, str | None]:
     if what == "active":
         detail = "active"
         if state.since:
-            detail += " since " + time.strftime("%Y-%m-%d %H:%M",
-                                                time.localtime(state.since))
+            from .. import times
+
+            detail += " since " + times.moment(state.since)
         if state.pid and change.kind == "daemon":
             detail += f", pid {state.pid}"
         return "ok", detail, None
@@ -583,7 +584,13 @@ def _last_row(module: str, label: str, line: Mapping | None, log: str | None) ->
     name = f"{label} last run"
     if not line:
         return Row(module, name, "ok", "no run yet")
-    at = line.get("at", "an unknown time")
+    at = line.get("at")
+    if at is None:
+        at = "an unknown time"
+    else:
+        from .. import times
+
+        at = times.moment(at)
     result, code = line.get("result"), line.get("exit")
     if result == "ran" and code == 0:
         seconds = line.get("seconds")
@@ -853,6 +860,10 @@ def _check_records(ctx: _Context) -> list[Row]:
             clear = f"moxi doctor --clear {module} {shlex.quote(key)}"
             fix = record.get("fix")
             at = record.get("at")
+            if at:
+                from .. import times
+
+                at = times.moment(at)
             rows.append(Row(module, f"record {key}", "fail",
                             str(record.get("text", "")) + (f" (at {at})" if at else ""),
                             f"{fix}, then: {clear}" if fix else clear))

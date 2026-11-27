@@ -882,11 +882,18 @@ def _show_keys(module: str, schema, path) -> int:
         record = last.get(key.name)
         if record is not None:
             print(f"    last {_DONE.get(record.get('op'), 'changed')} by "
-                  f"{record.get('by')} at {record.get('at')}")
+                  f"{record.get('by')} at {_shown_at(record.get('at'))}")
     return 0
 
 
 _DONE = {"set": "set", "unset": "unset", "add": "added to", "remove": "removed from"}
+
+
+def _shown_at(at) -> str:
+    """A history line's stamp as the time settings show it."""
+    from . import times
+
+    return times.moment(at) if at else "an unknown time"
 
 
 def _show_tables(module: str, found) -> int:
@@ -921,7 +928,7 @@ def _show_tables(module: str, found) -> int:
         record = last.get(item["name"])
         if record is not None:
             print(f"    last {_DONE.get(record.get('op'), 'changed')} by "
-                  f"{record.get('by')} at {record.get('at')}")
+                  f"{record.get('by')} at {_shown_at(record.get('at'))}")
     return 1 if failed else 0
 
 

@@ -681,7 +681,9 @@ def _ask(question: str) -> bool:
 
 
 def _describe(change) -> str:
-    """`<doc>, every 5 minutes`, from a timer's entry."""
+    """`<doc>, every 5 minutes` or `<doc>, at 9:00 AM, 5:30 PM`, from a timer's entry: a
+    time of day in the clock setting, in the machine's zone, which the text names when
+    times are shown in another."""
     entry = change.entry
     doc = entry.get("doc") or change.name
     if "every" in entry:
@@ -689,7 +691,12 @@ def _describe(change) -> str:
         count, unit = int(every[:-1]), "hour" if every.endswith("h") else "minute"
         when = f"every {unit}" if count == 1 else f"every {count} {unit}s"
     else:
-        when = "at " + ", ".join(sorted(entry.get("at", ())))
+        from . import times
+
+        when = "at " + ", ".join(times.time_of_day(at)
+                                 for at in sorted(entry.get("at", ())))
+        if not times.in_machine_zone():
+            when += " machine time"
         days = entry.get("days")
         if days:
             when += " on " + ", ".join(days)

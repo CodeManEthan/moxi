@@ -155,6 +155,20 @@ tool's environment, so run one by its path there, for example comms' daemon:
 On Windows a module's script is `Scripts\<script>.exe` in the same tool directory; in
 PowerShell, `& "$(uv tool dir)\moxi\Scripts\<script>.exe"`.
 
+## Times
+
+Moxi shows every time in one zone and one clock, set as two core settings:
+
+    moxi config set moxi time.zone America/Chicago   # an IANA name, or machine
+    moxi config set moxi time.clock 12-hour          # 12-hour, 24-hour, or machine
+
+Both start at `machine`: this computer's own zone and locale, read from its settings
+(`/etc/localtime` and the locale files on Linux, the system preferences on macOS, the
+registry on Windows), not from a shell's `TZ` or `LANG`, so a daemon and a terminal agree.
+`moxi config unset moxi time.zone` goes back to the machine's. `TZ=UTC moxi ...` shows one
+command's times in another zone. `moxi doctor moxi` names the zone and clock in use and
+where each came from. Stored times (files, `--json`, logs) stay in UTC.
+
 ## Troubleshooting
 
 **`moxi: command not found` after installing a module.** Only the core provides the

@@ -33,6 +33,11 @@
   fails, naming the key, the value and the fix. The row says which zone and clock times
   are shown in and where each came from, and warns on a fixed-offset fallback, an
   ignored `TZ`, or a macOS clock forced against its locale.
+- The core's own shown times follow the time settings: `moxi doctor`'s unit "since",
+  a timer's last run and a held record's time, `moxi config <module>`'s "last set at",
+  and the settle text's schedule times (`time_of_day`), which add "machine time" when
+  times are shown in another zone (`moxi.times.in_machine_zone`). The README gains a
+  "Times" section.
 - A `TZ` in the `moxi` console script's own environment sets that run's zone
   (`moxi.times.use_run_zone`): `TZ=UTC moxi ...` prints its times in UTC. A value the
   zone database can't load is ignored. No other process reads `TZ` for shown times.

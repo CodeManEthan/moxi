@@ -249,6 +249,17 @@ def read() -> TimeSettings:
                         ignored_tz=_run["ignored"], forced=forced)
 
 
+def in_machine_zone() -> bool:
+    """Whether times are shown in the machine's own zone: false when the setting or the
+    run names another, so a schedule kept in machine time says so."""
+    shown = read()
+    if shown.zone_source not in (SETTING, RUN):
+        return True
+    from . import _machine
+
+    return shown.zone_name == _machine.readers()[0].read().value
+
+
 def zone():
     """The zone to cut days in and read zone-less input in: a `tzinfo`, or None for the
     machine's own, through `time.localtime`."""
