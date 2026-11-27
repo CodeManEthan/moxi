@@ -296,6 +296,15 @@ export interface ListKeys {
     line: string;
     stop(): void;
 }
+/** A toast's one action: its words (`Undo`, `Show`) and what pressing it does. */
+export interface ToastAction {
+    label: string;
+    run: () => void;
+}
+/** A toast that is shown: `close()` takes it away at once. */
+export interface ToastHandle {
+    close(): void;
+}
 /** Whether this page came through the gateway, on the phone. A component hides there what
  * the phone can't reach, such as a desk-only act. */
 export declare function gateway(): boolean;
@@ -420,6 +429,16 @@ export declare function inWindow(): boolean;
  * empty. Call `stop()` in `disconnectedCallback`.
  */
 export declare function listKeys(on: ListKeyHandlers): ListKeys;
+/**
+ * Shows a toast at the window's bottom left saying `text` (each run between backticks
+ * drawn as code), with `action` when given: one button with the action's words, which
+ * runs its `run` once and takes the toast away. Toasts stack upward, the newest at the
+ * bottom, at most three; a fourth sends the oldest away. Each leaves on its own timer,
+ * six seconds from when it shows, and stays while the pointer is over it or the focus is
+ * in it. A page may raise one at any time, not only after the user's own act. Gives the
+ * toast's handle. Throws a TypeError for empty text or an action without words or `run`.
+ */
+export declare function toast(text: string, action?: ToastAction): ToastHandle;
 /**
  * Opens `module`'s `route` (relative to `/m/<module>/`) in its own window, in the shell's
  * window form, and gives that window, or null when the browser opened none. Popping out

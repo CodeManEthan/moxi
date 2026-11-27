@@ -31,6 +31,8 @@ import { DESK_RUN, isConfirmed, isSheetLines, MAY_HAVE_ACTED, mintKey, outcomeOf
 import { defineForm } from "./form.ts";
 import { defineFrame } from "./frame.ts";
 import { startKeys } from "./keys.ts";
+import { showToast } from "./toast.ts";
+import { isActionLabel } from "./toast-model.ts";
 import { bandText, endingReach, gatewayConfirm, gatewayInfo, reachOf } from "./gateway-model.ts";
 import type { Reach } from "./gateway-model.ts";
 import { fetchOpener, TabPush } from "./push.ts";
@@ -342,6 +344,17 @@ export interface ListKeys {
    * close`, leaving out each not taken; empty when none is. */
   line: string;
   stop(): void;
+}
+
+/** A toast's one action: its words (`Undo`, `Show`) and what pressing it does. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+/** A toast that is shown: `close()` takes it away at once. */
+export interface ToastHandle {
+  close(): void;
 }
 
 /** The `localStorage` item that holds the session key the sign-in page stored. */
@@ -798,6 +811,26 @@ export function inWindow(): boolean {
 export function listKeys(on: ListKeyHandlers): ListKeys {
   if (here.gateway || inWindow()) return { line: "", stop: () => {} };
   return startKeys(on);
+}
+
+/**
+ * Shows a toast at the window's bottom left saying `text` (each run between backticks
+ * drawn as code), with `action` when given: one button with the action's words, which
+ * runs its `run` once and takes the toast away. Toasts stack upward, the newest at the
+ * bottom, at most three; a fourth sends the oldest away. Each leaves on its own timer,
+ * six seconds from when it shows, and stays while the pointer is over it or the focus is
+ * in it. A page may raise one at any time, not only after the user's own act. Gives the
+ * toast's handle. Throws a TypeError for empty text or an action without words or `run`.
+ */
+export function toast(text: string, action?: ToastAction): ToastHandle {
+  if (typeof text !== "string" || text.trim() === "") throw new TypeError("a toast says something");
+  if (action !== undefined) {
+    if (typeof action !== "object" || action === null || !isActionLabel(action.label)) {
+      throw new TypeError("a toast's action has its words in label");
+    }
+    if (typeof action.run !== "function") throw new TypeError("a toast's action has its handler in run");
+  }
+  return showToast(text, action ?? null);
 }
 
 /**
