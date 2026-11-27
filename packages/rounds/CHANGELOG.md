@@ -2,6 +2,14 @@
 
 ## 0.1.5 (unreleased)
 
+- `moxi rounds claim [ROUND B<n>] [--role ROLE]`: a worker records itself on a build, in
+  a role the round's flow gives a stage's step from `build` on (`builder` by default). It
+  records the session turns finds above the command and whether only the session's main
+  loop could have run it, as `build.claimed`, and prints the act's line last. A
+  commission records its own session the same way, as `started_in` on
+  `build.commissioned`. The commission block names `claim` as the builder's first
+  command, and `next` names it, with the checker's role, where it says who verifies a
+  build.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job

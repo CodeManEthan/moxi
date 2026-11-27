@@ -1040,6 +1040,8 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "ruling.recorded": _ruling_recorded,
     "ruling.shown": _ruling_shown,
     "build.commissioned": _kept,
+    "build.claimed": _kept,
+    "act.agent": _kept,
     "check.ran": _kept,
     "ci.read": _kept,
     "finding.marked": _kept,

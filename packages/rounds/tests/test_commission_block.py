@@ -100,7 +100,8 @@ def test_the_block_says_the_build_its_dirs_commands_and_who_finishes_after_what(
                         f"repo proj-a   branch work   base {base}   target main"]
     assert said[4] == "         (logs and probes only: removed when the build ends)"
     assert said[5:] [:6] == [
-        "you run two commands, from the worktree: moxi rounds next, moxi rounds finish",
+        "you run three commands, from the worktree: moxi rounds claim (first), moxi rounds "
+        "next, moxi rounds finish",
         "a question for the operator: tell your lead",
         "finish: merge into main, by builder, after its verification is recorded "
         "publishable by the checker.",
@@ -122,7 +123,8 @@ def test_a_declared_check_and_the_repos_brief_lines_reach_the_block(
 
     said = commission(capsys).splitlines()
 
-    assert ("you run three commands, from the worktree: moxi rounds next, "
+    assert ("you run four commands, from the worktree: moxi rounds claim (first), "
+            "moxi rounds next, "
             "moxi rounds check, moxi rounds finish") in said
     assert any(line.startswith("finish: merge into main, by builder, after its "
                                "verification is recorded publishable by the checker and "

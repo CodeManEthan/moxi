@@ -5,8 +5,9 @@ and its project's log as they stood under the commission's lock. It holds only w
 builder needs: the round, stage and flow; the repo, branch, base and target; the two
 folders, the scratch folder said to be for logs and probes only; each private file
 copied into the worktree, with what an edit of it does and how to let it go; the
-commands the builder runs and the one way a question reaches the operator (through the
-lead); who finishes and what must be true first; what the build step reads; the rulings
+commands the builder runs, `claim` first so the build records who works on it, and the
+one way a question reaches the operator (through the lead); who finishes and what must
+be true first; what the build step reads; the rulings
 the build follows; the stage's slices; the operator's skips that reach it; the round's
 checklist marks and the skills they name, with the items of a repo the round could not
 weigh (`checklist.told`); and the repo's own `brief` lines.
@@ -52,7 +53,7 @@ FINISH = "finish"
 #: Who runs a builder's commands, as a flow's step entries name the role.
 BUILDER = "builder"
 
-_NUMBERS = {1: "one", 2: "two", 3: "three"}
+_NUMBERS = {1: "one", 2: "two", 3: "three", 4: "four"}
 _ROUND = "C"
 _STANDING = "S"
 
@@ -107,9 +108,10 @@ def _reads(entry: Mapping) -> list[str]:
 
 
 def _commands(state: states.State, settings, repo: str) -> list[str]:
-    """The commands a builder runs, from the worktree: `next` always, `check` where the
-    repo declares one, and `finish` where the flow's finish is the builder's."""
-    said = ["moxi rounds next"]
+    """The commands a builder runs, from the worktree: `claim` first and `next` always,
+    `check` where the repo declares one, and `finish` where the flow's finish is the
+    builder's."""
+    said = ["moxi rounds claim (first)", "moxi rounds next"]
     if own.build_setting(settings, repo, "check") is not None:
         said.append("moxi rounds check")
     if _entry(state, FINISH).get("by") == BUILDER:

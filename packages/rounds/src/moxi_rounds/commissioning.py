@@ -42,7 +42,10 @@ fails on a folder already there, and its marker first in it. Then it appends
 `build.commissioned` with both folders, each under the home folder written `~/<rest>`
 (`places.contract_home`), the build id, this machine's host name and each private file
 copied (`brought`), after the `stage.declared` of a stage declared here. A branch is
-percent-encoded in both paths (`places.encode`).
+percent-encoded in both paths (`places.encode`). Where turns finds a session above the
+command (`acts.caller`), the event also records it as `started_in`, `{harness, session,
+act, sole}` as a claim records its own (`claiming`), and the verb prints the act's line
+last.
 
 **A rerun after a stop.** A run stopped before its append left folders and no event. A
 rerun adopts the worktree at the place only when its marker names this round, stage,
@@ -75,8 +78,8 @@ from pathlib import Path
 
 from moxi import proc
 
-from . import (builds, by_branch, commission_block, design_block, ending, folders,
-               freezing, gitreads, index, open_builds, paths, places, pointers,
+from . import (acts, builds, by_branch, claiming, commission_block, design_block, ending,
+               folders, freezing, gitreads, index, open_builds, paths, places, pointers,
                private_files, sizing, skips, stages, stepping, steps, versions, write)
 from . import settings as own
 from . import state as states
@@ -99,7 +102,8 @@ class Commissioned:
     `slice_minutes`, as `{"stage", "slice", "minutes"}`, and `slice_minutes` is that
     limit as read now; `failed` pairs each after-append callback that raised with what
     it raised; `brought` is each private file copied into the worktree, as the event
-    records it."""
+    records it. `caller` is the session the commission ran in, as `acts.caller` found
+    it, and `act` the act's id, None when it found none."""
 
     name: str
     stage: str
@@ -120,6 +124,16 @@ class Commissioned:
     slice_minutes: int | None = None
     failed: tuple[tuple[Callable, Exception], ...] = ()
     brought: tuple[dict, ...] = ()
+    caller: acts.Caller = acts.NO_SESSION
+    act: str | None = None
+
+    @property
+    def act_line(self) -> str | None:
+        """The act's line, the last the verb prints, or None when the commission found
+        no session and records no act."""
+        if self.act is None:
+            return None
+        return acts.act_line(f"commissioned {self.stage} of {self.name}", self.act)
 
 
 @dataclass
@@ -158,7 +172,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                repo: str | None = None, branch: str | None = None,
                slices: Sequence[tuple[str, str, int]] = (), record: str | None = None,
                existing: bool = False, settings=None, wait_s: float = write.WAIT_S,
-               at: str | None = None, env=None) -> Commissioned:
+               at: str | None = None, env=None,
+               caller_: acts.Caller | None = None) -> Commissioned:
     """Commission the stage `stage_id` of the round `name`, `<project>/<slug>`; or, with
     no stage, declare one as it is commissioned.
 
@@ -170,6 +185,9 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     - `existing`: build on a branch that is already there, in place of cutting one.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out; `wait_s`: how long to wait for the round's lock; `at`: the event's time.
+    - `caller_`: stands in for the session turns finds above this command
+      (`acts.caller`). Where it finds one, the event records it as `started_in`, with a
+      new act id.
 
     Raises `BadArgument` for a builder with no name, for a stage given with a repo,
     branch or slices, for no stage without both a repo and a branch, and for a slice
@@ -198,6 +216,8 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
                            str(one["minutes"])))])
     if existing:
         again += " --existing"
+    caller_ = acts.caller() if caller_ is None else caller_
+    act = acts.new_act() if caller_.has_session else None
     looked: dict[int, _Look] = {}
 
     def look(view) -> _Look:
@@ -257,6 +277,9 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
             fields["record"] = record
         if brought:
             fields["brought"] = brought
+        started = claiming.started_in(caller_, act) if act is not None else None
+        if started is not None:
+            fields["started_in"] = started
         return [*entries, write.Entry("build.commissioned", fields)]
 
     written = write.record(
@@ -283,7 +306,7 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         builder=builder, record=record, adopted=written.result[2], event=one,
         block=made, oversized=freezing.oversized({"stage": declared}, limit),
         slice_minutes=limit, failed=written.failed,
-        brought=tuple(one.get("brought") or ()))
+        brought=tuple(one.get("brought") or ()), caller=caller_, act=act)
 
 
 # -- what is read under the lock ---------------------------------------------------------
