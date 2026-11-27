@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `moxi comms claude --headless` runs a Claude Code session nobody sits in, which holds
+  its name until its exit rule ends it, as `moxi comms codex --headless` does: the same
+  `--exit WHEN`, `--brief TEXT` or `--brief-file F`, `moxi comms exit-session` and end
+  line. The wrapper binds the name and execs Moxi turns' Claude host
+  (`moxi-turns-claude-host`), which runs each turn as one `claude -p` run on the
+  session, holding a lifeline only the session's adapter holds. The session id is the
+  host's flag; `-- --resume <id>` continues a session and `-- --resume <id>
+  --fork-session` forks one. A resume that names no id, and every line the host would
+  refuse (`-p`, `--bare`, `--worktree`, a `--session-id` after `--`, a `--settings` that
+  turns hooks off, among others), exit 2 before anything starts; a host that isn't
+  installed exits 1. The adapter hands the brief in first and mail after its turn, feeds
+  every turn to the exit watch (one Claude Code starts itself for a background subagent's
+  or monitor's report included), and waits for the work the host lists. A headless
+  session's adapter that dies is not replaced, by the daemon or the listener: the session
+  ends with it, and the listener says so. `HEADLESS` names `claude` and `codex`.
+  Requires moxi-turns 0.2.10.
+- A headless adapter's exit watch, Codex's and Claude's alike, is one shared piece
+  (`headless.HeadlessEnding`); the Codex wrapper's behaviour is unchanged.
+
 - With launcher, a warm `Cache` line on an opened agent ends in the session's next
   keep-alive where launcher gives one (`next_keep_alive_at`): `kept warm while 1 agent
   works, next keep-alive 19:49`, or `next keep-alive due` once that time has come. A null

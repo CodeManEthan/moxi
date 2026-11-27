@@ -27,6 +27,8 @@ What a hand-in's outcome will be is scripted ahead of it, one entry per hand-in,
     hold()                a steer only: recorded, and the harness neither takes nor
                           refuses it until the test calls `take` or `settle`
 
+`agents` answers `agent_entries` and `agents_complete` as the session's list.
+
 A steer with no script entry is taken at once (`steer_auto`), and a steer while no turn
 runs is refused `idle` in its answer, as the contract says.
 
@@ -133,6 +135,11 @@ class FakeEndpoint:
         self.stop_handler = None               # the Connection handling stops
         self.handlers = 0                      # stops.handle requests answered ok
         self.stop_answers: dict[int, object] = {}
+        #: What `agents` answers: its entries, as the wire writes them, and whether the
+        #: list is whole; `agents_calls` counts the reads.
+        self.agent_entries: list[dict] = []
+        self.agents_complete = True
+        self.agents_calls = 0
         #: A stalled endpoint that still listens: while this is an unset Event, once a
         #: hand-in is recorded, each new connection's `session` waits until it is set.
         self.session_gate: threading.Event | None = None
@@ -345,6 +352,12 @@ class FakeEndpoint:
         if method == "facts":
             with self._lock:
                 return self._facts()
+        if method == "agents":
+            self._needs("agents")
+            with self._lock:
+                self.agents_calls += 1
+                return {"kind": "agents", "entries": list(self.agent_entries),
+                        "complete": self.agents_complete, "at": time.time()}
         if method in ("deliver", "steer"):
             return await self._hand(conn, method, params)
         if method == "wait":

@@ -245,8 +245,12 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
     def start(self, *, tolerate_offline: bool = False) -> ClaudeAdapter:
         """Bind (the shim's register, which needs no endpoint), then look and tick. A
         daemon that is not there raises, as any failed bind does, unless
-        `tolerate_offline` asks the shim to serve unbound until it returns."""
+        `tolerate_offline` asks the shim to serve unbound until it returns. A headless
+        launch's exit watch starts at the bind, before the first look can find the
+        session and hand it the brief."""
         self.shim.start(tolerate_offline=tolerate_offline)
+        if self.exit_rule is not None:
+            self._start_headless()
         for target, name in ((self._look_loop, "look"), (self._idle_loop, "idle")):
             t = threading.Thread(target=target, daemon=True, name=f"comms-claude-{name}")
             t.start()
@@ -766,8 +770,8 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
     The form of layer one the session was taught is read first, while the token is still
     there to show it.
 
-    A headless launch (`exit_rule` and `brief`) starts its exit watch once `BOUND` is
-    said, hands the brief in at the first look, and ends the host on the first cause
+    A headless launch (`exit_rule` and `brief`) starts its exit watch at the bind, hands
+    the brief in at the first look, and ends the host on the first cause
     the watch fires (`headless.end`, on `harness_fd`): one log line, `headless session
     ended: <cause>`, and SIGTERM to the host. A host that ends first gets the line with
     cause `host-ended`.
@@ -818,8 +822,6 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
         return moxi_exit.TEMPFAIL
     log.info("%sadapter for claude pid %d is up (pid %d)",
              "respawned " if respawned else "", harness_pid, os.getpid())
-    if exit_rule is not None:
-        adapter._start_headless()
     claude_ended = False
     try:
         wait_for_exit(harness_fd)
