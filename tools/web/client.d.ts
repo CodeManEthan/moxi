@@ -283,6 +283,19 @@ declare global {
         "moxi-ui-mark": MarkElement;
     }
 }
+/** What a list key does: `next` (`j`), `previous` (`k`), `read` (Enter), `popOut` (`o`),
+ * `find` (`/`) and `close` (Escape). */
+export type ListKey = "next" | "previous" | "read" | "popOut" | "find" | "close";
+/** What each list key does on the page; a key with no handler is not taken. */
+export type ListKeyHandlers = Partial<Record<ListKey, () => void>>;
+/** The list keys a page has taken: the key line that names them, and `stop()`, which lets
+ * them go. */
+export interface ListKeys {
+    /** The key line for the keys taken, as `j k move, Enter read, o pop out, / find, Esc
+     * close`, leaving out each not taken; empty when none is. */
+    line: string;
+    stop(): void;
+}
 /** Whether this page came through the gateway, on the phone. A component hides there what
  * the phone can't reach, such as a desk-only act. */
 export declare function gateway(): boolean;
@@ -397,6 +410,16 @@ export declare function navigate(module: string, route?: string): void;
  * hides its pop-out there.
  */
 export declare function inWindow(): boolean;
+/**
+ * Takes the list keys on the document, each calling the page's handler in `on`: `j` and
+ * `k` walk the list, Enter reads (unless the focus is on a button or link, which Enter
+ * presses), `o` pops out, `/` goes to find and Escape closes. They are quiet while a field
+ * is typed in, where Escape leaves the field, and while the kit's dialog is open, where
+ * Escape closes the dialog alone; a key with Ctrl, Meta or Alt stays the browser's. On
+ * the phone, through the gateway, and in the window form no key is taken and the line is
+ * empty. Call `stop()` in `disconnectedCallback`.
+ */
+export declare function listKeys(on: ListKeyHandlers): ListKeys;
 /**
  * Opens `module`'s `route` (relative to `/m/<module>/`) in its own window, in the shell's
  * window form, and gives that window, or null when the browser opened none. Popping out
