@@ -413,9 +413,12 @@ class GuardRunner:
             self.config_ok = False
         try:
             loaded = self._load(list(on))
+            known: Loaded | None = loaded
         except Exception as exc:  # noqa: BLE001 - the loader never raises; be sure
             log.exception("guards: the loader failed")
             loaded = Loaded(problems=())
+            # What is on can't be told, so the facts keep the last record's values.
+            known = None
             self._note("guards", f"the loader failed: {type(exc).__name__}: {exc}")
         from . import seen
 
@@ -437,11 +440,11 @@ class GuardRunner:
             if p.on and p.kind in LOAD_KINDS:
                 self._note(p.id, p.reason, refused=p.id in seen.FACT_IDS.values())
         last = seen.read_record(self._seen_path())
-        self.facts = seen.facts(loaded, last, config_ok=self.config_ok)
-        self.stand_in = seen.stand_in(self.facts, loaded, config_ok=self.config_ok)
+        self.facts = seen.facts(known, last, config_ok=self.config_ok, env=self.env)
+        self.stand_in = seen.stand_in(self.facts, known, config_ok=self.config_ok)
         if self.harness != "claude":
             # Claude's runner applies its own copies of the cover rules, by `stand_in`.
-            entries.extend(seen.stand_ins(self.facts, loaded, self.harness,
+            entries.extend(seen.stand_ins(self.facts, known, self.harness,
                                           config_ok=self.config_ok))
         for module, ms in loaded.import_ms.items():
             if ms > IMPORT_WARN_MS:

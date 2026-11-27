@@ -943,7 +943,10 @@ def test_removal_on_whose_match_doesnt_compile_stands_in():
 @pytest.mark.parametrize("problem", [
     Problem("turns.removal", "switch", "switch turns guards.removal reads off: bad"),
     Problem("turns", "load", "its guards do not load: ImportError: x")])
-def test_removal_that_cant_be_told_keeps_the_record_and_is_true_with_none(problem):
+def test_removal_that_cant_be_told_keeps_the_record_and_is_true_with_none(
+        problem, monkeypatch):
+    # In the load case turns' config doesn't read either, so its switches can't be told.
+    monkeypatch.setattr(seen, "_own_switch", lambda gid, env: None)
     loaded = Loaded(off=(SHIPPED["removal"],) if problem.kind == "switch" else (),
                     problems=(problem,))
     assert facts_and_stand_in(loaded, {**ALL_ON, "removal": False})[0]["removal"] is False
@@ -951,6 +954,19 @@ def test_removal_that_cant_be_told_keeps_the_record_and_is_true_with_none(proble
     assert got["removal"] is True and "removal" in standing
     got, standing = facts_and_stand_in(loaded, ALL_ON)
     assert got["removal"] is True and "removal" in standing
+
+
+def test_when_turns_own_guards_dont_load_its_switches_say_what_is_on(turns_env):
+    loaded = Loaded(problems=(Problem("turns", "load",
+                                      "its guards do not load: ImportError: x"),))
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    got, standing = facts_and_stand_in(loaded, ALL_OFF)
+    assert got["removal"] is True and got["no_nested_agents"] is False
+    assert "removal" in standing and "no_nested_agents" not in standing
+    write_config(turns_env, "[guards]\nremoval = false\nno_nested_agents = true\n")
+    got, standing = facts_and_stand_in(loaded, ALL_ON)
+    assert got["removal"] is False and got["no_nested_agents"] is True
+    assert "no_nested_agents" in standing and "removal" not in standing
 
 
 def test_an_ask_step_file_that_doesnt_load_keeps_ask_step_and_stands_in():
@@ -1045,6 +1061,26 @@ def test_the_runner_keeps_the_facts_and_writes_them_only_when_the_config_read(
         assert seen.read_record(path) == before         # the good write above stands
     finally:
         broken.close()
+
+
+def test_a_loader_that_raises_keeps_the_records_facts_and_stands_in_for_them(
+        turns_env, tmp_path):
+    path = tmp_path / "guards-seen.json"
+    seen.write_record({**ALL_OFF, "removal": True}, path=path, now=5.0)
+
+    def raises(on):
+        raise RuntimeError("boom")
+    runner = GuardRunner("codex", settings=lambda: ([], 3000), seen_path=path, load=raises)
+    try:
+        runner.reload()
+        # No fact is written false by a failure: each keeps the record's value.
+        assert runner.facts == {**ALL_OFF, "removal": True}
+        assert runner.stand_in == ["removal"]
+        assert [e.id for e in runner.entries] == [seen.STAND_IN_PREFIX + "removal"]
+        assert runner.record_facts() is True
+        assert {k: seen.read_record(path)[k] for k in seen.FACTS} == runner.facts
+    finally:
+        runner.close()
 
 
 # -- the three guards: unwatched, and a judge that doesn't import ---------------------------

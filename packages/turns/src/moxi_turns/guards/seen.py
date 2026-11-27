@@ -16,9 +16,11 @@ Its three facts say what is configured on, never what loaded (`facts`):
   a permission prompt in a bypass session; a user's own ask-step guard is what refuses
   one, so an ask-step guard stands for it.
 
-Where what is configured can't be told (the guard's switch doesn't read and the list
-doesn't name it, its module's guards don't load, or a guard that is on didn't load so its
-step is unknown), the fact keeps the last record's value, true with no record. So a
+When turns' own guards don't load and the list doesn't name one of the two, its switch,
+read straight from turns' config, says whether it is on. Where what is configured can't
+be told (the guard's switch doesn't read and the list doesn't name it, another module's
+guards don't load, or a guard that is on didn't load so its step is unknown), the fact
+keeps the last record's value, true with no record. So a
 failure never turns a fact from true to false; only a guard configured off does. A config
 that doesn't read writes no record, and the facts are then the last record's, all three
 true with no record.
@@ -117,10 +119,25 @@ def _compiles(on) -> bool:
     return True
 
 
-def _standing(loaded, *, config_ok: bool) -> dict[str, tuple[bool | None, bool]]:
+def _own_switch(gid: str, env: Mapping[str, str] | None) -> bool | None:
+    """turns' own switch for shipped guard `gid`, read from turns' config in `env`; None
+    when it doesn't read."""
+    from . import GUARDS, read_switch
+    from ..config import MODULE
+
+    g = next((g for g in GUARDS if f"turns.{g.name}" == gid), None)
+    if g is None or g.switch is None:
+        return None
+    value, why = read_switch(MODULE, g.switch, env=env)
+    return None if why is not None else value
+
+
+def _standing(loaded, *, config_ok: bool, env: Mapping[str, str] | None = None
+              ) -> dict[str, tuple[bool | None, bool]]:
     """Per fact, `(value, backed)` as `loaded` says it: `value` True or False when what is
     configured is known, None when it can't be told (the last record's value then
-    stands)."""
+    stands). When turns' own guards didn't load and the list doesn't name one, its
+    switch, read from turns' config in `env`, says whether it is on."""
     if not config_ok or loaded is None:
         return dict.fromkeys(FACTS, (None, False))
     problems = tuple(getattr(loaded, "problems", ()) or ())
@@ -141,8 +158,10 @@ def _standing(loaded, *, config_ok: bool) -> dict[str, tuple[bool | None, bool]]
             out[fact] = (True, _compiles(hit))
         elif any(p.on and p.kind in _UNLOADED for p in mine):
             out[fact] = (True, False)
-        elif any(p.kind in _UNREAD for p in mine) or gid.partition(".")[0] in module_failed:
+        elif any(p.kind in _UNREAD for p in mine):
             out[fact] = (None, False)
+        elif gid.partition(".")[0] in module_failed:
+            out[fact] = (_own_switch(gid, env), False)
         else:
             out[fact] = (False, True)
     asks = [o for o in on if o.guard.step == "ask"]
@@ -155,12 +174,14 @@ def _standing(loaded, *, config_ok: bool) -> dict[str, tuple[bool | None, bool]]
     return out
 
 
-def facts(loaded, last: Mapping[str, Any] | None, *, config_ok: bool) -> dict[str, bool]:
+def facts(loaded, last: Mapping[str, Any] | None, *, config_ok: bool,
+          env: Mapping[str, str] | None = None) -> dict[str, bool]:
     """The three facts, from the loader's `Loaded` and whether turns' config read
     (`config_ok`); where what is configured can't be told, `last`'s value (a record, or
-    None), true with no record."""
+    None), true with no record. `env` is where turns' config is read when its own guards
+    didn't load."""
     out = {}
-    for fact, (value, _backed) in _standing(loaded, config_ok=config_ok).items():
+    for fact, (value, _backed) in _standing(loaded, config_ok=config_ok, env=env).items():
         if value is None:
             kept = last.get(fact) if isinstance(last, Mapping) else None
             value = kept if isinstance(kept, bool) else True

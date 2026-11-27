@@ -73,9 +73,9 @@ install with no setup run, and many can start at once.
 
 A guard refuses an agent's tool call before it runs, and the agent reads why. turns ships
 three, each off until you turn it on. `moxi install turns` asks about each at a terminal,
-suggesting the removal and no-nested-agents guards on (`[Y/n]`, so pressing Enter turns
-each on) and question mode off; with no one at the keyboard it asks nothing and each
-stays off. Afterwards set its switch, for example `moxi config set turns guards.removal
+suggesting the removal guard on (`[Y/n]`, so pressing Enter turns it on) and the
+no-nested-agents guard and question mode off (`[y/N]`); with no one at the keyboard it
+asks nothing and each stays off. Afterwards set its switch, for example `moxi config set turns guards.removal
 true`:
 
 - **The removal guard** (`turns.removal`, switch `guards.removal`): refuses a Claude Code
@@ -145,10 +145,11 @@ Each time a Claude Code session's endpoint hands its runner the guard table, and
 a Codex host loads its guards, it records what is configured on in `guards-seen.json` under
 turns' state directory: whether the removal guard is on, whether the no-nested-agents guard
 is, and whether a guard that is on runs at the ask step. It records what you turned on, not
-what loaded: a guard that is on but didn't load still counts as on. Where it can't tell
-(the guard's switch doesn't read, or a guard that is on didn't load so its step is
-unknown), the record keeps its last value, on when there is none; only turning a guard off
-writes it off. Nothing is written while turns' config doesn't read, so the record before it
+what loaded: a guard that is on but didn't load still counts as on, and when turns' own
+guards don't load, their switches in turns' config say which are on. Where it can't tell
+(the guard's switch doesn't read, a guard that is on didn't load so its step is unknown,
+or the guard loader itself failed), the record keeps its last value, on when there is none;
+only turning a guard off writes it off. Nothing is written while turns' config doesn't read, so the record before it
 stands. The record holds no guard's text. A launch names its path to the runner in
 `MOXI_TURNS_GUARDS_SEEN`; a user-scope install finds it through `guards_seen` in the
 plugin's `endpoint.json`, which `moxi install turns` writes.

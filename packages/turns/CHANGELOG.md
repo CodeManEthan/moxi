@@ -2,9 +2,10 @@
 
 ## 0.2.10 (unreleased)
 
-- `moxi install turns` suggests the removal and no-nested-agents guards on: it asks them
-  `[Y/n]`, so an empty answer turns each on (`QUESTIONS_YES`). Question mode is still
-  asked `[y/N]`. With no one at the keyboard none is asked or set, and each stays off.
+- `moxi install turns` suggests the removal guard on: it asks it `[Y/n]`, so an empty
+  answer turns it on (`QUESTIONS_YES`). The no-nested-agents guard and question mode are
+  still asked `[y/N]`. The removal question says it covers Claude Code, Codex and
+  OpenCode sessions. With no one at the keyboard none is asked or set, and each stays off.
   turns needs `moxi>=0.1.12`, the core that reads `QUESTIONS_YES`.
 - New setting `codex.program`: the Codex program the Codex host, its window, the
   rate-limit pull (`codex_rate_limits`) and the doctor's "Codex binary" row run, read at
@@ -28,7 +29,9 @@
 - The record of the last table (`guards-seen.json`) says what is configured on, not what
   loaded: a guard that is on but didn't load is recorded on, and where it can't be told
   (a switch that doesn't read, a guard that didn't load so its step is unknown) the last
-  value stands, on with no record. Only a guard turned off writes its fact off. The Codex
+  value stands, on with no record; a guard loader that fails counts as can't be told,
+  and when turns' own guards don't load, turns' two switches are read from its config.
+  Only a guard turned off writes its fact off. The Codex
   host now writes it too, at attach and each `ready`. `guards.seen.facts_of` is replaced
   by `facts`, `stand_in` and `stand_ins`, and `write_record` takes the facts.
 - Each of the three facts has a stand-in: the guard's cover rule as an entry that refuses
