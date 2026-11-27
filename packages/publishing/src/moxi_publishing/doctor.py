@@ -35,9 +35,9 @@ Read-only, and no row uses the network. For each repo repo has indexed:
   then waits for no CI;
 - `ok`, one row, for a flagged repo with none of the above `fail`s, naming the standing
   patterns where there are some.
-- `ok`, one row more, for a public repo whose push piece is enabled and whose record of
-  the last passing whole-tree scan differs from secrets' private names
-  (`push.scan_owed`): a full scan is owed at the next push, which a hit there refuses.
+- `ok`, one row more, for a public repo whose push piece is enabled and which has no
+  record of a passing whole-tree scan, or a branch's record that differs from secrets'
+  private names (`push.scan_owed`): a full scan is owed at the next push, which a hit there refuses.
 - `ok`, one row more, for a repo left out of project add (`moxi-publishing.left-out`),
   saying a project add turns neither clean history nor push approval on there.
 
@@ -150,9 +150,10 @@ def _scan_owed_rows(root: str) -> Iterator[Row]:
 
     if push.scan_owed(root):
         yield Row(MODULE, f"repo {root} full scan", "ok",
-                  "full scan owed at the next push: the private names changed since the "
-                  "last whole-tree scan passed here, and a hit in any file refuses that "
-                  f"push; moxi publishing scan {quote_arg(root)} shows any hit now")
+                  "full scan owed at the next push: the private names changed since a "
+                  "branch's last whole-tree scan passed here, or none has run yet, and a "
+                  "hit in any file refuses that push; moxi publishing scan "
+                  f"{quote_arg(root)} shows any hit now")
 
 
 def _left_out_rows(root: str) -> Iterator[Row]:

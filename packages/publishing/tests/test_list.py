@@ -98,6 +98,6 @@ def test_list_shows_a_full_scan_owed(repo, names, template, tmp_path, capsys):
     assert by_root[str(private)]["full_scan_owed"] is False
     assert cli.main(["list"]) == 0
     assert "  full scan owed at the next push" in capsys.readouterr().out
-    git(repo, "config", "moxi-publishing.names-scanned", names_fingerprint())
+    git(repo, "config", "moxi-publishing.main.names-scanned", names_fingerprint())
     assert cli.main(["list"]) == 0
     assert "full scan owed" not in capsys.readouterr().out

@@ -341,8 +341,8 @@ def test_a_merge_of_a_public_branch_does_not_re_read_it(pub):
     commit(pub, "Main", name="main.md", text="main\n")
     git(pub, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
     later_names()
-    # With the record equal to the list, only what is new is scanned.
-    git(pub, "config", "moxi-publishing.names-scanned", names_fingerprint())
+    # With main's record equal to the list, only what is new is scanned.
+    git(pub, "config", "moxi-publishing.main.names-scanned", names_fingerprint())
     passed(push(pub, "origin", "main"))
 
 
@@ -362,8 +362,9 @@ def names_fingerprint() -> str:
     return fingerprint_now()
 
 
-def recorded(repo) -> str | None:
-    done = git(repo, "config", "--get", "moxi-publishing.names-scanned", check=False)
+def recorded(repo, branch: str = "main") -> str | None:
+    done = git(repo, "config", "--get", f"moxi-publishing.{branch}.names-scanned",
+               check=False)
     return done.stdout.strip() or None
 
 
@@ -375,7 +376,7 @@ def test_a_word_added_later_refuses_a_push_until_it_is_taken_out(pub):
     later_names()
     commit(pub, "Unrelated", name="other.md", text="other\n")
     done = push(pub, "origin", "main")
-    refused(done, "the private names changed since this repo's last whole-tree scan",
+    refused(done, "the private names changed since the last whole-tree scan of a branch",
             "refs/heads/main at", "old.md:1: private-names/private-name",
             "already public in earlier commits", "private_names.allowed")
     assert "laterword" not in done.stderr
@@ -413,6 +414,40 @@ def test_every_branch_tip_pushed_is_scanned_whole(pub):
     assert "refs/heads/main at" not in done.stderr
 
 
+def test_each_branch_keeps_its_own_record(pub):
+    # main's tree holds the word; topic's doesn't. A push of topic alone scans only
+    # topic, so main still owes its own scan at its next push.
+    commit(pub, "Old", name="old.md", text="written by laterword\n")
+    passed(push(pub, "origin", "main"))
+    git(pub, "switch", "-q", "-c", "topic")
+    git(pub, "rm", "-q", "old.md")
+    git(pub, "commit", "-q", "-m", "Drop old")
+    passed(push(pub, "origin", "topic"))
+    later_names()
+    commit(pub, "Topic", name="topic.md", text="topic\n")
+    passed(push(pub, "origin", "topic"))
+    assert recorded(pub, "topic") == names_fingerprint() != recorded(pub, "main")
+    git(pub, "switch", "-q", "main")
+    commit(pub, "Main", name="main.md", text="main\n")
+    done = push(pub, "origin", "main")
+    refused(done, "refs/heads/main at", "old.md:1: private-names/private-name")
+    assert recorded(pub, "main") != names_fingerprint()
+
+
+def test_a_branch_with_dots_and_slashes_keeps_its_record_whole(pub):
+    from moxi_publishing import push as piece
+
+    commit(pub, "Add")
+    passed(push(pub, "origin", "main"))
+    git(pub, "branch", "ci/v1.2")
+    passed(push(pub, "origin", "ci/v1.2"))
+    assert piece.names_scanned_key("ci/v1.2") == "moxi-publishing.ci/v1.2.names-scanned"
+    assert recorded(pub, "ci/v1.2") == names_fingerprint()
+    # A push that deletes the branch drops its record.
+    passed(push(pub, "origin", ":ci/v1.2"))
+    assert recorded(pub, "ci/v1.2") is None
+
+
 def test_a_delete_or_tag_only_push_scans_no_whole_tree(repo, names, remote):
     public_repo(repo, PIECE, sets=("main=main", "free-ref=refs/tags/docs/*"))
     commit(repo, "Old", name="old.md", text="written by laterword\n")
@@ -424,6 +459,7 @@ def test_a_delete_or_tag_only_push_scans_no_whole_tree(repo, names, remote):
     passed(push(repo, "origin", "docs/one"))
     assert recorded(repo) != names_fingerprint()
     refused(push(repo, "origin", "HEAD:refs/heads/again"), "old.md:1:")
+    assert recorded(repo, "again") is None
 
 
 def test_scan_owed_follows_the_record(pub):
@@ -434,7 +470,15 @@ def test_scan_owed_follows_the_record(pub):
     passed(push(pub, "origin", "main"))
     assert piece.scan_owed(str(pub)) is False
     later_names()
+    # Owed while any branch's record differs, though another's matches.
+    git(pub, "switch", "-q", "-c", "topic")
+    passed(push(pub, "origin", "topic"))
+    assert recorded(pub, "topic") == names_fingerprint()
     assert piece.scan_owed(str(pub)) is True
+    git(pub, "switch", "-q", "main")
+    commit(pub, "More", name="more.md")
+    passed(push(pub, "origin", "main"))
+    assert piece.scan_owed(str(pub)) is False
     write_config("secrets", "[private_names\n")
     assert piece.scan_owed(str(pub)) is None
 

@@ -310,8 +310,8 @@ def _print_listing(repos: list[dict]) -> None:
               f"{'yes' if repo['clean'] else 'no'}; push approval: {approval}"
               + ("; project add: left out" if repo["left_out"] else ""))
         if repo["full_scan_owed"]:
-            print("  full scan owed at the next push: the private names changed since the "
-                  "last whole-tree scan passed here")
+            print("  full scan owed at the next push: the private names changed since a "
+                  "branch's last whole-tree scan passed here, or none has run yet")
         for piece, state in repo["pieces"].items():
             if state is None:
                 print(f"  {piece}: missing")

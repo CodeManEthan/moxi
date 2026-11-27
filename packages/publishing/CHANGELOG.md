@@ -124,13 +124,16 @@ The first version.
 - A full scan when the private names change. The push piece reads only what a push makes
   public for the first time, so a name added to secrets' list later would stay unseen in a
   file already public. Now, once a push passes its other checks, the piece compares
-  secrets' `names_fingerprint()` with `moxi-publishing.names-scanned` in the repo's git
-  config, the fingerprint its last passing whole-tree scan used. When they differ, or
-  there is no record, it scans the whole tree at the new tip of each branch the push
-  creates or moves, as `moxi publishing scan` does. A hit refuses the push, naming each
+  secrets' `names_fingerprint()` with each pushed branch's record in the repo's git
+  config (`moxi-publishing.<branch>.names-scanned`), the fingerprint that branch's last
+  passing whole-tree scan used. For each branch the push creates or moves whose record
+  differs, or which has none, it scans the whole tree at the new tip, as `moxi
+  publishing scan` does; the record is per branch, since a push scans only the branches
+  it carries. A hit refuses the push, naming each
   hit and the ways on (take the text out in a new commit, or allow it), and records
   nothing, so the next push scans again; when every tree passes, the fingerprint is
-  recorded. A push that only deletes, or only pushes tags, scans no whole tree. The
+  recorded for each branch scanned. A push that only deletes, or only pushes tags, scans
+  no whole tree, and a branch it deletes has its record dropped. The
   record holds no name. `moxi publishing list` (`full_scan_owed` in `--json`) and `moxi
   doctor publishing` (an `ok` row, `repo <root> full scan`) show a public repo whose next
   push owes the full scan. publishing needs moxi-secrets 0.1.1, the first with

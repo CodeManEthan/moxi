@@ -44,13 +44,16 @@ same way. Each ref name goes through secrets' sets at `@ref`.
 
 WHOLE TREES. A file already public is not read again by that scan, so a name added to
 secrets' private-names list later would stay in it unseen. Once everything above passes,
-the piece compares secrets' `names_fingerprint()` with `NAMES_SCANNED_KEY` in the repo's
-git config, the fingerprint the last passing whole-tree scan used. When they differ, or
-there is no record, it scans the whole tree (`content.tree_refusals`, private names and
-all) at the new tip of each branch the push creates or moves; a push that only deletes,
-or only pushes tags, scans none. A hit refuses the push, naming each hit and the ways on,
-and records nothing, so the next push scans again. When every tree passes, the push is
-logged and the fingerprint written to the record. The record holds no name.
+the piece compares secrets' `names_fingerprint()` with each branch's record in the repo's
+git config (`names_scanned_key(branch)`), the fingerprint the last passing whole-tree
+scan of that branch used. Each branch the push creates or moves whose record differs, or
+has none, has the whole tree at its new tip scanned (`content.tree_refusals`, private
+names and all); a push that only deletes, or only pushes tags, scans none. The record is
+per branch because the scan reads only the branches pushed: a later push of another
+branch still owes its own. A hit refuses the push, naming each hit and the ways on, and
+records nothing, so the next push scans again. When every tree passes, the push is
+logged and the fingerprint written to each scanned branch's record; a branch the push
+deletes has its record dropped. A record holds no name.
 
 In a repo that sets `standing-branch`, a push to the publishing remote (the URL reduces
 by `github_repo` to the OWNER/REPO in `moxi-publishing.github`) that creates or moves
@@ -122,9 +125,12 @@ LOG_FILE = "pushes.jsonl"
 #: The paths secrets scans a commit's headers and a ref's name at.
 AUTHOR_PATH = "@author"
 REF_PATH = "@ref"
-#: The fingerprint of secrets' private names that the repo's last passing whole-tree scan
-#: at a push used, in its git config (see WHOLE TREES).
-NAMES_SCANNED_KEY = "moxi-publishing.names-scanned"
+#: The last part of a branch's record in the repo's git config: the fingerprint of
+#: secrets' private names that the branch's last passing whole-tree scan at a push used
+#: (see WHOLE TREES and `names_scanned_key`).
+NAMES_SCANNED = "names-scanned"
+#: The git config section the records sit in.
+_RECORDS = "moxi-publishing"
 #: How long asking the remote for its refs may take.
 LS_REMOTE_TIMEOUT_S = 10.0
 
@@ -215,6 +221,14 @@ class Standing:
 
 def _zero(sha: str) -> bool:
     return not sha.strip("0")
+
+
+def names_scanned_key(branch: str) -> str:
+    """The git config key of `branch`'s whole-tree scan record, `branch` being the name
+    on the remote without `refs/heads/`: `moxi-publishing.<branch>.names-scanned`. git
+    reads everything between the first and the last dot as the subsection, so a branch
+    name with dots or slashes is kept whole."""
+    return f"{_RECORDS}.{branch}.{NAMES_SCANNED}"
 
 
 def _one(settings: dict, key: str) -> str | None:
@@ -364,9 +378,9 @@ class _Push(_Reader):
         self.word = given_word()
         self.standing = Standing(settings)
         self.commits: list[str] = []
-        #: The fingerprint to record once the push passes: set when whole trees were
-        #: scanned and every one passed.
-        self.names_scanned: str | None = None
+        #: The fingerprint and the branches to record it for once the push passes: set
+        #: when whole trees were scanned and every one passed.
+        self.names_scanned: tuple[str, list[str]] | None = None
 
     def fetch_fix(self) -> str:
         """How to bring the remote's refs here. git passes a push to a bare URL the URL as
@@ -740,7 +754,9 @@ class _Push(_Reader):
         if not tips:
             return
         fingerprint = names_fingerprint()
-        if _recorded(self.git) == fingerprint:
+        tips = [(ref, sha) for ref, sha in tips
+                if _recorded(self.git, ref[len(_HEADS):]) != fingerprint]
+        if not tips:
             return
         trees: dict[str, str] = {}
         for ref, sha in tips:
@@ -751,14 +767,15 @@ class _Push(_Reader):
         for tree, where in trees.items():
             found += [f"{where}: {line}" for line in content.tree_refusals(self.git, tree)]
         if not found:
-            self.names_scanned = fingerprint
+            self.names_scanned = (fingerprint, [ref[len(_HEADS):] for ref, _ in tips])
             return
         from moxi_repo.api import quote_arg
 
         root = quote_arg(self.ctx.root or ".")
         self.reasons += [
-            "the private names changed since this repo's last whole-tree scan, so the "
-            "whole tree at each branch tip pushed was scanned, and it holds:",
+            "the private names changed since the last whole-tree scan of a branch pushed "
+            "(or it has none yet), so the whole tree at its new tip was scanned, and it "
+            "holds:",
             *found,
             "this text is already public in earlier commits; the push is refused so a new "
             "tip doesn't publish it again. Take it out in a new commit, or allow it: in "
@@ -907,22 +924,42 @@ def _same(identity: tuple[str, str], own: tuple[str, str]) -> bool:
     return identity[0].casefold() == own[0].casefold()
 
 
-def _recorded(git) -> str | None:
-    """`NAMES_SCANNED_KEY` in the repo `git(*args)` runs in, or None when unset or blank.
-    Raises `content.ScanError` when git config can't be read."""
-    done = git("config", "--get", NAMES_SCANNED_KEY)
+def _config_failed(done) -> None:
     if done.returncode not in (0, 1):
         from moxi_publishing.content import ScanError, _first_line
 
         raise ScanError(f"git config failed: {_first_line(done.stderr)}")
+
+
+def _recorded(git, branch: str) -> str | None:
+    """`branch`'s record (`names_scanned_key`) in the repo `git(*args)` runs in, or None
+    when unset or blank. Raises `content.ScanError` when git config can't be read."""
+    done = git("config", "--get", names_scanned_key(branch))
+    _config_failed(done)
     value = done.stdout.decode("utf-8", "surrogateescape").strip()
     return value or None
 
 
+def _all_recorded(git) -> list[str]:
+    """Every branch's record in the repo, blank ones left out. Raises `content.ScanError`
+    when git config can't be read."""
+    # git reads a POSIX extended regex; both names are plain letters and `-`.
+    pattern = rf"^{_RECORDS}\..*\.{NAMES_SCANNED}$"
+    done = git("config", "--get-regexp", pattern)
+    _config_failed(done)
+    out = []
+    for line in done.stdout.decode("utf-8", "surrogateescape").splitlines():
+        _key, _, value = line.partition(" ")
+        if value.strip():
+            out.append(value.strip())
+    return out
+
+
 def scan_owed(root: str) -> bool | None:
-    """Whether the next push from the repo at `root` scans whole trees: its record differs
-    from secrets' private names as they are now. None when the list or the repo's git
-    config can't be read."""
+    """Whether a push from the repo at `root` owes a whole-tree scan for the private names
+    as they are now: no branch has a record yet, or a branch's record differs from them.
+    (A branch with no record of its own is scanned whole at its first push in any case.)
+    None when the list or the repo's git config can't be read."""
     import subprocess
 
     from moxi_repo.api import git as _git
@@ -932,16 +969,23 @@ def scan_owed(root: str) -> bool | None:
 
     try:
         fingerprint = names_fingerprint()
-        recorded = _recorded(lambda *args: _git(root, *args, binary=True))
+        records = _all_recorded(lambda *args: _git(root, *args, binary=True))
     except (SetUnavailable, ScanError, OSError, subprocess.SubprocessError):
         return None
-    return recorded != fingerprint
+    return not records or any(value != fingerprint for value in records)
 
 
-def _write_record(git, fingerprint: str) -> None:
-    """Write `fingerprint` to `NAMES_SCANNED_KEY`. A write that fails leaves the old record,
-    so the next push scans again."""
-    git("config", NAMES_SCANNED_KEY, fingerprint)
+def _write_records(git, fingerprint: str, branches: list[str]) -> None:
+    """Write `fingerprint` to each branch's record. A write that fails leaves the old
+    record, so the next push of that branch scans again."""
+    for branch in branches:
+        git("config", names_scanned_key(branch), fingerprint)
+
+
+def _drop_records(git, branches: list[str]) -> None:
+    """Drop the record of each branch the push deleted; one not there is left."""
+    for branch in branches:
+        git("config", "--unset-all", names_scanned_key(branch))
 
 
 def log_path():
@@ -982,14 +1026,21 @@ def pre_push(ctx):
                               f"{exc}")
     if push.names_scanned:
         try:
-            _write_record(push.git, push.names_scanned)
+            _write_records(push.git, *push.names_scanned)
         except Exception:  # noqa: BLE001 - the push passed; the next one scans again
+            pass
+    deleted = [u.remote_ref[len(_HEADS):] for u in push.updates
+               if u.remote_ref.startswith(_HEADS) and _zero(u.local_sha)]
+    if deleted:
+        try:
+            _drop_records(push.git, deleted)
+        except Exception:  # noqa: BLE001 - a stale record only costs a scan, if any
             pass
     return Outcome.ok()
 
 
 __all__ = ["PUSH", "PIECE_ID", "MAIN", "PROTECTED", "WORD_REQUIRED", "FREE_REF",
-           "STANDING_BRANCH", "GITHUB_KEY", "NAMES_SCANNED_KEY", "WORD_ENV", "MAX_TAGS", "LOG_FILE", "Standing",
-           "given_word",
+           "STANDING_BRANCH", "GITHUB_KEY", "NAMES_SCANNED", "WORD_ENV", "MAX_TAGS",
+           "LOG_FILE", "Standing", "given_word", "names_scanned_key",
            "github_repo", "standing_problem", "main_ci", "log_path", "judge_history",
            "pre_push", "scan_owed"]

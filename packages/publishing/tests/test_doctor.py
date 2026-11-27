@@ -375,7 +375,7 @@ def test_a_full_scan_owed_has_its_own_ok_row(repo, names):
     from moxi_secrets import names_fingerprint
 
     enabled(repo)
-    git(repo, "config", push.NAMES_SCANNED_KEY, names_fingerprint())
+    git(repo, "config", push.names_scanned_key("main"), names_fingerprint())
     assert [row for row in doctor.rows() if row.name == f"repo {repo} full scan"] == []
     write_config("secrets", '[private_names]\nwords = ["bobsecret", "laterword"]\n')
     rows = [row for row in doctor.rows() if row.name == f"repo {repo} full scan"]
