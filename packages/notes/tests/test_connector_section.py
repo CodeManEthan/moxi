@@ -210,8 +210,9 @@ def test_a_missing_root_gives_an_off_section(root):
 def test_a_wrap_up_filed_by_the_tool_is_the_one_shown(root):
     _, provider = build(API)
     tools = {t.name: t for t in provider.tools}
-    result, _ = call(tools["wrap_up"], {"request": "wrap up", "title": "Plans",
-                                        "open": ["a", "b"], "done": ["c"]})
+    result, _ = call(tools["wrap_up"], {"trigger": "asked", "request": "wrap up",
+                                        "title": "Plans", "open": ["a", "b"],
+                                        "done": ["c"]})
     assert not result.is_error, result
     reading = asyncio.run(asyncio.to_thread(provider.section.read))
     assert reading.counts == {"open": 2, "follow_ups": 0}

@@ -8616,8 +8616,6 @@ notes	packages/notes/tests/test_validate.py	code, _, err = moxi_cmd("config", "s
 notes	packages/notes/tests/test_validate.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 notes	packages/notes/tests/test_validate.py	test_vendored_folders_and_git_are_pruned_before_the_walk_descends.spy	name	folder	current_dir
 notes	packages/notes/tests/test_validate.py	types=(doctypes.DocType("t", (glob,), "record"),))	keep	record	record
-notes	packages/notes/src/moxi_notes/connector/chats.py	`-2`, `-3` and on after the slug for a name already taken (`NAME`).	keep	NAME	NAME
-notes	packages/notes/src/moxi_notes/connector/chats.py	__all__ = ["DIGEST_CHARS", "FILED_AT_FORMAT", "NAME", "Place", "WRAP_UP_CAP_BYTES",	keep	NAME	NAME
 notes	packages/notes/src/moxi_notes/connector/lastwrapup.py	return max(got, key=lambda w: (w.filed, w.rel), default=None)	keep	default	default
 notes	packages/notes/tests/test_connector_section.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 notes	packages/notes/tests/test_connector_wrapup.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
@@ -8628,7 +8626,12 @@ notes	packages/notes/src/moxi_notes/connector/wrapup.py	if not isinstance(item, 
 notes	packages/notes/src/moxi_notes/connector/wrapup.py	return self.result.refused(code, text if text is not None else TEXTS[code])	keep	refused	refused
 notes	packages/notes/src/moxi_notes/connector/wrapup.py	if not any(got[key] for key, _ in LISTS):	keep	any	any
 notes	packages/notes/src/moxi_notes/connector/wrapup.py	if not self.lock.acquire(timeout=max(0.0, deadline - time.monotonic())):	keep	timeout	timeout
-notes	packages/notes/src/moxi_notes/connector/wrapup.py	__all__ = ["ANNOTATIONS", "DESCRIPTION", "LISTS", "NAME", "OUTPUT", "SAME_CALL_MINUTES",	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/connector/chats.py	(`NAME`).	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/connector/chats.py	return max(found, key=lambda w: (w.filed, w.changed_ns, w.rel), default=None)	keep	default	default
+notes	packages/notes/src/moxi_notes/connector/chats.py	__all__ = ["CHAT_PATH_CHARS", "DIGEST_CHARS", "FILED_AT_FORMAT", "NAME", "PATH_LINE",	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	return self.refused("too-many", TEXTS["too-many"].format(at=f"{at:%H:%M}"))	keep	at	at
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	__all__ = ["ANNOTATIONS", "DESCRIPTION", "LISTS", "NAME", "OUTPUT", "TEXTS", "TIMEOUT",	keep	NAME	NAME
+notes	packages/notes/tests/test_connector_wrapup.py	assert result.text == wrapup.TEXTS["too-many"].format(at=f"{frees:%H:%M}")	keep	at	at
 projects	packages/projects/src/moxi_projects/acts.py	"""A `record` for `remove` that keeps its outcome under the request's idempotency key	keep	record	record
 projects	packages/projects/src/moxi_projects/acts.py	"""What `add` did: `project`, the row as written; `notes`, sentences worth showing	use	notes	notes_installed
 projects	packages/projects/src/moxi_projects/acts.py	#: What `remove` gives its `record`: the connection of the write it runs in, and the	keep	record	record

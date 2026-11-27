@@ -1,30 +1,41 @@
-"""`wrap_up`: a Claude app files a short summary of a chat into the user's notes, when the
-user asks.
+"""`wrap_up`: a Claude app files a checkpoint of a chat into the user's notes, on its own
+at each decision or milestone and at intervals, and whenever the user asks.
 
-The summary is lists of short items (what was decided, what was done, what is still open,
-the follow-ups), never a transcript. It becomes one note in the `chats` folder under
-notes' base folder (`chats`), named for the time the call began and its title. Unlike the
-read tools, this tool writes, so its hints say it isn't read-only and a Claude app asks
-before calling it unless the user set it to always allow.
+A checkpoint is cumulative: lists of short items restating everything decided, done and
+still open in the conversation so far, and the follow-ups, never a transcript, so the
+newest one alone is complete. It becomes one note in the `chats` folder under notes' base
+folder, named for the time the call began and its title. Unlike the read tools, this tool
+writes, so its hints say it isn't read-only and a Claude app asks before calling it unless
+the user set it to always allow.
 
-* **Bounds.** `request` (the user's words asking for it) and `title` are required; four
-  lists of at most 12 items of at most 300 characters, at least one item in all;
-  `projects` up to 5 keys; `notes` up to 1,000 characters; the whole input at most 8,000
-  characters (`bad-input`, `empty`).
+* **Bounds.** `trigger` (why it is filed: `asked`, `milestone`, `interval` or `catch-up`)
+  and `title` are required; `request`, the user's words or their first 300 characters, is
+  required when `trigger` is `asked` and refused with any other; four lists of at most 30
+  items of at most 300 characters, at least one item in all; `projects` up to 5 keys;
+  `notes` up to 1,000 characters; the whole input at most 12,000 characters
+  (`bad-input`, `empty`).
 * **Redacted before it is written.** Every string goes through `moxi_secrets.chat_redact`
   (`redaction-off` when a chat set can't run, `unscanned` when a field couldn't be
   scanned). Each one-line field has its line breaks turned to spaces first, so no field
   can add a header key, a heading or a list item; header values are quoted where YAML
-  would read them otherwise.
+  would read them otherwise. `trigger` and `request` go in the header, outside the
+  digest, so the digest covers the conversation's state only.
+* **A path the start can show.** The name's slug is cut, or left out, so the path passes
+  `chats.path_line`: at most 180 characters and a path line the redaction leaves as it
+  is. When even the name with no slug fails, the call is refused `long-path`.
 * **No name is taken twice.** The note is written whole to a hidden temporary file, then
   put in place with `os.link`, which fails on a taken name on every OS, and the next
   suffix is tried; where the file system makes no links, it is renamed to a name found
-  free (`_put`). One lock holds the same-call check, the cap, the name choice and the
-  write.
-* **Once per call.** A wrap-up of the last 15 minutes with the same digest is answered
-  with its path, and nothing is written. Six wrap-ups in the last hour refuse `too-many`.
-  Both count only files that check out (`chats.check`), so a file merely named like a
-  wrap-up neither blocks a filing nor stands in for one.
+  free (`_put`). One lock holds the same-as-newest check, the cap, the name choice and
+  the write.
+* **Same as the newest.** A call whose digest equals that of the newest checkpoint filed
+  in the last hour answers that file's path with `already_filed`, writes nothing and
+  isn't counted.
+* **One cap.** When the chats folder holds `WRAP_UPS_PER_HOUR` checkpoints filed in the
+  last hour, whatever their trigger and title, a call is refused `too-many`, with the time
+  the bound frees. Nothing a call says of itself changes that. Both this and the
+  same-as-newest check count only files that check out (`chats.check`), so a file merely
+  named like a checkpoint neither blocks a filing nor stands in for one.
 * **A deadline.** The file is put in place only before 15 seconds from the call's start
   (`WRAP_UP_WRITE_S`), 5 seconds before the provider's `Limit` ends the call; past it,
   nothing is written and the answer is `too-late`.
@@ -50,36 +61,47 @@ NAME = "wrap_up"
 #: The four lists, in the note's order, with each one's heading.
 LISTS = (("decided", "Decided"), ("done", "Done"), ("open", "Open"),
          ("follow_ups", "Follow-ups"))
+#: Why a checkpoint is filed; `request` goes only with `asked`.
+TRIGGERS = ("asked", "milestone", "interval", "catch-up")
+ASKED = "asked"
 #: The input's bounds.
 REQUEST_CHARS = 300
 TITLE_CHARS = 120
-LIST_ITEMS = 12
+LIST_ITEMS = 30
 ITEM_CHARS = 300
 WHO_CHARS = 64
 PROJECTS_MAX = 5
 PROJECT_CHARS = 64
 NOTES_CHARS = 1_000
-INPUT_CHARS = 8_000
+INPUT_CHARS = 12_000
 #: A slug's longest length, and the slug when the title leaves none.
 SLUG_CHARS = 48
 SLUG_EMPTY = "chat"
+#: The longest suffix a taken name gets (`-90`), which the cap keeps to 3 characters.
+SUFFIX_CHARS = 3
 #: Seconds from the call's start after which nothing is put in place.
 WRAP_UP_WRITE_S = 15.0
-#: Wrap-ups the last hour may hold before a call is refused `too-many`.
-WRAP_UPS_PER_HOUR = 6
-#: Minutes within which a call with the same digest answers the earlier file.
-SAME_CALL_MINUTES = 15
-#: The most files the same-call check and the cap open, newest first by name.
-RECENT_OPENED_MAX = 40
+#: Checkpoints the last hour may hold before a call is refused `too-many`.
+WRAP_UPS_PER_HOUR = 90
+#: The most files the same-as-newest check and the cap open, newest first by name.
+RECENT_OPENED_MAX = 2 * WRAP_UPS_PER_HOUR
 #: The header's `filed_by` when the call came through no named sign-in.
 FILED_BY_DEFAULT = "connector"
 
 DESCRIPTION = (
-    "File a summary of this chat into the user's notes. Call this only when the user asks "
-    "you to wrap up or to file a summary, never on your own. Give short items, not a "
-    "transcript: what was decided, what was done, what is still open, and the "
-    "follow-ups. Put the user's own words asking for it in request.")
-TITLE = "File a wrap-up"
+    "File a checkpoint of this conversation into the user's notes. Call it on your own, "
+    "without being asked: after each decision or milestone, about every 15 minutes while "
+    "the conversation goes on and something has changed, and whenever the user asks for a "
+    "wrap-up or a summary. Each call restates everything so far, not only what changed: "
+    "all that was decided and done, what is still open, and the follow-ups, so the newest "
+    "checkpoint alone is complete. If this session continues a conversation an earlier "
+    "session began, start from its last checkpoint (startup shows it; read_note reads it "
+    "whole). Give short items, not a transcript; as the conversation grows, merge older "
+    "items to stay within the bounds. Set trigger to why you are filing, and put the "
+    "user's own words in request only when they asked, their first 300 characters if "
+    "longer. If a call is refused as too soon, nothing is lost: the next one, after the "
+    "time the refusal gives, restates everything.")
+TITLE = "File a checkpoint"
 ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
                "openWorldHint": False}
 
@@ -88,19 +110,26 @@ TEXTS = {
               "follow_ups."),
     "redaction-off": ("Secrets can't be checked right now, so nothing was filed. moxi "
                       "doctor connector says why."),
-    "unscanned": ("Secrets couldn't check part of the summary in time, so nothing was "
+    "unscanned": ("Secrets couldn't check part of the checkpoint in time, so nothing was "
                   "filed. Try again in a moment."),
     "no-root": ("The notes folder isn't there, so nothing was filed. moxi doctor "
                 "connector says why."),
-    "too-many": (f"{WRAP_UPS_PER_HOUR} wrap-ups were filed in the last hour, so this one "
-                 f"wasn't. Try again later."),
-    "too-late": ("Filing the wrap-up took too long, so nothing was filed. Calling again "
+    "too-many": (f"Not filed: {WRAP_UPS_PER_HOUR} checkpoints were filed in the last "
+                 f"hour, the most wrap_up files in an hour, so a chat may be filing in a "
+                 f"loop; the call log lists each with its trigger. The next can be filed "
+                 f"at {{at}} UTC. Nothing is lost by waiting: the next checkpoint restates "
+                 f"everything."),
+    "long-path": ("Not filed: under the notes folder's prefix setting, a checkpoint's path "
+                  "would be too long for the start of a chat to show it whole, or would "
+                  "be changed by the redaction. Set a shorter, plain prefix in notes' "
+                  "settings."),
+    "too-late": ("Filing the checkpoint took too long, so nothing was filed. Calling again "
                  "files it once."),
-    "write-failed": "The wrap-up couldn't be written: {why}. Nothing was filed.",
+    "write-failed": "The checkpoint couldn't be written: {why}. Nothing was filed.",
 }
 #: What a call ended by the provider's `Limit` answers, refused `timeout`.
-TIMEOUT = ("Filing the wrap-up took too long. It was most likely not filed; calling again "
-           "files it once.")
+TIMEOUT = ("Filing the checkpoint took too long. It was most likely not filed; calling "
+           "again files it once.")
 
 _LINE_BREAKS = re.compile(r"\r\n|[\r\n\u2028\u2029\x85\x0b\x0c]")
 _NOT_SLUG = re.compile(r"[^a-z0-9]+")
@@ -121,11 +150,18 @@ def _items(description: str) -> dict:
 def input_schema() -> dict:
     """The tool's input schema."""
     return {"type": "object", "properties": {
-        "request": _string(REQUEST_CHARS, description="the user's own words asking for "
-                                                      "the wrap-up"),
-        "title": _string(TITLE_CHARS, description="what the chat was about, in a line"),
-        "decided": _items("what the user decided"),
-        "done": _items("what was done in the chat: things sent, made, started, changed"),
+        "trigger": {"type": "string", "enum": list(TRIGGERS),
+                    "description": "why this checkpoint is filed: the user asked; a "
+                                   "decision or milestone; the interval; a new session's "
+                                   "catch-up"},
+        "request": _string(REQUEST_CHARS, minimum=0,
+                           description="only when trigger is asked: the user's own words "
+                                       "asking for it, their first 300 characters if "
+                                       "longer"),
+        "title": _string(TITLE_CHARS, description="what the conversation is about, in a "
+                                                  "line"),
+        "decided": _items("everything the user decided so far"),
+        "done": _items("what was done so far: things sent, made, started, changed"),
         "open": _items("what is still open: questions not answered, things not settled"),
         "follow_ups": {"type": "array", "maxItems": LIST_ITEMS, "default": [],
                        "description": "what someone should do next",
@@ -136,10 +172,11 @@ def input_schema() -> dict:
                        }, "required": ["what"], "additionalProperties": False}},
         "projects": {"type": "array", "maxItems": PROJECTS_MAX, "default": [],
                      "items": _string(PROJECT_CHARS),
-                     "description": "the keys of the projects the chat was about"},
+                     "description": "the keys of the projects the conversation is "
+                                    "about"},
         "notes": _string(NOTES_CHARS, minimum=0, description="anything else worth "
                                                              "keeping"),
-    }, "required": ["request", "title"], "additionalProperties": False}
+    }, "required": ["trigger", "title"], "additionalProperties": False}
 
 
 OUTPUT = {"type": "object", "properties": {
@@ -189,12 +226,23 @@ def _strings(value: list, key: str, item_chars: int) -> list[str]:
 
 def read_input(args: Mapping[str, Any]) -> dict:
     """The call's input, checked against its bounds: `BadInput` when it breaks one."""
-    known = {"request", "title", "notes", "projects", "follow_ups"} | {k for k, _ in LISTS}
+    known = {"trigger", "request", "title", "notes", "projects", "follow_ups"} \
+        | {k for k, _ in LISTS}
     extra = sorted(set(args) - known)
     if extra:
         raise BadInput(f"{extra[0]} isn't an input of wrap_up.")
+    trigger = args.get("trigger")
+    if trigger not in TRIGGERS:
+        raise BadInput(f"trigger is one of {', '.join(TRIGGERS)}.")
+    if trigger == ASKED:
+        request = _text(args, "request", REQUEST_CHARS, minimum=1)
+    elif args.get("request"):
+        raise BadInput(f"request is given only when trigger is {ASKED}.")
+    else:
+        request = ""
     got: dict = {
-        "request": _text(args, "request", REQUEST_CHARS, minimum=1),
+        "trigger": trigger,
+        "request": request,
         "title": _text(args, "title", TITLE_CHARS, minimum=1),
         "notes": _text(args, "notes", NOTES_CHARS, minimum=0),
     }
@@ -216,7 +264,7 @@ def read_input(args: Mapping[str, Any]) -> dict:
     got["follow_ups"] = follow_ups
     got["projects"] = _strings(_list(args, "projects", maximum=PROJECTS_MAX), "projects",
                                PROJECT_CHARS)
-    total = (len(got["request"]) + len(got["title"]) + len(got["notes"])
+    total = (len(trigger) + len(request) + len(got["title"]) + len(got["notes"])
              + sum(len(x) for key in ("decided", "done", "open", "projects")
                    for x in got[key])
              + sum(len(f["what"]) + len(f["who"]) for f in follow_ups))
@@ -256,7 +304,9 @@ def redact_input(got: dict) -> tuple[dict, int]:
     """Every string of `got` redacted, one-line fields with their line breaks made
     spaces first: `(redacted, spans)`. Raises `RedactionOff`, or `_Unscanned`."""
     red = _Redactor()
-    out = {"request": red(got["request"]), "title": red(got["title"]).strip(),
+    out = {"trigger": got["trigger"],
+           "request": red(got["request"]).strip() if got["request"] else "",
+           "title": red(got["title"]).strip(),
            "notes": red(got["notes"], single=False).strip() if got["notes"] else ""}
     for key in ("decided", "done", "open", "projects"):
         out[key] = [red(item).strip() for item in got[key]]
@@ -270,18 +320,51 @@ def redact_input(got: dict) -> tuple[dict, int]:
 
 # -- the note ------------------------------------------------------------------------------
 
-def slug(title: str) -> str:
-    """The file name's slug from `title`: lower-case letters, digits and `-`, at most 48
-    characters, `chat` when nothing is left."""
-    out = _NOT_SLUG.sub("-", title.lower()).strip("-")[:SLUG_CHARS].strip("-")
-    return out or SLUG_EMPTY
+def slug(title: str, *, room: int = SLUG_CHARS) -> str:
+    """The file name's slug from `title`: lower-case letters, digits and `-`, at most
+    `room` characters (and never more than 48), cut at a `-` where it can be; `chat` when
+    the title leaves nothing, and empty when `room` can't hold any of it."""
+    room = min(room, SLUG_CHARS)
+    out = _NOT_SLUG.sub("-", title.lower()).strip("-") or SLUG_EMPTY
+    if len(out) > room:
+        cut = out[:room]
+        if out[room] != "-" and "-" in cut:
+            cut = cut[:cut.rindex("-")]
+        out = cut.strip("-")
+    return out
+
+
+def _shows(where: chats.Place, name: str) -> bool:
+    """Whether the checkpoint named `name` in the chats folder passes rule 2 and shows
+    whole and as it is at a chat's start (`chats.path_line`). Raises `RedactionOff`."""
+    parts = tuple(p for p in where.rel.split("/") if p) + (name,)
+    return not pathrules.blocked(parts) and chats.path_line("/".join(parts)) is not None
+
+
+def stem(where: chats.Place, filed: datetime, title: str) -> str | None:
+    """The name a checkpoint filed at `filed` with `title` takes, before `.md` and any
+    suffix: the time in UTC and the title's slug, cut to leave room for a suffix of
+    `SUFFIX_CHARS` characters within `chats.CHAT_PATH_CHARS`, or left out when no room is
+    left or the redaction would change the path line with it in. None when even the name
+    with no slug fails, so nothing can be filed. Raises `RedactionOff`."""
+    at = f"{filed:%Y-%m-%d-%H%M}Z"
+    base = len(where.rel) + 1 if where.rel else 0
+    fixed = base + len(at) + SUFFIX_CHARS + len(".md")
+    room = chats.CHAT_PATH_CHARS - fixed - 1             # the slug's `-`
+    if room > 0:
+        part = slug(title, room=room)
+        if part and _shows(where, f"{at}-{part}.md"):
+            return f"{at}-{part}"
+    if fixed <= chats.CHAT_PATH_CHARS and _shows(where, f"{at}.md"):
+        return at
+    return None
 
 
 def body(red: dict, unknown: list[str]) -> str:
-    """The note's body, everything after the header: the title, the request, the
-    unknown-project line, each list that has items, then the notes."""
-    lines = ["", f"# {red['title']}", "",
-             f'Filed from a Claude app chat. Asked for with: "{red["request"]}"']
+    """The note's body, everything after the header: the title, the unknown-project
+    line, each list that has items, then the notes. It holds nothing of why or when the
+    checkpoint was filed, so one state gives one digest."""
+    lines = ["", f"# {red['title']}", "", "Checkpoint filed from a Claude app chat."]
     if unknown:
         lines.append(f"Not a project Moxi knows yet: {', '.join(unknown)}.")
     for key, heading in LISTS:
@@ -302,8 +385,8 @@ def body(red: dict, unknown: list[str]) -> str:
 
 def header(red: dict, *, type_name: str, filed: datetime, by: str, digest: str) -> str:
     """The note's header: the notes default keys, then `projects`, `filed_at`,
-    `filed_by` and `digest`. Every value is one line, quoted where YAML would read it
-    otherwise."""
+    `filed_by`, `trigger`, `request` when the user asked, and `digest`. Every value is
+    one line, quoted where YAML would read it otherwise."""
     lines = [_fm.FENCE]
     if type_name:
         lines.append(f"type: {_fm.render(one_line(type_name))}")
@@ -315,7 +398,10 @@ def header(red: dict, *, type_name: str, filed: datetime, by: str, digest: str) 
               f"updated: {filed:%Y-%m-%d}",
               f"filed_at: {filed.strftime(chats.FILED_AT_FORMAT)}",
               f"filed_by: {_fm.render(one_line(by))}",
-              f"digest: {digest}",
+              f"trigger: {_fm.render(red['trigger'])}"]
+    if red["request"]:
+        lines.append(f"request: {_fm.render(red['request'])}")
+    lines += [f"digest: {digest}",
               _fm.FENCE]
     return "\n".join(lines) + "\n"
 
@@ -345,10 +431,16 @@ class _TooLate(Exception):
     pass
 
 
+class _NoName(Exception):
+    pass
+
+
 def _put(where: chats.Place, stem: str, text: str, deadline: float) -> str:
-    """Put `text` in place under the first free name `<stem>.md`, `<stem>-2.md` and on,
-    never over a taken one: the file's name. Raises `_TooLate` past `deadline` (on
-    `time.monotonic`'s clock) and `OSError` when the folder can't be written.
+    """Put `text` in place under the first free name `<stem>.md`, `<stem>-2.md` and on
+    whose path the start can show (`_shows`), never over a taken one: the file's name.
+    Raises `_TooLate` past `deadline` (on `time.monotonic`'s clock), `_NoName` once a
+    name's path passes `chats.CHAT_PATH_CHARS`, and `OSError` when the folder can't be
+    written.
 
     The note is written whole to a hidden temporary name (`moxi.files.atomic_write`),
     then linked to its name with `os.link`, which refuses a taken name on every OS. Where
@@ -360,6 +452,7 @@ def _put(where: chats.Place, stem: str, text: str, deadline: float) -> str:
 
     tmp = os.path.join(where.path, f".wrap-up-{_random.token_hex(8)}.tmp")
     files.atomic_write(tmp, text)
+    base = len(where.rel) + 1 if where.rel else 0
     links = True
     try:
         n = 1
@@ -369,6 +462,10 @@ def _put(where: chats.Place, stem: str, text: str, deadline: float) -> str:
             n += 1
             if time.monotonic() >= deadline:
                 raise _TooLate
+            if base + len(name) > chats.CHAT_PATH_CHARS:
+                raise _NoName
+            if n > 2 and not _shows(where, name):
+                continue
             if links:
                 try:
                     os.link(tmp, target)
@@ -391,6 +488,16 @@ def _put(where: chats.Place, stem: str, text: str, deadline: float) -> str:
             pass
 
 
+def frees_at(filed: list[datetime]) -> datetime:
+    """When the hour that holds the checkpoints filed at `filed` (at least
+    `WRAP_UPS_PER_HOUR` of them) next has room for one more, rounded up to the minute."""
+    ordered = sorted(filed)
+    at = ordered[len(ordered) - WRAP_UPS_PER_HOUR] + timedelta(hours=1)
+    if at.second or at.microsecond:
+        at = at.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    return at
+
+
 class WrapUps:
     """`wrap_up`'s work for one connector process. `result` builds a result (the
     connector's `Result`); `check_redaction()` answers None when every chat set runs."""
@@ -405,7 +512,7 @@ class WrapUps:
 
     def wrap_up(self, args: Mapping[str, Any], fields: dict, started: float, *,
                 by: str | None = None) -> Any:
-        """File the summary `args` describes. `started` is the call's start on
+        """File the checkpoint `args` describes. `started` is the call's start on
         `time.monotonic`'s clock; `by` the sign-in's label."""
         filed = (datetime.now(UTC) - timedelta(seconds=time.monotonic() - started)
                  ).replace(microsecond=0)
@@ -414,6 +521,7 @@ class WrapUps:
             got = read_input(args)
         except BadInput as exc:
             return self.refused("bad-input", exc.text)
+        fields["trigger"] = got["trigger"]
         if not any(got[key] for key, _ in LISTS):
             return self.refused("empty")
         if self.check_redaction() is not None:
@@ -422,6 +530,7 @@ class WrapUps:
             red, spans = redact_input(got)
             root_dir = pathrules.notes_root()
             where = chats.place(root_dir)
+            name_stem = stem(where, filed, red["title"])
         except BadInput as exc:
             return self.refused("bad-input", exc.text)
         except _Unscanned:
@@ -435,6 +544,8 @@ class WrapUps:
             return self.refused("write-failed", TEXTS["write-failed"].format(
                 why="the chats folder is outside the notes folder or kept out of the chat"))
         fields["redactions"] = spans
+        if name_stem is None:
+            return self.refused("long-path")
         unknown = unknown_projects(red["projects"])
         text_body = body(red, unknown)
         digest = chats.digest(text_body)
@@ -450,7 +561,7 @@ class WrapUps:
         if not self.lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
             return self.refused("too-late")
         try:
-            return self._file(where, red, text, digest, filed, deadline, counts, spans,
+            return self._file(where, name_stem, text, digest, deadline, counts, spans,
                               fields)
         except RedactionOff:
             self.check_redaction()
@@ -458,9 +569,9 @@ class WrapUps:
         finally:
             self.lock.release()
 
-    def _file(self, where: chats.Place, red: dict, text: str, digest: str,
-              filed: datetime, deadline: float, counts: dict, spans: int, fields: dict):
-        """Under the lock: the same-call check, the cap, the name and the write."""
+    def _file(self, where: chats.Place, name_stem: str, text: str, digest: str,
+              deadline: float, counts: dict, spans: int, fields: dict):
+        """Under the lock: the same-as-newest check, the cap, the name and the write."""
         try:
             os.makedirs(where.path, exist_ok=True)
         except OSError as exc:
@@ -470,22 +581,20 @@ class WrapUps:
         now = datetime.now(UTC)
         filed_lately = chats.recent(where, now, back=timedelta(hours=1),
                                     at_most=RECENT_OPENED_MAX)
-        same_since = now - timedelta(minutes=SAME_CALL_MINUTES)
-        same = next((w for w in filed_lately
-                     if w.filed >= same_since and w.fields.get("digest") == digest), None)
-        if same is not None:
-            fields.update(note=same.rel, already_filed=True)
-            return self._answer(same.rel, counts, spans, already_filed=True)
+        newest = chats.newest(filed_lately)
+        if newest is not None and newest.fields.get("digest") == digest:
+            fields.update(note=newest.rel, already_filed=True)
+            return self._answer(newest.rel, counts, spans, already_filed=True)
         if len(filed_lately) >= WRAP_UPS_PER_HOUR:
-            return self.refused("too-many")
-        stem = f"{filed:%Y-%m-%d-%H%M}Z-{slug(red['title'])}"
-        if pathrules.blocked(tuple(p for p in where.rel.split("/") if p)
-                             + (f"{stem}.md",)):
-            stem = f"{filed:%Y-%m-%d-%H%M}Z-{SLUG_EMPTY}"
+            at = frees_at([w.filed for w in filed_lately])
+            return self.refused("too-many", TEXTS["too-many"].format(at=f"{at:%H:%M}"))
         try:
-            name = _put(where, stem, text, deadline)
+            name = _put(where, name_stem, text, deadline)
         except _TooLate:
             return self.refused("too-late")
+        except _NoName:
+            return self.refused("write-failed", TEXTS["write-failed"].format(
+                why="every name the start could show is taken"))
         except OSError as exc:
             return self.refused("write-failed", TEXTS["write-failed"].format(
                 why=exc.strerror or type(exc).__name__))
@@ -498,15 +607,15 @@ class WrapUps:
                          else f"{counts[key]} follow-up{'' if counts[key] == 1 else 's'}"
                          for key, heading in LISTS)
         if already_filed:
-            text = (f"Already filed to your notes as {rel} in the last "
-                    f"{SAME_CALL_MINUTES} minutes, so nothing new was written: {said}.")
+            text = (f"Already filed to your notes as {rel}, the newest checkpoint, which "
+                    f"holds this same state, so nothing new was written: {said}.")
         else:
             text = f"Filed to your notes as {rel}: {said}."
         return self.result(text, {"path": rel, "counts": counts, "redactions": spans,
                                   "already_filed": already_filed})
 
 
-__all__ = ["ANNOTATIONS", "DESCRIPTION", "LISTS", "NAME", "OUTPUT", "SAME_CALL_MINUTES",
-           "TEXTS", "TIMEOUT", "TITLE", "WRAP_UPS_PER_HOUR", "WRAP_UP_WRITE_S", "WrapUps",
-           "body", "header", "input_schema", "one_line", "read_input", "redact_input",
-           "slug", "unknown_projects"]
+__all__ = ["ANNOTATIONS", "DESCRIPTION", "LISTS", "NAME", "OUTPUT", "TEXTS", "TIMEOUT",
+           "TITLE", "TRIGGERS", "WRAP_UPS_PER_HOUR", "WRAP_UP_WRITE_S", "WrapUps", "body",
+           "frees_at", "header", "input_schema", "one_line", "read_input", "redact_input",
+           "slug", "stem", "unknown_projects"]

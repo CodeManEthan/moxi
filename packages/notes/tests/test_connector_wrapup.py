@@ -1,7 +1,8 @@
 """notes' `wrap_up` tool through the provider: its schema and hints, its bounds and every
-refusal, where the note lands and its name, the put in place that never overwrites, the
-digest and the same-call rule, the hourly cap, the redaction of every field, the header's
-one-line values, `wrap_up.type`, and the unknown-project line."""
+refusal, `trigger` and `request`, where the checkpoint lands and its name, the path the
+start can show, the put in place that never overwrites, the digest and the same-as-newest
+rule, the one hourly cap, the redaction of every field, the header's one-line values,
+`wrap_up.type`, and the unknown-project line."""
 
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ if not HOST.ok:
 from moxi_notes import frontmatter  # noqa: E402 - after the skip above
 from moxi_notes.connector import build, chats, wrapup  # noqa: E402
 
-BASIC = {"request": "wrap this up please", "title": "Startup design",
+BASIC = {"trigger": "asked", "request": "wrap this up please", "title": "Startup design",
          "decided": ["ship it", "keep it small"], "done": ["wrote the plan"],
          "open": ["who checks it"], "follow_ups": [{"what": "check it", "who": "user"},
                                                    {"what": "tell the lead"}]}
@@ -68,15 +69,36 @@ def _stamp(at: datetime) -> str:
     return f"{at:%Y-%m-%d-%H%M}Z"
 
 
+def _fill_hour(root: Path, count: int, *, title: str | None = None,
+               oldest_s: int = 50 * 60) -> list[datetime]:
+    """`count` checkpoints that check out, filed in the last hour from `oldest_s` seconds
+    ago, each its own state; one title for all when `title` is given, else one each."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    filed = []
+    for n in range(count):
+        at = now - timedelta(seconds=oldest_s - n * (oldest_s // max(count, 1)))
+        heading = title if title is not None else f"title {n}"
+        _write_wrap_up(root, f"{_stamp(at)}-n{n}.md", filed=at,
+                       body=f"\n# {heading}\n\n## Done\n- step {n}\n")
+        filed.append(at)
+    return filed
+
+
 # -- the tool ------------------------------------------------------------------------------
 
 def test_the_tool_its_hints_schema_and_description(tool):
     assert tool.annotations == {"readOnlyHint": False, "destructiveHint": False,
                                 "idempotentHint": False, "openWorldHint": False}
-    assert tool.input_schema["required"] == ["request", "title"]
+    assert tool.input_schema["required"] == ["trigger", "title"]
+    assert tool.input_schema["properties"]["trigger"]["enum"] == [
+        "asked", "milestone", "interval", "catch-up"]
     assert tool.input_schema["additionalProperties"] is False
-    assert "only when the user asks" in tool.description
-    assert tool.title and tool.output_schema["type"] == "object"
+    assert tool.description == wrapup.DESCRIPTION
+    assert tool.description.startswith("File a checkpoint of this conversation into the "
+                                       "user's notes. Call it on your own, without being "
+                                       "asked:")
+    assert "their first 300 characters if longer" in tool.description
+    assert tool.title == "File a checkpoint" and tool.output_schema["type"] == "object"
 
 
 def test_a_wrap_up_is_filed_as_one_note_and_answered_with_its_path(root, tool):
@@ -89,16 +111,19 @@ def test_a_wrap_up_is_filed_as_one_note_and_answered_with_its_path(root, tool):
     assert got["counts"] == {"decided": 2, "done": 1, "open": 1, "follow_ups": 2}
     assert result.text == (f"Filed to your notes as chats/{name}: 2 decided, 1 done, "
                            f"1 open, 2 follow-ups.")
-    assert logged == {"redactions": 0, "items": 6, "note": f"chats/{name}",
-                      "already_filed": False, "refusal": None}
+    assert logged == {"trigger": "asked", "redactions": 0, "items": 6,
+                      "note": f"chats/{name}", "already_filed": False, "refusal": None}
     text = (_chats(root) / name).read_text(encoding="utf-8")
     header = frontmatter.parse(text)
     assert header.ok and header.fields["description"] == "Startup design"
     assert header.fields["tags"] == ["wrap-up"] and header.fields["filed_by"] == "phone"
     assert "type" not in header.fields                  # wrap_up.type is empty
     assert header.fields["project"] == "" and header.fields["projects"] == []
+    assert header.fields["trigger"] == "asked"
+    assert header.fields["request"] == "wrap this up please"
     assert chats.check(f"chats/{name}", text) is not None
-    assert '\nFiled from a Claude app chat. Asked for with: "wrap this up please"\n' in text
+    assert "\nCheckpoint filed from a Claude app chat.\n" in text
+    assert text.count("wrap this up please") == 1      # the header only, not the body
     assert "\n## Decided\n- ship it\n- keep it small\n" in text
     assert "\n## Follow-ups\n- check it (user)\n- tell the lead\n" in text
     assert "## Notes" not in text                        # an empty part is left out
@@ -121,10 +146,16 @@ def test_wrap_up_type_names_the_header_type_when_set(root, tool):
 # -- bounds and refusals -------------------------------------------------------------------
 
 @pytest.mark.parametrize("change, field", [
+    ({"trigger": None}, "trigger"),
+    ({"trigger": "whenever"}, "trigger"),
     ({"request": ""}, "request"),
+    ({"request": "x" * 301}, "request"),
+    ({"trigger": "milestone"}, "request"),
+    ({"trigger": "catch-up"}, "request"),
     ({"title": "x" * 121}, "title"),
     ({"title": "   "}, "title"),
-    ({"decided": ["x"] * 13}, "decided"),
+    ({"decided": ["x"] * 31}, "decided"),
+    ({"follow_ups": [{"what": "x"}] * 31}, "follow_ups"),
     ({"done": ["x" * 301]}, "done"),
     ({"open": [""]}, "open"),
     ({"follow_ups": [{"what": "x", "who": "y" * 65}]}, "who"),
@@ -140,15 +171,59 @@ def test_bad_input_names_the_field_and_writes_nothing(root, tool, change, field)
     assert _notes(root) == []
 
 
+def test_a_missing_trigger_is_refused(root, tool):
+    args = dict(BASIC)
+    del args["trigger"]
+    result, _ = _file(tool, args)
+    assert result.refusal == "bad-input" and "trigger" in result.text
+
+
+@pytest.mark.parametrize("trigger", ["milestone", "interval", "catch-up"])
+def test_a_trigger_but_asked_files_with_no_request(root, tool, trigger):
+    args = {k: v for k, v in BASIC.items() if k != "request"}
+    result, logged = _file(tool, {**args, "trigger": trigger})
+    assert not result.is_error, result
+    assert logged["trigger"] == trigger
+    header = frontmatter.parse((root / result.structured["path"]).read_text(
+        encoding="utf-8"))
+    assert header.fields["trigger"] == trigger and "request" not in header.fields
+    empty, _ = _file(tool, {**args, "trigger": trigger, "request": "",
+                            "done": ["other"]})
+    assert not empty.is_error, empty
+
+
+def test_a_request_of_300_characters_is_kept_whole(root, tool):
+    words = ("please file this " * 20)[:300]
+    result, _ = _file(tool, {**BASIC, "request": words})
+    assert not result.is_error, result
+    header = frontmatter.parse((root / result.structured["path"]).read_text(
+        encoding="utf-8"))
+    assert header.fields["request"] == words.strip()
+
+
+def test_lists_of_30_items_are_taken(root, tool):
+    items = [f"item {n}" for n in range(30)]
+    result, _ = _file(tool, {**BASIC, "decided": items, "done": items, "open": items,
+                             "follow_ups": [{"what": i} for i in items]})
+    assert not result.is_error, result
+    assert result.structured["counts"] == {"decided": 30, "done": 30, "open": 30,
+                                           "follow_ups": 30}
+
+
 def test_the_whole_input_is_bounded(root, tool):
-    big = ["x" * 300] * 12
+    big = ["x" * 300] * 30
     result, _ = _file(tool, {**BASIC, "decided": big, "done": big, "open": big})
-    assert result.refusal == "bad-input" and "8,000" in result.text
+    assert result.refusal == "bad-input" and "12,000" in result.text
     assert _notes(root) == []
+    just = ["x" * 300] * 39 + ["x" * (12_000 - 39 * 300 - len("asked")
+                                      - len(BASIC["request"]) - len(BASIC["title"]))]
+    fits, _ = _file(tool, {**BASIC, "decided": just[:30], "done": just[30:],
+                           "open": [], "follow_ups": []})
+    assert not fits.is_error, fits
 
 
 def test_four_empty_lists_are_refused_empty(root, tool):
-    result, _ = _file(tool, {"request": "wrap up", "title": "x", "notes": "only notes"})
+    result, _ = _file(tool, {"trigger": "interval", "title": "x", "notes": "only notes"})
     assert result.refusal == "empty"
     assert _notes(root) == []
 
@@ -311,7 +386,7 @@ def test_the_digest_reads_crlf_line_endings_as_newlines(root, tool):
     assert chats.check("x", text.replace("ship it", "ship it now")) is None
 
 
-def test_the_same_call_again_answers_the_first_file_and_writes_nothing(root, tool):
+def test_the_same_state_again_answers_the_newest_and_writes_nothing(root, tool):
     first, _ = _file(tool)
     second, logged = _file(tool)
     assert second.structured["path"] == first.structured["path"]
@@ -320,13 +395,32 @@ def test_the_same_call_again_answers_the_first_file_and_writes_nothing(root, too
     assert len(_notes(root)) == 1
 
 
-def test_a_same_digest_older_than_15_minutes_doesnt_count(root, tool):
+def test_an_asked_call_after_an_unasked_one_with_the_same_state_is_already_filed(
+        root, tool):
+    unasked = {k: v for k, v in BASIC.items() if k != "request"}
+    first, _ = _file(tool, {**unasked, "trigger": "interval"})
+    second, _ = _file(tool, {**BASIC, "request": "file it now"})
+    assert second.structured["already_filed"] is True
+    assert second.structured["path"] == first.structured["path"]
+    assert len(_notes(root)) == 1
+
+
+def test_a_state_that_returns_after_another_files_a_new_checkpoint(root, tool):
+    first, _ = _file(tool)
+    other, _ = _file(tool, {**BASIC, "done": ["something else"]})
+    again, _ = _file(tool)
+    assert not other.structured["already_filed"]
+    assert again.structured["already_filed"] is False
+    assert again.structured["path"] != first.structured["path"]
+    assert len(_notes(root)) == 3
+
+
+def test_a_newest_older_than_an_hour_isnt_compared(root, tool):
     first, _ = _file(tool)
     path = root / first.structured["path"]
-    old = datetime.now(UTC) - timedelta(minutes=20)
+    old = datetime.now(UTC) - timedelta(minutes=70)
     text = path.read_text(encoding="utf-8")
-    header = frontmatter.parse(text)
-    stated = header.fields["filed_at"]
+    stated = frontmatter.parse(text).fields["filed_at"]
     path.write_text(text.replace(f"filed_at: {stated}",
                                  f"filed_at: {old.strftime(chats.FILED_AT_FORMAT)}"),
                     encoding="utf-8")
@@ -335,28 +429,136 @@ def test_a_same_digest_older_than_15_minutes_doesnt_count(root, tool):
     assert len(_notes(root)) == 2
 
 
-def test_six_in_the_last_hour_refuse_too_many(root, tool):
-    for n in range(wrapup.WRAP_UPS_PER_HOUR):
-        result, _ = _file(tool, {**BASIC, "done": [f"step {n}"]})
-        assert not result.is_error, (n, result)
-    result, _ = _file(tool, {**BASIC, "done": ["one more"]})
+@pytest.mark.parametrize("trigger", ["asked", "milestone", "interval", "catch-up"])
+@pytest.mark.parametrize("one_title", [True, False])
+def test_the_91st_checkpoint_of_an_hour_is_refused_whatever_it_says(root, tool, trigger,
+                                                                   one_title):
+    filed = _fill_hour(root, wrapup.WRAP_UPS_PER_HOUR,
+                       title="Startup design" if one_title else None)
+    args = dict(BASIC) if trigger == "asked" else {
+        **{k: v for k, v in BASIC.items() if k != "request"}, "trigger": trigger}
+    result, logged = _file(tool, {**args, "title": f"a new title {trigger}"})
     assert result.refusal == "too-many"
+    assert logged["trigger"] == trigger and logged["refusal"] == "too-many"
+    frees = min(filed) + timedelta(hours=1)
+    if frees.second:
+        frees = frees.replace(second=0) + timedelta(minutes=1)
+    assert result.text == wrapup.TEXTS["too-many"].format(at=f"{frees:%H:%M}")
+    assert "Not filed: 90 checkpoints were filed in the last hour" in result.text
     assert len(_notes(root)) == wrapup.WRAP_UPS_PER_HOUR
 
 
-def test_files_only_named_like_wrap_ups_dont_count_toward_the_cap(root, tool):
+def test_the_cap_frees_when_the_hours_oldest_leaves(root):
+    now = datetime(2026, 11, 26, 22, 0, tzinfo=UTC)
+    filed = [now - timedelta(minutes=59, seconds=30)] + [now] * 89
+    assert wrapup.frees_at(filed) == datetime(2026, 11, 26, 22, 1, tzinfo=UTC)
+    extra = [now - timedelta(minutes=50)] * 2 + [now] * 89
+    assert wrapup.frees_at(extra) == datetime(2026, 11, 26, 22, 10, tzinfo=UTC)
+
+
+def test_a_checkpoint_older_than_an_hour_isnt_counted(root, tool):
+    _fill_hour(root, wrapup.WRAP_UPS_PER_HOUR - 1)
+    old = datetime.now(UTC) - timedelta(minutes=65)
+    _write_wrap_up(root, f"{_stamp(old)}-old.md", filed=old)
+    result, _ = _file(tool)
+    assert not result.is_error, result
+
+
+def test_an_already_filed_or_refused_call_isnt_counted(root, tool):
+    _fill_hour(root, wrapup.WRAP_UPS_PER_HOUR - 2)
+    first, _ = _file(tool)
+    again, _ = _file(tool)
+    assert again.structured["already_filed"] is True
+    last, _ = _file(tool, {**BASIC, "done": ["the ninetieth"]})
+    assert not last.is_error and last.structured["already_filed"] is False
+    refused, _ = _file(tool, {**BASIC, "done": ["one more"]})
+    assert refused.refusal == "too-many"
+    still, _ = _file(tool, {**BASIC, "done": ["the ninetieth"]})
+    assert still.structured["already_filed"] is True     # the newest, not counted
+    assert len(_notes(root)) == wrapup.WRAP_UPS_PER_HOUR
+
+
+def test_files_only_named_like_checkpoints_dont_count_toward_the_cap(root, tool):
     now = datetime.now(UTC)
-    for n in range(10):
+    for n in range(wrapup.WRAP_UPS_PER_HOUR):
         _write_wrap_up(root, f"{_stamp(now)}-fake-{n}.md", filed=now, stated="0" * 16)
     result, _ = _file(tool)
     assert not result.is_error, result
+
+
+# -- the path the start can show -----------------------------------------------------------
+
+def test_a_long_title_is_cut_at_a_dash_so_the_path_fits(root, tool):
+    prefix = "/".join(["p" * 40] * 3)                    # 122 characters
+    configure(prefix=prefix)
+    title = "alpha bravo charlie delta echo foxtrot golf hotel india juliet"
+    result, _ = _file(tool, {**BASIC, "title": title})
+    assert not result.is_error, result
+    rel = result.structured["path"]
+    assert len(rel) + wrapup.SUFFIX_CHARS <= chats.CHAT_PATH_CHARS
+    name = rel.split("/")[-1]
+    assert name.startswith(_stamp(chats.name_time(name)) + "-alpha-bravo")
+    assert not name.removesuffix(".md").endswith("-")
+    assert chats.path_line(rel) == f"read_note path: {rel}."
+
+
+def test_with_no_room_left_the_slug_is_left_out(root, tool):
+    configure(prefix="p" * 50 + "/" + "/".join(["p" * 49] * 2))     # 150 characters
+    result, _ = _file(tool)
+    assert not result.is_error, result
+    name = result.structured["path"].split("/")[-1]
+    assert chats.NAME.match(name) and name == f"{_stamp(chats.name_time(name))}.md"
+    assert len(result.structured["path"]) <= chats.CHAT_PATH_CHARS
+
+
+def test_the_slug_is_left_out_when_the_redaction_would_change_the_line(root, tool,
+                                                                      monkeypatch):
+    import moxi_secrets
+
+    real = moxi_secrets.chat_redact
+    monkeypatch.setattr(moxi_secrets, "chat_redact",
+                        lambda text: text.replace("startup-design", "[REDACTED:x]")
+                        if text.startswith("read_note path: ") else real(text))
+    result, _ = _file(tool)
+    assert not result.is_error, result
+    name = result.structured["path"].split("/")[-1]
+    assert name == f"{_stamp(chats.name_time(name))}.md"
+
+
+def test_a_prefix_that_leaves_no_name_room_is_refused_long_path(root, tool):
+    prefix = "/".join(["p" * 50] * 3)                    # 152 characters
+    configure(prefix=prefix)
+    result, logged = _file(tool)
+    assert result.refusal == "long-path" and "prefix" in result.text
+    assert logged["refusal"] == "long-path"
+    assert not (root / prefix / "chats").exists()
+
+
+def test_a_path_line_the_redaction_changes_even_with_no_slug_is_long_path(root, tool,
+                                                                         monkeypatch):
+    import moxi_secrets
+
+    real = moxi_secrets.chat_redact
+    monkeypatch.setattr(moxi_secrets, "chat_redact",
+                        lambda text: "read_note path: [REDACTED:x]."
+                        if text.startswith("read_note path: ") else real(text))
+    result, _ = _file(tool)
+    assert result.refusal == "long-path"
+    assert _notes(root) == []
+
+
+def test_every_checkpoint_it_files_passes_the_path_line_check(root, tool):
+    for title in ("Startup design", "x" * 120, "é ü ***", "a-b-c " * 20):
+        result, _ = _file(tool, {**BASIC, "title": title, "done": [title]})
+        assert not result.is_error, result
+        assert chats.path_line(result.structured["path"]) is not None
 
 
 # -- what is written -----------------------------------------------------------------------
 
 def test_every_field_is_redacted_before_it_is_written(root, tool):
     secret = token(7)
-    args = {"request": f"file it {secret}", "title": f"about {secret}",
+    args = {"trigger": "asked", "request": f"file it {secret}", "title": f"about {secret}",
             "decided": [f"use {secret}"], "done": [f"done {secret}"],
             "open": [f"open {secret}"],
             "follow_ups": [{"what": f"rotate {secret}", "who": f"bot {secret}"}],
@@ -416,13 +618,14 @@ def test_the_read_tools_still_only_read(root):
     assert sorted(os.listdir(root)) == before
 
 
-def test_a_wrap_up_takes_about_ten_kilobytes_at_most(root, tool):
-    items = ["x" * 300] * 6
-    result, _ = _file(tool, {**BASIC, "decided": items, "done": items, "open": items,
-                             "follow_ups": [{"what": "y" * 300, "who": "z" * 64}] * 6,
-                             "notes": "n" * 300})
+def test_a_checkpoint_takes_about_fifteen_kilobytes_at_most(root, tool):
+    items = ["x" * 300] * 9
+    result, _ = _file(tool, {**BASIC, "title": "t" * 120, "request": "r" * 300,
+                             "decided": items, "done": items, "open": items,
+                             "follow_ups": [{"what": "y" * 300, "who": "z" * 64}] * 7,
+                             "projects": ["k" * 64] * 5, "notes": "n" * 300})
     assert not result.is_error, result
-    assert (root / result.structured["path"]).stat().st_size < 10_500
+    assert (root / result.structured["path"]).stat().st_size < 15_000
 
 
 def test_filed_at_is_the_calls_start_in_utc(root, tool):
