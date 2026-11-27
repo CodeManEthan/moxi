@@ -274,8 +274,35 @@ export interface FrameElement extends HTMLElement {
     /** Closes the pane without asking. */
     hide(): void;
 }
+/** One entry of a document's contents: a heading's id, level and words. */
+export interface Heading {
+    id: string;
+    level: number;
+    text: string;
+}
+/**
+ * `<moxi-ui-markdown>`, the safe Markdown reader, defined by this script. Set `text` to
+ * the Markdown to read; it is drawn with DOM calls and text nodes only, in its own shadow
+ * root.
+ *
+ * - It reads a front matter block (left out), headings, paragraphs, fenced code, lists,
+ *   block quotes, pipe tables and rules; inline code, strong, emphasis, links and
+ *   backslash escapes. Raw HTML stays text: a document can show it, never run it.
+ * - A link opens only a web or mail address, in a new tab; any other target is drawn as
+ *   its words alone. An image is drawn as its alt text, so a document fetches nothing.
+ * - Each heading carries an id from its words, unique within the document.
+ * - `contents`: a margin at the right lists the headings of levels 1 to 3, each a button
+ *   that brings its heading into view, above what the page puts in the `margin` slot. At
+ *   720 px and under the margin moves above the document and the list is not drawn.
+ */
+export interface MarkdownElement extends HTMLElement {
+    text: string;
+    /** The document's headings of levels 1 to 3, as the contents list them. */
+    readonly contents: readonly Heading[];
+}
 declare global {
     interface HTMLElementTagNameMap {
+        "moxi-ui-markdown": MarkdownElement;
         "moxi-ui-frame": FrameElement;
         "moxi-ui-form": FormElement;
         "moxi-ui-row": RowElement;

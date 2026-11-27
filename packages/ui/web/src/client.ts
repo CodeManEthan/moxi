@@ -23,14 +23,16 @@
 //
 // It also defines `<moxi-ui-form>`, the one form renderer, `<moxi-ui-confirm>`, the
 // one dialog, which `confirm` and `confirmRun` show, `<moxi-ui-row>`, the two-line row of
-// a list, `<moxi-ui-rail>` with its `<moxi-ui-mark>` cells, a line of step markers, and
-// `<moxi-ui-frame>`, a list with a pane beside it, so every page can use them.
+// a list, `<moxi-ui-rail>` with its `<moxi-ui-mark>` cells, a line of step markers,
+// `<moxi-ui-frame>`, a list with a pane beside it, and `<moxi-ui-markdown>`, the safe
+// Markdown reader, so every page can use them.
 
 import { defineConfirm } from "./confirm.ts";
 import { DESK_RUN, isConfirmed, isSheetLines, MAY_HAVE_ACTED, mintKey, outcomeOf, pagePath, SIGNED_OUT } from "./confirm-model.ts";
 import { defineForm } from "./form.ts";
 import { defineFrame } from "./frame.ts";
 import { startKeys } from "./keys.ts";
+import { defineMarkdown } from "./markdown.ts";
 import { showToast } from "./toast.ts";
 import { isActionLabel } from "./toast-model.ts";
 import { bandText, endingReach, gatewayConfirm, gatewayInfo, reachOf } from "./gateway-model.ts";
@@ -320,8 +322,37 @@ export interface FrameElement extends HTMLElement {
   hide(): void;
 }
 
+/** One entry of a document's contents: a heading's id, level and words. */
+export interface Heading {
+  id: string;
+  level: number;
+  text: string;
+}
+
+/**
+ * `<moxi-ui-markdown>`, the safe Markdown reader, defined by this script. Set `text` to
+ * the Markdown to read; it is drawn with DOM calls and text nodes only, in its own shadow
+ * root.
+ *
+ * - It reads a front matter block (left out), headings, paragraphs, fenced code, lists,
+ *   block quotes, pipe tables and rules; inline code, strong, emphasis, links and
+ *   backslash escapes. Raw HTML stays text: a document can show it, never run it.
+ * - A link opens only a web or mail address, in a new tab; any other target is drawn as
+ *   its words alone. An image is drawn as its alt text, so a document fetches nothing.
+ * - Each heading carries an id from its words, unique within the document.
+ * - `contents`: a margin at the right lists the headings of levels 1 to 3, each a button
+ *   that brings its heading into view, above what the page puts in the `margin` slot. At
+ *   720 px and under the margin moves above the document and the list is not drawn.
+ */
+export interface MarkdownElement extends HTMLElement {
+  text: string;
+  /** The document's headings of levels 1 to 3, as the contents list them. */
+  readonly contents: readonly Heading[];
+}
+
 declare global {
   interface HTMLElementTagNameMap {
+    "moxi-ui-markdown": MarkdownElement;
     "moxi-ui-frame": FrameElement;
     "moxi-ui-form": FormElement;
     "moxi-ui-row": RowElement;
@@ -966,6 +997,7 @@ defineConfirm();
 defineRow();
 defineRail();
 defineFrame();
+defineMarkdown();
 push.start();
 if (here.gateway) registerWorker();
 // `Back into the page` in a pop-out this window opened shows that route here.
