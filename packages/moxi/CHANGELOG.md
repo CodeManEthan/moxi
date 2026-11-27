@@ -2,6 +2,13 @@
 
 ## 0.1.11 (unreleased)
 
+- Two core settings say how Moxi shows a time: `time.zone` (an IANA name, or `machine`)
+  and `time.clock` (`12-hour`, `24-hour` or `machine`), both `machine` by default and
+  shown first in Settings > core. `machine` is read from the machine's own settings, not
+  the process's environment: on Linux `/etc/localtime` and the locale files, on macOS
+  `/etc/localtime` and the global preferences, on Windows the registry, with CLDR's
+  Windows zone map and hour-cycle regions kept in the core (`moxi._cldr`, written by
+  `tools/cldr.py`). The core depends on `tzdata` on Windows only.
 - `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the
   core's `displaced/<stamp>/<harness>/`, the way a replace moves an occupant aside (one
   rename, or a checked copy across volumes), and returns where it went.

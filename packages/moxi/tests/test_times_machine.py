@@ -1,0 +1,287 @@
+"""The machine's own zone and clock (`moxi._machine`): each reader fed fake sources, on
+every platform, and the real readers of the platform the test runs on."""
+
+from __future__ import annotations
+
+import os
+import plistlib
+import time
+import zoneinfo
+
+import pytest
+
+from moxi import _cldr, _machine
+
+
+# -- the zone on Linux and macOS ------------------------------------------------------
+
+def _zone_files(root, names_bytes):
+    for name, data in names_bytes.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+@pytest.mark.parametrize(("target", "name"), [
+    ("/usr/share/zoneinfo/America/Chicago", "America/Chicago"),
+    ("../usr/share/zoneinfo/posix/Asia/Kolkata", "Asia/Kolkata"),
+    ("/usr/share/zoneinfo/right/Europe/Paris", "Europe/Paris"),
+    ("/var/db/timezone/zoneinfo/America/St_Johns", "America/St_Johns"),
+])
+def test_a_link_names_its_zone(tmp_path, needs_symlinks, target, name):
+    localtime = tmp_path / "localtime"
+    os.symlink(target, localtime)
+    answer = _machine.PosixZone(str(localtime), str(tmp_path / "timezone"),
+                                zone_dirs=[]).read()
+    assert (answer.value, answer.fell_back) == (name, False)
+    assert "links to it" in answer.note
+
+
+def test_no_localtime_reads_utc(tmp_path):
+    (tmp_path / "timezone").write_text("Asia/Kolkata\n")
+    answer = _machine.PosixZone(str(tmp_path / "localtime"),
+                                str(tmp_path / "timezone")).read()
+    assert (answer.value, answer.fell_back) == ("UTC", False)
+
+
+def test_a_copied_file_reads_etc_timezone(tmp_path):
+    (tmp_path / "localtime").write_bytes(b"TZif copied")
+    (tmp_path / "timezone").write_text("America/Chicago\n")
+    answer = _machine.PosixZone(str(tmp_path / "localtime"), str(tmp_path / "timezone"),
+                                zone_dirs=[]).read()
+    assert answer.value == "America/Chicago"
+
+
+def test_a_copied_file_matches_a_zone_file_by_bytes(tmp_path):
+    db = tmp_path / "zoneinfo"
+    _zone_files(db, {"US/Central": b"central", "CST6CDT": b"central",
+                     "America/Chicago": b"central", "posix/America/Aaa": b"central",
+                     "Asia/Kolkata": b"kolkata", "Europe/Paris": b"centrak"})
+    (tmp_path / "localtime").write_bytes(b"central")
+    kept = tmp_path / "run"
+    reader = _machine.PosixZone(str(tmp_path / "localtime"), None, zone_dirs=[db],
+                                kept_dir=kept)
+    answer = reader.read()
+    assert (answer.value, answer.fell_back) == ("America/Chicago", False)
+    # The next process takes the match from the kept file, reading no zone file.
+    again = _machine.PosixZone(str(tmp_path / "localtime"), None, zone_dirs=[],
+                               kept_dir=kept).read()
+    assert again.value == "America/Chicago"
+
+
+def test_a_copied_file_nothing_matches_falls_back_to_a_fixed_offset(tmp_path):
+    (tmp_path / "localtime").write_bytes(b"nothing like it")
+    db = tmp_path / "zoneinfo"
+    _zone_files(db, {"America/Chicago": b"central"})
+    reader = _machine.PosixZone(str(tmp_path / "localtime"), None, zone_dirs=[db],
+                                offset_s=lambda: -6 * 3600)
+    answer = reader.read()
+    assert (answer.value, answer.fell_back) == ("Etc/GMT+6", True)
+    assert "no daylight saving" in answer.note
+    half = _machine.PosixZone(str(tmp_path / "localtime"), None, zone_dirs=[],
+                              offset_s=lambda: 19800).read()
+    assert (half.value, half.fell_back) == ("UTC", True)
+
+
+def test_the_zone_is_read_again_only_when_its_marker_changes(tmp_path, monkeypatch):
+    localtime = tmp_path / "localtime"
+    localtime.write_bytes(b"x")
+    (tmp_path / "timezone").write_text("America/Chicago\n")
+    reader = _machine.PosixZone(str(localtime), str(tmp_path / "timezone"), zone_dirs=[])
+    reads = []
+    real = reader._read
+    monkeypatch.setattr(reader, "_read", lambda marker: reads.append(1) or real(marker))
+    assert reader.read().value == "America/Chicago"
+    assert reader.read().value == "America/Chicago"
+    assert len(reads) == 1
+    (tmp_path / "timezone").write_text("Asia/Kolkata\n")
+    os.utime(tmp_path / "timezone", ns=(1, 1))
+    assert reader.read().value == "Asia/Kolkata"
+    assert len(reads) == 2
+
+
+@pytest.mark.parametrize(("offset_s", "name"), [
+    (0, "UTC"), (-6 * 3600, "Etc/GMT+6"), (9 * 3600, "Etc/GMT-9"), (19800, None)])
+def test_fixed_zone(offset_s, name):
+    assert _machine.fixed_zone(offset_s) == name
+    if name is not None:
+        assert zoneinfo.ZoneInfo(name)
+
+
+# -- the zone on Windows ----------------------------------------------------------------
+
+class FakeRegistry:
+    """A stand-in for `winreg`: each key path's values and last-write time."""
+
+    HKEY_LOCAL_MACHINE = "HKLM"
+    HKEY_CURRENT_USER = "HKCU"
+
+    def __init__(self, keys):
+        self.keys = keys
+        self.opened = 0
+
+    def OpenKey(self, root, path):  # noqa: N802 -- winreg's name
+        if (root, path) not in self.keys:
+            raise FileNotFoundError(path)
+        self.opened += 1
+        return (root, path)
+
+    def QueryInfoKey(self, key):  # noqa: N802 -- winreg's name
+        return (0, len(self.keys[key][0]), self.keys[key][1])
+
+    def QueryValueEx(self, key, name):  # noqa: N802 -- winreg's name
+        values = self.keys[key][0]
+        if name not in values:
+            raise FileNotFoundError(name)
+        return values[name], 1
+
+
+ZONE = ("HKLM", _machine.WINDOWS_ZONE_KEY)
+CLOCK = ("HKCU", _machine.WINDOWS_CLOCK_KEY)
+
+
+def test_windows_zone_maps_the_registry_name():
+    registry = FakeRegistry({ZONE: ({"TimeZoneKeyName": "Central Standard Time"}, 1)})
+    reader = _machine.WindowsZone(registry)
+    answer = reader.read()
+    assert (answer.value, answer.fell_back) == ("America/Chicago", False)
+    registry.keys[ZONE] = ({"TimeZoneKeyName": "India Standard Time"}, 1)
+    assert reader.read().value == "America/Chicago"  # the marker is unchanged
+    registry.keys[ZONE] = ({"TimeZoneKeyName": "India Standard Time"}, 2)
+    assert reader.read().value == "Asia/Calcutta"
+    assert registry.opened == 1  # the key stays open
+
+
+def test_windows_zone_with_no_iana_name_falls_back():
+    registry = FakeRegistry({ZONE: ({"TimeZoneKeyName": "Mars Standard Time"}, 1)})
+    answer = _machine.WindowsZone(registry, offset_s=lambda: 3600).read()
+    assert (answer.value, answer.fell_back) == ("Etc/GMT-1", True)
+    missing = _machine.WindowsZone(FakeRegistry({}), offset_s=lambda: 0).read()
+    assert (missing.value, missing.fell_back) == ("UTC", True)
+
+
+def test_every_windows_zone_maps_to_a_zone_that_loads():
+    assert len(_cldr.WINDOWS_ZONES) > 100
+    assert [name for name in _cldr.WINDOWS_ZONES.values()
+            if not _machine.loads(name)] == []
+
+
+# -- the clock --------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("locale", "clock"), [
+    ("en_US.UTF-8", "12-hour"), ("en_GB.UTF-8", "24-hour"), ("en_IN", "12-hour"),
+    ("de_DE.UTF-8@euro", "24-hour"), ("fr_CA.UTF-8", "24-hour"), ("en_CA.UTF-8", "12-hour"),
+    ("C", None), ("POSIX", None), ("C.UTF-8", None)])
+def test_clock_of_locale(locale, clock):
+    assert _machine.clock_of_locale(locale) == clock
+
+
+def _locale_files(tmp_path, *texts):
+    paths = []
+    for number, text in enumerate(texts):
+        path = tmp_path / f"locale{number}"
+        if text is not None:
+            path.write_text(text)
+        paths.append(str(path))
+    return paths
+
+
+def test_locale_clock_reads_lc_time_before_lang_and_the_first_file_that_sets_one(tmp_path):
+    files = _locale_files(tmp_path, None, 'LANG="en_GB.UTF-8"\nLC_TIME=en_US.UTF-8\n',
+                          "LANG=de_DE.UTF-8\n")
+    answer = _machine.LocaleClock(files).read()
+    assert (answer.value, answer.fell_back) == ("12-hour", False)
+    assert answer.note == f"the locale en_US.UTF-8 in {files[1]}"
+
+
+def test_locale_clock_with_no_region_or_no_file_reads_24_hour(tmp_path):
+    files = _locale_files(tmp_path, "# comment\nexport LANG=C\n")
+    answer = _machine.LocaleClock(files).read()
+    assert (answer.value, answer.fell_back) == ("24-hour", False)
+    (tmp_path / "other").mkdir()
+    nothing = _machine.LocaleClock(_locale_files(tmp_path / "other", None, "")).read()
+    assert (nothing.value, nothing.fell_back) == ("24-hour", True)
+
+
+def test_locale_clock_follows_a_change(tmp_path):
+    files = _locale_files(tmp_path, "LANG=en_GB.UTF-8\n")
+    reader = _machine.LocaleClock(files)
+    assert reader.read().value == "24-hour"
+    (tmp_path / "locale0").write_text("LANG=en_US.UTF-8\n")
+    os.utime(tmp_path / "locale0", ns=(1, 1))
+    assert reader.read().value == "12-hour"
+
+
+@pytest.mark.parametrize(("locale", "found"), [
+    ("en_US", ("en", "US")), ("en_US@rg=gbzzzz", ("en", "GB")),
+    ("zh-Hans_CN", ("zh", "CN")), ("en", None), ("en_US@calendar=gregorian", ("en", "US"))])
+def test_region_of_apple_locale(locale, found):
+    assert _machine.region_of_apple_locale(locale) == found
+
+
+def _plist(path, **prefs):
+    with open(path, "wb") as fh:
+        plistlib.dump(prefs, fh, fmt=plistlib.FMT_BINARY)
+    return path
+
+
+@pytest.mark.parametrize(("prefs", "clock", "forced"), [
+    ({"AppleLocale": "en_US"}, "12-hour", None),
+    ({"AppleLocale": "en_US@rg=gbzzzz"}, "24-hour", None),
+    ({"AppleLocale": "zh-Hans_CN"}, "24-hour", None),
+    ({"AppleLocale": "en_US", "AppleICUForce24HourTime": True}, "24-hour",
+     ("24-hour", "12-hour")),
+    ({"AppleLocale": "en_GB", "AppleICUForce12HourTime": True}, "12-hour",
+     ("12-hour", "24-hour")),
+    ({"AppleLocale": "en_GB", "AppleICUForce24HourTime": True}, "24-hour", None),
+])
+def test_mac_clock(tmp_path, prefs, clock, forced):
+    path = _plist(tmp_path / "prefs.plist", **prefs)
+    answer = _machine.MacClock(path).read()
+    assert (answer.value, answer.forced, answer.fell_back) == (clock, forced, False)
+
+
+def test_mac_clock_is_kept_for_the_next_process(tmp_path, monkeypatch):
+    path = _plist(tmp_path / "prefs.plist", AppleLocale="en_US")
+    kept = tmp_path / "run"
+    assert _machine.MacClock(path, kept_dir=kept).read().value == "12-hour"
+    assert (kept / _machine.CLOCK_FILE).exists()
+    reader = _machine.MacClock(path, kept_dir=kept)
+    monkeypatch.setattr(reader, "_parse", lambda path: pytest.fail("parsed again"))
+    assert reader.read().value == "12-hour"
+
+
+def test_mac_clock_unreadable_falls_back(tmp_path):
+    (tmp_path / "prefs.plist").write_bytes(b"not a plist")
+    answer = _machine.MacClock(tmp_path / "prefs.plist").read()
+    assert (answer.value, answer.fell_back) == ("24-hour", True)
+    missing = _machine.MacClock(tmp_path / "none.plist").read()
+    assert (missing.value, missing.fell_back) == ("24-hour", True)
+
+
+@pytest.mark.parametrize(("pattern", "clock"), [
+    ("h:mm tt", "12-hour"), ("HH:mm", "24-hour"), ("H:mm", "24-hour"),
+    ("tt hh:mm", "12-hour")])
+def test_windows_clock(pattern, clock):
+    registry = FakeRegistry({CLOCK: ({"sShortTime": pattern}, 1)})
+    assert _machine.WindowsClock(registry).read().value == clock
+
+
+def test_windows_clock_missing_falls_back():
+    answer = _machine.WindowsClock(FakeRegistry({})).read()
+    assert (answer.value, answer.fell_back) == ("24-hour", True)
+
+
+# -- the platform's own readers ---------------------------------------------------------
+
+def test_this_platforms_readers_give_a_zone_that_matches_the_c_library():
+    if hasattr(time, "tzset"):
+        time.tzset()  # the fence took TZ away; the C library reads the machine's zone
+    zone_reader, clock_reader = _machine.readers()
+    name = zone_reader.read().value
+    now = time.time()
+    from datetime import datetime
+
+    offset = datetime.fromtimestamp(now, zoneinfo.ZoneInfo(name)).utcoffset()
+    assert offset.total_seconds() == time.localtime(now).tm_gmtoff
+    assert clock_reader.read().value in ("12-hour", "24-hour")
