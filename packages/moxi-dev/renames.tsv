@@ -6009,7 +6009,7 @@ memory	packages/memory/src/moxi_memory/connector/walk.py	"SELECT rowid, bm25(ran
 memory	packages/memory/src/moxi_memory/connector/walk.py	(SNIPPET_CUT, SNIPPET_TOKENS, self.any)).fetchone()	keep	any	any
 memory	packages/memory/src/moxi_memory/connector/walk.py	if got is None or not (got.every if every else got.any):	keep	any	any
 memory	packages/memory/src/moxi_memory/connector/walk.py	self.every, self.any = every, any_word	keep	any	any
-memory	packages/memory/src/moxi_memory/doctor.py	yield check(*args)	keep	ok	ok
+memory	packages/memory/src/moxi_memory/doctor.py	found = check(*args)	keep	ok	ok
 memory	packages/memory/src/moxi_memory/doctor.py	if not any(e.name == MODULE for e in plan.entries):	keep	any	any
 memory	packages/memory/src/moxi_memory/doctor.py	warn = any(item.warn for item in items)	keep	any	any
 memory	packages/memory/src/moxi_memory/doctor.py	("folders", _roots_row, (harnesses,)), ("sets", _sets, (config,)),	keep	folders	folders
@@ -6100,7 +6100,7 @@ memory	packages/memory/tests/test_doctor.py	path.parent.mkdir(parents=True, exis
 memory	packages/memory/tests/test_doctor.py	assert set(module.OPTIONAL) == {"comms", "launcher"}	keep	set	set
 memory	packages/memory/tests/test_doctor.py	assert not any("moxi memory" in a for a in codex.argv)	keep	any	any
 memory	packages/memory/tests/test_doctor.py	NAMES = ["index", "ingest", "folders", "sets", "start", "sessions", "links", "retention"]	keep	folders	folders
-memory	packages/memory/tests/test_doctor.py	NAMES = ["index", "ingest", "folders", "sets", "start", "sessions", "links", "retention",	keep	folders	folders
+memory	packages/memory/tests/test_doctor.py	NAMES = ["index", "ingest", "folders", "sets", "start", "sessions", "comms link",	keep	folders	folders
 memory	packages/memory/tests/test_doctor.py	assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets", "notes"}	keep	set	set
 memory	packages/memory/tests/test_doctor.py	assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets", "notes",	keep	set	set
 memory	packages/memory/tests/test_index.py	return self.proc.wait(timeout=30)	keep	timeout	timeout

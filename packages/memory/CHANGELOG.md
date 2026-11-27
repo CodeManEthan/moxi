@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi doctor memory`'s `links` row splits. Each link to a module that isn't installed
+  (comms, the launcher or notes) is an `off` row of its own, `<m> link`, with the same
+  words as before and `needs` naming the module, so a page that leaves out rows about
+  missing modules leaves it out too. The `links` row keeps the links that load, fail to
+  load, or reach an installed module without memory's interface, and is not given when
+  none of the three is installed. memory's floor on `moxi` rises to 0.1.10, the first
+  core whose rows take `needs`.
 - Delivered messages are indexed again: what a plugin (every comms message), a channel,
   a peer, a coordinator or a background task put into a session enters tier 1 with its
   writer (`hook`, `channel`, `peer`, `coordinator`, `task`), also when Claude Code
