@@ -171,6 +171,22 @@ def test_a_fork_with_no_id_of_the_wrappers_gets_a_new_one(launched):
     assert own[-1] != OTHER and str(uuid.UUID(own[-1])) == own[-1]
 
 
+@pytest.mark.parametrize("resume, host_id", [
+    ((), SID), (("--resume", SID), SID), (("--resume", OTHER, "--fork-session"), SID)],
+    ids=["new", "continued", "forked"])
+def test_the_launchers_headless_line_is_taken(launched, resume, host_id):
+    """The line Moxi's launcher composes for a headless Claude launch with an identity:
+    the wrapper's `--session-id`, then claude's flags with a resume or fork first."""
+    code, seen = launched("--session-id", SID, "--native-name", "Planner", "--headless",
+                          "--exit", "after=2h", "--brief", "Brief from launcher\n\nb",
+                          passthrough=(*resume, "--append-system-prompt-file",
+                                       "/state/runs/r1.prompt.md",
+                                       "--permission-mode", "default"))
+    assert code == 0, "every word of the launcher's line is one the host takes"
+    own = seen["cmd"][1:seen["cmd"].index("--")]
+    assert own[-2:] == ["--session-id", host_id]
+
+
 def test_the_brief_can_come_from_a_file(launched, tmp_path):
     brief = tmp_path / "brief.txt"
     brief.write_text("from a file\n")

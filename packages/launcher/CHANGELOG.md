@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A headless Claude launch with an identity is taken where comms' `HEADLESS` names
+  Claude: it runs `moxi comms claude --headless` in turns' Claude host, with no `-p`, and
+  a continued or forked one passes `--resume <id>` or `--resume <id> --fork-session` to
+  it. With a comms that doesn't name Claude it is refused as before. No code changed:
+  the launcher follows comms' list.
 - Opening the launch log only to read it (`store.connect(create=False)`) no longer
   creates its tables in an empty file: a file that holds no launch log yet raises
   `StoreError`, as a missing one does, and is left as it was. Every reader treats that as
