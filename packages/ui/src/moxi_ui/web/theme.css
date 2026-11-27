@@ -41,6 +41,11 @@
   --moxi-series-4: light-dark(#7a7a78, #8d8d8b);
   --moxi-series-5: light-dark(#838381, #7c7c7a);
   --moxi-series-6: light-dark(#8c8c8a, #747472);
+  --moxi-kind-1: light-dark(#349090, #7dcece);
+  --moxi-kind-2: light-dark(#2d5b88, #6d9dce);
+  --moxi-kind-3: light-dark(#8972b3, #ccb9f1);
+  --moxi-kind-4: light-dark(#7e3f65, #c57fa6);
+  --moxi-kind-5: light-dark(#7e864d, #cfd89b);
   --moxi-radius: 6px;
   --moxi-radius-lg: 10px;
   --moxi-gap: 12px;
@@ -90,4 +95,9 @@
   --moxi-series-4: light-dark(#a8820f, #7b6ff0);
   --moxi-series-5: light-dark(#2a7049, #5ee6b5);
   --moxi-series-6: light-dark(#6c6572, #ffd25e);
+  --moxi-kind-1: light-dark(#2d8a8a, #7dcece);
+  --moxi-kind-2: light-dark(#255c87, #679ecc);
+  --moxi-kind-3: light-dark(#886aaa, #d0b8ee);
+  --moxi-kind-4: light-dark(#803e60, #c77ea1);
+  --moxi-kind-5: light-dark(#798047, #afb87c);
 }
