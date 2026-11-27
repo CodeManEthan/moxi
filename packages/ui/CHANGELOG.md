@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New colour tokens `kind-1` to `kind-5`: five muted colours in every colour set, light
+  and dark, `plain` included, for the marks of up to five kinds of item in one list. They
+  are told apart from each other and from the state colours, and each holds 3:1 on every
+  background; they are for marks, not text. The two `plain` sets' descriptions name them.
 - The Settings page draws a table a module keeps in a file of its own (the core's
   `CONFIG_TABLES`; the launcher's launch defaults) as one open block after the module's
   other settings and their `More` line: its title (`table_title`), its line
