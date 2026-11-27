@@ -9,6 +9,13 @@
   `/etc/localtime` and the global preferences, on Windows the registry, with CLDR's
   Windows zone map and hour-cycle regions kept in the core (`moxi._cldr`, written by
   `tools/cldr.py`). The core depends on `tzdata` on Windows only.
+- New `moxi.times`, the formatter every time Moxi shows a person goes through: `clock`,
+  `near`, `moment`, `day` and `date`, with `show_seconds` and `say_today`, built from one
+  set of fields in the zone with English month and weekday names and ISO dates in both
+  clocks; `time_of_day` and `parse_time_of_day` for a schedule's time of day; `read()`
+  for the zone and clock in use and where each came from; `zone()` for cutting days. The
+  zone and clock are resolved at each call, so a long-running process follows a change.
+  `tests/time_cases.json` holds the cases it is tested against.
 - `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the
   core's `displaced/<stamp>/<harness>/`, the way a replace moves an occupant aside (one
   rename, or a checked copy across volumes), and returns where it went.
