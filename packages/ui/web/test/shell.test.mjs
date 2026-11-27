@@ -4,8 +4,9 @@ import test from "node:test";
 import { bandEntries, bandTab, isCurrent, loadPanel, pageName, settingsShown, topName, where } from "../src/shell.ts";
 
 test("the URL names the module and the route", () => {
-  assert.deepEqual(where("/m/ui/"), { module: "ui", route: "" });
-  assert.deepEqual(where("/m/fixture/a/b"), { module: "fixture", route: "a/b" });
+  assert.deepEqual(where("/m/ui/"), { module: "ui", route: "", window: false });
+  assert.deepEqual(where("/m/fixture/a/b"), { module: "fixture", route: "a/b", window: false });
+  assert.deepEqual(where("/w/fixture/a/b"), { module: "fixture", route: "a/b", window: true });
   assert.equal(where("/m/Bad/"), null);
   assert.equal(where("/m/ui"), null);
   assert.equal(where("/elsewhere"), null);

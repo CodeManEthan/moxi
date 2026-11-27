@@ -41,6 +41,7 @@ import { defineRow } from "./row.ts";
 import { defineRail } from "./rail.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
+import { POP_OUT_HEIGHT_PX, POP_OUT_WIDTH_PX, readBackInto, windowName, windowPath } from "./window-model.ts";
 
 /** The component contract version this script speaks. */
 export const CONTRACT: number = 1;
@@ -735,7 +736,8 @@ let showPanel: ((module: string, route: string) => void) | null = null;
 const gate = new Gate(history, () => location.pathname + location.search + location.hash);
 
 /** Shows `module`'s panel at `route` (relative to `/m/<module>/`) in the shell's one
- * document, with a new history entry. While a page holds (`holdLeave`), it asks that page
+ * document, with a new history entry; in the window form, a route of the page shown
+ * stays in that form. While a page holds (`holdLeave`), it asks that page
  * first and moves only when the page says go. */
 export function navigate(module: string, route = ""): void {
   const target = panelTarget(module, route, location.origin);
@@ -744,9 +746,41 @@ export function navigate(module: string, route = ""): void {
       location.assign(target.url);
       return;
     }
-    history.pushState(null, "", target.url);
+    const url = inWindowOf(module) ? windowPath(target.url) : target.url;
+    history.pushState(null, "", url);
     showPanel(module, target.route);
   });
+}
+
+/** Whether the window form shows `module`'s page. */
+function inWindowOf(module: string): boolean {
+  const at = where(location.pathname);
+  return at !== null && at.window && at.module === module;
+}
+
+/**
+ * Whether the page is shown in the shell's window form, which a pop-out opens at
+ * `/w/<module>/<route>`: the page alone under one line naming it and the item it reads,
+ * with `Back into the page`. The page shows the route as it would at `/m/<module>/`; in
+ * the window form `navigate` within the page and `setAddress` keep the form. A page
+ * hides its pop-out there.
+ */
+export function inWindow(): boolean {
+  return where(location.pathname)?.window === true;
+}
+
+/**
+ * Opens `module`'s `route` (relative to `/m/<module>/`) in its own window, in the shell's
+ * window form, and gives that window, or null when the browser opened none. Popping out
+ * the same route again comes back to its window. On the phone, through the gateway, it
+ * opens nothing and gives null: the pop-out is the desk's. Throws a TypeError for a
+ * route that leaves `/m/<module>/`.
+ */
+export function popOut(module: string, route = ""): Window | null {
+  const target = panelTarget(module, route, location.origin);
+  if (here.gateway) return null;
+  return window.open(windowPath(target.url), windowName(module, target.route),
+                     `popup,width=${POP_OUT_WIDTH_PX},height=${POP_OUT_HEIGHT_PX}`);
 }
 
 /**
@@ -763,8 +797,9 @@ export function holdLeave(ask: (go: () => void) => void): () => void {
 }
 
 /**
- * Writes the page's own address, `route` relative to `/m/<module>/`, in place of the
- * current history entry, keeping its state, so Back leaves the page. The shell takes the
+ * Writes the page's own address, `route` relative to `/m/<module>/` (`/w/<module>/` in
+ * the window form), in place of the current history entry, keeping its state, so Back
+ * leaves the page. The shell takes the
  * page as still the one placed: it neither draws it again nor asks it. Throws a TypeError
  * for a module whose panel is not the one shown, or a route that leaves `/m/<module>/`.
  */
@@ -773,7 +808,7 @@ export function setAddress(module: string, route = ""): void {
   if (where(location.pathname)?.module !== module) {
     throw new TypeError(`setAddress writes the shown panel's own address, and ${module}'s panel is not shown`);
   }
-  gate.setAddress(target.url);
+  gate.setAddress(inWindowOf(module) ? windowPath(target.url) : target.url);
 }
 
 /** Sets the shell document's theme mode and, when `name` is given, its theme, until the
@@ -869,6 +904,12 @@ defineRail();
 defineFrame();
 push.start();
 if (here.gateway) registerWorker();
+// `Back into the page` in a pop-out this window opened shows that route here.
+addEventListener("message", (event) => {
+  if (event.origin !== location.origin) return;
+  const back = readBackInto(event.data);
+  if (back !== null) navigate(back.module, back.route);
+});
 addEventListener("storage", (event) => {
   // A sign-in in another tab of this browser stores a new key.
   if (event.key === KEY_STORAGE && event.newValue) {

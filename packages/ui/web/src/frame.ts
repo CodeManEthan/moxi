@@ -15,9 +15,15 @@
 // it sends `PANE_CLOSE`, and the pane closes unless the page prevents it. `hide()` closes
 // it without asking. When the pane closes, the focus goes back to the control that opened
 // it, if it is still in the page. `label` names the pane for a screen reader.
+//
+// In the shell's window form (a pop-out) the host carries `window`: the open pane is the
+// page alone, at the full width, with no back link, and its `label` is the item the
+// window form's line names.
 
 import type { FrameElement } from "./client.ts";
 import { backText, LIST_WIDTH_PX, NARROW_PX, PANE_CLOSE } from "./frame-model.ts";
+import { setWindowItem } from "./shell.ts";
+import { where } from "./window-model.ts";
 
 const TAG = "moxi-ui-frame";
 
@@ -49,6 +55,12 @@ const CSS = `
   }
   :host([open]) .back { display: inline-block; }
 }
+:host([window][open]) .frame { display: block; }
+:host([window][open]) .list { display: none; }
+:host([window][open]) .pane {
+  position: static; max-height: none; overflow: visible; padding: 0; border: 0; background: none;
+}
+:host([window][open]) .back { display: none; }
 `;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string): HTMLElementTagNameMap[K] {
@@ -92,7 +104,12 @@ export function defineFrame(): void {
       root.append(frame);
       this.#back = back;
       this.#pane = pane;
+      this.toggleAttribute("window", where(location.pathname)?.window === true);
       this.#draw();
+    }
+
+    disconnectedCallback(): void {
+      if (this.hasAttribute("window") && this.hasAttribute("open")) setWindowItem(null);
     }
 
     attributeChangedCallback(): void {
@@ -105,12 +122,14 @@ export function defineFrame(): void {
       const label = this.getAttribute("label");
       if (label) this.#pane.setAttribute("aria-label", label);
       else this.#pane.removeAttribute("aria-label");
+      if (this.hasAttribute("window")) setWindowItem(this.hasAttribute("open") ? label : null);
     }
 
     show(from: Element | null = null): void {
       if (from !== null) this.#from = from;
       if (this.hasAttribute("open")) return;
       this.toggleAttribute("open", true);
+      this.#draw();
       // An explicit open takes the focus into the pane, so a narrow screen's reader starts
       // there; a pane already open is not moved.
       if (from !== null) this.#pane?.focus({ preventScroll: true });
@@ -129,6 +148,7 @@ export function defineFrame(): void {
       const back = this.#from;
       this.#from = null;
       this.toggleAttribute("open", false);
+      this.#draw();
       if (back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
     }
   }

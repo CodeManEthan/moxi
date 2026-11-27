@@ -385,9 +385,26 @@ export declare function readLater(read: () => unknown, ms: number): () => void;
  */
 export declare function place(host: Element, module: string, name: string, attrs?: Record<string, string>): Promise<Element | null>;
 /** Shows `module`'s panel at `route` (relative to `/m/<module>/`) in the shell's one
- * document, with a new history entry. While a page holds (`holdLeave`), it asks that page
+ * document, with a new history entry; in the window form, a route of the page shown
+ * stays in that form. While a page holds (`holdLeave`), it asks that page
  * first and moves only when the page says go. */
 export declare function navigate(module: string, route?: string): void;
+/**
+ * Whether the page is shown in the shell's window form, which a pop-out opens at
+ * `/w/<module>/<route>`: the page alone under one line naming it and the item it reads,
+ * with `Back into the page`. The page shows the route as it would at `/m/<module>/`; in
+ * the window form `navigate` within the page and `setAddress` keep the form. A page
+ * hides its pop-out there.
+ */
+export declare function inWindow(): boolean;
+/**
+ * Opens `module`'s `route` (relative to `/m/<module>/`) in its own window, in the shell's
+ * window form, and gives that window, or null when the browser opened none. Popping out
+ * the same route again comes back to its window. On the phone, through the gateway, it
+ * opens nothing and gives null: the pop-out is the desk's. Throws a TypeError for a
+ * route that leaves `/m/<module>/`.
+ */
+export declare function popOut(module: string, route?: string): Window | null;
 /**
  * Holds the page shown in place while it has changes not saved. Every move off it (a link
  * in the shell, `navigate`, Back and Forward) then calls `ask(go)` and does nothing else;
@@ -399,8 +416,9 @@ export declare function navigate(module: string, route?: string): void;
  */
 export declare function holdLeave(ask: (go: () => void) => void): () => void;
 /**
- * Writes the page's own address, `route` relative to `/m/<module>/`, in place of the
- * current history entry, keeping its state, so Back leaves the page. The shell takes the
+ * Writes the page's own address, `route` relative to `/m/<module>/` (`/w/<module>/` in
+ * the window form), in place of the current history entry, keeping its state, so Back
+ * leaves the page. The shell takes the
  * page as still the one placed: it neither draws it again nor asks it. Throws a TypeError
  * for a module whose panel is not the one shown, or a route that leaves `/m/<module>/`.
  */
