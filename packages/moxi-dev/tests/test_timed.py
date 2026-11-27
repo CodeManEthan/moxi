@@ -13,12 +13,14 @@ import os
 import re
 import subprocess
 import time
+import types
 from pathlib import Path
 
 import pytest
+from moxi import _win
 
 from moxi_dev import tick, timed, timed_record, timed_show
-from moxi_dev.testing import (DURATIONS_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
+from moxi_dev.testing import (DURATIONS_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV, TIMED_JOB_ENV,
                               TIMED_LOCK_FD_ENV, TIMED_SLACK_ENV)
 from test_check import LAYOUT, git, write_workspace
 
@@ -202,6 +204,110 @@ def test_a_descriptor_handed_on_the_lock_file_runs_and_one_on_another_file_exits
     finally:
         os.close(fd)
         os.close(other)
+
+
+class Jobs:
+    """Stand-in Job Objects for Windows, made by `timed.session_job`'s stand-in: each keeps
+    its name, its starts and whether it was closed, and its `start` runs the step runner's
+    stand-in. The session at place `refuse` gets no job (its name is in use); the one at
+    `fail` gets a job whose `start` raises. A stand-in job has no `assign`, so a session
+    put in its job after it started would break the run."""
+
+    def __init__(self, stand, *, refuse=None, fail=None):
+        self.stand, self.refuse, self.fail = stand, refuse, fail
+        self.made = []
+
+    def __call__(self, name):
+        place = int(name.rsplit("-", 1)[1])
+        if place == self.refuse:
+            raise FileExistsError(17, "a job with this name exists", name)
+        job = StandJob(self, name, place)
+        self.made.append(job)
+        return job
+
+
+class StandJob:
+    def __init__(self, jobs, name, place):
+        self.jobs, self.name, self.place = jobs, name, place
+        self.starts, self.closed = [], False
+
+    def start(self, args, **popen_kwargs):
+        self.starts.append((list(args), popen_kwargs))
+        if self.place == self.jobs.fail:
+            raise OSError("resuming process 7: access denied")
+        code = self.jobs.stand(args, popen_kwargs["cwd"], popen_kwargs["env"])
+        return types.SimpleNamespace(wait=lambda: code)
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def windows(monkeypatch):
+    """The verb as on Windows, with stand-in jobs: `windows(stand, **jobs_kw)` gives the
+    `Jobs` that make them."""
+    monkeypatch.setattr(timed, "WINDOWS", True)
+
+    def use(stand, **kw):
+        jobs = Jobs(stand, **kw)
+        monkeypatch.setattr(timed, "session_job", jobs)
+        return jobs
+
+    return use
+
+
+def test_on_windows_each_session_starts_inside_its_own_named_job(repo, windows):
+    stand = Stand(PLAN)
+    jobs = windows(stand)
+    assert go(repo, stand).code == 0
+    places = range(1, len(LAYOUT) + 1)
+    assert [job.name for job in jobs.made] == [
+        f"Local\\moxi-dev-timed-{os.getpid()}-{place}" for place in places]
+    for job, package in zip(jobs.made, LAYOUT, strict=True):
+        (args, popen_kwargs), = job.starts
+        assert args[1:] == ["-m", "pytest", "-n", "0"]
+        assert Path(popen_kwargs["cwd"]).name == package
+        assert popen_kwargs["env"][TIMED_JOB_ENV] == job.name
+        assert job.closed
+    # Every session went through a job's start; uv alone through the step runner.
+    assert len(stand.sessions()) == len(LAYOUT)
+    assert kept(repo)["runs"][0]["exit"] == 0
+
+
+@pytest.mark.parametrize("kw", [{"refuse": 2}, {"fail": 2}])
+def test_on_windows_a_session_that_can_t_be_put_in_its_job_exits_2_and_starts_no_more(
+        repo, windows, capsys, kw):
+    stand = Stand(PLAN)
+    jobs = windows(stand, **kw)
+    assert go(repo, stand).code == 2
+    second = list(LAYOUT)[1]
+    err = capsys.readouterr().err
+    assert f"moxi-dev timed: the pytest session of {second} couldn't be put in its job: " in err
+    assert [name for name, _, _ in stand.sessions()] == [list(LAYOUT)[0]]
+    assert [job.place for job in jobs.made] == ([1] if "refuse" in kw else [1, 2])
+    assert all(job.closed for job in jobs.made)
+    assert not (record_dir(repo) / "box").exists()
+
+
+def test_a_session_job_is_named_and_ends_its_processes_when_closed(monkeypatch):
+    made = []
+    monkeypatch.setattr(_win, "Job", lambda **kw: made.append(kw) or "job")
+    assert timed.session_job("Local\\moxi-dev-timed-9-1") == "job"
+    assert made == [{"name": "Local\\moxi-dev-timed-9-1", "kill_on_close": True}]
+
+
+def test_off_windows_the_sessions_get_no_job_name(repo):
+    stand = Stand(PLAN)
+    go(repo, stand, env={TIMED_JOB_ENV: "Local\\outer"})
+    assert stand.sessions()
+    assert all(TIMED_JOB_ENV not in env for _, _, env in stand.sessions())
+
+
+def test_the_record_names_the_systimes_gauge(repo):
+    gate = {"gauge": "systimes", "line": 2.0, "deadline": 0, "first_sample": 0.2,
+            "waited_s": 0.0}
+    assert go(repo, Stand(PLAN, gate=gate)).code == 0
+    assert kept(repo)["runs"][0]["gauge"] == "systimes"
 
 
 @pytest.fixture

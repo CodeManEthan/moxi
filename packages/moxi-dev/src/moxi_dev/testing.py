@@ -196,11 +196,20 @@ The gauge (`Gauge`). On Linux it reads the first line of `/proc/stat`, every CPU
 in clock ticks (user, nice, system, irq, softirq and steal are busy; idle and iowait are
 not), and this process's CPU time with its reaped children's, from `os.times`. Other
 work over an interval is the busy ticks' rise less this process's CPU time in ticks,
-divided by the interval's ticks per CPU. Where there is no `/proc/stat` (macOS) it falls
-back to the one-minute load average, read when the gate samples and after the call, the
-higher judged against the line in the load average's own units; it can miss a burst
-shorter than about 20 s. Where neither exists (Windows) there is no gauge, and every timed
-test the gate meets is "not measured: no gauge on this system".
+divided by the interval's ticks per CPU. On Windows (`systimes`) it reads
+`GetSystemTimes`, every CPU's idle, kernel and user time in seconds, whose kernel time
+includes idle: busy is kernel less idle plus user, and other work over an interval is the
+busy rise less the session's own CPU time, divided by the interval's seconds per CPU
+(`os.cpu_count`). The session's own CPU time is that of the Job Object named in
+`MOXI_TEST_TIMED_JOB`, which `moxi-dev timed` starts each session inside, so every process
+of the session counts as its own, those that ended included; the kit reads it when it
+finds the gauge, and a job it can't read or this process isn't in stops the run with a
+usage error naming the variable. With the variable unset it is this process's CPU time
+alone, so a child's work counts as other work. Where neither counter exists (macOS) it
+falls back to the one-minute load average, read when the gate samples and after the
+call, the higher judged against the line in the load average's own units; it can miss a
+burst shorter than about 20 s. Where there is none of the three, there is no gauge, and
+every timed test the gate meets is "not measured: no gauge on this system".
 
 A timed test reports what it measured through the `timed_reading` fixture, called once:
 `timed_reading(value, budget, unit)`, with `clock="child"` when a child process measured
@@ -238,8 +247,8 @@ Durations. Each run writes `durations.json`: every test's seconds by phase (`set
 `call`, `teardown`), its outcome and, for a test this run put back, `lifted` with its
 tiers, from the reports the main process sees (under xdist, the controller's), and,
 under `MOXI_TEST_TIMED=hold`, the `held` tests' ids. Under the idle gate each timed test
-has a `timed` entry: `outcome`, `clock` (`wall` or `child`), `gauge` (`stat`, `loadavg`
-or `none`), `other` (other work over its window, or at the gate's last sample when it
+has a `timed` entry: `outcome`, `clock` (`wall` or `child`), `gauge` (`stat`, `systimes`,
+`loadavg` or `none`), `other` (other work over its window, or at the gate's last sample when it
 never ran), `line`, `reading`, `budget` and `unit` (from `timed_reading`, else null),
 `failure` (a failure's text, kept when the gate voided it) and `waited_s`; and the file
 has a `gate` entry: the gauge, the line, the deadline, the gate's first sample and the
@@ -347,6 +356,9 @@ TIMED_MODES = ("hold", "only")
 #: A factor of at least 1 for every upper bound of a `timed` test (module doc, Timed
 #: tests).
 TIMED_SLACK_ENV = "MOXI_TEST_TIMED_SLACK"
+#: The name of the Job Object `moxi-dev timed` starts a pytest session inside on Windows,
+#: whose CPU time the `systimes` gauge counts as the session's own (module doc, The gauge).
+TIMED_JOB_ENV = "MOXI_TEST_TIMED_JOB"
 #: The descriptor, open on the run lock, that a scheduled tick hands the `moxi-dev timed`
 #: run it starts, which the run locks again in place of opening its own (`moxi_dev.timed`).
 TIMED_LOCK_FD_ENV = "MOXI_TEST_TIMED_LOCK_FD"
@@ -1447,9 +1459,9 @@ GATE_RESAMPLE_S = 10.0
 #: window without a sample of its own, in seconds.
 GATE_CHAIN_S = 1.0
 
-#: The gauges, as the record names them: the kernel's CPU counters, the one-minute load
-#: average, or none on this system.
-GAUGES = ("stat", "loadavg", "none")
+#: The gauges, as the record names them: the kernel's CPU counters, Windows' system times,
+#: the one-minute load average, or none on this system.
+GAUGES = ("stat", "systimes", "loadavg", "none")
 
 #: The clocks `timed_reading` takes: the test's own wall clock, or a child process that
 #: measured itself and printed its reading.
@@ -1517,6 +1529,47 @@ def _load_average() -> float | None:
         return None
 
 
+@functools.cache
+def _get_system_times() -> Callable[..., int] | None:
+    """`GetSystemTimes` bound through ctypes, None where there is no such call."""
+    if not WINDOWS:
+        return None
+    import ctypes
+    from ctypes import wintypes
+    try:
+        call = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemTimes
+    except (AttributeError, OSError):
+        return None
+    call.restype = wintypes.BOOL
+    call.argtypes = [ctypes.POINTER(wintypes.FILETIME)] * 3
+    return call
+
+
+def _system_times() -> tuple[float, float, float] | None:
+    """Every CPU's idle, kernel and user time since the system started, in seconds, from
+    `GetSystemTimes` (whose kernel time includes idle); None where the call doesn't answer.
+    """
+    call = _get_system_times()
+    if call is None:
+        return None
+    import ctypes
+    from ctypes import wintypes
+    idle, kernel, user = (wintypes.FILETIME() for _ in range(3))
+    if not call(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        return None
+    # A FILETIME counts 100 ns units in two 32-bit halves.
+    return tuple(((part.dwHighDateTime << 32) | part.dwLowDateTime) / 10_000_000
+                 for part in (idle, kernel, user))
+
+
+def _job_cpu_s(name: str) -> float:
+    """The CPU time, in seconds, of every process the Job Object `name` has held, read by
+    this process from inside it; `OSError` when it can't be read or this process isn't in
+    it."""
+    from moxi import _win
+    return _win.job_cpu_s(name)
+
+
 def _own_cpu_s() -> float:
     """This process's CPU time and its reaped children's, in seconds."""
     spent = os.times()
@@ -1570,11 +1623,13 @@ class GaugeReading:
 
     #: When it was taken, in Unix seconds.
     at: float
-    #: `stat`: the busy ticks and every tick over all CPUs, and the CPU count.
-    busy: int = 0
-    total: int = 0
+    #: The busy time and every CPU's time over all CPUs, `stat` in clock ticks and
+    #: `systimes` in seconds, and the CPU count.
+    busy: float = 0
+    total: float = 0
     cpus: int = 1
-    #: `stat`: this process's CPU time and its reaped children's, in seconds.
+    #: `stat`: this process's CPU time and its reaped children's; `systimes`: the
+    #: session's own CPU time (module doc, The gauge); in seconds.
     own_s: float = 0.0
     #: `loadavg`: the one-minute load average.
     load: float = 0.0
@@ -1586,12 +1641,28 @@ class Gauge:
 
     #: One of `GAUGES`.
     kind: str
+    #: `systimes`: the Job Object whose CPU time is the session's own, None for this
+    #: process's alone.
+    job: str | None = None
 
     @classmethod
-    def find(cls) -> Gauge:
-        """The gauge this system has: `stat`, else `loadavg`, else `none`."""
+    def find(cls, env: Mapping[str, str] | None = None) -> Gauge:
+        """The gauge this system has: `stat`, else `systimes`, else `loadavg`, else
+        `none`. On `systimes`, the job `env` (`os.environ` when not given) names in
+        `MOXI_TEST_TIMED_JOB` is read once here: `pytest.UsageError` naming the variable
+        when it can't be read or this process isn't in it."""
         if _read_proc_stat() is not None:
             return cls("stat")
+        if _system_times() is not None:
+            job = (os.environ if env is None else env).get(TIMED_JOB_ENV, "").strip() or None
+            if job is not None:
+                try:
+                    _job_cpu_s(job)
+                except OSError as exc:
+                    raise pytest.UsageError(
+                        f"{TIMED_JOB_ENV}={job}: this process can't read that job's CPU "
+                        f"time, or isn't in the job ({exc})") from exc
+            return cls("systimes", job=job)
         if _load_average() is not None:
             return cls("loadavg")
         return cls("none")
@@ -1603,6 +1674,15 @@ class Gauge:
             busy, total, cpus = stat_counts(_read_proc_stat() or "")
             return GaugeReading(at=at, busy=busy, total=total, cpus=cpus,
                                 own_s=_own_cpu_s())
+        if self.kind == "systimes":
+            times = _system_times()
+            if times is None:
+                raise OSError("GetSystemTimes did not answer")
+            idle_s, kernel_s, user_s = times
+            own_s = _job_cpu_s(self.job) if self.job is not None else _own_cpu_s()
+            return GaugeReading(at=at, busy=kernel_s - idle_s + user_s,
+                                total=kernel_s + user_s, cpus=os.cpu_count() or 1,
+                                own_s=own_s)
         if self.kind == "loadavg":
             return GaugeReading(at=at, load=_load_average() or 0.0)
         return GaugeReading(at=at)
@@ -1610,22 +1690,25 @@ class Gauge:
     def other(self, start: GaugeReading, end: GaugeReading) -> float:
         """Other work between two readings. `stat`: the busy ticks' rise less this
         process's CPU time in ticks, divided by the interval's ticks per CPU, in CPUs.
-        `loadavg`: the higher of the two load averages."""
+        `systimes`: the same in seconds, less the session's own CPU time. `loadavg`: the
+        higher of the two load averages."""
         if self.kind == "loadavg":
             return max(start.load, end.load)
-        if self.kind != "stat":
+        if self.kind not in ("stat", "systimes"):
             return 0.0
         total = end.total - start.total
         if total <= 0:
             return 0.0
-        own = (end.own_s - start.own_s) * _ticks_per_s()
+        own = end.own_s - start.own_s
+        if self.kind == "stat":
+            own *= _ticks_per_s()
         return max(0.0, end.busy - start.busy - own) / (total / end.cpus)
 
     def sample(self) -> tuple[GaugeReading, float]:
         """One sample before a test: its first reading, and other work over it. On
-        `stat` it lasts `GATE_SAMPLE_S`; the load average is read once."""
+        `stat` and `systimes` it lasts `GATE_SAMPLE_S`; the load average is read once."""
         start = self.read()
-        if self.kind != "stat":
+        if self.kind not in ("stat", "systimes"):
             return start, self.other(start, start)
         _pause(GATE_SAMPLE_S)
         return start, self.other(start, self.read())
@@ -1660,7 +1743,7 @@ class _Gate:
         self.config = config
         self.line = asked.line
         self.deadline = asked.deadline
-        self.gauge = Gauge.find()
+        self.gauge = Gauge.find(os.environ)
         #: The end of the previous timed test's window, when it read under the line.
         self.last: GaugeReading | None = None
         self.first_sample: float | None = None

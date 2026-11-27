@@ -8323,12 +8323,13 @@ moxi-dev	packages/moxi-dev/tests/test_selection.py	names = set()	keep	set	set
 moxi-dev	packages/moxi-dev/tests/test_stamp.py	-	name	test_the_output_directory_is_the_import_package_web_dir	test_the_output_dir_is_the_import_package_web_dir
 moxi-dev	packages/moxi-dev/tests/test_stamp.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 moxi-dev	packages/moxi-dev/tests/test_tags.py	-	name	test_scan_reads_a_module_s_own_vendor_directory	test_scan_reads_a_module_s_own_vendor_dir
-moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.busy += round((other + own) * ticks)	keep	round	round
 moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.iowait += round(iowait * ticks)	keep	round	round
-moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.idle += round((self.cpus - other - own - iowait) * ticks)	keep	round	round
 moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.pauses.append(round(seconds, 6))	keep	round	round
 moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	assert set(entries) == {"test_in_process", "test_in_a_child", "test_says_nothing",	keep	set	set
 moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	assert set(entries) == {"test_one", "test_two"}	keep	set	set
+moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.jobs: set[str] = set()	keep	set	set
+moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.busy += round((other + own + child) * ticks)	keep	round	round
+moxi-dev	packages/moxi-dev/tests/test_timed_gate.py	self.idle += round((self.cpus - other - own - child - iowait) * ticks)	keep	round	round
 moxi-dev	packages/moxi-dev/src/moxi_dev/cli.py	help="timed [show|take|schedule|unschedule]: run the timed tests on "	keep	help	help
 moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	[--record-dir DIR] [--no-record] [--scheduled]`. Its other verbs: `show` reads the	keep	show	show
 moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	SUBVERBS = ("show", "take", "schedule", "unschedule")	keep	show	show
@@ -8351,6 +8352,8 @@ moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	help="keep the record here (def
 moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	parser.add_argument("--no-record", action="store_true", help="keep no record")	keep	help	help
 moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	help="a scheduled run: exit 0 at once when this machine's record "	keep	help	help
 moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	if verb == "show":	keep	show	show
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	for place, package in enumerate(chosen, start=1):	keep	start	start
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	env={**env, TIMED_JOB_ENV: name})	keep	env	env
 moxi-dev	packages/moxi-dev/src/moxi_dev/timed_record.py	for nodeid in sorted(set(mine["tests"]) | set(theirs["tests"])):	keep	set	set
 moxi-dev	packages/moxi-dev/src/moxi_dev/timed_record.py	for factor in set(mine["tests"].get(nodeid, {})) | set(theirs["tests"].get(nodeid, {})):	keep	set	set
 moxi-dev	packages/moxi-dev/src/moxi_dev/timed_record.py	machine_dir.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
@@ -8378,6 +8381,11 @@ moxi-dev	packages/moxi-dev/tests/test_timed.py	return tmp_path / "record"	keep	r
 moxi-dev	packages/moxi-dev/tests/test_timed.py	assert any("no complete run" in line for line in lines)	keep	any	any
 moxi-dev	packages/moxi-dev/tests/test_timed.py	assert any("passed at slack 2" in line for line in lines)	keep	any	any
 moxi-dev	packages/moxi-dev/tests/test_timed.py	assert not any(line.startswith("  passed") or line.startswith("  failed")	keep	any	any
+moxi-dev	packages/moxi-dev/tests/test_timed.py	self.starts, self.closed = [], False	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	self.closed = True	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	for job, package in zip(jobs.made, LAYOUT, strict=True):	keep	strict	strict
+moxi-dev	packages/moxi-dev/tests/test_timed.py	assert job.closed	keep	closed	closed
+moxi-dev	packages/moxi-dev/tests/test_timed.py	assert all(job.closed for job in jobs.made)	keep	closed	closed
 notes	packages/notes/src/moxi_notes/api.py	handoffs_dir	name	folder	found_dir
 notes	packages/notes/src/moxi_notes/backfill.py	"complete": sum(1 for x in p if not x.additions and not x.refused),	keep	refused	refused
 notes	packages/notes/src/moxi_notes/backfill.py	"keys": sum(len(x.additions) for x in p if not x.refused)}	keep	refused	refused
