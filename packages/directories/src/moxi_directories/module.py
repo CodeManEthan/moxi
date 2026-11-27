@@ -33,4 +33,7 @@ TIMERS = {"backup": {"command": "moxi-directories-backup", "args": [], "every": 
                      "switch": "backup.timer",
                      "doc": "back up each directory kind's root outside agent sessions"}}
 SETUP = None
+#: The doctor rows: the kinds file, and each kind's root, backup, folders outside the
+#: root, size and export, and the backup timer.
+DOCTOR = "moxi_directories.doctor:rows"
 SEGMENT = None

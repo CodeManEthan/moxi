@@ -1,0 +1,261 @@
+"""directories' doctor rows: `rows()`, which the announcement's `DOCTOR` names.
+
+- `kinds`: the kinds file reads. `fail` with its problem when it doesn't, and `fail`
+  naming each clash a set would have refused that the file holds anyway (a root that is
+  or holds the home folder, roots that nest, a root nesting with notes' root), and each
+  kind holding a backup command beside `backed_up_elsewhere = true`, whose command is not
+  run.
+- `<kind>`: `off`, and nothing more, for a kind turned off.
+- `<kind>: root`: the root, and whether it exists; `ok` either way, since the first file
+  saved makes it.
+- `<kind>: backup`: `ok` naming the setting for a kind backed up elsewhere, with no walk.
+  `warn` for no command, for a program not found on this PATH, and for a root that is the
+  root last backed up but lacks the marker that backup left (an unmounted disk's empty
+  folder, which a pass refuses). Otherwise a walk of the root (`backup.walk`) is compared
+  with the last taken state: `ok` only when the fingerprint, the root and the command
+  all match it; `warn` naming what isn't taken (changes, a new root, a new command, or
+  no backup that worked). A root that doesn't exist and was never taken is `ok`: nothing
+  saved yet. A failed run also shows as the core's `fail` record row, `backup.<kind>`.
+- `<kind>: outside root`: for a kind with a command, a cap or `backed_up_elsewhere`, the
+  project folders of the kind outside its root, and for a kind running a command an old
+  root still holding files, each with what it misses (`coverage.misses`); `warn` when
+  projects can't be read, since a folder could then go unnamed; `ok` when there are none.
+- `<kind>: size`: only when `cap_mib` is above 0; `warn` past the cap with the three
+  largest folders, `ok` under it. Its size is from the same walk the backup row makes,
+  and a kind whose backup row walks nothing (no command, backed up elsewhere, a program
+  not found) is walked here instead, so each root is walked at most once.
+- `<kind>: export`: `warn` when `export` is on, since nothing exports a kind yet.
+- `backup timer`: when a kind runs a command, `ok` with `backup.timer` on, `off` with it
+  off, saying when passes run then.
+
+Doctor tries no lock: a doctor holding a wait lock even for a moment could make a turn's
+trigger move on with no pass to follow it.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Iterator
+
+from moxi.doctor import Row
+
+from . import backup, coverage, kinds, state
+
+MODULE = "directories"
+#: How many of the largest folders a size row past the cap names.
+LARGEST = 3
+
+
+def rows() -> Iterator[Row]:
+    """Every row (see the module docstring)."""
+    from moxi.config import ConfigError
+
+    try:
+        found = kinds.read()
+    except ConfigError as exc:
+        yield Row(MODULE, "kinds", "fail", f"the kinds file can't be read: {exc.problem}",
+                  f"{exc.fix}; moxi config directories shows the rows")
+        return
+    yield _kinds_row(found)
+    for kind in found:
+        if not kind.enabled:
+            yield Row(MODULE, kind.name, "off", f"directory kind {kind.name} is turned off",
+                      f"moxi config set directories kinds.{kind.name}.enabled true")
+            continue
+        yield from _kind_rows(kind)
+    timer = _timer_row(found)
+    if timer is not None:
+        yield timer
+
+
+def _kinds_row(found) -> Row:
+    problems = kinds.clashes(found)
+    if problems:
+        return Row(MODULE, "kinds", "fail", "; ".join(problems),
+                   "move the root, or unset one of the two settings, with moxi config set "
+                   f"directories or in {kinds.path()}")
+    names = ", ".join(kind.name for kind in found)
+    return Row(MODULE, "kinds", "ok", f"{len(found)} directory "
+               f"{'kind' if len(found) == 1 else 'kinds'}: {names}")
+
+
+def _kind_rows(kind) -> Iterator[Row]:
+    walked: list = []
+
+    def walk_once():
+        if not walked:
+            walked.append(backup.walk(kind.root))
+        return walked[0]
+
+    yield _root_row(kind)
+    yield _backup_row(kind, walk_once)
+    outside = _outside_row(kind)
+    if outside is not None:
+        yield outside
+    if kind.cap_mib > 0:
+        yield _size_row(kind, walk_once())
+    if kind.export:
+        yield Row(MODULE, f"{kind.name}: export", "warn",
+                  f"kinds.{kind.name}.export is on, but {kinds.NOTHING_EXPORTS}",
+                  f"moxi config set directories kinds.{kind.name}.export false")
+
+
+def _when(at) -> str:
+    if not isinstance(at, (int, float)) or isinstance(at, bool):
+        return "an unknown time"
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+
+
+def _root_row(kind) -> Row:
+    if os.path.isdir(kind.root):
+        return Row(MODULE, f"{kind.name}: root", "ok", f"{kind.root}")
+    return Row(MODULE, f"{kind.name}: root", "ok", f"{kind.root}, not made yet: the first "
+               "file saved there makes it")
+
+
+def _program_found(kind) -> bool:
+    import moxi.paths
+
+    program = kind.backup[0]
+    return moxi.paths.which(program) is not None
+
+
+def _backup_row(kind, walk_once) -> Row:
+    name = f"{kind.name}: backup"
+    fix = f"moxi directories backup {kind.name}"
+    if kind.backed_up_elsewhere:
+        return Row(MODULE, name, "ok", "backed up outside Moxi, by "
+                   f"kinds.{kind.name}.backed_up_elsewhere")
+    if not kind.backup:
+        return Row(MODULE, name, "warn", f"not set: {kind.name} is not backed up",
+                   f"set a command, moxi config set directories kinds.{kind.name}.backup "
+                   "'[\"PROGRAM\", \"ARG\", \"{root}\"]', or, when you back the root up "
+                   "some other way, moxi config set directories "
+                   f"kinds.{kind.name}.backed_up_elsewhere true")
+    if not _program_found(kind):
+        return Row(MODULE, name, "warn", f"the backup program {kind.backup[0]} is not "
+                   "found on this PATH (a timer's PATH can differ from your shell's)",
+                   f"give its absolute path in kinds.{kind.name}.backup")
+    held = state.read(kind.name)
+    taken = held.get("taken") if isinstance(held.get("taken"), dict) else None
+    if backup.marker_gone(held, kind):
+        if not os.path.isdir(kind.root):
+            return Row(MODULE, name, "warn", f"the root {kind.root} is missing, though "
+                       f"the backup at {_when(taken.get('at'))} took it (a disk not "
+                       "mounted?), so passes run nothing",
+                       f"mount the disk that holds it; if you removed it on purpose, make "
+                       f"the folder and run {fix}")
+        return Row(MODULE, name, "warn", backup.marker_refusal(kind),
+                   f"mount the disk that holds the root; if this folder is the root now, "
+                   f"{fix}")
+    found = walk_once()
+    if found is None and taken is None:
+        return Row(MODULE, name, "ok", f"nothing saved yet: {kind.root} doesn't exist")
+    if taken is None:
+        return Row(MODULE, name, "warn", f"{kind.name} is not backed up yet: no backup "
+                   "has worked", fix)
+    at = _when(taken.get("at"))
+    if taken.get("root") != str(kind.root):
+        return Row(MODULE, name, "warn", f"the root is now {kind.root}; the backup at {at} "
+                   f"took {taken.get('root')}, so the new root is not backed up yet", fix)
+    if taken.get("command") != list(kind.backup):
+        return Row(MODULE, name, "warn", f"the backup command changed after the backup at "
+                   f"{at}, and the new command has not run yet", fix)
+    if found is None or found.fingerprint != taken.get("fingerprint"):
+        return Row(MODULE, name, "warn", f"changes since the backup at {at} are not backed "
+                   "up yet", fix)
+    return Row(MODULE, name, "ok", f"backed up at {at}, and nothing has changed since")
+
+
+def _outside_row(kind) -> Row | None:
+    if not (kind.runs_command or kind.cap_mib > 0 or kind.backed_up_elsewhere):
+        return None
+    name = f"{kind.name}: outside root"
+    outside, warning = coverage.outside_root(kind)
+    old = coverage.old_root(kind) if kind.runs_command else None
+    found = [f"project {o.project}'s folder {o.path}" for o in outside]
+    if old is not None:
+        found.append(f"the old root {old}, which still holds files")
+    if found:
+        text = f"{'; '.join(found)}: {coverage.misses(kind)}"
+        if warning:
+            text += f" [{warning}]"
+        fixes = []
+        if outside:
+            fixes.append(f"move the files under {kind.root} and run moxi projects set KEY "
+                         f"--no-dir {kind.name}")
+        if old is not None:
+            fixes.append(f"move the old root's files into {kind.root}")
+        return Row(MODULE, name, "warn", text, "; ".join(fixes))
+    if warning:
+        return Row(MODULE, name, "warn", f"{warning}, so a project folder of {kind.name} "
+                   "outside its root would go unnamed here", "moxi doctor projects")
+    return Row(MODULE, name, "ok", f"every folder of {kind.name} is under {kind.root}")
+
+
+def _mib(size_bytes: int) -> str:
+    return f"{size_bytes / state.MIB:.1f} MiB"
+
+
+def largest(found, count: int = LARGEST) -> list[tuple[tuple[str, ...], int]]:
+    """The `count` largest folders of walk `found`, by their bytes, largest first.
+
+    A folder counts when it holds a file directly and no folder above it does: the
+    folders a session's lookup names, where agents save, and not the folders that only
+    lead to them (`code` above `code/alpha`), nor a project folder's own subfolders.
+    """
+    tallies = found.dir_bytes
+    direct = dict(tallies)
+    for parts, size in tallies.items():
+        if len(parts) > 1 and parts[:-1] in direct:
+            direct[parts[:-1]] -= size
+    holding = {parts for parts, size in direct.items() if size > 0}
+    tops = [parts for parts in holding
+            if not any(parts[:depth] in holding for depth in range(1, len(parts)))]
+    tops.sort(key=lambda parts: (-tallies[parts], parts))
+    return [(parts, tallies[parts]) for parts in tops[:count]]
+
+
+def _size_row(kind, found) -> Row:
+    name = f"{kind.name}: size"
+    cap = f"{kind.cap_mib} MiB"
+    if found is None:
+        return Row(MODULE, name, "ok", f"nothing saved yet; the cap is {cap}")
+    if not state.over_cap(kind.cap_mib, found.size_bytes):
+        return Row(MODULE, name, "ok", f"{_mib(found.size_bytes)} of its cap of {cap}")
+    named = ", ".join(f"{os.path.join(kind.root, *parts)} ({_mib(size)})"
+                      for parts, size in largest(found))
+    text = f"{_mib(found.size_bytes)}, past its cap of {cap}"
+    if named:
+        text += f"; the largest folders: {named}"
+    return Row(MODULE, name, "warn", text, f"move or remove files under {kind.root}, or "
+               f"raise the cap: moxi config set directories kinds.{kind.name}.cap_mib MIB")
+
+
+def _timer_row(found) -> Row | None:
+    from moxi.config import ConfigError
+
+    from . import settings
+
+    if not any(kind.enabled and kind.runs_command for kind in found):
+        return None
+    try:
+        held = settings.read()
+    except ConfigError as exc:
+        return Row(MODULE, "backup timer", "fail", f"directories' config can't be read: "
+                   f"{exc.problem}", exc.fix)
+    if held["backup.timer"]:
+        return Row(MODULE, "backup timer", "ok", "a pass also runs every 15 minutes, "
+                   "outside agent sessions")
+    if held["backup.session_end"]:
+        when = "passes run after session turns only, so files added outside a session "
+        when += "wait for the next session's turn"
+    else:
+        when = ("backup.session_end is off too, so only moxi directories backup runs a "
+                "backup")
+    return Row(MODULE, "backup timer", "off", f"backup.timer is off: {when}",
+               "moxi config set directories backup.timer true")
+
+
+__all__ = ["MODULE", "LARGEST", "rows", "largest"]
