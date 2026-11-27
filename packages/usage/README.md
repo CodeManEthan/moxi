@@ -29,10 +29,10 @@ the `moxi` command.
 
 - Linux and Python 3.12 or later, with [uv](https://docs.astral.sh/uv/) to install.
 - `moxi`, Moxi's core, 0.1.6 or later, and `moxi-sessions` 0.2.8 or later.
-- The live parts need turns and the harness it reaches: Claude limits, the warn-at mark
-  and the worker ceiling need Claude Code (or Codex) sessions running under turns, and a
-  pulled Codex limits reading needs `codex` on PATH. The token index, the reports, the
-  prices and the stored limits need no harness running.
+- The live parts need turns 0.2.9 or later and the harness it reaches: Claude limits,
+  the warn-at mark and the worker ceiling need Claude Code (or Codex) sessions running
+  under turns, and a pulled Codex limits reading needs `codex` on PATH. The token index,
+  the reports, the prices and the stored limits need no harness running.
 - `moxi usage prices update` fetches LiteLLM's price file from GitHub; nothing else in
   usage fetches from the web unless turns pulls a Codex reading (see Commands).
 
