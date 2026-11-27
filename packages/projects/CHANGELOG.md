@@ -2,6 +2,10 @@
 
 ## 0.1.5 (unreleased)
 
+- The doctor's `notes root` row, given while notes is not installed and some project
+  keeps a notes root, is now `off` where it was `ok`, and says so in a field of its own:
+  `moxi doctor --json` writes `"needs": "notes"` on it. Its words are unchanged, and it
+  still has no fix. projects needs moxi 0.1.10 or later.
 - `moxi projects add` asks the questions other modules offer about the new project.
   With a terminal on stdin and stdout and without `--json`, it asks each one, its
   suggestion the default. Without a terminal, or with `--json`, it asks nothing, turns
