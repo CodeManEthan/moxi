@@ -195,6 +195,34 @@ def test_logs_that_couldnt_be_read_get_a_line(count, said):
                      f"{said}, so this list may be short."]
 
 
+@pytest.mark.parametrize("waits,not_shown,said", [
+    (26, 3, "Also 26 waits, which may include agents' own work, and 3 rulings not yet "
+            "shown to you."),
+    (1, 1, "Also 1 wait, which may be an agent's own work, and 1 ruling not yet shown "
+           "to you."),
+    (2, 0, "Also 2 waits, which may include agents' own work."),
+    (0, 4, "Also 4 rulings not yet shown to you.")])
+def test_waits_and_rulings_not_shown_get_one_line_after_the_counts(waits, not_shown, said):
+    got = found([item(A, "Q1", "First?", T1)], [item(B, "B1.M1", "Keep it?", T2)],
+                waits=waits, not_shown=not_shown, unreadable=1)
+
+    lines, _ = connector.section_lines(got, NOW, plain)
+
+    assert lines == [
+        "1 question and 1 decision wait on you.",
+        said,
+        "Questions: a-round 1.",
+        "Decisions: b-round 1.",
+        "1 round log couldn't be read, so this list may be short.",
+        "b-round B1.M1, 2 days ago: Keep it?"]
+
+
+def test_with_only_waits_the_line_follows_the_none_line():
+    lines, _ = connector.section_lines(found(waits=3), NOW, plain)
+    assert lines == ["No questions or decisions wait on you in rounds.",
+                     "Also 3 waits, which may include agents' own work."]
+
+
 def test_the_lines_stop_at_six_and_each_at_200_characters():
     many = [item(f"proj-a/round-{n:02d}-{'x' * 20}", "Q1", "y" * 300, at=T1)
             for n in range(12)]
@@ -237,7 +265,8 @@ def test_a_local_path_in_a_question_is_cut_and_a_key_is_redacted():
     assert "a-round Q1, 2 days ago: Is search-plan.md still right?" in reading.lines
     assert "/home/you" not in text and "plans/" not in text
     assert planted not in text and "[REDACTED:" in text
-    assert reading.counts == {"questions": 2, "decisions": 0, "unreadable": 0}
+    assert reading.counts == {"questions": 2, "decisions": 0, "waits": 0,
+                              "not_shown": 0, "unreadable": 0}
 
 
 def _missing(name):
@@ -264,6 +293,18 @@ def test_without_sessions_or_secrets_the_section_is_off(monkeypatch, name, why):
     assert row[:2] == ("questions", "warn") and why in row[2]
 
 
+def test_a_reading_counts_the_waits_and_the_rulings_not_shown():
+    state = questions(found([item(A, "Q1")], waits=5, not_shown=2, unreadable=1))
+    state.env = {"HOME": "/home/you"}
+
+    reading = state.read()
+
+    assert reading.counts == {"questions": 1, "decisions": 0, "waits": 5,
+                              "not_shown": 2, "unreadable": 1}
+    assert reading.lines[1] == ("Also 5 waits, which may include agents' own work, "
+                                "and 2 rulings not yet shown to you.")
+
+
 def test_a_redaction_that_breaks_mid_read_leaves_the_section_off():
     def broken(text, *, between=None):
         if text:
@@ -281,7 +322,8 @@ def test_a_read_from_the_rounds_holds_their_items(rounds):
     reading = connector.Questions(API, now=lambda: NOW).read()
 
     assert reading.state == "ok"
-    assert reading.counts == {"questions": 4, "decisions": 0, "unreadable": 0}
+    assert reading.counts == {"questions": 4, "decisions": 0, "waits": 0,
+                              "not_shown": 0, "unreadable": 0}
     assert reading.lines[0] == "4 questions and no decisions wait on you."
     assert reading.lines[1] == f"Questions: {A} 2, proj-a 1, {C} 1."
     assert reading.lines[2] == "proj-a P1, 2 days ago: Is a project list read first?"
