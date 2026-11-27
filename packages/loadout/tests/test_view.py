@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import loadout_kit as kit
 import pytest
-from moxi_dev.testing import toml_string
+from moxi_dev.testing import need_symlinks, toml_string
 
 from moxi_loadout import harness, install, stores, view
 from moxi_loadout.planner import Resolution, Scope
@@ -123,6 +123,7 @@ def test_a_link_pointing_elsewhere_and_a_strangers_skill_are_not_edited(lo, tmp_
     assert install.install().code == 0
     elsewhere = kit.skill(tmp_path / "elsewhere", "review")
     target = kit.claude() / "review"
+    need_symlinks()
     kit.unplace(target)
     target.symlink_to(elsewhere)
     row = rows()[("skill", "review", "claude", "user")]
@@ -147,6 +148,7 @@ def test_a_strangers_link_over_loadouts_copy_is_not_edited(lo, tmp_path):
     assert install.install().code == 0
     elsewhere = kit.skill(tmp_path / "elsewhere", "review")
     target = kit.claude() / "review"
+    need_symlinks()
     kit.unplace(target)
     target.symlink_to(elsewhere, target_is_directory=True)
     row = rows()[("skill", "review", "claude", "user")]

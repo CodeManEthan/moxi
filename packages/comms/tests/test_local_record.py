@@ -94,6 +94,7 @@ def test_a_record_in_a_shared_dir_opens_there_and_leaves_it_shared(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_record_through_a_linked_dir_opens_and_leaves_the_link(tmp_path):
     real = tmp_path / "real"
     real.mkdir()

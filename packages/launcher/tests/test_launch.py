@@ -1100,6 +1100,7 @@ def test_a_scratch_parent_open_to_other_users_refuses_the_launch_before_the_row(
 
 
 @POSIX_SCRATCH
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_scratch_parent_that_is_a_link_refuses_the_launch(harness, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir(mode=0o700)
@@ -1119,6 +1120,7 @@ def test_a_scratch_parent_another_user_owns_refuses_the_launch(harness, tmp_path
 
 
 @POSIX_SCRATCH
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_scratch_parent_taken_after_the_check_fails_the_row_and_makes_nothing(
         harness, tmp_path, monkeypatch):
     elsewhere = tmp_path / "elsewhere"

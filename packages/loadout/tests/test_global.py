@@ -10,7 +10,7 @@ from pathlib import Path
 import loadout_kit as kit
 import pytest
 from moxi.paths import link_target
-from moxi_dev.testing import toml_string
+from moxi_dev.testing import need_symlinks, toml_string
 
 from moxi_loadout import cli, displaced, harness, install
 from moxi_loadout.planner import Scope
@@ -237,6 +237,7 @@ def _rows(out, state):
     return {r.harness for r in out.rows if r.kind == "global" and r.state == state}
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_two_harness_files_that_are_one_file_are_left_blocked(lo):
     claude, codex = harness.global_file("claude"), harness.global_file("codex")
     claude.parent.mkdir(parents=True)
@@ -259,6 +260,7 @@ def test_global_remove_stands_on_harness_files_that_became_one_file(lo):
     mode(lo, "managed")
     assert install.install().code == 0
     claude, codex = harness.global_file("claude"), harness.global_file("codex")
+    need_symlinks()
     codex.unlink()
     codex.symlink_to(claude)
     before = claude.read_bytes()
@@ -275,6 +277,7 @@ def test_uninstall_refuses_while_a_recorded_global_file_is_another_harness_file(
     assert install.install().code == 0
     claude, codex = harness.global_file("claude"), harness.global_file("codex")
     before = claude.read_bytes()
+    need_symlinks()
     codex.unlink()
     codex.symlink_to(claude)
     with pytest.raises(modules.Refused) as exc:
@@ -283,6 +286,7 @@ def test_uninstall_refuses_while_a_recorded_global_file_is_another_harness_file(
     assert claude.read_bytes() == before
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_harness_file_that_is_another_harness_part_is_blocked(lo):
     (lo / "global.claude.md").write_text("Claude only.\n")
     codex = harness.global_file("codex")
@@ -309,6 +313,7 @@ def _stands_over_installs_remove_and_uninstall(link, to, blocked, named):
 
     from moxi_loadout import teardown
 
+    need_symlinks()
     link.unlink()
     link.symlink_to(to)
     before = _snap(link, to)
@@ -343,6 +348,7 @@ def test_codexs_file_a_link_to_claudes_part_stands_through_installs_remove_and_u
 
 
 @pytest.mark.parametrize("to", ["global.md", "global.codex.md"])
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_to_the_shared_file_or_the_own_part_is_left_with_a_line(lo, to):
     (lo / "global.codex.md").write_text("Codex only.\n")
     codex = harness.global_file("codex")
@@ -677,6 +683,7 @@ def test_an_occupied_harness_file_gets_nothing_generated(lo):
     assert os.path.realpath(claude) == str(_gen("claude"))
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_user_link_reaching_a_re_pointed_placement_is_blocked(lo):
     claude, codex = harness.global_file("claude"), harness.global_file("codex")
     codex.parent.mkdir(parents=True)
@@ -771,6 +778,7 @@ def test_an_instructions_entry_naming_the_global_text_is_noted_and_left(lo):
     assert len(_instructions_notes(install.status())) == 2
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_relative_instructions_entry_resolves_against_the_opencode_home(lo):
     home = harness.opencode_home()
     home.mkdir(parents=True, exist_ok=True)
@@ -937,6 +945,7 @@ def test_a_codex_override_file_warns_that_the_block_doesnt_reach_codex(lo):
     assert _doctor_global().state == "ok"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_harness_files_that_are_one_file_warn_in_the_doctor_row(lo):
     mode(lo, "managed")
     claude, codex = harness.global_file("claude"), harness.global_file("codex")

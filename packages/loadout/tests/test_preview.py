@@ -14,7 +14,7 @@ from pathlib import Path
 
 import loadout_kit as kit
 import pytest
-from moxi_dev.testing import toml_string
+from moxi_dev.testing import need_symlinks, toml_string
 from test_displaced import EDITS, generated, lo, opencode_row, settings  # noqa: F401
 from test_entries import HOOK
 from test_would_commit import git, work_tree
@@ -90,6 +90,7 @@ def test_a_generated_file_the_act_cant_read_has_no_case(lo, tmp_path, how):
         path.write_text("name = 'mine'\n")
         path.chmod(0)
     else:
+        need_symlinks()
         mine = tmp_path / "mine.toml"
         mine.write_text("name = 'mine'\n")
         path.symlink_to(mine)
@@ -284,6 +285,7 @@ def occupant(lo):
     return kit.skill(kit.claude(), "review", "mine\n")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_inside_the_occupant_is_named_not_followed(occupant, tmp_path):
     secret = tmp_path / "secret.txt"
     secret.write_text("never read\n")
@@ -293,6 +295,7 @@ def test_a_link_inside_the_occupant_is_named_not_followed(occupant, tmp_path):
     assert "never read" not in shown["diff"]
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_an_occupant_that_is_a_link_is_named_not_followed(lo, tmp_path):
     write(lo, '[user]\nskills = ["review"]\n')
     kit.claude().mkdir(parents=True)
@@ -363,6 +366,7 @@ with open("/proc/self/status") as fh:
 
 @pytest.mark.slow
 @pytest.mark.skipif(sys.platform != "linux", reason="reads /proc/self/status")
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_preview_at_every_bound_stays_under_the_page_servers_budget(occupant, tmp_path):
     from moxi_loadout import page
 

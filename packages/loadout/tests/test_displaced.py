@@ -15,7 +15,7 @@ from pathlib import Path
 
 import loadout_kit as kit
 import pytest
-from moxi_dev.testing import console_script, toml_string
+from moxi_dev.testing import console_script, need_symlinks, toml_string
 from test_entries import FAKE_CLAUDE, FAKE_CODEX, HOOK, PERMS
 
 from moxi_loadout import cli, displaced, harness, install, ledger, stores, teardown
@@ -177,6 +177,7 @@ def test_a_generated_file_that_is_a_link_is_left_and_refused(lo, tmp_path):
     assert install.install().code == 0
     mine = tmp_path / "mine.toml"
     mine.write_text("mine\n")
+    need_symlinks()
     generated().unlink()
     generated().symlink_to(mine)
     out = install.install(replace=["agent:helper@codex"])
@@ -416,6 +417,7 @@ def test_an_edited_copy_is_moved_aside_on_replace_and_on_removal(lo):
     assert not target.exists()
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_moves_of_one_name_pair_with_their_own_targets(lo, tmp_path):
     proj = tmp_path / "proj"
     proj.mkdir()
