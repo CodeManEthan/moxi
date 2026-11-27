@@ -358,14 +358,17 @@ def test_a_word_given_is_logged_as_given(standing, monkeypatch):
 
 
 def test_a_leftover_word_required_refuses_every_push(standing, monkeypatch):
+    from moxi_repo.api import quote_arg
+
+    # The advice names the repo as git names its top (forward slashes on Windows).
+    root = quote_arg(git(standing, "rev-parse", "--show-toplevel").stdout.strip())
     for word in (None, "comms:1"):
         outcome = hook(standing, URL, ci_line(standing), word=word, leftover=True,
                        monkeypatch=monkeypatch)
         assert outcome.kind == "refuse"
         assert "still holds word-required = true, which is retired" in said(outcome)
-        assert f"moxi publishing approval enable {standing} --branch PATTERN" in said(
-            outcome)
-        assert f"moxi publishing enable {standing} --set word-required=" in said(outcome)
+        assert f"moxi publishing approval enable {root} --branch PATTERN" in said(outcome)
+        assert f"moxi publishing enable {root} --set word-required=" in said(outcome)
     assert log_lines() == []
 
 
