@@ -18512,14 +18512,14 @@ usage	packages/usage/src/moxi_usage/stop.py	home = session_env.get("HOME")	keep	
 usage	packages/usage/src/moxi_usage/stop.py	if any(word is AND for word in words):	keep	any	any
 usage	packages/usage/src/moxi_usage/stop.py	_said: set[str] = set()	keep	set	set
 usage	packages/usage/src/moxi_usage/stop.py	__all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TOOL_PREFIX",	keep	NAME	NAME
-usage	packages/usage/tests/test_stop.py	"HOME": where.home}	keep	HOME	HOME
+usage	packages/usage/tests/test_stop.py	"HOME": where.home, "USERPROFILE": where.home}	keep	HOME	HOME
 usage	packages/usage/tests/test_stop.py	tool_use_id="toolu_1", input=tool_input or {}, cwd=where.work,	keep	input	input
 usage	packages/usage/tests/test_stop.py	record_path=None, env=stamps(where) if env is None else env)	keep	env	env
 usage	packages/usage/tests/test_stop.py	on = loader().load(on=[], env=stamps(where)).get("usage.stop")	keep	env	env
 usage	packages/usage/tests/test_stop.py	on = loader().load(on=[], env=stamps(where)).get("usage.stop")	keep	on	on
 usage	packages/usage/tests/test_stop.py	got = loader().load(on=[], env={})	keep	env	env
 usage	packages/usage/tests/test_stop.py	got = loader().load(on=[], env={})	keep	on	on
-usage	packages/usage/tests/test_stop.py	env = {"MOXI_USAGE_STOP_AT": "2.5x", "HOME": where.home}	keep	HOME	HOME
+usage	packages/usage/tests/test_stop.py	env = {"MOXI_USAGE_STOP_AT": "2.5x", "HOME": where.home, "USERPROFILE": where.home}	keep	HOME	HOME
 rounds	packages/rounds/src/moxi_rounds/brake.py	was, now = (set(entry.get("checklist") or ()) for entry in (before, current))	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/checklist.py	seen = set()	keep	set	set
 rounds	packages/rounds/src/moxi_rounds/checklist.py	return any(items(settings, one) for one in projects)	keep	any	any
