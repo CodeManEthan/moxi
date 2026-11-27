@@ -7941,6 +7941,8 @@ moxi	packages/moxi/tests/test_win.py	-	name	test_private_dir_makes_a_directory_o
 moxi	packages/moxi/tests/test_win.py	-	name	test_the_directories_made_on_the_way_to_a_file_are_private	test_the_dirs_made_on_the_way_to_a_file_are_private
 moxi	packages/moxi/tests/test_win.py	assert child.wait(timeout=30) == 9	keep	timeout	timeout
 moxi	packages/moxi/tests/test_win.py	child.wait(timeout=30)	keep	timeout	timeout
+moxi	packages/moxi/tests/test_win.py	child = job.start([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)	keep	text	text
+moxi	packages/moxi/tests/test_win.py	out, _ = child.communicate(timeout=60)	keep	timeout	timeout
 moxi	packages/moxi/tools/vendor.py	parser.add_argument("--wheels", type=Path, metavar="DIR",	keep	type	type
 moxi	packages/moxi/tools/vendor.py	target.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 moxi	packages/moxi/tools/vendor.py	wheel_from_dir	name	directory	wheel_dir
@@ -18665,3 +18667,19 @@ cache	packages/cache/tests/test_browser_others.py	self.answer: dict = {"refused"
 cache	packages/cache/tests/test_browser_others.py	self._fulfill(route, {"state": "up", "detail": None, "refused": None, "sessions": self.states})	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	stub.answer = {"refused": {"code": "unsupported", "problem": "turns can't nudge this session"}}	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	assert any(reads in url for url in check.requests), check.requests	keep	any	any
+moxi	packages/moxi/tests/test_units_task.py	args = dict(at=AT, mark=MARK, cwd=RUN_DIR, limit_minutes=40, runner=fake)	keep	at	at
+moxi	packages/moxi/tests/test_units_task.py	assert root.find("t:RegistrationInfo/t:Source", N).text == MARK	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert root.find("t:RegistrationInfo/t:Description", N) is None	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	settings = {child.tag.split("}")[1]: child.text for child in root.find("t:Settings", N)}	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	principal = root.find("t:Principals/t:Principal", N)	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert principal.find("t:UserId", N).text == "BOX\\ana"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert principal.find("t:LogonType", N).text == "InteractiveToken"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert principal.find("t:RunLevel", N).text == "LeastPrivilege"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	action = root.find("t:Actions/t:Exec", N)	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert action.find("t:Command", N).text == PY	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert action.find("t:Arguments", N).text == subprocess.list2cmdline(	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert action.find("t:WorkingDirectory", N).text == os.path.join(RUN_DIR, "<dir>")	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert root.find("t:Settings/t:ExecutionTimeLimit", N).text == "PT7M"	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert not any(os.path.exists(path) for path, _ in fake.files)	keep	any	any
+moxi	packages/moxi/tests/test_units_task.py	assert parsed(fake.tasks[TASK]).find("t:RegistrationInfo/t:Source", N).text == MARK	keep	find	find
+moxi	packages/moxi/tests/test_units_task.py	assert not any(c[0] in ("/end", "/delete") for c in fake.calls)	keep	any	any
