@@ -3653,6 +3653,7 @@ launcher	packages/launcher/src/moxi_launcher/job.py	run ends with the outcome `e
 launcher	packages/launcher/src/moxi_launcher/job.py	run_request	name	error	request_exc
 launcher	packages/launcher/src/moxi_launcher/job.py	run_request.start	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/job.py	self.event("released", {"slot": slot, "holder": self.holder})	keep	released	released
+launcher	packages/launcher/src/moxi_launcher/job.py	self.passed: set[str] = set()	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/job.py	slot=choice.slot, respawn=choice.respawn,	keep	respawn	respawn
 launcher	packages/launcher/src/moxi_launcher/job.py	that read saw. Its end is `compacted`, `blocked` (still held at the bound, or turns'	keep	compacted	compacted
 launcher	packages/launcher/src/moxi_launcher/job.py	`relaunch.wait_s` after the run was armed it ends `expired`. Within 60 s of a refusal	keep	expired	expired
@@ -3923,6 +3924,7 @@ launcher	packages/launcher/src/moxi_launcher/quiet.py	self._changed = threading.
 launcher	packages/launcher/src/moxi_launcher/quiet.py	self._changed.notify_all()	keep	_changed	_changed
 launcher	packages/launcher/src/moxi_launcher/quiet.py	self._changed.wait_for(lambda: self.events > seen or self.gone is not None,	keep	_changed	_changed
 launcher	packages/launcher/src/moxi_launcher/quiet.py	self._thread.join(timeout=2)	keep	timeout	timeout
+launcher	packages/launcher/src/moxi_launcher/quiet.py	unjudged = not judged(agents) and any(_unjudged(a) for a in live)	keep	any	any
 launcher	packages/launcher/src/moxi_launcher/quiet.py	with self._changed:	keep	_changed	_changed
 launcher	packages/launcher/src/moxi_launcher/quiet.py	if any(_last_write(a) is not None for a in live) else None)	keep	any	any
 launcher	packages/launcher/src/moxi_launcher/recycle.py	-	name	scratch_relaunch	is_scratch_relaunch
@@ -4973,11 +4975,14 @@ launcher	packages/launcher/tests/test_relaunch.py	@pytest.mark.parametrize("outc
 launcher	packages/launcher/tests/test_relaunch.py	FakeSlots.__init__	name	exec	exec_state
 launcher	packages/launcher/tests/test_relaunch.py	agent	kwonly	final	final
 launcher	packages/launcher/tests/test_relaunch.py	arm(conn, make(tmp_path), slots_api=slots_api)	keep	start	start
+launcher	packages/launcher/tests/test_relaunch.py	assert "Next:" not in relaunch.run_line(ended(conn, "expired"))	keep	expired	expired
 launcher	packages/launcher/tests/test_relaunch.py	assert "stale" in caught.value.problem	keep	stale	stale
+launcher	packages/launcher/tests/test_relaunch.py	assert any("passed-stale id a1, description probe" in line	keep	any	any
 launcher	packages/launcher/tests/test_relaunch.py	assert not any(line.startswith("waiting on") for line in result.lines)	keep	any	any
 launcher	packages/launcher/tests/test_relaunch.py	assert session.closed == 1	keep	closed	closed
 launcher	packages/launcher/tests/test_relaunch.py	conn	name	connection	conn
 launcher	packages/launcher/tests/test_relaunch.py	monkeypatch.setattr(relaunch.handoffs, "folder_of_row",	use	folder_of_row	handoff_dir_of_row
+launcher	packages/launcher/tests/test_relaunch.py	return any(word in told for word in ("wake it", "wake the session", "waking",	keep	any	any
 launcher	packages/launcher/tests/test_relaunch.py	run=run.run_id, slot="3", person="2 minutes").splitlines())	keep	run=	run=
 launcher	packages/launcher/tests/test_relaunch.py	self.alive, self.shown, self.show_error = set(alive), shown, show_error	keep	set	set
 launcher	packages/launcher/tests/test_relaunch.py	self.closed += 1	keep	closed	closed
@@ -15434,6 +15439,7 @@ turns	packages/turns/tests/test_claude_endpoint.py	assert runner.next_line(timeo
 turns	packages/turns/tests/test_claude_endpoint.py	out.append(events.get(timeout=timeout))	keep	timeout	timeout
 turns	packages/turns/tests/test_claude_endpoint.py	out.put(out.get(timeout=timeout))	keep	timeout	timeout
 turns	packages/turns/tests/test_claude_endpoint.py	out.put(s.command(name, timeout=5))	use	timeout=	timeout_s=
+turns	packages/turns/tests/test_claude_endpoint.py	record.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 turns	packages/turns/tests/test_claude_endpoint.py	runner.report(leg.R_COMMAND_DONE, request=line["request"], state="refused",	keep	refused	refused
 turns	packages/turns/tests/test_claude_endpoint.py	runner.turn_complete("T1", reason="aborted", is_aborted=True)	keep	is_aborted	is_aborted
 turns	packages/turns/tests/test_claude_endpoint.py	timeout=5)), daemon=True).start()	use	timeout=	timeout_s=
@@ -18277,6 +18283,8 @@ turns	packages/turns/tests/test_browser_states.py	texts = set()	keep	set	set
 turns	packages/turns/tests/test_claude_endpoint.py	"environ", "fork", "keep", "stale-agents"})	keep	environ	environ
 turns	packages/turns/tests/test_claude_endpoint.py	assert out.get(timeout=3) == turns.Ran("s-1")	keep	timeout	timeout
 turns	packages/turns/tests/test_claude_endpoint.py	assert out.get(timeout=3) == turns.Refused("busy-agents")	keep	timeout	timeout
+turns	packages/turns/tests/test_stale_agents.py	assert judge(listed, str(s.record), now=NOW).judged is True	keep	record	record
+turns	packages/turns/tests/test_stale_agents.py	out = judge(listed, str(s.record), now=NOW)	keep	record	record
 turns	packages/turns/tests/test_stale_agents.py	self.record = root / "s-1.jsonl"	keep	record	record
 turns	packages/turns/tests/test_stale_agents.py	self.record.write_text("")	keep	record	record
 turns	packages/turns/tests/test_stale_agents.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok

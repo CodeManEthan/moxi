@@ -478,7 +478,7 @@ def test_a_list_with_no_waiting_subagent_reads_judged_with_no_path(claude):
     assert a.judged is True and ep.harness.record_path is None
 
 
-def test_the_lookup_takes_only_a_plain_file_name_under_the_projects_folder(tmp_path):
+def test_the_lookup_takes_only_a_plain_file_name_under_projects_dir(tmp_path):
     env = {"CLAUDE_CONFIG_DIR": str(tmp_path)}
     (tmp_path / "projects" / "p").mkdir(parents=True)
     (tmp_path / "projects" / "p" / "s-1.jsonl").write_text("")
