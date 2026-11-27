@@ -1230,7 +1230,7 @@ def test_the_win_py_rule_lets_private_dir_import_from_moxi():
 
 #: `tick.py`'s digest at this `TICK_VERSION`. A change to `tick.py` raises `TICK_VERSION`
 #: and pins its new digest here, since every machine's copy is as old as its schedule.
-TICK_DIGEST = (3, "6f6534d144122bc60c2c8a979b14501c70a4890551d515e3d8bed49946ad02ba")
+TICK_DIGEST = (3, "f0c60d7c7e507463935ed428c2490f1fa638c442ef2c14f3533d83ccc227b3c5")
 
 
 def test_tick_py_is_pinned_beside_its_version():

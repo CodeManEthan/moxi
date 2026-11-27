@@ -597,14 +597,7 @@ class Tick:
     # step 4
     def run(self) -> None:
         settings = self.settings
-        cmd = [settings.uv, "run", "--locked", "moxi-dev", "timed", "--machine",
-               self.machine]
-        if not self.by_hand:
-            cmd.insert(5, "--scheduled")
-        if settings.record_dir is not None:
-            cmd += ["--record-dir", str(settings.record_dir)]
-        if settings.idle_line is not None:
-            cmd += ["--idle-line", f"{float(settings.idle_line):g}"]
+        cmd = self.run_cmd()
         env = self.run_env()
         job = None
         try:
@@ -645,6 +638,19 @@ class Tick:
         else:
             self.fail("run", f"exit {code}", needs_person=False)
             self.run_exit = code if code in (1, 2) else 2
+
+    def run_cmd(self) -> list[str]:
+        """The run's command line (`main`'s doc, step 4)."""
+        settings = self.settings
+        cmd = [settings.uv, "run", "--locked", "moxi-dev", "timed", "--machine",
+               self.machine]
+        if not self.by_hand:
+            cmd.insert(5, "--scheduled")
+        if settings.record_dir is not None:
+            cmd += ["--record-dir", str(settings.record_dir)]
+        if settings.idle_line is not None:
+            cmd += ["--idle-line", f"{float(settings.idle_line):g}"]
+        return cmd
 
     def _wait(self, proc: subprocess.Popen, job) -> int | None:
         """The run's exit, its output pumped to this tick's; None when it was cut at its
