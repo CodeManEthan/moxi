@@ -496,8 +496,8 @@ def duration(length_s=None, *, start=None, end=None) -> str:
     or less; `<1m` under a minute; `14m` under an hour; `3h 05m`, or `3h` on an exact
     hour, under ten hours; `13h` under a day; `2d 4h`, or `2d` on an exact day, under ten
     days; `12d` beyond. A length that is no number (NaN, or infinite) is `0m`. It reads
-    no zone or clock. A length that isn't a number, or a moment that doesn't parse, comes
-    back as given."""
+    no zone or clock. A length that isn't an int or a float, or a moment that doesn't
+    parse, comes back as given."""
     if length_s is None:
         first, last = _epoch(start), _epoch(end)
         if first is None:
