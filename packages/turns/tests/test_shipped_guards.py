@@ -536,6 +536,7 @@ def test_end_to_end_a_subagents_agent_call_is_refused_without_a_trip(endpoint):
 
 # -- the record of the last table ------------------------------------------------------------
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_first_line_and_each_ready_write_the_record_of_the_table(endpoint, turns_env):
     from moxi_turns.guards import seen
 
@@ -554,6 +555,7 @@ def test_the_first_line_and_each_ready_write_the_record_of_the_table(endpoint, t
         "removal": False, "no_nested_agents": True, "ask_step": False}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_an_empty_table_records_all_three_false(endpoint):
     from moxi_turns.guards import seen
 

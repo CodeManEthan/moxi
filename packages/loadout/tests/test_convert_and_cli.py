@@ -176,11 +176,11 @@ def test_install_replace_asks_at_a_terminal_and_accept_diff_skips_the_question(
     monkeypatch.setattr(sys, "stderr", Tty())
     assert main(["install", "--replace", "skill:review@claude"]) != 0
     assert "differs from what would be placed" in sys.stderr.getvalue()
-    assert not target.is_symlink()
+    assert not kit.placed(target)
     # With --json nothing is asked, and the replace is refused naming the flag.
     monkeypatch.setattr(sys, "stdin", Tty("y\n"))
     assert main(["install", "--replace", "skill:review@claude", "--json"]) != 0
     assert "pass --accept-diff" in capsys.readouterr().out
     assert main(["install", "--replace", "skill:review@claude", "--accept-diff",
                  "--json"]) == 0
-    assert target.is_symlink()
+    assert kit.placed(target)

@@ -241,7 +241,7 @@ def test_a_tracked_occupant_reads_would_commit_and_replace_refuses_it(lo, tmp_pa
 @pytest.mark.touches(*GLOBS)
 def test_replace_still_places_over_an_untracked_occupant_in_a_work_tree(lo, tmp_path):
     root = work_tree(tmp_path / "app")
-    kit.manifest(lo, f'[project."{root}"]\nskills = ["review"]\n'
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["review"]\n'
                      f'[skill.review]\nharnesses = ["codex"]\n')
     skill_dir = root / ".agents" / "skills" / "review"
     skill_dir.mkdir(parents=True)

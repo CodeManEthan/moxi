@@ -825,6 +825,7 @@ def test_ask_guard_at_the_ask_step_carries_the_mode_and_the_record_path(leg_rig)
 
 # -- the record of the last table ----------------------------------------------------------
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_an_ask_step_entry_records_ask_step(leg_rig):
     from moxi_turns.guards import seen
 
@@ -835,6 +836,7 @@ def test_an_ask_step_entry_records_ask_step(leg_rig):
         "removal": False, "no_nested_agents": False, "ask_step": True}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_record_that_cant_be_written_costs_no_line(turns_env, rig, tmp_path, caplog):
     blocked = tmp_path / "a-file"
     blocked.write_text("")
@@ -856,6 +858,7 @@ def test_a_record_that_cant_be_written_costs_no_line(turns_env, rig, tmp_path, c
         w.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_config_that_wont_read_leaves_the_last_record_standing(turns_env, tmp_path,
                                                                    caplog):
     from moxi_turns.guards import seen
