@@ -327,15 +327,22 @@ def test_a_relaunch_armed_while_a_client_types_waits_and_says_person(live_env, w
                                                                      own_slots,
                                                                      tmp_path):
     """A tmux client attached to the slot types while the run waits: the run's status
-    shows it waiting on `person`, and nothing is exited meanwhile."""
+    shows it waiting on `person`, and nothing is exited meanwhile. The session is
+    launched with `recycle_at_limit = relaunch` and a notes directory, so it may arm its
+    own relaunch, and its handoff goes in its handoff folder."""
     needs_claude_with_turns(work, live_env)
     tag = secrets.token_hex(3).upper()
     config.set_value("launcher", "relaunch.person_s", 30, by="launcher live test")
-    handoff = tmp_path / "handoff.md"
+    notes_dir = tmp_path / "notes"
+    notes_dir.mkdir()
+    handoff = handoffs.handoff_dir(work, notes_dir=str(notes_dir), create=True) / "handoff.md"
     brief, _ = arming_brief(handoff, f"LIVE_ARMED_{tag}", f"LIVE_PASSED_{tag}")
-    result, row = claude_in_slot(work, live_env, brief, **BASH_ALLOWED)
+    result, row = claude_in_slot(work, live_env, brief, recycle_at_limit="relaunch",
+                                 notes_dir=str(notes_dir), **BASH_ALLOWED)
+    # The fence leaves TERM out, and a tmux client with none won't open its terminal; a
+    # person's terminal always sets one.
     client = Terminal(["/usr/bin/env", "tmux", "-S", own_slots, "attach", "-t",
-                       row.pane_id], live_env, work)
+                       row.pane_id], {**live_env, "TERM": "xterm"}, work)
     try:
         def armed() -> store.Run | None:
             found = [r for r in runs_of(row.request_id) if r.kind == "relaunch"]
@@ -348,7 +355,11 @@ def test_a_relaunch_armed_while_a_client_types_waits_and_says_person(live_env, w
             client.press(b" ")
             return any(e.kind == "wait" and e.detail.get("word") == "person"
                        for e in run_events(run.run_id))
-        wait_for(says_person, timeout=60, interval=2.0, what="a wait on person")
+        wait_for(says_person, timeout=60, interval=2.0,
+                 what=lambda: f"a wait on person; the client showed "
+                              f"{client.text()[-300:]!r}, the run's events "
+                              f"{[(e.kind, e.detail) for e in run_events(run.run_id)]}, "
+                              f"the pane {pane_text(own_slots, row.pane_id, live_env)[-1500:]}")
         shown = relaunch.status(run.run_id)
         assert "person" in " ".join(shown.lines), shown.lines
         current = [r for r in runs_of(row.request_id) if r.run_id == run.run_id][0]
