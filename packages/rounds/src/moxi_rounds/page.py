@@ -139,9 +139,28 @@ RECENT = lb.Out("table", items={
     "steps": WORDS, "cells": _list(CELL),
 })
 
+#: Where a build was started: the harness and session its commission ran in, its agent
+#: (null for the main loop) and whether that is `known`, and when. Null where the
+#: commission found no session.
+STARTED_IN = lb.Out("table", nullable=True, items={
+    "harness": _s(), "session": _s(), "agent": _s(), "known": BOOL, "at": _s(),
+})
+
+#: One worker of a build, from its claim: the role, the harness and session the claim
+#: found, its agent (null for the main loop, and while not `known`), when it claimed,
+#: and how its record `ended` (`why`: `superseded`, `yielded`, `moved` or `build`, and
+#: when), null while it is open.
+WORKER = lb.Out("table", items={
+    "role": TEXT, "harness": _s(), "session": _s(), "agent": _s(), "known": BOOL,
+    "at": _s(),
+    "ended": lb.Out("table", nullable=True, items={"why": TEXT, "at": _s()}),
+})
+
+#: A line: its kind, stage, branch and fold, its phrase and cells, and its stage's
+#: current build's workers, newest first, and where that build was started.
 LINE = lb.Out("table", items={
     "kind": TEXT, "stage": _s(), "branch": _s(), "fold": _s(), "phrase": PHRASE,
-    "cells": _list(CELL),
+    "cells": _list(CELL), "workers": _list(WORKER), "started_in": STARTED_IN,
 })
 
 FOLDS = lb.Out("table", items={
@@ -152,7 +171,8 @@ FOLDS = lb.Out("table", items={
 
 #: One open round: what its show says of it, its lead, the step `next` reads for it and the
 #: rounds listing's counts, its group, phrase, how many of the operator's items it holds,
-#: its newest event, a short hash of the whole (`rev`), its lines and its folds.
+#: its newest event, a short hash of the whole (`rev`), its lines and its folds, and
+#: where its newest build was started.
 ROUND = lb.Out("table", items={
     "name": TEXT, "project": TEXT, "slug": TEXT, "description": _s("scrub"),
     "flow": _s(), "standing": _s(), "version": lb.Out("int", nullable=True),
@@ -162,7 +182,7 @@ ROUND = lb.Out("table", items={
                                      "parked": lb.Out("int", nullable=True),
                                      "not_shown": lb.Out("int", nullable=True)}),
     "lead": LEAD, "group": TEXT, "phrase": PHRASE, "mine": INT, "last_at": _s(), "rev": TEXT,
-    "lines": _list(LINE), "folds": FOLDS,
+    "lines": _list(LINE), "folds": FOLDS, "started_in": STARTED_IN,
 })
 
 CLOSED = lb.Out("table", items={"name": TEXT, "project": TEXT, "flow": _s(),
@@ -243,6 +263,8 @@ RECORD = lb.Out("table", nullable=True, items={
     "close": _list(lb.Out("string", mark="scrub")),
     "fixes": _list(lb.Out("table", items={"id": TEXT, "since": _s()})),
     "events": _list(EVENT),
+    # a stage's step: its build's workers and where it was started
+    "workers": _list(WORKER), "started_in": STARTED_IN,
     "rev": _s(),
     # a round's card
     "name": TEXT, "project": TEXT, "lead": LEAD, "description": _s("scrub"), "flow": _s(),

@@ -284,3 +284,62 @@ def test_an_act_line_is_the_last_line_with_text_on_it():
     assert acts.ends_with_act(f"one\nclaimed B1 of r as builder; act {ACT}\n  \n", ACT)
     assert not acts.ends_with_act(f"claimed B1; act {ACT}\nwarning: later\n", ACT)
     assert not acts.ends_with_act("", ACT)
+
+
+# -- show --------------------------------------------------------------------------------
+
+OTHER = acts.Caller("claude", "5f0c7b2e-0000-4000-8000-00000000c1a2", sole=False)
+
+
+def settle(round_dir, act: str, agent: str | None) -> None:
+    log.append(log.round_log(round_dir), "act.agent", {"act": act, "agent": agent},
+               by="rounds")
+
+
+def test_show_lists_an_open_build_s_start_and_workers_with_no_act_id(built, capsys):
+    round_dir, made = built
+    claiming.claim(ROUND, "B1", by="coder", caller_=OTHER, act=ACT)
+    claiming.claim(ROUND, "B1", by="coder", role="checker", caller_=OTHER, act="f" * 16)
+    settle(round_dir, ACT, "a7a181e6307d81f55")
+    capsys.readouterr()
+
+    assert main(["show", ROUND]) == 0
+    out = capsys.readouterr().out
+    assert f"    started in: claude {SESSION}, agent not known, at " in out
+    assert (f"    worker checker: claude {OTHER.session}, agent not known, claimed at "
+            in out)
+    assert (f"    worker builder: claude {OTHER.session}, agent a7a181e6307d81f55, "
+            "claimed at " in out)
+    assert ACT not in out and "f" * 16 not in out and made.act not in out
+
+    assert main(["show", ROUND, "--json"]) == 0
+    import json
+
+    [build] = json.loads(capsys.readouterr().out)["builds"]
+    assert [(one["role"], one["agent"], one["known"], one["ended"])
+            for one in build["workers"]] == [("checker", None, False, None),
+                                             ("builder", "a7a181e6307d81f55", True, None)]
+    assert build["started_in"]["session"] == SESSION
+    assert ACT not in json.dumps(build)
+
+
+def test_show_says_why_a_worker_s_record_ended_and_reads_another_round_s_move(
+        built, git_repo, capsys):
+    round_dir, _made = built
+    claiming.claim(ROUND, "B1", by="coder", caller_=OTHER, act=ACT)
+    settle(round_dir, ACT, "sub-1")
+    second = "proj-a/b-round"
+    second_dir = round_dir.parent / "b-round"
+    opening.open_round(second, description="another round", by="planner", flow="fix")
+    log.append(log.round_log(second_dir), "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "work-b", "after": []},
+               by="planner")
+    commissioning.commission(second, "B1", builder="coder", by="planner",
+                             caller_=IN_SESSION)
+    claiming.claim(second, "B1", by="coder", caller_=OTHER, act="e" * 16)
+    settle(second_dir, "e" * 16, "sub-1")
+    capsys.readouterr()
+
+    assert main(["show", ROUND]) == 0
+    out = capsys.readouterr().out
+    assert "    worker builder: " in out and "; ended: moved at " in out

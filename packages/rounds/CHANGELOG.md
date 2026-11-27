@@ -15,6 +15,13 @@
   sessions and records which agent ran the act (`act.agent`), a subagent by its own
   record's id, or the main loop only when no subagent was busy at the act. A new
   optional extra, `sessions`, brings it.
+- A build's workers: each claim is a worker, whose record ends when its role is claimed
+  again (`superseded`), when the agent that started the build claims a role another
+  agent holds (`yielded`, at once), when the same known agent claims another build of
+  any open round (`moved`), or when the build ends (`build`). The page's board serves
+  each line's `workers` and `started_in`, each round's `started_in` and a stage step's
+  record's two; `moxi rounds show` lists them for each open build, and `--json` for
+  every build.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job
