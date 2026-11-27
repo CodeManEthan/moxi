@@ -14251,7 +14251,7 @@ slots	packages/slots/src/moxi_slots/server.py	return any(c.cause == "editable" f
 slots	packages/slots/src/moxi_slots/server.py	sweep_launch_files	name	directory	launch_dir
 slots	packages/slots/src/moxi_slots/server.py	user_conf	name	environ	env
 slots	packages/slots/src/moxi_slots/setup.py	and changes[-1].get("op") == "set"	keep	set	set
-slots	packages/slots/src/moxi_slots/slots.py	__all__ = ["resolve", "list_slots", "show", "make_session", "create", "remove", "rename",	keep	show	show
+slots	packages/slots/src/moxi_slots/slots.py	__all__ = ["resolve", "list_slots", "show", "refuse_past_cap", "make_session", "create", "remove", "rename",	keep	show	show
 slots	packages/slots/src/moxi_slots/slots.py	attach_env	name	environ	env
 slots	packages/slots/src/moxi_slots/slots.py	found = listing.find(number)	keep	find	find
 slots	packages/slots/src/moxi_slots/slots.py	found = panes.listing(reg).find(number)	keep	find	find
@@ -18565,3 +18565,41 @@ cache	packages/cache/tests/test_browser_others.py	self.answer: dict = {"refused"
 cache	packages/cache/tests/test_browser_others.py	self._fulfill(route, {"state": "up", "detail": None, "refused": None, "sessions": self.states})	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	stub.answer = {"refused": {"code": "unsupported", "problem": "turns can't nudge this session"}}	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	assert any(reads in url for url in check.requests), check.requests	keep	any	any
+comms	packages/comms/src/moxi_comms/cli.py	st = sub.add_parser("status", help="one session's mail: what is queued for its name, "	keep	help	help
+comms	packages/comms/src/moxi_comms/cli.py	help="the session whose claim file records this launch or harness "	keep	help	help
+comms	packages/comms/src/moxi_comms/cli.py	help="one JSON object: name, state, kind, queued, owed, last_refusal, "	keep	help	help
+comms	packages/comms/tests/test_claim_ops.py	h.note_refusal("lead@proj-a is held by another session", at=2000.0)	keep	at	at
+comms	packages/comms/tests/test_mail_status.py	return rig.cli(["status", *argv], env=env, clock=rig.clock)	keep	env	env
+comms	packages/comms/tests/test_mail_status.py	ctx = cli.Context(record=rig.record, db_path=comms_db(), socket_path=socket_path,	keep	record	record
+comms	packages/comms/tests/test_mail_status.py	assert any(record.get("running_session") == ""	keep	any	any
+comms	packages/comms/tests/test_reply_enforcement.py	late = rig.shim(**REVIEWER, start=False)	keep	start	start
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	made = any(e.kind == targets.SLOT_MADE for e in events)	keep	any	any
+launcher	packages/launcher/tests/test_page.py	"refused": None, "why": None,	keep	refused	refused
+launcher	packages/launcher/tests/test_slot.py	rig.plan(start="refused", refused={"reason": "no-free-slot", "words": words})	keep	refused	refused
+publishing	packages/publishing/src/moxi_publishing/push.py	return not records or any(value != fingerprint for value in records)	keep	any	any
+slots	packages/slots/tests/test_doctor.py	@pytest.mark.parametrize(("written", "used"), [(0, 1), (-4, 1), (1200, 999)])	keep	used	used
+turns	packages/turns/src/moxi_turns/claude_endpoint.py	create=True))	keep	create	create
+turns	packages/turns/src/moxi_turns/claude_endpoint.py	root.mkdir(mode=0o700, exist_ok=True)	keep	exist_ok	exist_ok
+turns	packages/turns/src/moxi_turns/claude_endpoint.py	help="serve the guards alone, for a session nobody attends")	keep	help	help
+turns	packages/turns/src/moxi_turns/codex_window.py	self.say(WAITING.format(wait=wait))	keep	wait	wait
+turns	packages/turns/src/moxi_turns/guards/run.py	covers run unchecked, or, for removal and no-nested-agents (`refused`), are	keep	refused	refused
+turns	packages/turns/src/moxi_turns/guards/seen.py	elif any(p.on and p.kind in _UNLOADED for p in mine):	keep	any	any
+turns	packages/turns/src/moxi_turns/guards/seen.py	elif any(p.kind in _UNREAD for p in mine):	keep	any	any
+turns	packages/turns/src/moxi_turns/guards/seen.py	unknown = bool(module_failed) or any(	keep	any	any
+turns	packages/turns/src/moxi_turns/guards/seen.py	) or any(p.kind in _UNREAD and p.id in off and off[p.id].guard.step == "ask"	keep	any	any
+turns	packages/turns/src/moxi_turns/guards_ping.py	if any(e.on_error == "deny" and e.covers(tool, agent_id, given) for e in entries):	keep	any	any
+turns	packages/turns/src/moxi_turns/guards_ping.py	parser.add_argument("--guards-only", action="store_true", required=True)	keep	required	required
+turns	packages/turns/src/moxi_turns/guards_ping.py	parser.add_argument("--harness", choices=HARNESSES, required=True)	keep	required	required
+turns	packages/turns/src/moxi_turns/guards_ping.py	parser.add_argument("--wait-s", type=float, default=WAIT_S,	keep	default	default
+turns	packages/turns/src/moxi_turns/guards_ping.py	parser.add_argument("--wait-s", type=float, default=WAIT_S,	keep	type	type
+turns	packages/turns/src/moxi_turns/guards_ping.py	help=f"the most the ping takes, in seconds (default {WAIT_S:g})")	keep	help	help
+turns	packages/turns/tests/test_guard_run.py	line = runner.guards_lines.get(timeout=2)	keep	timeout	timeout
+turns	packages/turns/tests/test_guard_run.py	assert any(n.startswith("[turns] guard turns.removal could not load")	keep	any	any
+turns	packages/turns/tests/test_guard_run.py	assert any(n.startswith("[turns] guard t.other could not load")	keep	any	any
+turns	packages/turns/tests/test_guard_run.py	assert set(first) == {"op", "leg", "mod_sock", "endpoint_version", "pid", "guards",	keep	set	set
+turns	packages/turns/tests/test_guard_run.py	runner.lines.get(timeout=0.2)	keep	timeout	timeout
+turns	packages/turns/tests/test_guards_ping.py	who="any", match={"command": r"\brm\b"}, judge=judge)	keep	any	any
+turns	packages/turns/tests/test_guards_ping.py	release.set()	keep	set	set
+turns	packages/turns/tests/test_opencode_plugin.py	plugin_dir.mkdir(exist_ok=True)	keep	exist_ok	exist_ok
+turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash",)} and REMOVAL.who == "any"	keep	any	any
+usage	packages/usage/tests/test_mark.py	assert set(doc["readers"]["main"]) == {"crossing"}	keep	set	set
