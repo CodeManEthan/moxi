@@ -21,6 +21,17 @@
   `near` or `clock` text, ISO 8601 (a zone-less one in the zone) and epoch seconds; a
   day as `2026-11-08`, `Nov 5` or `today`. A text with no year reads in the year that
   puts it nearest now across the year's end; a weekday with no date is refused.
+- `moxi config set moxi time.zone` refuses a zone the zone database doesn't know and
+  leaves the file as it was: the core has a `CONFIG_CHECK` of its own,
+  `moxi.times.check_config`, which `moxi config moxi check` runs too (both take a
+  module's check from `moxi.config._check_target`). A file edited by hand to a bad zone
+  still reads: times fall back to the machine's zone and the doctor's new `time` row
+  fails, naming the key, the value and the fix. The row says which zone and clock times
+  are shown in and where each came from, and warns on a fixed-offset fallback, an
+  ignored `TZ`, or a macOS clock forced against its locale.
+- A `TZ` in the `moxi` console script's own environment sets that run's zone
+  (`moxi.times.use_run_zone`): `TZ=UTC moxi ...` prints its times in UTC. A value the
+  zone database can't load is ignored. No other process reads `TZ` for shown times.
 - `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the
   core's `displaced/<stamp>/<harness>/`, the way a replace moves an occupant aside (one
   rename, or a checked copy across volumes), and returns where it went.

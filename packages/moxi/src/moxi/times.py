@@ -95,15 +95,15 @@ class TimeSettings:
     fixed offset or 24-hour) or, for the zone, `run` (`TZ` in a `moxi` command's
     environment). `zone_note` and `clock_note` say where the machine's answer came from
     (None for a setting). `problem` names a setting that can't be used, None when there is
-    none; `ignored_tz` a `TZ` value the run couldn't use; `forced` a macOS clock forced
+    none, and `fix` the step that mends it; `ignored_tz` a `TZ` value the run couldn't use; `forced` a macOS clock forced
     against its locale's, as `(forced, locale's)`.
     """
 
     __slots__ = ("zone_name", "clock", "zone_source", "clock_source", "zone_note",
-                 "clock_note", "problem", "ignored_tz", "forced")
+                 "clock_note", "problem", "fix", "ignored_tz", "forced")
 
     def __init__(self, zone_name, clock, zone_source, clock_source, *, zone_note=None,
-                 clock_note=None, problem=None, ignored_tz=None, forced=None):
+                 clock_note=None, problem=None, fix=None, ignored_tz=None, forced=None):
         self.zone_name = zone_name
         self.clock = clock
         self.zone_source = zone_source
@@ -111,6 +111,7 @@ class TimeSettings:
         self.zone_note = zone_note
         self.clock_note = clock_note
         self.problem = problem
+        self.fix = fix
         self.ignored_tz = ignored_tz
         self.forced = forced
 
@@ -134,21 +135,22 @@ class _Shown:
 
 
 def _settings() -> tuple:
-    """`(zone, clock, problem)` as the core config sets them; `machine` for each when the
-    file can't be read, with the problem."""
+    """`(zone, clock, problem, fix)` as the core config sets them; `machine` for each when
+    the file can't be read, and for a zone the zone database doesn't know, with the
+    problem and its fix."""
     from . import config
 
     try:
         settings = config.load("moxi", config._core_schema())
     except config.ConfigError as exc:
-        return MACHINE, MACHINE, f"the core config can't be read: {exc}"
+        return (MACHINE, MACHINE, f"the core config can't be read ({exc})",
+                "moxi config moxi check")
     zone, clock = settings[ZONE_KEY], settings[CLOCK_KEY]
-    problem = None
     if zone != MACHINE and not _loads(zone):
-        problem = (f"{ZONE_KEY} = {zone!r} in {settings.file} is not a time zone the zone "
-                   f"database knows; fix: moxi config set moxi {ZONE_KEY} <name> ({ZONE_FIX})")
-        zone = MACHINE
-    return zone, clock, problem
+        return (MACHINE, clock, f"{ZONE_KEY} = {zone!r} in {settings.file} is not a time zone "
+                "the zone database knows", f"moxi config set moxi {ZONE_KEY} <name> "
+                f"({ZONE_FIX})")
+    return zone, clock, None, None
 
 
 def _loads(name) -> bool:
@@ -202,7 +204,7 @@ def _resolve() -> _Shown:
     """The zone and clock to show a time in now."""
     from . import _machine
 
-    zone, clock, _ = _settings()
+    zone, clock, _, _ = _settings()
     zone_reader, clock_reader = _machine.readers()
     shown = None
     if _run["zone"] is not None:
@@ -221,7 +223,7 @@ def read() -> TimeSettings:
     """The zone and clock in use now, and where each came from."""
     from . import _machine
 
-    zone, clock, problem = _settings()
+    zone, clock, problem, fix = _settings()
     zone_reader, clock_reader = _machine.readers()
     zone_note = clock_note = forced = None
     if _run["zone"] is not None:
@@ -239,7 +241,7 @@ def read() -> TimeSettings:
         clock, clock_note, forced = answer.value, answer.note, answer.forced
         clock_source = FALLBACK if answer.fell_back else MACHINE
     return TimeSettings(zone_name, clock, zone_source, clock_source, zone_note=zone_note,
-                        clock_note=clock_note, problem=problem,
+                        clock_note=clock_note, problem=problem, fix=fix,
                         ignored_tz=_run["ignored"], forced=forced)
 
 
