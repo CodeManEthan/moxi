@@ -520,3 +520,18 @@ def test_the_moving_and_stalled_rings_take_the_live_and_warn_colours_in_each_set
     for i, token in enumerate(("live", "warn")):
         want = _rgb(TOKENS[token]["$extensions"]["moxi"]["sets"][colour_set])
         assert _motion(ui_page, f"r-{i}")["stroke"] == want, (token, colour_set)
+
+
+def test_at_phone_width_a_vertical_rail_draws_its_rings_inside_the_screen(ui_page):
+    ui_page.set_viewport_size({"width": 390, "height": 800})
+    _place(ui_page, [("v", {"vertical": ""}, [
+        ({"state": "done", "settled": "", "label": "build"}, None),
+        ({"state": "owed", "here": "", "moving": "", "label": "check", "word": "14m"}, None),
+        ({"state": "owed", "stalled": "", "label": "verify"}, None),
+    ])])
+    for i, ring in ((1, ".p-moving"), (2, ".p-stalled")):
+        box = _box(_cell(ui_page, f"v-{i}").locator(ring))
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 390, (i, box)
+    pause = _box(_cell(ui_page, "v-2").locator(".p-pause").first)
+    assert pause["x"] >= 0
+    assert ui_page.evaluate("() => document.documentElement.scrollWidth") <= 390
