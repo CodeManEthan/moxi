@@ -330,6 +330,7 @@ the other modules give them.
 - Headless Claude Code sessions (`moxi-turns-claude-host`) need Claude Code 2.1.332 or
   later, the first that reports each message's turn (`command_lifecycle`), and a turns
   whose Claude runner guards a run nobody attends; the host refuses to start otherwise.
+  `turns.claude_host_refusal(argv)` says whether the host would take a line's flags.
 - Codex sessions need Codex 0.153.0 or later, the first with `thread/inject_items`; an
   older Codex is refused with one line naming that version.
 - OpenCode sessions (experimental) need `opencode` on PATH or in `~/.opencode/bin`.

@@ -53,6 +53,8 @@
     another `moxi-turns` runner in a passthrough `--plugin-dir`, and a run whose hooks
     don't call (hooks turned off by settings it could not read). Windows isn't served
     yet: the host exits 1 there with its reason.
+  - `turns.claude_host_refusal(argv, env=None)` says why the host would refuse a line
+    (exit 2), or None, so a launch about to exec it refuses before anything starts.
 - A hook's input forwarded once reads the same through `hook_fields` again, so the
   `moxi.ipc` hook server keeps a Stop's `tasks` and `crons`.
 

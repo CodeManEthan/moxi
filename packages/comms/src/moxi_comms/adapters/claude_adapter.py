@@ -74,6 +74,23 @@ not held, and ends the turn.
 **Esc.** turns reports an interrupted turn as `aborted`, so the turn's outcome says
 whether the digest was handled.
 
+**A headless launch** (`moxi comms claude --headless`) carries a brief and an exit rule
+(`headless.ExitRule`), and its `claude` process is turns' Claude host
+(`moxi-turns-claude-host`), which runs each turn as a `claude -p` run on the session. Its
+claim records `headless` and `exit`, and its claim socket answers `end`. From the bind
+the adapter keeps a `headless.ExitWatch` (`headless.HeadlessEnding`, as the Codex adapter
+does). At the first look it hands the brief in, `deliver(<brief>, ref="brief")`, before
+the look releases anything, and mail, steered mail included, waits for that turn's end.
+Every turn feeds the watch, one Claude Code starts itself (a background subagent's or
+monitor's report) included. While no turn runs, the watch asks for `done`'s read (a
+`look`, then the daemon's `agents` answer once the turn's settle window has closed), for
+`cold` the daemon's `session` read of its own name, and, before an automatic cause
+fires, the session's busy count (`Session.agents()`), which the host offers while a run
+holds background work. The first cause ends the session: one log line, `headless session
+ended: <cause>`, and SIGTERM to the host through its pidfd (`headless.end`). The host
+holds a lifeline only this adapter holds, so it ends with the adapter too, by any death,
+and no new adapter is started for it (`respawn`).
+
 **What ends it.** `claude`'s exit, seen on the handle the wrapper took before it forked
 (a pidfd, so a reused pid cannot stand in for it). The adapter closes its binding, which
 deregisters the name, and removes its claim socket and claim file. An adapter that dies
@@ -96,6 +113,7 @@ import threading
 import time
 
 from .. import constants
+from . import headless as headless_mod
 from .claude_shim import DELIVERY_BY, ClaudeShim
 
 log = logging.getLogger("comms.claude.adapter")
@@ -161,18 +179,29 @@ class Hand:
         return f"Hand({self.ref!r}, {how}, {self.delivery!r})"
 
 
-class ClaudeAdapter:
+class ClaudeAdapter(headless_mod.HeadlessEnding):
     """One Claude Code session's comms: the shim's binding, queue and ledger, delivered
     through turns.
 
-    `harness_pid` is the session's `claude` process, which `find(pid=…)` walks to.
-    `turns` is the `moxi_turns` API (injectable for a test)."""
+    `harness_pid` is the session's `claude` process, which `find(pid=…)` walks to: for a
+    headless launch, turns' Claude host. `turns` is the `moxi_turns` API (injectable for
+    a test). A headless launch passes its `brief` and `exit_rule` (`HeadlessEnding`)."""
+
+    HEADLESS_KIND = "claude"
+    log = log
 
     def __init__(self, shim: ClaudeShim, harness_pid: int, *, turns=None,
                  look_interval: float = LOOK_INTERVAL,
                  idle_poll: float = constants.IDLE_POLL,
                  idle_settle: float = constants.IDLE_SETTLE,
-                 wait_retry: float = WAIT_RETRY, clock=time.monotonic):
+                 wait_retry: float = WAIT_RETRY, clock=time.monotonic,
+                 brief: str | None = None,
+                 exit_rule: headless_mod.ExitRule | None = None,
+                 watch_clock=time.monotonic, headless_tick_s: float = headless_mod.TICK_S):
+        self._init_headless(exit_rule, watch_clock=watch_clock, tick_s=headless_tick_s)
+        #: A headless launch's brief, handed to the session as its first turn once.
+        self.brief = brief
+        self._brief_handed = False
         self.shim = shim
         self.harness_pid = int(harness_pid)
         self.turns = turns if turns is not None else _turns_api()
@@ -203,6 +232,9 @@ class ClaudeAdapter:
         self._settled_at: float | None = None
         shim.handover = self._handover
         shim.endpoint = False
+        if exit_rule is not None:
+            # The claim socket's `end` (`moxi comms exit-session`) ends the session.
+            shim.claims.on_end = lambda: self.end_headless(headless_mod.EXIT_SESSION)
 
     @property
     def boundary(self) -> Hand | None:
@@ -226,6 +258,7 @@ class ClaudeAdapter:
         (the name deregisters) and remove the claim socket and, by default, the claim
         file."""
         self._stop.set()
+        self._headless_wake.set()
         with self._lock:
             held = self._drop_endpoint()
         _close(*held)
@@ -290,6 +323,10 @@ class ClaudeAdapter:
         log.info("found the session's endpoint at %s (session %s, %s)", s.dir,
                  facts.session_id or s.session_id, "a turn runs" if facts.turn_open
                  else "idle")
+        if self.exit_watch is not None:
+            # The brief is the session's first turn, before any mail: its hand is open
+            # before the look below can release a row.
+            self._deliver_brief(s)
         if first and not facts.turn_open:
             # The first look is a release point when the session is idle: a `ready` the
             # session raised before this adapter was watching loses nothing. It is not a
@@ -298,6 +335,57 @@ class ClaudeAdapter:
             # releases nothing: `--held` mail waits for a real release point.
             self.shim.notify_activity(LOOK)
         return True
+
+    # ------------------------------------------------------------------ headless
+    def _deliver_brief(self, s) -> None:
+        """Hand the brief to the session as its first turn, `ref="brief"`, once. Its
+        hand is a boundary, so no mail goes, steered mail included, while it is open; a
+        refusal or loss fails the brief."""
+        t = self.turns
+        with self._lock:
+            if self._brief_handed:
+                return
+            self._brief_handed = True
+            try:
+                self.exit_watch.offers_shells = "agents" in s.capabilities
+            except t.TurnsError:
+                self.exit_watch.offers_shells = False
+            self.exit_watch.on_found()
+            try:
+                d = s.deliver(self.brief or "", ref=headless_mod.BRIEF_REF)
+            except Exception as exc:                                 # noqa: BLE001
+                log.warning("the hand-in of the brief failed: %s", exc)
+                d = _Unsent(t.Lost(f"the hand-in failed: {type(exc).__name__}: {exc}"),
+                            headless_mod.BRIEF_REF)
+            hand = Hand(headless_mod.BRIEF_REF, None, self.brief or "", d, steer=False)
+            self.hands[hand.ref] = hand
+            generation = self._generation
+        log.info("handed the brief to turns as delivery %s", d.id)
+        threading.Thread(target=self._wait, args=(hand, generation), daemon=True,
+                         name="comms-claude-wait").start()
+        self._headless_wake.set()
+
+    def _brief_failed(self, why: str) -> None:
+        """The brief was refused or lost: no turn of it ran, and none will."""
+        log.warning("the brief for %s %s", self._headless_who(), why)
+        with self._lock:
+            self.exit_watch.on_brief_failed(why)
+        self._headless_wake.set()
+
+    def _headless_who(self) -> str:
+        return (self.shim.claims.claim or {}).get("qualified") or "this session"
+
+    def _headless_identity(self) -> str | None:
+        return self.shim.identity
+
+    def _headless_look(self) -> bool:
+        return self.shim.notify_activity(LOOK)
+
+    def _headless_daemon(self):
+        return self.shim._client
+
+    def _headless_session(self):
+        return self.session
 
     def _learn_session(self, session_id) -> None:
         """The session id a look read. The first one this adapter learns is not a new
@@ -360,7 +448,9 @@ class ClaudeAdapter:
             with self._lock:
                 self.turn_open = True
                 refs = [self.hands[r.ref].digest for r in event.deliveries
-                        if r.ref in self.hands]
+                        if r.ref in self.hands and self.hands[r.ref].digest is not None]
+                if self.exit_watch is not None:
+                    self.exit_watch.on_turn_started()
             if self._current(event.session_id):
                 self.shim.note_turned()
             latency = self.shim.stall.witness()
@@ -387,6 +477,11 @@ class ClaudeAdapter:
         handled = event.outcome == ANSWER
         with self._lock:
             self.turn_open = False
+            if self.exit_watch is not None:
+                # Every turn feeds the watch, one Claude Code started itself included.
+                self.exit_watch.on_turn_ended(event.outcome, is_brief=headless_mod.BRIEF_REF
+                                              in [r.ref for r in event.deliveries])
+                self._headless_wake.set()
             boundary_named = False
             for r in event.deliveries:
                 hand = self.hands.pop(r.ref, None)
@@ -513,8 +608,12 @@ class ClaudeAdapter:
             reason = getattr(result, "reason", "")
             gone = ((isinstance(result, t.Lost) and not result.untied)
                     or (isinstance(result, t.Refused) and reason == GONE))
-            log.info("digest %s %s (%s): it is unhandled", hand.digest,
-                     "was refused" if isinstance(result, t.Refused) else "was lost", reason)
+            refused = isinstance(result, t.Refused)
+            if hand.ref == headless_mod.BRIEF_REF and self.exit_watch is not None:
+                self._brief_failed(f"{'refused' if refused else 'lost'}: {reason}")
+            else:
+                log.info("digest %s %s (%s): it is unhandled", hand.digest,
+                         "was refused" if refused else "was lost", reason)
             if hand.boundary:
                 self.shim._complete_turn(failed=True)
             else:
@@ -532,6 +631,9 @@ class ClaudeAdapter:
             held = self._drop_endpoint()
             self.turn_open = False
             hands, self.hands = list(self.hands.values()), {}
+            if self.exit_watch is not None and any(
+                    hand.ref == headless_mod.BRIEF_REF for hand in hands):
+                self._brief_failed(f"lost: the session's endpoint went away ({reason})")
             for hand in hands:
                 if hand.boundary:
                     self.shim._settle_awaiting(failed=True)
@@ -583,7 +685,9 @@ class ClaudeAdapter:
         notify carries no `kind`, so it releases nothing held."""
         with self._lock:
             shim = self.shim
-            if self.session is None or not shim.queue:
+            if (self.session is None or not shim.queue
+                    or headless_mod.BRIEF_REF in self.hands):
+                # Nothing goes, steered mail included, while a headless brief is open.
                 self._settled_at = None
                 self._seen = len(shim.queue)
                 return False
@@ -637,7 +741,8 @@ def ended(fd: int) -> bool:
 
 
 def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
-          turns=None, respawned: bool = False) -> int:
+          turns=None, respawned: bool = False, brief: str | None = None,
+          exit_rule: headless_mod.ExitRule | None = None) -> int:
     """The adapter process's life: bind, give the wrapper its word, deliver until
     `claude` ends, close.
 
@@ -661,6 +766,12 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
     The form of layer one the session was taught is read first, while the token is still
     there to show it.
 
+    A headless launch (`exit_rule` and `brief`) starts its exit watch once `BOUND` is
+    said, hands the brief in at the first look, and ends the host on the first cause
+    the watch fires (`headless.end`, on `harness_fd`): one log line, `headless session
+    ended: <cause>`, and SIGTERM to the host. A host that ends first gets the line with
+    cause `host-ended`.
+
     `respawned` is a new adapter for a session whose adapter is gone while `claude` runs
     (`respawn`). Nobody waits to exec anything on its word: comms' listener reads it if
     it comes in time, and an undelivered `BOUND` changes nothing. A daemon that is not
@@ -681,7 +792,10 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
     if shim.tool_token is None:
         shim.layer_form = layer_one_form(os.environ)
         shim.tool_token = ToolToken.from_env()
-    adapter = ClaudeAdapter(shim, harness_pid, turns=turns)
+    adapter = ClaudeAdapter(shim, harness_pid, turns=turns, brief=brief,
+                            exit_rule=exit_rule)
+    adapter.on_headless_end = lambda cause, waiting, why: headless_mod.end(
+        harness_fd, cause, waiting=waiting, why=why, say=log.info)
     try:
         adapter.start(tolerate_offline=respawned)
     except Exception as exc:                                  # noqa: BLE001
@@ -704,6 +818,8 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
         return moxi_exit.TEMPFAIL
     log.info("%sadapter for claude pid %d is up (pid %d)",
              "respawned " if respawned else "", harness_pid, os.getpid())
+    if exit_rule is not None:
+        adapter._start_headless()
     claude_ended = False
     try:
         wait_for_exit(harness_fd)
@@ -711,6 +827,7 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: int, *, say=None,
     finally:
         if claude_ended:
             log.info("claude pid %d has ended; closing this session's comms", harness_pid)
+            adapter.note_host_ended()
         else:
             # The claim file stays: it is how the session and doctor learn that this
             # session's mail has stopped (`claimfile.adapter_gone`).

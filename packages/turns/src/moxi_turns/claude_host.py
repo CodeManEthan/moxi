@@ -292,6 +292,18 @@ def parse(argv, env=None) -> Plan:
                 ["--resume", args.session_id], words, merged, plugin_dirs)
 
 
+def claude_host_refusal(argv, *, env=None) -> str | None:
+    """Why `moxi-turns-claude-host` would refuse `argv` (its flags, `--` and the
+    passthrough) with exit 2 in the environment `env` (None: this process's), or None
+    when it would take them. A launch that is about to exec the host asks first, so a
+    refused flag ends the launch before anything starts."""
+    try:
+        parse(argv, env)
+    except UsageError as exc:
+        return str(exc)
+    return None
+
+
 def _turned_on(value) -> bool:
     return value is not None and str(value).strip().lower() not in _OFF_VALUES
 
