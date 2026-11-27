@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The kit gains the pieces a list page reads with, each from `/m/ui/client.js`:
+  `<moxi-ui-frame>`, a list with a pane beside it that any control opens, the pane taking
+  the whole screen with a back link at 720 px and under; `popOut(module, route)` and the
+  shell's window form at `/w/<module>/<route>`, the page alone under a line naming the
+  item, with `Back into the page`, and `inWindow()`; `listKeys(on)`, the list keys `j`,
+  `k`, Enter, `o`, `/` and Escape; `toast(text, action?)`, toasts with at most one action
+  the page names, stacking to three; and `<moxi-ui-markdown>`, a Markdown reader that
+  never runs raw HTML, with heading ids and a contents list.
+- The confirm sheet takes marked lines of a change (`added`, `removed`, `same`) and its
+  confirming button's own words, and `confirmRun(sheet, run)` shows it before an act the
+  page runs itself. `confirm()` is unchanged.
+
 - The Settings page draws a table a module keeps in a file of its own (the core's
   `CONFIG_TABLES`; the launcher's launch defaults) as one open block after the module's
   other settings and their `More` line: its title (`table_title`), its line
