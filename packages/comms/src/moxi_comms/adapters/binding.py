@@ -121,10 +121,11 @@ def register_and_install(owner, *, client_type, on_close, register, install, led
     Under the owner's lock, a bind is declined when `stop()` has been called (STOPPED)
     or when the connection has already closed (DROPPED); the connection is closed and
     the reason returned. A refusal the daemon gave (`claimhold.is_given_refusal`) is
-    noted in the owner's claim holder before it is raised again. Otherwise `install(client, answer)` takes the client (the
-    owner's own attribute for it, and whatever else it keeps from the answer), the
-    reply `ledger` takes the first registration's `high`, the claim holder is told it is
-    bound, and `identity`, `tier` and `offline` are set. Returns the answer.
+    noted in the owner's claim holder before it is raised again. Otherwise
+    `install(client, answer)` takes the client (the owner's own attribute for it, and
+    whatever else it keeps from the answer), the reply `ledger` takes the first
+    registration's `high`, the claim holder is told it is bound, and `identity`, `tier`
+    and `offline` are set. Returns the answer.
 
     `bound(answer)`, when given, runs right after the claim holder is told it is bound and
     before `identity` changes, so it sees the old name, and it never runs when that write

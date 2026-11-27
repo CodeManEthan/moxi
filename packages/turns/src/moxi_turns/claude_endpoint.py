@@ -65,8 +65,9 @@ bound, and the gate drops it unless its window is the open one.
 Guards: the endpoint loads the guards that are on at its first line and at each `ready`,
 and hands the runner Claude's table, in the first line and in a `guards` line before the
 `ready`'s context answer. Each carries `guards_ok`, whether turns' config read, and
-`stand_in`, the facts whose stand-ins the runner applies (`guards.seen.stand_in`). The runner matches each tool call against it in its own
-process and asks `/ask/guard` only for calls judge guards cover; the endpoint runs those
+`stand_in`, the facts whose stand-ins the runner applies (`guards.seen.stand_in`). The
+runner matches each tool call against it in its own process and asks `/ask/guard` only
+for calls judge guards cover; the endpoint runs those
 judges (`moxi_turns.guards.run`). A guard on the list that did not load is named once in
 a `ready`'s start context. Each table handed over also writes the record of the last table
 (`moxi_turns.guards.seen`), the three facts of what is configured on, which the runner
@@ -819,9 +820,9 @@ def load_table(guards: GuardRunner) -> tuple[list[dict[str, Any]], dict[str, Any
 def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str | None,
               env: dict[str, str], launch_cwd: str) -> tuple[ToolCall, list[str], str]:
     """An `/ask/guard` body as the call to judge, the guard ids named, and the step.
-    The call's `transcript_path` is its record path, else `record_path`. The call runs in its `cwd` when that is an absolute path, else in
-    `launch_cwd`: a shell `cd` moves the first and never the second. Raises
-    `leg.BadRequest` for a body that is not an ask."""
+    The call's `transcript_path` is its record path, else `record_path`. The call runs in
+    its `cwd` when that is an absolute path, else in `launch_cwd`: a shell `cd` moves the
+    first and never the second. Raises `leg.BadRequest` for a body that is not an ask."""
     call, ids = body.get("call"), body.get("guards")
     if not isinstance(call, dict) or not isinstance(call.get("tool"), str) \
             or not call["tool"]:

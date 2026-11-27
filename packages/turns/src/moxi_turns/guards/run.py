@@ -339,8 +339,8 @@ class GuardRunner:
     `load(on)` stands in for the loader, `settings()` for turns' config, `record` and
     `clear` for the doctor's, and `clock` for `time.monotonic` (tests). `watched` is
     whether someone attends the session: false gives the three guards' entries
-    `on_error = "deny"` and leaves question mode out. `seen_path` is the record of the last table (`guards.seen`), None
-    for its default path."""
+    `on_error = "deny"` and leaves question mode out. `seen_path` is the record of the
+    last table (`guards.seen`), None for its default path."""
 
     def __init__(self, harness: str, *, env: Mapping[str, str] | None = None,
                  load: Callable[[list[str]], Loaded] | None = None,
