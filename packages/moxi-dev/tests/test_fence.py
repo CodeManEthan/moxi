@@ -406,6 +406,7 @@ def test_reading_outside_the_tmp_is_not_a_write():
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_out_of_the_tmp_is_outside(tmp_path):
     os.symlink(real_home(), tmp_path / "out")
     refused(lambda: (tmp_path / "out" / stray().name).write_text("x"))

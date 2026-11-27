@@ -164,8 +164,6 @@ SERVICE = "moxi-demo-relay.service"
 #: The stop signal a test raises besides SIGINT: SIGTERM, or on Windows, which handles no
 #: SIGTERM here, SIGBREAK (`moxi._settle.signals`).
 TERM = getattr(signal, "SIGBREAK", signal.SIGTERM)
-POSIX = pytest.mark.skipif(sys.platform == "win32",
-                           reason="symbolic links need a privilege on Windows")
 
 
 # -- the move ----------------------------------------------------------------------------------
@@ -287,7 +285,9 @@ def home_rows(module="demo"):
 
 
 def linked_legacy(w, *, relative=False, label="oldbox"):
-    """The old state folder as a link to data kept elsewhere."""
+    """The old state folder as a link to data kept elsewhere: the test is skipped from
+    here on where this account may not make one."""
+    need_symlinks()
     elsewhere = w.tmp / "disk" / "demo-state"
     elsewhere.mkdir(parents=True)
     (elsewhere / "data.txt").write_text("live")
@@ -297,7 +297,6 @@ def linked_legacy(w, *, relative=False, label="oldbox"):
     return link, elsewhere
 
 
-@POSIX
 def test_an_absolute_legacy_link_is_read_named_and_moved_as_the_link(w):
     w.installed(DAEMONS=ONE)
     link, elsewhere = linked_legacy(w)
@@ -315,7 +314,6 @@ def test_an_absolute_legacy_link_is_read_named_and_moved_as_the_link(w):
     assert "home state" not in home_rows()
 
 
-@POSIX
 def test_a_relative_legacy_link_refuses_the_move_before_any_stop(w):
     w.installed(DAEMONS=ONE)
     link, elsewhere = linked_legacy(w, relative=True)
@@ -334,7 +332,6 @@ def test_a_relative_legacy_link_refuses_the_move_before_any_stop(w):
     assert row.fix == home.link_fix("demo", link, new)
 
 
-@POSIX
 def test_with_two_labels_whose_first_is_a_link_all_three_take_the_first(w, monkeypatch):
     monkeypatch.setattr(moxi.paths, "_host_name", lambda: "thishost")
     w.installed(DAEMONS=ONE)
@@ -351,7 +348,6 @@ def test_with_two_labels_whose_first_is_a_link_all_three_take_the_first(w, monke
     assert (second / "other.txt").exists()
 
 
-@POSIX
 def test_a_relative_legacy_link_lets_the_rest_of_the_install_run_and_exits_1(
         w, capsys, monkeypatch):
     w.installed(DAEMONS=ONE)
@@ -1597,8 +1593,6 @@ def test_after_a_failed_setup_a_refused_move_or_an_exception_no_later_step_runs(
 @pytest.mark.parametrize("path", ["unit", "link"])
 def test_a_refused_unit_or_a_relative_legacy_link_still_runs_the_later_steps(
         ear, capsys, monkeypatch, path):
-    if path == "link" and sys.platform == "win32":
-        pytest.skip("symbolic links need a privilege on Windows")
     if path == "unit":
         moxi.paths.script("moxi-demo-relay").unlink()   # the plan refuses it
         qmodule(ear, {"guard.push": "Guard pushes to main"}, DAEMONS=ONE)

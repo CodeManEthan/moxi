@@ -25,7 +25,7 @@ import pytest
 from moxi import proc
 
 from moxi_dev import check, temp, testing
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import can_symlink, need_symlinks, wait_for
 from test_release import METADATA, release_files
 
 REPO = Path(__file__).resolve().parents[3]
@@ -1561,13 +1561,13 @@ def test_uv_missing_stops_the_check_with_a_line(repo, monkeypatch, capsys):
     bin_dir = repo.parent / "bin"            # git, and no uv
     bin_dir.mkdir()
     real_git = Path(shutil.which("git"))
-    try:
+    if can_symlink():
         (bin_dir / real_git.name).symlink_to(real_git)
-    except OSError:
+    else:
         # No right to make a symlink (Windows without Developer Mode): git's own
         # directory serves, where uv isn't in it.
         if shutil.which("uv", path=str(real_git.parent)):
-            pytest.skip("no right to make a symlink here, and uv sits beside git")
+            need_symlinks()
         bin_dir = real_git.parent
     monkeypatch.setenv("PATH", str(bin_dir))
     result = check.check(repo, full=True)

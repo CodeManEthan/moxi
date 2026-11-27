@@ -23,7 +23,7 @@ from moxi.doctor import Row, _run
 from moxi.units import _backend, _state
 from moxi.units._launchd import LaunchdBackend
 from moxi.units._types import UnitChange, UnitState, Wrapped
-from moxi_dev.testing import console_script
+from moxi_dev.testing import console_script, need_symlinks
 
 from fake_backend import FakeBackend, FakeSupervisor
 
@@ -1005,7 +1005,7 @@ def test_a_state_dir_read_in_place_under_a_host_dir_warns(d, monkeypatch):
     assert str(legacy) in row.detail
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links")
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_legacy_link_to_a_relative_path_names_the_link_fix(d, monkeypatch, tmp_path):
     d.module(settings=None)
     monkeypatch.setenv("MOXI_DEMO_DEVICE", "oldhost")
@@ -1182,6 +1182,7 @@ def test_a_copy_whose_source_changed_is_stale(pl):
 
 def test_a_link_pointed_elsewhere_warns_modified(pl, tmp_path):
     target = place_demo(pl, form=LINK)
+    need_symlinks()
     target.unlink()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()

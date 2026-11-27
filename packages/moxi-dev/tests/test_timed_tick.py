@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from moxi_dev import tick
+from moxi_dev.testing import need_symlinks
 from test_check import git
 
 #: The tick locks with flock, which Windows lacks, and only Linux's timer runs it.
@@ -48,6 +49,7 @@ def source(tmp_path):
     (root / "bin" / "run.sh").chmod(0o755)
     (root / "sub" / "deep").mkdir(parents=True)
     (root / "sub" / "deep" / "d.txt").write_text("deep\n")
+    need_symlinks()
     (root / "link").symlink_to("a.txt")
     commit_all(root, "start")
     return root

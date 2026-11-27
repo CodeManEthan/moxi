@@ -788,6 +788,7 @@ def test_edit_toml_keeps_an_existing_files_mode(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_edit_toml_writes_through_a_symbolic_link(tmp_path):
     real = tmp_path / "dotfiles" / "config.toml"
     real.parent.mkdir()
@@ -1097,6 +1098,7 @@ def test_private_dir_refuses_a_file(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_private_dir_refuses_a_symbolic_link_and_leaves_its_target(tmp_path):
     target = tmp_path / "target"
     target.mkdir()
@@ -1109,6 +1111,7 @@ def test_private_dir_refuses_a_symbolic_link_and_leaves_its_target(tmp_path):
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_private_dir_refuses_a_dangling_symbolic_link_and_makes_nothing(tmp_path):
     link = tmp_path / "link"
     link.symlink_to(tmp_path / "nowhere")

@@ -909,6 +909,7 @@ def test_a_link_target_on_windows_is_spelled_as_windows_spells_a_path(monkeypatc
 
 
 @POSIX
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_target_elsewhere_is_what_readlink_reads(tmp_path):
     (tmp_path / "link").symlink_to("../a/b")
     assert paths.link_target(tmp_path / "link") == "../a/b"

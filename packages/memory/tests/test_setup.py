@@ -203,6 +203,7 @@ def test_a_yes_changes_only_auto_memory_and_keeps_the_mode(spawned, settings_fil
     assert "key order" in ask.said[0] and "auto memory" in ask.questions[0]
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_settings_file_that_is_a_link_stays_a_link_and_its_target_is_written(
         spawned, settings_file, tmp_path):
     target = tmp_path / "dotfiles" / "claude-settings.json"

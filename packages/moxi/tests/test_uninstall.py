@@ -23,7 +23,7 @@ import moxi.uninstall as uninstall
 from conftest import WINDOWS, drop_modules, is_link, link_dir
 from moxi import _questions, _settle, files, paths, units
 from moxi.units import _backend, _state
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, need_symlinks
 from fake_backend import FakeBackend, FakeSupervisor
 from test_install import CATALOG, Fake, _requirement, moxi_install
 
@@ -704,10 +704,8 @@ def test_purge_removes_a_dir_link_or_junction_store_on_windows(stored, capsys, t
         _winapi.CreateJunction(str(elsewhere), str(index))
         assert os.path.isjunction(index)
     else:
-        try:
-            index.symlink_to(elsewhere, target_is_directory=True)
-        except OSError:
-            pytest.skip("this account can't make symlinks (Developer Mode off, not elevated)")
+        need_symlinks()
+        index.symlink_to(elsewhere, target_is_directory=True)
     code, out, err = moxi_uninstall(capsys, "turns", "--purge")
     assert code == 0, err
     assert not os.path.lexists(index) and (elsewhere / "a").read_text() == "keep me"

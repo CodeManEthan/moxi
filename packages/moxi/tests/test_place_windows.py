@@ -14,6 +14,7 @@ import sys
 import types
 
 import pytest
+from moxi_dev.testing import NO_SYMLINKS
 
 from conftest import link_text
 from moxi import place
@@ -74,8 +75,7 @@ def test_a_held_dir_links_relative_when_symlinks_are_allowed(project):
     root, src = project
     dest = root / ".claude" / "skills" / "tidy"
     if not place._symlink_allowed(str(dest.parent)):
-        pytest.skip("this account can't make symlinks (Developer Mode off, not elevated); "
-                    "the copy fallback row covers it")
+        pytest.skip(NO_SYMLINKS)        # the copy fallback row covers it
     before = place._hash(str(src))
     item = Item(src, "claude", "tidy", dest=dest, held=True, root=root)
     step = one(place.plan("loadout", [item]), "add")
