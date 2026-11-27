@@ -443,7 +443,7 @@ def test_a_loud_row_is_a_plain_warning_with_message_alone_and_posts_nothing(page
     expect(row).to_have_attribute("fact-heavy", "")
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
     expect(row).not_to_have_attribute("note", re.compile(r"Not kept warm"))
-    acts = row.locator('[slot="acts"]')
+    acts = row.locator('[slot~="acts"]')
     expect(acts).to_have_count(1)
     expect(acts).to_have_attribute("data-action", "message")
     expect(row.locator('[data-action="keep-warm"]')).to_have_count(0)
@@ -451,7 +451,7 @@ def test_a_loud_row_is_a_plain_warning_with_message_alone_and_posts_nothing(page
     # A read of `running` again changes nothing, and nothing was posted.
     roster_kit.show_tab(page)
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
-    expect(row.locator('[slot="acts"]')).to_have_count(1)
+    expect(row.locator('[slot~="acts"]')).to_have_count(1)
     assert stub.posts == []
 
 
