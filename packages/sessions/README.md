@@ -31,7 +31,7 @@ task.
 
 ## The records
 
-Every harness's lines and rows map into the same eight kinds of record:
+Every harness's lines and rows map into the same nine kinds of record:
 
 - `request`, one model request: its id, model, provider, token counts (the whole prompt
   in `input_tokens`, with cache reads and cache writes also counted apart), cost where the
@@ -41,6 +41,14 @@ Every harness's lines and rows map into the same eight kinds of record:
 - `marker`, a point in a session such as a compaction, the start or end of a turn, or a
   change of settings;
 - `limits`, a rate-limit reading;
+- `hook`, what a hook gave the agent or refused it, as Claude Code records it: text a
+  hook added (one record per text), a Stop hook's block, a denied permission request, and
+  a tool call a hook refused before it ran (its result, an error opening
+  `<Event>:<Tool> hook error`, stays a `tool_result` too). Each carries the hook `event`,
+  Claude Code's `label` for the run (the event, the event with its matcher such as
+  `PostToolUse:Bash`, or a plugin's label; it does not name the hook), its `outcome`
+  (`added` or `refused`) and its `text`. Codex's and OpenCode's records hold no hook
+  result, so they give none;
 - `malformed`, a line or row that could not be read;
 - `other`, a line or row no other kind maps, with whether the harness's kind is one the
   mapping knows.

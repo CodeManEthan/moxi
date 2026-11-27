@@ -343,6 +343,63 @@ def test_a_value_of_a_type_the_row_does_not_carry_is_named_unknown(roots):
     assert "model" not in request and "model" in request["unknown"]
 
 
+def test_each_window_row_says_who_wrote_it_and_null_for_neither_message_nor_call(roots):
+    t = ClaudeTranscript(roots["claude"])
+    t.user("Do the thing.", origin="human")
+    req = t.request()
+    call = req.tool_use("Read", {"file_path": "/work/project/notes.md"})
+    t.tool_result(call, "the notes")
+    req.text("Done.")
+    t.user("== comms: 1 message ==", origin="plugin", new_prompt=False, isMeta=True)
+    t.user("<task-notification>\n<task-id>a1</task-id>\n</task-notification>",
+           origin="task-notification", new_prompt=False)
+    t.user("no mark on this one", new_prompt=False)
+    t.turn_duration()
+    t.write()
+    rows = window("claude", SESSION)["records"]
+    said = [(r["kind"], r.get("text"), r["writer"]) for r in rows
+            if r["kind"] in ("message", "tool_call")]
+    assert said == [
+        ("message", "Do the thing.", "person"),
+        ("tool_call", None, "model"),
+        ("message", "Done.", "model"),
+        ("message", "== comms: 1 message ==", "hook"),
+        ("message", "<task-notification>\n<task-id>a1</task-id>\n</task-notification>",
+         "task"),
+        ("message", "no mark on this one", "unknown"),
+    ]
+    assert all(r["writer"] is None for r in rows
+               if r["kind"] not in ("message", "tool_call"))
+    assert {r["kind"] for r in rows} >= {"tool_result", "request", "marker"}
+
+
+def test_a_window_sends_hook_records_with_their_event_label_outcome_and_text(roots):
+    t = ClaudeTranscript(roots["claude"])
+    t.hook_added("the roster", event="SessionStart")
+    t.user("Do the thing.", origin="human")
+    t.hook_added("x" * (page.TEXT_MAX + 10))
+    req = t.request()
+    call = req.tool_use("Bash", {"command": "rm -rf build"})
+    t.tool_result(call, "PreToolUse:Bash hook error: Refused before it ran.",
+                  is_error=True)
+    t.hook_blocked("answer your mail first")
+    t.turn_duration()
+    t.write()
+    rows = window("claude", SESSION)["records"]
+    hooks = [r for r in rows if r["kind"] == "hook"]
+    assert [(h["event"], h["label"], h["outcome"], h["writer"]) for h in hooks] == [
+        ("SessionStart", "SessionStart", "added", None),
+        ("UserPromptSubmit", "UserPromptSubmit", "added", None),
+        ("PreToolUse", "PreToolUse:Bash", "refused", None),
+        ("Stop", "Stop", "refused", None)]
+    assert hooks[0]["text"] == "the roster" and hooks[0]["truncated"] is False
+    assert hooks[1]["text_bytes"] == page.TEXT_MAX + 10 and hooks[1]["truncated"] is True
+    assert len(hooks[1]["text"].encode()) == page.TEXT_MAX
+    assert hooks[2]["text"] == "Refused before it ran."
+    assert any(r["kind"] == "tool_result" and r["is_error"] for r in rows)
+    assert hooks[3]["text"] == "answer your mail first"
+
+
 def test_a_codex_window_sends_its_turns_requests_and_limits(roots):
     r = codex_turns(roots["codex"], 1)
     r.write()

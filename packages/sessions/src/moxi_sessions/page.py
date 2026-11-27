@@ -246,10 +246,13 @@ LIMIT_WINDOW = lb.Out("table", items={
     "unknown": _WORDS,
 })
 
-#: One record of a window. Every row has `kind`, `raw_kind`, `at` and `unknown`; the other
-#: keys are those of its kind, and a key the record has no value for is absent.
+#: One record of a window. Every row has `kind`, `raw_kind`, `at`, `writer` and `unknown`;
+#: the other keys are those of its kind, and a key the record has no value for is absent.
 #:
-#: * every kind: `time` (epoch seconds), `turn_id`, `agent_id`.
+#: * every kind: `time` (epoch seconds), `turn_id`, `agent_id`, and `writer`, who the
+#:   harness says wrote a message or a tool call (`moxi_sessions.writer`: `person`,
+#:   `model`, `peer`, `coordinator`, `unknown`, `channel`, `hook`, `task`, `harness` or
+#:   `summary`), null for a record that is neither.
 #: * `message`: `role`, `text` (cut at `TEXT_MAX` bytes), `text_bytes` (the whole text's
 #:   size), `truncated`, `reasoning`, `flags` (the names of the harness's own flags that
 #:   are true, such as `isMeta`), `model`, `synthetic`.
@@ -261,6 +264,11 @@ LIMIT_WINDOW = lb.Out("table", items={
 #: * `request`: `request_id`, `model`, `response_model`, `provider`, `service_tier`, the
 #:   token counts, `cost_usd`, `context_window`, `sidechain`, `synthetic`, `final`.
 #: * `limits`: `limit_id`, `limit_name`, `plan_type`, `windows`.
+#: * `hook` (Claude Code only): `event` (the hook event), `label` (the harness's name for
+#:   the hook run: the event, the event and its matcher such as `PostToolUse:Bash`, or a
+#:   plugin's label; null where it wrote none), `outcome` (`added` or `refused`), `text`
+#:   (what the hook added, or the refusal; cut at `TEXT_MAX` bytes), `text_bytes`,
+#:   `truncated`.
 #: * `malformed`: `why`, `unterminated`.
 #: * `other`: `recognised`.
 RECORD = lb.Out("table", items={
@@ -270,6 +278,7 @@ RECORD = lb.Out("table", items={
     "time": _MAYBE_FLOAT,
     "turn_id": _MAYBE,
     "agent_id": _MAYBE,
+    "writer": _MAYBE,
     # message
     "role": _MAYBE,
     "text": _SAYS,
@@ -312,6 +321,10 @@ RECORD = lb.Out("table", items={
     "limit_name": _MAYBE,
     "plan_type": _MAYBE,
     "windows": lb.Out("list", items=LIMIT_WINDOW),
+    # hook
+    "event": _MAYBE,
+    "label": _MAYBE,
+    "outcome": _TEXT,
     # malformed and other
     "why": _TEXT,
     "unterminated": _BOOL,

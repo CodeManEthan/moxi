@@ -43,7 +43,8 @@ route's own checks (an unknown key, a harness that is not one of the three, an i
 length) are loopback's 400.
 
 **The view rows** follow `moxi_sessions.page.RECORD`. `moxi_sessions.view` makes them, and
-`moxi sessions read` prints from the same rows: each record's fields go out under their own
+`moxi sessions read` prints from the same rows; a window's rows add `writer`
+(`moxi_sessions.writer`): each record's fields go out under their own
 names, typed as the row declares them. A field the harness did not say is left out and
 named in the row's `unknown`, and so is a value of a type the row does not carry, so no
 answer fails its declared shape on what a harness wrote.
@@ -71,6 +72,7 @@ from .shape import CLAUDE, OPENCODE, SHAPE
 from .source import Source
 from .view import (INT as _INT, STRING as _STRING, cut_message, header_row,
                    put as _put, view_row)
+from .writer import writer
 
 #: The interface of projects' read API the fold into projects needs: `for_paths`.
 PROJECTS_INTERFACE = 2
@@ -160,7 +162,7 @@ def window(call: Any) -> dict[str, Any]:
         raise lb.Refused(exc.reason) from None
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
-    rows = [view_row(record) for record in read.records]
+    rows = [_window_row(record) for record in read.records]
     times = [row["time"] for row in rows if isinstance(row.get("time"), (int, float))]
     path = target.source.path if agent is not None else source.path
     return {
@@ -177,6 +179,12 @@ def window(call: Any) -> dict[str, Any]:
         "ended": read.ended,
         "records": rows,
     }
+
+
+def _window_row(record: Any) -> dict[str, Any]:
+    """A record's view row with `writer`, who its harness says wrote it (None for a
+    record that is neither a message nor a tool call)."""
+    return {**view_row(record), "writer": writer(record)}
 
 
 def _route(harness: str, session: str, agent: str | None) -> str:

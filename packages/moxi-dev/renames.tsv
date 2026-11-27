@@ -18661,3 +18661,15 @@ cache	packages/cache/tests/test_browser_others.py	self.answer: dict = {"refused"
 cache	packages/cache/tests/test_browser_others.py	self._fulfill(route, {"state": "up", "detail": None, "refused": None, "sessions": self.states})	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	stub.answer = {"refused": {"code": "unsupported", "problem": "turns can't nudge this session"}}	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	assert any(reads in url for url in check.requests), check.requests	keep	any	any
+sessions	packages/sessions/src/moxi_sessions/claude.py	# | a tool result an error, opening           | the tool_result, and a hook `refused`    |	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/page.py	#:   plugin's label; null where it wrote none), `outcome` (`added` or `refused`), `text`	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/shape.py	REFUSED = "refused"	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/shape.py	the text. `outcome` is `added` or `refused`. `text` is what the hook added, or the	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/view.py	did = "Hook refused" if row.get("outcome") == "refused" else "Hook added"	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	"hook", "Stop", "Stop", "refused", "answer the message before you stop")	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	"hook", "PermissionRequest", None, "refused", "")	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	is_error=True)	keep	is_error	is_error
+sessions	packages/sessions/tests/test_claude_shape.py	"PreToolUse", "PreToolUse:Bash", "refused", "Refused before it ran.")	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	("PreToolUse", "PreToolUse:Bash", "refused", None),	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	("Stop", "Stop", "refused", None)]	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	assert any(r["kind"] == "tool_result" and r["is_error"] for r in rows)	keep	any	any
