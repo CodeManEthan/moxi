@@ -20,8 +20,8 @@ The core's own rows already show every loadout placement that isn't ok. These ad
 - git hook: the link to repo. `off` when the loadout folder is in no git work tree,
   when the folder is in git and repo is absent ("with repo, a commit reinstalls"; this
   one alone needs repo) or when `reinstall_on_commit` is off; `warn` when a piece is
-  unregistered or disabled while the setting is on; else `ok`. A failed reinstall is a record of its own, which the core's
-  rows show.
+  unregistered or disabled while the setting is on; else `ok`. A failed reinstall is a
+  record of its own, which the core's rows show.
 - codex: Codex's agents switch, its desktop import, and hooks waiting for trust (`ok`
   with the detail).
 - module <name>: an adopted module skill whose module is gone (`off`, needing the module
