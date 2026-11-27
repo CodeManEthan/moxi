@@ -628,7 +628,7 @@ RELAUNCH = ("moxi", "launcher", "relaunch", "--self", "--handoff", "<handoff>")
 
 
 def relaunch(p, command, *, cwd=None, roots=None):
-    return allowed("Bash", {"command": command}, cwd or p["CWD"],
+    return allowed("Bash", {"command": _slashed(command, p["T"])}, cwd or p["CWD"],
                    handoff_roots=[p["NOTES"]] if roots is None else roots,
                    work_roots=[p["WORK"]], commands=(RELAUNCH,), home=p["HOME"])
 
@@ -664,12 +664,12 @@ def test_the_handoff_word_refuses_any_other_path(tmp_path, path):
 def test_a_relative_handoff_word_is_read_from_where_cd_moves(tmp_path):
     p = build_tree(tmp_path)
     notes_dir = os.path.dirname(p["REPORT"])
+    relative = os.path.relpath(p["REPORT"], p["REPO"]).replace("\\", "/")
     inside = relaunch(p, f"cd {p['REPO']} && moxi launcher relaunch --self --handoff "
-                         f"{os.path.relpath(p['REPORT'], p['REPO'])}")
+                         f"{relative}")
     assert inside == (True, "")
     # From the cwd the same relative path leads elsewhere.
-    ok, _reason = relaunch(p, "moxi launcher relaunch --self --handoff "
-                              f"{os.path.relpath(p['REPORT'], p['REPO'])}")
+    ok, _reason = relaunch(p, f"moxi launcher relaunch --self --handoff {relative}")
     assert not ok
     assert relaunch(p, "moxi launcher relaunch --self --handoff build-report.md",
                     cwd=notes_dir) == (True, "")

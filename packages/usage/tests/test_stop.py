@@ -60,8 +60,18 @@ def skill(base, name, *, context=None, command=False):
 
 
 def stamps(where, mark="2.5x"):
+    """The launch's stamps and its home; USERPROFILE too, the home Windows reads."""
     return {"MOXI_USAGE_STOP_AT": mark, "MOXI_USAGE_STOP_HANDOFFS": where.handoffs,
-            "HOME": where.home}
+            "HOME": where.home, "USERPROFILE": where.home}
+
+
+def fill(tool, tool_input, **paths):
+    """`tool_input` with `{name}` filled from `paths`; in a Bash command each path is
+    spelled with `/`, as a Bash command on Windows writes one (the reader refuses a
+    backslash outside quotes; on Linux and macOS this changes nothing)."""
+    if tool == "Bash":
+        paths = {k: v.replace("\\", "/") for k, v in paths.items()}
+    return {k: v.format(**paths) if isinstance(v, str) else v for k, v in tool_input.items()}
 
 
 def call(where, tool="Grep", tool_input=None, *, agent_id=None, env=None,
@@ -158,8 +168,7 @@ def test_with_no_latch_every_call_runs(where, tool, tool_input):
 ])
 def test_latched_only_wrap_up_runs(where, tool, tool_input):
     latch()
-    filled = {k: v.format(handoffs=where.handoffs) if isinstance(v, str) else v
-              for k, v in tool_input.items()}
+    filled = fill(tool, tool_input, handoffs=where.handoffs)
     assert stop.decide(call(where, tool, filled)) is None
 
 
@@ -186,8 +195,7 @@ def test_latched_only_wrap_up_runs(where, tool, tool_input):
 ])
 def test_latched_everything_else_is_refused_with_the_stop_text(where, tool, tool_input, why):
     latch()
-    filled = {k: v.format(handoffs=where.handoffs, work=where.work) if isinstance(v, str)
-              else v for k, v in tool_input.items()}
+    filled = fill(tool, tool_input, handoffs=where.handoffs, work=where.work)
     reason = stop.decide(call(where, tool, filled))
     assert reason == (f"This session is past its stop mark (2.5x). Only wrap-up works now: "
                       f"commit your work with git, write your handoff in {where.handoffs}, "
@@ -352,7 +360,7 @@ def test_a_subagents_calls_are_not_the_stops(where):
 
 def test_a_launch_that_stamped_no_handoffs_may_write_no_notes(where):
     latch()
-    env = {"MOXI_USAGE_STOP_AT": "2.5x", "HOME": where.home}
+    env = {"MOXI_USAGE_STOP_AT": "2.5x", "HOME": where.home, "USERPROFILE": where.home}
     reason = stop.decide(call(where, "Write", {"file_path": f"{where.handoffs}/h.md",
                                                "content": "x"}, env=env))
     assert reason.startswith("This session is past its stop mark (2.5x)")

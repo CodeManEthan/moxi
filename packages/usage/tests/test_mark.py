@@ -765,7 +765,8 @@ def test_the_stop_fires_once_with_the_stop_text_and_writes_the_latch():
     doc = json.loads(path.read_text())
     assert (doc["mark"], doc["tokens"], doc["threshold"], doc["model"]) == (
         "2.5x", limit, limit, MODEL)
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    if os.name == "posix":  # Windows keeps no mode bits
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
     s.context(limit + 5_000)
     assert mark.on_tool(s.event(env=STOP)) is None
 
