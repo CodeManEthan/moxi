@@ -8,8 +8,9 @@ committed, the items in it that no section lists, and whether a commit installs 
   index, and with the `ignores.Git` bounds the caller gives it. Raises `ignores.GitError`
   when git fails or doesn't answer.
 - `unlisted(found)`: each `skills/<name>/` holding `SKILL.md` and each `agents/<name>.md`
-  or Codex `agents/<name>.toml` (one entry for a name in both forms) in the folder that no section of the manifest lists (where it can be written or not),
-  by kind and name, skills first.
+  or Codex `agents/<name>.toml` (one entry for a name in both forms) in the folder that
+  no section of the manifest lists (where it can be written or not), by kind and name,
+  skills first.
   A name the manifest couldn't take is left out, since `add` would refuse it.
 - `reinstalls(loadout_dir, ...)`: whether repo's git hook pieces install the folder again
   on a commit: the doctor's row for the link (`repo_link.state`) reads `ok`.

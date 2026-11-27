@@ -18,11 +18,13 @@ Rule: loadout always plans the whole manifest; what it applies may be less.
 
 Sources: an item's own `source` key wins; else `<folder>/skills/<n>/`, or
 `<folder>/agents/<n>.md` or `<folder>/agents/<n>.toml`; else, in a project section, the
-project's own copy in Claude's project folder for the kind (held: placed from where it is,
-and nothing is placed onto it). A copy loadout placed there itself (under a copy form) is
-not the project's own. An item found both in the folder and held, or an agent found in
-both forms, is a clash, not an order. A missing or symlinked source, a frontmatter (or
-`.toml`) `name` that differs, or a clash is `bad-source`.
+project's own copy in Claude's project folder for the kind, or for an agent its own
+`<n>.toml` in Codex's project folder (held: placed from where it is, and nothing is
+placed onto it). A copy loadout placed there itself (under a copy form) is not the
+project's own. An item found both in the folder and held, or an agent found in both
+forms (in the folder, or the project's own), is a clash, not an order. A missing or
+symlinked source, a frontmatter (or `.toml`) `name` that differs, or a clash is
+`bad-source`.
 
 Targets: user scope takes the harness row's folder for the kind; project scope takes
 `<root>/<project_folders[harness][kind]>/<name>`. A Markdown agent file goes to Claude (and
@@ -30,7 +32,11 @@ to a harness row the core's table adds) as it is and to Codex and OpenCode as a 
 file (`moxi_loadout.convert`) under `STATE/loadout/generated/<harness>/` (a project's under
 a folder named for its root). A Codex `.toml` agent goes to Codex as it is, and to no
 other harness: for each other one its want reads `off`, saying that harness doesn't read
-a `.toml` agent, so a placement of the item made there before is removed.
+a `.toml` agent, so a placement of the item made there before is removed. When the
+manifest gives it extra Codex keys (`[agent.<n>.codex]`), Codex gets a generated copy
+with those keys laid over the file's top-level keys (`convert.codex_overlay`); the
+source is never written. A project's own `.toml` agent is read where it is, so its
+extra keys are not used, and a note says so.
 
 A module skill, `<module>/<skill>` in `[user] skills`, is planned with the rest. When
 nobody has placed it, install places it as the module and takes it over
@@ -442,11 +448,19 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
                            f"{convert.TOML_SUFFIX} agent")
             return want
         filename = name + convert.TOML_SUFFIX
-        if plan.manifest.item("agent", name).get(harness):
+        extra = plan.manifest.item("agent", name).get(harness)
+        if extra and held:
             want.notes = (f"{harness} agent {name}: its [agent.{name}.{harness}] keys are "
-                          f"not used; {source.name} is placed as it is",)
+                          f"not used; the project's own {source} is read where it is",)
+        elif extra:
+            try:
+                text = convert.codex_overlay(source.read_bytes(), extra)
+            except (OSError, convert.FrontmatterError) as exc:
+                return _carry(plan, want, "bad-source", f"{source} {_why(exc)}", ERROR,
+                              filename=filename, root=root, machine=machine)
+            source = _generated(plan, want, root, name, source, text)
     elif kind == "agent" and harness in convert.SUFFIX:
-        source, filename = _generate(plan, want, section, root, name, source, fields, body)
+        source, filename = _generate(plan, want, root, name, source, fields, body)
         held = False
     dest = None
     if root is not None:
@@ -522,21 +536,19 @@ def _source(plan: Plan, machine, section: Section, root, kind, name):
             if len(found) > 1:
                 raise _BadSource(f"clash: {found[0]} and {found[1]}")
             mine = found[0] if found else mine
-        theirs = None
-        if root is not None:
-            claude = machine.project_dirs.get("claude", {}).get(_KIND_DIRS[kind])
-            if claude is not None:
-                theirs = Path(root) / claude / filename
-        theirs_real = theirs is not None and theirs.exists() and not theirs.is_symlink() \
-            and not _copied_by_loadout(plan, theirs)
-        if os.path.lexists(mine) and theirs_real:
-            raise _BadSource(f"clash: {mine} and the project's own {theirs}")
+        theirs = _theirs(machine, root, kind, name)
+        real = [t for t in theirs
+                if t.exists() and not t.is_symlink() and not _copied_by_loadout(plan, t)]
+        if os.path.lexists(mine) and real:
+            raise _BadSource(f"clash: {mine} and the project's own {real[0]}")
+        if len(real) > 1:
+            raise _BadSource(f"clash: the project's own {real[0]} and {real[1]}")
         if os.path.lexists(mine):
             source = mine
-        elif theirs_real:
-            source, held = theirs, True
+        elif real:
+            source, held = real[0], True
         else:
-            where = f" or at {theirs}" if theirs is not None else ""
+            where = "".join(f" or at {t}" for t in theirs)
             raise _BadSource(f"no source at {mine}{where}")
     if os.path.islink(source):
         raise _BadSource(f"{source} is a symlink")
@@ -553,6 +565,22 @@ def _source(plan: Plan, machine, section: Section, root, kind, name):
     if fields.get("name") != name:
         raise _BadSource(f"{md}: its name {fields.get('name')!r} is not {name!r}")
     return Path(source), held, fields, body
+
+
+def _theirs(machine, root, kind, name) -> list[Path]:
+    """Where a project's own copy of item `name` would be: in Claude's project folder for
+    the kind, and for an agent also its `.toml` form in Codex's. Empty outside a project."""
+    if root is None:
+        return []
+    forms = [("claude", convert.SOURCE_SUFFIX if kind == "agent" else "")]
+    if kind == "agent":
+        forms.append((convert.TOML_HARNESS, convert.TOML_SUFFIX))
+    out = []
+    for harness, suffix in forms:
+        project_dir = machine.project_dirs.get(harness, {}).get(_KIND_DIRS[kind])
+        if project_dir is not None:
+            out.append(Path(root) / project_dir / (name + suffix))
+    return out
 
 
 def _copied_by_loadout(plan: Plan, path: Path) -> bool:
@@ -582,20 +610,29 @@ def _why(exc) -> str:
     return str(exc)
 
 
-def _generate(plan: Plan, want: Want, section: Section, root, name, source, fields, body):
-    """The generated file of agent `name` for `want.harness`, recorded on `want`: its
-    path, bytes and present state. Returns the path and the placed file name."""
+def _generate(plan: Plan, want: Want, root, name, source, fields, body):
+    """The generated file of Markdown agent `name` for `want.harness` (`_generated`).
+    Returns its path and the placed file name."""
+    harness = want.harness
+    extra = plan.manifest.item("agent", name).get(harness)
+    text, lost = convert.CONVERTERS[harness](name, fields, body, extra)
+    path = _generated(plan, want, root, name, source, text)
+    if lost:
+        want.notes = (f"{harness} agent {name}: " + "; ".join(lost),)
+    return path, path.name
+
+
+def _generated(plan: Plan, want: Want, root, name, source, text: str) -> Path:
+    """Agent `name`'s generated file for `want.harness`, holding `text` under a header
+    naming `source`, recorded on `want`: its path, bytes and present state."""
     from moxi_loadout import stores
 
     harness = want.harness
-    suffix = convert.SUFFIX[harness]
     generated_dir = stores.generated_dir() / harness
     if root is not None:
         digest = hashlib.sha256(os.fspath(root).encode("utf-8", "surrogatepass"))
         generated_dir = generated_dir / f"project-{digest.hexdigest()[:16]}"
-    path = generated_dir / (name + suffix)
-    extra = plan.manifest.item("agent", name).get(harness)
-    text, lost = convert.CONVERTERS[harness](name, fields, body, extra)
+    path = generated_dir / (name + convert.SUFFIX[harness])
     data = convert.with_header(os.fspath(source), text)
     try:
         now = path.read_bytes()
@@ -605,9 +642,7 @@ def _generate(plan: Plan, want: Want, section: Section, root, name, source, fiel
         now = b""   # unreadable: not a file loadout can show it wrote
     current = None if now is None else ("same" if now == data else convert.state_of(now))
     want.generated = (path, data, current)
-    if lost:
-        want.notes = (f"{harness} agent {name}: " + "; ".join(lost),)
-    return path, name + suffix
+    return path
 
 
 def _filename(kind: str, name: str, harness: str) -> str:

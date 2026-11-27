@@ -9,7 +9,16 @@
   Markdown form of the agent placed there before is removed. An agent found in both
   forms, a `.toml` file that isn't TOML, or one whose `name` isn't the item's is
   `bad-source`. `moxi loadout list` names the `.toml` source, and the page's Not listed
-  shows a `.toml` agent no section lists.
+  shows a `.toml` agent no section lists, and its empty-state hint names
+  `agents/<name>.toml`.
+- An item's `[agent.<name>.codex]` keys apply to a `.toml` agent too: Codex gets a
+  generated copy of the file with those keys laid over its top-level keys (a key the file
+  has is replaced whole, comments and order kept), and the source file is never written.
+- In a project section, a project's own `.codex/agents/<name>.toml` is found as the
+  agent's source and read where it is, as a project's own Markdown agent in
+  `.claude/agents` is; no other harness gets it, and its `[agent.<name>.codex]` keys
+  aren't used, with a note. A project holding its own agent in both forms reads
+  `bad-source` (clash).
 - `moxi loadout take` takes a `.toml` agent from a Codex agents folder, copying it to
   `agents/<name>.toml`; it refuses one in another harness's agents folder, and a name
   the folder holds in either form.

@@ -18,10 +18,11 @@ folder it is in. Reads only.
 
 **Taking one** (`take`): the stray is copied into the loadout folder as a source of its
 kind under its name (a skill's folder as `skills/<name>/`, an agent's file as
-`agents/<name>.md`, or a Codex agent's as `agents/<name>.toml`), listed in the section's list (the stray's own section unless one is
-named), and installed with that path named for `--replace`, so loadout's placement
-stands where the stray stood and the stray's bytes are kept under the core's
-`displaced/` folder first, as every loadout write over bytes it didn't write is. It
+`agents/<name>.md`, or a Codex agent's as `agents/<name>.toml`), listed in the section's
+list (the stray's own section unless one is named), and installed with that path named
+for `--replace`, so loadout's placement stands where the stray stood and the stray's
+bytes are kept under the core's `displaced/` folder first, as every loadout write over
+bytes it didn't write is. It
 refuses a path that is no stray, a name the folder (in either agent form) or the section
 already holds, a skill that isn't a folder holding `SKILL.md`, an agent file that is
 neither `.md` nor `.toml`, and a `.toml` one outside Codex's agents folders: only Codex
@@ -286,5 +287,5 @@ def _remove(path: Path) -> None:
             pass
 
 
-__all__ = ["KIND_DIRS", "AGENT_SUFFIXES", "TOML_HARNESS", "Stray", "Refused", "place_dirs", "find", "stray_at",
-           "source_name", "copy_in", "take", "move_aside"]
+__all__ = ["KIND_DIRS", "AGENT_SUFFIXES", "TOML_HARNESS", "Stray", "Refused", "place_dirs",
+           "find", "stray_at", "source_name", "copy_in", "take", "move_aside"]

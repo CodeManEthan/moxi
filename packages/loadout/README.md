@@ -18,10 +18,14 @@ and `moxi loadout status` says what has drifted.
    agent files go to each harness; a project's own copies are placed from where they
    are; Codex and OpenCode agent files are generated from the Markdown one, and a hand
    edit to a generated file is kept and reported. An agent can instead be a Codex agent's
-   own file, `agents/<name>.toml`: Codex gets it as it is, and no other harness gets it,
-   since none of them reads a `.toml` agent; its row for each other harness reads `off`
-   and says so. An agent in both forms is `bad-source`. An item it can't resolve this run
-   keeps its placements; only an item you drop or disable is removed.
+   own file, `agents/<name>.toml`, or a project's own `.codex/agents/<name>.toml`: Codex
+   gets it as it is, and no other harness gets it, since none of them reads a `.toml`
+   agent; its row for each other harness reads `off` and says so. An item's
+   `[agent.<name>.codex]` keys are laid over the file's top-level keys in a generated
+   copy, which is what Codex gets; your file is never changed. A project's own file is
+   read where it is, so those keys aren't used there, and a note says so. An agent in
+   both forms is `bad-source`. An item it can't resolve this run keeps its placements;
+   only an item you drop or disable is removed.
 4. It writes hooks, permission rules and MCP servers into each harness's own files,
    from the user section only (a project section that lists one is refused with a line):
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's

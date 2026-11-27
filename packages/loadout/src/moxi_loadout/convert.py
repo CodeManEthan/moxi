@@ -8,7 +8,9 @@ tools", say), shown as notes.
 An agent's source is either form loadout's folder holds (`SOURCE_FORMS`): the Markdown
 file, or a Codex agent's own `.toml` file. A `.toml` source is Codex's alone: it is
 placed for Codex as it is, never converted, and no other harness gets it, since none
-reads a `.toml` agent. `read_codex` reads one.
+reads a `.toml` agent. `read_codex` reads one. When the manifest gives the agent extra
+Codex keys, `codex_overlay` lays them over the file's own top-level keys, and the result
+is a generated file like any other.
 
 A generated file carries a header naming its source and the SHA-256 of the rest of the
 file. Rule: a generated file is rewritten only while its header's hash still matches its
@@ -87,6 +89,37 @@ def read_codex(path: str | os.PathLike) -> dict:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise FrontmatterError(f"isn't TOML ({_first_line(exc)})") from None
+
+
+def codex_overlay(data: bytes, extra: Mapping) -> str:
+    """A Codex `.toml` agent file's bytes `data` with the manifest's extra Codex keys
+    `extra` laid over its top-level keys: a key the file has is replaced whole, a new one
+    is added, and every other line (comments and order included) stays. The edit goes
+    through the core's one TOML editor (`moxi.files.edit_toml`) on a copy in a temporary
+    folder; the source file is never written. Raises `FrontmatterError` when the result
+    doesn't read as the file's keys with `extra` over them."""
+    import tempfile
+    import tomllib
+    from collections.abc import Mapping as Table
+
+    from moxi.files import atomic_write, edit_toml
+
+    with tempfile.TemporaryDirectory(prefix="moxi-loadout-") as folder:
+        path = Path(folder) / "agent.toml"
+        atomic_write(path, data)
+        try:
+            with edit_toml(path) as doc:
+                for key, value in extra.items():
+                    if isinstance(doc.get(key), Table):
+                        del doc[key]   # a table, set again whole rather than merged
+                    doc[key] = value
+        except ValueError as exc:
+            raise FrontmatterError(f"isn't TOML ({_first_line(exc)})") from None
+        text = path.read_bytes().decode("utf-8")
+    want = {**tomllib.loads(data.decode("utf-8")), **extra}
+    if tomllib.loads(text) != want:
+        raise FrontmatterError("its extra Codex keys can't be laid over it")
+    return text
 
 
 # -- the converters ------------------------------------------------------------------------
@@ -218,5 +251,5 @@ def _first_line(exc) -> str:
 
 
 __all__ = ["SUFFIX", "SOURCE_SUFFIX", "TOML_HARNESS", "TOML_SUFFIX", "SOURCE_FORMS",
-           "CONVERTERS", "FrontmatterError", "read", "is_toml", "read_codex", "codex",
-           "opencode", "with_header", "state", "state_of"]
+           "CONVERTERS", "FrontmatterError", "read", "is_toml", "read_codex", "codex_overlay",
+           "codex", "opencode", "with_header", "state", "state_of"]
