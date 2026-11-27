@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi loadout status --json` gives the skills Codex brings itself as `codex_skills`:
+  each folder holding a `SKILL.md` under `skills/.system` in Codex's home
+  (`$CODEX_HOME`, else `.codex` in the home folder, on every system), with `name`,
+  `path` and `description` (null when its `SKILL.md` gives none that reads). A folder
+  that is absent, empty or laid out another way gives none, and an entry that isn't a
+  folder holding `SKILL.md` is left out. The text and the exit code don't change, and a
+  status scoped to a project section or to one item gives none. `/api/status` and
+  `/api/view` give them too; a path is marked `path` and a description `redact`.
 - `moxi loadout status` lists, after its rows and under `not loadout's:`, each entry of
   a harness's skills or agents folder that no placement holds (not loadout's, not any
   module's, not tracked by git, not a dotted name), as information that changes no exit
