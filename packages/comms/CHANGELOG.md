@@ -8,7 +8,11 @@
   `--session` it is this process's own session; `--session ID` finds the session whose
   claim file records that launch or harness session id. A gone adapter or a stopped
   daemon reads unknown where it matters, and the verb still exits 0; it exits 3 when no
-  adapter is known for the session.
+  adapter is known for the session, an empty `--session` included. Only an adapter with
+  no `mail` method reads as older than this comms; one whose `mail` answer fails says so,
+  and one gone after `state` reads gone. `--json` carries `mail_known` and
+  `adapter_note`, so an unknown reads apart from an empty value. `claimhold.call` raises
+  `MethodUnknown`, a `ClaimUnreachable`, for a method the socket doesn't have.
 - A session's claim socket answers a new op, `mail`, to any local caller: the replies
   the session owes (each message id, its author, when it was delivered and why it owes:
   the operator's, a director's or a peer's ask) and the last refusal the daemon gave its

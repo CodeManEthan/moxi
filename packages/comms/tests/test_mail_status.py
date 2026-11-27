@@ -95,19 +95,84 @@ def test_a_bound_claude_session_shows_its_queue_debt_and_last_refusal(rig):
     assert data["owed"][0]["why"] == "operator"
     assert data["last_refusal"]["words"] == refusal["words"]
     assert data["adapter_gone"] is False and data["daemon_running"] is True
+    assert data["mail_known"] is True and data["adapter_note"] is None
 
 
-def test_a_binding_with_no_ledger_shows_owed_not_tracked(rig):
-    server = ClaimServer("keeper", "proj-a", kind="codex", arm=True,
+def test_a_modules_binding_with_no_ledger_shows_owed_not_tracked(rig):
+    server = ClaimServer("keeper", "proj-a", kind="speech", arm=True,
                          daemon_socket=daemon_socket()).start()
     try:
         code, out = status(rig, socket=server.socket_path)
+        assert code == moxi_exit.OK
+        assert out.splitlines() == ["keeper@proj-a (bound)", "queued: none",
+                                    "owed replies: not tracked for speech",
+                                    "last refusal: none"]
+        code, out = status(rig, "--json", socket=server.socket_path)
+        data = json.loads(out)
+        assert data["owed"] is None and data["mail_known"] is True
+        assert data["adapter_note"] is None
     finally:
         server.stop()
+
+
+def _answering_mail(server, mail):
+    """Make `server`'s claim socket answer `mail` by `mail()`, and every other method as
+    it does."""
+    dispatch = server.holder.dispatch
+
+    def answer(method, pid=None):
+        return mail() if method == "mail" else dispatch(method, pid)
+    server.holder.dispatch = answer
+
+
+def test_only_an_adapter_with_no_mail_method_reads_older(rig):
+    from moxi import ipc
+
+    from moxi_comms import wire
+
+    server = ClaimServer("keeper", "proj-a", kind="speech", arm=True,
+                         daemon_socket=daemon_socket()).start()
+
+    def missing():
+        raise ipc.RpcError(wire.METHOD_NOT_FOUND, "method not found: mail")
+    try:
+        _answering_mail(server, missing)
+        code, out = status(rig, socket=server.socket_path)
+        assert code == moxi_exit.OK
+        assert out.splitlines()[2:] == [f"owed replies: {mail_status.NO_MAIL_OP}",
+                                        f"last refusal: {mail_status.NO_MAIL_OP}"]
+        code, out = status(rig, "--json", socket=server.socket_path)
+        data = json.loads(out)
+        assert data["mail_known"] is False and data["adapter_gone"] is False
+        assert data["adapter_note"] == mail_status.NO_MAIL_OP and data["owed"] is None
+
+        # A mail answer that failed is not an older adapter.
+        _answering_mail(server, lambda: {"ok": False, "error": "OSError: disk"})
+        code, out = status(rig, socket=server.socket_path)
+        failed = mail_status.MAIL_FAILED.format("OSError: disk")
+        assert out.splitlines()[2:] == [f"owed replies: {failed}",
+                                        f"last refusal: {failed}"]
+        data = json.loads(status(rig, "--json", socket=server.socket_path)[1])
+        assert data["mail_known"] is False and data["adapter_note"] == failed
+    finally:
+        server.stop()
+
+
+def test_an_adapter_gone_between_state_and_mail_reads_gone(rig, monkeypatch):
+    shim = rig.shim(name="planner", scope="proj-a")
+    shim.claims.listen()
+    call = mail_status.claimhold.call
+
+    def gone_at_mail(path, method, timeout=15.0):
+        if method == "mail":
+            raise mail_status.claimhold.ClaimUnreachable("nothing answers")
+        return call(path, method, timeout)
+    monkeypatch.setattr(mail_status.claimhold, "call", gone_at_mail)
+    code, out = status(rig, "--json", socket=shim.claims.socket_path)
     assert code == moxi_exit.OK
-    assert out.splitlines() == ["keeper@proj-a (bound)", "queued: none",
-                                "owed replies: not tracked for Codex",
-                                "last refusal: none"]
+    data = json.loads(out)
+    assert data["adapter_gone"] is True and data["mail_known"] is False
+    assert data["adapter_note"] == mail_status.ADAPTER_GONE
 
 
 def test_a_gone_adapter_shows_its_queue_and_two_unknowns(rig):
@@ -152,6 +217,16 @@ def test_session_finds_another_sessions_adapter_by_its_claim_file(rig):
     assert code == moxi_exit.OK, out
     assert out.splitlines()[0] == f"{PLANNER} (bound)"
     code, out = status(rig, "--session", "no-such-session")
+    assert code == moxi_exit.REFUSED and out.strip() == mail_status.NO_ADAPTER
+
+
+def test_an_empty_session_is_refused_though_a_holder_runs_no_session(rig):
+    shim = rig.shim(name="planner", scope="proj-a")
+    shim.claims.listen()
+    shim.claims.note_session("")            # the claim file's "runs no session" mark
+    assert any(record.get("running_session") == ""
+               for _key, record in mail_status.claimfile.all_records(None))
+    code, out = status(rig, "--session", "")
     assert code == moxi_exit.REFUSED and out.strip() == mail_status.NO_ADAPTER
 
 

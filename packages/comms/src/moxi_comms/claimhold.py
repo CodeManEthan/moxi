@@ -50,6 +50,11 @@ class ClaimUnreachable(OSError):
     """Nothing answers at a claim socket: its adapter is gone, or never served there."""
 
 
+class MethodUnknown(ClaimUnreachable):
+    """The claim socket answered that it has no such method: its adapter was started by a
+    comms older than the method."""
+
+
 class AdapterMismatch(Exception):
     """The claim socket's adapter doesn't speak this comms' wire: a comms 0.2 adapter
     (its answer isn't JSON-RPC), or one whose wire version this comms doesn't share. Its
@@ -430,9 +435,9 @@ def ipc_lock_path(address: str) -> str:
 def call(path, method: str, timeout: float = 15.0) -> dict:
     """Ask the claim socket at `path` `method`, after a hello: its answer.
 
-    Raises `ClaimUnreachable` when nothing answers there, and `AdapterMismatch` when the
-    adapter there doesn't speak this comms' wire (a comms 0.2 adapter, or another wire
-    version)."""
+    Raises `ClaimUnreachable` when nothing answers there (its `MethodUnknown` when the
+    socket has no such method), and `AdapterMismatch` when the adapter there doesn't
+    speak this comms' wire (a comms 0.2 adapter, or another wire version)."""
     try:
         client = ipc.connect(str(path), timeout_s=timeout)
     except (ipc.IpcError, OSError) as exc:
@@ -445,6 +450,9 @@ def call(path, method: str, timeout: float = 15.0) -> dict:
     except ipc.RpcError as exc:
         if exc.code == wire.VERSION_REFUSED:
             raise AdapterMismatch(_version_text(exc.data)) from None
+        if exc.code == wire.METHOD_NOT_FOUND:
+            raise MethodUnknown(f"the claim socket at {path} has no method {method}: "
+                                f"{exc.message}") from None
         raise ClaimUnreachable(f"the claim socket at {path} refused {method}: "
                                f"{exc.message}") from None
     except (ipc.IpcError, OSError) as exc:
@@ -824,7 +832,7 @@ class ClaimServer:
 
 
 __all__ = ["AdapterMismatch", "CLAIM_OPS", "CLAIM_SOCKET_ENV", "ClaimUnreachable", "END_OPS",
-           "MAIL_OPS", "STAMP_VARS", "claim_overlay", "ClaimHolder", "ClaimServer",
+           "MAIL_OPS", "MethodUnknown", "STAMP_VARS", "claim_overlay", "ClaimHolder", "ClaimServer",
            "NOT_HEADLESS", "NOT_INSIDE",
            "OLD_ADAPTER", "OPS", "STATE_OPS", "call", "checked_socket",
            "dead_adapter_answer", "is_given_refusal", "record_at", "remove_socket",

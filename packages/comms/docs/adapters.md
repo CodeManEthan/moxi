@@ -169,11 +169,15 @@ a harness.
    process's own session, or with `--session ID` for the session whose claim file
    records that launch or harness session id. A gone adapter's two lines read
    `unknown: the adapter is gone`, and a stopped daemon's queue `unknown: the comms
-   daemon is not running`; either way the verb exits 0 once it has shown the session,
-   and 3 when no adapter is known for it. `--json` prints `name`, `state`, `kind`,
-   `queued` (`count`, `oldest`; null while the daemon is down), `owed` (null when the
-   holder keeps no ledger or is gone), `last_refusal` (`words`, `at`, or null),
-   `adapter_gone` and `daemon_running`. Times are epoch seconds.
+   daemon is not running`; an adapter with no `mail` method (one started by an older
+   comms) reads older than this comms, and one whose `mail` answer fails says so.
+   Either way the verb exits 0 once it has shown the session, and 3 when no adapter is
+   known for it (an empty `--session` finds none). `--json` prints `name`, `state`,
+   `kind`, `queued` (`count`, `oldest`; null while the daemon is down), `owed` (null
+   when the holder keeps no ledger or its mail is unknown), `last_refusal` (`words`,
+   `at`, or null), `mail_known` (whether `owed` and `last_refusal` came from the
+   adapter), `adapter_note` (why not, or null), `adapter_gone` and `daemon_running`.
+   Times are epoch seconds.
 
 ## The base
 

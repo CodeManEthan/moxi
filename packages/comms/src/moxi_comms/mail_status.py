@@ -10,7 +10,9 @@ What it shows, after the name the session holds and its state (the claim socket'
 the session owes and the last refusal its adapter was given (the claim socket's `mail`).
 A part that is gone reads unknown, and the verb still exits `OK` once it has shown the
 session: the adapter's two lines when its socket doesn't answer, the queue when the daemon
-isn't running.
+isn't running. Only an adapter that has no `mail` method reads as older than this comms;
+one whose `mail` answer fails says so. In `--json`, `mail_known` says whether `owed` and
+`last_refusal` came from the adapter, and `adapter_note` why not when they didn't.
 """
 
 from __future__ import annotations
@@ -31,10 +33,12 @@ NO_ADAPTER = "no comms adapter is known for this session"
 ADAPTER_GONE = "unknown: the adapter is gone"
 #: What the queue line reads when the daemon doesn't answer.
 DAEMON_DOWN = "unknown: the comms daemon is not running"
-#: What the adapter's lines read when it answers `state` but not `mail`: it was started
-#: by a comms older than the op.
+#: What the adapter's lines read when it answers `state` but has no `mail` method: it
+#: was started by a comms older than the op.
 NO_MAIL_OP = ("unknown: this session's adapter is older than this comms; relaunch the "
               "session")
+#: What the adapter's lines read when its `mail` answer is a failure; `{}` is its error.
+MAIL_FAILED = "unknown: the adapter could not read its mail ({})"
 
 #: Each adapter kind's harness, as the owed line names it.
 HARNESSES = {"claude-shim": "Claude", "codex": "Codex", "opencode": "OpenCode"}
@@ -63,7 +67,8 @@ def run(ctx, *, session: str | None = None, as_json: bool = False) -> int:
     if as_json:
         ctx.say(json.dumps({key: report[key] for key in
                             ("name", "state", "kind", "queued", "owed", "last_refusal",
-                             "adapter_gone", "daemon_running")}))
+                             "mail_known", "adapter_note", "adapter_gone",
+                             "daemon_running")}))
     else:
         for line in render(report, now=ctx.clock()):
             ctx.say(line)
@@ -80,6 +85,9 @@ def _find(env, session: str | None):
             return None
         at = claimhold.record_at(path, env)
         return path, (at[1] if at else None)
+    if not session:
+        # An empty id is the claim file's "runs no session" mark, never a session.
+        return None
     matches = [record for _key, record in claimfile.all_records(env)
                if session in (record.get("launch_session"), record.get("running_session"))
                and record.get("socket")]
@@ -94,8 +102,8 @@ def _read(ctx, path, record) -> dict | None:
     """What `run` shows, as data; None when neither the adapter nor its claim file
     says what the session holds."""
     report = {"name": None, "state": None, "kind": None, "queued": None, "owed": None,
-              "last_refusal": None, "adapter_gone": False, "daemon_running": False,
-              "adapter_note": None, "queued_note": None}
+              "last_refusal": None, "mail_known": False, "adapter_gone": False,
+              "daemon_running": False, "adapter_note": None, "queued_note": None}
     try:
         state = claimhold.call(path, "state", timeout=_timeout(ctx))
     except claimhold.AdapterMismatch as exc:
@@ -117,13 +125,21 @@ def _read(ctx, path, record) -> dict | None:
     if report["adapter_note"] is None:
         try:
             mail = claimhold.call(path, "mail", timeout=_timeout(ctx))
-        except (claimhold.AdapterMismatch, claimhold.ClaimUnreachable):
-            mail = None
-        if mail is None or not mail.get("ok"):
+        except claimhold.MethodUnknown:
             report["adapter_note"] = NO_MAIL_OP
+        except claimhold.AdapterMismatch as exc:
+            report["adapter_note"] = "unknown: " + str(exc).replace(" Nothing was sent.", "")
+        except claimhold.ClaimUnreachable:
+            # It answered `state` and went away before `mail`.
+            report["adapter_gone"] = True
+            report["adapter_note"] = ADAPTER_GONE
         else:
-            report["owed"] = mail.get("owed")
-            report["last_refusal"] = mail.get("last_refusal")
+            if mail.get("ok"):
+                report["mail_known"] = True
+                report["owed"] = mail.get("owed")
+                report["last_refusal"] = mail.get("last_refusal")
+            else:
+                report["adapter_note"] = MAIL_FAILED.format(mail.get("error") or "no reason")
     _read_queue(ctx, report)
     return report
 
@@ -211,5 +227,5 @@ def when(at, now: float) -> str:
     return f"{stamp}, {waited(now - at)} ago"
 
 
-__all__ = ["ADAPTER_GONE", "DAEMON_DOWN", "HARNESSES", "NO_ADAPTER", "NO_MAIL_OP",
-           "WHY_WORDS", "render", "run", "when"]
+__all__ = ["ADAPTER_GONE", "DAEMON_DOWN", "HARNESSES", "MAIL_FAILED", "NO_ADAPTER",
+           "NO_MAIL_OP", "WHY_WORDS", "render", "run", "when"]
