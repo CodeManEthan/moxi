@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from connector_kit import (API, FIFOS, HOST, call, make_fifo, make_root, stripe, token,
                            write)
+from moxi_dev.testing import need_symlinks
 
 if not HOST.ok:
     pytest.skip(f"the connector module is not installed: {HOST.reason}",
@@ -87,6 +88,7 @@ def test_list_gives_dirs_by_name_then_files_newest_first(root, tools):
     assert logged == {"entries": 5, "hidden": 0, "refusal": None}
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_list_hides_what_a_read_would_refuse_and_counts_it(root, tools, tmp_path):
     write(root, "topics/a.md", "alpha\n")
     for rel in (".git/config", ".env", "x.pem", "credentials", f"n-{token()}.md",
@@ -233,8 +235,10 @@ def test_read_refuses_each_path_the_rules_refuse(root, tools, tmp_path, rel, cod
     write(root, "big.md", b"a" * (3 << 20))
     os.link(root / "linked.md", tmp_path / "second")
     (tmp_path / "out.md").write_text("beta\n")
-    os.symlink(tmp_path / "out.md", root / "away.md")
-    os.symlink(root / ".git", root / "to-dot")
+    if rel in ("away.md", "to-dot/config"):     # the two paths read through a link
+        need_symlinks()
+        os.symlink(tmp_path / "out.md", root / "away.md")
+        os.symlink(root / ".git", root / "to-dot")
     make_fifo(root / "pipe.md")
     result, logged = call(tools["read_note"], {"path": rel})
     assert result.is_error and result.refusal == code

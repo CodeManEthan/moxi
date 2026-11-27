@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
 HERE = Path(__file__).parent
 
@@ -94,10 +95,8 @@ def test_a_home_behind_a_link_into_the_tests_roots_is_in_force(tmp_path):
     real = tmp_path / "real"
     real.mkdir()
     link = tmp_path.parent / f"{tmp_path.name}-link"
-    try:
-        link.symlink_to(real, target_is_directory=True)
-    except OSError:
-        pytest.skip("this system makes no symbolic links for this user")
+    need_symlinks()
+    link.symlink_to(real, target_is_directory=True)
     try:
         env = {"MOXI_ROUNDS_HOME": str(link / "rounds"),
                "MOXI_PROJECTS_HOME": str(real / "projects")}

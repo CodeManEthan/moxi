@@ -165,6 +165,7 @@ def test_a_notes_root_equal_to_the_computed_dir_is_allowed(no_subprocess):
     assert refuse_remove(Project("alpha", alpha, notes_root=computed)) is None
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_notes_root_spelled_through_a_link_to_the_computed_dir_is_allowed(no_subprocess):
     alpha = home() / "code" / "alpha"
     (alpha / ".git").mkdir(parents=True)

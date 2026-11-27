@@ -299,6 +299,7 @@ def test_a_refused_write_leaves_nothing_behind(golden_copy, store_path):
         api.get("first")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_update_changes_named_fields_and_rewrites_the_resolved_root(golden_copy, tmp_path):
     real = tmp_path / "real"
     real.mkdir()

@@ -150,6 +150,7 @@ def test_bytes_outside_the_changes_stay_byte_equal(tmp_path):
 
 # -- Rules L and B -----------------------------------------------------------------------
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_inside_the_root_is_made_relative_and_one_outside_is_listed(tmp_path):
     path = notes({"target/a.md": "a\n"}, commit=False)
     (path / "in.md").symlink_to(str(path / "target" / "a.md"))
@@ -173,6 +174,7 @@ def test_a_link_inside_the_root_is_made_relative_and_one_outside_is_listed(tmp_p
     assert link_target(path / "out.md") == str(home() / "outside.md")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_is_rewritten_through_the_cores_replace(monkeypatch):
     """A rename onto an existing link fails on Windows; the core's replace takes its
     place there and waits out a moment's refusal."""

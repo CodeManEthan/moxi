@@ -450,6 +450,7 @@ def test_a_relative_dir_is_not_judged_for_a_project_the_list_does_not_hold(
     assert settings.check_text(project('dir = "designs"')) is None
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_two_tables_whose_dirs_reach_one_dir_are_refused(tmp_path):
     (tmp_path / "rounds").mkdir()
     (tmp_path / "link").symlink_to(tmp_path / "rounds")

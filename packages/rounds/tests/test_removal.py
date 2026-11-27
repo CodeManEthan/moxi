@@ -103,6 +103,7 @@ def test_a_scratch_dir_goes_whole_through_the_trash(made):
     assert not (removal.paths.cache_dir() / removal.TRASH_DIR / event["build"]).exists()
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlinked_root_is_followed_and_its_proven_dir_goes(repo, tmp_path,
                                                                  write_config):
     real = tmp_path / "real-worktrees"
@@ -164,6 +165,7 @@ def test_a_worktree_dir_the_config_moved_from_is_outside_the_roots(made, write_c
     assert tree.root.is_dir()
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_at_the_place_keeps_what_it_points_at(made, tmp_path):
     _path, _tree, event = made
     scratch = placed(event, "scratch")
@@ -175,6 +177,7 @@ def test_a_link_at_the_place_keeps_what_it_points_at(made, tmp_path):
     assert (elsewhere / places.SCRATCH_MARKER).is_file()
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_to_a_dir_above_the_place_keeps_it(made, tmp_path):
     _path, _tree, event = made
     scratch = placed(event, "scratch")

@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi_dev.testing import toml_string
+from moxi_dev.testing import need_symlinks, toml_string
 from moxi import exit as exits
 from moxi import modules
 
@@ -212,6 +212,7 @@ def linked(add_project, without_notes, tmp_path):
     """Two projects, `proj-a` and `proj-b`, where the notes folder of `proj-b` is a
     link to that of `proj-a`, so both reach one rounds folder. Returns that folder."""
     add_project("proj-a", notes_root=tmp_path / "notes" / "proj-a")
+    need_symlinks()
     (tmp_path / "link").symlink_to(tmp_path / "notes" / "proj-a")
     add_project("proj-b", notes_root=tmp_path / "link")
     return tmp_path / "notes" / "proj-a" / "rounds"

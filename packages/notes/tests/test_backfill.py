@@ -232,6 +232,7 @@ def test_a_types_setting_elsewhere_is_followed(tree):
 
 
 @pytest.mark.skipif(not backfill.O_NOFOLLOW, reason="the OS has no O_NOFOLLOW")
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlink_swapped_in_after_the_lstat_is_not_opened(tree, monkeypatch):
     found = backfill.plan()
     one = root() / "alpha/plans/one.md"

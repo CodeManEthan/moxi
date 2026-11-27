@@ -190,6 +190,7 @@ def test_a_submodule_is_its_own_top():
             assert notes_dir(where).dir == notes() / "code" / "alpha" / "vendor" / "beta"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlinked_repo_spelling_gives_the_repos_own_dir():
     alpha = repo(home() / "code" / "alpha")
     (alpha / "src").mkdir()
@@ -206,6 +207,7 @@ def test_a_git_file_that_leads_nowhere_leaves_its_dir_the_top():
         assert notes_dir(alpha / "src").dir == notes() / "code" / "alpha"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlinked_home_gives_one_answer_for_either_spelling(tmp_path, monkeypatch):
     real_home = tmp_path / "var" / "home" / "sample"
     real_home.mkdir(parents=True)
@@ -223,6 +225,7 @@ def test_a_symlinked_home_gives_one_answer_for_either_spelling(tmp_path, monkeyp
     assert notes_dir(linked_home / "code" / "alpha").dir == real_home / "notes" / "code" / "alpha"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_symlinked_notes_root_is_still_inside(tmp_path):
     vault = tmp_path / "vault"
     vault.mkdir()

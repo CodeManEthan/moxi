@@ -8,6 +8,7 @@ import os
 
 import pytest
 from connector_kit import FIFOS, HOST, make_fifo, make_root, token, write
+from moxi_dev.testing import need_symlinks
 
 if not HOST.ok:
     pytest.skip(f"the connector module is not installed: {HOST.reason}",
@@ -61,6 +62,7 @@ def test_a_plain_note_is_read_and_empty_parts_drop(root):
     assert pathrules.read_judged(judged.resolved, judged.st, cap_bytes=CAP) == b"alpha\n"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_out_of_the_root_is_outside_root(root, tmp_path):
     outside = tmp_path / "elsewhere.md"
     outside.write_text("beta\n")
@@ -70,6 +72,7 @@ def test_a_link_out_of_the_root_is_outside_root(root, tmp_path):
     assert refusal(root, "up/elsewhere.md") == "outside-root"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_in_the_root_to_a_dot_dir_is_blocked_on_its_resolved_spelling(root):
     write(root, ".private/a.md", "alpha\n")
     os.symlink(root / ".private", root / "open")
@@ -78,6 +81,7 @@ def test_a_link_in_the_root_to_a_dot_dir_is_blocked_on_its_resolved_spelling(roo
     assert refusal(root, "plain.md") == "blocked"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_link_inside_the_root_to_a_plain_note_is_followed(root):
     write(root, "real/a.md", "alpha\n")
     os.symlink(root / "real", root / "alias")
@@ -135,6 +139,7 @@ def test_a_file_swapped_between_the_check_and_the_open_is_changed(root):
     assert caught.value.code == "changed"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_file_swapped_for_a_link_between_the_check_and_the_open_is_changed(root, tmp_path):
     write(root, "a.md", "alpha\n")
     judged = pathrules.judge_file(str(root), "a.md", cap_bytes=CAP)
@@ -165,6 +170,7 @@ def test_a_dir_is_judged_by_rules_one_to_three(root, tmp_path):
         with pytest.raises(Refused) as caught:
             pathrules.judge_dir(str(root), rel)
         assert caught.value.code == code, rel
+    need_symlinks()
     os.symlink(tmp_path, root / "up")
     with pytest.raises(Refused) as caught:
         pathrules.judge_dir(str(root), "up")
@@ -176,6 +182,7 @@ def test_no_refusal_text_names_the_path():
         assert "{" not in text.replace("{cap_mib}", "")
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_the_walk_opens_only_files_a_read_would_read(root, tmp_path):
     for rel in ("a.md", "sub/b.md", ".git/config", "sub/.env", "node_modules/x.md",
                 "__pycache__/y.md", "x_history", "credentials", "a.pem", "auth.json",

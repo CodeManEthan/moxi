@@ -89,6 +89,7 @@ def test_no_words_or_more_than_eight_is_refused(root, tool, words):
     assert result.refusal == "bad-words" and logged["refusal"] == "bad-words"
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_the_walk_skips_what_a_read_would_refuse(root, tool, tmp_path):
     for rel in ("a.md", ".git/config", "sub/.env", "node_modules/x.md", "__pycache__/y.md",
                 "x_history", "credentials", "a.pem", "auth.json", "linked.md",

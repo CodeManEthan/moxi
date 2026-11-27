@@ -266,6 +266,7 @@ def test_a_terminal_whose_store_is_elsewhere_refuses_the_add_with_the_store_line
     expect(aside.get_by_label("Folder", exact=True)).to_have_value(where_to)
 
 
+@pytest.mark.usefixtures("needs_symlinks")
 def test_a_shell_with_no_git_refuses_a_create_with_the_lasting_fix(
         ui_shells, ui_shell_options, ui_contexts, tmp_path_factory):
     tools = tmp_path_factory.mktemp("no-git-bin")
