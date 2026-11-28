@@ -15,9 +15,9 @@
   readings.
 * **low** and **high** are the climbs that ran at the lowest and the highest output a
   point, each that one climb's output and dollars a point together. They need two
-  climbs; with one or none they are None, and the reason says how many there were. The
-  typical rate always comes with how many climbs there were, so no reader gets the one
-  rate without knowing whether a range stands beside it.
+  climbs; with one or none they are None, and the reason says how many there were.
+  The answer's `climb_count`, how many climbs there were, lets a caller tell whether a
+  range is available beside the typical rate.
 * **buys** is what the percent left (100 less the newest) buys at the typical, low and
   high rates.
 
