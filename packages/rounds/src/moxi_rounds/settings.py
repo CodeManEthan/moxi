@@ -136,7 +136,7 @@ ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
               "slice_minutes", "sitting_at")
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
-              "keep_branch", "lock_ref", "brief", "disposable", "director",
+              "drift_ignore", "keep_branch", "lock_ref", "brief", "disposable", "director",
               "private_files")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
@@ -175,8 +175,8 @@ DEFAULT_FINISH = ({"do": MERGE},)
 #: project's table leaves it out. No `into` means the branch checked out at the repo's
 #: root, and no `lock_ref` rounds' own name for the lock.
 _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None, "ci": None, "finish": DEFAULT_FINISH,
-                 "shared_paths": (), "keep_branch": False, "lock_ref": None, "brief": (),
-                 "private_files": ()}
+                 "shared_paths": (), "drift_ignore": (), "keep_branch": False, "lock_ref": None,
+                 "brief": (), "private_files": ()}
 
 
 def round_setting(settings, project: str, key: str):
@@ -607,6 +607,28 @@ def _check_strings(file, where, value) -> None:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise ConfigError(file, where, "is not a list of strings",
                           "give each item as a string")
+
+
+def _check_drift_ignore(file, where, value) -> None:
+    """Refuse a `drift_ignore` value that is not a list of path globs relative to the
+    repo's root, written with `/`: an entry that is empty, holds a backslash, starts with
+    `/` or `./`, or has no character besides `/` outside `*`, `?` and bracket
+    expressions, which would match every path."""
+    _check_strings(file, where, value)
+    for entry in value:
+        if not entry:
+            problem = "which is empty"
+        elif "\\" in entry:
+            problem = "which holds a \\"
+        elif entry.startswith(("/", "./")):
+            problem = "which is not relative to the repo's root"
+        elif not _fixed_part(entry.replace("/", "")):
+            problem = "which matches every path, so the drift gate would read none"
+        else:
+            continue
+        raise ConfigError(file, where, f"holds {entry!r}, {problem}",
+                          "write paths relative to the repo's root, with /, such as "
+                          "docs/ledger.tsv or *.tsv")
 
 
 def _check_private_files(file, where, value) -> None:
@@ -1051,7 +1073,8 @@ _ACTION_KEYS = {MERGE: ("do", "id"), PUSH: ("do", "id", "remote"),
 _PROJECT_CHECKS = {
     "into": lambda file, where, value: _check_string(file, where, value, "a branch's name"),
     "land": _check_land, "check": _check_project_check, "ci": _check_ci, "finish": _check_finish,
-    "shared_paths": _check_strings, "keep_branch": _check_bool,
+    "shared_paths": _check_strings, "drift_ignore": _check_drift_ignore,
+    "keep_branch": _check_bool,
     "lock_ref": lambda file, where, value: _check_string(file, where, value, "a git ref"),
     "brief": _check_strings, "private_files": _check_private_files,
     "checklist": _check_checklist, "watched_paths": _check_watched_paths,

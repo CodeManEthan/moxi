@@ -76,5 +76,5 @@ the work.
 If a turn comes before the exit, answer only what can't wait and end the turn again. If a
 note from the launcher says the relaunch did not run, carry on with your work.
 
-After a recycle your identity block's posture reads `relaunched`: read the handoff it
-names before anything else.
+After a recycle the `start posture:` line of your launch identity (under "THIS LAUNCH")
+reads `relaunched`: read the handoff it names before anything else.
