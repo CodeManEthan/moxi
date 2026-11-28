@@ -385,9 +385,10 @@ WINDOW = {
 #: at, `last_at` the time of the newest record of its last turn, each null where it was
 #: not read. `ended` is `{at, status}`, where the harness says the subagent stopped, else
 #: null: for Claude Code the newest task notification naming its starting call, or its
-#: agent id as the task id (null when it says the agent stopped with background work of
-#: its own still running, or its status is `running`), or,
-#: with none, the call's tool result, never a background launch's acknowledgement; for
+#: agent id as the task id, whichever line carries it (null when it says the agent stopped
+#: with background work of its own still running, or its status is `running`, and null
+#: again once a message resumes the agent, until a newer notification), or, with none,
+#: the call's tool result, never a background launch's acknowledgement; for
 #: Codex the parent rollout's newest spawn item naming the child, when it is `completed`
 #: or `interrupted`; OpenCode records no end. Each is read for every subagent, kept per
 #: file, and a spawning transcript that grew is read on from where it was read to.
