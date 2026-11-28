@@ -77,7 +77,8 @@ log = logging.getLogger("comms.ring")
 #: The logger each ring attempt's row goes to: a child of the connector's own logger
 #: (`moxi.log.setup` names a module's logger `moxi.<module>`), so in the connector's
 #: process the row is in the connector's log, through its handler. In any other process,
-#: a `ring_chat` caller's, the row goes where that process's log goes.
+#: a `ring_chat` caller's, `moxi.connector` has no handler unless that process gave it
+#: one, and the INFO row is dropped.
 ROW_LOGGER = "moxi.connector.comms"
 rows = logging.getLogger(ROW_LOGGER)
 
@@ -91,7 +92,8 @@ class Ringing:
     until the clock allows a ring or an open attempt comes of age; `off`, with `why`
     (ringing is off, no address is recorded, or it is stale); or `failed`, with `why`
     (no claude command, a command that couldn't start, a ring refused or of unknown
-    outcome, or an attempt found closed at its check so `claude` never ran)."""
+    outcome, an attempt found closed at its check so `claude` never ran, or comms'
+    config or ring state that couldn't be read or written)."""
 
     state: str
     wait_s: float | None = None
@@ -727,13 +729,29 @@ def ring_chat(*, by: str, what: str, identity: str | None = None, env=None,
     """Ring the connector identity's chat with one line of `by`'s fixed words, `what`:
     the same address, setting, gap and backoff as the link's rings, no message carried.
     Runs `claude` in this process and waits for it. A refusal's reason is redacted
-    through secrets, reached now; without it the reason is left out."""
+    through secrets, reached now; without it the reason is left out. It raises only
+    for a bad `by` or `what` (`ValueError`): comms' config that can't be read, and a
+    ring state that can't be read or written, answer `failed` with why."""
     from . import config as config_mod
 
     if not isinstance(what, str) or len(what) > WHAT_CHARS or envelope.BREAK.search(what):
         raise ValueError(f"what is at most {WHAT_CHARS} characters on one line")
     if not isinstance(by, str) or not by or envelope.BREAK.search(by):
         raise ValueError("by is the calling module's name")
+    try:
+        return _ring_chat(by=by, what=what, identity=identity, env=env, clock=clock,
+                          run=run)
+    except config_mod.ConfigError as exc:
+        return Ringing("failed", why=f"comms' config can't be read: {exc}")
+    except OSError as exc:
+        why = hide_session(f"the ring state couldn't be read or written: {exc}")
+        log.warning("ring_chat by %s: %s", by, why)
+        return Ringing("failed", why=why)
+
+
+def _ring_chat(*, by: str, what: str, identity: str | None, env, clock, run) -> Ringing:
+    from . import config as config_mod
+
     cfg = config_mod.load(dict(env) if env is not None else None).connector
     if not cfg.ring_chat:
         return Ringing("off", why="ringing is off ([connector] ring_chat = false)")

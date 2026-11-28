@@ -995,3 +995,21 @@ def test_a_cancel_while_the_digest_opens_or_the_text_is_built_claims_nothing(r, 
     assert d["seq"] == 0 and d["attempt"] is None and states() == {}
     assert r.run.calls == [] and r.link.settled == []   # left to the binding's close
 
+
+def test_ring_chat_answers_failed_when_the_state_or_the_config_cant_be_read(monkeypatch):
+    from moxi_comms import config as config_mod
+
+    monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
+    record()
+    failing_write(monkeypatch, 1)
+    got = ring.ring_chat(by="memory", what="x", clock=lambda: T0, run=Runner())
+    assert got.state == "failed" and "no space left on device" in got.why
+
+    def bad(env=None):
+        raise config_mod.ConfigError("comms.toml", "connector.ring_chat", "is not a bool",
+                                     "set it to true or false")
+    monkeypatch.setattr(config_mod, "load", bad)
+    got = ring.ring_chat(by="memory", what="x", clock=lambda: T0, run=Runner())
+    assert got.state == "failed" and got.why.startswith("comms' config can't be read")
+    with pytest.raises(ValueError):
+        ring.ring_chat(by="", what="x")

@@ -22,11 +22,14 @@
   `moxi config set comms connector.ring_chat false`.
 - `startup`'s `[comms]` line, that a turn opening with a `[comms]` line was sent by Moxi
   and is never the user's word, shows only while `ring_chat` is on.
-- `ring_chat(*, by, what, identity=None)` and its answer `Ringing` in comms' API
-  (`moxi_comms.api`, interface 3): another module rings the chat with one line of its own
+- `ring_chat(*, by, what, identity=None)`, its answer `Ringing` and `RINGING_STATES` in
+  comms' API (`moxi_comms.api`, interface 3): another module rings the chat with one line of its own
   fixed words, sharing the address, the setting and the once-a-minute limit with the
-  mail's rings. It runs `claude` in the caller's process, writes its attempt's row to
-  that process's log, and importing the API still loads nothing of the connector.
+  mail's rings. It runs `claude` in the caller's process and writes its attempt's row to
+  the connector's log when called in the connector's process (elsewhere the row is
+  dropped unless that process logs `moxi.connector.comms`). It answers `failed` with why
+  when comms' config or the ring state can't be read or written, and raises only for a
+  bad `by` or `what`. Importing the API still loads nothing of the connector.
 - The `connector` extra needs the connector 0.1.2 (`moxi-connector>=0.1.2,<0.2`).
 
 - A delivered message body and a `whois` card now break a line on every character a

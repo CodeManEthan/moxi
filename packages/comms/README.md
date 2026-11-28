@@ -637,8 +637,12 @@ The settings, in `[connector]`:
 Another Moxi module can ring the chat with one line of its own fixed words through
 comms' API, `moxi_comms.api.ring_chat(by=..., what=...)`. It shares the address, the
 setting and the once-a-minute limit with the mail's rings, carries no message, and
-answers `rung`, `too-soon`, `off` or `failed`. Its attempt's row goes to the log of the
-process that called it: the connector's log when that is the connector's process.
+answers `rung`, `too-soon`, `off` or `failed` with why, which covers comms' config or the
+ring state that can't be read or written; it raises only for a bad `by` or `what`. Its
+attempt's row goes to the logger `moxi.connector.comms`: in the connector's process that
+is the connector's log, and in any other process it is dropped unless that process's
+logging takes that logger. The `comms ring` row of `moxi connector status` still counts
+the attempt.
 
 ## Security
 

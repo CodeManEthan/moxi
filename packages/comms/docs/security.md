@@ -196,6 +196,13 @@ from the internet through the connector, behind its sign-in.
   them. It holds no message text and no id, marks nothing read, and passes through
   secrets' chat redaction first, which the `connector` extra brings; while that
   redaction can't run, comms gives no line.
+- With the connector 0.1.2, comms keeps the session id a chat passes to `startup` as that
+  chat's address, and rings it: on a verified agent's mail it runs the machine's
+  `claude -p --cloud` under your claude.ai sign-in, which puts the agents' framed,
+  redacted text into the chat as a turn, one you may not see in the app. `[connector]
+  ring_chat` turns it off and `ring_text` keeps agents' text out of rings. The README's
+  "Rings" says what a ring carries and loads; the connector's `docs/security.md` says
+  what a steered chat can do with the address and what a ring's text can reach.
 
 The connector's own `docs/security.md` covers its sign-in, its tokens and its call log.
 

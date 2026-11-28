@@ -75,12 +75,15 @@ chat with a verified agent's mail (one `claude -p --cloud` run that starts a tur
   backoff with the link's rings, and changes no message's state. It runs `claude` in
   the caller's process and waits for it (about a second, at most 30 s), so a caller runs
   it off its hot path. `identity` is the connector identity whose chat to ring, by
-  default `[connector] identity`. It never imports the connector.
-* `Ringing`, what it answers: `state` is `rung`; `too-soon`, with `wait_s`, the seconds
-  until the gap or the backoff allows a ring or an open ring comes of age; `off`, with
-  `why` (ringing is off, or no address is recorded, or it is stale); or `failed`, with
-  `why` (no `claude` command, one that couldn't start, or a ring refused or of unknown
-  outcome, its reason redacted, or left out while secrets can't redact it).
+  default `[connector] identity`. It never imports the connector, and raises only for
+  a bad `by` or `what`.
+* `Ringing`, what it answers: `state` (one of `RINGING_STATES`) is `rung`; `too-soon`,
+  with `wait_s`, the seconds until the gap or the backoff allows a ring or an open ring
+  comes of age; `off`, with `why` (ringing is off, or no address is recorded, or it is
+  stale); or `failed`, with `why` (no `claude` command, one that couldn't start, a ring
+  refused or of unknown outcome, its reason redacted, or left out while secrets can't
+  redact it; a ring found closed just before `claude` would run, so it never ran; or
+  comms' config or the ring state that couldn't be read or written).
 
 **The other surfaces.**
 
@@ -158,7 +161,7 @@ from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_E
                          POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
-from ..ring import Ringing
+from ..ring import RINGING_STATES, Ringing
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
@@ -932,6 +935,7 @@ __all__ = [
     "INTERFACE", "send", "send_as", "send_under", "check", "delete", "DeleteResult", "Sender", "SendResult",
     "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
     "SCOPED_REASONS", "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+    "RINGING_STATES",
     "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",
