@@ -9,9 +9,10 @@
 // Placed with `to` alone, it keeps its own box written to `to`: it checks how a message
 // would go when it is connected and when its posture or `Deliver` changes, sends once, and
 // after Send's answer reads `to`'s queue (`/api/queue`) once, so a held message's receipt
-// says how many now wait. With `session`, the session id that holds `to`, and turns
-// installed, each check reads turns' `/api/sessions` too, so the line says when that
-// session is working. A host that keeps the box itself (the Comms page) sets `box`, `view`
+// says how many now wait. It offers no `Take back`, so its receipt doesn't say a message can
+// be taken back; the Comms page, which offers it on the queue, says so. With `session`, the
+// session id that holds `to`, and turns installed, each check reads turns' `/api/sessions`
+// too, so the line says when that session is working. A host that keeps the box itself (the Comms page) sets `box`, `view`
 // and `queue` together instead, and the element draws them and reads nothing.
 //
 // It is desk only: through the phone's gateway it draws nothing, since comms' acts are not
@@ -152,6 +153,7 @@ export class CommsSend extends LitElement {
         onActed: (act) => { if (act === "send") void this.#readQueue(box); },
         now: () => Date.now() / 1000,
         hasCache: installed("cache"),
+        offersTakeBack: false,
       });
       this.#own = box;
       void box.check();

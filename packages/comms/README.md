@@ -490,7 +490,8 @@ when the read fails; the next good read puts the words back.
 **On other pages.** Any page in the shell can place comms' `send` block with `to`, an
 address: the page's send box for that one address, with `Reply wanted`, `Deliver` with
 cache, the check before `Send`, its refusal words and the receipt; the Comms page draws
-its own box with the same block. With `session`, the session id that holds the address,
+its own box with the same block. `Take back` stays on the Comms page, so the block's
+receipt doesn't offer it. With `session`, the session id that holds the address,
 and turns installed, its check says when that session is working. It is desk only: on
 the phone it shows nothing. Two reads serve a page about one session.
 `/api/name-of?session=` gives the names comms bound to a session id, one per span of time

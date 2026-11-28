@@ -1085,6 +1085,7 @@ export class CommsPage extends LitElement {
           },
           onChange: () => this.requestUpdate(),
           onActed: () => this.#acted(box), now: () => this.#feed?.now() ?? Date.now() / 1000, hasCache: installed("cache"),
+          offersTakeBack: true,
         });
         this.#box = box;
         void box.check();
