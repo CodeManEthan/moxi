@@ -121,7 +121,8 @@ def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = 
         "outcome": "forked" if result.exit_code == codes.OK else "failed",
         "state": result.state, "reason": result.reason, "request_id": result.request_id,
         "session_id": result.session_id, "fork_of": parent, "target": result.target,
-        "slot": result.slot, "duplicate": result.duplicate})
+        "slot": result.slot, "slot_made": bool(getattr(result, "slot_made", False)),
+        "duplicate": result.duplicate})
 
 
 def start(session_id: str, *, target: str = "terminal",

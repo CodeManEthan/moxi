@@ -49,6 +49,7 @@ EVERY_NEW_NAME = {
     "CONFIG_CHECK": "'moxi_alpha.settings:check'",
     "CONFIG_TABLES": "{'defaults': 'moxi_alpha.tables:DEFAULTS'}",
     "QUESTIONS": "{'relay.enabled': 'Run the relay?', 'rows.backup': 'Back up rows?'}",
+    "QUESTIONS_YES": "('relay.enabled',)",
 }
 
 
@@ -67,7 +68,7 @@ def test_known_holds_every_name_once_in_order():
     assert list(modules.KNOWN)[:11] == [
         "ANNOUNCES", "INTERFACES", "API", "CLI", "SUMMARY", "OPTIONAL", "GATED",
         "INTERNAL_ENV", "SETTINGS", "SETUP", "SEGMENT"]
-    assert len(modules.KNOWN) == 27
+    assert len(modules.KNOWN) == 28
     assert isinstance(modules.KNOWN, MappingProxyType)
     found_fields = set(modules.Found._fields)
     for name in modules.KNOWN:
@@ -84,7 +85,7 @@ def test_today_s_ten_names_load_with_every_new_field_empty(site):
         assert dict(getattr(found, attr)) == {}, attr
     for attr in ("units_from", "doctor", "skills", "page", "teardown", "config_check"):
         assert getattr(found, attr) is None, attr
-    assert found.reserved_names == ()
+    assert found.reserved_names == () and found.questions_yes == ()
 
 
 def test_a_name_this_moxi_does_not_know_is_ignored(site):
@@ -123,6 +124,7 @@ def test_a_module_with_every_new_name_loads(site):
     assert found.teardown == "moxi_alpha.setup:teardown"
     assert set(found.session_env) == {"MOXI_ALPHA_NAME", "MOXI_ALPHA_PIN_", "CLAUDE_EXTRA"}
     assert found.questions["rows.backup"] == "Back up rows?"
+    assert found.questions_yes == ("relay.enabled",)
     assert found.config_check == "moxi_alpha.settings:check"
     assert dict(found.config_tables) == {"defaults": "moxi_alpha.tables:DEFAULTS"}
 
@@ -348,6 +350,9 @@ TIMER = "'command': 'moxi-alpha-sweep', 'every': '5m', 'switch': 'sweep.on'"
     ({"QUESTIONS": "{'relay enabled': 'Run it?'}"}, "QUESTIONS"),
     ({"QUESTIONS": "{'relay.enabled': ''}"}, "QUESTIONS"),
     ({"QUESTIONS": "{'relay.enabled': 'Run\\nit?'}"}, "QUESTIONS"),
+    ({"QUESTIONS_YES": "('rows.other',)"},
+     "has QUESTIONS_YES key 'rows.other', which is no key in QUESTIONS"),
+    ({"QUESTIONS_YES": "'relay.enabled'"}, "QUESTIONS_YES"),
 ])
 def test_a_new_name_of_the_wrong_shape_is_broken(site, names, words):
     site.module("alpha", **names)
