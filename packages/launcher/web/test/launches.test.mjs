@@ -64,8 +64,10 @@ test("a launch that has not started says its launch state; one that started says
   assert.equal(stateWord(item({ state: "ready" }, live("r1"))), "running");
   assert.equal(stateWord(item({ state: "first-sent" }, live("r2"))), "ended");
   assert.equal(stateWord(item({ state: "first-sent" })), "ended");
-  // A stale row keeps its state and the mark, live or not, as the launcher's page shows it.
-  assert.equal(stateWord(item({ state: "sending", stale: true }, live("r1"))), "sending (stale)");
+  // A stale row that started says running or ended like any other: the mark is for a
+  // launch that never started.
+  assert.equal(stateWord(item({ state: "sending", stale: true }, live("r1"))), "running");
+  assert.equal(stateWord(item({ state: "sending", stale: true })), "ended");
 });
 
 test("a failed launch carries its reason and is marked; only a live one has a session for its state cell", () => {

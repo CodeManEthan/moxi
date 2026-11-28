@@ -2,8 +2,9 @@
 // can drive it. launches.ts draws it.
 //
 // Its facts come from `launchesView`, the model the launcher's page draws its Launches part
-// from, so Home shows every fact of a launch that part shows: the launch state, `(stale)`,
-// the failure reason, the folder, the request id, where it ran and its comms name, and for a
+// from, so Home shows every fact of a launch that part shows: the launch state (with
+// `(stale)` for one not yet started; one that started says `running` or `ended`), the
+// failure reason, the folder, the request id, where it ran and its comms name, and for a
 // live launch the session's state cell.
 //
 // The row's line counts today's launches, and the row holds itself open, so its list shows
@@ -42,7 +43,7 @@ export interface HomeLaunch {
   how: string;
   /** Its state in a word: the launch state before the session started (`spawning`,
    * `failed`, with `(stale)` beside a stale one), else `running` while the session is live
-   * and `ended` once it isn't. */
+   * and `ended` once it isn't, with no `(stale)`. */
   word: string;
   failed: boolean;
   reason: string | null;
@@ -69,9 +70,10 @@ export function launchTime(at: string, now: Date): string {
     ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" });
 }
 
-/** A launch's state in a word. */
+/** A launch's state in a word: before its session started, its launch state with
+ * `(stale)` beside a stale one; after, `running` or `ended` only, stale or not. */
 export function stateWord(item: LaunchItem): string {
-  if (!item.started || item.state.endsWith("(stale)")) return item.state;
+  if (!item.started) return item.state;
   return item.live ? "running" : "ended";
 }
 
