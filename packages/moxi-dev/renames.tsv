@@ -7607,6 +7607,10 @@ turns	packages/turns/tests/test_opencode_plugin.py	plugin_dir.mkdir(exist_ok=Tru
 turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash",)} and REMOVAL.who == "any"	keep	any	any
 usage	packages/usage/tests/test_mark.py	assert set(doc["readers"]["main"]) == {"crossing"}	keep	set	set
 turns	packages/turns/src/moxi_turns/codex_window.py	self._stop.set()	keep	set	set
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": after})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": shim.session_id})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": later})	keep	_client	_client
 sessions	packages/sessions/src/moxi_sessions/catalog.py	read. A list's `find` asks it for the name of every Claude Code session its id and	keep	find	find
 sessions	packages/sessions/src/moxi_sessions/lists.py	names that folder) and `find` (the session's id starts with the text, or the last	keep	find	find
 sessions	packages/sessions/src/moxi_sessions/lists.py	yet, once for the catalog's life. For its names, `find` also asks the catalog for the	keep	find	find
