@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Claude row whose readings share one reset time shows the newest reading. A higher
+  percent wins only among readings observed within 15 minutes of the newest
+  (`limits.TIE_WINDOW_S`), so a weekly counter cleared mid-window no longer leaves the
+  row stuck on its old number.
 - `refresh_usage`, a tool for the Claude apps through the connector, behind a new
   `connector` extra and the `usage` entry of `moxi.connector.providers`. It answers each
   plan window's percent used, reset and fill time, and today's estimated cost, with how
