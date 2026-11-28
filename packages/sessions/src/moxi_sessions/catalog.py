@@ -708,9 +708,11 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
 
 #: The tag a Claude Code task notification opens with, and the note it carries when the
 #: agent stopped with background work of its own still running, so its result is interim
-#: and the same task notifies again.
+#: and the same task notifies again; a notification whose status says the task is still
+#: running is interim too.
 NOTIFICATION = "<task-notification>"
 INTERIM_NOTE = "background work of its own still running"
+INTERIM_STATUS = "running"
 #: A Claude Code tool result's `toolUseResult.status` when it is the acknowledgement of
 #: a background launch, not the subagent's end.
 LAUNCHED = "async_launched"
@@ -773,8 +775,9 @@ def _claude_ends(entry: dict, found: dict, position: int) -> None:
         tags: dict[str, str] = {}
         for name, value in _TAG.findall(text):
             tags.setdefault(name, value.strip())
-        told = ("note", at, tags.get("status") or None,
-                INTERIM_NOTE in tags.get("note", ""), position)
+        status = tags.get("status") or None
+        told = ("note", at, status,
+                INTERIM_NOTE in tags.get("note", "") or status == INTERIM_STATUS, position)
         for key in (tags.get("tool-use-id"), tags.get("task-id")):
             if key:
                 found[key] = told
@@ -1401,7 +1404,8 @@ class Catalog:
           agent id are looked for in the main transcript, or in the file of the subagent
           that spawned it. The newest task notification naming either, as its tool-use
           id or as its task id, gives `{at, status}` (its `status`), or None when it
-          says the agent stopped with background work of its own still running. With
+          says the agent stopped with background work of its own still running, or its
+          status is `running`. With
           none, the call's tool result does, with `toolUseResult.status`; a background
           launch's acknowledgement is never an end.
         * Codex: the newest spawn item naming the child thread in the parent rollout,
@@ -1478,5 +1482,5 @@ __all__ = ["REUSE_S", "TAIL_MAX", "ACTIVITY_BYTES", "WINDOW", "TYPED", "YOU", "A
            "PromptRead", "Catalog", "shared", "reset", "by_program", "cut", "row_head",
            "read_head", "reads_prompt", "read_prompt", "read_tail", "NAME_MAX", "Facts",
            "read_name", "OPENED_MAX", "START_HOOK_KEYS", "Start", "read_start", "Ends",
-           "read_ends", "read_times", "NOTIFICATION", "INTERIM_NOTE", "LAUNCHED",
-           "CODEX_ENDS"]
+           "read_ends", "read_times", "NOTIFICATION", "INTERIM_NOTE", "INTERIM_STATUS",
+           "LAUNCHED", "CODEX_ENDS"]

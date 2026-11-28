@@ -740,6 +740,15 @@ def test_a_notification_naming_the_task_alone_counts_as_the_subagents(told, stat
     assert (None if ended is None else ended["status"]) == status
 
 
+def test_a_notification_whose_status_says_running_is_not_an_end(roots):
+    t = claude_turns(roots["claude"], 1)
+    call = spawned(t, "a0190b0000000002", background=True)
+    t.user(notification(call), origin="task-notification")
+    t.user(notification(call, "running"), origin="task-notification")
+    t.write()
+    assert listing("claude", SESSION)["entries"][0]["ended"] is None
+
+
 def test_a_resumed_subagents_notifications_name_its_task_under_another_call(roots):
     t = claude_turns(roots["claude"], 1)
     agent = "a0190b0000000002"
