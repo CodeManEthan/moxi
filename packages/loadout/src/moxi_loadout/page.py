@@ -154,7 +154,7 @@ CODEX_SKILL = lb.Out("table", items={"name": _TEXT, "path": _PATH,
 #: git hook's record of a failed reinstall, `{at, text}`, while it stands (else null),
 #: the strays, each entry of a harness folder loadout places into that no placement
 #: holds, with its `path`, `harness` and `kind`, and the skills Codex brings itself
-#: (none of either for an install).
+#: (none of either for an install that writes; a dry run gives both, as `status` does).
 OUTCOME = {
     "rows": lb.Out("list", items=ROW),
     "lines": _LINES,

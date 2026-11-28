@@ -90,13 +90,15 @@ class Outcome:
     under the core's `displaced/` folder (`moxi_loadout.displaced`; none for `status`).
     `status` also gives the generated agent and global files nothing uses (`orphans`, see
     `orphans`), and the git hook's record of a failed reinstall while it stands
-    (`reinstall_failed`, `{at, text}`; None for `install`), whose line its text puts
-    first, and the entries of the harness folders it places into that no placement holds
-    (`strays`, `moxi_loadout.strays`; none for `install`), which its text lists after the
-    rows under `not loadout's`, as information: they change no exit code. `status` of
-    the whole manifest or of the user section also gives the skills Codex brings itself
-    (`codex_skills`, `moxi_loadout.codex_skills`; none for `install`), in `--json` only:
-    they are Codex's, not a want or a stray, and change no exit code."""
+    (`reinstall_failed`, `{at, text}`), whose line its text puts first, and the entries of
+    the harness folders it places into that no placement holds (`strays`,
+    `moxi_loadout.strays`), which its text lists after the rows under `not loadout's`, as
+    information: they change no exit code. `status` of the whole manifest or of the user
+    section also gives the skills Codex brings itself (`codex_skills`,
+    `moxi_loadout.codex_skills`), in `--json` only: they are Codex's, not a want or a
+    stray, and change no exit code. `install --dry-run` is `status` over its scope and
+    gives all of these as `status` does; an install that writes gives none of them
+    (`reinstall_failed` None)."""
 
     rows: list[Row] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
