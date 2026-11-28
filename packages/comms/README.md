@@ -583,11 +583,14 @@ next `check_messages`. A ring is one run of the `claude` command on this machine
   carried, or the chat sets can't run, the ring is one fixed notice line instead, with
   the count and up to three senders' names (none while redaction can't run).
 - **How it is read.** A ring the CLI accepted marks the messages it carried read, and
-  `check_messages` doesn't return them. A refused ring, one whose outcome is unknown (a
-  timeout, an answer that says neither), and one that ended before `claude` started
-  leave them unread, and `check_messages` returns them. A message rides at most one ring
-  that may have reached the chat: after an unknown outcome it is never rung again and
-  waits for `check_messages`. A message the chat was already shown (a `send_and_wait`
+  `check_messages` doesn't return them. Every other end leaves them unread, and
+  `check_messages` returns them: a refused ring; one whose outcome is unknown (a
+  timeout, an answer that says neither); one that ended before `claude` started; one
+  still open after a minute, which the next look closes as unknown, so an answer that
+  comes after that, an accepted one included, changes nothing; and one whose run found,
+  just before starting `claude`, that it had been closed that way, and so never ran
+  `claude`. A message rides at most one ring that may have reached the chat: after an
+  unknown outcome it is never rung again and waits for `check_messages`. A message the chat was already shown (a `send_and_wait`
   answer, a `check_messages` answer the daemon couldn't mark read) is never rung.
 - **When it fails.** A refused ring (the session is gone or archived, the sign-in
   expired, a policy) is tried again after 2, 4, 8 and 16 minutes, then every 30 minutes,
@@ -603,8 +606,10 @@ next `check_messages`. A ring is one run of the `claude` command on this machine
   the outcome and the reason.
 - **What you see.** In the app where this was tested, a ring's line didn't show in the
   chat: a rung turn may be one you don't see. The chat answers it as it answers mail,
-  and may reply through `send`. Each ring is a turn of the chat, counted toward your
-  usage like a typed prompt: at most 60 an hour per chat.
+  and may reply through `send`. A ring asks for no handoff, though if your own
+  instructions to the app ask for a handoff every turn, a rung turn files one too. Each
+  ring is a turn of the chat, counted toward your usage like a typed prompt: at most 60
+  an hour per chat.
 - **What the command loads.** Nothing of yours: `--safe-mode` loads no hooks, plugins,
   MCP servers, skills or `CLAUDE.md`; `--strict-mcp-config` with no config loads no MCP
   server, so comms' own never starts; `--no-session-persistence` writes no local
