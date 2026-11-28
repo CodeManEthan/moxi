@@ -26,12 +26,15 @@
   `notes` (how many it showed) and `session_failed` (the `on_chat_session` calls that
   raised or ran past their wait). Never the id.
 - `startup`'s description asks a chat to pass its session id if it can see it, and the
-  line for the Claude app's memory (`MEMORY_LINE`) asks the same in its first sentence.
+  line for the Claude app's memory (`MEMORY_LINE`) asks the same; it still asks for the one
+  `startup` call and nothing more.
 - The README's "Using it from a Claude app" says what the session id is for and what
   happens to it, and "Writing a provider" gives interface 3's two fields.
-  `docs/security.md` says `startup` records one thing, the calling chat's own address,
-  that a ring puts agents' mail into the chat as a user turn it may not show, and what a
-  steered chat can do with the address, each with its bounds.
+  `docs/security.md` says, under "Writes, and what they set off", that `startup` records
+  one thing, the calling chat's own address, and what a steered chat can do with it; and,
+  under "Text that reaches a later session unasked", that a ring puts agents' mail into
+  the chat as a user turn it may not show, which a handoff filed in that turn, asked or
+  not, carries to later starts; each with its bounds.
 
 ## 0.1.1 (unreleased)
 
