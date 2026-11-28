@@ -3042,6 +3042,12 @@ comms	packages/comms/tests/test_scoped_send.py	msg = digest.record.get_message(m
 comms	packages/comms/tests/test_scoped_send.py	return rig.record.history(rig.names_channel)	keep	record	record
 comms	packages/comms/tests/test_scoped_words.py	assert any(w == "Bad" for w, _m, _why in result.word_conflicts)	keep	any	any
 comms	packages/comms/tests/test_scoped_words.py	assert got.broken == [] and got.kept == set()	keep	set	set
+comms	packages/comms/tests/test_connector_mail.py	assert {str(i) for i in b.delivered - b.handled} >= set(ids)	keep	delivered	delivered
+comms	packages/comms/tests/test_connector_mail.py	assert {str(i) for i in b.delivered - b.handled} >= set(ids)	keep	set	set
+comms	packages/comms/tests/test_connector_mail.py	on_refused=provider_api.Result.refused, wait_default_s=2,	keep	refused	refused
+comms	packages/comms/tests/test_connector_mail.py	wait_max=5, record=rig.record)	keep	record	record
+comms	packages/comms/tests/test_connector_mail.py	record=rig.record)	keep	record	record
+comms	packages/comms/tests/test_connector_mail.py	assert "personal-data" in got.get("moxi-secrets", set())	keep	set	set
 connector	packages/connector/src/moxi_connector/app.py	"ms": round((time.monotonic() - self.started) * 1000, 1),	keep	round	round
 connector	packages/connector/src/moxi_connector/app.py	None, lambda: log_.write(row, durable=durable, collapse=collapse))	keep	durable	durable
 connector	packages/connector/src/moxi_connector/app.py	Tools.call_tool	name	e	exc
@@ -3095,6 +3101,7 @@ connector	packages/connector/src/moxi_connector/cli.py	p.add_argument("id", narg
 connector	packages/connector/src/moxi_connector/cli.py	state = r["state"] + (", stale" if r["stale"] else "")	keep	stale	stale
 connector	packages/connector/src/moxi_connector/cli.py	verbs.add_parser("disable", help="revoke every grant and turn the connector off",	keep	help	help
 connector	packages/connector/src/moxi_connector/cli.py	verbs.add_parser("enable", help="turn the connector on",	keep	help	help
+connector	packages/connector/src/moxi_connector/cli.py	return any(isinstance(t, dict) and t.get("name") == startup.TOOL_NAME	keep	any	any
 connector	packages/connector/src/moxi_connector/daemon.py	_serve	name	e	exc
 connector	packages/connector/src/moxi_connector/daemon.py	await self.host.signin.stopping(switch_on)	use	stopping(switch_on)	stopping(switch_on=switch_on)
 connector	packages/connector/src/moxi_connector/daemon.py	loop.add_signal_handler(sig, stopping.set)	keep	set	set
@@ -3159,6 +3166,7 @@ connector	packages/connector/src/moxi_connector/provider.py	return self._held	ke
 connector	packages/connector/src/moxi_connector/provider.py	self._held += 1	keep	_held	_held
 connector	packages/connector/src/moxi_connector/provider.py	self._held -= 1	keep	_held	_held
 connector	packages/connector/src/moxi_connector/provider.py	self._held = 0	keep	_held	_held
+connector	packages/connector/src/moxi_connector/provider.py	or any(not ch.isprintable() for ch in title)):	keep	any	any
 connector	packages/connector/src/moxi_connector/providers.py	Registry.start	name	e	exc
 connector	packages/connector/src/moxi_connector/providers.py	Registry.status_rows	name	e	exc
 connector	packages/connector/src/moxi_connector/providers.py	`started`, `failed` (its start raised or timed out) or `refused` (the entry is bad);	keep	refused	refused
@@ -3166,6 +3174,7 @@ connector	packages/connector/src/moxi_connector/providers.py	if entry.state in (
 connector	packages/connector/src/moxi_connector/providers.py	left_out = set(self.clashes()) | self.withheld	keep	set	set
 connector	packages/connector/src/moxi_connector/providers.py	load	name	e	exc
 connector	packages/connector/src/moxi_connector/providers.py	out.append(Loaded(ext.name, ext.distribution, None, "refused",	keep	refused	refused
+connector	packages/connector/src/moxi_connector/providers.py	if served and any(t.name == startup_mod.TOOL_NAME for t in entry.provider.tools):	keep	any	any
 connector	packages/connector/src/moxi_connector/server.py	Endpoint.start	name	e	exc
 connector	packages/connector/src/moxi_connector/settings.py	check	name	e	exc
 connector	packages/connector/src/moxi_connector/settings.py	if not name or any(ch.isspace() for ch in name):	keep	any	any
@@ -3261,6 +3270,7 @@ connector	packages/connector/tests/test_signin.py	under.check({**good, bad[0]: b
 connector	packages/connector/tests/test_signin.py	waiting = old.open(old.check({                  # and a pending request	keep	ok	ok
 connector	packages/connector/tests/test_withheld.py	@pytest.mark.parametrize("bad", ["", " read_note", "read note"])	keep	bad	bad
 connector	packages/connector/tests/test_withheld.py	await registry.start({"HOME": "/nowhere"})	keep	HOME	HOME
+connector	packages/connector/tests/test_startup.py	self.let_go.set()	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/api.py	_known	name	environ	env
 launcher	packages/launcher/src/moxi_launcher/api.py	_live_names	name	environ	env
 launcher	packages/launcher/src/moxi_launcher/api.py	_make_files	name	environ	env
@@ -8450,6 +8460,8 @@ notes	packages/notes/src/moxi_notes/cli.py	if found.refused:	keep	refused	refuse
 notes	packages/notes/src/moxi_notes/cli.py	left_alone = any(reason in ("changed", "read-only") for _, reason in found.left)	keep	changed	changed
 notes	packages/notes/src/moxi_notes/cli.py	left_alone = any(reason in ("changed", "read-only") for _, reason in found.left)	keep	any	any
 notes	packages/notes/src/moxi_notes/connector/__init__.py	start=self.start, stop=self.stop, status=self.status)	keep	start	start
+notes	packages/notes/src/moxi_notes/connector/__init__.py	result = self.api.Result.refused("timeout", wrapup.TIMEOUT)	keep	refused	refused
+notes	packages/notes/src/moxi_notes/connector/__init__.py	return api.Provider(tools=tools, start=self.start, stop=self.stop,	keep	start	start
 notes	packages/notes/src/moxi_notes/connector/pathrules.py	"""One entry a list may offer: `name`, `kind` (`folder` or `file`), `size_bytes`	keep	folder	folder
 notes	packages/notes/src/moxi_notes/connector/pathrules.py	"changed": "The file changed while it was being read. Ask again.",	keep	changed	changed
 notes	packages/notes/src/moxi_notes/connector/pathrules.py	(`changed` otherwise). This narrows a swap between the check and the read; a process	keep	changed	changed
@@ -8528,6 +8540,7 @@ notes	packages/notes/src/moxi_notes/resolve.py	_spellings	kwonly	real	real
 notes	packages/notes/src/moxi_notes/resolve.py	`dir` is a `Path`, or None: no notes directory, no start line, no folder. The resolver	keep	dir	dir
 notes	packages/notes/src/moxi_notes/resolve.py	if any(under(path, ex) for ex in places.exclude):	keep	any	any
 notes	packages/notes/src/moxi_notes/resolve.py	if under(anchor, places.root) or any(under(anchor, ex) for ex in places.exclude):	keep	any	any
+notes	packages/notes/src/moxi_notes/resolve.py	if any(under(answer, reserved) for reserved in (places.topics, places.inbox,	keep	any	any
 notes	packages/notes/src/moxi_notes/settle.py	2. edits whose covering pass ends `refused` or `error`: the committer's record says why,	keep	refused	refused
 notes	packages/notes/src/moxi_notes/settle.py	The push duty. One due time, `push_backoff` after the pass ended, per commit this	use	`push_backoff	`push_backoff_s
 notes	packages/notes/src/moxi_notes/settle.py	attempt these steps make starts within `push_backoff` plus 6 minutes of the commit. This	use	`push_backoff	`push_backoff_s
@@ -8693,6 +8706,21 @@ notes	packages/notes/tests/test_validate.py	code, _, err = moxi_cmd("config", "s
 notes	packages/notes/tests/test_validate.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 notes	packages/notes/tests/test_validate.py	test_vendored_folders_and_git_are_pruned_before_the_walk_descends.spy	name	folder	current_dir
 notes	packages/notes/tests/test_validate.py	types=(doctypes.DocType("t", (glob,), "record"),))	keep	record	record
+notes	packages/notes/tests/test_connector_section.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+notes	packages/notes/tests/test_connector_wrapup.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+notes	packages/notes/tests/test_connector_wrapup.py	assert _notes(root) == [] and not any(_chats(root).iterdir())	keep	any	any
+notes	packages/notes/tests/test_connector_wrapup.py	gate.set()	keep	set	set
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	extra = sorted(set(args) - known)	keep	set	set
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	if not isinstance(item, Mapping) or set(item) - {"what", "who"}:	keep	set	set
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	return self.result.refused(code, text if text is not None else TEXTS[code])	keep	refused	refused
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	if not any(got[key] for key, _ in LISTS):	keep	any	any
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	if not self.lock.acquire(timeout=max(0.0, deadline - time.monotonic())):	keep	timeout	timeout
+notes	packages/notes/src/moxi_notes/connector/chats.py	(`NAME`).	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/connector/chats.py	return max(found, key=lambda w: (w.filed, w.changed_ns, w.rel), default=None)	keep	default	default
+notes	packages/notes/src/moxi_notes/connector/chats.py	__all__ = ["CHAT_PATH_CHARS", "DIGEST_CHARS", "FILED_AT_FORMAT", "NAME", "PATH_LINE",	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	return self.refused("too-many", TEXTS["too-many"].format(at=f"{at:%H:%M}"))	keep	at	at
+notes	packages/notes/src/moxi_notes/connector/wrapup.py	__all__ = ["ANNOTATIONS", "DESCRIPTION", "LISTS", "NAME", "OUTPUT", "TEXTS", "TIMEOUT",	keep	NAME	NAME
+notes	packages/notes/tests/test_connector_wrapup.py	assert result.text == wrapup.TEXTS["too-many"].format(at=f"{frees:%H:%M}")	keep	at	at
 projects	packages/projects/src/moxi_projects/acts.py	"""A `record` for `remove` that keeps its outcome under the request's idempotency key	keep	record	record
 projects	packages/projects/src/moxi_projects/acts.py	"""What `add` did: `project`, the row as written; `notes`, sentences worth showing	use	notes	notes_installed
 projects	packages/projects/src/moxi_projects/acts.py	#: What `remove` gives its `record`: the connection of the write it runs in, and the	keep	record	record
@@ -9602,6 +9630,8 @@ rounds	packages/rounds/src/moxi_rounds/api.py	`folder`, `notice`, `status`, `end
 rounds	packages/rounds/src/moxi_rounds/api.py	`own_commits` is true for an `empty` build that holds commits of its own. `idle`	use	`own_commits`	`has_own_commits`
 rounds	packages/rounds/src/moxi_rounds/api.py	and `no_folder` each project whose rounds folder can't be worked out.	keep	no_folder	no_folder
 rounds	packages/rounds/src/moxi_rounds/api.py	read, and `no_folder` each project whose rounds folder can't be worked out.	keep	no_folder	no_folder
+rounds	packages/rounds/src/moxi_rounds/api.py	"text", "at"}`: `round` is the round, `<project>/<slug>`, or None for a question on	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/api.py	return {"project": project, "round": holder if slug else None, "id": entry["id"],	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/asking.py	- `record`: the pointer to where the operator asked it, for a question that is the	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/asking.py	_in_build	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/asking.py	`ask("<project>/<slug>", "one sentence", origin=..., actor=...)` appends one	use	actor=	by=
@@ -18683,6 +18713,27 @@ rounds	packages/rounds/tests/test_page.py	return {"id": ruled.id, "text": ruled.
 rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "ruling", "round": BUSY, "id": "C9"}),	keep	round	round
 rounds	packages/rounds/tests/test_page.py	("/api/record", {"what": "ruling", "round": "kestrel/nowhere", "id": "C1"}))	keep	round	round
 rounds	packages/rounds/tests/test_page.py	assert missing == nowhere == {"gone": True, "record": None}	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/connector.py	if one["round"] is None:	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	return one["round"] if several else one["round"].partition("/")[2]	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	return api.Provider(start=self.start, stop=self.stop, status=self.status)	keep	start	start
+rounds	packages/rounds/src/moxi_rounds/connector.py	return api.Provider(start=self.start, stop=self.stop, status=self.status,	keep	start	start
+rounds	packages/rounds/tests/test_connector.py	ITEM_KEYS = {"project", "round", "id", "text", "at"}	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	return {"project": project or (round_ or "").partition("/")[0], "round": round_,	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"waits": [{"round": A, "id": "B1.W1"}, {"round": C, "id": "B1.W2"}],	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"builds": [{"round": A}],	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"unreadable": ["one log", "another"], "no_folder": []}	keep	no_folder	no_folder
+rounds	packages/rounds/tests/test_connector.py	assert set(got) == {"open", "decisions", "waits", "not_shown", "unreadable"}	keep	set	set
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1},	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2}]	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	assert all(set(one) == ITEM_KEYS for one in got["open"])	keep	set	set
+rounds	packages/rounds/tests/test_connector.py	assert sorted((one["round"], one["id"]) for one in got["open"] if one["round"]) == [	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	if one["round"] is None] == [("proj-a", "P1")]	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	assert not any("Second" in line for line in lines)	keep	any	any
+rounds	packages/rounds/tests/test_connector.py	state.env = {"HOME": "/home/you"}	keep	HOME	HOME
+rounds	packages/rounds/tests/test_connector.py	assert not any(n.startswith("moxi_connector") for n in names), path	keep	any	any
+rounds	packages/rounds/tests/test_connector.py	assert {"moxi-connector", "python-stdnum", "moxi-sessions"} <= set(got)	keep	set	set
+rounds	packages/rounds/tests/test_connector.py	assert "personal-data" in got.get("moxi-secrets", set())	keep	set	set
 turns	packages/turns/src/moxi_turns/guards/seen.py	"ask_step": any(e.get("step") == "ask" for e in entries)}	keep	any	any
 cache	packages/cache/tests/test_browser_others.py	LAUNCHES = [{"request_id": "r-slot", "session": SLOT, "target": "slot", "slot": "4", "folder": "atlas-api",	keep	folder	folder
 cache	packages/cache/tests/test_browser_others.py	"folder": "kestrel-web", "values": {"name": "planner", "model": "sonnet"}}]	keep	folder	folder

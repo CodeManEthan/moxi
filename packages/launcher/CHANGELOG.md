@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New `connector` extra: the launcher gives the `work` section of the connector's
+  `startup` tool, which tells a new chat in the Claude apps which agent sessions run now,
+  in which projects, each line through secrets' chat redaction. It serves no tools. The
+  extra brings the new `secrets` extra with it; while secrets can't redact the section
+  is off and the provider's `redaction` row says why. See "In the Claude apps" in the
+  README.
 - Every launcher module imports on its own, in any order: `parks` reaches `fork` only when
   it reads a launch, which ends the import cycle that made `import moxi_launcher.keepwarm`
   or `moxi_launcher.relaunch` fail when imported first.

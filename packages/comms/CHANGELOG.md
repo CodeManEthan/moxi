@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
+  section: one line naming comms' name in the Claude apps, how many messages wait for
+  it, how old the oldest is and who sent them, with no message text or id. It reads the
+  mail the connector's binding already holds and marks nothing read. The line goes
+  through secrets' chat redaction: a new `secrets` extra brings secrets with its
+  personal-data set, and the `connector` extra brings that extra and python-stdnum, so
+  `moxi install comms --with connector` alone gives the section. While the redaction can't run the
+  section is off and `moxi connector status` says why. A connector that offers only its interface 1 gets comms'
+  tools as before, with no section.
 - With launcher, a warm `Cache` line on an opened agent ends in the session's next
   keep-alive where launcher gives one (`next_keep_alive_at`): `kept warm while 1 agent
   works, next keep-alive 19:49`, or `next keep-alive due` once that time has come. A null

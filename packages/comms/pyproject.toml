@@ -37,8 +37,16 @@ cache = ["moxi-cache>=0.1,<0.2"]
 # The browser UI shell: with it, comms' panel and its roster of agents show there.
 ui = ["moxi-ui>=0.2.6,<0.3"]
 # The public MCP host: with it, comms' four tools reach the Claude apps through the host,
-# as its provider `moxi_comms.connector`, which only the host loads.
-connector = ["moxi-connector>=0.1,<0.2"]
+# as its provider `moxi_comms.connector`, which only the host loads, and the mail waiting
+# for its name is a section of the host's `startup` tool (the host's interface 2, from
+# 0.1.1). That section's line goes through secrets' chat redaction, which this extra
+# brings through comms' own `secrets` extra, with python-stdnum for its personal-data set,
+# so `--with connector` alone gives a working section.
+connector = ["moxi-connector>=0.1.1,<0.2", "python-stdnum>=2.2", "moxi-comms[secrets]"]
+# secrets with its personal-data set: the chat redaction of the `startup` tool's mail
+# section, which comms reaches only through moxi.modules.load("secrets"). The `connector`
+# extra brings it; without secrets the section is off.
+secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
 # The services module: with it, a doctor fix that restarts comms' daemon names services'
 # restart verb. comms reaches it only through moxi.modules.load("services").
 services = ["moxi-services>=0.1,<0.2"]
