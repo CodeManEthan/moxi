@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
+  and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
+  asked by `moxi install` under the core's rules, suggesting no, in place of the
+  launcher's own setup, which is gone. Each needs slots, so install asks them only with
+  slots installed. With no one at the keyboard, an agent's terminal included, install
+  now records nothing for them and they wait as install choices on the Settings page,
+  counted by the shell's review line; `moxi config answer launcher <key> on|off` answers
+  one. A key an earlier install wrote into the config file counts as answered and is not
+  asked again. The launcher needs moxi 0.1.12, whose install leaves a question whose
+  setting needs an absent module alone.
 - A slot launch that names no slot, when slots made a new slot for it because none was
   free, says so on its line ("made slot N: no slot was free"), even when the launch
   then fails in it, records a `slot-made`

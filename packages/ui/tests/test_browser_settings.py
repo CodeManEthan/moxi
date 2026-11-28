@@ -14,7 +14,7 @@ the pairing code a phone redeems, a stale phone, Phone access read-only, and no 
 section left in the modules view; the small install; each width and theme, with no heading
 and colour only on Save and on a change that can hurt; `<moxi-ui-form>` in submit mode
 with catalog rows; and a module's install choices, first in its pane, answered there, with
-the shell's line counting those left."""
+the shell's line counting those left, the launcher's three startup screens among them."""
 
 from __future__ import annotations
 
@@ -1539,12 +1539,12 @@ def _recorded(shell) -> dict:
     return json.loads(path.read_text()).get("fixture", {}) if path.exists() else {}
 
 
-def _answer_all_but_the_fixtures(shell) -> None:
+def _answer_all_but_the_fixtures(shell, module="fixture") -> None:
     """Answers every other installed module's install questions, through `moxi config
-    answer`, so the fixture's are the only ones left."""
+    answer`, so `module`'s are the only ones left."""
     listed = json.loads(shell.moxi("modules", "--json").stdout)["modules"]
     for item in listed:
-        if item["name"] == "fixture" or item.get("state") != "present":
+        if item["name"] == module or item.get("state") != "present":
             continue
         for key in item.get("questions") or {}:
             done = shell.moxi("config", "answer", item["name"], key, "off")
@@ -1595,3 +1595,37 @@ def test_install_choices_open_the_pane_and_an_answer_clears_the_shells_line(
     assert _file(shell)["asks"] == {"guard": True, "watch": True}
     assert set(_recorded(shell)) == {"asks.guard", "asks.watch"}
     assert "last set by ui" in shell.moxi("config", "fixture").stdout
+
+
+@pytest.mark.skipif(not _installed("launcher", "slots"),
+                    reason="the full install's question: launcher or slots is not installed")
+def test_the_launchers_startup_screens_are_install_choices_suggested_off(ui_shells, ui_contexts):
+    shell = ui_shells()
+    _answer_all_but_the_fixtures(shell, "launcher")
+    listed = json.loads(shell.moxi("modules", "--json").stdout)["modules"]
+    questions = next(item["questions"] for item in listed if item["name"] == "launcher")
+    page = ui_contexts(shell).pages[0]
+    page.goto("/m/ui/")
+    line = page.locator("#moxi-review")
+    expect(line).to_have_text("3 install choices to review")
+    line.get_by_role("link").click()
+    expect(page).to_have_url(re.compile(r"/m/ui/settings/launcher$"))
+    block = _view(page).locator("[data-part=install]")
+    keys = list(questions)
+    assert keys == ["startup.trust_dialog", "startup.dev_channels_dialog", "startup.bypass_warning"]
+    expect(block.locator("[data-install]")).to_have_count(3)
+    expect(block.locator("[data-line=question]")).to_have_text(
+        [f"{text[0].upper()}{text[1:]}?" for text in questions.values()])
+    for key in keys:
+        choice = block.locator(f"[data-install='{key}']")
+        expect(choice.get_by_role("radio", name="Off")).to_have_attribute("aria-checked", "true")
+        expect(choice.locator("[data-line=unanswered]")).to_have_text(
+            "Not answered yet · now off · suggested off")
+    trust = block.locator("[data-install='startup.trust_dialog']")
+    trust.get_by_role("button", name="Confirm").click()
+    expect(trust).to_have_attribute("data-answered", "")
+    expect(line).to_have_text("2 install choices to review")
+    assert _file(shell, "launcher")["startup"] == {"trust_dialog": False}
+    shown = json.loads(shell.moxi("config", "launcher", "show", "--json").stdout)
+    marks = {item["name"]: item["install"] for item in shown if item["name"] in keys}
+    assert [marks[key]["answered"] for key in keys] == [True, False, False]
