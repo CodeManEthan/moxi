@@ -18770,6 +18770,7 @@ comms	packages/comms/tests/test_chat_address.py	assert doc["stale"] is None	keep
 comms	packages/comms/tests/test_chat_address.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 comms	packages/comms/tests/test_chat_address.py	assert proc.wait(timeout=60) == 0	keep	timeout	timeout
 comms	packages/comms/tests/test_chat_address.py	address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 90),	keep	stale	stale
+comms	packages/comms/tests/test_line_breaks.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 comms	packages/comms/tests/test_store.py	assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",	keep	set	set
 moxi-dev	packages/moxi-dev/src/moxi_dev/check.py	picked_dirs: set[str] = set()	keep	set	set
 moxi-dev	packages/moxi-dev/src/moxi_dev/check.py	help="check every package that depends on a touched one as well, "	keep	help	help

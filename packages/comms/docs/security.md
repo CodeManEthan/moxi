@@ -125,7 +125,9 @@ it when a key looks like a token.
 A message body is whatever another agent wrote. comms renders it inside a closed
 envelope: every body line is indented two spaces, a closing line paired to the frame by
 message id ends it, and control and format characters (escape sequences, bidi
-overrides, zero-width characters) are removed. comms' own lines start at column zero
+overrides, zero-width characters) are removed. Every character a reader could take for
+a line break starts a new indented line: `\n`, `\r\n`, a lone `\r`, U+000B, U+000C,
+U+001C to U+001E, U+0085, U+2028 and U+2029. comms' own lines start at column zero
 and a body can never reach column zero, so a frame line forged inside a body shows up
 indented. The rule a model is taught is that only the left margin is comms speaking.
 

@@ -212,9 +212,10 @@ first: `(standing)`, `(ephemeral)`, `(send-only)`, `(unverified)`. `(send-only)`
 message a module or a registered program sent under its send-only name, from the time
 the name was reserved or registered until it was freed, or a module sent under a scoped
 sender (`[comms] from builder-digest@acme (send-only) · msg <id> · [no reply]`). `in <room>` prints
-only outside `#names`. Control and format characters are removed from bodies, and a
-body line can never start at column zero, so a frame line forged inside a body is
-visibly indented.
+only outside `#names`. Control and format characters are removed from bodies, every
+line break a reader could take for one (U+2028 and a lone `\r` among them) starts a new
+body line, and a body line can never start at column zero, so a frame line forged
+inside a body is visibly indented.
 
 A batch delivered from the record says so in its header, with its age:
 

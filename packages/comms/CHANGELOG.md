@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A delivered message body and a `whois` card now break a line on every character a
+  reader could take for one, not only on `\n`: `\r\n`, a lone `\r`, U+000B, U+000C,
+  U+001C to U+001E, U+0085, U+2028 and U+2029. Each starts a new indented line, so no
+  text of somebody else's can start a line at column zero. A body or card that uses only
+  `\n` renders as before; a lone `\r`, which the scrub used to delete and so joined two
+  lines, now breaks the line, and a card with lone `\r`s or U+2028s counts more lines
+  toward its cap.
 - With the connector 0.1.2 (its interface 3), comms takes the session id a chat passes
   to `startup` and keeps it as the connector identity's chat address, in
   `chat-address.json` in comms' state folder, one locked write per call; the newest call
