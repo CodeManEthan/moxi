@@ -690,6 +690,7 @@ function runRows(run: NonNullable<RecordValue["runs"]>[number], ctx: Context): R
     { text: `${checkWord(run.step)} ` },
     { text: what, tone: run.exit_code === null ? undefined : passed ? "done" : "failed" },
     { text: `${took} at ` }, { text: shortCommit(run.commit), mono: true },
+    ...(run.lane ? [{ text: ` on lane ${run.lane}` }] : []),
     { text: `, ${timeWord(run.at, ctx.today, ctx.clock)}` },
   ]];
   if (run.output) rows.push([{ text: tildePath(run.output, ctx.home), mono: true, tone: "dim" }]);
@@ -764,6 +765,7 @@ export function stepSections(record: RecordValue, ctx: Context): Section[] {
     if (drift.why) rows.push([{ text: drift.why }]);
     if (drift.moved !== null) rows.push([{ text: `The target moved ${count(drift.moved, "commit")}.` }]);
     if (drift.meeting.length) rows.push([{ text: "Both changed: ", tone: "dim" }, { text: drift.meeting.join(", "), mono: true }]);
+    if (drift.ignored.length) rows.push([{ text: "Ignored: ", tone: "dim" }, { text: drift.ignored.join(", "), mono: true }]);
     if (drift.shared.length) rows.push([{ text: "Shared: ", tone: "dim" }, { text: drift.shared.join(", "), mono: true }]);
     made.push(section(drift.owed ? "Drift: a re-check is owed" : "Drift", rows));
   }
@@ -843,6 +845,9 @@ export function cardView(record: RecordValue, ctx: Context): { title: string; su
     fact("stages", [`${stages.finished} finished`, `${stages.building} building`,
                     `${stages.not_started} not started`].join(", "));
   }
+  // What finishes left behind (a worktree, a scratch folder, a branch, a merge's
+  // checkout): `moxi rounds show` lists each one with why.
+  if (record.kept) fact("left at finish", `${record.kept} (moxi rounds show lists each)`);
   if (record.rulings !== undefined) fact("rulings", String(record.rulings));
   const made: Section[] = [];
   if (record.description) made.push(section(null, [[{ text: record.description }]]));

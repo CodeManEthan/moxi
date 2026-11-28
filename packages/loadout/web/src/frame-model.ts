@@ -122,6 +122,8 @@ export function emptyLines(view: View): { line: string; parts: Array<{ text: str
     parts: [
       { text: "Put a skill in ", code: false }, { text: "skills/<name>/SKILL.md", code: true },
       { text: " or an agent file in ", code: false }, { text: "agents/<name>.md", code: true },
+      { text: " (or ", code: false }, { text: "agents/<name>.toml", code: true },
+      { text: " for a Codex agent)", code: false },
       { text: ` in your loadout folder. It shows here to add, and loadout places it${
         harnesses ? ` for ${harnesses}` : ""}.`, code: false },
     ],

@@ -91,7 +91,7 @@ from moxi import exit as moxi_exit
 from .. import (attribution, cache, claimfile, constants, delivered,
                 directors as directors_mod, envelope, machine_line, owed,
                 stall, wire)
-from ..claimhold import ClaimHolder
+from ..claimhold import ClaimHolder, is_given_refusal
 from ..attribution import TIER_CHOSEN, TIER_OPERATOR, VERIFIED
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
                       backoff_delays)
@@ -105,7 +105,7 @@ log = logging.getLogger("comms.shim")
 #: `turn_ended` request (`_send_turn`).
 ACTIVITY_READY, ACTIVITY_TURN = "ready", "turn"
 #: The daemon method each kind is sent as; no kind is a plain `activity`.
-ACTIVITY_METHODS = {ACTIVITY_READY: "ready", "look": "look"}
+ACTIVITY_METHODS = {ACTIVITY_READY: "ready", "look": "look", "relook": "relook"}
 
 #: The module name comms gives turns as `by` on every digest it hands in, by `deliver`
 #: or `steer`. A session's `prompt` listeners read it as the prompt's `delivery_by`.
@@ -604,8 +604,6 @@ class ClaudeShim:
         #: Why the supervisor ended, recorded on each of its two ways out: "stopped", or
         #: the has-held stop's reason. None while it runs.
         self.ended_because: str | None = None
-        #: The daemon's words for the last refusal this shim was given, or None.
-        self.last_refusal: str | None = None
         #: The register answer the last bind got.
         self._last_resp: dict | None = None
         #: The hold the digest awaiting completion was injected under: its turn's end is
@@ -613,6 +611,9 @@ class ClaudeShim:
         self.awaiting_mark = None
         self.listen_claims = listen_claims
         self._make_holder(claim_key, claim_socket, claim_roots, claim_proc)
+        # The claim socket's `mail` answers the replies this session owes from the
+        # ledger; the holder keeps the last refusal itself.
+        self.claims.owed_reader = lambda: self.ledger.owed_rows(self.clock())
 
     # ------------------------------------------------------------------ the claim
     def _make_holder(self, key, path, roots, proc=None) -> None:
@@ -737,8 +738,7 @@ class ClaudeShim:
         None when it is not a refusal at all (a transient accident, a timeout). A NAME
         refusal names this shim's own identity as the holder. Everything else is OTHER.
         """
-        if (error.code is None or error.try_again
-                or error.code == wire.INTERNAL_ERROR):
+        if not is_given_refusal(error):
             return None
         holder = (error.data.get("holder") or {}).get("qualified")
         own = self.own_qualified()
@@ -747,15 +747,9 @@ class ClaudeShim:
         return OTHER_REFUSAL
 
     def connect(self) -> bool:
-        """Bind once. The first bind and every reconnect come through here alike."""
-        try:
-            return self._connect_once()
-        except DaemonError as exc:
-            kind = self.refusal_kind(exc)
-            if kind is not None:
-                with self._lock:
-                    self.last_refusal = str(exc)
-            raise
+        """Bind once. The first bind and every reconnect come through here alike. A
+        refusal is noted in the claim holder (`binding.register_and_install`)."""
+        return self._connect_once()
 
     def _connect_once(self) -> bool:
         """One register. True when a binding was INSTALLED.
@@ -1098,9 +1092,9 @@ class ClaudeShim:
     def notify_activity(self, kind: str | None, *, source: str | None = None,
                         ref=None) -> bool:
         """Tell the daemon the harness is alive, which session it is, and what kind of
-        moment this is: `ready` (a SessionStart, with its `source`) or `look`. None
-        sends no `kind`, which releases nothing. Every notify carries the session id, `projects_root` and
-        `turned`, read together under the lock. `ref` names the digests a turn took
+        moment this is: `ready` (a SessionStart, with its `source`), `look` or
+        `relook`. None sends no `kind`, which releases nothing. Every notify carries the
+        session id, `projects_root` and `turned`, read together under the lock. `ref` names the digests a turn took
         (one, or a list): the daemon marks them started, which is not an ack. True when
         the frame went out on a connection that is still open."""
         with self._lock:

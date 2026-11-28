@@ -443,6 +443,9 @@ def test_a_wrappers_launch_into_a_held_name_is_refused_before_the_look(rig, laun
     with pytest.raises(DaemonError) as refused:
         second.start()
     assert refused.value.refused
+    # The claim holder keeps the daemon's words, as the claim socket's `mail` answers.
+    assert second.claims.dispatch("mail", None)["last_refusal"]["words"] == str(
+        refused.value)
 
 
 # --------------------------------------------------------------------------- a resume
