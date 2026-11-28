@@ -190,7 +190,7 @@ def rows_of(found):
 
 # --- the limits part ------------------------------------------------------------------
 
-def test_the_examples_rows_come_out_as_the_design_gives_them(env):
+def test_the_example_readings_give_four_whole_rows_with_their_codes_and_ages(env):
     example_readings()
     rows = rows_of(answer.limits_part(env, NOW))
     assert rows[("claude", "plan", "5h")] == {
@@ -453,7 +453,7 @@ Dearest sessions today: Claude "Fix the login flow", $9.12; Codex "api", $4.80; 
 "Notes in draft.md", $3.05."""
 
 
-def test_the_worked_example_validates_and_reads_as_the_design_gives_it(env):
+def test_the_example_answer_validates_and_reads_with_its_sessions_and_text(env):
     example_readings()
     example_index()
     found = answer.build(env, now=NOW, tz=PLUS_2)
