@@ -5,7 +5,8 @@ project and then by name, with find, its count and its keys; the Seat palette wi
 a running launch holds marked `running` with `Open`, and a preset with an error marked
 `needs a fix`; a preset picked and named in the launch with its values on the harness's
 command line; a row's `Launch`, which launches the preset with no first turn and leaves
-the box's text; the seat line under the box; a seat that pins a slot launching in the slot
+the box's text, and one with no place on the line, which says why and launches nothing
+later; the seat line under the box; a seat that pins a slot launching in the slot
 the button names; the line under the box for the rows a preset sets off the user's usual
 values; a tool denied under a preset beside the preset's own rule; and, at phone width, a
 palette that fills the screen with `Close`.
@@ -138,6 +139,18 @@ def shell(ui_shells, module_fake, on_path):
     write_presets(shell, PRESETS)
     kit.place(shell, "place-project-b", cwd=str(other), project_key="proj-b", at="2097-01-01T09:00:00.000000Z")
     kit.place(shell, "place-project", cwd=str(root), project_key="proj-a", at="2098-01-01T09:00:00.000000Z")
+    return shell
+
+
+@pytest.fixture(scope="module")
+def fresh(ui_shells, module_fake, on_path):
+    """A shell without comms, with the projects `proj-a` and `proj-b`, the presets above and
+    no place yet, so the line opens on `Project choose`."""
+    module_fake.script(placed=2, slots=kit.free(2, 3))
+    shell = ui_shells(leave_out=["comms"], **module_fake.options())
+    add_project(shell, "proj-a")
+    add_project(shell, "proj-b")
+    write_presets(shell, PRESETS)
     return shell
 
 
@@ -417,6 +430,41 @@ def test_a_rows_launch_launches_the_preset_with_no_first_turn_and_the_box_keeps_
     assert body["project_preset"] == "a-review" and body["values"].get("brief") is None, body
     expect(box).to_have_value("kept for later")
     pick_preset(piece, "project", "")
+
+
+def test_a_rows_launch_with_no_place_says_why_and_a_place_picked_later_launches_nothing(fresh, fake, ui_contexts,
+                                                                                          tmp_path):
+    page = ui_contexts(fresh, viewport=DESK).pages[0]
+    page.goto("/m/ui/")
+    piece = kit.home_prompt(page)
+    expect(piece.locator(".where .face")).to_have_text("choose▾")
+    asked = []
+    page.on("request", lambda request: asked.append(request.url) if request.url.endswith(PREVIEW) else None)
+    go = piece.locator(".go")
+    # The seat names no place and the line names none: the press says why, and nothing waits.
+    menu = open_palette(piece, "seat")
+    menu.locator('.pr[data-preset="seat:pilot"]').get_by_role("button", name="Launch pilot").click()
+    refused = piece.locator('.said [data-line="refused"]')
+    expect(refused).to_have_text("Choose where the agent starts on the line above the box, then launch.")
+    expect_faces(piece, "none", "pilot")
+    expect(go).to_be_disabled()
+    # A folder picked on the line gives the button its place, and the earlier press stays
+    # spent: the button is back with no launch.
+    piece.locator(".where .face").click()
+    find = piece.locator('[data-menu="where"] .find')
+    find.fill(str(tmp_path))
+    find.press("Enter")
+    expect(go).to_be_enabled()
+    expect(go).to_have_text("Launch in slot 2")
+    expect(piece.locator('.said [data-line="started"]')).to_have_count(0)
+    assert asked == [], asked
+    # With the place there, the row's `Launch` launches now.
+    menu = open_palette(piece, "seat")
+    with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as sent:
+        menu.locator('.pr[data-preset="seat:pilot"]').get_by_role("button", name="Launch pilot").click()
+    body = json.loads(sent.value.post_data)
+    assert body["seat"] == "pilot" and body["values"].get("brief") is None, body
+    expect(piece.locator('.said [data-line="started"]')).to_be_visible()
 
 
 def test_a_seat_whose_preset_pins_a_slot_launches_in_the_slot_the_button_names(page, fake, shell):

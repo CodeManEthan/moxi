@@ -178,10 +178,10 @@ import type { Kind, PaletteRow } from "./preset-model.ts";
 import { hrefOf, openPlace, parseRunning } from "./running-model.ts";
 import type { Place as SessionPlace, RunningEntry } from "./running-model.ts";
 import {
-  afterNoAnswer, aroundPage, buttonWords, chipFace, chipMenu, copied, dangerSentences, edited, followed, following, handoffAtCopy,
-  handoffAtLaunch, handoffAtPreset, handoffOf, hasEffort, IDLE,
+  afterNoAnswer, aroundPage, buttonWords, chipFace, chipMenu, copied, dangerSentences, edited, followed, following, formUnread,
+  handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, hasEffort, IDLE,
   inFlight, launched,
-  LAUNCHER_PAGE, launchRequest, openWhere, parsePlaces, parseTargets, pickValues, placed, placeRows, PRESSED, previewed, runMenu,
+  LAUNCHER_PAGE, launchRequest, NO_PLACE, notLaunched, openWhere, parsePlaces, parseTargets, pickValues, placed, placeRows, PRESSED, previewed, runMenu,
   placeTime, resumeSent, runOf, SCRATCH, SCRATCH_PICK, SCRATCH_SAYS, SLOTS_UNREAD, STARTING, stopped, takesScratch,
   TARGETS_FRESH_MS, tilde, typedFolder, valueOf, whereFace,
 } from "./prompt-model.ts";
@@ -680,7 +680,8 @@ export class LauncherPrompt extends LitElement {
   /** The form read with no preset for the form's harness; null while it is the form. */
   #base: Form | null = null;
   #presetsRead = false;
-  /** The preset a row's `Launch` picked, launched once its form is read; null for none. */
+  /** The preset a row's `Launch` picked, launched once the reads under way at the press end;
+   * null for none. */
   #launchOnce: Choice | null = null;
   #runningAsked = 0;
   /** Counts `/api/form` reads, so only the latest one's answer is drawn. */
@@ -1106,12 +1107,14 @@ export class LauncherPrompt extends LitElement {
 
   /** Sets the model or the effort; an empty value is the row's empty state. */
   #setChip(name: string, value: string): void {
+    this.#launchOnce = null;
     this.#edited(name);
     this.chosen = { ...this.chosen, [name]: value === "" ? null : value };
     this.older = false;
   }
 
   #setHarness(value: string): void {
+    this.#launchOnce = null;
     this.older = false;
     if (value !== this.harness) void this.#readForm(value, false, true);
   }
@@ -1152,6 +1155,7 @@ export class LauncherPrompt extends LitElement {
   /** Takes a pick, with the preset it applies, closes the menu and puts the caret back in
    * the box. */
   #choose(pick: Pick): void {
+    this.#launchOnce = null;
     this.pick = pick;
     this.menu = "";
     this.#apply(afterPick(this.preset, pick));
@@ -1398,7 +1402,8 @@ export class LauncherPrompt extends LitElement {
     void this.updateComplete.then(() => this.#box()?.focus());
   }
 
-  /** A row's `Launch`: picks the preset, and launches it once its form is read. */
+  /** A row's `Launch`: picks the preset, and launches it now, or once the reads the pick
+   * started end; one that can't launch then says why (`#launchPicked`). */
   #launchRow(choice: Choice): void {
     this.#pickPreset(choice);
     this.#launchOnce = choice;
@@ -2204,6 +2209,7 @@ export class LauncherPrompt extends LitElement {
   }
 
   #pickRun(run: Run): void {
+    this.#launchOnce = null;
     this.picked = run;
     this.menu = "";
     void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>(".go")?.focus());
@@ -2216,8 +2222,10 @@ export class LauncherPrompt extends LitElement {
       && this.#lastRead && this.#waiting === null;
   }
 
-  /** Launches the preset a row's `Launch` picked, once the form for it is read and the
-   * button could start it; a preset applied since, or a launch under way, lets go of it. */
+  /** Launches the preset a row's `Launch` picked once the button can start it. It waits only
+   * for the reads the pick started (the form, the last launch, the listing), never for the
+   * user: with no place on the line, or once those reads end without a launch form, it lets go
+   * and says why. Another pick, preset or place, and a launch under way, let go of it too. */
   #launchPicked(): void {
     const once = this.#launchOnce;
     if (once === null) return;
@@ -2225,9 +2233,14 @@ export class LauncherPrompt extends LitElement {
       this.#launchOnce = null;
       return;
     }
-    if (!this.#able) return;
+    if (this.#able) {
+      this.#launchOnce = null;
+      void this.#press(true);
+      return;
+    }
+    if (this.ready && (this.#formIn || !this.#lastRead || this.targets === null)) return;
     this.#launchOnce = null;
-    void this.#press(true);
+    this.flight = notLaunched(this.ready ? formUnread(this.unread) : NO_PLACE);
   }
 
   /** The press: the preview, then the launch with its ticket or the command copied. With
