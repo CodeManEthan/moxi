@@ -7551,3 +7551,8 @@ rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"pid {fields.get('pid'
 rounds	packages/rounds/tests/test_lane_doctor.py	check_line.write_holder(far.lock, {**check_line.me(), "round": "proj-a/x",	keep	round	round
 rounds	packages/rounds/tests/test_lane_doctor.py	**check_line.me(), "round": "proj-a/x", "stage": "B1", "step": "check",	keep	round	round
 rounds	packages/rounds/tests/test_lane_doctor.py	**check_line.me(), "round": "proj-a/y", "stage": "B2", "step": "check",	keep	round	round
+notes	packages/notes/src/moxi_notes/cli.py	p.add_argument("names", nargs="*", metavar="NAME",	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/exports.py	__all__ = ["NAME", "FILE", "KEYS", "RESERVED", "Row", "Table", "TABLE", "path", "rows",	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/exports.py	if op != "set" and not file.exists():	keep	set	set
+notes	packages/notes/src/moxi_notes/exports.py	if op == "set" and problem:	keep	set	set
+notes	packages/notes/src/moxi_notes/exports.py	if op == "set":	keep	set	set
