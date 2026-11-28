@@ -47,13 +47,27 @@ context in thousands, halves up). The lines crossing handlers return on the same
 appended to it, each after `. `, so the model sees one line; a crossing on a call with no
 notice gives its handlers' lines on their own. The stop text follows on its own line. A
 notice for an agent is the agent's own line, and leaves one line for its parent,
-`subagent agent-<id> <line>`; the main session's next call adds its agents' waiting lines
-after its own. Waiting lines live in memory only.
+`subagent agent-<id> <line>`; the main session's next call adds the waiting lines after
+its own.
 
-**State.** In memory per session, in the endpoint's process. Only the fired notice and
-crossing are kept on disk, in `STATE/usage/marks/<harness>-<session_id>.json` (written
-with `moxi.files.update` on a firing and on a re-arm), so an endpoint that starts again does
-not fire twice; `gone` deletes the files of the sessions the endpoint held, and the
+**Sent only in time.** turns drops an after-tool answer that comes back after the event's
+`deadline` (a `time.monotonic()` time). So `observe` works out what fires, runs the
+crossing handlers, and only then, with at least `COMMIT_MARGIN_S` left before the
+deadline, marks the notice fired, leaves an agent's line for its parent and clears the
+waiting lines it sends. With less left it marks nothing, clears nothing and answers None:
+the notice stays armed and the lines keep waiting for the next call. An event with no
+`deadline` counts as in time. Two acts happen at once whatever the time, since doing
+them twice would be wrong: a crossing is fired once its handlers have run, and the
+stop's latch is written when it fires. Their lines (the handlers' and the stop text)
+join the waiting lines when the answer can't go out in time.
+
+**State.** In memory per session, in the endpoint's process, and in the session's file
+`STATE/usage/marks/<harness>-<session_id>.json` (written with `moxi.files.update`): the
+fired notice and crossing (on a firing and on a re-arm) and the waiting lines (when one is
+added and when they are sent), so an endpoint that starts again neither fires twice nor
+loses a line. At most `WAITING_CHARS` characters of waiting lines are kept, the newest;
+older ones are dropped, and the answer that sends the rest starts with one line saying
+how many were dropped. `gone` deletes the files of the sessions the endpoint held, and the
 doctor's `marks` row sweeps any older than `marks.max_age_days`.
 
 **The floor.** For an event with an `agent_id` it is 0: turns gates only the main loop by
@@ -104,6 +118,11 @@ NEVER = 2 ** 53 - 1
 MAIN_READER = "main"
 #: How a line left for a parent names its agent: this many characters of the id.
 AGENT_SHOWN = 8
+#: The least time left before turns' deadline for an answer to count as sent, in seconds.
+COMMIT_MARGIN_S = 0.05
+#: The most characters of waiting lines a session keeps (each line's own, and one for
+#: each line break between them); the oldest are dropped first.
+WAITING_CHARS = 4000
 #: The logger a problem goes to.
 LOGGER = "moxi.usage"
 
@@ -209,7 +228,8 @@ class _Reader:
 
 
 class _Session:
-    __slots__ = ("harness", "session_id", "lock", "source", "readers", "pending", "models")
+    __slots__ = ("harness", "session_id", "lock", "source", "readers", "pending", "dropped",
+                 "models")
 
     def __init__(self, harness: str, session_id: str):
         self.harness = harness
@@ -217,7 +237,8 @@ class _Session:
         self.lock = _thread.allocate_lock()
         self.source = None
         self.readers: dict[str | None, _Reader] = {}
-        self.pending: list[str] = []
+        self.pending: list[str] = []         # the waiting lines, oldest first
+        self.dropped = 0                     # how many older lines the cap has dropped
         self.models: set[str] = set()
 
     def reader(self, agent_id: str | None) -> _Reader:
@@ -225,6 +246,48 @@ class _Session:
         if found is None:
             found = self.readers[agent_id] = _Reader(agent_id)
         return found
+
+    def wait(self, lines: list[str]) -> None:
+        """Add `lines` to the waiting lines, cut to `WAITING_CHARS`. Hold `lock`."""
+        self.pending, dropped = waiting_cut(self.pending + lines)
+        self.dropped += dropped
+
+    def take(self) -> list[str]:
+        """The waiting lines to send, the cut line first when lines were dropped, and
+        none left waiting. Hold `lock`."""
+        out = ([cut_line(self.dropped)] if self.dropped else []) + self.pending
+        self.pending, self.dropped = [], 0
+        return out
+
+    def waiting(self) -> bool:
+        """True while a line waits. Hold `lock`."""
+        return bool(self.pending or self.dropped)
+
+
+def waiting_cut(lines: list[str]) -> tuple[list[str], int]:
+    """The newest of `lines` (oldest first) that fit `WAITING_CHARS`, and how many older
+    ones were dropped. The newest line alone is kept even past the cap, cut to it."""
+    kept: list[str] = []
+    used = 0
+    for line in reversed(lines):
+        size = len(line) + (1 if kept else 0)
+        if used + size > WAITING_CHARS:
+            if not kept:
+                kept.append(line[:WAITING_CHARS - 1] + "…")
+                used = WAITING_CHARS
+                continue
+            break
+        kept.append(line)
+        used += size
+    kept.reverse()
+    return kept, len(lines) - len(kept)
+
+
+def cut_line(dropped: int) -> str:
+    """The line that says `dropped` older waiting lines were dropped."""
+    lines = "line" if dropped == 1 else "lines"
+    return (f"usage dropped {dropped} older waiting {lines} past its "
+            f"{WAITING_CHARS:,}-character cap")
 
 
 _sessions: dict[tuple[str, str], _Session] = {}
@@ -294,12 +357,22 @@ def read_record(path) -> dict | None:
 
 
 def _load(session: _Session) -> None:
-    """Take the fired purposes an earlier endpoint of this session left on disk."""
+    """Take the fired purposes and the waiting lines an earlier endpoint of this session
+    left on disk."""
     try:
         path = state_file(session.harness, session.session_id)
         doc = read_record(path) if path is not None else None
         if doc is None:
             return
+        waiting = doc.get("waiting")
+        if isinstance(waiting, dict):
+            lines = waiting.get("lines")
+            dropped = waiting.get("dropped")
+            with session.lock:
+                if isinstance(lines, list):
+                    session.wait([line for line in lines if isinstance(line, str) and line])
+                if isinstance(dropped, int) and not isinstance(dropped, bool) and dropped > 0:
+                    session.dropped += dropped
         readers = doc.get("readers")
         if not isinstance(readers, dict):
             return
@@ -319,11 +392,12 @@ def _load(session: _Session) -> None:
                     held.model = rec.get("model")
     except Exception:  # noqa: BLE001 - fail open: the file is a guard, not the state
         _fail("load", "the fired marks on disk could not be read; this session starts "
-                      "with none")
+                      "with none, or with the waiting lines alone")
 
 
 def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> None:
-    """Write `reader`'s fired purposes into the session's file."""
+    """Write `reader`'s fired purposes and the session's waiting lines into the session's
+    file, as they are in memory when the file's lock is held."""
     path = state_file(session.harness, session.session_id)
     if path is None:
         return
@@ -332,10 +406,11 @@ def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> Non
     from moxi.files import update
 
     key = MAIN_READER if reader.agent_id is None else reader.agent_id
-    with session.lock:
-        fired = reader.fired()
 
     def change(old: bytes | None) -> bytes:
+        with session.lock:
+            fired = reader.fired()
+            lines, dropped = list(session.pending), session.dropped
         doc = None
         if old is not None:
             try:
@@ -349,12 +424,36 @@ def _persist(session: _Session, reader: _Reader, marks: dict, now: float) -> Non
             readers[key] = fired
         else:
             readers.pop(key, None)
+        if lines or dropped:
+            doc["waiting"] = {"lines": lines, "dropped": dropped}
+        else:
+            doc.pop("waiting", None)
         doc.update({"schema": SCHEMA, "harness": session.harness,
                     "session_id": session.session_id, "marks": marks,
                     "updated_at": now, "readers": readers})
         return (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode("utf-8")
 
     update(path, change)
+
+
+def _save(session: _Session, reader: _Reader, marks: dict, now: float) -> None:
+    """`_persist`, logged once on a fault: what is in memory still counts."""
+    try:
+        _persist(session, reader, marks, now)
+    except Exception:  # noqa: BLE001 - the memory still holds it
+        _fail("persist", "the fired marks or waiting lines could not be written; a "
+                         "restarted endpoint may say a mark again or lose a line")
+
+
+def in_time(event) -> bool:
+    """True when at least `COMMIT_MARGIN_S` are left before the event's `deadline`, or
+    the event has none."""
+    deadline = getattr(event, "deadline", None)
+    if not _number(deadline):
+        return True
+    import time
+
+    return deadline - time.monotonic() >= COMMIT_MARGIN_S
 
 
 # --- thresholds -------------------------------------------------------------------------
@@ -508,8 +607,9 @@ def agent_label(agent_id: str) -> str:
 
 def on_tool(event) -> str | None:
     """turns' after-tool listener: the notice when one fired, the crossing handlers'
-    lines, the stop text when the stop fired, and for the main session its agents'
-    waiting lines; else None."""
+    lines, the stop text when the stop fired, and for the main session the waiting
+    lines; else None, and None too when too little is left before the event's
+    `deadline` for the answer to count."""
     try:
         env = _env(event)
         notice, crossing = selected(env)
@@ -527,7 +627,8 @@ def on_tool(event) -> str | None:
 def observe(event, *, notice: str | None, crossing: str | None, stop: str | None = None,
             now: float | None = None) -> str | None:
     """One after-tool event with the marks in force (`on_tool` without the selection
-    and the fail-open wrap). `now` stands in for the clock."""
+    and the fail-open wrap). `now` stands in for the wall clock; the time left before
+    the event's `deadline` is read on `time.monotonic()`."""
     harness = _text(getattr(event, "harness", None))
     session_id = _text(getattr(event, "session_id", None))
     if harness is None or session_id is None:
@@ -550,7 +651,8 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
     wanted = {NOTICE: notice} if agent_id is not None else {NOTICE: notice,
                                                            CROSSING: crossing}
     wanted = {name: mark for name, mark in wanted.items() if mark is not None}
-    own: str | None = None
+    marks = {NOTICE: notice or OFF, CROSSING: crossing or OFF}
+    due: tuple | None = None                     # the notice to send: (mark, tokens, ...)
     crossed: Crossing | None = None
     stopped: str | None = None
     changed = False
@@ -573,37 +675,49 @@ def observe(event, *, notice: str | None, crossing: str | None, stop: str | None
                     continue
                 if tokens >= limit:
                     if held.fired_at is None:
-                        held.fired_at, held.tokens, held.threshold = when, tokens, limit
-                        held.model = shown
-                        changed = True
                         if name == NOTICE:
-                            own = notice_line(tokens, mark, shown)
-                        else:
+                            due = (mark, tokens, limit, shown, when)
+                        else:                    # the crossing acts, so it fires now
+                            held.fired_at, held.tokens, held.threshold = when, tokens, limit
+                            held.model = shown
+                            changed = True
                             crossed = Crossing(harness, session_id, mark, tokens, limit,
                                                shown, when)
                 elif held.fired_at is not None:
                     held.fired_at = held.tokens = held.threshold = held.model = None
                     changed = True
-            if own is not None and agent_id is not None:
-                session.pending.append(f"subagent {agent_label(agent_id)} {own}")
         if stop is not None and agent_id is None:
             stopped = _stop(session, stop, tokens, shown, when, _env(event))
     if changed:
-        try:
-            _persist(session, reader, {NOTICE: notice or OFF, CROSSING: crossing or OFF},
-                     now)
-        except Exception:  # noqa: BLE001 - the mark still counts in memory
-            _fail("persist", "the fired marks could not be written; a restarted endpoint "
-                             "may say a mark again")
+        _save(session, reader, marks, now)
     handed = run_handlers(crossed) if crossed is not None else []
-    if own is not None and agent_id is None and handed:
-        own = ". ".join([own, *handed])          # one line: the notice, then each handler's
-        handed = []
-    lines = ([own] if own else []) + handed + ([stopped] if stopped else [])
-    if agent_id is None:
-        with session.lock:
-            lines.extend(session.pending)
-            session.pending.clear()
+    acted = handed + ([stopped] if stopped else [])
+    if not in_time(event):                       # turns would drop the answer
+        if acted:
+            with session.lock:
+                session.wait(acted)
+            _save(session, reader, marks, now)
+        return None
+    own: str | None = None
+    with session.lock:
+        if due is not None:
+            mark, tokens, limit, shown, when = due
+            held = reader.purpose(NOTICE, mark)
+            if held.fired_at is None:            # no other call has sent it meanwhile
+                held.fired_at, held.tokens, held.threshold = when, tokens, limit
+                held.model = shown
+                own = notice_line(tokens, mark, shown)
+                if agent_id is not None:
+                    session.wait([f"subagent {agent_label(agent_id)} {own}"])
+        if own is not None and agent_id is None and handed:
+            own = ". ".join([own, *handed])      # one line: the notice, then each handler's
+            handed = []
+        lines = ([own] if own else []) + handed + ([stopped] if stopped else [])
+        sent = agent_id is None and session.waiting()
+        if sent:
+            lines.extend(session.take())
+    if own is not None or sent:
+        _save(session, reader, marks, now)
     return "\n".join(lines) if lines else None
 
 
@@ -656,7 +770,7 @@ def floor(event) -> int:
                   if mark is not None]
         lowest = list(wanted) + ([(STOP, stop)] if stop is not None else [])
         with session.lock:
-            if session.pending:
+            if session.waiting():
                 return 0
             main = session.readers.get(None)
             if main is not None and any(
@@ -732,9 +846,10 @@ def run_handlers(crossing: Crossing, *, wait: float | None = None) -> list[str]:
 
     The bound is per handler, not over them all, and turns keeps its own bound over the
     whole listener call (`after_tool.wait_ms`, 300 ms by default). So two handlers that
-    each run near their bound can outlast turns' bound; turns then drops the listener's
-    whole answer, the notice included, while the crossing stays fired. A handler is
-    meant to return at once and start slow work detached."""
+    each run near their bound can outlast turns' bound; the listener then answers
+    nothing, keeps the notice armed and their lines waiting, and the next call sends
+    them, while the crossing stays fired. A handler is meant to return at once and start
+    slow work detached."""
     import threading
 
     try:
@@ -805,4 +920,5 @@ __all__ = ["WARN_AT_ENV", "CROSSING_AT_ENV", "STOP_AT_ENV", "STOP_HANDOFFS_ENV",
            "NEVER", "MAIN_READER", "Crossing", "selected", "stop_selected",
            "on_tool", "observe", "floor", "gone", "handlers",
            "handler_wait", "run_handlers", "notice_line", "thousands", "agent_label", "safe_id",
-           "state_dir", "state_file", "read_record", "reset"]
+           "state_dir", "state_file", "read_record", "reset", "COMMIT_MARGIN_S",
+           "WAITING_CHARS", "waiting_cut", "cut_line", "in_time"]
