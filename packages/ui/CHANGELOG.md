@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on
+  to the shell, its page servers and the `moxi` commands they run, so inside a test run
+  the core's agent test answers there as it does in the test: a save that turns a timer
+  on is judged the same inside an agent's session and in CI.
+  ui now needs `moxi>=0.1.12`, the core that exports the name.
 - The kit gains the pieces a list page reads with, each from `/m/ui/client.js`:
   `<moxi-ui-frame>`, a list with a pane beside it that any control opens, the pane taking
   the whole screen with a back link at 720 px and under; `popOut(module, route)` and the
