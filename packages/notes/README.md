@@ -404,7 +404,7 @@ at the next read.
 | `snapshot.author_name` | `moxi notes` | the name on snapshot commits |
 | `snapshot.author_email` | `""` | the email on snapshot commits; empty means one per machine at `moxi.invalid` |
 | `snapshot.timer` | `false` | also snapshot every 15 minutes outside sessions |
-| `wrap_up.type` | `""` | the `type` in the header of a checkpoint a Claude app files; empty leaves it out |
+| `handoff.type` | `""` | the `type` in the header of a handoff a Claude app files; empty leaves it out |
 | `guard.home_paths` | `false` | the home-paths guard: tell an agent when a note it writes spells your home folder or login; off, nothing warns |
 
 ## Uninstall
@@ -416,8 +416,8 @@ touched.
 ## In the Claude apps
 
 With its `connector` and `secrets` extras, notes serves the Claude apps through the
-connector, Moxi's public MCP host: three read-only tools, `wrap_up`, which files
-checkpoints of a chat into your notes, and the `last-wrap-up` section of the connector's
+connector, Moxi's public MCP host: three read-only tools, `handoff`, which files
+handoffs of a chat into your notes, and the `last-handoff` section of the connector's
 `startup` tool:
 
 ```sh
@@ -485,20 +485,21 @@ is refused `too-large`.
 `list_notes` never offers an entry `read_note` would refuse for its name or kind; those
 are counted in `hidden`. No refusal text names the path it refuses.
 
-**`wrap_up`** files a checkpoint of the chat as one note, and only it writes. A
-checkpoint is cumulative: it restates everything decided, done and still open in the
-conversation so far, and the follow-ups, so the newest one alone is complete. Its
-description tells the app to call it on its own after each decision or milestone, about
-every 15 minutes while the conversation goes on and something has changed, and whenever
-you ask for a wrap-up or a summary. Nothing in Moxi can wake the app, so the 15 minutes
-is the app's own pace, not a timer. Its hints say it isn't read-only, so a Claude app asks
-before each call unless you set `wrap_up` to always allow; for checkpoints to be filed
-without you, set it to always allow. Inputs:
+**`handoff`** files a handoff of the chat as one note when you ask for one, and only it
+writes. A handoff is cumulative: it restates everything decided, done and still open in
+the conversation so far, and the follow-ups, so the newest one alone is complete. Its
+description tells the app to call it only when you ask, and never on its own; nothing
+notes or the connector puts before a chat tells it to call `handoff` unasked. Its hints
+say it isn't read-only, so a Claude app asks before each call unless you set `handoff` to
+always allow; the prompt confirms that you asked. If you want handoffs filed without
+asking each time, write that into the Claude app's own instructions in your own words;
+Moxi ships no wording for it, and the tool can't tell such a call from one you asked for
+aloud. An instruction to file after every reply in a fast chat can pass the hourly cap
+below, and then every chat's `handoff` is refused until the hour's oldest filing ages
+out. Inputs:
 
-- `trigger` (required): why it is filed: `asked` (you asked), `milestone` (a decision or
-  milestone), `interval` or `catch-up` (a new session catching up on its previous one);
-- `request` (up to 300 characters): your own words asking for it, or their first 300
-  characters, required when `trigger` is `asked` and refused with any other;
+- `request` (optional, up to 300 characters): your own words asking for it, or their
+  first 300 characters; empty when the app has none to give;
 - `title` (required, up to 120): what the conversation is about;
 - `decided`, `done` and `open`: lists of up to 30 items of up to 300 characters each;
 - `follow_ups`: up to 30 of `what` (up to 300) and `who` (up to 64, optional);
@@ -512,88 +513,94 @@ written, and each field but `notes` is made one line first. With projects instal
 key projects doesn't know is named in one line of the note; without projects, no key is
 checked.
 
-The note lands in the **`chats` folder** under your base folder (the root, plus `prefix`
-when set; `home/chats` with prefix `home`), one folder for every project, named
+The note lands in the **`chat-handoffs` folder** under your base folder (the root, plus
+`prefix` when set; `home/chat-handoffs` with prefix `home`), one folder for every project, named
 `<YYYY-MM-DD>-<HHMM>Z-<slug>.md` for the time the call began, in UTC, and a slug of the
 title; a name already taken gets `-2`, `-3` and on, and no file is ever overwritten. Every
-checkpoint's path, relative to the root, is at most 180 characters and one the redaction
+handoff's path, relative to the root, is at most 180 characters and one the redaction
 leaves as it is, so a chat's start can show it whole: the slug is cut to fit, or left out
-(`<YYYY-MM-DD>-<HHMM>Z.md`). A `prefix` so long (about 150 characters) or so odd that
-even a name with no slug can't pass refuses every call `long-path`; set a shorter, plain
-prefix. Its header holds the usual keys (`description` is the title, `tags` is
-`[wrap-up]`, `project` the first key), then `projects`, `filed_at`, `filed_by` (the
-sign-in's label), `trigger`, `request` when you asked, and `digest`, a hash of the body;
+(`<YYYY-MM-DD>-<HHMM>Z.md`). A `prefix` so long (more than 143 characters) or so odd
+that even a name with no slug can't pass refuses every call `long-path`; set a shorter,
+plain prefix. Its header holds the usual keys (`description` is the title, `tags` is
+`[handoff]`, `project` the first key), then `projects`, `filed_at`, `filed_by` (the
+sign-in's label), `request` when given, and `digest`, a hash of the body;
 its body holds the title, then the lists under `Decided`, `Done`, `Open`, `Follow-ups`
 and `Notes`, an empty one left out. The digest covers the body only, the conversation's
-state, and nothing of why or when the checkpoint was filed. The resolver reserves `chats`
-as it does `topics` and `inbox`: no session's computed notes folder lands there.
+state, and nothing of when the handoff was filed or how it was asked for. The resolver
+reserves `chat-handoffs` as it does `topics` and `inbox`: no session's computed notes
+folder lands there.
 
-The header's `type` comes from the setting `wrap_up.type`, empty by default, since the
+The header's `type` comes from the setting `handoff.type`, empty by default, since the
 types are your own vocabulary. While it is empty the header has no `type`. Set it to a
-type of your types file whose homes cover the chats folder, and `moxi notes validate`
-checks checkpoints as that type; it still reports `projects`, `filed_at`, `filed_by`,
-`trigger`, `request` and `digest` as unknown keys, which a types file can't declare.
+type of your types file whose homes cover the chat-handoffs folder, and `moxi notes
+validate` checks handoffs as that type; it still reports `projects`, `filed_at`,
+`filed_by`, `request` and `digest` as unknown keys, which a types file can't declare.
 
-A call whose state (its digest) is the same as the newest checkpoint filed in the last
+A call whose state (its digest) is the same as the newest handoff filed in the last
 hour answers that note's path with `already_filed` and writes nothing, whatever its
-`trigger`, so a retried call files once and an interval with nothing new adds no file. A
-conversation that comes back to an earlier state files a new checkpoint, so the newest is
+`request`, so a retried call files once and a second ask with nothing new adds no file. A
+conversation that comes back to an earlier state files a new handoff, so the newest is
 always the latest state.
 
-**One cap.** When the chats folder already holds 90 checkpoints filed in the last hour,
-whatever their `trigger` and title, a call is refused `too-many`, and the refusal says
-when the next can be filed. Nothing a call says of itself (its trigger, title or request)
-changes the cap, since any chat can say anything; a call answered `already_filed` or
-refused isn't counted. The busiest honest hour, a conversation settling something every
-minute while other chats file at the interval's pace, stays under it. A chat filing in a
-loop can fill it, and then every chat's `wrap_up`, your asks included, is refused while
-it keeps calling and for up to an hour after; the call log lists each checkpoint with its
-trigger, and nothing filed is lost, since the next checkpoint restates everything.
+**One cap, a backstop.** When the chat-handoffs folder already holds 90 handoffs filed in
+the last hour, whatever their title, a call is refused `too-many`, and the refusal says
+when the next can be filed. Nothing a call says of itself (its title or request) changes
+the cap, since any chat can say anything; a call answered `already_filed` or refused isn't
+counted. You ask for a handoff with a message of your own, so asked use, even across
+several chats at once, stays far under it; it holds a chat that calls `handoff` in a
+loop. Such a loop can fill it, and then every chat's `handoff`, your asks included, is
+refused while it keeps calling and for up to an hour after; the call log lists each
+handoff, and nothing filed is lost, since the next handoff restates everything.
 
 The note is put in place only before 15 seconds from the call's start; past that nothing
 is written and the call refuses `too-late`. A `timeout` from the limit below means it most
 likely wasn't filed, and calling again files it once. The answer gives the note's `path`,
 which `read_note` takes, the `counts` of each list, `redactions` and `already_filed`.
 
-**The `last-wrap-up` section.** Each new chat's `startup` shows the newest checkpoint of
-the last 7 days, under the title `Last checkpoint`, first among the sections:
+**The `last-handoff` section.** Each new chat's `startup` shows the newest handoff of
+the last 7 days, under the title `Last handoff`, first among the sections:
 
 ```text
-Last checkpoint
+Last handoff
 Filed Nov 25, 21:40 UTC: Startup design. Also 3 more open and 2 more follow-ups.
-read_note path: home/chats/2026-11-25-2140Z-startup-design.md.
+read_note path: home/chat-handoffs/2026-11-25-2140Z-startup-design.md.
 Open: who checks the cap
 Open: the voice timing
 Follow-up: tell the lead (user)
 Follow-up: rerun the check
 ```
 
-The first line gives when it was filed, to the minute in UTC (the time a new session's
-catch-up reads its previous session from), and the title, cut to 120 characters, with a
+The first line gives when it was filed, to the minute in UTC, and the title, cut to 120 characters, with a
 count of the items not shown; the second the path `read_note` takes, alone; then up to
 four items, the open ones first, then the follow-ups, each line cut at 200 characters. A
-file counts only when it checks out as `wrap_up`'s own: directly in the chats folder, with
-`filed_at` and a `digest` that matches its body. A note you or an agent wrote or edited
-there by hand is skipped, and the next older checkpoint is shown. Of those, a file is
+file counts only when it checks out as `handoff`'s own: directly in the chat-handoffs
+folder, with `filed_at` and a `digest` that matches its body. A note you or an agent wrote or edited
+there by hand is skipped, and the next older handoff is shown. Of those, a file is
 shown only when its path line can be shown whole and as it is (the path at most 180
-characters, and a line the redaction leaves unchanged), the check `wrap_up` runs on every
+characters, and a line the redaction leaves unchanged), the check `handoff` runs on every
 name it files; one that fails is skipped the same way. Counting toward the hourly cap and
 the same-as-newest check takes the same proof as the section, so a file only named like a
-checkpoint does neither. The section opens at most 20 files, newest first by name, so
-twenty newer files named like checkpoints hide the real one until they age out of the 7
+handoff does neither. The section opens at most 20 files, newest first by name, so
+twenty newer files named like handoffs hide the real one until they age out of the 7
 days.
 
-**The catch-up.** The line you put in the app's memory (the connector's README gives it)
-has a new session, once it has answered your first message and where its own tools can
-read its previous session, read that session from the last checkpoint's time on and file
-a `catch-up` checkpoint for anything it missed, restating that checkpoint. Moxi supplies
-only the line and the time; whether a session can read its previous one depends on the
-app.
+The section puts the title and items of the newest handoff into every new chat's start,
+unasked, for up to 7 days or until a newer one is filed. A new session that continues a
+conversation starts from it, and `read_note` reads it whole; the line in the app's memory
+asks a session only to call `startup`, so a session reads no earlier one and files nothing
+at start. The connector can't tell a call you asked for from one a chat makes on its own,
+so a chat steered by hostile text it read can file a handoff that carries that text,
+unless the app's prompt stops it; the connector's security doc names this and what bounds
+it.
 
-The section puts the title and items of the newest checkpoint into every new chat's start,
-unasked, for up to 7 days or until a newer one is filed. Since the app files checkpoints on
-its own, a chat steered by hostile text it read can file one that carries that text; the
-connector's security doc names this and what bounds it.
+**Chat handoffs and seat handoffs.** notes keeps two kinds of handoff, the same thing for
+two kinds of session: what one session leaves for the next. A seat handoff is written by
+an agent session for the next session of its seat, in the `handoffs/` folder of that
+session's notes directory (`moxi notes handoffs dir`), and the launcher points the next
+session at it. A chat handoff is filed by a Claude app chat through the connector's
+`handoff` tool, in the `chat-handoffs/` folder at your base folder, since a chat spans
+projects, and `startup` shows the newest to the next chat. Neither reads the other's
+folder, and `chat-handoffs` is never a session's notes directory.
 
 **Redaction.** Every text an answer holds goes through secrets' `chat_redact`, which
 redacts with its chat sets (`credentials`, `broad` and `personal-data`) in strict mode,
@@ -605,9 +612,9 @@ to 5 seconds and then refuses `busy`, and a call still running at 20 seconds ref
 `timeout`. Refusals: `no-root` (the root is missing or isn't a folder), `bad-path`,
 `blocked`, `outside-root`, `not-found`, `not-a-file`, `not-a-folder`, `not-text`,
 `too-large`, `changed`, `past-end` (a `from_line` past the last line), `bad-words`,
-`unscanned`, `redaction-off`, `busy` and `timeout`; and for `wrap_up`, `bad-input` (the
+`unscanned`, `redaction-off`, `busy` and `timeout`; and for `handoff`, `bad-input` (the
 text names the field and its bound), `empty`, `too-many`, `long-path`, `too-late` and
-`write-failed`. A `wrap_up` refusal writes nothing.
+`write-failed`. A `handoff` refusal writes nothing.
 
 **Status.** `moxi connector status` and `moxi doctor connector` show a `notes root` row
 (the root, or why it can't be read) and a `notes redaction` row (whether the chat sets
@@ -617,10 +624,9 @@ back unscanned).
 **The call log** records `entries` and `hidden` for `list_notes`; `note` (the path
 relative to the root), `from_line`, `lines` and `redactions` for `read_note`; and
 `words` (how many), `hits`, `files_read`, `confirmed`, `unscanned` and `cut` for
-`search_notes`; `note`, `trigger`, `items`, `redactions` and `already_filed` for
-`wrap_up`; each with `refusal`. `note` is the one field that names what was read or
-filed, so you can see afterwards which notes a chat opened or wrote, and `trigger` shows
-which checkpoints the app filed on its own. It never holds the words searched for or text
+`search_notes`; `note`, `items`, `redactions` and `already_filed` for `handoff`; each
+with `refusal`. `note` is the one field that names what was read or filed, so you can see
+afterwards which notes a chat opened or wrote. It never holds the words searched for or text
 read or filed.
 
 What a chat that reads these tools can do with what it read, and what redaction doesn't

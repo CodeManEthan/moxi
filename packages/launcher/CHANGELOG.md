@@ -8,6 +8,13 @@
   extra brings the new `secrets` extra with it; while secrets can't redact the section
   is off and the provider's `redaction` row says why. See "In the Claude apps" in the
   README.
+- A slot launch that names no slot, when slots made a new slot for it because none was
+  free, says so on its line ("made slot N: no slot was free"), even when the launch
+  then fails in it, records a `slot-made`
+  event with the number, and carries `slot_made: true` (false otherwise) on
+  `LaunchResult`, in `resume --json` and `fork --json`, and in the page's answer for
+  that launch; the page's follow line and Home's started line say it too. The `slots`
+  extra needs moxi-slots 0.1.2, whose `Placed.made_new` this reads.
 - comms' send to a cold session now names the call that reaches it: the launcher answers
   comms' new `moxi.comms.hold_lines` group (`notices.hold_line`) with "To reach it now,
   relaunch it fresh from its handoff: moxi launcher relaunch <name>." when the sender is

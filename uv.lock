@@ -1065,7 +1065,7 @@ dev = [
 
 [[package]]
 name = "moxi-loadout"
-version = "0.1.4"
+version = "0.1.5"
 source = { editable = "packages/loadout" }
 dependencies = [
     { name = "moxi" },
@@ -1402,7 +1402,7 @@ dev = [
 
 [[package]]
 name = "moxi-secrets"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/secrets" }
 dependencies = [
     { name = "moxi" },
@@ -1544,7 +1544,7 @@ dev = [
 
 [[package]]
 name = "moxi-slots"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "packages/slots" }
 dependencies = [
     { name = "moxi" },
@@ -1626,7 +1626,7 @@ dev = [
 
 [[package]]
 name = "moxi-turns"
-version = "0.2.9"
+version = "0.2.10"
 source = { editable = "packages/turns" }
 dependencies = [
     { name = "moxi" },

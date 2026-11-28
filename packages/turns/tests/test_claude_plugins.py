@@ -50,7 +50,7 @@ def test_the_runner_reports_the_version_its_manifest_names():
 #: runs a user-scope plugin from a cache kept per version, so a runner on a new leg, or a
 #: runner changed on the same leg, needs a new version, or an install made before it keeps
 #: running the old one.
-RUNNER_VERSION_OF_LEG = {5: "0.3.3"}
+RUNNER_VERSION_OF_LEG = {5: "0.3.4"}
 
 
 def test_the_runner_speaks_the_endpoints_leg_under_the_version_named_for_it():
@@ -101,3 +101,16 @@ def test_the_runners_copy_of_the_removal_pre_filter_is_the_guards():
     source = (CLAUDE_DIR / "moxi-turns" / "hooks" / "register.ts").read_text()
     found = re.search(r"export const REMOVAL_MATCH = String\.raw`([^`]*)`", source)
     assert found is not None and found.group(1) == REMOVAL_MATCH
+
+
+def test_the_runners_stand_in_reasons_are_the_guards():
+    import re
+
+    from moxi_turns.guards import seen
+
+    source = (CLAUDE_DIR / "moxi-turns" / "hooks" / "register.ts").read_text()
+    for name, fact in (("NO_TABLE_REMOVAL_DENY", "removal"),
+                       ("NO_TABLE_NESTED_DENY", "no_nested_agents"),
+                       ("NO_TABLE_ASK_DENY", "ask_step")):
+        found = re.search(rf'export const {name} = "([^"]*)"', source)
+        assert found is not None and found.group(1) == seen.STAND_IN_REASONS[fact], name

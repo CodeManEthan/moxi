@@ -16,10 +16,10 @@ The tools reach only the notes root, notes' own `root` setting, under the path r
 first.
 
 * `list_notes`, `read_note` and `search_notes` (`tools`, `search`) only read;
-  `wrap_up` (`wrapup`) files a checkpoint of a chat into the `chats` folder. All four
-  run under one `Limit` of the host's.
-* The `last-wrap-up` section (`lastwrapup`), titled `Last checkpoint`, over interface
-  2: the newest checkpoint of the last 7 days, its time, title, path and up to four open
+  `handoff` (module `handoff`) files a handoff of a chat into the `chat-handoffs`
+  folder. All four run under one `Limit` of the host's.
+* The `last-handoff` section (`lasthandoff`), titled `Last handoff`, over interface
+  2: the newest handoff of the last 7 days, its time, title, path and up to four open
   items and follow-ups.
 * `start(env)` checks the root and the chat redaction, and never raises: a tool refuses
   per call, and the status rows say why.
@@ -35,7 +35,7 @@ from collections.abc import Mapping
 
 from moxi import modules
 
-from . import lastwrapup, pathrules, wrapup
+from . import handoff, lasthandoff, pathrules
 from . import tools as tools_mod
 
 #: The host's module name, the interface this provider is written against, and the one it
@@ -95,8 +95,8 @@ class Notes:
         self.limit = api.Limit()
         self.tools = tools_mod.Tools(result=api.Result,
                                      check_redaction=self.check_redaction)
-        self.wrap_ups = wrapup.WrapUps(result=api.Result,
-                                       check_redaction=self.check_redaction)
+        self.handoffs = handoff.Handoffs(result=api.Result,
+                                         check_redaction=self.check_redaction)
 
     def check_redaction(self) -> str | None:
         """Run the chat redaction's check now and keep its verdict for `status`."""
@@ -152,29 +152,29 @@ class Notes:
         call.__name__ = name
         return call
 
-    def wrap_up(self):
-        """The coroutine the host calls for `wrap_up`: the filing under the limit, with
+    def handoff(self):
+        """The coroutine the host calls for `handoff`: the filing under the limit, with
         the sign-in's label for the header, then its call-log fields. A call the limit
-        ends answers `wrapup.TIMEOUT`."""
+        ends answers `handoff.TIMEOUT`."""
         async def call(args, ctx):
             started, fields = time.monotonic(), {}
-            work = functools.partial(self.wrap_ups.wrap_up, dict(args), fields, started,
+            work = functools.partial(self.handoffs.handoff, dict(args), fields, started,
                                      by=ctx.grant_label)
             result = await self.limit.run(work)
             if result.refusal in ("busy", "timeout"):
                 ctx.log(refusal=result.refusal)     # the work may still be filling fields
                 if result.refusal == "timeout":
-                    result = self.api.Result.refused("timeout", wrapup.TIMEOUT)
+                    result = self.api.Result.refused("timeout", handoff.TIMEOUT)
             else:
                 ctx.log(**fields, refusal=result.refusal)
             return result
 
-        call.__name__ = wrapup.NAME
+        call.__name__ = handoff.NAME
         return call
 
     def read_section(self):
-        """The `last-wrap-up` section's reading (`lastwrapup.read`)."""
-        return lastwrapup.read(self.api.Reading, self.check_redaction)
+        """The `last-handoff` section's reading (`lasthandoff.read`)."""
+        return lasthandoff.read(self.api.Reading, self.check_redaction)
 
     def provider(self):
         api = self.api
@@ -184,12 +184,12 @@ class Notes:
                                annotations=tools_mod.ANNOTATIONS[name],
                                title=tools_mod.TITLES[name])
                       for name in tools_mod.NAMES)
-        tools += (api.Tool(wrapup.NAME, wrapup.DESCRIPTION, wrapup.input_schema(),
-                           self.wrap_up(), output_schema=wrapup.OUTPUT,
-                           annotations=wrapup.ANNOTATIONS, title=wrapup.TITLE),)
+        tools += (api.Tool(handoff.NAME, handoff.DESCRIPTION, handoff.input_schema(),
+                           self.handoff(), output_schema=handoff.OUTPUT,
+                           annotations=handoff.ANNOTATIONS, title=handoff.TITLE),)
         kw = {}
         if hasattr(api, "Section"):
-            kw["section"] = api.Section(lastwrapup.KIND, lastwrapup.TITLE,
+            kw["section"] = api.Section(lasthandoff.KIND, lasthandoff.TITLE,
                                         self.read_section)
         return api.Provider(tools=tools, start=self.start, stop=self.stop,
                             status=self.status, **kw)

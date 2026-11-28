@@ -248,8 +248,8 @@ def test_a_path_off_home_gets_none(tmp_path):
     assert (found.dir, found.rule) == (None, "none")
 
 
-@pytest.mark.parametrize("reserved_dir", ["topics", "inbox", "chats"])
-def test_an_answer_under_topics_inbox_or_chats_is_refused(reserved_dir):
+@pytest.mark.parametrize("reserved_dir", ["topics", "inbox", "chat-handoffs"])
+def test_an_answer_under_topics_inbox_or_chat_handoffs_is_refused(reserved_dir):
     clash = repo(home() / reserved_dir / "gardening")
     found = notes_dir(clash)
     assert (found.dir, found.rule) == (None, "reserved")
@@ -259,7 +259,7 @@ def test_the_reserved_dirs_follow_the_prefix():
     configure(prefix="team")
     # base is notes/team, so ~/topics/gardening would claim notes/team/topics/gardening
     assert notes_dir(repo(home() / "topics" / "gardening")).rule == "reserved"
-    assert notes_dir(repo(home() / "chats" / "gardening")).rule == "reserved"
+    assert notes_dir(repo(home() / "chat-handoffs" / "gardening")).rule == "reserved"
     assert notes_dir(repo(home() / "team" / "topics" / "x")).dir == (
         notes() / "team" / "team" / "topics" / "x")
 

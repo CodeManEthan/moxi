@@ -1,7 +1,7 @@
-"""notes' section of `startup`, `last-wrap-up`, and the provider over interface 2 with its
-fallback to 1: the newest checkpoint of the last 7 days that checks out and whose path
+"""notes' section of `startup`, `last-handoff`, and the provider over interface 2 with its
+fallback to 1: the newest handoff of the last 7 days that checks out and whose path
 line shows whole and as it is, shown as its time and title, its path alone, and up to four
-items; anything else in the chats folder shown as nothing, and the next older one shown
+items; anything else in the chat-handoffs folder shown as nothing, and the next older one shown
 instead."""
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ if not HOST.ok:
                 allow_module_level=True)
 
 from moxi_notes import connector  # noqa: E402 - after the skip above
-from moxi_notes.connector import build, chats, lastwrapup  # noqa: E402
+from moxi_notes.connector import build, chathandoffs, lasthandoff  # noqa: E402
 
 BODY = ("\n# Secret plans\n\nFiled from a Claude app chat. Asked for with: \"go\"\n\n"
         "## Open\n- the first open item\n- the second\n- a third\n\n"
@@ -36,18 +36,18 @@ def _write(root: Path, filed: datetime, *, slug: str = "plans", body: str = BODY
            stated: str | None = None, name: str | None = None, base: str = "") -> str:
     name = name or f"{filed:%Y-%m-%d-%H%M}Z-{slug}.md"
     head = (f"---\ndescription: Secret plans\nfiled_at: "
-            f"{filed.strftime(chats.FILED_AT_FORMAT)}\ndigest: "
-            f"{stated or chats.digest(body)}\n---\n")
-    chats_rel = f"{base}/chats" if base else "chats"
-    path = root / chats_rel / name
+            f"{filed.strftime(chathandoffs.FILED_AT_FORMAT)}\ndigest: "
+            f"{stated or chathandoffs.digest(body)}\n---\n")
+    chat_handoffs_rel = f"{base}/chat-handoffs" if base else "chat-handoffs"
+    path = root / chat_handoffs_rel / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(head + body, encoding="utf-8", newline="")
-    return f"{chats_rel}/{name}"
+    return f"{chat_handoffs_rel}/{name}"
 
 
 def _read(now: datetime | None = None):
     notes, _ = build(API)
-    return lastwrapup.read(API.Reading, notes.check_redaction, now=now)
+    return lasthandoff.read(API.Reading, notes.check_redaction, now=now)
 
 
 def _ago(**kw) -> datetime:
@@ -58,8 +58,8 @@ def _ago(**kw) -> datetime:
 
 def test_over_interface_2_the_provider_declares_its_section():
     _, provider = build(API)
-    assert provider.section.kind == "last-wrap-up"
-    assert provider.section.title == "Last checkpoint"
+    assert provider.section.kind == "last-handoff"
+    assert provider.section.title == "Last handoff"
     assert API.section_problem(provider.section) is None
 
 
@@ -69,7 +69,7 @@ def test_over_interface_1_it_gives_its_tools_and_no_section():
     _, provider = build(older)
     assert provider.section is None
     assert [t.name for t in provider.tools] == ["list_notes", "read_note", "search_notes",
-                                                "wrap_up"]
+                                                "handoff"]
 
 
 def test_a_host_offering_only_interface_1_is_loaded_at_1(monkeypatch):
@@ -96,7 +96,7 @@ def test_a_host_offering_neither_is_an_import_error(monkeypatch):
 
 # -- the reading ---------------------------------------------------------------------------
 
-def test_the_newest_checkpoint_shows_its_time_title_path_and_items(root):
+def test_the_newest_handoff_shows_its_time_title_path_and_items(root):
     _write(root, _ago(days=2), slug="older")
     filed = _ago(hours=3)
     rel = _write(root, filed)
@@ -104,7 +104,7 @@ def test_the_newest_checkpoint_shows_its_time_title_path_and_items(root):
     assert reading.state == "ok"
     assert reading.counts == {"open": 3, "follow_ups": 1}
     assert reading.lines == (
-        f"Filed {lastwrapup.when(filed)}: Secret plans.",
+        f"Filed {lasthandoff.when(filed)}: Secret plans.",
         f"read_note path: {rel}.",
         "Open: the first open item",
         "Open: the second",
@@ -120,7 +120,7 @@ def test_items_past_four_are_counted_on_the_first_line(root):
     filed = _ago(minutes=5)
     _write(root, filed, body=body)
     reading = _read()
-    assert reading.lines[0] == (f"Filed {lastwrapup.when(filed)}: Plans. Also 3 more open "
+    assert reading.lines[0] == (f"Filed {lasthandoff.when(filed)}: Plans. Also 3 more open "
                                 f"and 2 more follow-ups.")
     assert reading.lines[2:] == ("Open: open 0", "Open: open 1", "Open: open 2",
                                  "Open: open 3")
@@ -147,20 +147,20 @@ def test_a_long_item_is_cut_to_200_and_still_shown(root):
 def test_lines_one_and_two_are_never_cut_at_the_longest_title_counts_and_prefix(root):
     from notes_kit import configure
 
-    prefix = "p" * 50 + "/" + "/".join(["p" * 49] * 2)    # 150: no room for a slug
+    prefix = "p" * 50 + "/" + "p" * 49 + "/" + "p" * 42   # 143: no room for a slug
     configure(prefix=prefix)
     _, provider = build(API)
     tools = {t.name: t for t in provider.tools}
     items = [f"item {n}" for n in range(30)]
-    result, _ = call(tools["wrap_up"], {
-        "trigger": "milestone", "title": "T" * 120, "open": items,
+    result, _ = call(tools["handoff"], {
+        "title": "T" * 120, "open": items,
         "follow_ups": [{"what": i} for i in items]})
     assert not result.is_error, result
     lines = _read().lines
     assert lines[0].endswith(f": {'T' * 120}. Also 26 more open and 30 more follow-ups.")
     assert lines[1] == f"read_note path: {result.structured['path']}."
     assert max(len(lines[0]), len(lines[1])) <= 200
-    assert len(result.structured["path"]) <= chats.CHAT_PATH_CHARS
+    assert len(result.structured["path"]) <= chathandoffs.HANDOFF_PATH_CHARS
 
 
 def test_a_title_past_120_characters_is_cut_by_the_section(root):
@@ -200,8 +200,8 @@ def test_a_file_that_doesnt_check_out_shows_nothing_and_the_older_one_shows(root
     older = _write(root, _ago(days=1), slug="real")
     filed = _ago(minutes=10)
     if kind == "no digest":
-        path = root / "chats" / f"{filed:%Y-%m-%d-%H%M}Z-fake.md"
-        path.write_text(f"---\nfiled_at: {filed.strftime(chats.FILED_AT_FORMAT)}\n---\n"
+        path = root / "chat-handoffs" / f"{filed:%Y-%m-%d-%H%M}Z-fake.md"
+        path.write_text(f"---\nfiled_at: {filed.strftime(chathandoffs.FILED_AT_FORMAT)}\n---\n"
                         + BODY, encoding="utf-8")
     elif kind == "bad digest":
         _write(root, filed, slug="fake", stated="0" * 16)
@@ -221,15 +221,15 @@ def test_at_most_twenty_files_are_opened(root, monkeypatch):
     for n in range(25):
         _write(root, _ago(minutes=n + 1), slug=f"w{n}")
     opened = []
-    real = chats.open_checked
-    monkeypatch.setattr(chats, "open_checked",
+    real = chathandoffs.open_checked
+    monkeypatch.setattr(chathandoffs, "open_checked",
                         lambda where, name: (opened.append(name), real(where, name))[1])
     assert _read() is not None
-    assert len(opened) == lastwrapup.OPENED_MAX
+    assert len(opened) == lasthandoff.OPENED_MAX
 
 
 @pytest.mark.parametrize("kind", ["too long", "redaction changes it"])
-def test_a_hand_written_checkpoint_whose_path_line_fails_is_skipped(root, kind,
+def test_a_hand_written_handoff_whose_path_line_fails_is_skipped(root, kind,
                                                                    monkeypatch):
     from notes_kit import configure
 
@@ -249,7 +249,7 @@ def test_a_hand_written_checkpoint_whose_path_line_fails_is_skipped(root, kind,
         monkeypatch.setattr(moxi_secrets, "chat_redact",
                             lambda text: text.replace("hidden", "[REDACTED:x]")
                             if text.startswith("read_note path: ") else real(text))
-    assert chats.check(rel, (root / rel).read_text(encoding="utf-8")) is not None
+    assert chathandoffs.check(rel, (root / rel).read_text(encoding="utf-8")) is not None
     assert _read().lines[1] == f"read_note path: {older}."
 
 
@@ -270,9 +270,9 @@ def test_crlf_line_endings_still_check_out(root):
     filed = _ago(minutes=2)
     name = f"{filed:%Y-%m-%d-%H%M}Z-crlf.md"
     _write(root, filed, name=name)
-    path = root / "chats" / name
+    path = root / "chat-handoffs" / name
     path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
-    assert _read().lines[1].endswith(f"read_note path: chats/{name}.")
+    assert _read().lines[1].endswith(f"read_note path: chat-handoffs/{name}.")
 
 
 def test_the_chats_dir_follows_the_prefix(root):
@@ -281,11 +281,11 @@ def test_the_chats_dir_follows_the_prefix(root):
     configure(prefix="home")
     filed = _ago(minutes=2)
     name = f"{filed:%Y-%m-%d-%H%M}Z-x.md"
-    (root / "home" / "chats").mkdir(parents=True)
-    path = root / "home" / "chats" / name
-    path.write_text(f"---\nfiled_at: {filed.strftime(chats.FILED_AT_FORMAT)}\ndigest: "
-                    f"{chats.digest(BODY)}\n---\n{BODY}", encoding="utf-8")
-    assert _read().lines[1].endswith(f"read_note path: home/chats/{name}.")
+    (root / "home" / "chat-handoffs").mkdir(parents=True)
+    path = root / "home" / "chat-handoffs" / name
+    path.write_text(f"---\nfiled_at: {filed.strftime(chathandoffs.FILED_AT_FORMAT)}\ndigest: "
+                    f"{chathandoffs.digest(BODY)}\n---\n{BODY}", encoding="utf-8")
+    assert _read().lines[1].endswith(f"read_note path: home/chat-handoffs/{name}.")
 
 
 def test_redaction_off_gives_an_off_section(root, monkeypatch):
@@ -305,13 +305,13 @@ def test_redaction_off_gives_an_off_section(root, monkeypatch):
 def test_a_missing_root_gives_an_off_section(root):
     root.rmdir()
     reading = _read()
-    assert reading.state == "off" and reading.why == lastwrapup.WHY_ROOT
+    assert reading.state == "off" and reading.why == lasthandoff.WHY_ROOT
 
 
-def test_a_wrap_up_filed_by_the_tool_is_the_one_shown(root):
+def test_a_handoff_filed_by_the_tool_is_the_one_shown(root):
     _, provider = build(API)
     tools = {t.name: t for t in provider.tools}
-    result, _ = call(tools["wrap_up"], {"trigger": "asked", "request": "wrap up",
+    result, _ = call(tools["handoff"], {"request": "hand off",
                                         "title": "Plans", "open": ["a", "b"],
                                         "done": ["c"]})
     assert not result.is_error, result

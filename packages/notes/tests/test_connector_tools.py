@@ -41,7 +41,7 @@ def tools():
 
 
 def test_the_tools_their_schemas_titles_and_hints(tools):
-    assert list(tools) == [*tools_mod.NAMES, "wrap_up"]
+    assert list(tools) == [*tools_mod.NAMES, "handoff"]
     for name in tools_mod.NAMES:
         tool = tools[name]
         assert tool.annotations == HINTS, name

@@ -4,6 +4,12 @@ agent would sit blocked until someone clicks. Claude Code 2.1.316 refuses such a
 itself after about two minutes (1:45 on its countdown) when nobody answers, so an
 unattended agent loses that long and then the command.
 
+It covers the shell call on each harness: `Bash` on Claude Code and Codex, `bash` on
+OpenCode, each with its `command` as a string. Codex and OpenCode have no such approval
+stop, so there the reason says why the guard still refuses: with nobody watching, a `*`
+after a change of folder can delete files in a folder nobody checked. The fixes it names
+are the same on every harness.
+
 One coarse text rule, rule T, no shell parsing. It reads the command with the body of each
 file-writing here-document cut out (below), and refuses when the text holds a `cd`,
 `pushd`, `popd` or `chdir` word, an `rm` or `rmdir` word and a `*`, all in the text as
@@ -63,8 +69,26 @@ REASON_T = (
     "feed it to cat through a heredoc whose delimiter is quoted: the guard skips only the "
     "body of a quoted heredoc (<<'EOF') fed to cat, tee, python3 - or node -."
 )
-#: Each rule's letter and its reason.
+#: Rule T's reason on a harness with no approval stop (Codex, OpenCode).
+REASON_T_UNWATCHED = (
+    "Refused before it ran (turns removal guard). This command's text mentions a directory "
+    "change (cd, pushd, popd or chdir), a removal (rm or rmdir) and a `*`. After a change "
+    "of folder, a relative `*` means whatever folder the shell ended up in, and with nobody "
+    "watching, the removal can delete files in a folder nobody checked. This guard checks "
+    "text only, so it also refuses when those words are just in a string or in file "
+    "content. Two fixes:\n"
+    "(1) Drop the cd and use full paths, such as `rm -rf ~/tmp/x/*` for a scratch directory "
+    "under your home, and `git -C DIR`, `tar -C DIR` or `make -C DIR` for the other steps.\n"
+    "(2) If the text is file content, write the file with your file-writing tool instead "
+    "of the shell, or feed it to cat through a heredoc whose delimiter is quoted: the guard "
+    "skips only the body of a quoted heredoc (<<'EOF') fed to cat, tee, python3 - or node -."
+)
+#: Each rule's letter and its reason, on Claude Code.
 REASONS = {"T": REASON_T}
+#: Each rule's letter and its reason, per harness; a harness not named here gets
+#: `REASONS`.
+HARNESS_REASONS = {"claude": REASONS, "codex": {"T": REASON_T_UNWATCHED},
+                   "opencode": {"T": REASON_T_UNWATCHED}}
 
 # Rule T's searches.
 CD = re.compile(r"(?<![A-Za-z0-9_])(cd|pushd|popd|chdir)(?![A-Za-z0-9_])")
@@ -177,20 +201,22 @@ def rules(raw: str) -> str:
     return "T" if any(CD.search(t) and RM.search(t) and "*" in t for t in texts) else ""
 
 
-def refusal(command: str) -> str | None:
-    """The refusal for `command`, or None to let it run."""
+def refusal(command: str, harness: str = "claude") -> str | None:
+    """The refusal for `command` on `harness`, or None to let it run."""
     found = rules(command)
-    return "\n\n".join(REASONS[r] for r in found) if found else None
+    reasons = HARNESS_REASONS.get(harness, REASONS)
+    return "\n\n".join(reasons[r] for r in found) if found else None
 
 
 def judge(call: ToolCall) -> Deny | None:
-    """The guard's judge: a Bash call's `command`, refused when a rule matches."""
+    """The guard's judge: a shell call's `command`, refused when a rule matches, with the
+    reason for the call's harness."""
     command = call.input.get("command") if isinstance(call.input, Mapping) else None
     if not isinstance(command, str):
         return None
-    reason = refusal(command)
+    reason = refusal(command, call.harness)
     return Deny(reason) if reason else None
 
 
-__all__ = ["CHECKED_CLAUDE", "REASON_T", "REASONS", "feeds_a_file", "cut_heredocs", "rules",
-           "refusal", "judge"]
+__all__ = ["CHECKED_CLAUDE", "REASON_T", "REASON_T_UNWATCHED", "REASONS", "HARNESS_REASONS",
+           "feeds_a_file", "cut_heredocs", "rules", "refusal", "judge"]
