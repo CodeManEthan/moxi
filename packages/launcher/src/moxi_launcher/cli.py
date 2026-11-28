@@ -2,10 +2,13 @@
 launched.
 
     moxi launcher run [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
-                      [catalog flags] [-- extra]
+                      [--declaration ID] [catalog flags] [-- extra]
     moxi launcher preview [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
                           [catalog flags] [--json]
-    moxi launcher log [--table runs|exits|holds] [--limit N] [--before TIME] [--json]
+    moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
+                          [--json]
+    moxi launcher log [--table runs|exits|holds|declarations] [--limit N] [--before TIME]
+                      [--json]
     moxi launcher presets [list | show NAME | check] [--project KEY] [--json]
     moxi launcher catalog [HARNESS] [--json]
     moxi launcher handoff dir [--json]
@@ -32,8 +35,11 @@ launched.
     moxi launcher show [SESSION_ID] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
-nothing. `log` lists launches, newest first, or with `--table` the runs, the exits or the
-holds. `presets` lists, shows or checks the seats and project presets, and with `--project
+nothing. `declare` is the step an agent runs before it launches another agent: it tests
+the name the launch takes, checks who owns the work, records the answers and prints the
+mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
+launch has used needs `--approved`, a pointer to where it was agreed. `log` lists launches, newest first, or with `--table`
+the runs, the exits, the holds or the declarations. `presets` lists, shows or checks the seats and project presets, and with `--project
 KEY` lists a project's agents beside the seat of each. `catalog` lists the flag rows this
 install offers. `handoff dir` prints the handoff folder for this session; `handoff take`
 records a handoff as picked, this session's waiting one when no FILE is named, so its seat's
@@ -93,7 +99,7 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 
 #: The tables `log --table` lists besides the launches.
-TABLES = ("runs", "exits", "holds")
+TABLES = ("runs", "exits", "holds", "declarations")
 #: The verbs that take the catalog's flags. Their parser is the launcher's rows plus the
 #: chosen harness's catalog, read with `parse_known_args`, so an unknown flag passes on.
 LAUNCH_VERBS = ("run", "preview")
@@ -106,6 +112,7 @@ _OTHER_ERRORS = {
     "Busy": ("busy", "try again in a moment"),
     "TooLarge": ("too-large", "shorten it"),
     "SessionTaken": ("session-taken", "launch without a session id, and one is minted"),
+    "DeclarationUsed": ("declaration-used", "run moxi launcher declare again"),
     "NoKey": ("no-key", "launch the session as a seat, or give it a comms name"),
     "HandoffUnreadable": ("unreadable", "check the handoff's path"),
     "RunOpen": ("run-open", "that run must end first; moxi launcher relaunch --status {run} "
@@ -187,7 +194,8 @@ def _request(args: argparse.Namespace):
                              typed=dict(parsed.values), extra=tuple(parsed.extra),
                              tail=parsed.tail,
                              off_posture=args.off_posture, left_out=left_out,
-                             cwd=os.getcwd())
+                             cwd=os.getcwd(),
+                             declaration=getattr(args, "declaration", None))
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
@@ -303,7 +311,7 @@ def _log_rows(limit: int | None, before: str | None) -> list:
 
 
 def _log_table(args: argparse.Namespace) -> int:
-    """`log --table runs|exits|holds`: that table's rows, newest first."""
+    """`log --table runs|exits|holds|declarations`: that table's rows, newest first."""
     from . import store
 
     if args.json:
@@ -331,9 +339,15 @@ def _log_table(args: argparse.Namespace) -> int:
 
 def table_line(table: str, row) -> str:
     """One row of `log --table` as it prints: a run with when it was made, an exit as
-    `exits` prints it, a hold with when it was opened and whether it is still open."""
+    `exits` prints it, a hold with when it was opened and whether it is still open, a
+    declaration with its name, kind, owner and the launch that used it."""
     from . import exits, relaunch
 
+    if table == "declarations":
+        used = f"used by {row.request_id}" if row.request_id else "unused"
+        new = ", new" if row.new else ""
+        return (f"{row.created_at[:19]}Z  {row.declaration_id}  {row.name} ({row.kind}"
+                f"{new})  owner {row.owner}  by {row.actor}  {used}")
     if table == "runs":
         return f"{row.created_at[:19]}Z  {relaunch.run_line(row)}"
     if table == "exits":
@@ -701,6 +715,13 @@ def _keep_warm(args: argparse.Namespace, prog: str) -> int:
     return _said(keepwarm.holds(), args)
 
 
+def _declare(args: argparse.Namespace, prog: str) -> int:
+    from . import declare
+
+    return _said(declare.declare(args.name, owner=args.owner, kind=args.kind,
+                                 approved=args.approved), args)
+
+
 def _state(args: argparse.Namespace, prog: str) -> int:
     from . import state
 
@@ -710,6 +731,7 @@ def _state(args: argparse.Namespace, prog: str) -> int:
 VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "run": _run,
     "preview": _preview,
+    "declare": _declare,
     "log": _log,
     "presets": _presets,
     "catalog": _catalog,
@@ -775,6 +797,9 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                            description="Launch a session from at most one preset and the "
                                        "flags typed. Flags after -- go to the harness last.")
     _launch_flags(run)
+    run.add_argument("--declaration", metavar="ID",
+                     help="the id moxi launcher declare printed for this launch; a launch "
+                          "takes one declaration, for the name it takes")
 
     preview = verbs.add_parser("preview", help="print what a launch would run",
                                allow_abbrev=False, epilog=LAUNCH_EPILOG,
@@ -783,11 +808,33 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     _launch_flags(preview)
     preview.add_argument("--json", action="store_true", help="print one JSON object")
 
+    declare = verbs.add_parser(
+        "declare", help="declare a launch before an agent launches another agent",
+        description="Test the name a launch will take, check who owns the work, record "
+                    "the answers and print the mark: run the launch with --declaration "
+                    "ID.")
+    declare.add_argument("name", metavar="NAME",
+                         help="the name the launch takes: its comms identity (name or "
+                              "name@scope), else its seat's name")
+    declare.add_argument("--owner", required=True, metavar="OWNER",
+                         help="the agent that already owns the work: a live comms name, "
+                              "a seat or a name a launch has used; none when no one does")
+    declare.add_argument("--kind", required=True, choices=("lead", "one-off"),
+                         help="lead: a session that leads lasting work; one-off: a "
+                              "session for one task a subagent can't do")
+    declare.add_argument("--approved", metavar="POINTER",
+                         help="where the name was agreed: comms:<id> or <session>@<UTC "
+                              "time>; asked for a new name when declare.new_name is "
+                              "approval")
+    declare.add_argument("--json", action="store_true", help="print one JSON object")
+
     log = verbs.add_parser("log", help="list launches, newest first",
                            description="List launches from the launch log, newest first, or "
-                                       "with --table the runs, exits or holds.")
+                                       "with --table the runs, exits, holds or "
+                                       "declarations.")
     log.add_argument("--table", choices=("launches", *TABLES), default="launches",
-                     help="the table to list: launches (the default), runs, exits or holds")
+                     help="the table to list: launches (the default), runs, exits, holds "
+                          "or declarations")
     log.add_argument("--limit", type=int, metavar="N", help="list at most N launches")
     log.add_argument("--before", metavar="TIME",
                      help="list launches made before TIME (UTC ISO 8601)")

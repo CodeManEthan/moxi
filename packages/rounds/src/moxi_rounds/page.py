@@ -228,7 +228,8 @@ RECORD = lb.Out("table", nullable=True, items={
     "drift": lb.Out("table", nullable=True, items={
         "why": _s("scrub"), "owed": BOOL, "moved": lb.Out("int", nullable=True),
         "meeting": _list(lb.Out("string", mark="path")),
-        "shared": _list(lb.Out("string", mark="path"))}),
+        "shared": _list(lb.Out("string", mark="path")),
+        "ignored": _list(lb.Out("string", mark="path"))}),
     "gates": lb.Out("table", nullable=True, items={
         "unmet": _list(lb.Out("table", items={"number": lb.Out("int", nullable=True),
                                               "reason": lb.Out("string", mark="scrub"),

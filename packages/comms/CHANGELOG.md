@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Session spans: the daemon keeps which session id each binding served and when, from
+  the bind (or the moment the bound session id changed, as on a `/clear`) to the release
+  or the next change, in a new table `spans` apart from the binding history. They are
+  kept 90 days after they end, at most 10,000, whatever `retain_days` says. comms.db
+  moves to schema step 6 at its next write; a comms older than this one can't open it
+  afterwards, so a downgrade needs the store's backup.
+- The page serves `/api/name-of?session=`, the names comms bound to a session id, one per
+  span, newest first, and `/api/senders?name=&since=&until=`, who mailed an address over a
+  span with a count and newest time each, and how many messages it wrote then. Neither
+  carries a mark, and neither is the gateway's.
+- A `send` block any page can place with `to` (and `session`): the page's send box for
+  one address, desk only. The Comms page now draws its box with the same block.
 - `moxi comms status [--session ID] [--json]` shows one session's mail: the name it
   holds and its state, how many messages are queued for the name and the oldest one's
   time, each reply it owes and why, and the last refusal its adapter was given. With no

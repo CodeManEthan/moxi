@@ -106,15 +106,17 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
          config_dir: str | os.PathLike | None = None, claimed: bool = False,
          values: dict | None = None, posture: str = "operator", slot: str = "3",
          project_key: str | None = None, identity: str | None = None,
-         resume_of: str | None = None) -> str:
+         resume_of: str | None = None, preset_kind: str | None = None,
+         preset_name: str | None = None) -> str:
     """A Claude launch's row made by `by`, under `posture`, started; its process this
     test's own when `live`, else one that has ended. A slot launch runs in `slot`. With
     `config_dir` the row records it as the session's `CLAUDE_CONFIG_DIR`, where
     `transcript` writes. With `claimed` its claim names this test's own process as the
     turns endpoint, so `target.find` passes for a turns whose session gives this process's
     id as `endpoint_pid`. `values` are added to the row's values (`keep_warm`, ...). The
-    row records `project_key` and `identity` when given, and `resume_of`, the launch it
-    resumes, which may hold the same `session_id`. Returns its session id."""
+    row records `project_key` and `identity` when given, `resume_of`, the launch it
+    resumes, which may hold the same `session_id`, and the preset it was made from
+    (`preset_kind`, `preset_name`). Returns its session id."""
     sid = session_id or str(uuid.uuid4())
     base_env = None if config_dir is None else {"CLAUDE_CONFIG_DIR": str(config_dir)}
     me = proc.identity(os.getpid())
@@ -126,7 +128,8 @@ def seed(shell: Any, request_id: str, *, target: str = "slot", live: bool = Fals
         store.insert(conn, request_id=request_id, by=by, harness="claude",
                      target=target, cwd=cwd, values=values, argv=["claude"], env={},
                      posture=posture, session_id=sid, slot=slot, base_env=base_env,
-                     project_key=project_key, identity=identity, resume_of=resume_of)
+                     project_key=project_key, identity=identity, resume_of=resume_of,
+                     preset_kind=preset_kind, preset_name=preset_name)
         # A start time no running process has, so an ended launch's process reads ended.
         store.set_state(conn, request_id, "started", pid=me.pid,
                         pid_started=me.started if live else 1.0)

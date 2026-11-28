@@ -1,48 +1,91 @@
-// What the Preset item on the line above Home's box offers and applies, worked out with no
-// DOM so the Node tests can drive it. prompt.ts draws it.
+// What the two preset triggers on the line above Home's box offer and apply, worked out
+// with no DOM so the Node tests can drive it. prompt.ts draws them.
 //
 // A launch from Home starts from at most one preset: a seat or a project preset. The
 // applied one's values are the form's fill, so they are the baseline the Changed line and
 // the count measure from; the permission rows it sets off the user's usual values are named
 // on a line of their own under the box.
 //
-// Which preset is applied follows the line above the box. A project picked there, or the
-// project the line opens on, applies that project's preset: the one named like the
-// project, else the first by name whose place is that project, else none. While a seat is
-// applied a picked place is only the place: the seat stays. A preset picked from the menu
-// moves the line to the place it names, when it names one the line can show, a scratch
-// folder among them. Without projects a project preset names no place.
+// `Project preset` and `Seat preset` each open a palette of their own kind: a find field,
+// the count, `No project preset` (or `No seat preset`) while nothing is typed, then a row
+// per preset with where it puts the launch, what it sets and `Launch`. The Project palette
+// sorts by project, then by preset name, case folded, a preset that names no project after
+// those that do; the Seat palette sorts by name. Find keeps that order and matches a
+// preset's name, its place and what it sets, case folded. A preset with a problem at level
+// `error` says `needs a fix`, and the file's own problems sit at the palette's foot.
+//
+// A seat runs when a launch running now holds its name: its `identity` is the seat's, or it
+// was made from the seat. Its row then says `running` and offers `Open` in place of
+// `Launch`, to the newest such launch, and the line under the box names where it runs.
+//
+// A preset applies only when it is picked from its palette. A place picked on the line
+// moves the line and applies none: a project picked takes a project preset off, a seat
+// stays, and a folder or Scratch leaves the preset as it was. A preset picked moves the
+// line to the place it names, when it names one the line can show, a scratch folder among
+// them. Without projects a project preset names no place.
 //
 // Every string here goes into the page as text.
 
 import type { FormValue } from "/m/ui/client.js";
 
 import { NO_PRESET } from "./panel.ts";
-import type { Choice, Preset } from "./panel.ts";
+import type { Choice, Preset, PresetProblem } from "./panel.ts";
 import { isDanger, rowLabel, valueNow } from "./options-model.ts";
 import type { OffRow, PanelField, Word } from "./options-model.ts";
 import { SCRATCH_PICK, SCRATCH_SAYS, tilde, typedFolder } from "./prompt-model.ts";
 import type { Pick } from "./prompt-model.ts";
+import { runsWhere } from "./running-model.ts";
+import type { RunningEntry } from "./running-model.ts";
 
-/** The word in front of the item on the line above the box. */
+/** The word in front of the line under the box that names what the applied preset sets. */
 export const PRESET = "Preset";
 
-/** What the item says with no preset applied, drawn dim. */
+/** What a trigger says with no preset of its kind applied, drawn dim. */
 export const NONE = "none";
 
-/** The menu's first row, which takes the applied preset off. */
-export const NO_PRESET_ROW = "No preset";
+/** The two kinds of preset, each with its own trigger and palette. */
+export type Kind = "project" | "seat";
 
-/** The menu's sections, in order: the kind of preset each lists, and its heading. */
-export const PRESET_SECTIONS: readonly { kind: "project" | "seat"; title: string }[] = [
-  { kind: "project", title: "Project presets" },
-  { kind: "seat", title: "Agent presets" },
-];
+/** The words of one kind's trigger and palette. */
+export interface PaletteWords {
+  /** The word in front of the trigger on the line above the box. */
+  trigger: string;
+  title: string;
+  sub: string;
+  /** The find field's placeholder. */
+  find: string;
+  /** The first row, which takes a preset of this kind off. */
+  none: string;
+  /** The column heads, after the tick: the name's, the place's and what it sets. */
+  heads: readonly [string, string, string];
+  /** The key hints at the foot: each key and what it does. */
+  keys: readonly (readonly [string, string])[];
+}
 
-/** What a menu row says of a preset whose place is the project on the line now. */
-export const THIS_PROJECT = "this project";
+export const PALETTES: Readonly<Record<Kind, PaletteWords>> = {
+  project: {
+    trigger: "Project preset", title: "Project presets", sub: "where to work, by project",
+    find: "Find a project preset", none: "No project preset", heads: ["Preset", "Project", "Sets"],
+    keys: [["↵", "pick"], ["shift ↵", "launch"]],
+  },
+  seat: {
+    trigger: "Seat preset", title: "Seat presets", sub: "named agents, each with its project",
+    find: "Find a seat or its project", none: "No seat preset", heads: ["Seat", "Project", "Sets"],
+    keys: [["↵", "pick"], ["shift ↵", "launch or open"]],
+  },
+};
 
-/** The rows of a preset's values the menu row names, in this order. */
+/** What a row says of a preset with a problem at level `error`. */
+export const NEEDS_FIX = "needs a fix";
+/** What a seat's row says while a launch running now holds its name. */
+export const RUNNING = "running";
+/** A row's act for a preset to launch at once, and for a running seat's session. */
+export const LAUNCH = "Launch";
+export const OPEN = "Open";
+/** The word that closes a palette on a phone. */
+export const CLOSE = "Close";
+
+/** The rows of a preset's values a row names, in this order. */
 export const NAMED_ROWS = ["harness", "model", "effort"] as const;
 
 /** Whether two choices are the same preset, or both none. */
@@ -85,39 +128,28 @@ export function presetPlace(preset: Preset, projects: boolean): Pick | null {
   return path === null ? null : { kind: "folder", path };
 }
 
-function byName(a: Preset, b: Preset): number {
-  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-}
-
-/** The project preset a pick of the project `key` applies: the one named like the key,
- * else the first by name whose place is the project; null when none is. */
-export function projectPreset(presets: readonly Preset[], key: string): Preset | null {
-  const mine = presets.filter((preset) => preset.kind === "project" && presetValue(preset, "project") === key)
-    .sort(byName);
-  return mine.find((preset) => preset.name === key) ?? mine[0] ?? null;
+/** The order of a case-folded text: `a` before `b` is below 0. */
+function folded(a: string, b: string): number {
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
 }
 
 /** The preset applied once `pick` is picked on the line above the box, `applied` being the
- * one applied before. A seat stays. A project applies its own preset, or none when it has
- * none. A folder leaves the preset as it was. */
-export function afterPick(applied: Choice, pick: Pick, presets: readonly Preset[]): Choice {
-  if (applied.kind === "seat" || pick.kind !== "project") return applied;
-  const found = projectPreset(presets, pick.key);
-  return found === null ? NO_PRESET : choiceFor(found);
+ * one applied before. A seat stays. A project takes a project preset off: no preset is
+ * applied by picking a place. A folder or Scratch leaves the preset as it was. */
+export function afterPick(applied: Choice, pick: Pick): Choice {
+  return applied.kind === "project" && pick.kind === "project" ? NO_PRESET : applied;
 }
 
-/** The preset the line applies when Home opens on `pick`: its project's, when it is one. */
-export function atLoad(pick: Pick, presets: readonly Preset[]): Choice {
-  return afterPick(NO_PRESET, pick, presets);
-}
-
-/** The item's face: the applied preset's name, or `none` dim. */
-export function presetFace(applied: Choice): { name: string; dim: boolean } {
-  return applied.kind === "" ? { name: NONE, dim: true } : { name: applied.name, dim: false };
+/** A trigger's face: the applied preset's name when it is of the trigger's kind, else
+ * `none` dim. */
+export function presetFace(applied: Choice, kind: Kind): { name: string; dim: boolean } {
+  return applied.kind === kind ? { name: applied.name, dim: false } : { name: NONE, dim: true };
 }
 
 /**
- * What a menu row says the preset sets: its harness, model and effort as its values give
+ * What a row says the preset sets: its harness, model and effort as its values give
  * them, then each value of it that can do harm, marked. `fields` are the catalog's rows of
  * the preset's harness, which say which values can do harm.
  */
@@ -132,51 +164,178 @@ export function presetSets(preset: Preset, fields: readonly PanelField[]): Word[
   return [...named, ...danger];
 }
 
-/** Where a menu row says a preset puts the launch: `this project` for the project on the
- * line now, `in <project>`, `in <folder>` or `in a throwaway folder` for another place, ""
- * for none. */
-export function placeWords(place: Pick | null, pick: Pick | null, home: string): string {
+/** Where a row says a preset puts the launch: `in <project>`, `in <folder>` or `in a
+ * throwaway folder`; "" for none. */
+export function placeWords(place: Pick | null, home: string): string {
   if (place === null || place.kind === "choose") return "";
   if (place.kind === "scratch") return `in ${SCRATCH_SAYS}`;
-  if (place.kind === "project") return pick?.kind === "project" && pick.key === place.key ? THIS_PROJECT : `in ${place.key}`;
+  if (place.kind === "project") return `in ${place.key}`;
   return `in ${tilde(place.path, home)}`;
 }
 
-/** One preset in the menu. */
-export interface PresetRow {
+/** The comms name a seat launches under, as its `identity` sets it; null when it sets none. */
+export function seatIdentity(seat: Preset): string | null {
+  return presetValue(seat, "identity");
+}
+
+/** A comms name without its scope: `planner@atlas` is `planner`. */
+function bareName(identity: string): string {
+  return identity.split("@", 1)[0];
+}
+
+/** The launches running now that hold a seat's name, newest first: those whose `identity`,
+ * without its scope, is the seat's, and those made from the seat. `running` is newest
+ * first, as `/api/running` sends it. */
+export function seatHolders(seat: Preset, running: readonly RunningEntry[]): RunningEntry[] {
+  const identity = seatIdentity(seat);
+  const name = identity === null ? "" : bareName(identity);
+  return running.filter((entry) => entry.seat === seat.name
+    || (name !== "" && entry.identity !== null && bareName(entry.identity) === name));
+}
+
+/** The problems `presets.check` finds in one preset at level `error`. */
+export function presetErrors(preset: Preset, problems: readonly PresetProblem[]): PresetProblem[] {
+  const where = `${preset.kind}.${preset.name}`;
+  return problems.filter((problem) => problem.where === where && problem.level === "error");
+}
+
+/** The problems of the presets file itself, which no preset holds: the palettes' foot. */
+export function fileProblems(problems: readonly PresetProblem[]): PresetProblem[] {
+  return problems.filter((problem) => problem.where === "file");
+}
+
+/** One preset in a palette. */
+export interface PaletteRow {
   choice: Choice;
   name: string;
-  sets: Word[];
+  /** Where it puts the launch, `in kestrel`; "" for none. */
   place: string;
+  sets: Word[];
   /** The applied preset, which carries the tick. */
   current: boolean;
+  /** `presets.check` finds a problem at level `error` in it. */
+  broken: boolean;
+  /** A seat's newest launch running now that holds its name; null for none, and for a
+   * project preset. */
+  holder: RunningEntry | null;
 }
 
-/** One section of the menu: its heading and its rows, by name. */
-export interface PresetSection {
-  title: string;
-  rows: PresetRow[];
+/** The key a project preset sorts by: the project it names, case folded; null for one that
+ * names none, which sorts after. */
+function projectKey(preset: Preset, projects: boolean): string | null {
+  const place = presetPlace(preset, projects);
+  return place?.kind === "project" ? place.key : null;
 }
 
-/**
- * The menu's sections after `No preset`: the project presets, then the seats, each by name;
- * a kind with none is left out. `fieldsOf` gives the catalog's rows of a harness, null for
- * the harness the form is drawn for now.
- */
-export function presetMenu(presets: readonly Preset[], applied: Choice, pick: Pick | null, projects: boolean,
-                           home: string, fieldsOf: (harness: string | null) => readonly PanelField[]): PresetSection[] {
-  const out: PresetSection[] = [];
-  for (const section of PRESET_SECTIONS) {
-    const mine = presets.filter((preset) => preset.kind === section.kind)
-      .sort(byName);
-    if (mine.length === 0) continue;
-    out.push({ title: section.title, rows: mine.map((preset) => ({
-      choice: choiceFor(preset), name: preset.name, sets: presetSets(preset, fieldsOf(preset.harness)),
-      place: placeWords(presetPlace(preset, projects), pick, home),
-      current: sameChoice(choiceFor(preset), applied),
-    })) });
-  }
-  return out;
+/** The presets of one kind in a palette's order: project presets by project, then by
+ * name, case folded, those that name no project after, by name; seats by name. */
+export function paletteOrder(presets: readonly Preset[], kind: Kind, projects: boolean): Preset[] {
+  const mine = presets.filter((preset) => preset.kind === kind);
+  if (kind === "seat") return mine.sort((a, b) => folded(a.name, b.name));
+  const keyed = mine.map((preset) => ({ preset, key: projectKey(preset, projects) }));
+  return keyed.sort((a, b) => {
+    if (a.key !== null && b.key === null) return -1;
+    if (a.key === null && b.key !== null) return 1;
+    const by = a.key !== null && b.key !== null ? folded(a.key, b.key) : 0;
+    return by !== 0 ? by : folded(a.preset.name, b.preset.name);
+  }).map((item) => item.preset);
+}
+
+/** The facts a palette's rows are worked out from. `fieldsOf` gives the catalog's rows of
+ * a harness, null for the harness the form is drawn for now. */
+export interface PaletteFacts {
+  presets: readonly Preset[];
+  problems: readonly PresetProblem[];
+  running: readonly RunningEntry[];
+  applied: Choice;
+  projects: boolean;
+  home: string;
+  fieldsOf: (harness: string | null) => readonly PanelField[];
+}
+
+/** Every preset of `kind` as its palette draws it, in the palette's order. */
+export function paletteRows(kind: Kind, facts: PaletteFacts): PaletteRow[] {
+  return paletteOrder(facts.presets, kind, facts.projects).map((preset) => {
+    const choice = choiceFor(preset);
+    return {
+      choice, name: preset.name, place: placeWords(presetPlace(preset, facts.projects), facts.home),
+      sets: presetSets(preset, facts.fieldsOf(preset.harness)), current: sameChoice(choice, facts.applied),
+      broken: presetErrors(preset, facts.problems).length > 0,
+      holder: kind === "seat" ? seatHolders(preset, facts.running)[0] ?? null : null,
+    };
+  });
+}
+
+/** Whether a row matches what is typed in its palette's find field: its name, its place or
+ * what it sets holds it, case folded. Nothing typed matches every row. */
+export function matches(row: PaletteRow, query: string): boolean {
+  const typed = query.trim().toLowerCase();
+  if (typed === "") return true;
+  return [row.name, row.place, ...row.sets.map((word) => word.text)].some((text) => text.toLowerCase().includes(typed));
+}
+
+/** The rows find leaves, in the order they came. */
+export function found(rows: readonly PaletteRow[], query: string): PaletteRow[] {
+  return rows.filter((row) => matches(row, query));
+}
+
+/** The count beside the find field: `4 presets`, `21 seats · 5 running`, and `2 of 4`
+ * while something is typed. */
+export function paletteCount(kind: Kind, rows: readonly PaletteRow[], shown: number, query: string): string {
+  if (query.trim() !== "") return `${shown} of ${rows.length}`;
+  if (kind === "project") return `${rows.length} ${rows.length === 1 ? "preset" : "presets"}`;
+  const running = rows.filter((row) => row.holder !== null).length;
+  const seats = `${rows.length} ${rows.length === 1 ? "seat" : "seats"}`;
+  return running === 0 ? seats : `${seats} · ${running} ${RUNNING}`;
+}
+
+/** The act on a row: `Open` for a seat a launch running now holds, else `Launch`. */
+export function rowAct(row: PaletteRow): typeof LAUNCH | typeof OPEN {
+  return row.holder === null ? LAUNCH : OPEN;
+}
+
+/** The row the keys move to from `at` by `step` among `count` rows, held at the ends; -1
+ * with no rows. */
+export function moved(at: number, step: number, count: number): number {
+  if (count === 0) return -1;
+  return Math.min(count - 1, Math.max(0, at + step));
+}
+
+/** Where a running launch runs, as the seat line says it: `running in slot 3`,
+ * `running in your terminal`, `running headless`. */
+export function runningWords(entry: RunningEntry): string {
+  const where = entry.where.target;
+  if (where === "terminal") return `${RUNNING} in your terminal`;
+  if (where === "headless") return `${RUNNING} headless`;
+  return `${RUNNING} in ${runsWhere(entry.where)}`;
+}
+
+/** The line under the box while a seat is applied. */
+export interface SeatLine {
+  name: string;
+  /** `running in slot 3`, or `not running`. */
+  state: string;
+  /** What else the line says of the seat; "" for nothing. */
+  tail: string;
+  /** The newest launch running now that holds the seat's name; null for none. */
+  holder: RunningEntry | null;
+}
+
+/** The word in front of the seat line under the box. */
+export const SEAT = "Seat";
+
+/** What the seat line says of a seat that runs, and of one that does not. */
+export const NOT_RUNNING = "not running";
+export const STANDING = "starts from its standing instructions";
+
+/** The line under the box for the applied seat `seat`: its name, whether a launch running
+ * now holds its name and where it runs, and that it starts from its standing instructions
+ * when it sets some. */
+export function seatLine(seat: Preset, running: readonly RunningEntry[]): SeatLine {
+  const holder = seatHolders(seat, running)[0] ?? null;
+  const standing = seat.values.some((row) => row.name === "instructions" || row.name === "instructions_file");
+  return { name: seat.name, state: holder === null ? NOT_RUNNING : runningWords(holder), tail: standing ? STANDING : "",
+           holder };
 }
 
 /** The line under the box for the applied preset's permission rows off the user's usual
