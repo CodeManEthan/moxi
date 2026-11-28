@@ -199,6 +199,10 @@ test("sent: the time, the delivery, how many now wait, and take back", () => {
                "You can take a message back until reviewer has read it.");
   assert.equal(sendWords(answer("sent", "unbound"), sent, when).dim,
                "You can take a message back until reviewer has read it.");
+  // Where the page offers no Take back, the receipt doesn't promise one.
+  assert.equal(sendWords(answer("sent", "live"), sent, when, 3, null, { offersTakeBack: false }).dim, null);
+  assert.equal(sendWords(answer("sent", "waiting"), sent, when, 1, null, { offersTakeBack: false }).dim,
+               "1 message now waits for it.");
 });
 
 // --- take back --------------------------------------------------------------------------------

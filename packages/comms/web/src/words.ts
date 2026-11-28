@@ -300,11 +300,13 @@ export function checkWords(answer: SendAnswer, when: (at: number) => string, to:
 /**
  * The line after Send's answer. `sent` gives `Sent <time>` as the lead and the delivery in
  * the table's words; when it was held, `<n> messages now wait for it`, `waiting` being the
- * address's queue read after the answer (absent until it is read); and that a message can be
- * taken back until the recipient has read it. The box empties. Anything else keeps the text.
+ * address's queue read after the answer (absent until it is read); and, where the page offers
+ * `Take back` (`offersTakeBack`), that a message can be taken back until the recipient has
+ * read it. The box empties. Anything else keeps the text.
  */
 export function sendWords(answer: SendAnswer, sentAt: number, when: (at: number) => string,
-                          waiting: number | null = null, to: string | null = null): Said {
+                          waiting: number | null = null, to: string | null = null,
+                          { offersTakeBack = true }: { offersTakeBack?: boolean } = {}): Said {
   if (answer.outcome !== "sent") return notSentWords("send", answer, to);
   const text = answer.recipients.map((recipient) => deliveryWords(recipient, when))
     .filter((phrase): phrase is string => phrase !== null).join(" ");
@@ -313,7 +315,7 @@ export function sendWords(answer: SendAnswer, sentAt: number, when: (at: number)
     dim.push(waiting === 1 ? "1 message now waits for it." : `${waiting} messages now wait for it.`);
   }
   const names = answer.recipients.map((recipient) => nameOf(recipient.qualified));
-  if (names.length > 0) dim.push(`You can take a message back until ${namesWords(names)} has read it.`);
+  if (offersTakeBack && names.length > 0) dim.push(`You can take a message back until ${namesWords(names)} has read it.`);
   return said(null, text, { key: `Sent ${when(sentAt)}`, dim: dim.length > 0 ? dim.join(" ") : null });
 }
 

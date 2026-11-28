@@ -445,14 +445,19 @@ class LocalRecord:
                                        (str(channel_id),)).fetchone()
         return str(row[0]) if row and row[0] is not None else None
 
-    def since(self, channel_id: str, timestamp: str) -> list[Message]:
-        """Every message in `channel_id` at or after `timestamp`, ascending by id, with no
-        count bound: the daemon's boot read of
-        its sent index. Timestamps are the record's one fixed format, so the comparison
-        is a string one."""
-        rows = self._conn().execute(
-            f"SELECT {self._COLUMNS} FROM messages WHERE room_id = ? AND timestamp >= ? "
-            "ORDER BY id", (str(channel_id), str(timestamp))).fetchall()
+    def since(self, channel_id: str, timestamp: str, *,
+              until: str | None = None) -> list[Message]:
+        """Every message in `channel_id` at or after `timestamp`, and at or before `until`
+        when it is given, ascending by id, with no count bound: the daemon's boot read of
+        its sent index, and the page's reads of a span. Timestamps are the record's one
+        fixed format, so the comparison is a string one, and the query itself stops at
+        `until`."""
+        sql = f"SELECT {self._COLUMNS} FROM messages WHERE room_id = ? AND timestamp >= ?"
+        args: tuple[str, ...] = (str(channel_id), str(timestamp))
+        if until is not None:
+            sql += " AND timestamp <= ?"
+            args += (str(until),)
+        rows = self._conn().execute(sql + " ORDER BY id", args).fetchall()
         return [self._message(r) for r in rows]
 
     def count_before(self, channel_id: str,
