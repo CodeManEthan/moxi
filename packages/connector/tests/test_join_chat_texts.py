@@ -33,9 +33,13 @@ SECTIONS = ("moxi_notes.connector.lasthandoff", "moxi_rounds.connector",
 #: earlier session left.
 UNASKED = re.compile(r"on (?:your|its) own|without (?:being )?ask|unasked|catch[- ]?up|"
                      r"milestone|interval|every \d+ minutes|after (?:each|every) "
-                     r"|automatic", re.IGNORECASE)
-#: Words that would have a chat call or file a handoff.
-CALLS_HANDOFF = re.compile(r"\b(?:call|file|use|run)\b[^.]*\bhandoffs?\b", re.IGNORECASE)
+                     r"|at (?:each|every) |whenever|each time|when you (?:finish|end|stop|"
+                     r"leave|wrap)|before you (?:finish|end|stop|leave)|automatic",
+                     re.IGNORECASE)
+#: Words that would have a chat call or file a handoff, by any verb of making one.
+CALLS_HANDOFF = re.compile(r"\b(?:call|file|use|run|save|write|make|submit|create|send|"
+                           r"record|leave|keep|add|store|post|do)\b[^.]*\bhandoffs?\b",
+                           re.IGNORECASE)
 
 
 def _source(name: str) -> Path:
@@ -75,6 +79,14 @@ def test_the_memory_line_and_startups_description_name_no_handoff_to_file():
         assert not UNASKED.search(text), text
         assert not CALLS_HANDOFF.search(text), text
     assert "handoff" not in startup.MEMORY_LINE.lower()
+
+
+@pytest.mark.parametrize("text", (
+    "File a handoff at each decision.", "Save a handoff whenever you finish a topic.",
+    "Write a handoff when you end the chat.", "Make a handoff every 15 minutes.",
+    "Submit a handoff before you stop."))
+def test_the_guard_catches_an_unasked_cue_by_any_verb(text):
+    assert UNASKED.search(text) and CALLS_HANDOFF.search(text), text
 
 
 def test_handoffs_texts_ask_for_a_call_only_when_the_user_asks():
