@@ -57,6 +57,13 @@ def codex_owes(rig, adapter, text="ship it"):
     return msg
 
 
+def test_a_codex_debt_reads_back_through_the_claim_sockets_mail(rig, codex):
+    msg = codex_owes(rig, codex)
+    owed_rows = codex.claims.dispatch("mail", None)["owed"]
+    assert [(row["message_id"], row["why"]) for row in owed_rows] == [(msg.id, "operator")]
+    assert owed_rows[0]["delivered_at"] is not None
+
+
 def test_an_owing_stop_with_no_work_is_held_by_turns_holder(rig, codex):
     msg = codex_owes(rig, codex)
     debt = codex.reply_ledger.debts[msg.id]
@@ -174,6 +181,13 @@ def opencode_owes(rig, adapter, fake, text="ship it"):
     assert wait_until(lambda: adapter.busy)
     injected(rig, OPENCODE, msg)
     return msg
+
+
+def test_an_opencode_debt_reads_back_through_the_claim_sockets_mail(rig, opencode, fake):
+    msg = opencode_owes(rig, opencode, fake)
+    owed_rows = opencode.claims.dispatch("mail", None)["owed"]
+    assert [(row["message_id"], row["why"]) for row in owed_rows] == [(msg.id, "operator")]
+    assert owed_rows[0]["delivered_at"] is not None
 
 
 def reminders(fake):
