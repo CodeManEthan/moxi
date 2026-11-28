@@ -1428,7 +1428,7 @@ def test_with_one_of_three_suggested_yes_enter_at_each_turns_on_only_that_one(
                      "demo: Guard questions? [y/N] "]
     assert value("guard.push") == (True, "file")
     assert value("guard.force") == (False, "file") and value("guard.ask") == (False, "file")
-    assert set(recorded_questions()["demo"]) == {"guard.push", "guard.force", "guard.ask"}
+    assert recorded_questions()["demo"].keys() == {"guard.push", "guard.force", "guard.ask"}
 
 
 def test_a_recorded_key_is_not_asked_with_a_suggested_yes(w, capsys, monkeypatch):
