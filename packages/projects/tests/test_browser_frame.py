@@ -17,6 +17,7 @@ from pathlib import Path
 
 from moxi_dev.testing import PROC_WAIT_S
 import pytest
+from moxi_ui.testing import LANDING_PATH
 from playwright.sync_api import expect
 
 import projects_page_kit as kit
@@ -144,8 +145,8 @@ def test_an_address_that_names_no_project_opens_the_list_and_says_so(small_page)
 
 
 def test_open_and_close_rewrite_the_address_and_back_leaves_the_page(small_page):
-    # The context opens on Home; the shell shows the page in the same document.
-    assert path_of(small_page) == "/m/ui/"
+    # The context opens on the kit's landing; the shell shows the page in the same document.
+    assert path_of(small_page) == LANDING_PATH
     shell_navigate(small_page, "projects")
     expect(list_part(small_page)).to_have_attribute("data-state", "up")
     entries = small_page.evaluate("() => history.length")
@@ -184,7 +185,7 @@ def test_open_and_close_rewrite_the_address_and_back_leaves_the_page(small_page)
     # No entry was added, so Back leaves the page.
     assert small_page.evaluate("() => history.length") == entries
     small_page.go_back()
-    expect_path(small_page, "/m/ui/")
+    expect_path(small_page, LANDING_PATH)
     expect(panel_of(small_page)).to_have_count(0)
 
 

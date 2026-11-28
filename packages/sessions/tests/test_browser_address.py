@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 from moxi import modules
+from moxi_ui.testing import LANDING_PATH
 from playwright.sync_api import Error, expect
 
 from moxi_sessions.testing import CodexRollout
@@ -331,7 +332,7 @@ def test_typing_and_picking_add_no_history_entry_and_one_back_leaves_the_list(fr
     at(page, "?harness=claude&when=7d&find=0190b000")
     assert page.evaluate("history.length") == length
     page.go_back()
-    expect(page).to_have_url(re.compile(r"/m/ui/$"))
+    expect(page).to_have_url(re.compile(re.escape(LANDING_PATH) + "$"))
 
 
 def test_the_plain_address_has_no_query_and_clear_and_an_empty_find_give_it_back(fresh):
