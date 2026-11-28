@@ -156,8 +156,8 @@ def line(piece):
 
 
 def pick_planner(piece) -> None:
-    piece.locator('.where [data-item="preset"] > button').click()
-    piece.locator('[data-menu="preset"] button[data-preset="seat:planner"]').click()
+    piece.locator('.where [data-item="seat-preset"] button.pre').click()
+    piece.locator('[data-menu="seats"] .pr[data-preset="seat:planner"]').click()
     expect(line(piece)).to_be_visible()
 
 
