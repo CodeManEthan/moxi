@@ -692,9 +692,12 @@ sends.
   it says so, one naming its call or its agent id as the task id (a later notification
   can name the task alone), whether the parent's transcript holds it as a message, as an
   attachment or as a queued command; null while that notification says the agent still
-  has background work running, or its status is `running`. A message that resumes a
-  stopped subagent makes it null again until its next notification. With none, it ends
-  where the call's result comes back; a background launch's reply is not an end. A Codex child ends at the parent's
+  has background work running, or its status is `running`. A stop of the subagent
+  (`TaskStop`) ends it too, with the status `killed`. A message that resumes a stopped
+  subagent makes it null again until its next notification or stop. With none, it ends
+  where the call's result comes back; a background launch's reply is not an end. Where
+  all this leaves a subagent running and no resume came last, its sidecar's `finished`
+  ends it, at its `last_at` and with a null status. A Codex child ends at the parent's
   `completed` or `interrupted` spawn item. OpenCode records no end.
 - `/api/list`, `/api/more` and `/api/folders` take `project`, a project's key, and keep
   the sessions in that project, as projects' `for_paths` places their folders. Without

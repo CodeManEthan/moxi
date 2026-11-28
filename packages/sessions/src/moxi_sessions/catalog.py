@@ -124,6 +124,7 @@ loses nothing to the cheaper read.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import threading
@@ -719,6 +720,9 @@ LAUNCHED = "async_launched"
 #: The `toolUseResult` keys that name the subagent a message resumed, when the message
 #: went to a subagent that had stopped.
 RESUMED = ("resumedAgentId", "revivedAgentId")
+#: The status of a subagent's end that a stop (`TaskStop`) tells: the word Claude Code's
+#: own notification of a stopped task uses.
+STOPPED = "killed"
 #: The Codex spawn item kinds that end a child thread's run.
 CODEX_ENDS = frozenset({"completed", "interrupted"})
 
@@ -742,12 +746,13 @@ class Ends:
     * `dev`, `ino`, `size`, `mtime_ns`, `offset`: as `Start` has them.
     * `found`: by the id a subagent is matched on, the newest line read that tells of
       its end, as `(how, at, status, interim, position)`. `how` is `note` for a task
-      notification, `resume` for a message that resumed the subagent, `result` for a
-      Claude Code tool result and `item` for a Codex spawn item; `position` is the
-      line's byte offset in the file. A Claude Code subagent is matched on its starting
-      call and on its agent id, which a task notification names as its task id (a later
-      notification can carry the task id alone) and a resume names as the agent it
-      resumed; a Codex child on its thread id.
+      notification, `stop` for a stop, `resume` for a message that resumed the
+      subagent, `result` for a Claude Code tool result and `item` for a Codex spawn
+      item; `position` is the line's byte offset in the file. A Claude Code subagent is
+      matched on its starting call and on its agent id, which a task notification names
+      as its task id (a later notification can carry the task id alone), a stop as the
+      task it stopped and a resume as the agent it resumed; a Codex child on its thread
+      id.
     * `queued`: a digest of each task notification read in a line that queued it and
       not yet seen delivered, oldest first, at most `QUEUED_MAX`, so its delivery is
       known as the notification already read.
@@ -820,6 +825,8 @@ def _claude_ends(entry: dict, found: dict, queued: list, position: int) -> None:
       line that queued it.
     * A resume: a tool result whose `toolUseResult` names the subagent the message
       resumed (`RESUMED`), kept under that agent id.
+    * A stop: `TaskStop`'s result, whose `toolUseResult` names the `task_id` it stopped
+      and its `task_type`, kept under that id with the status `STOPPED`.
     * A subagent's tool result that is not a background launch's acknowledgement
       (`LAUNCHED`), kept under its call with `toolUseResult.status`.
     """
@@ -864,6 +871,10 @@ def _claude_ends(entry: dict, found: dict, queued: list, position: int) -> None:
                     if isinstance(result.get(name), str) and result[name]), None)
     if resumed is not None:
         found[resumed] = ("resume", at, None, False, position)
+        return
+    stopped = result.get("task_id")
+    if isinstance(stopped, str) and stopped and isinstance(result.get("task_type"), str):
+        found[stopped] = ("stop", at, STOPPED, False, position)
         return
     if "agentId" not in result or result.get("status") == LAUNCHED \
             or not isinstance(content, list):
@@ -939,7 +950,7 @@ def read_ends(source: Any, kept: Ends | None = None) -> Ends:
 
 def _newest(*held: Told | None) -> Told | None:
     """Of the lines read for one subagent under its ids, the one that decides: the
-    newest notification or resume, else the newest other line."""
+    newest notification, stop or resume, else the newest other line."""
     told = [h for h in held if h is not None]
     return max(told, key=lambda h: (h[0] != "result", h[4])) if told else None
 
@@ -947,13 +958,23 @@ def _newest(*held: Told | None) -> Told | None:
 def _ended(held: Told | None) -> dict[str, Any] | None:
     """A subagent's `ended` from the line that decides for it (`_newest`): None for
     none, for a resume, for a notification that says its result is interim, and for a
-    Codex item that does not end the run."""
+    Codex item that does not end the run; a stop is an end."""
     if held is None:
         return None
     how, at, status, interim, _position = held
     if how == "resume" or interim or (how == "item" and status not in CODEX_ENDS):
         return None
     return {"at": at, "status": status}
+
+
+def _finished(path: str) -> bool:
+    """Whether a Claude Code subagent's sidecar (`agent-<id>.meta.json` beside its file)
+    says `finished: true`; False where it is missing, unreadable or says otherwise."""
+    try:
+        meta = json.loads(Path(path).with_suffix(".meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(meta, dict) and meta.get("finished") is True
 
 
 def _stamp(path: str) -> tuple | None:
@@ -1483,14 +1504,17 @@ class Catalog:
 
         * Claude Code: a subagent's starting call (its sidecar's `toolUseId`) and its
           agent id are looked for in the main transcript, or in the file of the subagent
-          that spawned it. The newest task notification naming either, as its tool-use
-          id or as its task id, in whatever line carries it (`_claude_ends`), gives
-          `{at, status}` (its `status`), or None when it says the agent stopped with
-          background work of its own still running, or its status is `running`. A
-          message that resumed the agent after that notification makes it None again,
-          until a newer notification. With neither, the call's tool result gives the
-          end, with `toolUseResult.status`; a background launch's acknowledgement is
-          never an end.
+          that spawned it, and the lines naming either are taken in the file's order
+          (`_claude_ends`). The newest task notification, in whatever line carries it,
+          gives `{at, status}` (its `status`), or None when it says the agent stopped
+          with background work of its own still running, or its status is `running`.
+          A stop of the subagent (`TaskStop`) is an end too, with the status `killed`.
+          A message that resumed the agent after its newest notification or stop makes
+          it None again, until a newer one. With none of these, the call's tool result
+          gives the end, with `toolUseResult.status`; a background launch's
+          acknowledgement is never an end. Where all this leaves the subagent running
+          and the newest line is not a resume, its sidecar's `finished: true` ends it,
+          at its `last_at`, with no status.
         * Codex: the newest spawn item naming the child thread in the parent rollout,
           when its kind is `completed` or `interrupted`, which is the `status`.
         * OpenCode records no end: None.
@@ -1501,7 +1525,7 @@ class Catalog:
         out: dict[str, dict[str, Any]] = {}
         for sub in listing.entries:
             started, last_at = self._kept_times(sub)
-            ended = None
+            ended, held = None, None
             if source.harness == CLAUDE:
                 spawner = (source if sub.parent_agent_id is None
                            else getattr(by_id.get(sub.parent_agent_id), "source", None))
@@ -1515,8 +1539,12 @@ class Catalog:
                 if spawner.path not in ends:
                     ends[spawner.path] = self._kept_ends(spawner)
                 read = ends[spawner.path]
-                ended = (_ended(_newest(*(read.found.get(key) for key in keys)))
-                         if read is not None else None)
+                held = (_newest(*(read.found.get(key) for key in keys))
+                        if read is not None else None)
+                ended = _ended(held)
+            if (ended is None and source.harness == CLAUDE
+                    and (held is None or held[0] != "resume") and _finished(sub.source.path)):
+                ended = {"at": last_at, "status": None}
             out[sub.agent_id] = {"started": started, "last_at": last_at, "ended": ended}
         return out
 
@@ -1566,4 +1594,4 @@ __all__ = ["REUSE_S", "TAIL_MAX", "ACTIVITY_BYTES", "WINDOW", "TYPED", "YOU", "A
            "read_head", "reads_prompt", "read_prompt", "read_tail", "NAME_MAX", "Facts",
            "read_name", "OPENED_MAX", "START_HOOK_KEYS", "Start", "read_start", "Ends",
            "read_ends", "read_times", "NOTIFICATION", "INTERIM_NOTE", "INTERIM_STATUS",
-           "LAUNCHED", "RESUMED", "CODEX_ENDS", "QUEUED_MAX", "Told"]
+           "LAUNCHED", "RESUMED", "STOPPED", "CODEX_ENDS", "QUEUED_MAX", "Told"]

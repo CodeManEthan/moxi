@@ -653,14 +653,17 @@ def notification(call_id: str | None, status: str = "completed", *, interim: boo
 
 
 def spawned(t: ClaudeTranscript, agent: str, *, background: bool,
-            parent: ClaudeTranscript | None = None) -> str:
+            parent: ClaudeTranscript | None = None, finished: bool = False) -> str:
     """An `Agent` call in `parent` (else `t`), its subagent's file beside `t` saying
     something, and the call's result: a background launch's acknowledgement, or a
-    foreground subagent's answer. Returns the call id."""
+    foreground subagent's answer. With `finished` the sidecar says `finished: true`.
+    Returns the call id."""
     spawner = parent or t
     call = spawner.request().tool_use("Agent", {"prompt": "look", "description": "look"})
     sub = t.subagent(agent, tool_use_id=call,
                      parent_agent_id=None if parent is None else "a0190b00000000a1")
+    if finished:
+        sub.sidecar["finished"] = True
     sub.user("look")
     sub.assistant("found it")
     if background:
@@ -800,6 +803,16 @@ def resumed(t: ClaudeTranscript, agent: str) -> str:
     return call
 
 
+def stopped(t: ClaudeTranscript, agent: str) -> str:
+    """A `TaskStop` call naming a subagent's task, and its result."""
+    call = t.request().tool_use("TaskStop", {"task_id": agent})
+    t.tool_result(call, f"Successfully stopped task: {agent}",
+                  toolUseResult={"message": f"Successfully stopped task: {agent}",
+                                 "task_id": agent, "task_type": "local_agent",
+                                 "command": "look"})
+    return call
+
+
 def ended_status(harness: str = "claude", session: str = SESSION) -> str | None:
     [entry] = listing(harness, session)["entries"]
     return None if entry["ended"] is None else entry["ended"]["status"]
@@ -930,6 +943,63 @@ def test_a_notification_queued_before_a_resume_and_delivered_after_it_ends_nothi
     attached(t, notification(None, "failed", task_id=agent))
     t.flush()
     assert ended_status() == "failed"
+
+
+def test_a_stop_after_a_notification_waiting_on_background_work_is_an_end(roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    attached(t, notification(call, interim=True, task_id=agent))
+    stopped(t, agent)
+    t.write()
+    assert ended_status() == "killed"
+
+
+def test_a_resume_after_a_stop_makes_a_subagent_run_again(roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    stopped(t, agent)
+    resumed(t, agent)
+    t.write()
+    assert ended_status() is None
+
+    attached(t, notification(call, "failed", task_id=agent))
+    t.flush()
+    assert ended_status() == "failed"
+
+
+# Whether the sidecar says finished, what the parent's transcript holds after the
+# launch, and the end that gives: the sidecar ends what the lines leave running,
+# unless a resume came last.
+_FINISHED = {
+    "finished, a notification waiting on background work": (True, ["interim"], "sidecar"),
+    "finished, nothing after the launch": (True, [], "sidecar"),
+    "finished, waiting, then a resume": (True, ["interim", "resume"], None),
+    "not finished, waiting": (False, ["interim"], None),
+    "finished, a final notification": (True, ["final"], "completed"),
+}
+
+
+@pytest.mark.parametrize("finished,then,ended", list(_FINISHED.values()),
+                         ids=list(_FINISHED))
+def test_a_sidecar_that_says_finished_ends_a_subagent_the_lines_leave_running(
+        finished, then, ended, roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True, finished=finished)
+    for step in then:
+        if step == "resume":
+            resumed(t, agent)
+        else:
+            attached(t, notification(call, interim=step == "interim", task_id=agent))
+    t.write()
+    [entry] = listing("claude", SESSION)["entries"]
+    if ended == "sidecar":
+        assert entry["ended"] == {"at": entry["last_at"], "status": None}
+        assert entry["last_at"] is not None
+    else:
+        assert (None if entry["ended"] is None else entry["ended"]["status"]) == ended
 
 
 def test_a_subagent_a_subagent_spawned_ends_where_its_spawner_says(roots):
