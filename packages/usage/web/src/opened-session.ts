@@ -23,7 +23,6 @@ import { fmtCost, readout, REQUEST_CLASSES, requestNotes, TERM_CLASSES, tierPric
 
 export const OPEN_IN_SESSIONS = "Open in Sessions";
 export const COPY_ID = "Copy id";
-export const PAST_IT = "past it";
 export const LABELS = {
   requests: "Requests", context: "Context", went: "Went to", subagents: "Subagents", session: "Session",
   restart: "Restart point",
@@ -215,9 +214,9 @@ export function sessionLine(harness: string, model: string | null, started: numb
 /** The first mark, which the line gives without its name. */
 const FIRST_MARK = "1x";
 
-/** `115k · 1.5x 220k · 2x 292k for this session`, then, in the text colour, ` · past it`
- * when the last request's context is at or over the first mark, or ` · past 2x` naming
- * the highest later mark it is at or over; null when the point gives no first mark. */
+/** `115k · 1.5x 220k · 2x 292k for this session`, then, in the text colour, ` · past 1x`,
+ * ` · past 1.5x` or ` · past 2x`, naming the highest mark the last request's context is at
+ * or over; null when the point gives no first mark. */
 export function restartLine(point: RestartPoint, context: number | null): Part[] | null {
   const marks = point.marks.flatMap((mark) => (mark.tokens === null ? [] : [{ name: mark.mark, tokens: mark.tokens }]));
   if (marks.length === 0 || marks[0].name !== FIRST_MARK) return null;
@@ -225,7 +224,7 @@ export function restartLine(point: RestartPoint, context: number | null): Part[]
   const parts = [dim(`${words.join(" · ")} for this session`)];
   const passed = context === null ? [] : marks.filter((mark) => context >= mark.tokens);
   const top = passed[passed.length - 1];
-  if (top !== undefined) parts.push(plain(` · ${top.name === FIRST_MARK ? PAST_IT : `past ${top.name}`}`));
+  if (top !== undefined) parts.push(plain(` · past ${top.name}`));
   return parts;
 }
 

@@ -51,7 +51,7 @@
   point worked out from its own requests in the index (every request of its file, a
   fork's carried-over ones included), `marks` a `{mark, tokens, reason}` each for 1x, 1.5x
   and 2x. The opened session's line shows all three, `115k · 1.5x 220k · 2x 292k for this
-  session`, and `past it`, `past 1.5x` or `past 2x` for the highest one the session has
+  session`, and `past 1x`, `past 1.5x` or `past 2x` for the highest one the session has
   reached.
 - A `project-facts` component for the Projects page: each project's cost today on its
   row, the opened project's `Cost` row (today, 7 days, 30 days) linking to Usage, and

@@ -121,14 +121,14 @@ test("the session line gives harness, newest model and start, each absent when u
   assert.equal(newestModel([request(1, null), request(2, null, { model: "m-b" }), request(3, null, { model: null })]), "m-b");
 });
 
-test("the restart point gives its three marks dim, past it in the text colour naming the highest passed, absent with none", () => {
+test("the restart point gives its three marks dim, then past 1x, 1.5x or 2x in the text colour for the highest passed, absent with none", () => {
   const point = restartPoint([115_000, 220_000, 292_000]);
   const marks = "115k · 1.5x 220k · 2x 292k for this session";
   assert.deepEqual(restartLine(point, 50_000), [{ text: marks, dim: true }]);
   assert.deepEqual(restartLine(point, null), [{ text: marks, dim: true }]);
   const past = (context) => restartLine(point, context).slice(1);
-  assert.deepEqual(past(115_000), [{ text: " · past it", dim: false }]);
-  assert.deepEqual(past(219_999), [{ text: " · past it", dim: false }]);
+  assert.deepEqual(past(115_000), [{ text: " · past 1x", dim: false }]);
+  assert.deepEqual(past(219_999), [{ text: " · past 1x", dim: false }]);
   assert.deepEqual(past(220_000), [{ text: " · past 1.5x", dim: false }]);
   assert.deepEqual(past(400_000), [{ text: " · past 2x", dim: false }]);
   const none = { ...restartPoint([null, null, null]), reason: "the model table has no price for m-x" };
@@ -153,7 +153,7 @@ test("a read still out shows one Reading in place of the first line it fills, an
                                restart: { value: restartPoint([100_000, 190_000, 250_000]), loading: false },
                                today: TODAY }, UTC);
   assert.equal(words(done.items.find((item) => item.key === "restart").parts),
-               "100k · 1.5x 190k · 2x 250k for this session · past it");
+               "100k · 1.5x 190k · 2x 250k for this session · past 1x");
   // The session's requests line is its main agent's, and says so.
   assert.equal(words(done.items.find((item) => item.key === "requests").parts),
                "2 requests by the main agent from 12:45 to 13:00 · the dearest $0.02 at 13:00");
