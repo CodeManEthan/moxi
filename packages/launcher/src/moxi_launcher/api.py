@@ -282,7 +282,7 @@ class ReplayRequest:
     (`row.newest_session_id`, which `store.resolve` sets), else the row's; it is passed
     with `--resume`, never minted. `request_id` and `actor` are as `LaunchRequest`'s.
 
-    `posture` is the start posture the identity block shows in place of the row's
+    `posture` is the start posture the launch lines show in place of the row's
     (`common.RELAUNCHED` for a relaunch with a handoff, `with:<director>` for a director's
     run recorded with none); it goes
     in the new row's `posture` and never in its `values_json`. A resume, which gives none,
