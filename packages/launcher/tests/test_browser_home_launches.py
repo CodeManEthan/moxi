@@ -249,6 +249,34 @@ def test_the_row_fits_the_desk_and_a_narrow_window(ui_shell, ui_page, ui_width_c
     ui_width_check(ui_page, width=width)
 
 
+#: Each shown launch: whether its time's text ends before its name's text starts, and the
+#: time. The text's own extent, not its cell's: a cell too narrow for its text keeps its
+#: width and lets the text run past it.
+_CLEAR = """rows => rows.map((row) => {
+  const extent = (node) => { const range = document.createRange(); range.selectNodeContents(node);
+                             return range.getBoundingClientRect(); };
+  const time = row.querySelector('.time');
+  return [extent(time).right <= extent(row.querySelector('.name')).left, time.textContent];
+})"""
+
+
+@pytest.mark.parametrize("locale", ["en-US", "en-GB"])
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_time_never_runs_into_the_name_in_either_clock_or_with_a_date(ui_shell, ui_contexts, locale, width):
+    today = seed(ui_shell, "kestrel-lead")
+    dated = seed(ui_shell, "kestrel-worker-2", state="spawning",
+                 at=datetime.now(timezone.utc) - timedelta(days=400))
+    page = ui_contexts(locale=locale).pages[0]
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"/m/ui/#launch-{dated}")
+    expect(_launch(page, today)).to_be_visible()
+    expect(_launch(page, dated).locator(".time")).to_have_text(re.compile(r"\d{4}"))
+    if locale == "en-US":
+        expect(_launch(page, today).locator(".time")).to_have_text(re.compile(r"[AP]M$"))
+    clear = _component(page).locator("li").evaluate_all(_CLEAR)
+    assert clear and all(ok for ok, _ in clear), clear
+
+
 # --- a small install ------------------------------------------------------------------------
 
 SMALL = ("sessions", "cache", "turns", "comms", "projects", "slots")

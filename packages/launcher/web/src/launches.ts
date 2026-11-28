@@ -52,19 +52,23 @@ export class LauncherLaunches extends LitElement {
   static styles = css`
     :host { display: block; min-width: 0; font-size: 14px; }
     * { box-sizing: border-box; }
-    ul { margin: 0; padding: 0; list-style: none; }
-    li { border-bottom: 1px solid var(--moxi-border); }
+    /* One grid for the whole list, which each row and its line take up as a subgrid, so the
+       time's column is as wide as the widest time shown (a 12-hour time, a date with its
+       year) and every row's name starts at the same place. */
+    ul { display: grid; grid-template-columns: max-content minmax(0, 9em) minmax(0, 1fr) auto;
+         margin: 0; padding: 0; list-style: none; }
+    li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; border-bottom: 1px solid var(--moxi-border); }
     li:first-child { border-top: 1px solid var(--moxi-border); }
-    .line { display: grid; grid-template-columns: 56px minmax(0, 9em) minmax(0, 1fr) auto; align-items: baseline;
+    .line { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline;
             width: 100%; padding: 8px 2px; border: 0; background: none; color: var(--moxi-text); font: inherit;
             text-align: left; cursor: pointer; }
     .time, .how, .word { color: var(--moxi-text-dim); }
-    .time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .time { font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 14px; }
     .name, .how { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 14px; }
-    .word { white-space: nowrap; }
+    .word { white-space: nowrap; justify-self: end; }
     .word.problem, .problem { color: var(--moxi-error); }
-    .reason { margin: -4px 0 0; padding: 0 2px 8px 56px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
-    .open { display: grid; gap: 2px; padding: 0 2px 10px 56px; font-size: 13px; line-height: 18px;
+    .reason { grid-column: 2 / -1; margin: -4px 0 0; padding: 0 2px 8px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+    .open { grid-column: 2 / -1; display: grid; gap: 2px; padding: 0 2px 10px; font-size: 13px; line-height: 18px;
             color: var(--moxi-text-dim); min-width: 0; }
     .open p { margin: 0; overflow-wrap: anywhere; }
     code { font-family: var(--moxi-font-mono); font-size: 12px; overflow-wrap: anywhere; }
@@ -77,10 +81,10 @@ export class LauncherLaunches extends LitElement {
     .said { margin: 0; padding: 6px 0 2px; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -2px; }
     @media (max-width: 720px) {
-      .line { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 2px; }
-      .how { grid-row: 2; grid-column: 1 / 4; padding-right: 0; white-space: normal; overflow-wrap: anywhere; }
-      .name { padding-left: 10px; }
-      .reason, .open { padding-left: 2px; }
+      ul { grid-template-columns: max-content minmax(0, 1fr) auto; }
+      .line { row-gap: 2px; }
+      .time { padding-right: 10px; }
+      .how { grid-row: 2; grid-column: 2 / -1; padding-right: 0; white-space: normal; overflow-wrap: anywhere; }
     }
   `;
 
