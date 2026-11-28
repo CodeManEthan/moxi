@@ -52,8 +52,9 @@ The fields come by one of two routes. With `time.zone = machine`, no run zone an
 in the process (not even an empty one, which the C library reads as UTC), from
 `time.localtime`, which imports nothing; on POSIX `time.tzset()` runs again whenever the
 machine's zone file changes, since the C library loads its zone once.
-On Windows, which has no `tzset`, a change sends the process to the other route for the
-rest of its life. Otherwise from `zoneinfo`, in the setting's, the run's or the machine's
+On Windows, which has no `tzset`, the C library keeps the zone it loaded at the process's
+start, so a change, or a zone at the first call whose offsets aren't the loaded one's,
+sends the process to the other route for the rest of its life. Otherwise from `zoneinfo`, in the setting's, the run's or the machine's
 named zone. This module imports only `os` and `time` when it loads.
 """
 
@@ -217,14 +218,26 @@ def _local_fields(at):
     return (t.tm_year, t.tm_mon, t.tm_mday, t.tm_wday, t.tm_hour, t.tm_min, t.tm_sec)
 
 
+def _library_offsets() -> tuple:
+    """The zone the C library loaded when `time` did, as `(standard offset east of UTC in
+    seconds, whether it has daylight saving)`; only `tzset` changes it."""
+    return -time.timezone, bool(time.daylight)
+
+
 def _machine_route(zone_reader) -> _Shown | None:
     """The `time.localtime` route while the C library holds the machine's zone, else
-    None. On POSIX it runs `tzset` first, and again whenever the zone's marker changes."""
+    None. On POSIX it runs `tzset` first, and again whenever the zone's marker changes.
+    Without `tzset` (Windows) the library's zone is the one it loaded at the process's
+    start: the first call keeps the marker only when the reader's `offsets()` agree with
+    that zone's, and a disagreement then or a changed marker later is final."""
     marker = zone_reader.marker()
     if _tzset is None:
         if _loaded[1]:
             return None
         if _loaded[0] is None:
+            if zone_reader.offsets() != _library_offsets():
+                _loaded[1] = True
+                return None
             _loaded[0] = (marker,)
         elif _loaded[0] != (marker,):
             _loaded[1] = True

@@ -160,6 +160,32 @@ def test_windows_zone_with_no_iana_name_falls_back():
     assert (missing.value, missing.fell_back) == ("UTC", True)
 
 
+def _systemtime(month):
+    return (0).to_bytes(2, "little") + month.to_bytes(2, "little") + bytes(12)
+
+
+def _dword(value):
+    return value & 0xFFFFFFFF
+
+
+@pytest.mark.parametrize(("values", "offsets"), [
+    ({"Bias": _dword(-330), "StandardBias": 0, "DaylightBias": 0,
+      "StandardStart": _systemtime(0), "DaylightStart": _systemtime(0)}, (19800, False)),
+    ({"Bias": 360, "StandardBias": 0, "DaylightBias": _dword(-60),
+      "StandardStart": _systemtime(11), "DaylightStart": _systemtime(3)}, (-21600, True)),
+    ({"Bias": 360, "StandardBias": 0, "DaylightBias": _dword(-60),
+      "StandardStart": _systemtime(11), "DaylightStart": _systemtime(3),
+      "DynamicDaylightTimeDisabled": 1}, (-21600, False)),
+    ({"Bias": 360}, None),
+    ({"Bias": 360, "StandardBias": 0, "DaylightBias": 0, "StandardStart": b"",
+      "DaylightStart": b""}, None),
+])
+def test_windows_zone_offsets_are_the_c_runtimes(values, offsets):
+    registry = FakeRegistry({ZONE: (values, 1)})
+    assert _machine.WindowsZone(registry).offsets() == offsets
+    assert _machine.WindowsZone(FakeRegistry({})).offsets() is None
+
+
 def test_every_windows_zone_maps_to_a_zone_that_loads():
     assert len(_cldr.WINDOWS_ZONES) > 100
     assert [name for name in _cldr.WINDOWS_ZONES.values()

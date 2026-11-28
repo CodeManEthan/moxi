@@ -28,6 +28,10 @@ again only when the marker changes. A copied `/etc/localtime` matched by bytes, 
 macOS clock (`plistlib` is slow to import), are also kept in the core's runtime
 directory, keyed on their file's size and time, so the next process skips the work.
 
+The Windows zone reader also gives the registry's zone as the C runtime loads it, its
+standard offset and whether it has daylight saving (`WindowsZone.offsets`), so a process
+can tell whether the zone its C runtime loaded at start is still the machine's.
+
 Every path and the registry are parameters, so a test feeds fake sources on any system.
 """
 
@@ -318,6 +322,48 @@ class WindowsZone:
         import time
 
         return time.localtime().tm_gmtoff
+
+    def offsets(self) -> tuple | None:
+        """The registry's zone as the C runtime loads it: `(standard offset east of UTC in
+        seconds, whether it has daylight saving)`, the shape of `time.timezone` and
+        `time.daylight`; None when a value can't be read."""
+        reg = self._reg()
+        if self._key is None:
+            self.marker()
+        if self._key is None:
+            return None
+        try:
+            values = {name: reg.QueryValueEx(self._key, name)[0] for name in (
+                "Bias", "StandardBias", "DaylightBias", "StandardStart", "DaylightStart")}
+        except OSError:
+            return None
+        try:
+            disabled = reg.QueryValueEx(self._key, "DynamicDaylightTimeDisabled")[0]
+        except OSError:
+            disabled = 0
+        try:
+            bias, standard_bias, daylight_bias = (
+                _signed(values[name]) for name in ("Bias", "StandardBias", "DaylightBias"))
+            standard_month = _month(values["StandardStart"])
+            daylight_month = 0 if disabled else _month(values["DaylightStart"])
+        except (TypeError, ValueError):
+            return None
+        if standard_month:
+            bias += standard_bias
+        return -bias * 60, bool(daylight_month and daylight_bias)
+
+
+def _signed(dword) -> int:
+    """A registry DWORD read as the signed 32-bit number it holds."""
+    value = int(dword)
+    return value - (1 << 32) if value >= 1 << 31 else value
+
+
+def _month(systemtime) -> int:
+    """The month of a registry `SYSTEMTIME` (16 bytes, little-endian words); 0 is none."""
+    if not isinstance(systemtime, (bytes, bytearray)) or len(systemtime) < 4:
+        raise ValueError("not a SYSTEMTIME")
+    return int.from_bytes(systemtime[2:4], "little")
 
 
 # -- the clock --------------------------------------------------------------------------

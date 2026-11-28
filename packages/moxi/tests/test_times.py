@@ -80,11 +80,15 @@ def test_time_of_day_case(monkeypatch, case):
 # -- the two routes to the fields -------------------------------------------------------
 
 class FakeZoneReader:
-    def __init__(self, name, mark=1):
+    def __init__(self, name, mark=1, offsets=(0, False)):
         self.name, self.mark, self.reads = name, mark, 0
+        self.offs = offsets
 
     def marker(self):
         return self.mark
+
+    def offsets(self):
+        return self.offs
 
     def read(self):
         self.reads += 1
@@ -151,12 +155,24 @@ def test_a_zone_change_on_posix_runs_tzset_again(monkeypatch):
 def test_a_zone_change_on_windows_moves_to_the_named_zone(monkeypatch):
     zone_reader, _ = fake_machine(monkeypatch, "UTC")
     monkeypatch.setattr(times, "_tzset", None)
+    monkeypatch.setattr(times, "_library_offsets", lambda: (0, False))
     monkeypatch.setattr(times, "_localtime",
                         lambda at: time.struct_time((2026, 11, 8, 1, 2, 0, 6, 312, 0)))
     assert times.clock(0) == "01:02"
     zone_reader.name, zone_reader.mark = "Asia/Kolkata", 2
     assert times.clock(0) == "05:30"  # 1970-01-01T00:00Z in Kolkata, by name
     assert times.zone() is not None
+
+
+def test_a_zone_changed_on_windows_before_the_first_call_is_followed(monkeypatch):
+    zone_reader, _ = fake_machine(monkeypatch, "Asia/Kolkata")
+    zone_reader.offs = (19800, False)
+    monkeypatch.setattr(times, "_tzset", None)
+    monkeypatch.setattr(times, "_library_offsets", lambda: (-21600, True))  # loaded at start
+    monkeypatch.setattr(times, "_localtime", lambda at: pytest.fail("localtime used"))
+    assert times.clock(0) == "05:30"
+    zone_reader.offs = (-21600, True)
+    assert times.clock(0) == "05:30"  # the named route holds for the process's life
 
 
 def test_tz_in_the_process_env_takes_the_named_route(monkeypatch):
