@@ -552,11 +552,11 @@ with "Exit and stop tasks"; elsewhere the session is left at the dialog for a pe
 (`at-dialog`). A Codex session under turns' Codex host is exited by stopping its host:
 SIGTERM, then up to 15 seconds for the host to end (`not-exited` when it still runs); in
 a slot the pane ends with it. A Codex session without the host can't be exited
-(`no-exit`). An exit held by subagents still working ends its line with a next step: run
-the exit again once they finish, and don't message the session or end its shells, since
-either wakes it (`--json`: `next`). Every exit tried writes a row to the exit log, `moxi
-launcher exits`: `exited`, `held` (with what held it), `at-dialog`, `not-exited` or
-`refused`.
+(`no-exit`). An exit held by subagents (a list turns couldn't judge, or read only in part,
+included) ends its line with a next step: run the exit again once they finish, and don't
+message the session or end its shells, since either wakes it (`--json`: `next`). Every
+exit tried writes a row to the exit log, `moxi launcher exits`: `exited`, `held` (with
+what held it), `at-dialog`, `not-exited` or `refused`.
 
 **Resume.** `moxi launcher sessions` lists past launches, newest first, each with whether
 it is live and whether it can be resumed, and why not: it is live (attach to its slot

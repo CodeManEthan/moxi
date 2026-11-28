@@ -45,6 +45,7 @@ class FakeSession:
         self.facts_seq = list(facts_seq or [facts()])
         self.entries = list(agents)
         self.commands, self.closed = [], 0
+        self.complete, self.judged = True, True
 
     def facts(self):
         value = self.facts_seq[0] if len(self.facts_seq) == 1 else self.facts_seq.pop(0)
@@ -53,7 +54,8 @@ class FakeSession:
         return value
 
     def agents(self):
-        return SimpleNamespace(complete=True, entries=self.entries)
+        return SimpleNamespace(complete=self.complete, entries=self.entries,
+                               judged=self.judged)
 
     def command(self, name, *, if_turn_number=None):
         self.commands.append((name, if_turn_number))
@@ -274,6 +276,21 @@ def test_an_exit_held_by_working_subagents_says_once_not_to_wake_the_session(con
             "names. Don't message the session or end its shells: either wakes it")
         assert line.count("message") == 1 and line.count("end its shells") == 1
         assert result.data["next"] == exits.SUBAGENTS_NEXT
+
+
+@pytest.mark.parametrize("agents, complete, judged", [
+    ([SimpleNamespace(kind="subagent", state="waiting", final=False)], True, False),
+    ([], False, True),
+])
+def test_an_exit_held_by_a_list_unjudged_or_read_in_part_says_once_not_to_wake_it(
+        conn, agents, complete, judged):
+    session = FakeSession(agents=agents)
+    session.complete, session.judged = complete, judged
+    result = go(conn, session=session)
+    [line] = result.lines
+    assert result.exit_code == 75 and result.data["word"] == "subagents"
+    assert line.endswith(f". Next: {exits.SUBAGENTS_NEXT}")
+    assert line.count("message") == 1 and line.count("end its shells") == 1
 
 
 def test_an_exit_held_by_a_turn_names_no_step(conn):

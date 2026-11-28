@@ -19,8 +19,9 @@ The steps, in this process (no job: the exit is over before the verb returns):
    launch, and every other act loses to it while it lasts.
 3. The quiet read. Anything holding (a turn, a subagent, a draft, a person, a read that
    failed) ends the run `held` with its word: nothing was done. A hold by subagents
-   judged live prints a next step (`held_next`): run the exit again once they finish,
-   and don't message the session or end its shells, since either wakes it. A recall's
+   (judged live, not judged, or a list read in part) prints a next step (`held_next`):
+   run the exit again once they finish, and don't message the session or end its shells,
+   since either wakes it. A recall's
    slot fork is the system's own session, so recent client activity does not count as a
    person for it; every other hold still does.
 4. The background shells. A background shell or Monitor the session runs (`claude`'s
@@ -81,7 +82,7 @@ EXIT_CODES = {"exited": codes.OK, "held": codes.TEMPFAIL, "at-dialog": codes.ERR
 OUTCOMES = {"exit-pending": "at-dialog", "relaunch-failed": "not-exited"}
 #: The verdict an exit's run outcome is logged as; a fault is `not-exited`.
 VERDICT_OF = {"error": "not-exited"}
-#: The next step of an exit held by subagents judged live (`held_next`).
+#: The next step of an exit held by subagents (`held_next`).
 SUBAGENTS_NEXT = ("run the exit again once they finish, or after the stale time each one "
                   "names. Don't message the session or end its shells: either wakes it")
 
@@ -193,9 +194,11 @@ def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping
 
 
 def held_next(hold: quiet.Hold | None) -> str | None:
-    """The next step of an exit held by `hold`: `SUBAGENTS_NEXT` for subagents judged
-    live (no case), else None. The hold's words never say it, so it is said once."""
-    if hold is not None and hold.word == "subagents" and hold.case is None:
+    """The next step of an exit held by `hold`: `SUBAGENTS_NEXT` for subagents, whatever
+    the case (a list turns could not judge, or read in part, may still be working, so a
+    message may wake the session), else None. The hold's words never say it, so it is
+    said once."""
+    if hold is not None and hold.word == "subagents":
         return SUBAGENTS_NEXT
     return None
 
