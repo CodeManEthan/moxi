@@ -21,14 +21,20 @@ as sessions' `list_sessions` sends them.
   pass step, when one is given, runs before the read and names what it did; with none,
   `pass` is `not-needed` for an index brought up to date in the last `STALE_S` seconds,
   else `not-run`.
-* `pass_step(env, now, lock=..., cancel=...)` is the tool's pass step: on an index whose
-  last pass is more than `STALE_S` seconds old it runs usage's index pass from this
-  machine's harness files, in this process with no worker pool and no wait for another
-  pass's lock, under `lock` taken without blocking. A pass that can't start because one
-  is already running, in another thread or another process, is `busy`, never `failed`;
-  `failed` is only for a pass that started and raised. A pass `cancel` cuts keeps what
-  it wrote and leaves the last-pass time, and is `cut`. It never asks a harness for a
-  new reading.
+* `pass_step(env, now, lock=..., run=...)` is the tool's pass step: on an index whose
+  last pass is more than `STALE_S` seconds old it takes `lock` without blocking and
+  calls `run(env)`, `run_pass` with the call's deadline, which runs usage's index pass
+  from this machine's harness files in one child process (`child`), never in this one,
+  and holds `lock` until that child has ended. A pass that can't start because one is
+  already running, in another thread or another process, is `busy`, never `failed`. A
+  pass its deadline cuts keeps what it wrote and leaves the last-pass time, and is
+  `cut`. It never asks a harness for a new reading.
+* `run_pass(env, deadline=..., ...)` starts the child from this Python (`sys.executable`,
+  no shell) with `env`, waits for it until `GRACE_S` seconds past `deadline`, and says
+  what the pass did: a child that ended by then by its one outcome line; one still
+  running is ended (terminated, then killed `KILL_S` seconds later) and is `cut`; one that
+  ended with no outcome line, or couldn't start, is `failed`. It reaps the child in every
+  case before it returns.
 * `text(value, now=..., tz=..., history_days=...)` writes the text part, to be read
   aloud, from the structured value alone. A time in it is in the zone `tz` names (the
   machine's when None), 24-hour, a time on today's local day alone and another day's
@@ -50,13 +56,15 @@ import datetime as dt
 import logging
 import math
 import re
+import subprocess
+import sys
 import threading
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from moxi.config import ConfigError
-from moxi.files import LockTimeout
 from moxi.store import StoreTooNew
 
 from .. import index as index_mod
@@ -110,6 +118,16 @@ PASS_NOT_NEEDED = "not-needed"
 PASS_NOT_RUN = "not-run"
 PASS_FAILED = "failed"
 PASSES = (PASS_RAN, PASS_CUT, PASS_BUSY, PASS_NOT_NEEDED, PASS_NOT_RUN, PASS_FAILED)
+#: The lines the pass's child may print, each its outcome.
+CHILD_LINES = (PASS_RAN, PASS_CUT, PASS_BUSY, PASS_FAILED)
+#: The module the pass's child runs.
+CHILD = "moxi_usage.connector.child"
+#: Seconds past the deadline the child is waited for before it is ended.
+GRACE_S = 2.0
+#: Seconds a child is given to end after it is told to, before it is killed.
+KILL_S = 1.0
+#: The most of a failed child's standard error that goes to the log, its end kept.
+CHILD_ERROR_LOGGED_CHARS = 4000
 #: Why the sessions part is off: the chat redaction can't run, the index isn't readable
 #: (`today.index.state` says why), or the sessions report raised.
 REDACTION_OFF = "redaction-off"
@@ -351,15 +369,16 @@ def last_pass(env: Mapping[str, str] | None) -> float | None:
 
 
 def pass_step(env: Mapping[str, str] | None, now: float, *, lock: threading.Lock,
-              cancel: Callable[[], bool]) -> str:
+              run: Callable[[Mapping[str, str] | None], str]) -> str:
     """Bring the index up to date before today's cost is read, and say what was done (one
     of `PASSES`). Called on an index at this usage's version only (`today_part`).
 
     `not-needed` when the last pass ended `STALE_S` seconds or less before `now`. Else
-    `lock` is taken without blocking (`busy` when held), and `index.pass_` runs with
-    `wait=0` (`busy` when another process holds the index's lock), `workers=1` and
-    `cancel`: `cut` when it was cancelled, `ran` when it finished, `failed`, logged, for
-    anything else it raised. A last-pass time that can't be read counts as none."""
+    `lock` is taken without blocking (`busy` when held, and `run` isn't called), then
+    `run(env)` runs the pass and answers `ran`, `cut`, `busy` or `failed` (`run_pass`);
+    anything it raises is `failed`, logged. `lock` is released once `run` has returned,
+    after the child it started has ended. A last-pass time that can't be read counts as
+    none."""
     try:
         last = last_pass(env)
     except Exception:  # noqa: BLE001 - logged; the pass decides whether the index reads
@@ -370,15 +389,75 @@ def pass_step(env: Mapping[str, str] | None, now: float, *, lock: threading.Lock
     if not lock.acquire(blocking=False):
         return PASS_BUSY
     try:
-        found = index_mod.pass_(env=env, wait=0, workers=1, cancel=cancel)
-    except LockTimeout:
-        return PASS_BUSY
+        return run(env)
     except Exception:  # noqa: BLE001 - logged, and the answer says only the code
         log.warning("refresh_usage: the index pass failed", exc_info=True)
         return PASS_FAILED
     finally:
         lock.release()
-    return PASS_CUT if found.cancelled else PASS_RAN
+
+
+def child_command() -> list[str]:
+    """The command that starts the pass's child, before its one argument: this Python,
+    isolated from the current folder and `PYTHON*` variables, running `CHILD`."""
+    return [sys.executable, "-I", "-m", CHILD]
+
+
+def run_pass(env: Mapping[str, str] | None, *, deadline: float,
+             timer: Callable[[], float] = time.monotonic,
+             command: Sequence[str] | None = None, grace_s: float = GRACE_S,
+             kill_s: float = KILL_S) -> str:
+    """Run usage's index pass in one child process started with `env`, and say what it
+    did. `deadline` is a time by `timer`: the child is handed the seconds left until it,
+    and its pass is cancelled then. `command` starts the child (`child_command()` by
+    default) and gets the seconds left as its last argument.
+
+    In order: a child that ends by `grace_s` seconds past `deadline` with one outcome
+    line on standard output (`CHILD_LINES`) gives that outcome; one still running then is
+    ended (`end_child`) and is `cut`, whatever it printed; one that ends with no outcome
+    line, or any other output, or that can't start, is `failed`, logged with the end of
+    its standard error. The child is reaped in every case before this returns. Nothing
+    the child prints reaches the answer but the outcome word."""
+    started = timer()
+    left_s = max(deadline - started, 0.0)
+    argv = [*(child_command() if command is None else command), f"{left_s:.3f}"]
+    try:
+        proc = subprocess.Popen(argv, env=None if env is None else dict(env),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        log.warning("refresh_usage: the index pass's child could not start", exc_info=True)
+        return PASS_FAILED
+    try:
+        out, err = proc.communicate(timeout=max(deadline + grace_s - timer(), 0.0))
+    except subprocess.TimeoutExpired:
+        end_child(proc, kill_s=kill_s)
+        log.warning("refresh_usage: the index pass's child was still running %s s past "
+                    "its deadline, so it was ended", grace_s)
+        return PASS_CUT
+    except BaseException:
+        end_child(proc, kill_s=kill_s)
+        raise
+    line = out.decode("ascii", "replace").strip()
+    if line in CHILD_LINES and line != PASS_FAILED:
+        return line
+    said = err.decode("utf-8", "replace")[-CHILD_ERROR_LOGGED_CHARS:]
+    log.warning("refresh_usage: the index pass failed in its child (exit %s): %s",
+                proc.returncode, said.strip() or "nothing on standard error")
+    return PASS_FAILED
+
+
+def end_child(proc: subprocess.Popen, *, kill_s: float = KILL_S) -> None:
+    """End a child that is still running and reap it: terminate it, then kill it when it
+    hasn't ended `kill_s` seconds later."""
+    proc.terminate()
+    try:
+        proc.communicate(timeout=kill_s)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    proc.kill()
+    proc.communicate()
 
 
 def today_part(env: Mapping[str, str] | None, now: float, *,
@@ -788,4 +867,6 @@ __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "r
            "HARNESSES", "INDEX_STATES", "LIMIT_ID", "OTHER_LIMIT", "PASSES", "READ_FAILED",
            "STALE_S", "TOO_NEW", "WHYS", "index_state", "last_pass", "limit_id",
            "limit_row", "limits_part", "local_moment", "money", "number", "offset_text",
-           "pass_step", "today_part", "utc", "whole_s", "why"]
+           "pass_step", "today_part", "utc", "whole_s", "why",
+           "CHILD", "CHILD_ERROR_LOGGED_CHARS", "CHILD_LINES", "GRACE_S", "KILL_S",
+           "child_command", "end_child", "run_pass"]

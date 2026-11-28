@@ -7618,5 +7618,5 @@ usage	packages/usage/tests/test_connector.py	"name": "Notes in draft.md", "folde
 usage	packages/usage/tests/test_connector.py	REDACTED_FIELDS = {"name", "folder"}	keep	folder	folder
 usage	packages/usage/tests/test_connector.py	self.release.set()	keep	set	set
 usage	packages/usage/tests/test_connector.py	self.entered.set()	keep	set	set
-usage	packages/usage/tests/test_connector.py	fake_pass.release.set()	keep	set	set
+usage	packages/usage/tests/test_connector.py	fake_run.release.set()	keep	set	set
 usage	packages/usage/tests/test_connector.py	assert row["folder"] == "acme-secret"	keep	folder	folder

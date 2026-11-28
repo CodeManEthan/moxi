@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import datetime as dt
+import functools
 import json
 import os
 import re
@@ -811,9 +812,9 @@ def test_the_status_rows_fail_for_stores_a_newer_usage_wrote(env):
 
 # --- the pass step --------------------------------------------------------------------
 
-class FakePass:
-    """A stand-in for `index.pass_`: keeps each call's arguments, then waits for
-    `release` (set unless a test clears it) and raises `raises` or returns a result."""
+class FakeRun:
+    """A stand-in for `answer.run_pass`: keeps each call's arguments, then waits for
+    `release` (set unless a test clears it) and raises `raises` or answers `outcome`."""
 
     def __init__(self):
         self.calls = []
@@ -821,21 +822,35 @@ class FakePass:
         self.release = threading.Event()
         self.release.set()
         self.raises = None
+        self.outcome = "ran"
 
-    def __call__(self, **kw):
-        self.calls.append(kw)
+    def __call__(self, env, **kw):
+        self.calls.append({"env": env, **kw})
         self.entered.set()
         assert self.release.wait(30)
         if self.raises is not None:
             raise self.raises
-        return index.PassResult()
+        return self.outcome
 
 
 @pytest.fixture
-def fake_pass(monkeypatch):
-    fake = FakePass()
-    monkeypatch.setattr(index, "pass_", fake)
-    return fake
+def fake_run():
+    return FakeRun()
+
+
+@pytest.fixture
+def children(monkeypatch):
+    """Every process `subprocess.Popen` starts while the test runs."""
+    started_procs = []
+    real = subprocess.Popen
+
+    class Recorded(real):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            started_procs.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", Recorded)
+    return started_procs
 
 
 def pass_of(result):
@@ -848,67 +863,85 @@ def stale_index(age=3600):
 
 @pytest.mark.parametrize("age, done", [(599, "not-needed"), (600, "not-needed"),
                                        (601, "ran"), (None, "ran")])
-def test_the_pass_runs_only_when_the_last_one_is_past_600_s(env, fake_pass, age, done):
+def test_the_pass_runs_only_when_the_last_one_is_past_600_s(env, fake_run, age, done):
     stale_index(age)
-    _usage, provider = started(env)
+    _usage, provider = started(env, run_pass=fake_run)
     result, fields = call(provider)
     assert (pass_of(result), fields["index_pass"]) == (done, done)
     if done == "not-needed":
-        assert fake_pass.calls == []
+        assert fake_run.calls == []
         return
-    (kw,) = fake_pass.calls
-    assert (kw["wait"], kw["workers"], kw["env"]) == (0, 1, env)
-    assert set(kw) == {"env", "wait", "workers", "cancel"}
+    (kw,) = fake_run.calls
+    assert kw["env"] == env and set(kw) == {"env", "deadline", "timer"}
 
 
-def test_a_pass_that_ran_leaves_the_index_up_to_date(env):
+def test_the_real_pass_runs_in_a_child_and_the_test_never_takes_the_index_lock(
+        env, monkeypatch, children):
     index_rows([request("r1", time.time() - 60)], last_pass=time.time() - 3600)
+    import moxi.files
+
+    locked = []
+    real_lock = moxi.files.lock
+
+    def recorded_lock(path, **kw):
+        locked.append(Path(path))
+        return real_lock(path, **kw)
+
+    def no_pass_here(**_kw):
+        pytest.fail("the pass ran in the test's own process")
+
+    monkeypatch.setattr(moxi.files, "lock", recorded_lock)
+    monkeypatch.setattr(index, "pass_", no_pass_here)
     _usage, provider = started(env, clock=time.time)
     result, fields = call(provider)
     assert pass_of(result) == fields["index_pass"] == "ran"
     assert result.structured["today"]["index"]["age_s"] <= answer.STALE_S
     assert "The index was brought up to date" in result.text
+    (proc,) = children
+    assert proc.args[:4] == [sys.executable, "-I", "-m", "moxi_usage.connector.child"]
+    assert proc.pid != os.getpid() and proc.returncode == 0
+    assert store.lock_path() not in locked
 
 
-def test_a_second_call_while_a_pass_runs_answers_busy_at_once(env, fake_pass):
+def test_a_second_call_while_a_pass_runs_answers_busy_at_once(env, fake_run):
     stale_index()
-    fake_pass.release.clear()
-    _usage, provider = started(env)
+    fake_run.release.clear()
+    _usage, provider = started(env, run_pass=fake_run)
     first = []
     thread = threading.Thread(target=lambda: first.append(call(provider)))
     thread.start()
     try:
-        assert fake_pass.entered.wait(30)
+        assert fake_run.entered.wait(30)
         began = time.monotonic()
         result, fields = call(provider)
         assert time.monotonic() - began < 5
     finally:
-        fake_pass.release.set()
+        fake_run.release.set()
         thread.join(30)
     assert not result.is_error
     assert pass_of(result) == fields["index_pass"] == "busy"
     assert "Another pass was bringing the index up to date" in result.text
-    assert len(fake_pass.calls) == 1
+    assert len(fake_run.calls) == 1
     assert pass_of(first[0][0]) == "ran"
 
 
 def test_a_call_after_one_that_timed_out_with_its_pass_running_answers_busy(env,
-                                                                            fake_pass):
+                                                                            fake_run):
     stale_index()
-    fake_pass.release.clear()
-    usage, provider = started(env)
+    fake_run.release.clear()
+    usage, provider = started(env, run_pass=fake_run)
     usage.limit = HOST.Limit(call_s=0.5)
     try:
         timed_out, _fields = call(provider)
         assert timed_out.refusal == "timeout"
-        assert fake_pass.entered.wait(30)
+        assert fake_run.entered.wait(30)
         usage.limit = HOST.Limit()
         result, fields = call(provider)
     finally:
-        fake_pass.release.set()
+        fake_run.release.set()
     assert not result.is_error
     assert pass_of(result) == fields["index_pass"] == "busy"
-    assert len(fake_pass.calls) == 1
+    assert len(fake_run.calls) == 1
 
 
 HOLD = textwrap.dedent("""
@@ -944,36 +977,43 @@ def test_another_process_holding_the_index_lock_gives_busy_at_once(env, held_loc
     assert result.structured["today"]["index"]["last_pass_at"] == answer.utc(NOW - 3600)
 
 
-def test_a_pass_that_raises_gives_failed_and_the_answer_still_goes_out(env, fake_pass,
-                                                                       caplog):
+def test_a_pass_that_raises_gives_failed_and_the_answer_still_goes_out(env, caplog):
     stale_index()
-    fake_pass.raises = RuntimeError("/home/you/work/app broke")
-    _usage, provider = started(env)
+    raising = stand_in('sys.stderr.write("Traceback: /home/you/work/app broke\\n")\n'
+                       'print("failed")\nsys.exit(1)')
+    _usage, provider = started(env, run_pass=functools.partial(answer.run_pass,
+                                                               command=raising))
     result, fields = call(provider)
     assert not result.is_error
     assert pass_of(result) == fields["index_pass"] == "failed"
     assert result.structured["today"]["requests"] == 1
-    assert "index pass failed" in caplog.text
+    assert "index pass failed in its child" in caplog.text
     assert "/home/you" not in result.text + json.dumps(result.structured)
+    assert "/home/you" not in json.dumps(fields)
     assert "The pass bringing the index up to date failed" in result.text
 
 
-def test_the_pass_is_cancelled_12_s_after_the_call_began(env, fake_pass):
+def test_a_raise_from_running_the_pass_gives_failed_and_frees_the_lock(env, fake_run):
     stale_index()
-    ticks = [100.0]
-    _usage, provider = started(env, timer=lambda: ticks[0])
+    fake_run.raises = RuntimeError("no")
+    lock = threading.Lock()
+    assert answer.pass_step(env, NOW, lock=lock, run=fake_run) == "failed"
+    assert lock.acquire(blocking=False)
+
+
+def test_the_pass_is_cancelled_12_s_after_the_call_began(env, fake_run):
+    stale_index()
+    _usage, provider = started(env, timer=lambda: 100.0, run_pass=fake_run)
     call(provider)
-    cancel = fake_pass.calls[0]["cancel"]
-    ticks[0] = 111.9
-    assert not cancel()
-    ticks[0] = 112.0
-    assert cancel()
+    (kw,) = fake_run.calls
+    assert kw["deadline"] == 112.0
+    assert kw["timer"]() == 100.0
 
 
 def test_a_pass_cut_at_the_deadline_gives_cut_and_leaves_the_last_pass(env):
     stale_index()
     ticks = iter([0.0])
-    _usage, provider = started(env, timer=lambda: next(ticks, 60.0))
+    _usage, provider = started(env, timer=lambda: next(ticks, 12.0))
     result, fields = call(provider)
     assert pass_of(result) == fields["index_pass"] == "cut"
     assert answer.last_pass(env) == NOW - 3600
@@ -983,17 +1023,186 @@ def test_a_pass_cut_at_the_deadline_gives_cut_and_leaves_the_last_pass(env):
             ) in result.text
 
 
+def test_the_childs_own_cancel_gives_cut(env, children, caplog):
+    stale_index()
+    assert answer.run_pass(env, deadline=5.0, timer=lambda: 5.0, grace_s=30) == "cut"
+    assert "was ended" not in caplog.text
+    assert [proc.returncode for proc in children] == [0]
+    assert answer.last_pass(env) == NOW - 3600
+
+
+# --- the pass's child -----------------------------------------------------------------
+
+def stand_in(source):
+    """A stand-in child's command: this Python running `source`, with `sys` and `time`
+    imported."""
+    return [sys.executable, "-c", "import sys, time\n" + source]
+
+
+SLEEPS = "time.sleep(60)"
+
+
+def judged(env, source, *, grace_s=0.5, kill_s=1.0, left_s=0.0):
+    """What the pass step says of a stand-in child running `source`, with the provider's
+    lock, which must be free afterwards."""
+    lock = threading.Lock()
+    deadline = time.monotonic() + left_s
+    run = functools.partial(answer.run_pass, deadline=deadline, command=stand_in(source),
+                            grace_s=grace_s, kill_s=kill_s)
+    done = answer.pass_step(env, NOW, lock=lock, run=run)
+    assert lock.acquire(blocking=False)
+    return done
+
+
+def test_a_child_that_prints_ran_inside_the_grace_gives_ran(env, children):
+    stale_index()
+    assert judged(env, 'time.sleep(0.3)\nprint("ran")', grace_s=10) == "ran"
+    assert [proc.returncode for proc in children] == [0]
+
+
+def test_a_child_still_running_past_the_grace_is_ended_and_gives_cut(env, children,
+                                                                     caplog):
+    stale_index()
+    began = time.monotonic()
+    assert judged(env, SLEEPS) == "cut"
+    assert time.monotonic() - began < 30
+    assert all(proc.returncode is not None for proc in children)
+    assert "was ended" in caplog.text
+    assert answer.last_pass(env) == NOW - 3600
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows ends a process at once: it can't ignore being ended")
+def test_a_child_that_ignores_terminate_is_killed_and_gives_cut(env, children):
+    import signal
+
+    stale_index()
+    source = f"import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n{SLEEPS}"
+    began = time.monotonic()
+    assert judged(env, source, grace_s=1.0, kill_s=0.5) == "cut"
+    assert time.monotonic() - began >= 1.5
+    (proc,) = children
+    assert proc.returncode == -signal.SIGKILL
+
+
+def test_a_child_ended_after_it_printed_its_line_is_still_cut(env, children):
+    stale_index()
+    assert judged(env, f'print("ran", flush=True)\n{SLEEPS}') == "cut"
+    assert all(proc.returncode is not None for proc in children)
+
+
+def test_a_child_ended_after_the_passs_final_write_leaves_a_current_valid_index(
+        env, children):
+    stale_index()
+    source = ("import os\nfrom moxi_usage import index\n"
+              "index.pass_(env=dict(os.environ), wait=0, workers=1)\n"
+              f'print("ran", flush=True)\n{SLEEPS}')
+    before = time.time()
+    assert judged(env, source, grace_s=3) == "cut"
+    assert all(proc.returncode is not None for proc in children)
+    assert answer.last_pass(env) >= before
+    conn = store.connect(env=env, create=False)
+    try:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        conn.close()
+    assert reports.readable(env)
+    assert answer.today_part(env, time.time())["index"]["state"] == "ok"
+
+
+@pytest.mark.parametrize("source", [
+    "pass", 'print("done")', 'print("ran")\nprint("ran")', 'print("ran busy")',
+    'print("failed")', "raise SystemExit(3)"],
+    ids=["no-line", "another-line", "two-lines", "words", "failed", "exit-3"])
+def test_a_child_that_ends_without_its_one_line_gives_failed(env, children, source,
+                                                             caplog):
+    stale_index()
+    assert judged(env, source, grace_s=10) == "failed"
+    assert all(proc.returncode is not None for proc in children)
+    assert "index pass failed in its child" in caplog.text
+
+
+def test_a_child_that_cant_start_gives_failed(env, tmp_path, caplog):
+    stale_index()
+    lock = threading.Lock()
+    run = functools.partial(answer.run_pass, deadline=time.monotonic() + 5,
+                            command=[str(tmp_path / "no-such-python")])
+    assert answer.pass_step(env, NOW, lock=lock, run=run) == "failed"
+    assert lock.acquire(blocking=False)
+    assert "could not start" in caplog.text
+
+
+@pytest.fixture
+def child_out(monkeypatch, capsys):
+    """`child.main` run in this process over a stand-in `index.pass_`: its exit status,
+    its standard output and error, and the stand-in's calls."""
+    from moxi.files import LockTimeout
+    from moxi_usage.connector import child
+
+    calls = []
+    found = SimpleNamespace(outcome=index.PassResult())
+
+    def fake(**kw):
+        calls.append(kw)
+        if isinstance(found.outcome, BaseException):
+            raise found.outcome
+        return found.outcome
+
+    monkeypatch.setattr(index, "pass_", fake)
+
+    def run(outcome, *args):
+        found.outcome = outcome
+        status = child.main(list(args))
+        out, err = capsys.readouterr()
+        return status, out, err
+
+    run.calls = calls
+    run.LockTimeout = LockTimeout
+    return run
+
+
+def test_the_child_runs_the_pass_with_no_wait_no_pool_and_its_own_env(child_out, env):
+    assert child_out(index.PassResult(), "30") == (0, "ran\n", "")
+    (kw,) = child_out.calls
+    assert (kw["wait"], kw["workers"], kw["env"]) == (0, 1, dict(os.environ))
+    assert set(kw) == {"env", "wait", "workers", "cancel"}
+    assert not kw["cancel"]()
+
+
+def test_the_childs_cancel_turns_true_at_once_with_no_time_left(child_out):
+    child_out(index.PassResult(), "0")
+    assert child_out.calls[0]["cancel"]()
+
+
+@pytest.mark.parametrize("make, line, status", [
+    (lambda lt: index.PassResult(cancelled=True), "cut\n", 0),
+    (lambda lt: lt(Path("index.lock"), 7), "busy\n", 0),
+    (lambda lt: RuntimeError("/home/you/work/app broke"), "failed\n", 1),
+])
+def test_the_child_prints_one_line_its_outcome(child_out, make, line, status):
+    got_status, out, err = child_out(make(child_out.LockTimeout), "30")
+    assert (got_status, out) == (status, line)
+    assert ("RuntimeError" in err) is (line == "failed\n")
+
+
+@pytest.mark.parametrize("args", [[], ["soon"], ["nan"]])
+def test_the_child_refuses_an_argument_that_is_not_seconds(child_out, args):
+    status, out, _err = child_out(index.PassResult(), *args)
+    assert (status, out) == (2, "")
+    assert child_out.calls == []
+
+
 @pytest.mark.parametrize("older", [False, True])
-def test_no_index_or_an_older_one_gives_not_run_and_builds_nothing(env, fake_pass, older):
+def test_no_index_or_an_older_one_gives_not_run_and_builds_nothing(env, fake_run, older):
     if older:
         stale_index()
         conn = store.open_index()
         conn.execute(f"PRAGMA user_version = {store.INDEX_VERSION - 1}")
         conn.close()
-    _usage, provider = started(env)
+    _usage, provider = started(env, run_pass=fake_run)
     result, fields = call(provider)
     assert pass_of(result) == fields["index_pass"] == "not-run"
-    assert fake_pass.calls == []
+    assert fake_run.calls == []
     if older:
         conn = store.connect(env=env, create=False)
         assert conn.execute("PRAGMA user_version").fetchone()[0] == store.INDEX_VERSION - 1

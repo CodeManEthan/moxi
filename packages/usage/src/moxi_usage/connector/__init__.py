@@ -17,11 +17,15 @@ usage names the host's package. When that load fails, importing this package rai
   of the answer still goes out.
 * Before today's cost is read, a call brings usage's index up to date from this
   machine's harness files when its last pass is more than 10 minutes old
-  (`answer.pass_step`), and cancels that pass `PASS_CUT_S` seconds after the call began.
+  (`answer.pass_step`). The pass runs in one child process the call starts and waits
+  for (`answer.run_pass`, which runs `child`), never in the host's process, so nothing
+  of a pass's working set stays in the host. Its pass is cancelled `PASS_CUT_S` seconds
+  after the call began, and a child still running 2 seconds later is ended.
 * At most two calls run at once, each in a thread of its own, ended at 20 seconds: the
-  host's `Limit`, one for the provider. The provider also holds `pass_lock`, the lock
-  the pass is taken under, without blocking, so a call never waits on a pass another
-  call runs, even one whose call timed out while its pass goes on: it answers `busy`.
+  host's `Limit`, one for the provider. The provider also holds `pass_lock`, taken
+  without blocking before a call starts its child and held until that child has ended,
+  so a call never waits on a pass another call runs, even one whose call timed out while
+  its child goes on: it answers `busy`.
 * `start(env)` keeps the environment usage's config and stores are read with, and never
   raises. Until it runs the provider holds no environment: the tool refuses
   `not-started` and the status rows say they aren't checked yet, so nothing reads with
@@ -87,13 +91,15 @@ def _interface():
 class Usage:
     """The provider's state for one connector process. `clock` gives each call's `now`,
     `timer` the monotonic seconds a call's pass is cut off by, `tz` the zone the text and
-    the day are in, the machine's when None, and `redaction` what opens a call's chat
-    redaction (a test hands in its own)."""
+    the day are in, the machine's when None, `redaction` what opens a call's chat
+    redaction, and `run_pass` what runs a pass (`answer.run_pass`, given `env`,
+    `deadline` and `timer`); a test hands in its own."""
 
     def __init__(self, api, *, clock: Callable[[], float] = time.time,
                  timer: Callable[[], float] = time.monotonic,
                  tz: dt.tzinfo | None = None,
-                 redaction: Callable[[], Callable[..., str]] = answer.open_redaction):
+                 redaction: Callable[[], Callable[..., str]] = answer.open_redaction,
+                 run_pass: Callable[..., str] = answer.run_pass):
         self.api = api
         self.limit = api.Limit()
         self.pass_lock = threading.Lock()
@@ -102,6 +108,7 @@ class Usage:
         self.timer = timer
         self.tz = tz
         self.redaction = redaction
+        self.run_pass = run_pass
 
     async def start(self, env: Mapping[str, str]) -> None:
         self.env = dict(env)
@@ -115,14 +122,14 @@ class Usage:
 
     def work(self, log: dict[str, Any], *, began: float) -> Any:
         """One call's answer, its call-log fields put in `log`. `began` is the call's
-        start by `timer`; its pass is cancelled `PASS_CUT_S` seconds after it."""
+        start by `timer`; its pass's deadline is `PASS_CUT_S` seconds after it."""
         env = self.env
         log.update(rows=0, index_pass=None, sessions=0)
         if env is None:
             return self.api.Result.refused("not-started", NOT_STARTED)
-        deadline = began + PASS_CUT_S
-        step = functools.partial(answer.pass_step, lock=self.pass_lock,
-                                 cancel=lambda: self.timer() >= deadline)
+        run = functools.partial(self.run_pass, deadline=began + PASS_CUT_S,
+                                timer=self.timer)
+        step = functools.partial(answer.pass_step, lock=self.pass_lock, run=run)
         try:
             found = answer.build(env, now=self.clock(), tz=self.tz, pass_step=step,
                                  redaction=self.redaction)

@@ -738,8 +738,10 @@ answers from usage's own records on this machine:
   bounds, whether every model in it was priced, and how long ago the index behind it was
   brought up to date. When the index's last pass is over 10 minutes old, the tool first
   runs usage's index pass, as the Usage page does, from this machine's harness files only.
-  The pass runs in the connector's own process with no worker processes, and is cut off
-  12 seconds after the call began: a cut pass keeps what it read, and the answer says
+  The pass runs in one child process the tool starts from the connector's own Python
+  and waits for, with no worker processes, so none of the pass's memory stays in the
+  connector. It is cut off 12 seconds after the call began, and a child still running
+  2 seconds after that is ended: a cut pass keeps what it read, and the answer says
   today's figure may be short. When another pass is already running, in the Usage page,
   `moxi usage index` or another call, the tool doesn't wait for it: it reads the index as
   it is and says so. There is no pass when there is no index yet or an older usage wrote
@@ -761,7 +763,9 @@ limits readings store (creating it on first use), copies in the readings the new
 rollout holds that the store lacks, and prunes readings past `limits.history_days` once an
 hour. When the pass above runs, it writes the token index, as opening the Usage page
 does. These are usage's own records of files already on the machine. It never asks Codex
-for a new reading and starts no process, so it reaches nothing off the machine.
+for a new reading and starts no harness, app-server or network request: the one process
+it starts is the pass's own child above, which reads this machine's files only, so it
+reaches nothing off the machine.
 
 What it sends: numbers, times, fixed words, a limit's id (1 to 32 lowercase letters,
 digits and underscores, else `other`), session ids, and the redacted session names and

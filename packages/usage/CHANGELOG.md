@@ -21,8 +21,10 @@
   plan window's percent used, reset and fill time, and today's estimated cost, with how
   old each figure is: times in UTC in the structured answer and in the machine's zone in
   the text. It reads through `limits` with no pull and the `daily` report, after running
-  the index pass when the last one is over 10 minutes old (in its own process, cut off
-  12 seconds after the call began, `busy` without waiting when another pass runs). It
+  the index pass when the last one is over 10 minutes old (in one child process of the
+  connector's Python, never in the connector's own process, cut off 12 seconds after the
+  call began and ended 2 seconds after that if it still runs, `busy` without waiting when
+  another pass runs). It
   names today's three dearest sessions from the `sessions` report, each name and folder
   through secrets' chat redaction with paths cut to their last part, which a new
   `secrets` extra installs (`moxi-secrets[personal-data]`) and the `connector` extra
