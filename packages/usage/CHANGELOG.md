@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Claude row whose readings share one reset time shows the newest reading. A higher
+  percent wins only among readings observed within 15 minutes of the newest
+  (`limits.TIE_WINDOW_S`), so a weekly counter cleared mid-window no longer leaves the
+  row stuck on its old number.
 - The restart point is worked out live, in each session, from its own calls: the main
   session and each of its agents take S, P, g, w and r from their own requests as they
   come, g blending a shipped starting growth of 1,500 tokens (counted as 10 calls) with
