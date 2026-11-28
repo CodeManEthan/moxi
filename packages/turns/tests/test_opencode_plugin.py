@@ -208,7 +208,18 @@ def test_the_plugin_dir_is_xdg_config_home_else_dot_config(tmp_path):
             tmp_path / "h" / ".config" / "opencode" / "plugins"
 
 
-def test_setup_places_the_plugin_and_its_settings_and_teardown_takes_them_out(capsys):
+@pytest.fixture
+def no_opencode(monkeypatch):
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: None)
+
+
+@pytest.fixture
+def some_opencode(monkeypatch):
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: "/x/opencode")
+
+
+def test_setup_places_the_plugin_and_its_settings_and_teardown_takes_them_out(
+        some_opencode, capsys):
     # OpenCode's own files in its config folder, and a plugin of the user's.
     config_dir = plugins_dir().parent
     plugins_dir().mkdir(parents=True)
@@ -245,7 +256,39 @@ def test_removal_with_nothing_placed_does_nothing():
     assert opencode_plugin.remove() == []
 
 
-def test_setup_that_cannot_place_the_plugin_fails(capsys):
+def test_setup_without_opencode_skips_its_step_and_makes_no_config_dir(no_opencode, capsys):
+    assert not plugins_dir().parent.exists()
+    assert harness_setup.setup() == 0
+    out = capsys.readouterr().out
+    assert f"turns: {opencode_plugin.SKIPPED}" in out
+    assert "moxi install turns again once OpenCode is installed" in opencode_plugin.SKIPPED
+    assert not plugins_dir().parent.exists()
+
+
+def test_installed_is_opencode_found_as_the_host_finds_it(monkeypatch, tmp_path):
+    seen_paths = []
+
+    def resolve(path=None):
+        seen_paths.append(path)
+        return None
+
+    monkeypatch.setattr(opencode, "resolve_binary", resolve)
+    assert not opencode_plugin.installed({"PATH": str(tmp_path)})
+    assert seen_paths == [str(tmp_path)]
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: "/x/opencode")
+    assert opencode_plugin.installed()
+
+
+def test_teardown_removes_the_plugin_once_opencode_is_gone(monkeypatch, capsys):
+    opencode_plugin.place(ping=["/a/moxi-turns-ping"])
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: None)
+    assert not opencode_plugin.installed()
+    assert harness_setup.teardown() == 0, capsys.readouterr()
+    assert not opencode_plugin.is_placed()
+    assert "removed the OpenCode guards plugin" in capsys.readouterr().out
+
+
+def test_setup_that_cannot_place_the_plugin_fails(some_opencode, capsys):
     plugins_dir().parent.mkdir(parents=True)
     plugins_dir().write_text("not a folder")
     assert harness_setup.setup() == 1
@@ -319,7 +362,7 @@ def hosted_env(tmp_path) -> dict:
 @needs_node
 @pytest.mark.parametrize("who", ["by hand", "hosted"])
 def test_a_session_typed_by_hand_and_a_hosted_one_each_refuse_a_covered_call(
-        who, turns_env, tmp_path, capsys):
+        who, turns_env, tmp_path, some_opencode, capsys):
     write_config(turns_env, "[guards]\nremoval = true\n")
     assert harness_setup.setup() == 0, capsys.readouterr()
     env = dict(os.environ) if who == "by hand" else hosted_env(tmp_path)
@@ -330,7 +373,7 @@ def test_a_session_typed_by_hand_and_a_hosted_one_each_refuse_a_covered_call(
 
 
 @needs_node
-def test_after_removal_no_session_loads_it(turns_env, tmp_path, capsys):
+def test_after_removal_no_session_loads_it(turns_env, tmp_path, some_opencode, capsys):
     write_config(turns_env, "[guards]\nremoval = true\n")
     assert harness_setup.setup() == 0
     assert harness_setup.teardown() == 0, capsys.readouterr()
@@ -366,20 +409,23 @@ def test_opencode_itself_loads_the_placed_plugin_once_and_not_its_settings(
 # -- the doctor ----------------------------------------------------------------------------
 
 
-@pytest.fixture
-def no_opencode(monkeypatch):
-    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: None)
-
-
-@pytest.fixture
-def some_opencode(monkeypatch):
-    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: "/x/opencode")
-
-
 def test_the_row_is_off_with_no_plugin_and_no_opencode(no_opencode):
     row = opencode_plugin.row()
-    assert (row.name, row.state) == ("OpenCode plugin", "off")
-    assert row.fix == "moxi install turns"
+    assert (row.name, row.state, row.fix) == ("OpenCode plugin", "off", None)
+    assert row.detail.startswith("OpenCode is not installed here")
+
+
+@pytest.mark.parametrize("left", ["as placed", "ping gone", "edited"])
+def test_a_plugin_left_from_before_reads_off_while_opencode_is_not_installed(
+        left, no_opencode):
+    opencode_plugin.place(ping=["/no/such/moxi-turns-ping"] if left == "ping gone" else None)
+    if left == "edited":
+        with open(plugins_dir() / opencode_plugin.PLUGIN_FILE, "a") as fh:
+            fh.write("// edited\n")
+    row = opencode_plugin.row()
+    assert (row.state, row.fix) == ("off", None), row
+    assert row.detail.startswith("OpenCode is not installed here")
+    assert "from before" in row.detail and str(plugins_dir()) in row.detail
 
 
 def test_the_row_names_a_missing_plugin_where_opencode_is(some_opencode):

@@ -55,10 +55,11 @@ QUESTIONS = {
 #: guard and question mode are asked suggesting no.
 QUESTIONS_YES = ("guards.removal",)
 #: Places Claude Code's plugins, turns' guards hook in the user's Codex config, and turns'
-#: guards plugin in the user's OpenCode plugin folder.
+#: guards plugin in the user's OpenCode plugin folder, each only where that harness is
+#: installed.
 SETUP = "moxi_turns.harness_setup:setup"
-#: Takes the Codex guards hook and the OpenCode guards plugin out, then removes the Claude
-#: Code marketplace SETUP added from turns' placed copy, and the copy.
+#: Takes the Codex guards hook and the OpenCode guards plugin out, installed or not, then
+#: removes the Claude Code marketplace SETUP added from turns' placed copy, and the copy.
 TEARDOWN = "moxi_turns.harness_setup:teardown"
 SEGMENT = None
 #: turns' page server, which the browser UI shell starts. Nothing here imports it.

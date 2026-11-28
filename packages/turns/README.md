@@ -208,9 +208,14 @@ a call one of those guards covers that it couldn't judge by then is refused, and
 other runs. It writes the record when what is on changed.
 
 `moxi install turns` places that ping as a hook in your own Codex config, so every Codex
-run on the machine is guarded, one typed by hand and `codex exec` included. It writes one
-`PreToolUse` group into `CODEX_HOME` (else `~/.codex`): into `hooks.json`, or into
-`config.toml`'s `[hooks]` table when your hooks are there, after your own groups. Codex
+run on the machine is guarded, one typed by hand and `codex exec` included. It does this
+only when Codex is installed (`codex` on PATH, or the program `codex.program` names);
+without it the setup skips this step with one line, makes no Codex folder, and `moxi
+doctor turns` reads the row `off`, "not installed". Run `moxi install turns` again once
+Codex is installed. A hook left from before while Codex is gone also reads `off`, and
+`moxi uninstall turns` takes it out either way. It writes one `PreToolUse` group into
+`CODEX_HOME` (else `~/.codex`): into `hooks.json`, or into `config.toml`'s `[hooks]`
+table when your hooks are there, after your own groups. Codex
 runs a user hook only while `config.toml` holds its trust entry, so turns writes that
 too, and leaves the rest of the file as it is. Its matcher names the Codex patterns of
 every available guard, on or off: each shell command and subagent spawn, and each tool a
@@ -246,13 +251,19 @@ modules.
 folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`
 (`%USERPROFILE%\.config\opencode\plugins` on Windows), so every OpenCode run on the
 machine is guarded: one typed by hand, and the `opencode serve` turns' OpenCode host
-starts. OpenCode's hook has no tool filter, so every tool call starts one short judge
+starts. It does this only when OpenCode is installed (`opencode` on PATH, else in
+OpenCode's installer folder); without it the setup skips this step with one line, makes
+no OpenCode folder, and `moxi doctor turns` reads the row `off`, "not installed". Run
+`moxi install turns` again once OpenCode is installed. A plugin left from before while
+OpenCode is gone also reads `off`, and `moxi uninstall turns` takes it out either way.
+OpenCode's hook has no tool filter, so every tool call starts one short judge
 process, about 0.2 s on Linux and more on Windows. The ping loads the guards on at each
 call, so a guard you turn on reaches a running session at its next call. A run started
 with `--pure` (or `OPENCODE_PURE=1`) loads no plugin and is unguarded. `moxi uninstall
 turns` takes the two files out and leaves the folder and the files OpenCode writes into
-its config folder (`package.json`, `node_modules` and the rest). `moxi doctor turns`
-names a plugin that is missing, or whose settings name a ping that isn't there.
+its config folder (`package.json`, `node_modules` and the rest). Where OpenCode is
+installed, `moxi doctor turns` names a plugin that is missing, or whose settings name a
+ping that isn't there.
 
 ## Settings
 

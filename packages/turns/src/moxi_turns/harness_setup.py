@@ -9,11 +9,16 @@
 3. OpenCode's step (`opencode_plugin.place`): turns' guards plugin and its settings file
    in the user's OpenCode plugin folder, so every OpenCode run on the machine is judged.
 
-Each step runs whatever the one before it did, and `setup()` returns 1 when any failed.
+Each step is skipped, with one line, when its harness isn't installed here (Claude Code's
+when `claude` isn't on PATH, Codex's when `codex_user.installed` says no, OpenCode's when
+`opencode_plugin.installed` says no), and writes nothing then: run `moxi install turns`
+again once that harness is installed. Each step runs whatever the one before it did, and
+`setup()` returns 1 when any failed.
 
 `teardown()` takes turns' hook out of the user's Codex config and its plugin out of the
-user's OpenCode plugin folder, then runs Claude's teardown, which removes the marketplace
-and every placement of turns'. A step that fails stops the uninstall.
+user's OpenCode plugin folder, whether or not that harness is still installed, then runs
+Claude's teardown, which removes the marketplace and every placement of turns'. A step
+that fails stops the uninstall.
 """
 
 from __future__ import annotations
@@ -27,21 +32,39 @@ def setup() -> int:
     """turns' `SETUP`. Safe to repeat. Prints what it did; returns 0, or 1 when a step
     failed."""
     failed = claude_setup.setup() != 0
+    failed = _codex_step() or failed
+    failed = _opencode_step() or failed
+    return 1 if failed else 0
+
+
+def _codex_step() -> bool:
+    """Codex's step; True when it failed."""
+    if not codex_user.installed():
+        print(f"turns: {codex_user.SKIPPED}")
+        return False
     try:
         print(f"turns: {codex_user.place()}")
     except (codex_user.CodexConfigError, OSError, LookupError) as exc:
         print(f"turns: cannot place the Codex guards hook: {exc}. Codex runs every call "
               "unguarded until it is placed; fix that and run moxi install turns again",
               file=sys.stderr)
-        failed = True
+        return True
+    return False
+
+
+def _opencode_step() -> bool:
+    """OpenCode's step; True when it failed."""
+    if not opencode_plugin.installed():
+        print(f"turns: {opencode_plugin.SKIPPED}")
+        return False
     try:
         print(f"turns: {opencode_plugin.place()}")
     except (OSError, LookupError) as exc:
         print(f"turns: cannot place the OpenCode guards plugin: {exc}. OpenCode runs every "
               "call unguarded until it is placed; fix that and run moxi install turns again",
               file=sys.stderr)
-        failed = True
-    return 1 if failed else 0
+        return True
+    return False
 
 
 def teardown() -> int:

@@ -31,6 +31,10 @@ entry and moves each entry of that file's `pre_tool_use` whose group is after tu
 one index, its fields as they were, so every user hook keeps the trust it had. turns
 writes no other entry.
 
+Setup writes it only where Codex is installed (`installed`: the program turns runs, `codex`
+on PATH or the one `codex.program` names), and makes no Codex folder where it isn't.
+Removal takes turns' hook out whether or not Codex is still installed.
+
 Every write holds turns' lock on the Codex config (`lock_path`) and goes through the
 core's TOML editor, which keeps the file's comments and order.
 """
@@ -548,6 +552,17 @@ def find_program(env: Mapping[str, str] | None = None) -> str | None:
     return program(env)
 
 
+def installed(env: Mapping[str, str] | None = None) -> bool:
+    """Whether Codex is installed here, by the program turns runs (`find_program`):
+    `codex` on PATH, or the one `codex.program` names. A `codex.program` that names no
+    program, or a turns config that won't read, counts as installed: Codex is meant to be
+    here, and the doctor's "Codex binary" row names what is wrong."""
+    try:
+        return find_program(env) is not None
+    except Exception:  # noqa: BLE001 - a codex.program that fails: Codex may be here
+        return True
+
+
 #: Why the doctor can't ask Codex on a system whose Python has no Unix sockets.
 NO_UNIX_SOCKETS = ("turns reaches Codex's app-server by a Unix socket, which Python has "
                    "none of on this system")
@@ -627,6 +642,9 @@ def _unnamed(matcher: str | None, env: Mapping[str, str] | None) -> list[str]:
 #: The doctor row's name.
 ROW = "Codex hook"
 _FIX = "moxi install turns"
+#: The line setup says when it skips Codex's step.
+SKIPPED = ("Codex is not installed; skipped its guards hook. Run moxi install turns "
+           "again once Codex is installed to place it.")
 
 
 def row(env: Mapping[str, str] | None = None, *, cwd=None,
@@ -635,8 +653,10 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
 
     It passes only when Codex, asked (`ask`), lists the hook as trusted and enabled, its
     matcher names the Codex patterns of every guard on, and the ping its command names is
-    there. A hook missing from the files fails, or reads `off` when there is no Codex
-    program here either; one whose ping isn't there fails (Codex can't start it and runs
+    there. With Codex not installed here (`installed`) the row reads `off`, saying so,
+    whether or not a hook of turns' is left in the files from before: nothing runs it
+    until Codex is installed, and then the row checks it. A hook missing from the files
+    fails; one whose ping isn't there fails (Codex can't start it and runs
     the call); one Codex lists as missing, disabled, `untrusted` or `modified` fails. When
     Codex can't be asked (no Codex program, an app-server that doesn't start, a
     `hooks/list` that errs or doesn't answer in time, or a system with no Unix sockets,
@@ -648,6 +668,8 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
 
     from .config import MODULE
 
+    if not installed(env):
+        return _not_installed_row(Row, MODULE, env)
     try:
         config_dir = codex_dir(env)
         placed, status = files_status(env)
@@ -656,13 +678,6 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
     except CodexConfigError as exc:
         return Row(MODULE, ROW, "fail", str(exc), _FIX)
     if placed is None:
-        try:
-            present = find_program(env) is not None
-        except Exception:  # noqa: BLE001 - a codex.program that fails: Codex may be here
-            present = True
-        if not present:
-            return Row(MODULE, ROW, "off", f"there is no Codex program here, and turns' "
-                       f"guards hook isn't in {config_dir}", _FIX)
         return Row(MODULE, ROW, "fail", f"turns' guards hook is missing from {config_dir}: "
                    "Codex runs every call unguarded", _FIX)
     if not ping_present(placed.group):
@@ -707,9 +722,23 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
                f"{missing_note}")
 
 
+def _not_installed_row(row_type, module, env: Mapping[str, str] | None):
+    """The row with Codex not installed: `off`, naming a hook of turns' left from before."""
+    try:
+        placed = find(env)
+    except (LookupError, CodexConfigError):
+        placed = None
+    if placed is None:
+        return row_type(module, ROW, "off", "Codex is not installed here, so turns places "
+                        "no hook for it; moxi install turns places it once Codex is "
+                        "installed")
+    return row_type(module, ROW, "off", f"Codex is not installed here; turns' hook from "
+                    f"before is still in {placed.path}, unchecked until Codex is installed")
+
+
 __all__ = ["ASK_TIMEOUT_S", "CODEX_HOME_ENV", "CONFIG_FILE", "CodexConfigError",
            "CodexUnasked", "HOOKS_FILE", "Placed", "ROW", "TIMEOUT_S", "ask", "codex_dir",
            "NO_UNIX_SOCKETS", "command_line", "command_words", "files_status", "find",
-           "find_program", "group_hash", "is_ours", "patterns", "ping_argv",
-           "ping_present", "place", "remove", "row", "trust_entry", "trust_key",
+           "find_program", "group_hash", "installed", "is_ours", "patterns", "ping_argv",
+           "ping_present", "place", "remove", "row", "SKIPPED", "trust_entry", "trust_key",
            "unix_sockets", "wanted"]

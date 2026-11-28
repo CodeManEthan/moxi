@@ -18,10 +18,14 @@ plugin and is unguarded.
 What it costs. OpenCode's hook has no tool filter, so every tool call starts one short
 ping process.
 
+Setup places it only where OpenCode is installed (`installed`: `opencode` on PATH, else
+in OpenCode's installer folder, as the host finds it), and makes no OpenCode folder where
+it isn't. Removal takes the files out whether or not OpenCode is still installed.
+
 Removal (`remove`) takes the two files out and leaves the folder and every other file in
 it, and the `package.json`, `package-lock.json`, `node_modules` and `.gitignore` OpenCode
 writes into its config folder, which are OpenCode's. The doctor's row (`row`) names a
-plugin that is missing.
+plugin that is missing where OpenCode is installed.
 """
 
 from __future__ import annotations
@@ -42,6 +46,19 @@ PLUGIN_SUBDIR = ("opencode", "plugins")
 #: The doctor row's name.
 ROW = "OpenCode plugin"
 _FIX = "moxi install turns"
+#: The line setup says when it skips OpenCode's step.
+SKIPPED = ("OpenCode is not installed; skipped its guards plugin. Run moxi install turns "
+           "again once OpenCode is installed to place it.")
+
+
+def installed(env: Mapping[str, str] | None = None) -> bool:
+    """Whether OpenCode is installed here, found as turns' OpenCode host finds it
+    (`opencode.resolve_binary`): `opencode` on `env`'s PATH, else in OpenCode's installer
+    folder."""
+    from . import opencode
+
+    return opencode.resolve_binary((os.environ if env is None else env).get("PATH")) \
+        is not None
 
 
 def plugin_source() -> Path:
@@ -156,17 +173,26 @@ def row(env: Mapping[str, str] | None = None):
     """The doctor's row for turns' plugin in the user's OpenCode plugin folder.
 
     It passes when the plugin there is the one this package ships and its settings file
-    names a ping that exists. A missing plugin fails, or reads `off` when there is no
-    OpenCode program here either. Settings that don't read, name no ping or name one that
+    names a ping that exists. With OpenCode not installed here (`installed`) the row
+    reads `off`, saying so, whether or not the plugin is left in the folder from before:
+    nothing loads it until OpenCode is installed, and then the row checks it. A missing
+    plugin fails. Settings that don't read, name no ping or name one that
     isn't there fail: the plugin then judges every call by the record alone. A plugin
     other than this package's, or settings naming another environment's ping or record,
     warn."""
     from moxi.doctor import Row
 
-    from . import opencode
     from .config import MODULE
     from .guards import seen
 
+    if not installed(env):
+        if is_placed(env):
+            return Row(MODULE, ROW, "off", "OpenCode is not installed here; turns' plugin "
+                       f"from before is still in {plugin_dir(env)}, unchecked until "
+                       "OpenCode is installed")
+        return Row(MODULE, ROW, "off", "OpenCode is not installed here, so turns places "
+                   "no plugin for it; moxi install turns places it once OpenCode is "
+                   "installed")
     try:
         plugins_dir = plugin_dir(env)
     except LookupError as exc:
@@ -174,9 +200,6 @@ def row(env: Mapping[str, str] | None = None):
     target = plugins_dir / PLUGIN_FILE
     placed = _read_bytes(target)
     if placed is None:
-        if opencode.resolve_binary() is None:
-            return Row(MODULE, ROW, "off", "there is no OpenCode program here, and turns' "
-                       f"guards plugin isn't in {plugins_dir}", _FIX)
         return Row(MODULE, ROW, "fail", f"turns' guards plugin is missing from "
                    f"{plugins_dir}: OpenCode runs every call unguarded", _FIX)
     settings = _read_json(plugins_dir / SETTINGS_FILE)
@@ -206,5 +229,5 @@ def row(env: Mapping[str, str] | None = None):
 
 
 __all__ = ["PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_SUBDIR", "ROW", "SETTINGS_FILE",
-           "is_placed", "place", "ping_argv", "plugin_dir",
+           "SKIPPED", "installed", "is_placed", "place", "ping_argv", "plugin_dir",
            "plugin_source", "remove", "row", "write_settings"]

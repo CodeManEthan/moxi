@@ -320,7 +320,20 @@ def test_a_user_group_put_ahead_gets_turns_a_new_entry_and_keeps_the_old():
     assert stub_trust()[codex_user.command_line(PING)] == "trusted"
 
 
-def test_setup_and_teardown_place_and_remove_the_hook(capsys):
+@pytest.fixture
+def some_codex(monkeypatch):
+    """A Codex program found here, so setup counts Codex as installed. Nothing runs it."""
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: "/x/codex")
+
+
+@pytest.fixture
+def no_opencode(monkeypatch):
+    from moxi_turns import opencode
+
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: None)
+
+
+def test_setup_and_teardown_place_and_remove_the_hook(some_codex, capsys):
     assert harness_setup.setup() == 0, capsys.readouterr()
     placed = codex_user.find()
     assert placed is not None and placed.path == config_dir() / HOOKS_FILE
@@ -328,7 +341,36 @@ def test_setup_and_teardown_place_and_remove_the_hook(capsys):
     assert codex_user.find() is None
 
 
-def test_setup_that_cannot_place_the_hook_fails(capsys):
+def test_setup_without_codex_skips_its_step_and_makes_no_config_dir(no_opencode, capsys):
+    assert not config_dir().exists()
+    assert harness_setup.setup() == 0
+    out = capsys.readouterr().out
+    assert f"turns: {codex_user.SKIPPED}" in out
+    assert "moxi install turns again once Codex is installed" in codex_user.SKIPPED
+    assert not config_dir().exists()
+
+
+def test_a_codex_program_named_but_missing_counts_as_installed(monkeypatch):
+    from moxi_turns.codex_appserver import ProgramMissing
+
+    def missing(env=None):
+        raise ProgramMissing("codex.program names /no/codex, which is not a program here")
+
+    monkeypatch.setattr(codex_user, "find_program", missing)
+    assert codex_user.installed()
+
+
+def test_teardown_removes_the_hook_once_codex_is_gone(monkeypatch, capsys):
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: "/x/codex")
+    codex_user.place(ping=PING)
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: None)
+    assert not codex_user.installed()
+    assert harness_setup.teardown() == 0, capsys.readouterr()
+    assert codex_user.find() is None
+    assert "removed the Codex hook" in capsys.readouterr().out
+
+
+def test_setup_that_cannot_place_the_hook_fails(some_codex, capsys):
     config_dir().mkdir(parents=True)
     (config_dir() / CONFIG_FILE).write_text("[broken\n")
     assert harness_setup.setup() == 1
@@ -344,7 +386,7 @@ def _no_home(monkeypatch):
 
 
 def test_with_no_home_setup_says_so_and_teardown_has_nothing_to_remove(monkeypatch,
-                                                                         capsys):
+                                                                         some_codex, capsys):
     _no_home(monkeypatch)
     assert harness_setup.setup() == 1
     err = capsys.readouterr().err
@@ -407,7 +449,25 @@ def test_the_row_fails_on_a_hook_missing_from_the_files(stub_codex):
 
 
 def test_the_row_is_off_with_no_hook_and_no_codex():
-    assert doctor_row().state == "off"
+    row = doctor_row()
+    assert (row.state, row.fix) == ("off", None), row
+    assert row.detail.startswith("Codex is not installed here")
+
+
+@pytest.mark.parametrize("files", ["as placed", "modified", "unreadable"])
+def test_a_hook_left_from_before_reads_off_while_codex_is_not_installed(files):
+    codex_user.place(ping=PING)
+    if files == "modified":
+        data = hooks_json()
+        data["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
+        (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
+    elif files == "unreadable":
+        (config_dir() / HOOKS_FILE).write_text("{broken")
+    row = doctor_row()
+    assert (row.state, row.fix) == ("off", None), row
+    assert row.detail.startswith("Codex is not installed here")
+    if files != "unreadable":
+        assert "from before" in row.detail and str(config_dir() / HOOKS_FILE) in row.detail
 
 
 @needs_unix_sockets
@@ -485,7 +545,7 @@ def test_without_unix_sockets_the_row_says_it_cannot_ask_codex(monkeypatch, stub
     assert row.state == "fail" and "modified" in row.detail, row
 
 
-def test_with_no_home_the_row_fails_saying_so(monkeypatch):
+def test_with_no_home_the_row_fails_saying_so(monkeypatch, some_codex):
     _no_home(monkeypatch)
     row = codex_user.row(cwd=Path.cwd())
     assert row.state == "fail" and "nothing places the home folder" in row.detail, row
@@ -501,14 +561,13 @@ def test_the_row_fails_on_a_matcher_that_misses_a_guard_on(turns_env, tmp_path, 
     assert row.state == "fail" and "apply_patch" in row.detail, row
 
 
-@pytest.mark.parametrize("how", ["no program", "never answers", "errs"])
+@pytest.mark.parametrize("how", ["never answers", "errs"])
 def test_with_codex_unasked_it_warns_on_trusted_files_and_fails_on_untrusted(
         how, monkeypatch, tmp_path, here_ping):
-    if how != "no program":
-        program = fake_codex.install(tmp_path / "stub-bin")
-        monkeypatch.setattr(codex_user, "find_program", lambda env=None: str(program))
-        monkeypatch.setenv("FAKE_CODEX_SILENT" if how == "never answers"
-                           else "FAKE_CODEX_HOOKS_ERROR", "1")
+    program = fake_codex.install(tmp_path / "stub-bin")
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: str(program))
+    monkeypatch.setenv("FAKE_CODEX_SILENT" if how == "never answers"
+                       else "FAKE_CODEX_HOOKS_ERROR", "1")
     codex_user.place(ping=here_ping)
     row = doctor_row(timeout_s=3.0)
     assert row.state == "warn" and "could not ask Codex" in row.detail, row
