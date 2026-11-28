@@ -19,6 +19,17 @@
 - The doctor's "Codex hook" row asks Codex (`hooks/list` on a short-lived app-server,
   10 s in all) whether it trusts turns' hook, on every run. When Codex can't be asked
   it reads the files by Codex's rule and warns, never passes.
+- Every OpenCode run on the machine is guarded, one typed by hand included:
+  `moxi install turns` places turns' OpenCode plugin and its settings file in your
+  OpenCode plugin folder (`opencode/plugins` under `XDG_CONFIG_HOME`, else `~/.config`),
+  and the OpenCode host's server loads it from there. OpenCode's hook has no tool filter,
+  so every tool call starts one short judge process: about 0.2 s on Linux, more on
+  Windows. A run started with `--pure` loads no plugin and is unguarded.
+  `moxi uninstall turns` takes the two files out and leaves OpenCode's own files
+  (`opencode_plugin.place`, `opencode_plugin.remove`).
+- The doctor's "OpenCode plugin" row names a plugin that is missing (`off` when there is
+  no OpenCode program here either), or whose settings name a ping that isn't there. A
+  guard on reads as running "opencode in the plugin" while the plugin is in place.
 
 - `moxi install turns` suggests the removal guard on: it asks it `[Y/n]`, so an empty
   answer turns it on (`QUESTIONS_YES`). The no-nested-agents guard and question mode are

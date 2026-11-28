@@ -235,7 +235,19 @@ refuses a shell command with an `rm` word and a subagent's `task` call by the re
 the last table, as the Claude Code runner does before its table, and lets every other call
 run. It reads the ping's command and the record's path from `moxi-turns-guards.json`
 beside it (`moxi_turns.opencode_plugin.write_settings`). It uses only the runtime's own
-modules. turns doesn't place it in OpenCode.
+modules.
+
+`moxi install turns` places that plugin and its settings file in your OpenCode plugin
+folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`
+(`%USERPROFILE%\.config\opencode\plugins` on Windows), so every OpenCode run on the
+machine is guarded: one typed by hand, and the `opencode serve` turns' OpenCode host
+starts. OpenCode's hook has no tool filter, so every tool call starts one short judge
+process, about 0.2 s on Linux and more on Windows. The ping loads the guards on at each
+call, so a guard you turn on reaches a running session at its next call. A run started
+with `--pure` (or `OPENCODE_PURE=1`) loads no plugin and is unguarded. `moxi uninstall
+turns` takes the two files out and leaves the folder and the files OpenCode writes into
+its config folder (`package.json`, `node_modules` and the rest). `moxi doctor turns`
+names a plugin that is missing, or whose settings name a ping that isn't there.
 
 ## Settings
 

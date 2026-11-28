@@ -350,7 +350,7 @@ def test_a_guard_on_names_its_source_and_where_it_runs(turns_env, registry, guar
     assert "guard mod.both: codex" not in rows and "guard mod.both: claude" not in rows
     for gid in ("mod.both", "mod.claude-only", "mod.by-switch"):
         row = rows[f"guard {gid}: opencode"]
-        assert row.state == "ok" and "no pre-tool point" in row.detail
+        assert row.state == "ok" and "plugin isn't in place for opencode" in row.detail
     idle = rows["guard mod.idle"]
     assert (idle.state, idle.detail) == ("off", "Idle guard.")
     assert idle.fix == "moxi config set turns guards.run --add mod.idle"

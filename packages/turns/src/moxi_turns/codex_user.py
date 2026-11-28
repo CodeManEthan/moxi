@@ -264,9 +264,9 @@ def _groups(hooks: Mapping) -> list:
 def find(env: Mapping[str, str] | None = None) -> Placed | None:
     """turns' group in the user's Codex config, `hooks.json` looked in first, or None.
     Raises `CodexConfigError` when a file that exists can't be read."""
-    folder = codex_dir(env)
+    config_dir = codex_dir(env)
     for name, read in ((HOOKS_FILE, _read_json), (CONFIG_FILE, _read_toml)):
-        path = folder / name
+        path = config_dir / name
         for index, group in enumerate(_groups(_hooks_of(read(path)))):
             if is_ours(group):
                 return Placed(path, index, json.loads(json.dumps(group)))
@@ -301,25 +301,25 @@ def files_status(env: Mapping[str, str] | None = None) -> tuple[Placed | None, s
 
 
 def _edit(env: Mapping[str, str] | None, change) -> bool:
-    """Run `change(doc, folder)` in one edit of the user's `config.toml`, under turns'
+    """Run `change(doc, config_dir)` in one edit of the user's `config.toml`, under turns'
     lock. `change` returns whether it changed the document; when it didn't, nothing is
     written. Returns that."""
     from moxi.files import edit_toml
 
-    folder = codex_dir(env)
-    folder.mkdir(parents=True, exist_ok=True)
+    config_dir = codex_dir(env)
+    config_dir.mkdir(parents=True, exist_ok=True)
     lock = lock_path(env)
     lock.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with edit_toml(folder / CONFIG_FILE, lock=lock) as doc:
-            if not change(doc, folder):
+        with edit_toml(config_dir / CONFIG_FILE, lock=lock) as doc:
+            if not change(doc, config_dir):
                 raise _Unchanged
     except _Unchanged:
         return False
     except ValueError as exc:
-        raise CodexConfigError(f"{folder / CONFIG_FILE} is not valid TOML: {exc}") from exc
+        raise CodexConfigError(f"{config_dir / CONFIG_FILE} is not valid TOML: {exc}") from exc
     except OSError as exc:
-        raise CodexConfigError(f"cannot write {folder / CONFIG_FILE}: {exc}") from exc
+        raise CodexConfigError(f"cannot write {config_dir / CONFIG_FILE}: {exc}") from exc
     return True
 
 
@@ -403,8 +403,8 @@ def place(env: Mapping[str, str] | None = None, *, ping: list[str] | None = None
     pending: list[tuple[Path, dict]] = []
     outcome: dict = {}
 
-    def change(doc, folder: Path) -> bool:
-        hooks_path, config_path = folder / HOOKS_FILE, folder / CONFIG_FILE
+    def change(doc, config_dir: Path) -> bool:
+        hooks_path, config_path = config_dir / HOOKS_FILE, config_dir / CONFIG_FILE
         json_data = _read_json(hooks_path)
         toml_hooks = _hooks_of(doc.unwrap())
         placed = find(env)
@@ -455,8 +455,8 @@ def remove(env: Mapping[str, str] | None = None) -> list[str]:
     trust of the user's later groups down with them. Returns a line per removal.
     Raises `CodexConfigError`."""
     lines: list[str] = []
-    folder = codex_dir(env)
-    if not (folder / HOOKS_FILE).exists() and not (folder / CONFIG_FILE).exists():
+    config_dir = codex_dir(env)
+    if not (config_dir / HOOKS_FILE).exists() and not (config_dir / CONFIG_FILE).exists():
         return lines
     for _ in range(16):
         placed = find(env)
@@ -470,7 +470,7 @@ def remove(env: Mapping[str, str] | None = None) -> list[str]:
 def _remove_one(env: Mapping[str, str] | None, placed: Placed) -> None:
     written: list[tuple[Path, dict | None]] = []
 
-    def change(doc, folder: Path) -> bool:
+    def change(doc, config_dir: Path) -> bool:
         current = find(env)
         if current is None or current.path != placed.path or current.index != placed.index:
             raise CodexConfigError("the Codex config changed while turns removed its hook; "
@@ -604,7 +604,7 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         placed, status = files_status(env)
     except CodexConfigError as exc:
         return Row(MODULE, ROW, "fail", str(exc), _FIX)
-    folder = codex_dir(env)
+    config_dir = codex_dir(env)
     if placed is None:
         try:
             present = find_program(env) is not None
@@ -612,8 +612,8 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
             present = True
         if not present:
             return Row(MODULE, ROW, "off", f"there is no Codex program here, and turns' "
-                       f"guards hook isn't in {folder}", _FIX)
-        return Row(MODULE, ROW, "fail", f"turns' guards hook is missing from {folder}: "
+                       f"guards hook isn't in {config_dir}", _FIX)
+        return Row(MODULE, ROW, "fail", f"turns' guards hook is missing from {config_dir}: "
                    "Codex runs every call unguarded", _FIX)
     try:
         unnamed = _unnamed(placed.matcher, env)
@@ -635,7 +635,7 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         if status == codex_hooks.TRUSTED:
             return Row(MODULE, ROW, "warn",
                        f"could not ask Codex ({why}); {placed.path} and its trust in "
-                       f"{folder / CONFIG_FILE} show turns' hook trusted{missing_note}")
+                       f"{config_dir / CONFIG_FILE} show turns' hook trusted{missing_note}")
         return Row(MODULE, ROW, "fail", f"could not ask Codex ({why}); the files show "
                    f"turns' hook {placed.key} as {status}: Codex skips it", _FIX)
     if not listed:

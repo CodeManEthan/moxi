@@ -34,12 +34,12 @@ PATCH_GUARD = ('[[guard]]\nname = "patch"\ndeny = "no patches"\n'
                '[guard.calls]\ncodex = ["apply_patch"]\n')
 
 
-def folder() -> Path:
+def config_dir() -> Path:
     return codex_user.codex_dir()
 
 
 def config() -> dict:
-    path = folder() / CONFIG_FILE
+    path = config_dir() / CONFIG_FILE
     return tomllib.loads(path.read_text()) if path.exists() else {}
 
 
@@ -48,7 +48,7 @@ def state() -> dict:
 
 
 def hooks_json() -> dict:
-    return json.loads((folder() / HOOKS_FILE).read_text())
+    return json.loads((config_dir() / HOOKS_FILE).read_text())
 
 
 def user_group(command: str, matcher: str = "Bash") -> dict:
@@ -81,10 +81,10 @@ def stub_trust() -> dict[str, str]:
 
 def _all_groups():
     out = []
-    if (folder() / HOOKS_FILE).exists():
-        out.append((folder() / HOOKS_FILE,
+    if (config_dir() / HOOKS_FILE).exists():
+        out.append((config_dir() / HOOKS_FILE,
                     hooks_json().get("hooks", {}).get("PreToolUse", [])))
-    out.append((folder() / CONFIG_FILE, (config().get("hooks") or {}).get("PreToolUse", [])))
+    out.append((config_dir() / CONFIG_FILE, (config().get("hooks") or {}).get("PreToolUse", [])))
     return out
 
 
@@ -154,28 +154,28 @@ def test_a_guard_file_on_the_list_adds_its_codex_patterns(turns_env, tmp_path):
 
 
 def test_with_no_user_hooks_it_writes_hooks_json_and_its_trust():
-    folder().mkdir(parents=True)
-    (folder() / CONFIG_FILE).write_text('model = "m"  # mine\n\n[tui]\nx = 1\n')
+    config_dir().mkdir(parents=True)
+    (config_dir() / CONFIG_FILE).write_text('model = "m"  # mine\n\n[tui]\nx = 1\n')
     codex_user.place(ping=PING)
     [group] = hooks_json()["hooks"]["PreToolUse"]
     assert group == codex_user.wanted(ping=PING)
-    key = codex_user.trust_key(folder() / HOOKS_FILE, 0)
+    key = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
     assert state() == {key: {"trusted_hash": codex_user.group_hash(group)}}
-    text = (folder() / CONFIG_FILE).read_text()
+    text = (config_dir() / CONFIG_FILE).read_text()
     assert text.startswith('model = "m"  # mine\n\n[tui]\nx = 1\n')
     assert stub_trust() == {codex_user.command_line(PING): "trusted"}
 
 
 def test_with_user_hooks_in_config_toml_it_writes_there_after_them():
-    folder().mkdir(parents=True)
+    config_dir().mkdir(parents=True)
     mine = user_group("mine")
     hash_value = codex_user.group_hash(mine)
-    (folder() / CONFIG_FILE).write_text(
+    (config_dir() / CONFIG_FILE).write_text(
         '[[hooks.PreToolUse]]\nmatcher = "Bash"\n[[hooks.PreToolUse.hooks]]\n'
         'type = "command"\ncommand = "mine"\ntimeout = 5\n\n'
-        + entry_line(folder() / CONFIG_FILE, 0, hash_value))
+        + entry_line(config_dir() / CONFIG_FILE, 0, hash_value))
     codex_user.place(ping=PING)
-    assert not (folder() / HOOKS_FILE).exists()
+    assert not (config_dir() / HOOKS_FILE).exists()
     groups = config()["hooks"]["PreToolUse"]
     assert groups[0] == mine and codex_user.is_ours(groups[1])
     assert stub_trust() == {"mine": "trusted", codex_user.command_line(PING): "trusted"}
@@ -191,7 +191,7 @@ def test_a_rewrite_with_a_new_matcher_rewrites_its_trust_where_it_stands(turns_e
     codex_user.place(ping=PING)
     [group] = hooks_json()["hooks"]["PreToolUse"]
     assert codex_hooks.selects(group["matcher"], "apply_patch")
-    key = codex_user.trust_key(folder() / HOOKS_FILE, 0)
+    key = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
     assert list(state()) == list(before) == [key]
     assert state()[key]["trusted_hash"] == codex_user.group_hash(group) \
         != before[key]["trusted_hash"]
@@ -200,54 +200,54 @@ def test_a_rewrite_with_a_new_matcher_rewrites_its_trust_where_it_stands(turns_e
 
 def test_a_second_place_with_nothing_new_writes_nothing():
     codex_user.place(ping=PING)
-    stamps = {p: p.stat().st_mtime_ns for p in folder().iterdir()}
+    stamps = {p: p.stat().st_mtime_ns for p in config_dir().iterdir()}
     time.sleep(0.01)
     assert "in place" in codex_user.place(ping=PING)
-    assert {p: p.stat().st_mtime_ns for p in folder().iterdir()} == stamps
+    assert {p: p.stat().st_mtime_ns for p in config_dir().iterdir()} == stamps
 
 
 def test_a_config_toml_that_wont_read_refuses_and_changes_nothing():
-    folder().mkdir(parents=True)
-    (folder() / CONFIG_FILE).write_text("[broken\n")
+    config_dir().mkdir(parents=True)
+    (config_dir() / CONFIG_FILE).write_text("[broken\n")
     with pytest.raises(codex_user.CodexConfigError):
         codex_user.place(ping=PING)
-    assert (folder() / CONFIG_FILE).read_text() == "[broken\n"
-    assert not (folder() / HOOKS_FILE).exists()
+    assert (config_dir() / CONFIG_FILE).read_text() == "[broken\n"
+    assert not (config_dir() / HOOKS_FILE).exists()
 
 
 def test_removal_takes_its_group_and_entry_and_leaves_the_users():
-    folder().mkdir(parents=True)
+    config_dir().mkdir(parents=True)
     mine = user_group("mine")
-    (folder() / HOOKS_FILE).write_text(json.dumps({"hooks": {"PreToolUse": [mine]}}))
-    (folder() / CONFIG_FILE).write_text(entry_line(folder() / HOOKS_FILE, 0,
+    (config_dir() / HOOKS_FILE).write_text(json.dumps({"hooks": {"PreToolUse": [mine]}}))
+    (config_dir() / CONFIG_FILE).write_text(entry_line(config_dir() / HOOKS_FILE, 0,
                                                    codex_user.group_hash(mine)))
     codex_user.place(ping=PING)
-    assert codex_user.remove() == [f"removed the Codex hook from {folder() / HOOKS_FILE}"]
+    assert codex_user.remove() == [f"removed the Codex hook from {config_dir() / HOOKS_FILE}"]
     assert hooks_json() == {"hooks": {"PreToolUse": [mine]}}
-    assert list(state()) == [codex_user.trust_key(folder() / HOOKS_FILE, 0)]
+    assert list(state()) == [codex_user.trust_key(config_dir() / HOOKS_FILE, 0)]
     assert codex_user.remove() == []
 
 
 def test_removal_of_the_only_hook_leaves_no_hooks_file():
     codex_user.place(ping=PING)
     codex_user.remove()
-    assert not (folder() / HOOKS_FILE).exists()
+    assert not (config_dir() / HOOKS_FILE).exists()
     assert "hooks" not in config()
 
 
 def _user_layout(form: str):
     """Two user groups before turns' (one trusted, one untrusted), turns placed, then a
     user group after it whose entry is stale (modified)."""
-    folder().mkdir(parents=True)
-    path = folder() / (HOOKS_FILE if form == "json" else CONFIG_FILE)
+    config_dir().mkdir(parents=True)
+    path = config_dir() / (HOOKS_FILE if form == "json" else CONFIG_FILE)
     a, b, c = user_group("trusted-a"), user_group("untrusted-b", "Edit"), \
         user_group("modified-c", "Read")
     trust = entry_line(path, 0, codex_user.group_hash(a), enabled=True)
     if form == "json":
-        (folder() / HOOKS_FILE).write_text(json.dumps({"hooks": {"PreToolUse": [a, b]}}))
-        (folder() / CONFIG_FILE).write_text('model = "m"\n\n' + trust)
+        (config_dir() / HOOKS_FILE).write_text(json.dumps({"hooks": {"PreToolUse": [a, b]}}))
+        (config_dir() / CONFIG_FILE).write_text('model = "m"\n\n' + trust)
     else:
-        (folder() / CONFIG_FILE).write_text(
+        (config_dir() / CONFIG_FILE).write_text(
             'model = "m"\n\n' + "".join(
                 f'[[hooks.PreToolUse]]\nmatcher = "{g["matcher"]}"\n'
                 f'[[hooks.PreToolUse.hooks]]\ntype = "command"\n'
@@ -258,13 +258,13 @@ def _user_layout(form: str):
     if form == "json":
         data = hooks_json()
         data["hooks"]["PreToolUse"].append(c)
-        (folder() / HOOKS_FILE).write_text(json.dumps(data))
+        (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
     else:
-        text = (folder() / CONFIG_FILE).read_text()
-        (folder() / CONFIG_FILE).write_text(
+        text = (config_dir() / CONFIG_FILE).read_text()
+        (config_dir() / CONFIG_FILE).write_text(
             text + '\n[[hooks.PreToolUse]]\nmatcher = "Read"\n[[hooks.PreToolUse.hooks]]\n'
             'type = "command"\ncommand = "modified-c"\ntimeout = 5\n')
-    with open(folder() / CONFIG_FILE, "a") as fh:
+    with open(config_dir() / CONFIG_FILE, "a") as fh:
         fh.write("\n" + entry_line(path, 3, "sha256:stale", note="mine"))
     return path
 
@@ -307,33 +307,33 @@ def test_a_user_group_put_ahead_gets_turns_a_new_entry_and_keeps_the_old():
     codex_user.place(ping=PING)
     data = hooks_json()
     data["hooks"]["PreToolUse"].insert(0, user_group("ahead"))
-    (folder() / HOOKS_FILE).write_text(json.dumps(data))
-    old = codex_user.trust_key(folder() / HOOKS_FILE, 0)
+    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
+    old = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
     assert stub_trust()[codex_user.command_line(PING)] == "untrusted"
     codex_user.place(ping=PING)
     assert codex_user.find().index == 1
-    assert old in state() and codex_user.trust_key(folder() / HOOKS_FILE, 1) in state()
+    assert old in state() and codex_user.trust_key(config_dir() / HOOKS_FILE, 1) in state()
     assert stub_trust()[codex_user.command_line(PING)] == "trusted"
 
 
 def test_setup_and_teardown_place_and_remove_the_hook(capsys):
     assert harness_setup.setup() == 0, capsys.readouterr()
     placed = codex_user.find()
-    assert placed is not None and placed.path == folder() / HOOKS_FILE
+    assert placed is not None and placed.path == config_dir() / HOOKS_FILE
     assert harness_setup.teardown() == 0, capsys.readouterr()
     assert codex_user.find() is None
 
 
 def test_setup_that_cannot_place_the_hook_fails(capsys):
-    folder().mkdir(parents=True)
-    (folder() / CONFIG_FILE).write_text("[broken\n")
+    config_dir().mkdir(parents=True)
+    (config_dir() / CONFIG_FILE).write_text("[broken\n")
     assert harness_setup.setup() == 1
     assert "cannot place the Codex guards hook" in capsys.readouterr().err
 
 
 def test_teardown_that_cannot_read_the_codex_config_stops(capsys):
     codex_user.place(ping=PING)
-    with open(folder() / CONFIG_FILE, "a") as fh:
+    with open(config_dir() / CONFIG_FILE, "a") as fh:
         fh.write("[broken\n")
     assert harness_setup.teardown() == 1
     assert "--skip-teardown" in capsys.readouterr().err
@@ -358,7 +358,7 @@ def stub_codex(monkeypatch, tmp_path):
 
 
 def doctor_row(**kwargs):
-    return codex_user.row(cwd=folder().parent, **kwargs)
+    return codex_user.row(cwd=config_dir().parent, **kwargs)
 
 
 def test_the_row_passes_when_codex_lists_the_hook_trusted(stub_codex):
@@ -382,7 +382,7 @@ def test_the_row_fails_on_a_stale_hash_from_hooks_list(stub_codex):
     codex_user.place(ping=PING)
     data = hooks_json()
     data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 12
-    (folder() / HOOKS_FILE).write_text(json.dumps(data))
+    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
     row = doctor_row()
     assert row.state == "fail" and "'modified'" in row.detail, row
 
@@ -391,16 +391,16 @@ def test_the_row_fails_on_a_user_group_put_ahead_from_hooks_list(stub_codex):
     codex_user.place(ping=PING)
     data = hooks_json()
     data["hooks"]["PreToolUse"].insert(0, user_group("ahead"))
-    (folder() / HOOKS_FILE).write_text(json.dumps(data))
+    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
     row = doctor_row()
     assert row.state == "fail" and "'untrusted'" in row.detail, row
 
 
 def test_the_row_fails_when_codex_lists_the_hook_disabled(stub_codex):
     codex_user.place(ping=PING)
-    key = codex_user.trust_key(folder() / HOOKS_FILE, 0)
-    text = (folder() / CONFIG_FILE).read_text()
-    (folder() / CONFIG_FILE).write_text(text.replace(
+    key = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
+    text = (config_dir() / CONFIG_FILE).read_text()
+    (config_dir() / CONFIG_FILE).write_text(text.replace(
         f'[hooks.state."{key}"]\n', f'[hooks.state."{key}"]\nenabled = false\n'))
     row = doctor_row()
     assert row.state == "fail" and "disabled" in row.detail, row
@@ -429,7 +429,7 @@ def test_with_codex_unasked_it_warns_on_trusted_files_and_fails_on_untrusted(
     # The trust entry's hash goes stale: the files show the hook modified.
     data = hooks_json()
     data["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
-    (folder() / HOOKS_FILE).write_text(json.dumps(data))
+    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
     row = doctor_row(timeout_s=3.0)
     assert row.state == "fail" and "modified" in row.detail, row
 
@@ -574,7 +574,7 @@ def test_the_host_names_its_socket_to_the_hooks_on_its_app_server(short_runtime)
 def test_the_host_trust_key_is_the_key_codex_reports(tmp_path):
     """The host trusts its `-c` hooks by `codex_hooks.KEY_SOURCE` keys; this Codex lists
     them under the same keys on this system, so it trusts them."""
-    folder().mkdir(parents=True)     # Codex starts only with its folder there
+    config_dir().mkdir(parents=True)     # Codex starts only with its folder there
     flags, keys = codex_hooks.session_flags(["ping"], tmp_path / "h.sock",
                                             pre_matcher="Bash")
     listed = {h["key"]: h for h in hooks_list(REAL_CODEX, tmp_path, flags)
