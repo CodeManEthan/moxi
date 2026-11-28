@@ -5,7 +5,7 @@ import {
   LOCKED, NOTHING_HERE, answerFailed, blocksOf, changedCount, controlOf, countOf, defaultsOf, drawnKeys, installChoices,
   isInstall, joined, labelOf, linesOf, listEntries, markLine, moduleOrder, moreWords, ownKeys, paneKeys, paneState,
   questionWords, readFailed, readKeys, readonlyKey, rowOf, splitMore, tableFileWords, tablesOf, terminalLine, totalChanged,
-  unansweredCount, unansweredWords, unreadableWords, valueWords,
+  unansweredWords, unreadableWords, valueWords,
 } from "../src/settings-model.ts";
 
 /** A key as `GET /api/settings` gives it: the value and default as JSON. */
@@ -427,9 +427,6 @@ test("a module's install choices are its drawn install keys in schema order", ()
   assert.equal(isInstall(keys[0]), true);
   assert.equal(isInstall(keys[1]), false);
   assert.equal(isInstall(keys[5]), false);
-  assert.equal(unansweredCount(section("turns", keys)), 1);
-  // A section whose own file can't be read has no install choice to count.
-  assert.equal(unansweredCount(section("turns", keys, { error: "bad TOML", readonly: true })), 0);
 });
 
 test("a choice's question and the line under an unanswered one", () => {

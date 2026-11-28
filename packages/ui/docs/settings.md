@@ -91,10 +91,11 @@ read-only, and the block stays editable.
 
 ## Changing and saving
 
-Nothing is written until Save. A changed row says `not saved · was <value> · Undo`, and the
-page holds each module's changes while you move between modules or search. Save sends the
-shown module's changes, and only those, in schema order. Each runs as one `moxi config set`
-or `unset` in its own process; one refused does not stop the next, and nothing is rolled
+Nothing is written until Save, except `Confirm` on an unanswered install choice, which
+answers it at once. A changed row says `not saved · was <value> · Undo`, and the page
+holds each module's changes while you move between modules or search. Save sends the shown
+module's changes, and only those, in schema order. Each runs as one `moxi config set` or
+`unset` in its own process; one refused does not stop the next, and nothing is rolled
 back. The Save line then says what was saved and when each change applies, or `<k> of <n>
 saved`, with each change that was not saved saying why beside its row.
 

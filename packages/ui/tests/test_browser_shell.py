@@ -289,11 +289,12 @@ def test_tab_walks_the_open_band_in_the_order_it_is_seen(ui_page):
     ui_page.keyboard.press("Tab")
     expect(band).to_be_hidden()
     expect(button).to_have_attribute("aria-expanded", "false")
-    # The install choices' line, while it shows, is the next stop on the way in.
+    # The install choices' line is the next stop on the way in. It shows here: modules
+    # installed beside ui ask install questions, and the test shell has none answered.
     review = ui_page.locator("#moxi-review a")
-    if review.is_visible():
-        expect(review).to_be_focused()
-        ui_page.keyboard.press("Tab")
+    expect(review).to_have_text(re.compile(r"^\d+ install choices? to review$"))
+    expect(review).to_be_focused()
+    ui_page.keyboard.press("Tab")
     assert ui_page.evaluate(_IN_PANEL)
     # With the band closed, Tab and Shift+Tab are the browser's own.
     button.focus()

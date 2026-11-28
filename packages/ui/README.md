@@ -82,11 +82,12 @@ config`.
   suggested answer selected, On or Off, and `Confirm` answers it with `moxi config answer`;
   an answered one is a toggle like any setting. While any is unanswered, a line under the
   top line on every page, `N install choices to review`, links to the first.
-- **Save.** Nothing is written until Save, which writes the shown module's changes, each
-  as its own `moxi config set` or `unset`, and says what was saved and when each change
-  applies. A change that can hurt is asked about first. A setting changed since the page
-  read it is not overwritten: the page says so, and Save again writes yours. Leaving with
-  changes not saved asks first.
+- **Save.** Nothing is written until Save, except an install choice's `Confirm`, which
+  answers it at once. Save writes the shown module's changes, each as its own
+  `moxi config set` or `unset`, and says what was saved and when each change applies. A
+  change that can hurt is asked about first. A setting changed since the page read it is
+  not overwritten: the page says so, and Save again writes yours. Leaving with changes not
+  saved asks first.
 - **Find**, above the list, searches every module's settings by name, key, description
   and value, and each result can be changed where it is.
 - **ui's Phone group**, while the gateway extra is installed: whether phones can reach the

@@ -177,11 +177,6 @@ export function installChoices(module: string, keys: readonly Setting[]): Settin
   return paneKeys(module, keys).filter(isInstall);
 }
 
-/** How many of the section's install choices no one has answered. */
-export function unansweredCount(section: Section): number {
-  return installChoices(section.module, readKeys(section)).filter((key) => key.install?.answered === false).length;
-}
-
 /** The sub-head over a module's install choices, and the line under it. */
 export const INSTALL_HEAD = "Install choices";
 export const INSTALL_LINE = "Asked once when the module is installed. One not answered yet shows the suggested answer "
