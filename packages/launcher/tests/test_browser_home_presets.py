@@ -396,7 +396,6 @@ def test_a_preset_picked_is_named_in_the_launch_and_its_values_reach_the_command
 
 def test_a_rows_launch_launches_the_preset_with_no_first_turn_and_the_box_keeps_its_text(page, harness):
     piece = kit.open_home(page)
-    headless(piece)
     box = piece.locator("textarea")
     box.fill("kept for later")
     menu = open_palette(piece, "project")
