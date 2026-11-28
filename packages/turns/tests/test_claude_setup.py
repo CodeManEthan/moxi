@@ -391,12 +391,6 @@ def _ledger_entries():
 # -- TEARDOWN ----------------------------------------------------------------------------
 
 
-def test_the_announcement_names_the_teardown():
-    from moxi_turns import module
-
-    assert module.TEARDOWN == "moxi_turns.claude_setup:teardown"
-
-
 def test_teardown_removes_the_marketplace_and_the_copy(turns_env, claude_root,
                                                        fake_claude, capsys):
     assert claude_setup.setup() == 0

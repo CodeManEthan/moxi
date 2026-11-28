@@ -8,7 +8,8 @@ are swept on the way) and any version 1 endpoint directory left behind, the kept
 asker, since turns removes none by age), when a live
 Codex host last saw the account's rate limits (`codex limits`), the hook times,
 and each harness adapter's rows (`ADAPTER_ROWS`: the Claude plugins, the placed copy,
-`endpoint.json` and the Claude Code version; Codex; the OpenCode host's binary). turns
+`endpoint.json` and the Claude Code version; Codex, with the guards hook in the user's
+Codex config; the OpenCode host's binary). turns
 has no doctor command of its own.
 
 The guard rows read the list as an endpoint would, in the doctor's own process (a guard's

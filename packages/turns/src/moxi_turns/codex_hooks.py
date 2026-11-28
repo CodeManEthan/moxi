@@ -54,6 +54,15 @@ of those rows covers it, by the rule the host matches with, and prints nothing o
 so the call runs. A call or a table it can't read refuses. A deny guard turned off later
 still refuses through a dead host until the next launch, which fails closed.
 
+One judge per call. turns also places a guards-only hook in the user's own Codex config
+(`codex_user`), and Codex runs it beside the host's hooks on a hosted call. The host sets
+`HOST_ENV` on its app-server, so that hook reads the host's socket, and before judging it
+asks the host (`HOLDS`) whether it holds the call's thread now and whether its launch's
+matcher names the call's tool. It passes the call at once only on a yes to both, since
+the host's own hook then judges it; on anything else (no socket, no answer within
+`HOLDS_WAIT_S`, another thread, a tool the matcher doesn't name) it judges the call
+itself (`host_answers`).
+
 Trust. Each hook is trusted for the launch by its hash in ``-c hooks.state={...}``: sha256
 over the canonical JSON (sorted keys, no spaces) of ``{event_name, hooks: [handler]}``,
 plus ``matcher`` for a group that has one. Its key is
@@ -134,6 +143,19 @@ TIMED_AS = {"PreToolUse": "guard", "PostToolUse": "after-tool"}
 EVERY_TOOL = "*"
 #: A pattern of only these characters is a plain name, which Codex matches exactly.
 _PLAIN = re.compile(r"[A-Za-z0-9_]+")
+#: A matcher of only these characters is an exact alternation of names.
+_PLAIN_ALTERNATION = re.compile(r"[A-Za-z0-9_|]+")
+#: The ping's console script.
+PING_SCRIPT = "moxi-turns-ping"
+#: The variable a host sets on its app-server, so every hook Codex runs for its session
+#: reads it: the host's hook socket. The user-level guards hook asks the host there
+#: whether it answers for a call (`HOLDS`).
+HOST_ENV = "MOXI_TURNS_CODEX_HOST"
+#: The question the user-level guards hook asks the host: does it hold the call's thread
+#: now, and does its launch's matcher name the call's tool. Answered `{"ok", "holds"}`.
+HOLDS = "holds"
+#: How long the user-level guards hook waits for the host's answer, in seconds.
+HOLDS_WAIT_S = 1.0
 #: The characters a matcher regex escapes in a pattern's literal parts.
 _REGEX_META = frozenset("\\.+*?()|[]{}^$")
 
@@ -194,6 +216,33 @@ def matcher(patterns) -> str | None:
     if all(_PLAIN.fullmatch(p) for p in names):
         return "|".join(names)
     return "^(?:" + "|".join(_glob(p) for p in names) + ")$"
+
+
+def selects(match: str | None, tool: str) -> bool:
+    """Whether a `PreToolUse` matcher selects `tool`, by Codex's rule (`matcher`). None
+    selects nothing, and so does a regex that doesn't compile."""
+    if match is None or not isinstance(tool, str):
+        return False
+    if match in ("", EVERY_TOOL):
+        return True
+    if _PLAIN_ALTERNATION.fullmatch(match):
+        return tool in match.split("|")
+    try:
+        return re.search(match, tool) is not None
+    except re.error:
+        return False
+
+
+def names(match: str | None, pattern: str) -> bool:
+    """Whether a matcher names a guard's `pattern`: a plain name it selects, or a pattern
+    with `*` that it selects whole (`*`, or the alternative `matcher` writes for it)."""
+    if _PLAIN.fullmatch(pattern):
+        return selects(match, pattern)
+    if match in ("", EVERY_TOOL):
+        return True
+    if match is None or not (match.startswith("^(?:") and match.endswith(")$")):
+        return False
+    return _glob(pattern) in match[4:-2].split("|")
 
 
 def refuse_table(entries) -> str | None:
@@ -430,6 +479,9 @@ class HookServer:
             frame = conn.recv(PING_TIMEOUT)
             if not isinstance(frame, dict):
                 return
+            if frame.get("op") == HOLDS:
+                conn.send({"ok": True, "holds": self._holds(frame)})
+                return
             if frame.get("event") in TOOL_EVENT_NAMES:
                 # Tool hooks share no lock: parallel calls are judged together.
                 reply = self._tool(frame)
@@ -533,6 +585,19 @@ class HookServer:
         self.harness.stop_answered(facts.turn_id)
         return {"ok": True}
 
+
+    def _holds(self, frame: dict) -> bool:
+        """The user-level guards hook's question (`HOLDS`): yes only when the host holds
+        the call's thread now and its launch's matcher names the call's tool."""
+        answers = getattr(self.harness, "answers_for", None)
+        session_id, tool = frame.get("session_id"), frame.get("tool_name")
+        if answers is None or not isinstance(session_id, str) or not isinstance(tool, str):
+            return False
+        try:
+            return bool(answers(session_id, tool))
+        except Exception:  # noqa: BLE001 - a host that can't say answers for nothing
+            log.exception("the Codex host could not say whether it answers a call")
+            return False
 
     def _tool(self, frame: dict) -> dict:
         """A tool hook: the host's `pre_tool` or `post_tool` answers it. One from another
@@ -653,6 +718,30 @@ def _deny(event: str, reason: str) -> str:
         "permissionDecisionReason": reason}}, separators=(",", ":"))
 
 
+def host_answers(data: dict, env=None, *, wait_s: float = HOLDS_WAIT_S) -> bool:
+    """Whether the host `HOST_ENV` names in `env` (`os.environ` when None) answers for
+    this `PreToolUse` call: it holds the call's thread and its matcher names the call's
+    tool. A missing socket, one that doesn't answer within `wait_s`, or any other answer
+    is no."""
+    path = (os.environ if env is None else env).get(HOST_ENV)
+    session_id, tool = data.get("session_id"), data.get("tool_name")
+    if not path or not isinstance(session_id, str) or not session_id \
+            or not isinstance(tool, str) or not tool:
+        return False
+    deadline = time.monotonic() + wait_s
+    conn = None
+    try:
+        conn = protocol.connect(path, wait_s)
+        conn.send({"op": HOLDS, "session_id": session_id, "tool_name": tool})
+        reply = conn.recv(max(0.01, deadline - time.monotonic()))
+    except (OSError, TimeoutError, protocol.ProtocolError, ValueError):
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+    return isinstance(reply, dict) and reply.get("ok") is True and reply.get("holds") is True
+
+
 def main(argv=None) -> int:
     """The ping. With `--guards-only` it judges the call itself, with no host
     (`guards_ping`); else it forwards the hook to the host on `--socket`."""
@@ -696,7 +785,8 @@ def main(argv=None) -> int:
 __all__ = [
     "EVENTS", "EVENT_NAMES", "EVERY_TOOL", "HookEvent", "HookServer", "HooksUntrusted",
     "KEY_SOURCE", "PING_EVENTS", "POST_TOOL", "PRE_TOOL", "TOOL_EVENTS", "TOOL_EVENT_NAMES",
-    "CANNOT_CHECK", "TRUSTED", "command", "handler", "hook_fields", "hook_key",
-    "hooks_socket", "main", "matcher", "refuse_table", "refuses", "session_flags",
+    "CANNOT_CHECK", "HOLDS", "HOLDS_WAIT_S", "HOST_ENV", "PING_SCRIPT", "TRUSTED",
+    "command", "handler", "hook_fields", "hook_key", "hooks_socket", "host_answers",
+    "main", "matcher", "names", "refuse_table", "refuses", "selects", "session_flags",
     "trust_problem", "trusted_hash",
 ]

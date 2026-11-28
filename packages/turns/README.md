@@ -205,8 +205,24 @@ or nothing when the call runs; for OpenCode one line, `{"deny": reason}` or `{}`
 that is on but didn't load, or a config that doesn't read, refuses by the stand-ins and
 the record, as the Codex host does. It answers within `--wait-s` seconds (8 by default):
 a call one of those guards covers that it couldn't judge by then is refused, and any
-other runs. It writes the record when what is on changed. turns places no hook that
-runs it.
+other runs. It writes the record when what is on changed.
+
+`moxi install turns` places that ping as a hook in your own Codex config, so every Codex
+run on the machine is guarded, one typed by hand and `codex exec` included. It writes one
+`PreToolUse` group into `CODEX_HOME` (else `~/.codex`): into `hooks.json`, or into
+`config.toml`'s `[hooks]` table when your hooks are there, after your own groups. Codex
+runs a user hook only while `config.toml` holds its trust entry, so turns writes that
+too, and leaves the rest of the file as it is. Its matcher names the Codex patterns of
+every available guard, on or off: each shell command and subagent spawn, and each tool a
+guard of your own names, starts one short judge process, about 0.2 s on Linux and more
+on Windows. A guard you turn on reaches a running session at its next such call; a guard
+file added later, after the next `moxi install turns`. Your own hooks keep their trust
+through install, rewrite and `moxi uninstall turns`, which takes the hook and its trust
+out. In a session under turns' Codex host, the host judges the tools its launch routes to
+it and this hook the rest, so each call is judged once. Codex skips a hook it doesn't
+trust without a word, so `moxi doctor turns` asks Codex on every run whether it trusts
+turns' hook; when Codex can't be asked it reads the files and warns. Two Codex calls
+reach no hook: input typed into a shell already running, and code mode's `wait`.
 
 turns ships an OpenCode plugin, `opencode-plugin/moxi-turns-guards.js` in the package,
 that runs that ping on each OpenCode tool call before it runs and throws its refusal, so

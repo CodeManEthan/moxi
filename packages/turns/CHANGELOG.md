@@ -2,6 +2,24 @@
 
 ## 0.2.10 (unreleased)
 
+- Every Codex run on the machine is guarded, one typed by hand and `codex exec`
+  included: `moxi install turns` writes a `PreToolUse` hook running
+  `moxi-turns-ping --guards-only --harness codex` into your Codex config folder
+  (`CODEX_HOME`, else `~/.codex`), in `hooks.json` or in `config.toml`'s `[hooks]` table,
+  whichever already holds your hooks, after your own groups, and writes its trust entry
+  into your `config.toml`. Its matcher names the Codex patterns of every available
+  guard, on or off, so each shell command and subagent spawn, and each tool a guard of
+  your own names, starts one short judge process: about 0.2 s on Linux, more on Windows.
+  A guard you turn on reaches a running session at its next such call. Your own hooks
+  keep their trust through install, rewrite and removal. `moxi uninstall turns` takes
+  the hook and its trust out (`codex_user`, `harness_setup`).
+- A call in a session under turns' Codex host is judged once: the host answers for its
+  thread and the tools its launch's matcher names, and the user-level hook judges the
+  rest (`codex_hooks.HOST_ENV`, `CodexHarness.answers_for`).
+- The doctor's "Codex hook" row asks Codex (`hooks/list` on a short-lived app-server,
+  10 s in all) whether it trusts turns' hook, on every run. When Codex can't be asked
+  it reads the files by Codex's rule and warns, never passes.
+
 - `moxi install turns` suggests the removal guard on: it asks it `[Y/n]`, so an empty
   answer turns it on (`QUESTIONS_YES`). The no-nested-agents guard and question mode are
   still asked `[y/N]`. The removal question says it covers Claude Code, Codex and

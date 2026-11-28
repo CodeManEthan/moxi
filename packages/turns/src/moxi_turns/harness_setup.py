@@ -1,0 +1,51 @@
+"""turns' `SETUP` and `TEARDOWN`: a step per harness, each in its own module.
+
+`setup()` runs, in order:
+
+1. Claude's step (`claude_setup.setup`): the placed plugin copy, its `endpoint.json`
+   and the user-scope plugins.
+2. Codex's step (`codex_user.place`): turns' guards hook and its trust in the user's
+   Codex config, so every Codex run on the machine is judged.
+
+Each step runs whatever the one before it did, and `setup()` returns 1 when any failed.
+
+`teardown()` takes turns' hook out of the user's Codex config first, then runs Claude's
+teardown, which removes the marketplace and every placement of turns'. A step that fails
+stops the uninstall.
+"""
+
+from __future__ import annotations
+
+import sys
+
+from . import claude_setup, codex_user
+
+
+def setup() -> int:
+    """turns' `SETUP`. Safe to repeat. Prints what it did; returns 0, or 1 when a step
+    failed."""
+    failed = claude_setup.setup() != 0
+    try:
+        print(f"turns: {codex_user.place()}")
+    except (codex_user.CodexConfigError, OSError) as exc:
+        print(f"turns: cannot place the Codex guards hook: {exc}. Codex runs every call "
+              "unguarded until it is placed; fix that and run moxi install turns again",
+              file=sys.stderr)
+        failed = True
+    return 1 if failed else 0
+
+
+def teardown() -> int:
+    """turns' `TEARDOWN`. Returns 0, or 1 when a step failed, which stops the uninstall."""
+    try:
+        for line in codex_user.remove():
+            print(f"turns: {line}")
+    except (codex_user.CodexConfigError, OSError) as exc:
+        print(f"turns: cannot remove the Codex guards hook: {exc}. Fix that and uninstall "
+              "again, or uninstall without it: moxi uninstall turns --skip-teardown",
+              file=sys.stderr)
+        return 1
+    return claude_setup.teardown()
+
+
+__all__ = ["setup", "teardown"]

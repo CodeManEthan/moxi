@@ -21,6 +21,13 @@ Driven by the environment it inherits from the host:
                           `error` answers it with an error
     FAKE_CODEX_NO_INJECT  set: the app-server has no `thread/inject_items`, as an older
                           Codex
+    FAKE_CODEX_HOOKS_ERROR  set: `hooks/list` answers with an error
+    FAKE_CODEX_SILENT     set: the app-server opens its socket and never answers
+
+`hooks/list` also lists the user's hooks in `CODEX_HOME` (else `~/.codex`), from
+`hooks.json` and the `[hooks]` table of `config.toml`, each trusted by Codex's rule: the
+`hooks.state` entry at its key in `config.toml` against the hash of its event, handler and
+matcher (`user_hooks`).
 
 Each event records the process's pid, parent, process group and session, and whether
 its stdin is a terminal.
@@ -151,6 +158,10 @@ class AppServer:
         return 0
 
     def handle(self, ws) -> None:
+        if os.environ.get("FAKE_CODEX_SILENT"):
+            for _ in ws:
+                pass
+            return
         with self.lock:
             self.conns.append(ws)
         try:
@@ -201,10 +212,12 @@ class AppServer:
         if method == "initialize":
             return {"userAgent": "fake/0.160.0"}
         if method == "hooks/list":
+            if os.environ.get("FAKE_CODEX_HOOKS_ERROR"):
+                raise _Error(-32603, "hooks/list failed in the stub")
             trust = "untrusted" if os.environ.get("FAKE_CODEX_UNTRUSTED") else "trusted"
             hooks = [{"key": key, "enabled": True, "trustStatus": trust}
                      for key in self.keys]
-            return {"data": [{"hooks": hooks}]}
+            return {"data": [{"hooks": user_hooks() + hooks}]}
         if method == "thread/start":
             thread = {"id": str(uuid.uuid4()), "cwd": params.get("cwd"), "turns": [],
                       "loaded": _policy(params)}
@@ -299,6 +312,56 @@ def _policy(params: dict) -> dict:
     if mode == "danger-full-access":
         return {"type": "dangerFullAccess"}
     return {"type": "readOnly", "networkAccess": False}
+
+
+def _label(event_name: str) -> str:
+    return "".join("_" + ch.lower() if ch.isupper() else ch for ch in event_name).lstrip("_")
+
+
+def _hash(label: str, handler: dict, matcher) -> str:
+    import hashlib
+
+    one = {"type": handler.get("type", "command"), "command": handler.get("command"),
+           "timeout": handler.get("timeout", 600), "async": bool(handler.get("async", False))}
+    ident = {"event_name": label, "hooks": [one]}
+    if matcher is not None:
+        ident["matcher"] = matcher
+    blob = json.dumps(ident, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(blob.encode()).hexdigest()
+
+
+def user_hooks() -> list[dict]:
+    """The user layer's hooks, as Codex lists them: each handler's key, matcher, whether
+    it is enabled and its trust by the `hooks.state` entry at its key."""
+    given = os.environ.get("CODEX_HOME")
+    home = Path(os.path.realpath(given)) if given else Path.home() / ".codex"
+    config: dict = {}
+    if (home / "config.toml").exists():
+        config = tomllib.loads((home / "config.toml").read_text())
+    state = (config.get("hooks") or {}).get("state") or {}
+    sources = []
+    if (home / "hooks.json").exists():
+        sources.append((home / "hooks.json",
+                        json.loads((home / "hooks.json").read_text()).get("hooks") or {}))
+    sources.append((home / "config.toml", config.get("hooks") or {}))
+    listed = []
+    for path, hooks in sources:
+        for event_name, groups in hooks.items():
+            if event_name == "state" or not isinstance(groups, list):
+                continue
+            label = _label(event_name)
+            for g, group in enumerate(groups):
+                for h, handler in enumerate(group.get("hooks") or []):
+                    key = f"{path}:{label}:{g}:{h}"
+                    current = _hash(label, handler, group.get("matcher"))
+                    entry = state.get(key) or {}
+                    trusted = entry.get("trusted_hash")
+                    listed.append({
+                        "key": key, "source": "user", "matcher": group.get("matcher"),
+                        "enabled": entry.get("enabled", True), "currentHash": current,
+                        "trustStatus": ("untrusted" if not trusted else
+                                        "trusted" if trusted == current else "modified")})
+    return listed
 
 
 def _hook_keys(argv: list[str]) -> list[str]:
