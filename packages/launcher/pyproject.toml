@@ -31,7 +31,7 @@ comms = ["moxi-comms>=0.3,<0.4"]
 # Project keys for a launch's place, a directory's key on its row, and a project's agents.
 projects = ["moxi-projects>=0.1,<0.2"]
 # The tmux slot target, and the startup screens answered there.
-slots = ["moxi-slots>=0.1.1,<0.2"]
+slots = ["moxi-slots>=0.1.2,<0.2"]
 # The browser UI shell: with it, the launcher's page shows there.
 ui = ["moxi-ui>=0.2.8,<0.3"]
 # notes' handoff folder, which a launch's handoff pointer and a relaunch's handoff use.
@@ -87,6 +87,11 @@ launcher = "moxi_launcher.recycle:on_crossing"
 # `connector` extra).
 [project.entry-points."moxi.connector.providers"]
 launcher = "moxi_launcher.connector:PROVIDER"
+
+# The relaunch line under comms' hold line, called by comms where a send is planned when
+# the sender directs a cold recipient's launch.
+[project.entry-points."moxi.comms.hold_lines"]
+launcher = "moxi_launcher.notices:hold_line"
 
 # The launcher's commands run as `moxi launcher <verb>` (only the core declares `moxi`),
 # the detached first-turn sender (`moxi launcher deliver`) among them. One console script

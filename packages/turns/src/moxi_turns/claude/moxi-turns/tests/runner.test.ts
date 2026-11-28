@@ -26,7 +26,9 @@ const sessionStart = ($: E) => $.classic.SessionStart({ source: 'startup', sessi
 const READY = { event: 'ready', source: 'startup', session_id: 'S-1', transcript_path: '/p/S-1.jsonl' }
 const readies = (w: World) => w.got.filter(g => g.path === '/ask/context' && g.body.event === 'ready').map(g => g.body)
 const DROPPED = 'moxi-turns: the ready context was dropped: SessionStart ran out its 1 s hold before session.start'
-const NOT_INTERACTIVE = 'moxi-turns: session.start says the session is not interactive: no endpoint, and every hook passes'
+const NOT_INTERACTIVE = 'moxi-turns: session.start says the session is not interactive: a guards-only endpoint, and every hook but the guards passes'
+/** A headless session's endpoint command. */
+const GUARDS_ONLY_ARGV = [...ROOT_ARGV, '--guards-only']
 /** A data-only ask entry: it denies every Bash permission ask. */
 const ASK_GUARD = { id: 't.asks', calls: ['Bash'], who: 'any', match: null, match_flags: '', judge: false, deny: 'nobody is there to ask', wants: [], on_error: 'allow', deadline_ms: 500, step: 'ask' }
 const permission = ($: E) => $.classic.PermissionRequest({
@@ -42,14 +44,19 @@ async function settled(w: World, p: Promise<unknown>): Promise<boolean> {
   return done
 }
 
-/** After the decision: the later hooks of a turn and an ask post nothing and spawn nothing. */
+/** After a headless decision: the endpoint was spawned guards-only; once its first line
+ *  brings an empty table, the later hooks of a turn and an ask post nothing but the
+ *  session line, and nothing else is spawned or written for the gate. */
 async function quietAfter($: E, w: World): Promise<void> {
+  await w.hello({ guards: [] })
   await turnStart($, 't1')
   await turnEnd($, 't1')
   await $.classic.Stop({ stop_hook_active: false })
   expect((await permission($)).decision).toBeUndefined()
-  expect(w.spawned).toEqual([])
-  expect(w.got).toEqual([])
+  expect(w.spawned).toEqual([GUARDS_ONLY_ARGV])
+  expect(w.kinds()).toEqual(['session'])
+  expect(w.got.map(g => g.path)).toEqual(['/report'])
+  expect(w.stateWrites.filter(x => x.value !== null)).toEqual([])
 }
 
 describe('the non-interactive rule', () => {
@@ -67,7 +74,7 @@ describe('the non-interactive rule', () => {
     expect(w.spawned).toEqual([ROOT_ARGV])
   })
 
-  test('session.start first, not interactive: nothing spawned, SessionStart passes at once, later hooks post nothing', async ($: E, on) => {
+  test('session.start first, not interactive: spawned guards-only, SessionStart passes at once, later hooks post nothing', async ($: E, on) => {
     const w = world(on)
     await startAs($, false)
     const r = await sessionStart($)
@@ -94,7 +101,7 @@ describe('the non-interactive rule', () => {
     expect(w.clock.now()).toBe(1_150)
   })
 
-  test('the -p order: SessionStart holds 1 s and passes with nothing, then session.start not interactive spawns nothing', async ($: E, on) => {
+  test('the -p order: SessionStart holds 1 s and passes with nothing, then session.start not interactive spawns guards-only and makes no ready', async ($: E, on) => {
     const w = world(on)
     const r = sessionStart($)
     await w.clock.advance(999)
@@ -182,14 +189,15 @@ describe('the non-interactive rule', () => {
     expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
   })
 
-  test('in the -p order the ask passes untouched', async ($: E, on) => {
+  test('in the -p order the ask goes to the guards-only table', async ($: E, on) => {
     const w = world(on)
     const r = sessionStart($)
     await w.clock.advance(1_000)
     await r
     await startAs($, false)
-    expect((await permission($)).decision).toBeUndefined()
-    expect(w.got).toEqual([])
+    await w.hello({ guards: [ASK_GUARD] })
+    expect((await permission($)).decision).toEqual({ behavior: 'deny', message: 'nobody is there to ask' })
+    expect(readies(w)).toEqual([])
   })
 
   test('a subagent\'s SessionStart never holds, even before the decision, and leaves nothing missed', async ($: E, on) => {
@@ -261,7 +269,7 @@ describe('the non-interactive rule', () => {
     expect(await settled(w, r)).toBe(true)
     expect((await r).additionalContext ?? []).toEqual([])
     expect(w.clock.now()).toBe(1_150)
-    expect(w.spawned).toEqual([])
+    expect(w.spawned).toEqual([GUARDS_ONLY_ARGV])
     expect(w.got).toEqual([])
   })
 
@@ -419,7 +427,7 @@ describe('the report queue', () => {
     expect(w.got).toEqual([])
     await w.hello()
     expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
-    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.3' })
+    expect(w.reports()[0]).toEqual({ seq: 1, kind: 'session', session_id: 'S-1', mod_version: '0.3.4' })
     expect(w.reports().map(r => r.seq)).toEqual([1, 2, 3])
     expect(w.reports()[2]).toEqual({ seq: 3, kind: 'turn.complete', turn_id: 't1', reason: 'answer', is_aborted: false, answer: 'done.' })
   })
