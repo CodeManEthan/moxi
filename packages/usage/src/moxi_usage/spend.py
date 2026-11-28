@@ -14,7 +14,7 @@
   smaller step is mostly rounding. Each climb sums the harness's requests between its two
   readings.
 * **low** and **high** are the lowest and highest output a point any one climb ran at,
-  and `low_cost` and `high_cost` the lowest and highest dollars a point. They need two
+  and their `cost` the lowest and highest dollars a point. They need two
   climbs; with one or none they are None, and the reason says how many there were. The
   typical rate always comes with how many climbs there were, so no reader gets the one
   rate without knowing whether a range stands beside it.

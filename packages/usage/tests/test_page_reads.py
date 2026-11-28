@@ -97,7 +97,7 @@ def found(monkeypatch, names):
     return names
 
 
-def test_find_keeps_a_typed_name_a_folder_or_a_project_whatever_the_case(found):
+def test_find_keeps_a_typed_name_a_cwd_or_a_project_whatever_the_case(found):
     body = get("/api/sessions", q="ledger", utc="true")
     assert sorted((row["session_id"] or "", row["cwd"]) for row in body["rows"]) == [
         ("", "/w/ledger-loose"), ("a", "/w/one"), ("b", "/w/Ledger-Page"), ("c", "/w/two")]
