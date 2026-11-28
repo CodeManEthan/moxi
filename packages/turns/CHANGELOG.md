@@ -44,6 +44,12 @@
   the same words, that it runs nowhere on that harness, which the `guards` row no
   longer lists. `moxi uninstall turns` removes both either way
   (`codex_user.installed`, `opencode_plugin.installed`).
+- Without `claude` on PATH, where setup skips Claude Code's step, the doctor's Claude
+  plugin, placed copy and `endpoint.json` rows read `off`, "not installed", with no fix,
+  also when a copy is left from before; they no longer read the package's plugins `ok`
+  or warn on `endpoint.json` with a fix that would skip. Each guard on says it runs
+  nowhere on Claude Code, and the `guards` row no longer says it runs there
+  (`claude_setup.installed`).
 
 - `moxi install turns` suggests the removal guard on: it asks it `[Y/n]`, so an empty
   answer turns it on (`QUESTIONS_YES`). The no-nested-agents guard and question mode are

@@ -58,7 +58,10 @@ extra. The setup copies the Claude plugin's folder into turns' data directory, w
 the plugin's `endpoint.json` into that copy, and installs both Claude Code plugins from
 it at user scope with `claude plugin`. It writes nothing into turns' package. When
 `claude` is not on PATH the setup skips that step with one line and the install still
-succeeds; run `moxi install turns` again once Claude Code is installed. An older user-scope
+succeeds, and `moxi doctor turns` reads the Claude plugin, placed copy and
+`endpoint.json` rows `off`, "not installed", with no warning, also when a copy is left
+from before, and names no guard running on Claude Code. Run `moxi install turns` again
+once Claude Code is installed. An older user-scope
 install made from the package's own folder is moved to the copy. `moxi uninstall turns`
 removes the marketplace and the copy.
 

@@ -24,8 +24,8 @@ or (the removal guard) when the installed Claude Code is newer than the one its 
 checked against; `guard <id>: <harness>` says, as information, that a guard on covers no
 call there, that the harness has no pre-tool point, that turns' plugin for it (OpenCode's)
 isn't in place, or that the harness is not installed here. A harness that is not installed
-(`GUARD_SETUPS`) is said so in the words of its hook or plugin row, and `guards` names no
-guard running there, whatever hook or plugin of turns' is left from before. A guard's
+(`GUARD_SETUPS`) is said so in the words of its plugin, hook or runner rows, and `guards`
+names no guard running there, whatever plugin or hook of turns' is left from before. A guard's
 breaks are records the core shows.
 The doctor adds readings and denies nothing.
 """
@@ -62,10 +62,12 @@ GUARD_PLACES = {"claude": "in the runner", "codex": "behind the hook",
 #: `"package.module:function"` saying whether the plugin turns places for a harness whose
 #: adapter has no pre-tool point is in place: its guards run there when it is.
 GUARD_PLUGINS: dict[str, str] = {"opencode": "moxi_turns.opencode_plugin:is_placed"}
-#: The module that places turns' hook or plugin for a harness, by harness: its
-#: `installed` says whether the harness is installed here, and its `NOT_INSTALLED` is how
-#: its doctor row says it isn't, which the guard rows say too.
-GUARD_SETUPS: dict[str, str] = {"codex": "moxi_turns.codex_user",
+#: The module that places turns' plugin or hook for a harness, by harness: its
+#: `installed` says whether the harness is installed here, the test its setup step skips
+#: by, and its `NOT_INSTALLED` is how its doctor rows say it isn't, which the guard rows
+#: say too.
+GUARD_SETUPS: dict[str, str] = {"claude": "moxi_turns.claude_setup",
+                                "codex": "moxi_turns.codex_user",
                                 "opencode": "moxi_turns.opencode_plugin"}
 #: A guard's import (its module's guards, then its judge) slower than this, in
 #: milliseconds, is a warn.

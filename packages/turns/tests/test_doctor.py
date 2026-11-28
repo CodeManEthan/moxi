@@ -403,6 +403,38 @@ def test_a_guard_on_runs_nowhere_on_a_harness_not_installed_here(
                    if name.startswith(("guard", "Codex hook", "OpenCode plugin")))
 
 
+@pytest.mark.parametrize("left", [False, True], ids=["nothing placed", "left from before"])
+def test_a_guard_on_runs_nowhere_on_claude_not_installed_here(
+        turns_env, registry, guard_group, harnesses_here, monkeypatch, left):
+    from moxi_turns import claude_setup
+
+    if left:
+        claude_setup.place_copy()
+        claude_setup.write_endpoint_file()
+    monkeypatch.setattr(claude_setup, "_claude", lambda: None)
+    guard_group["entries"] = [GuardEntry("mod", [
+        a_guard("all", calls={"claude": ("Bash",), "codex": ("shell",),
+                              "opencode": ("bash",)})])]
+    write_config(turns_env, "[guards]\nrun = ['mod.all']\n")
+    opencode_plugin.place(ping=["/opt/moxi/bin/moxi-turns-ping", "--guards-only",
+                                "--harness", "opencode"])
+    rows = rows_by_name()
+    assert rows["guards"].detail == ("mod.all (call step, on by guards.run): runs codex "
+                                     "behind the hook, opencode in the plugin")
+    said = claude_setup.NOT_INSTALLED
+    row = rows["guard mod.all: claude"]
+    assert (row.state, row.detail) == ("ok", f"on, but {said}, so it runs nowhere there")
+    # The plugin, placed copy and endpoint.json rows say the same, with no fix.
+    for name in ("claude plugin moxi-turns", "claude plugin moxi-turns-gate",
+                 claude_setup.PLACED_ROW, claude_setup.ENDPOINT_ROW):
+        assert (rows[name].state, rows[name].fix) == ("off", None), rows[name]
+        assert rows[name].detail.startswith(said)
+        assert ("from before" in rows[name].detail) is left
+    assert "claude installed runner" not in rows
+    assert not any(r.state in ("fail", "warn") for name, r in rows.items()
+                   if name.startswith(("guard", "claude")))
+
+
 def test_the_codex_hook_command_row_names_the_ping_where_codex_is(harnesses_here):
     row = next(r for r in codex.rows() if r.name == "Codex hook command")
     assert row.state == "ok" and "moxi-turns-ping" in row.detail, row
