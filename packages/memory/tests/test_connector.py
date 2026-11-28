@@ -701,6 +701,32 @@ def test_a_one_word_query_uses_one_window(db):
     assert result.structured["widened"] is False
     assert "fewer than" not in result.text
 
+
+def test_a_limit_of_one_returns_the_every_word_hit_over_a_newer_any_word_hit(db):
+    put(db, "alpha beta", session="s-both", at=1.0)
+    put(db, "alpha", session="s-alpha", at=2.0)
+    result, _ = search({"words": "alpha beta", "limit": 1})
+    assert [h["session"] for h in result.structured["hits"]] == ["s-both"]
+    assert result.structured["hits"][0]["every_word"] is True
+    assert result.structured["widened"] is False
+    assert "fewer than" not in result.text
+
+
+def test_a_row_whose_word_sits_only_in_redacted_text_is_an_any_word_hit(db):
+    # The index cuts TOKEN into "ghp" and the rest, so the second row holds both words
+    # until the redaction hides "ghp" with the rest of the token.
+    put(db, "alpha ghp notes", session="s-both", at=1.0)
+    put(db, f"alpha {TOKEN}", session="s-hidden", at=2.0)
+    result, _ = search({"words": "alpha ghp", "limit": 2})
+    hits = result.structured["hits"]
+    assert [h["session"] for h in hits] == ["s-both", "s-hidden"]
+    assert [h["every_word"] for h in hits] == [True, False]
+    assert result.structured["widened"] is True
+    assert "ghp" not in hits[1]["snippet"]
+    line = "fewer than 2 hits had every word; the rest have any word"
+    assert result.text.splitlines()[2] == line
+
+
 def test_a_partial_match_among_the_newest_any_word_rows_is_a_hit_and_an_older_full_one_too(db):
     put(db, "alpha beta gamma together", at=1.0)
     put(db, "beta alone and old", at=0.5)
