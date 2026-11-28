@@ -1,4 +1,4 @@
-"""The four questions sessions' page is there to answer, each answered from the page the
+"""The five questions sessions' page is there to answer, each answered from the page the
 way a person would, in a browser, through a real shell that starts sessions' real page
 server:
 
@@ -6,6 +6,7 @@ server:
 2. Which session was it, and where did it stop?
 3. Where is the one from last week?
 4. How do I pick it up again?
+5. Which session did I name X?
 
 Each walk starts at the page's own address and reads only what the page shows. Each runs
 twice: on a small install, which holds the core, ui and sessions and nothing else, and on
@@ -417,7 +418,7 @@ def test_an_opened_row_says_which_session_it_was_and_where_it_stopped_without_th
     on_both(walk)
 
 
-def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_its_name_or_a_project(on_both):
+def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(on_both):
     def walk(page, shell) -> list:
         steps = []
         view = open_list(page)
@@ -488,7 +489,7 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_its_name_or
         # By the find field: a folder's name, then an id; a session a program started
         # weeks ago is found by its id too.
         field = view.get_by_label("Find a session")
-        expect(field).to_have_attribute("placeholder", "Find a session by its id or folder")
+        expect(field).to_have_attribute("placeholder", "Find a session by its name, id or folder")
         field.fill("scratch")
         expect(count_line(view)).to_have_text(f"4 of {ALL} sessions")
         field.fill(sid(RELEASE))
@@ -502,8 +503,36 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_its_name_or
         expect(found).to_have_attribute("data-key", f"claude/{sid(OLD_PROGRAM)}")
         expect(found).to_have_attribute("name", re.compile(rf"^proj-b · started {re.escape(date_words(12))} "))
         steps.append(shown(page))
-        # A session's name and what was typed in it are not looked through.
-        for words in ("release-notes", "release notes for"):
+        return steps
+
+    on_both(walk)
+
+
+def test_a_session_is_found_by_the_name_typed_for_it_and_never_by_what_was_said_in_it(on_both):
+    def walk(page, shell) -> list:
+        steps = []
+        view = open_list(page)
+        expect(count_line(view)).to_have_text(f"{ALL} sessions")
+        field = view.get_by_label("Find a session")
+        expect(field).to_have_attribute("placeholder", "Find a session by its name, id or folder")
+        found = view.locator("moxi-ui-row")
+
+        # Part of a name, in any case, finds the session named so, however old it is.
+        field.fill("NOTES")
+        expect(count_line(view)).to_have_text(f"1 of {ALL} sessions")
+        expect(found).to_have_attribute("data-key", f"claude/{sid(RELEASE)}")
+        expect(found.locator(".name")).to_have_text("release-notes")
+        expect(found).to_have_attribute("time", re.compile(re.escape(date_words(6))))
+        steps.append(shown(page))
+        field.fill("fix-tool")
+        expect(found).to_have_attribute("data-key", f"claude/{sid(TOOLTIPS)}")
+        expect(found.locator(".name")).to_have_text("fix-tooltips")
+        expect(count_line(view)).to_have_text(f"1 of {ALL} sessions")
+        steps.append(shown(page))
+
+        # What was typed or answered in a session is not looked through, nor a title the
+        # harness made up for it.
+        for words in ("release notes for", "tooltip flicker", "Bumped", "a title the harness"):
             field.fill(words)
             expect(count_line(view)).to_have_text(f"0 of {ALL} sessions")
             expect(view.locator('[data-line="empty"]')).to_have_text("No sessions match.")

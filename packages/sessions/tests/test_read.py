@@ -15,8 +15,10 @@ import pytest
 from moxi_sessions import claude, codex
 from moxi_sessions.errors import Unreadable
 from moxi_sessions.opencode import MissingSession
+from moxi_sessions import read as read_module
 from moxi_sessions.read import (
-    CURSOR_VERSION, last_request, records, records_back, records_since, window)
+    CURSOR_VERSION, last_request, last_turn_title, records, records_back, records_since,
+    typed_title, window)
 from moxi_sessions.shape import UNKNOWN, to_json
 from moxi_sessions.source import Source
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
@@ -1167,3 +1169,227 @@ def test_opencode_window_pages_by_message(db):
         window(src, before="msg_nothing")
     with pytest.raises(ValueError):
         window(src, turns=0)
+
+
+# --- the last turn's typed title ---------------------------------------------------------------
+
+def tool_turn(t: ClaudeTranscript, prompt: str, calls: int = 2, *, output: str = "ok",
+              prompt_id: str | None = None) -> None:
+    """A turn: a prompt, then `calls` tool calls each with its result, a reply and the
+    turn's end."""
+    t.user(prompt, prompt_id=prompt_id)
+    req = t.request()
+    for _ in range(calls):
+        t.tool_result(req.tool_use("Read"), output)
+    req.text("done")
+    t.turn_duration()
+
+
+def named_last(t):
+    tool_turn(t, "one")
+    t.user("two")
+    t.title("old")
+    t.title("named last")
+    t.assistant()
+
+
+def named_mid_turn(t):
+    t.title("before any prompt")
+    t.user("two")
+    t.title("named mid-turn")
+    req = t.request()
+    t.tool_result(req.tool_use("Read"))
+    t.tool_result(req.tool_use("Read"))
+    req.text("done")
+    t.turn_duration()
+
+
+def named_after_the_turn(t):
+    tool_turn(t, "one")
+    t.title("named after its end")
+    t.other("last-prompt", lastPrompt="one")
+
+
+def named_an_earlier_turn(t):
+    t.user("one")
+    t.title("named in turn one")
+    t.assistant()
+    tool_turn(t, "two")
+
+
+def named_by_the_harness(t):
+    t.user("one")
+    t.title("typed")
+    tool_turn(t, "two")
+    t.title("made up", ai=True)
+
+
+def named_before_the_only_turn(t):
+    t.title("given at launch")
+    t.other("mode", mode="normal")
+    tool_turn(t, "one")
+
+
+def named_before_two_turns(t):
+    t.title("given at launch")
+    tool_turn(t, "one")
+    tool_turn(t, "two")
+
+
+def no_prompt_at_all(t):
+    t.title("first")
+    t.other("mode", mode="normal")
+    t.title("second")
+    t.assistant()
+
+
+def last_turn_gives_no_record(t):
+    t.user("one")
+    t.title("named in turn one")
+    t.assistant()
+    t.user([])                                  # a prompt with no content gives no record
+
+
+def edge_gives_only_a_request(t):
+    usage_block = usage()
+
+    def line(content: list) -> dict:
+        return {"type": "assistant", "requestId": "req_shared",
+                "sessionId": t.session_id,
+                "message": {"id": "msg_shared", "model": "claude-model-x",
+                            "role": "assistant", "content": content,
+                            "usage": usage_block}}
+
+    t.user("two", prompt_id="p-two")
+    t.title("named early in turn two")
+    t.user([], prompt_id="p-one")               # gives no record
+    t.add(line([]))                             # gives only a request a newer line gives
+    t.user("two again", prompt_id="p-two")
+    t.add(line([{"type": "text", "text": "same request"}]))
+
+
+def a_broken_line_names_the_last_turn(t):
+    t.user("one", prompt_id="p-one")
+    t.title("named in turn one")
+    t.add_raw('{"type":"user","promptId":"p-two","message":{"role":')
+    t.title("named on turn one's broken line")
+    t.user("two", prompt_id="p-two")
+    t.assistant()
+
+
+def a_broken_line_names_another_turn(t):
+    t.user("two", prompt_id="p-two")
+    t.title("named in turn two")
+    t.add_raw('{"type":"user","promptId":"p-one","message":')
+    t.user("two again", prompt_id="p-two")
+    t.assistant()
+
+
+def named_unterminated(t):
+    tool_turn(t, "one")
+    t.title("named as the file ends")
+
+
+#: Each transcript, and the name its last turn gives.
+SHAPES = [
+    (named_last, "named last"),
+    (named_mid_turn, "named mid-turn"),
+    (named_after_the_turn, "named after its end"),
+    (named_an_earlier_turn, None),
+    (named_by_the_harness, None),
+    (named_before_the_only_turn, "given at launch"),
+    (named_before_two_turns, None),
+    (no_prompt_at_all, "second"),
+    (last_turn_gives_no_record, "named in turn one"),
+    (edge_gives_only_a_request, "named early in turn two"),
+    (a_broken_line_names_the_last_turn, None),
+    (a_broken_line_names_another_turn, "named in turn two"),
+    (named_unterminated, "named as the file ends"),
+]
+
+
+@pytest.mark.parametrize(("shape", "name"), SHAPES, ids=[s.__name__ for s, _ in SHAPES])
+def test_the_last_turns_typed_title_is_the_one_its_window_gives(projects, shape, name):
+    t = ClaudeTranscript(projects)
+    shape(t)
+    t.write(terminated=shape is not named_unterminated)
+    src = claude_source(t)
+
+    assert typed_title(window(src, turns=1).records) == name
+    assert last_turn_title(src) == name
+
+
+def test_the_last_turns_typed_title_keeps_to_the_windows_limit(projects):
+    t = ClaudeTranscript(projects)
+    t.user("one")
+    t.title("named early in a long turn")
+    req = t.request()
+    for _ in range(12):
+        t.tool_result(req.tool_use("Read"), "x" * 10000)
+    t.write()
+    src = claude_source(t)
+
+    assert last_turn_title(src) == "named early in a long turn"
+    assert typed_title(window(src, turns=1, limit=70000).records) is None
+    assert last_turn_title(src, limit=70000) is None
+
+
+def test_a_codex_or_opencode_session_has_no_typed_title(codex_root, db):
+    r = CodexRollout(codex_root)
+    r.turn()
+    r.user("one")
+    r.write()
+    s = db.session(title="a title")
+    s.user("one")
+    path = db.write()
+
+    assert last_turn_title(codex_source(r)) is None
+    assert last_turn_title(Source("opencode", str(path), s.id)) is None
+
+
+def test_the_last_turns_typed_title_decodes_none_of_the_turns_tool_results(projects,
+                                                                          monkeypatch):
+    t = ClaudeTranscript(projects)
+    t.user("one")
+    t.title("named in turn one")
+    t.assistant()
+    tool_turn(t, "two", 40, output="x" * 2000)
+    t.write()
+    src = claude_source(t)
+    decoded = []
+    for name in ("parse_line", "line_records"):
+        real = getattr(claude, name)
+        monkeypatch.setattr(claude, name,
+                            lambda raw, *a, _real=real, **kw: decoded.append(raw) or _real(
+                                raw, *a, **kw))
+
+    assert typed_title(window(src, turns=1).records) is None
+    assert len(decoded) > 80                    # the window decodes every line of the turn
+    decoded.clear()
+    assert last_turn_title(src) is None
+    assert len(decoded) <= 3
+
+
+def test_a_last_turn_its_lines_cannot_settle_is_answered_by_its_window(projects,
+                                                                       monkeypatch):
+    windows = []
+    real = read_module.window
+
+    def counted(source, **kw):
+        windows.append(kw)
+        return real(source, **kw)
+
+    monkeypatch.setattr(read_module, "window", counted)
+    def read(shape) -> None:
+        t = ClaudeTranscript(projects, project=f"-work-{shape.__name__}")
+        shape(t)
+        t.write()
+        last_turn_title(claude_source(t))
+
+    for shape in (named_last, named_mid_turn, named_an_earlier_turn):
+        read(shape)
+    assert windows == []
+    for shape in (last_turn_gives_no_record, edge_gives_only_a_request,
+                  a_broken_line_names_the_last_turn):
+        read(shape)
+    assert windows == [{"turns": 1, "limit": read_module.WINDOW_LIMIT}] * 3
