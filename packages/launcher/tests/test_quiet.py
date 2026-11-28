@@ -224,8 +224,7 @@ def test_the_subagent_words_count_and_name_the_live_ones():
                      Agent("b", "teammate", "waiting", None),
                      Agent("c", "shell", "running", final=False, description="loop")))
     assert judge(agents=agents).first.detail == (
-        '2 still working: "build" (subagent, running); "b" (teammate, waiting). '
-        "Don't message it or end its shells: either wakes it")
+        '2 still working: "build" (subagent, running); "b" (teammate, waiting)')
 
 
 def test_a_judged_entry_is_named_with_its_last_write_and_its_stale_time():
@@ -258,9 +257,10 @@ def test_the_stale_time_is_turns_own(monkeypatch):
 
 
 @pytest.mark.parametrize("keep_warm, words", [
-    (True, "either wakes it, and keep-warm should have kept it warm"),
-    (False, "either wakes it; keep-warm is off for this session, so nothing kept it warm"),
-    (None, "either wakes it"),
+    (True, '(subagent, running); keep-warm should have kept the session warm'),
+    (False, "(subagent, running); keep-warm is off for this session, so nothing kept it "
+            "warm"),
+    (None, "(subagent, running)"),
 ])
 def test_the_subagent_words_say_what_keep_warm_is(keep_warm, words):
     agents = Agents((Agent("a", "subagent", "running", final=False),))
@@ -286,7 +286,7 @@ def test_a_list_turns_could_not_judge_says_so_and_never_blames_keep_warm(keep_wa
 def test_an_unjudged_mark_with_no_unjudged_entry_keeps_the_usual_words():
     agents = Agents((Agent("b", "subagent", "running", final=False),), judged=False)
     hold = judge(agents=agents, keep_warm=True).first
-    assert hold.case is None and hold.detail.endswith("keep-warm should have kept it warm")
+    assert hold.case is None and hold.detail.endswith("keep-warm should have kept the session warm")
 
 
 def test_a_list_read_in_part_holds_with_its_own_case():

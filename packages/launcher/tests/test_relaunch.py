@@ -1255,9 +1255,9 @@ def test_the_held_words_name_a_live_subagent_with_its_last_write_and_stale_time(
     line = result.lines[0]
     assert line.startswith('held: subagents: 1 still working: "build check" (subagent, '
                            'waiting, last wrote 25 min ago, reads stale at '
-                           f"{stale_at}). Don't message it or end its shells: either "
-                           "wakes it")
+                           f"{stale_at}); keep-warm is off")
     assert result.data["detail"] in line
+    assert line.count("Don't message the session or end its shells: either wakes it") == 1
 
 
 def test_the_held_words_say_keep_warm_is_off_for_the_session(conn):
@@ -1271,7 +1271,8 @@ def test_the_held_words_say_keep_warm_should_have_kept_it_warm(tmp_path):
         launched(conn, keep_warm="on")
         result = call(conn, session=judging(agents=[agent()]))
         assert result.lines[0].endswith(
-            "either wakes it, and keep-warm should have kept it warm; nothing was done. "
+            '"a1" (subagent, running); keep-warm should have kept the session warm; '
+            "nothing was done. "
             "Next: run the relaunch again once they finish, or after the stale time each "
             "one names. Don't message the session or end its shells: either wakes it; if "
             "the session went cold while one of these was still writing, send this, with "

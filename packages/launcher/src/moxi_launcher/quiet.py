@@ -15,14 +15,14 @@ that holds the act is a word, and the words come in this order:
 
 **The `subagents` words name each live entry**: its description (else its id), kind and
 state, and, where turns' stale judgment read one (`last_write_at`), how long ago it last
-wrote and when it would read stale (that time plus turns' `STALE_AFTER_S`). They then say
-not to message the session or end its shells, since either wakes it, and, where the caller
-says whether keep-warm is on for the session (`keep_warm`), that keep-warm should have
-kept it warm, or that keep-warm is off for it. A list turns could not judge (`Agents`'
-`judged` false: its endpoint offers the judgment but knows no transcript to judge by)
-holds with words that say so, and never with the keep-warm line: keep-warm read the same
-unjudged list. Its hold carries the case `unjudged`; a list not read whole carries
-`incomplete`.
+wrote and when it would read stale (that time plus turns' `STALE_AFTER_S`). Where the
+caller says whether keep-warm is on for the session (`keep_warm`), they then say that
+keep-warm should have kept the session warm, or that keep-warm is off for it. What to do
+(not to message the session or end its shells, since either wakes it) is the act's to say,
+in its next step. A list turns could not judge (`Agents`' `judged` false: its endpoint
+offers the judgment but knows no transcript to judge by) holds with words that say so,
+and never with the keep-warm line: keep-warm read the same unjudged list. Its hold carries
+the case `unjudged`; a list not read whole carries `incomplete`.
 
 **What turns judged stale passes.** An entry turns' judgment read stale is listed `idle`
 with `last_write_at` set (only a judged `waiting` entry carries one), so it is not live
@@ -270,9 +270,8 @@ def agents_words(live: Sequence[Any], *, now: float, keep_warm: bool | None = No
                  stale_after_s: Any = LOOK, judged: bool = True) -> str:
     """The `subagents` words for the live entries `live`: how many, then each by its
     description (else its id), kind and state, with the age of its last write and the
-    time it would read stale where turns' judgment read a write; then not to message the
-    session or end its shells, since either wakes it, and what `keep_warm` says (None:
-    nothing).
+    time it would read stale where turns' judgment read a write; then what `keep_warm`
+    says (None: nothing).
     `stale_after_s` is turns' `STALE_AFTER_S`, looked up when not given; None leaves the
     stale time out. With `judged` false (turns could not judge the list's `waiting`
     subagents) the words say so, and say nothing of keep-warm."""
@@ -287,10 +286,9 @@ def agents_words(live: Sequence[Any], *, now: float, keep_warm: bool | None = No
                 f"{'are' if waiting != 1 else 'is'} stale (its endpoint knows no "
                 "transcript for the session), so they count as working, and trying again "
                 "won't change that")
-    said = (f"{len(live)} still working: {named}. Don't message it or end its shells: "
-            "either wakes it")
+    said = f"{len(live)} still working: {named}"
     if keep_warm is True:
-        said += ", and keep-warm should have kept it warm"
+        said += "; keep-warm should have kept the session warm"
     elif keep_warm is False:
         said += "; keep-warm is off for this session, so nothing kept it warm"
     return said

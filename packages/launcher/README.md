@@ -481,8 +481,9 @@ neither, the call is refused (`handoff`), and with sessions installed it names `
 sessions read SESSION_ID`, which shows how the session ended. A session that isn't
 quiet now is held (exit 75): `held: <word>: <detail>; nothing was done. Next: <step>`,
 and `--json` carries the step as `next`. A subagent at work is named with how long ago it
-last wrote and when it would read stale, and the words say not to message the session or
-end its shells, since either wakes it, and whether keep-warm was on for it. A subagent
+last wrote and when it would read stale, and the words say whether keep-warm was on for
+it; the step says not to message the session or end its shells, since either wakes it. A
+subagent
 turns judged stale holds nothing: the call goes past it with no flag, and the run records
 each one it went past as a `passed-stale` event (its id, description, last write and
 why), which `--status` lists with the run's other events; a self relaunch's job records
