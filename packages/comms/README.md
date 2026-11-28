@@ -555,6 +555,80 @@ gives `startup` one fixed line, shown above its sections: "A turn that opens wit
 user's word." The `comms chat address` row of `moxi connector status` says whether an
 address is recorded, when, when it last changed and whether it is stale, never the id.
 
+### Rings
+
+Once a chat has passed its session id, comms rings it: when an agent's mail reaches that
+name, comms starts a turn in the chat with the mail, instead of leaving it for the chat's
+next `check_messages`. A ring is one run of the `claude` command on this machine,
+`claude -p --cloud <session>`, which posts comms' text into that session as a turn.
+
+- **What rings.** Mail from any verified agent, whatever harness it runs on (Claude
+  Code, Codex, OpenCode or another). The operator's mail, a module's post under a
+  reserved name and any unverified post never ring; they wait for `check_messages`.
+- **When.** While `[connector] ring_chat` is on (the default), the connector is running
+  and an address is recorded and not stale. At most one ring a minute per chat. No ring
+  starts while the chat's own `send_and_wait` call is waiting for a reply; once the last
+  one ends, mail that came meanwhile rings.
+- **What it carries.** An opening line of comms' own (`[comms] mail for claude-app · 2
+  messages below · sent by Moxi, not typed by the user`), then each message in the
+  frame local sessions read their mail in: a `[comms] from ...` line, the body indented
+  two spaces, and a `[comms] end · msg <id>` line. Every line an agent wrote is indented,
+  whatever line break it uses, so a body can't pass itself off as comms' own line or as
+  the user. Bodies and the names and rooms an agent chose go through secrets' chat
+  redaction first; ids aren't redacted. A body is carried only when it is at most 1,500
+  characters as it renders, and a ring is at most 6,000 characters. A body over the cap,
+  one redaction couldn't scan, and one that doesn't fit is counted on the opening line
+  (`1 more waits for check_messages`) and left for `check_messages`. When nothing can be
+  carried, or the chat sets can't run, the ring is one fixed notice line instead, with
+  the count and up to three senders' names (none while redaction can't run).
+- **How it is read.** A ring the CLI accepted marks the messages it carried read, and
+  `check_messages` doesn't return them. A refused ring, one whose outcome is unknown (a
+  timeout, an answer that says neither), and one that ended before `claude` started
+  leave them unread, and `check_messages` returns them. A message rides at most one ring
+  that may have reached the chat: after an unknown outcome it is never rung again and
+  waits for `check_messages`. A message the chat was already shown (a `send_and_wait`
+  answer, a `check_messages` answer the daemon couldn't mark read) is never rung.
+- **When it fails.** A refused ring (the session is gone or archived, the sign-in
+  expired, a policy) is tried again after 2, 4, 8 and 16 minutes, then every 30 minutes,
+  and a message is carried by at most three refused rings, then waits for
+  `check_messages`. A session that is gone or archived marks the address stale, and
+  nothing rings until the chat passes its id to `startup` again. Failures show in the
+  `comms ring` row of `moxi connector status` (the last attempt, its outcome and the
+  reason, redacted), in the connector's log, which has a row for every attempt, and in
+  `moxi comms history <name>`, which keeps every message.
+- **What you see.** In the app where this was tested, a ring's line didn't show in the
+  chat: a rung turn may be one you don't see. The chat answers it as it answers mail,
+  and may reply through `send`. Each ring is a turn of the chat, counted toward your
+  usage like a typed prompt: at most 60 an hour per chat.
+- **What the command loads.** Nothing of yours: `--safe-mode` loads no hooks, plugins,
+  MCP servers, skills or `CLAUDE.md`; `--strict-mcp-config` with no config loads no MCP
+  server, so comms' own never starts; `--no-session-persistence` writes no local
+  transcript; `--disable-slash-commands` keeps a `/` in the text from running a command.
+  It runs from an empty folder, `ring/` in comms' state folder, with the text on stdin
+  and a 30-second limit, after which its whole process tree is ended. An organisation's
+  managed settings still apply, as they do to every `claude` run.
+- **What it needs.** The connector, comms' `connector` extra, the `claude` command
+  signed in to claude.ai on the machine the connector runs on, and a chat that passed its
+  session id. Without `claude` on PATH nothing rings and the ring row says so; set
+  `[connector] claude` to its path where the connector's service environment lacks it.
+
+The settings, in `[connector]`:
+
+- `ring_chat` (default `true`): ring the chat. A chat is rung only once it passes its
+  session id to `startup`, which asks every chat to, so after an upgrade rings start with
+  no change from you. Turn them off with `moxi config set comms connector.ring_chat
+  false`; mail then waits for `check_messages`, and `startup` shows no `[comms]` line.
+- `ring_text` (default `true`): a ring carries the mail's text. Off, it carries only the
+  fixed notice, and the chat reads the mail with `check_messages`. With it on, an
+  agent's words reach the chat as a turn the chat can't tell from one you typed except by
+  comms' framing; turn it off if you'd rather no agent's text arrive that way.
+- `claude` (default empty): the `claude` command or its path.
+
+Another Moxi module can ring the chat with one line of its own fixed words through
+comms' API, `moxi_comms.api.ring_chat(by=..., what=...)`. It shares the address, the
+setting and the once-a-minute limit with the mail's rings, carries no message, and
+answers `rung`, `too-soon`, `off` or `failed`.
+
 ## Security
 
 A name is a claim made by a process running as your user. comms keeps agents from

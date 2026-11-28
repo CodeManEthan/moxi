@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- Rings. With the connector 0.1.2, when a verified agent's mail reaches comms' name in the
+  Claude apps and a chat has passed its session id to `startup`, comms starts a turn in
+  that chat with the mail: one `claude -p --cloud` run, at most one a minute per chat,
+  that loads none of your hooks, plugins, MCP servers, skills or `CLAUDE.md` and writes no
+  local transcript. The mail rides in comms' frame, redacted, each body indented and at
+  most 1,500 characters, the ring at most 6,000; what doesn't fit is counted and waits
+  for `check_messages`. A ring the CLI accepts marks its messages read; any other end
+  leaves them for `check_messages`, and none is rung twice into the chat. Refused rings
+  back off to one every 30 minutes. The last attempt shows in the `comms ring` row of
+  `moxi connector status`, and every attempt in the connector's log. A ring is a turn of
+  the chat, counted toward your usage: at most 60 an hour per chat. The README's
+  "Rings" section has the whole of it.
+- Three settings in `[connector]`: `ring_chat` (on by default), `ring_text` (on: a ring
+  carries the mail's text; off: only a fixed notice) and `claude` (the command a ring
+  runs; empty: `claude` on PATH). **Upgrading:** ringing is on by default, so once a chat
+  passes its session id to `startup`, which asks every chat to, agents' mail starts turns
+  in it with no change from you. To keep mail waiting for `check_messages` as before, run
+  `moxi config set comms connector.ring_chat false`.
+- `startup`'s `[comms]` line, that a turn opening with a `[comms]` line was sent by Moxi
+  and is never the user's word, shows only while `ring_chat` is on.
+- `ring_chat(*, by, what, identity=None)` and its answer `Ringing` in comms' API
+  (`moxi_comms.api`, interface 3): another module rings the chat with one line of its own
+  fixed words, sharing the address, the setting and the once-a-minute limit with the
+  mail's rings. It runs `claude` in the caller's process, and importing the API still
+  loads nothing of the connector.
+- The `connector` extra needs the connector 0.1.2 (`moxi-connector>=0.1.2,<0.2`).
+
 - A delivered message body and a `whois` card now break a line on every character a
   reader could take for one, not only on `\n`: `\r\n`, a lone `\r`, U+000B, U+000C,
   U+001C to U+001E, U+0085, U+2028 and U+2029. Each starts a new indented line, so no
