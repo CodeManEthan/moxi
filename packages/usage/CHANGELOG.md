@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Claude row whose readings share one reset time shows the newest reading. A higher
+  percent wins only among readings observed within 15 minutes of the newest
+  (`limits.TIE_WINDOW_S`), so a weekly counter cleared mid-window no longer leaves the
+  row stuck on its old number.
 - The doctor's `turns` row, `off` while turns is not installed, now says so in a
   field of its own: `moxi doctor --json` writes `"needs": "turns"` on it. Its words
   are unchanged. usage needs moxi 0.1.10 or later.
