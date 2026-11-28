@@ -21,7 +21,18 @@ The first line, always first, before the runner sends anything:
     {"op": "hello", "leg": 5, "mod_sock": "<absolute path>", "stop_wait_ms": n,
      "listen_wait_ms": n, "prompt_wait_ms": n, "endpoint_version": "…",
      "pid": <endpoint pid>, "stop_after_clear": bool, "guards": [<entry>, ...],
+     "guards_ok": bool, "stand_in": ["<fact>", ...],
      "after_tool_wait_ms": n, "floors": {"<row id>": n, ...}}
+
+A guards-only endpoint (`--guards-only`, a session nobody attends) sends only
+
+    {"op": "hello", "leg": 5, "mod_sock": "<absolute path>", "endpoint_version": "…",
+     "pid": <endpoint pid>, "guards": [<entry>, ...], "guards_ok": bool,
+     "stand_in": ["<fact>", ...]}
+
+and then no other line; it answers `/ask/guard`, takes `/report` (a `session` report's id
+rides on the calls it judges, and nothing else changes) and `/hook-times`, and refuses
+every other path.
 
 `prompt_wait_ms` is the session's prompt bound, decided at the endpoint's start: the
 longest of `listen_wait_ms` and the `prompt` rows' own waits for this session. The runner
@@ -39,6 +50,13 @@ in its own process (`moxi_turns.guards.run` states the rule). Each entry:
      "match": {"<input field>": "<regex>"} | null, "match_flags": "" | "i",
      "judge": bool, "deny": "<text>", "wants": ["prompts"]?, "on_error": "allow" | "deny",
      "deadline_ms": n, "step": "call" | "ask"}
+
+`guards_ok` says whether turns' config read when the table was made; a table made while
+it didn't holds no guard of the list, and the runner keeps refusing by the record of the
+last table. `stand_in` names the record's facts (`removal`, `no_nested_agents`,
+`ask_step`) whose stand-ins apply: a guard configured on that stands for the fact didn't
+load, so the runner refuses what that guard covers by its own copy of the cover rule. A
+runner that finds no `guards_ok` reads it as true, and no `stand_in` as empty.
 
 `deadline_ms` is already clamped to `guards.max_wait_ms`. A covering entry with no judge
 refuses with its `deny` and no trip; covering judge entries are asked on `/ask/guard`.
@@ -107,9 +125,10 @@ Then, in any order:
         Read `$.agent.list()` and `$.prompt.read()` and answer on `/live`.
     {"op": "agents", "ask": n}
         Read `$.agent.list()` and answer on `/agents`, each entry as the engine gives it.
-    {"op": "guards", "table": [<entry>, ...]}
-        The guard table again, read at a `ready` (start, resume, clear, compaction); it
-        replaces the one the runner holds. Sent before the `ready`'s `/ask/context` answer.
+    {"op": "guards", "table": [<entry>, ...], "guards_ok": bool, "stand_in": [...]}
+        The guard table again, read at a `ready` (start, resume, clear, compaction), with
+        `guards_ok` and `stand_in` as on the first line; it replaces the one the runner
+        holds. Sent before the `ready`'s `/ask/context` answer.
     {"op": "floors", "rows": {"<row id>": n, ...}}
         Every after-tool row's floor, sent each time one changes: at a `ready` (before
         its `/ask/context` answer) or after a call of the row's listener. It replaces the
@@ -278,7 +297,8 @@ no open window reads `late`, and the endpoint logs the late entry.
 ...], step?}` for a tool call that judge entries of the table cover (`step` absent or
 `call`), or a permission ask that ask entries cover (`step` `ask`; the call then also
 carries `permission_mode` and `transcript_path` from the hook input, and an ask's answer
-carries no lines): `input` is the call's envelope
+carries no lines; a call at either step may carry `transcript_path`, which the endpoint
+takes as the record path over the last `ready`'s): `input` is the call's envelope
 less `tool`, `tool_use_id` and `agentId` (absent or null on the main loop); `cwd`, the
 directory the call runs in, `$.session.cwd()` read in the call's hook (a subagent's own in
 a subagent, and meant to follow the Bash tool's `cd`s), absent when that read failed, and

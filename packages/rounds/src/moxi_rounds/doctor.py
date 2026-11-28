@@ -29,14 +29,31 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   writes has a holder and a time to read; whatever else a repo's `lock_ref` points at
   is another tool's, and not judged here. A project whose root git can't read has no
   locks to look at.
-- check lock: the machine's check lock, its holder record and its line of waiting
-  tickets (`check_line`), read without taking any lock. `ok` while it is free with no
-  live ticket, or while its holder's output was written within `check_line.QUIET_S`,
-  naming the holder, how long it has held the lock, its output's size and last write,
-  and each waiter in order. `warn` when the holder's output has not been written for
-  `check_line.QUIET_S` (an empty output counts from when the lock was taken), for a
-  ticket not touched for `check_line.TICKET_STALE_S`, and for a lock held by a live
-  process that wrote no holder record.
+- check lock: the machine's check lock, every place of it (`check_line.places`, from
+  `check_lock.at_once`), each one's holder record, and its line of waiting tickets
+  (`check_line`), read without taking any lock. One row: with one place it reads as a
+  single lock; with more each place is named `check lock k of N`. `ok` while every
+  place is free with no live ticket, or while each holder's output was written within
+  `check_line.QUIET_S`, naming each holder, how long it has held its place, its output's
+  size and last write, and each waiter in order, a lander's first; a holder or waiter
+  that came from another machine (a lane's run, served here) names it. When the first in
+  line waits beside held places for memory, the reading and the need. `warn`, per
+  place, when the holder's output has not been written for `check_line.QUIET_S` (an
+  empty output counts from when the place was taken), for a place held by a live
+  process that wrote no holder record, and for an orphan's run, one whose rounds
+  process is gone while it still runs (`check_line.orphan`), naming its pid; and for a
+  ticket not touched for `check_line.TICKET_STALE_S`.
+- lanes: one row per lane, `lane <name>`, by a real round trip (`sending.probe`): ssh
+  with the lane's own words and options to `<moxi> rounds serve --probe` there, a
+  payload of every byte value, then stdin's end. `ok` when the payload came back as
+  sent with its end seen, git is there and each preflight line of each project that
+  names the lane passes in a scratch folder there, naming the far machine, its version,
+  CPUs, available memory, git, and its check lock's holders (with the machine each came
+  from) and line. Else `warn`, naming the first that failed: no ssh client here, the
+  host not reached, `serve` missing there, of another version or failing to start (with
+  the last lines it wrote to stderr), the session not carrying binary stdin or its end,
+  no git there, a preflight line. It never fails: a lane that is down costs only its
+  own checks.
 - private files: for each project whose `private_files` lists any, `warn` naming each
   entry that is missing at the project's root, is not a file, is tracked at the root's
   `HEAD`, or that git at the root does not read as ignored, each with its fix, as
@@ -59,6 +76,8 @@ import sqlite3
 import subprocess
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
 
 from moxi import config, proc, store
 from moxi.doctor import Row
@@ -96,6 +115,7 @@ def rows() -> Iterator[Row]:
     yield from _queues()
     yield from _locks()
     yield _check_lock()
+    yield from _lanes()
     yield from _private_files()
     yield from _leftovers()
 
@@ -216,31 +236,35 @@ def _locks() -> Iterator[Row]:
 
 def _check_lock() -> Row:
     from . import check_line, checking
+    from . import settings as own
 
+    try:
+        settings = own.load()
+    except config.ConfigError:
+        settings = {}  # the settings' own row says what is wrong with them
+    at_once = checking.lock_setting(settings, "at_once")
+    need_mib = checking.lock_setting(settings, "need_mib")
     path = checking.lock_file()
     now_s = time.time()
-    found = check_line.holder(path)
-    pid = check_line.lock_pid(path)
-    if found is None and pid is not None and proc.identity(pid) is None:
-        pid = None  # the process died holding it, so the system freed the lock
-    line = [one for one in check_line.tickets(path) if not one.dead]
+    places = check_line.places(path, at_once)
+    line = sorted((one for one in check_line.tickets(path) if not one.dead),
+                  key=check_line.order)
     waiting = f"{len(line)} waiting" + (": " + "; ".join(
         f"{number}. {_waiter(one)}" for number, one in enumerate(line, 1)) if line else "")
-    warned, fixes = [], []
-    if found is not None:
-        detail = f"held by {_holder_words(found)}; {_output_words(found, now_s)}"
-        if _quiet(found, now_s):
-            warned.append("it may be hung")
-            output = found.get("output") or "no output file named"
-            fixes.append(f"look at pid {found.get('pid')} (its output: {output}); if it "
-                         "is hung, end it: the lock frees with the process and the next "
-                         "in line takes it")
-    elif pid is not None:
-        detail = f"held by pid {pid}, which wrote no holder record"
-        warned.append("a check that keeps no holder record holds it")
-        fixes.append(f"look at pid {pid}: the lock frees with the process")
-    else:
-        detail = "free"
+    warned, fixes, parts, held = [], [], [], []
+    for k in places:
+        place = _place(check_line.slot_path(path, k), k, now_s)
+        if len(places) == 1:
+            parts.append(place.detail)
+            warned += place.warned
+        else:
+            label = (f"check lock {k} of {at_once}" if k <= at_once
+                     else f"check lock {k}, above check_lock.at_once")
+            parts.append(f"{label}: {place.detail}")
+            warned += [f"{label}: {one}" for one in place.warned]
+        fixes += place.fixes
+        if place.held is not None:
+            held.append(place.held)
     for one in line:
         if one.stale(now_s):
             untouched = int(now_s - one.touched_s)
@@ -248,26 +272,112 @@ def _check_lock() -> Row:
                           f"touched for {untouched} s, so it is passed over")
             fixes.append(f"pid {one.fields.get('pid')} waits but does not run (stopped "
                          "or suspended): resume it to take its place back, or end it")
-    detail = f"{detail}; {waiting}"
+    detail = "; ".join([*parts, waiting])
+    short = _memory_words(line, held, at_once=at_once, need_mib=need_mib)
+    if short:
+        detail = f"{detail}; {short}"
     if warned:
         return Row(MODULE, "check lock", "warn", f"{detail}; " + "; ".join(warned),
                    "; ".join(fixes))
     return Row(MODULE, "check lock", "ok", detail)
 
 
-def _holder_words(found) -> str:
+@dataclass(frozen=True)
+class _Place:
+    """What the doctor reads of one place of the check lock: its words (`detail`), what
+    it warns of and the fixes, and the place as held (`check_line.Held`), None when
+    free."""
+
+    detail: str
+    warned: list
+    fixes: list
+    held: object = None
+
+
+def _place(path: Path, k: int, now_s: float) -> _Place:
+    """One place of the check lock, whose lock file is `path`, read without taking its
+    lock: its live holder, an orphan's run, a live process holding it with no holder
+    record, or free."""
     from . import check_line
 
-    return (f"pid {found.get('pid')} ({found.get('round')} {found.get('stage')}, repo "
-            f"{found.get('repo')}) for {check_line.age(found.get('since'))}")
+    found = check_line.holder(path)
+    if found is not None:
+        warned, fixes = [], []
+        if _quiet(found, now_s):
+            warned.append("it may be hung")
+            output = found.get("output") or "no output file named"
+            fixes.append(f"look at pid {found.get('pid')} (its output: {output}); if it "
+                         "is hung, end it: the lock frees with the process and the next "
+                         "in line takes it")
+        return _Place(f"held by {_holder_words(found)}; {_output_words(found, now_s)}",
+                      warned, fixes, check_line.Held(k, found))
+    gone = check_line.orphan(path)
+    if gone is not None:
+        run = (f"pid {gone['run_pid']}" if gone.get("run_pid") is not None
+               else f"the processes carrying its tag {gone.get('run_tag')}")
+        return _Place(
+            f"its holder, pid {gone.get('pid')} ({gone.get('round')} {gone.get('stage')}), "
+            f"is gone, but its run still runs, so it stays taken",
+            [f"the run of a gone holder still runs: {run}"],
+            [f"look at {run} ({gone.get('round')} {gone.get('stage')}): the place frees "
+             "once every process of its run has ended; end them if it is hung"],
+            check_line.Held(k, gone, orphan=True))
+    pid = check_line.lock_pid(path)
+    if pid is not None and proc.identity(pid) is not None:
+        return _Place(f"held by pid {pid}, which wrote no holder record",
+                      ["a check that keeps no holder record holds it"],
+                      [f"look at pid {pid}: the lock frees with the process"],
+                      check_line.Held(k, None))
+    # No pid, or the process died holding it, so the system freed the lock.
+    return _Place("free", [], [])
+
+
+def _memory_words(line, held, *, at_once: int, need_mib: int) -> str:
+    """When the first in line waits for memory beside the held places: the reading and
+    the need, as it reads them; else nothing."""
+    from . import check_line
+
+    if not line or not held or len(held) >= at_once:
+        return ""
+    own_mib = line[0].fields.get("memory_mib")
+    if not isinstance(own_mib, int) or isinstance(own_mib, bool):
+        return ""
+    taken = {one.k for one in held}
+    free = [k for k in range(1, at_once + 1) if k not in taken]
+    decision = check_line.decide(own_mib, held, free, at_once=at_once, need_mib=need_mib,
+                                 available=check_line.available_mib)
+    if decision.reason != "memory":
+        return ""
+    return (f"the first in line waits for memory: "
+            f"{check_line.gib(decision.available_mib)} available, "
+            f"{check_line.gib(decision.need_mib)} needed")
+
+
+def _origin(found) -> str:
+    """Where a holder or waiter came from, when another machine sent its run."""
+    return f", from {found.get('from_host')}" if found.get("from_host") else ""
+
+
+def _held_words(found) -> str:
+    """The round, stage and repo a holder names, the machine it came from, and for how
+    long it has held its place."""
+    from . import check_line
+
+    return (f"({found.get('round')} {found.get('stage')}, repo {found.get('repo')}"
+            f"{_origin(found)}) for {check_line.age(found.get('since'))}")
+
+
+def _holder_words(found) -> str:
+    return f"pid {found.get('pid')} {_held_words(found)}"
 
 
 def _waiter(ticket) -> str:
     from . import check_line
 
     fields = ticket.fields
-    return (f"pid {fields.get('pid')} {fields.get('round')} {fields.get('stage')} for "
-            f"{check_line.age(fields.get('since'))}")
+    came = f" from {fields.get('from_host')}" if fields.get("from_host") else ""
+    return (f"pid {fields.get('pid')} {fields.get('round')} {fields.get('stage')}{came} "
+            f"for {check_line.age(fields.get('since'))}")
 
 
 def _output_stat(found) -> os.stat_result | None:
@@ -312,6 +422,109 @@ def _size(size: int) -> str:
 def _ago(gone_s: float) -> str:
     gone_s = max(gone_s, 0.0)
     return f"{int(gone_s)} s" if gone_s < 120 else f"{int(gone_s // 60)} min"
+
+
+# -- lanes ---------------------------------------------------------------------------------
+
+def _lanes() -> Iterator[Row]:
+    from . import settings as own
+
+    try:
+        settings = own.load()
+    except config.ConfigError:
+        # The settings' own row says what is wrong with them.
+        return
+    for name in settings["lanes"]:
+        lane = own.lane(settings, name)
+        if lane is not None:
+            yield _lane(name, lane, _preflights(settings, name))
+
+
+def _preflights(settings, name: str) -> dict[str, list[str]]:
+    """The preflight lines each project gives the lane `name`, by key, for the projects
+    that name it and give any."""
+    from . import settings as own
+
+    found = {}
+    for repo in settings["projects"]:
+        table = own.project_lanes(settings, repo).get(name)
+        lines = table.get("preflight") if table is not None else None
+        if lines:
+            found[repo] = [str(one) for one in lines]
+    return found
+
+
+def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
+    """The lane `name`'s row, by the doctor's probe."""
+    from . import sending
+
+    row, client = f"lane {name}", lane["ssh"][0]
+    if shutil.which(client) is None:
+        return Row(MODULE, row, "warn", f"no ssh client on PATH: {client!r}, the first of "
+                   f"[lanes.{name}]'s ssh words, is not there, so {lane['host']} can't be "
+                   "reached", f"install OpenSSH's client, or set ssh in [lanes.{name}]")
+    try:
+        found = sending.probe(name, lane, preflight)
+    except sending.LaneError as exc:
+        return Row(MODULE, row, "warn", exc.reason, exc.fix)
+    far = str(found.get("host") or lane["host"])
+    said = _far_words(far, found)
+    differed = _differed(found)
+    if differed:
+        return Row(MODULE, row, "warn", "the ssh session here does not carry binary "
+                   f"stdin or its end: {differed}; {said}",
+                   f"use an ssh client and server for {lane['host']} that pass stdin as "
+                   f"it is and pass on its end, or set ssh in [lanes.{name}]")
+    if not found.get("git"):
+        return Row(MODULE, row, "warn", f"no git on {far}, which a lane's run needs there; "
+                   f"{said}", f"install git on {far}, on the PATH its ssh sessions get")
+    results = found.get("preflight") if isinstance(found.get("preflight"), dict) else {}
+    for repo in preflight:
+        failed = results.get(repo, {"reason": "it gave no result for this project's lines"})
+        if failed:
+            tail = f"; its output ended: {failed['tail']}" if failed.get("tail") else ""
+            return Row(MODULE, row, "warn", f"project {repo}'s preflight fails on {far}: "
+                       f"{failed.get('reason')}{tail}; {said}",
+                       f"fix {far}, or the line in [projects.{repo}.lanes.{name}]'s "
+                       "preflight")
+    passed = (f"; the preflight of {', '.join(preflight)} passes there" if preflight
+              else "")
+    return Row(MODULE, row, "ok", f"{said}; the probe's {len(sending.PROBE_PAYLOAD)} bytes "
+               f"and their end came through{passed}")
+
+
+def _differed(found: dict) -> str:
+    """How the probe's payload as the far side read it differs from what was sent: its
+    length, its bytes, or its end not seen; nothing when it came through."""
+    import hashlib
+
+    from . import sending
+
+    sent = sending.PROBE_PAYLOAD
+    if found.get("length") != len(sent):
+        return f"the far side read {found.get('length')} bytes of the {len(sent)} sent"
+    if found.get("sha256") != hashlib.sha256(sent).hexdigest():
+        return f"the {len(sent)} bytes the far side read differ from those sent"
+    if not found.get("eof"):
+        return "the far side did not see stdin's end after the payload"
+    return ""
+
+
+def _far_words(far: str, found: dict) -> str:
+    """What the probe found of the far machine `far`: its version, CPUs, memory, git,
+    and its check lock's holders and line."""
+    from . import check_line
+
+    lock = found.get("check_lock") if isinstance(found.get("check_lock"), dict) else {}
+    holders = [one for one in lock.get("holders") or () if isinstance(one, dict)]
+    at_once = lock.get("at_once")
+    places = "; ".join(
+        (f"place {one.get('check_lock')} of {at_once} " if at_once != 1 else "")
+        + f"held {_held_words(one)}" for one in holders) or "free"
+    return (f"{far}: version {found.get('version')}, {found.get('cpus')} CPUs, "
+            f"{check_line.gib(found.get('available_mib'))} available, "
+            f"{found.get('git') or 'no git'}; its check lock: {places}, "
+            f"{lock.get('waiting', 0)} waiting")
 
 
 # -- private files -------------------------------------------------------------------------

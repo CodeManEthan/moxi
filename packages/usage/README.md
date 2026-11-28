@@ -130,8 +130,10 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,
 `reset` or `unavailable` with the reason. Claude's row takes the reading with the latest
-future reset time (on a tie the highest percent), so an idle session's old number never
-passes for fresh; Codex's takes the newest reading. When a window has three or more
+future reset time, so an idle session's old number never passes for fresh; on a tie the
+newest reading, or the highest percent among readings observed within 15 minutes of it,
+so a counter cleared before its reset shows its new number. Codex's takes the newest
+reading. When a window has three or more
 readings of its current period in the last `limits.projection_minutes` (60), a straight
 line through them says when it reaches 100%, given only when that comes after now and
 before the reset. Of what else a reading says, the line prints only a spend limit's
@@ -311,12 +313,21 @@ notice is appended to it after `. `, so the model sees one line; on a call with 
 it is a line of its own. Each rise fires the crossing again: a reading below its mark arms
 it once more, so a launch told at its mark is told again at every rise. usage itself
 does nothing on a crossing. The wait is per handler, and turns bounds the whole listener
-call by its own `after_tool.wait_ms` (300): two handlers that each take most of their
-200 ms outlast it, and turns then drops the call's answer, the notice with it. A handler
-should return at once and start any slow work on its own.
+call by its own `after_tool.wait_ms` (300). A handler should return at once and start any
+slow work on its own.
 
-Fired marks are kept in `STATE/usage/marks/`, so a restarted endpoint doesn't say one
-twice; a session's file goes when its endpoint ends. `moxi usage marks SESSION` prints a
+A line counts as said only once it is back in turns' hands inside that bound. turns hands
+the listener the bound's end, and with less than 50 ms of it left the listener answers
+nothing: the notice stays armed and is said on the next call, and lines that are waiting
+(an agent's line for its parent, the handlers' lines, the stop text) wait on. A crossing
+still counts once its handlers have run, and a stop once its latch is written, so neither
+acts twice; only their lines wait. With a turns too old to hand the bound's end, every
+answer counts as in time.
+
+Fired marks and waiting lines are kept in `STATE/usage/marks/`, so a restarted endpoint
+doesn't say a mark twice or lose a line; a session's file goes when its endpoint ends. At
+most 4,000 characters of waiting lines are kept, the newest; when older ones are dropped,
+the answer that sends the rest starts with a line saying how many. `moxi usage marks SESSION` prints a
 session's marks, thresholds and states; `moxi usage marks` lists the fired marks on disk.
 
 ## The stop

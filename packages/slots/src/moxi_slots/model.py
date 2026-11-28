@@ -265,7 +265,9 @@ class Placed:
     `exec_line` saying why (`failed: cwd: ...`, `not taken`, `trampoline died`, ...);
     `unconfirmed` when the launch was taken but no verdict came within the bound.
     `dead_status` is the run pane's exit status when it had already died at the
-    verdict (a command that ran and ended, or one that failed), else None."""
+    verdict (a command that ran and ended, or one that failed), else None. `made_new` is
+    True when this start added a new slot number to make room for the launch, and False
+    when it took a registered slot (made again when it was missing) or was a respawn."""
 
     slot: int
     pane_id: str
@@ -273,6 +275,7 @@ class Placed:
     exec: str
     exec_line: str
     dead_status: int | None = None
+    made_new: bool = field(default=False, kw_only=True)
 
     def to_json(self) -> dict:
         return asdict(self)

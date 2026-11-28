@@ -151,6 +151,7 @@ from typing import TYPE_CHECKING
 from moxi import exit as exits
 from moxi import files
 from moxi import modules as moxi_modules
+from moxi import store as core_store
 
 from . import (catalog, compose, first, handoffs, headless, identity, live, names, parks,
                presets, recycle, slots, store, targets)
@@ -311,7 +312,9 @@ class LaunchResult:
     are one line each, `line` one line for the caller. `outcome` is the first turn's, when
     the launch sent it itself. `finding` is the code of what flagged a relaunch, whose
     session runs on, held on a screen (`screen-not-answered`, `screen-mismatch`) or not
-    ready (`no-ready`); None when nothing did."""
+    ready (`no-ready`); None when nothing did. `slot_made` is true when slots made a new
+    slot for this launch because none was free (false for a duplicate: nothing was made
+    by it)."""
 
     request_id: str
     harness: str
@@ -330,6 +333,7 @@ class LaunchResult:
     slot: str | None = None
     base: str | None = None
     finding: str | None = None
+    slot_made: bool = False
 
 
 def launch(request, *, env: Mapping[str, str] | None = None,
@@ -546,7 +550,12 @@ def _live_names(env: Mapping[str, str] | None) -> frozenset[str]:
     """The names of the live launches; none when the launch log was never made."""
     if not store.path(env).exists():
         return frozenset()
-    conn = store.connect(env=env, create=False)
+    try:
+        conn = store.connect(env=env, create=False)
+    except core_store.StoreTooNew:
+        raise
+    except core_store.StoreError:
+        return frozenset()  # removed since, or holds no launch log yet
     try:
         return names.taken(conn)
     finally:
@@ -824,7 +833,12 @@ def _known(request_id: str | None,
     left unmade."""
     if not request_id or not store.path(env).exists():
         return None
-    conn = store.connect(env=env, create=False)
+    try:
+        conn = store.connect(env=env, create=False)
+    except core_store.StoreTooNew:
+        raise
+    except core_store.StoreError:
+        return None  # removed since, or holds no launch log yet
     try:
         return store.get(conn, request_id)
     finally:
@@ -1097,7 +1111,8 @@ def _result(composition: Composition, request_id: str, session_id: str | None,
         mode=composition.mode, reason=started.reason, pid=started.pid,
         argv=composition.argv, warnings=warnings,
         line=started.line or f"launch {request_id} {started.state}",
-        outcome=started.outcome, slot=started.slot, base=base, finding=started.finding)
+        outcome=started.outcome, slot=started.slot, base=base, finding=started.finding,
+        slot_made=started.slot_made)
 
 
 def _stored(row: store.LaunchRow) -> LaunchResult:
