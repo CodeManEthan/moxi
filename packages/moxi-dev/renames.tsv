@@ -7607,6 +7607,10 @@ turns	packages/turns/tests/test_opencode_plugin.py	plugin_dir.mkdir(exist_ok=Tru
 turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash",)} and REMOVAL.who == "any"	keep	any	any
 usage	packages/usage/tests/test_mark.py	assert set(doc["readers"]["main"]) == {"crossing"}	keep	set	set
 turns	packages/turns/src/moxi_turns/codex_window.py	self._stop.set()	keep	set	set
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": after})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": shim.session_id})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": later})	keep	_client	_client
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale
 launcher	packages/launcher/tests/test_browser_home_launches.py	return lambda data: any(row["request_id"] == request_id for row in data["sessions"])	keep	any	any
 launcher	packages/launcher/tests/test_browser_home_launches.py	assert any(url.endswith("/m/launcher/api/launches") for url in check.requests), check.requests	keep	any	any
