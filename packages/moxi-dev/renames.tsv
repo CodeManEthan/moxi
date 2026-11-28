@@ -7551,3 +7551,6 @@ rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"pid {fields.get('pid'
 rounds	packages/rounds/tests/test_lane_doctor.py	check_line.write_holder(far.lock, {**check_line.me(), "round": "proj-a/x",	keep	round	round
 rounds	packages/rounds/tests/test_lane_doctor.py	**check_line.me(), "round": "proj-a/x", "stage": "B1", "step": "check",	keep	round	round
 rounds	packages/rounds/tests/test_lane_doctor.py	**check_line.me(), "round": "proj-a/y", "stage": "B2", "step": "check",	keep	round	round
+launcher	packages/launcher/src/moxi_launcher/cli.py	declare.add_argument("name", metavar="NAME",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/declare_guard.py	__all__ = ["CALLS", "DEADLINE_MS", "FLAG", "GUARD_ID", "MATCH", "NAME", "REFUSAL",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/store.py	`actor` is who declared (a comms name, else the OS user), `actor_request_id` the	keep	actor	actor
