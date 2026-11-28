@@ -162,8 +162,8 @@ the same for all its tools.
 
 The connector's own tool, `startup`, gathers a section from each module that gives one
 (notes' last checkpoint, rounds' questions, comms' mail, the launcher's running sessions)
-and answers a new chat with them. It takes no input, writes nothing, sends nothing and
-marks no mail read. What it reaches is what those modules hold: the newest checkpoint a
+and answers a new chat with them. It sends nothing and marks no mail read, and the one
+thing it writes is the calling chat's own address (below). What it reaches is what those modules hold: the newest checkpoint a
 chat filed (its time, title, path and up to four of its items), question and decision
 texts agents filed, the names of agents that mailed the chat's identity, and project keys
 and session names.
@@ -182,6 +182,16 @@ question text an agent filed, or an agent's name, is in front of the model at ev
 not only when the chat calls a read tool. What bounds it is that it is short, redacted and
 framed, and that `startup` itself can change nothing. To keep it out of every chat,
 withhold it with `tools.withheld`, or leave out the line in the app's memory.
+
+`startup` takes one optional input, the calling chat's own Claude Code session id. The
+connector checks its form (`session_` or `cse_` and 16 to 64 letters and digits, from at
+most 200 characters), stores nothing itself, and hands an id that passes to each module
+that takes one; comms keeps it as the chat's address, so agents' mail can start a turn
+there. The id never reaches the call log, the answer or any page. The tool stays marked
+read-only: a tool the app asks about before every call can't start a session that runs
+unattended, and the write is the caller's own address, the same id writing the same
+address. "What reaches your notes and later chats unasked" below names the write and what
+it sets off.
 
 ### wrap_up
 
@@ -232,8 +242,24 @@ each with what bounds it:
   unless you set a remote.
 - **Call-log rows.** `startup` and `wrap_up` each log a row per call with counts, the
   path and the `trigger`, and no text read or filed, so no chat text crosses that way.
+- **The chat's address.** `startup` is marked read-only and records one thing, the calling
+  chat's own address (its session id), through comms, into one file in comms' state
+  folder. The newest call wins, and the id is never shown: `moxi comms status` says only
+  whether an address is recorded, when, when it last changed and whether it is stale.
 
-*Text that reaches a later session unasked*
+*Text that reaches a session unasked*
+
+- **A ring.** While comms has the chat's address, an agent's mail to the chat starts a
+  turn there: comms runs the machine's `claude` to put the mail into the chat as a user
+  turn. Where this was tested, the ring's line didn't show in the user's app, so a rung
+  turn may be one the user never sees. Bounds: only verified agents' mail rings; each
+  message in comms' frame, redacted, every body line indented, at most 1,500 characters a
+  message and 6,000 a ring; at most one ring a minute per chat. The frame is a hint a
+  model may not honour, which is why comms' `ring_text` setting exists: off, a ring
+  carries only Moxi's fixed notice and the chat reads the mail with `check_messages`. A
+  checkpoint the chat files after a ring can carry that text to every later start, within
+  the checkpoint's bounds below. `ring_chat` off, or a chat that passes no session id,
+  rings nothing.
 
 - **The last checkpoint at every start.** The newest checkpoint that checks out reaches
   every later `startup` for up to 7 days, until a newer one is filed. Bounds: its title
@@ -267,12 +293,22 @@ each with what bounds it:
 - **Through a push.** A pushed checkpoint reaches the sessions of every machine that pulls
   the notes repo, by the same paths, with the same bounds.
 
+*The address*
+
+- **A steered chat can move it.** `startup` records whatever well-formed id a chat passes.
+  A chat steered by text it read could pass another session's id from the same account,
+  and rings would then go there as that session's user turns. Bounds: only sessions the
+  machine's claude.ai sign-in can reach, the same framed and capped text, and the next
+  `startup` with the right id takes the address back. `moxi comms status` shows when the
+  address last changed.
+
 Not unasked: `read_note`, `list_notes` and `search_notes` in a chat, and an agent
 searching or reading the notes folder, bring a checkpoint's text only when that session
 asks for it.
 
 To stop all of this, withhold `wrap_up` with `tools.withheld`, or leave it set to ask;
-to keep checkpoints out of every start, withhold `startup` or leave out the memory line.
+to keep checkpoints out of every start, withhold `startup` or leave out the memory line;
+to stop rings, set comms' `ring_chat` to false.
 ### memory's `recall`
 
 memory's `connector` extra also serves `recall`, a chat's subconscious, which is not a

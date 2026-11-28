@@ -3166,6 +3166,7 @@ connector	packages/connector/src/moxi_connector/provider.py	return self._held	ke
 connector	packages/connector/src/moxi_connector/provider.py	self._held += 1	keep	_held	_held
 connector	packages/connector/src/moxi_connector/provider.py	self._held -= 1	keep	_held	_held
 connector	packages/connector/src/moxi_connector/provider.py	self._held = 0	keep	_held	_held
+connector	packages/connector/src/moxi_connector/provider.py	or any(not ch.isprintable() for ch in note)):	keep	any	any
 connector	packages/connector/src/moxi_connector/provider.py	or any(not ch.isprintable() for ch in title)):	keep	any	any
 connector	packages/connector/src/moxi_connector/providers.py	Registry.start	name	e	exc
 connector	packages/connector/src/moxi_connector/providers.py	Registry.status_rows	name	e	exc
@@ -3182,6 +3183,11 @@ connector	packages/connector/src/moxi_connector/signin.py	Closed.stopping	kwonly
 connector	packages/connector/src/moxi_connector/signin.py	SignIn.stopping	kwonly	switch_on	switch_on
 connector	packages/connector/src/moxi_connector/signin.py	await send({"type": "http.response.body", "body": b""})	keep	fail	fail
 connector	packages/connector/src/moxi_connector/signin.py	await send({"type": "http.response.start", "status": 401,	keep	fail	fail
+connector	packages/connector/src/moxi_connector/startup.py	unscanned=counts["unscanned"], chars=len(text), notes=len(notes),	keep	notes	notes
+connector	packages/connector/src/moxi_connector/startup.py	*([SESSION_REFUSED] if session_state == "refused" else [])])	keep	refused	refused
+connector	packages/connector/src/moxi_connector/startup.py	SESSION_STATES = ("recorded", "refused", "not-taken")	keep	refused	refused
+connector	packages/connector/src/moxi_connector/startup.py	session_state = "refused"	keep	refused	refused
+connector	packages/connector/src/moxi_connector/startup.py	the call gave one: `recorded` (a provider took it in time), `refused` (it failed the check)	keep	refused	refused
 connector	packages/connector/tests/conftest.py	await registry.start({"HOME": "/nowhere"})	keep	HOME	HOME
 connector	packages/connector/tests/conftest.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 connector	packages/connector/tests/kit.py	Admit.stopping	kwonly	switch_on	switch_on
@@ -3270,6 +3276,13 @@ connector	packages/connector/tests/test_signin.py	under.check({**good, bad[0]: b
 connector	packages/connector/tests/test_signin.py	waiting = old.open(old.check({                  # and a pending request	keep	ok	ok
 connector	packages/connector/tests/test_withheld.py	@pytest.mark.parametrize("bad", ["", " read_note", "read note"])	keep	bad	bad
 connector	packages/connector/tests/test_withheld.py	await registry.start({"HOME": "/nowhere"})	keep	HOME	HOME
+connector	packages/connector/tests/test_startup.py	result = ask(reg, ctx, session="bad")	keep	bad	bad
+connector	packages/connector/tests/test_startup.py	assert [r["session"] for r in logged] == ["recorded", "refused"]	keep	refused	refused
+connector	packages/connector/tests/test_startup.py	assert ask(reg, session=exactly + "q").structured["session"] == "refused"	keep	refused	refused
+connector	packages/connector/tests/test_startup.py	assert bad["structuredContent"]["session"] == "refused"	keep	refused	refused
+connector	packages/connector/tests/test_startup.py	assert ctx.fields["session"] == "refused"	keep	refused	refused
+connector	packages/connector/tests/test_startup.py	assert result.structured["session"] == "refused"	keep	refused	refused
+connector	packages/connector/tests/test_startup.py	gate.set()	keep	set	set
 connector	packages/connector/tests/test_startup.py	self.let_go.set()	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/api.py	_known	name	environ	env
 launcher	packages/launcher/src/moxi_launcher/api.py	_live_names	name	environ	env

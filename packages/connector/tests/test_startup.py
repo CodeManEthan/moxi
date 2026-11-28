@@ -1,11 +1,13 @@
 """The connector's own tool `startup`: the sections providers declare (interface 2), read
-at once, one read per section joined by every call, framed, ordered and cut to size."""
+at once, one read per section joined by every call, framed, ordered and cut to size; and
+the session id it hands to providers and the notes it shows (interface 3)."""
 
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
 import threading
+import time
 
 import pytest
 from conftest import ORIGIN
@@ -14,8 +16,8 @@ from kit import Admit, Fake, bearer, call, echo_tool, provider, request, rpc
 from moxi_connector import cli, startup
 from moxi_connector.app import Front, Host, build_app
 from moxi_connector.calllog import MemoryLog
-from moxi_connector.provider import (TITLE_MAX_CHARS, Provider, Reading, Section, StatusRow,
-                                     section_problem)
+from moxi_connector.provider import (NOTE_MAX_CHARS, TITLE_MAX_CHARS, Provider, Reading,
+                                     Section, StatusRow, note_problem, section_problem)
 from moxi_connector.providers import Registry
 
 AT = dt.datetime(2026, 11, 26, 10, 52, 7, tzinfo=dt.UTC)
@@ -41,16 +43,17 @@ def section(kind, title, read):
     return Provider(section=Section(kind, title, read))
 
 
-def registry(providers, *, withheld=(), wait_s=WAIT_S) -> Registry:
+def registry(providers, *, withheld=(), wait_s=WAIT_S, session_wait_s=WAIT_S) -> Registry:
     reg = Registry.of(providers, withheld=withheld)
     asyncio.run(reg.start({}))
     reg.startup.wait_s = wait_s
+    reg.startup.session_wait_s = session_wait_s
     reg.startup.clock = lambda: AT
     return reg
 
 
-def ask(reg: Registry, ctx: Log | None = None):
-    return asyncio.run(reg.startup.call({}, ctx or Log()))
+def ask(reg: Registry, ctx: Log | None = None, **args):
+    return asyncio.run(reg.startup.call(args, ctx or Log()))
 
 
 class Gate:
@@ -125,7 +128,8 @@ def test_startup_is_served_first_with_the_connector_as_provider():
     assert tool.annotations == {"readOnlyHint": True, "destructiveHint": False,
                                 "idempotentHint": True, "openWorldHint": False}
     assert tool.title == "Start-up context"
-    assert tool.input_schema["properties"] == {}
+    assert list(tool.input_schema["properties"]) == ["session"]
+    assert tool.input_schema.get("required") is None
     assert tool.description == startup.DESCRIPTION
     assert "the last checkpoint a chat filed with wrap_up, what waits on the user" \
         in tool.description
@@ -364,3 +368,268 @@ def test_status_knows_startup_is_served_only_from_the_connector():
     assert cli._serves_startup({"tools": [{"name": "startup", "provider": "connector"}]})
     assert not cli._serves_startup({"tools": [{"name": "startup", "provider": "demo"}]})
     assert not cli._serves_startup({"tools": []})
+
+
+# -- the session id (interface 3) --------------------------------------------------------------
+
+GOOD = "session_" + "a1B2" * 6
+CSE = "cse_" + "Z9" * 10
+
+
+class Taker:
+    """An `on_chat_session` that keeps every id it was handed."""
+
+    def __init__(self):
+        self.ids: list[str] = []
+
+    def __call__(self, session):
+        self.ids.append(session)
+
+
+def taking(take, **kw):
+    return Provider(section=Section("mail", "Mail for you", reading("m")),
+                    on_chat_session=take, **kw)
+
+
+def test_the_session_input_is_one_optional_string_described_for_the_chat():
+    tool = registry({"comms": taking(Taker())}).tools()["startup"][1]
+    prop = tool.input_schema["properties"]["session"]
+    assert prop["type"] == "string"
+    assert prop["description"] == (
+        "Your Claude Code session id (session_… or cse_…), or the claude.ai/code link of "
+        "this session, if you can see it. Moxi keeps it as this chat's address, so agents' "
+        "mail can start a turn here.")
+    assert tool.input_schema["additionalProperties"] is False
+    assert tool.annotations["readOnlyHint"] is True
+    assert tool.annotations["idempotentHint"] is True
+    assert "Pass your Claude Code session id as session if you can see it" \
+        in tool.description
+    assert "takes no input" not in tool.description
+
+
+@pytest.mark.parametrize(("given", "handed"), [
+    (GOOD, GOOD),
+    (CSE, CSE),
+    (f"https://claude.ai/code/{GOOD}", GOOD),
+    (f"claude.ai/code/{CSE}?tab=chat", CSE),
+    (f"https://claude.ai/code/{GOOD}?a=1&b=2", GOOD),
+])
+def test_a_good_id_or_its_link_reaches_every_taker_checked(given, handed):
+    one, two = Taker(), Taker()
+    reg = registry({"comms": taking(one), "other": taking(two)})
+    ctx = Log()
+    result = ask(reg, ctx, session=given)
+    assert one.ids == [handed] and two.ids == [handed]
+    assert result.structured["session"] == "recorded"
+    assert startup.SESSION_REFUSED not in result.text
+    assert ctx.fields["session"] == "recorded" and ctx.fields["session_failed"] == 0
+    assert given not in str(ctx.fields) and handed not in str(ctx.fields)
+
+
+@pytest.mark.parametrize("given", [
+    "", "session_short", "session_" + "a" * 65, "sess_" + "a" * 20, GOOD + "!",
+    GOOD + "/", "http://claude.ai/code/" + GOOD, " " + GOOD, GOOD + "\n",
+    "session_" + "é" * 20, "https://example.com/" + GOOD,
+    # 201 characters: a link to a good id with a long query, past the input's bound.
+    f"https://claude.ai/code/{GOOD}?" + "q" * (201 - len(f"https://claude.ai/code/{GOOD}?")),
+])
+def test_a_bad_form_or_a_value_past_200_characters_is_refused_and_reaches_no_one(given):
+    take = Taker()
+    reg = registry({"comms": taking(take)})
+    ctx = Log()
+    result = ask(reg, ctx, session=given)
+    assert take.ids == []
+    assert result.structured["session"] == "refused"
+    assert result.text.splitlines()[1] == startup.SESSION_REFUSED
+    assert result.text.count(startup.SESSION_REFUSED) == 1
+    assert ctx.fields["session"] == "refused"
+    assert "Mail for you\nm" in result.text
+
+
+def test_the_two_hundred_character_bound_is_on_the_whole_value():
+    take = Taker()
+    reg = registry({"comms": taking(take)})
+    link = f"https://claude.ai/code/{GOOD}?"
+    exactly = link + "q" * (startup.SESSION_MAX_CHARS - len(link))
+    assert len(exactly) == 200
+    assert ask(reg, session=exactly).structured["session"] == "recorded"
+    assert ask(reg, session=exactly + "q").structured["session"] == "refused"
+    assert take.ids == [GOOD]
+
+
+def test_no_session_hands_nothing_adds_nothing_and_logs_absent():
+    take = Taker()
+    reg = registry({"comms": taking(take)})
+    ctx = Log()
+    result = ask(reg, ctx)
+    assert take.ids == []
+    assert "session" not in result.structured
+    assert startup.SESSION_REFUSED not in result.text
+    assert ctx.fields["session"] == "absent" and ctx.fields["session_failed"] == 0
+
+
+def test_a_good_id_no_provider_takes_is_not_taken():
+    reg = registry({"comms": section("mail", "Mail for you", reading("m"))})
+    ctx = Log()
+    result = ask(reg, ctx, session=GOOD)
+    assert result.structured["session"] == "not-taken"
+    assert startup.SESSION_REFUSED not in result.text
+    assert ctx.fields["session"] == "not-taken"
+
+
+def test_a_taker_that_raises_or_runs_long_is_counted_never_shown_and_startup_answers():
+    gate = threading.Event()
+
+    def boom(session):
+        raise RuntimeError("detail-only-for-the-log " + session)
+
+    def slow(session):
+        gate.wait(10)
+
+    reg = registry({"a": taking(boom), "b": taking(slow)}, session_wait_s=0.2,
+                   wait_s=0.3)
+    ctx = Log()
+    began = time.monotonic()
+    result = ask(reg, ctx, session=GOOD)
+    took = time.monotonic() - began
+    gate.set()
+    assert took < 5
+    assert not result.is_error
+    assert result.structured["session"] == "not-taken"
+    assert "detail-only" not in result.text and "detail-only" not in str(result.structured)
+    assert ctx.fields["session_failed"] == 2
+    assert "Mail for you\nm" in result.text
+
+
+def test_one_taker_in_time_records_while_another_fails():
+    take = Taker()
+
+    def boom(session):
+        raise RuntimeError("no")
+
+    reg = registry({"a": taking(boom), "comms": taking(take)})
+    ctx = Log()
+    assert ask(reg, ctx, session=CSE).structured["session"] == "recorded"
+    assert ctx.fields["session_failed"] == 1 and take.ids == [CSE]
+
+
+def test_the_takers_wait_never_runs_past_the_sections_deadline():
+    reg = registry({"comms": taking(Taker())}, wait_s=0.3, session_wait_s=1.0)
+    assert reg.startup.session_wait_s == 1.0
+    assert startup.SESSION_WAIT_S == 1.0 and startup.SESSION_WAIT_S < startup.SECTION_WAIT_S
+    gate = threading.Event()
+    slow = registry({"b": taking(lambda s: gate.wait(10))}, wait_s=0.2, session_wait_s=5.0)
+    began = time.monotonic()
+    ask(slow, session=GOOD)
+    took = time.monotonic() - began
+    gate.set()
+    assert took < 4
+
+
+def test_an_uncallable_taker_is_refused_with_a_warn_row_and_the_rest_serves():
+    fake = Fake()
+    reg = registry({"comms": Provider(tools=(echo_tool(fake),),
+                                      section=Section("mail", "Mail", reading("m")),
+                                      on_chat_session="not a function")})
+    assert reg.takers() == []
+    assert list(reg.tools()) == ["startup", "echo"]
+    rows = {r.name: r for r in reg.status_rows()}
+    assert rows["comms session"].level == "warn"
+    assert ask(reg, session=GOOD).structured["session"] == "not-taken"
+
+
+def test_a_session_call_through_the_door_logs_the_state_and_never_the_id():
+    take = Taker()
+    reg = registry({"comms": taking(take, note="A fixed note.")})
+    link = f"https://claude.ai/code/{GOOD}"
+
+    async def main():
+        host = Host(reg, signin=Admit(), calllog=MemoryLog())
+        app = build_app(ORIGIN, host)
+        await app.start()
+        front = Front(app, host)
+        got = (await request(front, "POST", "/mcp", call("startup", {"session": link}),
+                             headers=bearer())).json()["result"]
+        bad = (await request(front, "POST", "/mcp", call("startup", {"session": "x"}),
+                             headers=bearer())).json()["result"]
+        await front.close()
+        return got, bad, host.calllog.rows
+
+    got, bad, rows = asyncio.run(main())
+    assert not got["isError"] and not bad["isError"]
+    assert got["structuredContent"]["session"] == "recorded"
+    assert bad["structuredContent"]["session"] == "refused"
+    assert startup.SESSION_REFUSED in bad["content"][0]["text"]
+    assert take.ids == [GOOD]
+    logged = [r for r in rows if r.get("tool") == "startup"]
+    assert [r["session"] for r in logged] == ["recorded", "refused"]
+    assert all(r["notes"] == 1 and r["session_failed"] == 0 for r in logged)
+    assert GOOD not in str(rows) and "a1B2" not in str(rows)
+
+
+# -- notes (interface 3) -----------------------------------------------------------------------
+
+def test_a_note_past_160_characters_or_not_one_line_is_refused_at_load():
+    fake = Fake()
+    reg = registry({
+        "comms": Provider(tools=(echo_tool(fake),), note="n" * (NOTE_MAX_CHARS + 1),
+                          section=Section("mail", "Mail", reading("m"))),
+        "other": Provider(note="two\nlines"),
+        "third": Provider(note="a\u2028b"),
+        "fine": Provider(note="n" * NOTE_MAX_CHARS)})
+    assert reg.notes() == [("fine", "n" * NOTE_MAX_CHARS)]
+    assert list(reg.tools()) == ["startup", "echo"]
+    rows = {r.name: r for r in reg.status_rows()}
+    for module in ("comms", "other", "third"):
+        assert rows[f"{module} note"].level == "warn"
+        assert "note" in rows[f"{module} note"].text
+    assert "fine note" not in rows
+    assert note_problem("") is not None and note_problem(3) is not None
+    assert note_problem("A turn that opens with a [comms] line.") is None
+
+
+def test_a_note_shows_after_the_source_line_before_the_last_checkpoint():
+    reg = registry({"notes": section("last-wrap-up", "Last checkpoint", reading("l")),
+                    "comms": Provider(note="Comms says this.",
+                                      section=Section("mail", "Mail", reading("m"))),
+                    "alpha": Provider(note="Alpha says this.")})
+    ctx = Log()
+    result = ask(reg, ctx)
+    lines = result.text.splitlines()
+    assert lines[0].startswith("From Moxi at ")
+    assert lines[1:3] == ["Alpha says this.", "Comms says this."]
+    assert result.text.split("\n\n")[1] == "Last checkpoint\nl"
+    assert "says this" not in str(result.structured)
+    assert [s["kind"] for s in result.structured["sections"]] == ["last-wrap-up", "mail"]
+    assert ctx.fields["notes"] == 2
+
+
+def test_at_most_three_notes_show_in_module_name_order():
+    reg = registry({m: Provider(note=f"Note of {m}.",
+                                section=Section("work", m.title(), reading("x")))
+                    for m in ("delta", "alpha", "charlie", "bravo")})
+    ctx = Log()
+    lines = ask(reg, ctx).text.splitlines()
+    assert lines[1:4] == ["Note of alpha.", "Note of bravo.", "Note of charlie."]
+    assert "Note of delta." not in lines
+    assert ctx.fields["notes"] == 3
+
+
+def test_notes_stay_when_sections_are_dropped_and_the_first_section_still_shows():
+    long = [f"{i} " + "w" * 190 for i in range(6)]
+    notes = {m: Provider(note=m[0] * NOTE_MAX_CHARS) for m in ("an", "bn", "cn")}
+    reg = registry({**notes,
+                    "rounds": section("questions", "Questions", reading(*long)),
+                    "comms": section("mail", "Mail for you", reading(*long)),
+                    "launcher": section("work", "Agent sessions running", reading(*long)),
+                    "notes": section("last-wrap-up", "Last checkpoint", reading(*long))})
+    ctx = Log()
+    result = ask(reg, ctx, session="bad")
+    assert len(result.text) <= startup.TEXT_MAX_CHARS
+    lines = result.text.splitlines()
+    assert lines[1:4] == ["a" * NOTE_MAX_CHARS, "b" * NOTE_MAX_CHARS, "c" * NOTE_MAX_CHARS]
+    assert lines[4] == startup.SESSION_REFUSED
+    assert result.text.split("\n\n")[1].startswith("Last checkpoint\n0 ")
+    assert result.text.splitlines()[-1].startswith("Left out for length: ")
+    assert "Last checkpoint" not in result.text.splitlines()[-1]
+    assert ctx.fields["cut"] >= 1 and ctx.fields["notes"] == 3

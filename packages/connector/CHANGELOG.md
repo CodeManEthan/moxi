@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.1.2 (unreleased)
+
+- Interface 3, `moxi_connector.provider`: interface 2 plus `Provider.on_chat_session`,
+  `Provider.note` and `NOTE_MAX_CHARS`. `on_chat_session`, a plain function of one `str`,
+  takes the calling chat's own session id from `startup`; the connector calls it in a
+  thread of its own beside the section reads and waits at most 1 second, never past the
+  sections' deadline, and one that raises or runs longer is logged and counted, never
+  shown and never failing `startup`. `note` is one line of fixed text of at most 160
+  characters that `startup` shows above its sections; a longer one, or one with a line
+  break, is refused at load with a `warn` row, as is an `on_chat_session` that can't be
+  called. Interfaces 1 and 2 are unchanged, so every existing pin still holds.
+- `startup` takes one optional input, `session`: the chat's Claude Code session id or the
+  claude.ai/code link of its session, at most 200 characters. The connector takes a link's
+  prefix and query off, accepts only `session_` or `cse_` followed by 16 to 64 letters and
+  digits, stores nothing, and hands an accepted id to every provider that takes one. Its
+  structured value gains `session` (`recorded`, `refused` or `not-taken`), and its text
+  gains one line only when the id is refused. A call with no input works as before. It
+  stays marked read-only and idempotent.
+- `startup` shows the providers' notes on the lines after its source line, before the
+  sections: one per module in module-name order, at most three, counted in the 2,400
+  characters and never dropped. No section moves, and the structured value carries no
+  note.
+- `startup`'s call log row gains `session` (the structured value's word, or `absent`),
+  `notes` (how many it showed) and `session_failed` (the `on_chat_session` calls that
+  raised or ran past their wait). Never the id.
+- `startup`'s description asks a chat to pass its session id if it can see it, and the
+  line for the Claude app's memory (`MEMORY_LINE`) asks the same in its first sentence.
+- The README's "Using it from a Claude app" says what the session id is for and what
+  happens to it, and "Writing a provider" gives interface 3's two fields.
+  `docs/security.md` says `startup` records one thing, the calling chat's own address,
+  that a ring puts agents' mail into the chat as a user turn it may not show, and what a
+  steered chat can do with the address, each with its bounds.
+
 ## 0.1.1 (unreleased)
 
 - Interface 2, `moxi_connector.provider`: interface 1 plus `Section`, `Reading`,
