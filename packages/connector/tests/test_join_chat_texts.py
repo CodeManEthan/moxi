@@ -91,7 +91,7 @@ def test_the_guard_catches_an_unasked_cue_by_any_verb(text):
 
 def test_handoffs_texts_ask_for_a_call_only_when_the_user_asks():
     _source(HANDOFF)
-    import moxi_notes.connector.handoff as handoff
+    handoff = importlib.import_module(HANDOFF)
 
     allowed = {handoff.DESCRIPTION, handoff.TITLE}
     for text in strings(HANDOFF):
