@@ -830,3 +830,144 @@ def test_a_latch_that_cannot_be_written_fires_nothing_and_is_logged_once(monkeyp
         assert mark.on_tool(s.event(env=STOP)) is None
     assert [r.message for r in caplog.records] == [
         "the stop latch could not be written; the stop has not fired"]
+
+
+# --- sent only in time ------------------------------------------------------------------
+#
+# turns drops an answer that comes back after the event's `deadline`; the listener marks
+# a notice fired and clears waiting lines only with `COMMIT_MARGIN_S` left before it.
+
+def late(e):
+    """`e` with a deadline 10 ms away: too little left for the answer to count."""
+    import time
+
+    e.deadline = time.monotonic() + 0.01
+    return e
+
+
+def timely(e):
+    """`e` with a deadline a minute away."""
+    import time
+
+    e.deadline = time.monotonic() + 60.0
+    return e
+
+
+def test_a_notice_past_the_deadline_stays_armed_and_goes_out_on_the_next_call():
+    s = Session()
+    s.context(120_000)
+    assert mark.on_tool(late(s.event())) is None
+    path = mark.state_file("claude", SESSION)
+    assert not path.exists()                      # nothing marked fired
+    assert mark.floor(s.event()) == ONE_X         # still armed: the next call reaches it
+    s.context(121_000)
+    assert mark.on_tool(timely(s.event())) == notice(121_000)
+    assert json.loads(path.read_text())["readers"]["main"]["notice"]["tokens"] == 121_000
+    assert mark.on_tool(timely(s.event())) is None
+
+
+def test_an_event_with_no_deadline_commits_as_before():
+    s = Session()
+    s.context(120_000)
+    e = s.event()
+    e.deadline = None
+    assert mark.on_tool(e) == notice(120_000)
+    assert mark.on_tool(s.event()) is None        # no deadline field at all: fired once
+
+
+def test_a_crossing_past_the_deadline_acts_once_and_its_lines_go_out_next(monkeypatch):
+    got = crossing_handler(monkeypatch)
+    s = Session()
+    s.context(110_000)
+    assert mark.on_tool(late(s.event(env=BOTH))) is None
+    assert len(got) == 1                          # the handlers ran, once
+    doc = json.loads(mark.state_file("claude", SESSION).read_text())
+    assert set(doc["readers"]["main"]) == {"crossing"}
+    assert doc["waiting"] == {"lines": ["recycle"], "dropped": 0}
+    assert mark.floor(s.event(env=BOTH)) == 0     # a line waits
+    assert mark.on_tool(late(s.event(env=BOTH))) is None
+    assert len(got) == 1
+    assert mark.on_tool(timely(s.event(env=BOTH))) == f"{notice(110_000)}\nrecycle"
+    assert len(got) == 1
+    assert "waiting" not in json.loads(mark.state_file("claude", SESSION).read_text())
+    assert mark.on_tool(timely(s.event(env=BOTH))) is None
+
+
+def test_a_stop_past_the_deadline_is_latched_at_once_and_its_text_goes_out_next():
+    s = Session()
+    s.context(stop_at())
+    assert mark.on_tool(late(s.event(env=STOP))) is None
+    assert stop.latched("claude", SESSION) is not None   # the stop guard refuses by it
+    assert mark.on_tool(late(s.event(env=STOP))) is None
+    assert mark.on_tool(timely(s.event(env=STOP))) == stop.stop_text(STOP)
+    assert mark.on_tool(timely(s.event(env=STOP))) is None
+
+
+def test_an_agents_notice_past_the_deadline_leaves_no_line_for_its_parent():
+    s = Session()
+    s.context(20_000)
+    s.agent_context(AGENT, 101_000)
+    assert mark.on_tool(late(s.event(agent_id=AGENT))) is None
+    assert mark.on_tool(s.event()) is None        # nothing waits for the parent
+    own = notice(101_000)
+    assert mark.on_tool(timely(s.event(agent_id=AGENT))) == own
+    assert mark.on_tool(timely(s.event())) == f"subagent agent-a0190b00… {own}"
+
+
+def test_waiting_lines_past_the_main_deadline_keep_waiting():
+    s = Session()
+    s.context(20_000)
+    s.agent_context(AGENT, 101_000)
+    own = notice(101_000)
+    assert mark.on_tool(s.event(agent_id=AGENT)) == own
+    assert mark.on_tool(late(s.event())) is None
+    assert mark.on_tool(timely(s.event())) == f"subagent agent-a0190b00… {own}"
+
+
+def test_waiting_lines_outlive_an_endpoint_restart():
+    s = Session()
+    s.context(20_000)
+    s.agent_context(AGENT, 101_000)
+    own = notice(101_000)
+    assert mark.on_tool(s.event(agent_id=AGENT)) == own
+    doc = json.loads(mark.state_file("claude", SESSION).read_text())
+    assert doc["waiting"]["lines"] == [f"subagent agent-a0190b00… {own}"]
+    mark.reset()                                  # a new endpoint process
+    assert mark.floor(s.event()) == 0             # read back: a line waits
+    assert mark.on_tool(s.event()) == f"subagent agent-a0190b00… {own}"
+    assert mark.on_tool(s.event()) is None
+
+
+def test_waiting_lines_past_the_cap_keep_the_newest_with_one_cut_line():
+    lines = [f"line {n} " + "x" * 993 for n in range(6)]          # 1,000 characters each
+    kept, dropped = mark.waiting_cut(lines)
+    assert kept == lines[3:] and dropped == 3                     # 3,002 fit, 4,003 don't
+    assert mark.waiting_cut(["y" * 5000]) == (["y" * 3999 + "…"], 0)
+    assert mark.cut_line(1) == (
+        "usage dropped 1 older waiting line past its 4,000-character cap")
+    s = Session()
+    s.context(20_000)
+    with mark._session("claude", SESSION).lock:
+        mark._session("claude", SESSION).wait(lines[:4])
+    with mark._session("claude", SESSION).lock:
+        mark._session("claude", SESSION).wait(lines[4:])
+    assert mark.on_tool(s.event()) == "\n".join(
+        ["usage dropped 3 older waiting lines past its 4,000-character cap", *lines[3:]])
+    assert mark.on_tool(s.event()) is None
+
+
+def test_a_cut_is_kept_on_disk_across_a_restart():
+    s = Session()
+    s.context(20_000)
+    for n in range(5):
+        s.agent_context(f"a{n}" + "0" * 15, 101_000)
+    session = mark._session("claude", SESSION)
+    with session.lock:
+        session.wait(["z" * 3990])
+    s.agent_context(AGENT, 101_000)
+    assert mark.on_tool(s.event(agent_id=AGENT)) == notice(101_000)
+    doc = json.loads(mark.state_file("claude", SESSION).read_text())
+    assert doc["waiting"]["dropped"] == 1 and len(doc["waiting"]["lines"]) == 1
+    mark.reset()
+    assert mark.on_tool(s.event()) == "\n".join([
+        mark.cut_line(1), f"subagent agent-a0190b00… {notice(101_000)}"])
