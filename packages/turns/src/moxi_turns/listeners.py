@@ -485,15 +485,15 @@ def start_total(registry: Registry, harness: str) -> int:
 class StartEntry:
     """One entry of a start plan.
 
-    `kind` is `"file"`, `"run"` or `"listener"` (a module's `start` rows). `share` is what the entry
-    holds when every entry before it fills its own: the total split equally as the start
-    does it, the first entry taking the remainder and each later one giving up the
-    two-character separator before it. It is a floor, not a promise: an earlier entry
-    that answers short passes its room on, and an entry with nothing to say takes no
-    room, so the entries that answer split the total among fewer. `size` is a file's present length in
-    characters, read up to the total (a longer file reads as the total; one that cannot
-    be read now as 0), and None for a listener or run entry, whose length is known only by
-    running it.
+    `kind` is `"file"`, `"run"` or `"listener"` (a module's `start` rows). `share` is what
+    the entry holds when every entry before it fills its own: the total split equally as
+    the start does it, the first entry taking the remainder and each later one giving up
+    the two-character separator before it. It is a floor, not a promise: an earlier entry
+    that answers short passes its room on, and an entry with nothing to say takes no room,
+    so the entries that answer split the total among fewer. `size` is a file's present
+    length in characters, read up to the total (a longer file reads as the total; one that
+    cannot be read now as 0), and None for a listener or run entry, whose length is known
+    only by running it.
     """
 
     name: str
@@ -523,10 +523,9 @@ class StartPlan:
 def start_plan(harness: str, env=None) -> StartPlan:
     """The start plan of a session of `harness` in the environment `env` (this process's
     when None): the start list from turns' config there and the listener group installed
-    here, each entry's nominal share of the total (what it holds when every entry
-    answers), and a file entry's present size. A read
-    only: it runs no listener and opens no endpoint. Raises `ValueError` for a harness
-    turns does not know."""
+    here, each entry's nominal share of the total (what it holds when every entry answers),
+    and a file entry's present size. A read only: it runs no listener and opens no
+    endpoint. Raises `ValueError` for a harness turns does not know."""
     from moxi import modules
 
     if harness not in START_CEILINGS:
