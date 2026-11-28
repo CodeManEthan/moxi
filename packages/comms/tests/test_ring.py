@@ -869,7 +869,7 @@ def test_a_stop_before_the_threads_check_writes_the_abort_and_never_runs(r, monk
     once(r)
     d = doc()
     assert r.run.calls == [] and r.link.settled == [("d1", False)]
-    assert states() == {"2": ("refused", 1)}       # each id back as it was
+    assert states() == {"2": ("refused", 1)}
     assert (d["seq"], d["attempt"], d["fails"], d["next_ring_at"], d["last_at"]) == (
         1, None, 1, address.stamp(T0 - 1), address.stamp(T0 - 600))
     assert (r.ringer.last.cls, r.ringer.last.reason) == ("abort", ring.STOPPED)
