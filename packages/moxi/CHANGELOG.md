@@ -53,7 +53,8 @@
   `moxi.times.check_config`, which `moxi config moxi check` runs too (both take a
   module's check from `moxi.config._check_target`). A file edited by hand to a bad zone
   still reads: times fall back to the machine's zone and the doctor's new `time` row
-  fails, naming the key, the value and the fix. The row says which zone and clock times
+  fails, naming the key, the value and the fix. A bad key elsewhere in the file leaves
+  the time settings in use. The row says which zone and clock times
   are shown in and where each came from, and warns on a fixed-offset fallback, an
   ignored `TZ`, or a macOS clock forced against its locale.
 - The core's own shown times follow the time settings: `moxi doctor`'s unit "since",

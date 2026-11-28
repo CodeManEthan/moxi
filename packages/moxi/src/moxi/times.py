@@ -140,22 +140,52 @@ class _Shown:
 
 
 def _settings() -> tuple:
-    """`(zone, clock, problem, fix)` as the core config sets them; `machine` for each when
-    the file can't be read, and for a zone the zone database doesn't know, with the
-    problem and its fix."""
+    """`(zone, clock, problem, fix)` as the core config sets them; `machine` for a key that
+    can't be read, and for a zone the zone database doesn't know, with the problem and its
+    fix. A bad key elsewhere in the file leaves the two time keys in use."""
     from . import config
 
+    schema = config._core_schema()
     try:
-        settings = config.load("moxi", config._core_schema())
+        settings = config.load("moxi", schema)
     except config.ConfigError as exc:
-        return (MACHINE, MACHINE, f"the core config can't be read ({exc})",
-                "moxi config moxi check")
+        return _time_keys_alone(config, schema, exc)
     zone, clock = settings[ZONE_KEY], settings[CLOCK_KEY]
+    return _zone_known(zone, clock, settings.file)
+
+
+def _zone_known(zone, clock, file, problem=None, fix=None) -> tuple:
     if zone != MACHINE and not _loads(zone):
-        return (MACHINE, clock, f"{ZONE_KEY} = {zone!r} in {settings.file} is not a time zone "
+        return (MACHINE, clock, f"{ZONE_KEY} = {zone!r} in {file} is not a time zone "
                 "the zone database knows", f"moxi config set moxi {ZONE_KEY} <name> "
                 f"({ZONE_FIX})")
-    return zone, clock, None, None
+    return zone, clock, problem, fix
+
+
+def _time_keys_alone(config, schema, exc) -> tuple:
+    """The two time keys of a core config that doesn't load as a whole, each read and
+    checked on its own: a key that can't be read is `machine`, with the problem."""
+    unread = f"the core config can't be read ({exc})"
+    path = config._config_file("moxi")
+    try:
+        data = config._parsed(path) or {}
+    except config.ConfigError:
+        return MACHINE, MACHINE, unread, "moxi config moxi check"
+    table = data.get("time", {})
+    if not isinstance(table, dict):
+        return MACHINE, MACHINE, unread, "moxi config moxi check"
+    values, problem, fix = {}, None, None
+    for key in (ZONE_KEY, CLOCK_KEY):
+        name = key.split(".", 1)[1]
+        own = {"time": {name: table[name]}} if name in table else {}
+        try:
+            values[key] = config._settings("moxi", schema, path, own, config._NO_ENV)[key]
+        except config.ConfigError as bad:
+            values[key] = MACHINE
+            if problem is None:
+                problem = f"the core config can't be read ({bad})"
+                fix = "moxi config moxi check"
+    return _zone_known(values[ZONE_KEY], values[CLOCK_KEY], path, problem, fix)
 
 
 def _loads(name) -> bool:

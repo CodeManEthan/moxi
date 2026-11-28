@@ -245,6 +245,31 @@ def test_an_unreadable_config_falls_back_to_the_machine(monkeypatch):
     assert "can't be read" in times.read().problem
 
 
+def test_a_bad_key_elsewhere_leaves_the_time_settings_in_use(monkeypatch):
+    fake_machine(monkeypatch, "UTC", "24-hour")
+    path = config._config_file("moxi")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[skills]\nform = "nonsense"\n\n[time]\nzone = "Asia/Kolkata"\n'
+                    'clock = "12-hour"\n')
+    with pytest.raises(config.ConfigError):
+        config.load("moxi", config._core_schema())
+    assert times.moment("2026-11-08T19:12:00Z") == "2026-11-09 12:42 AM"
+    settings = times.read()
+    assert (settings.zone_name, settings.zone_source) == ("Asia/Kolkata", times.SETTING)
+    assert (settings.clock, settings.problem) == ("12-hour", None)
+
+
+def test_a_bad_time_key_falls_back_alone_and_is_named(monkeypatch):
+    fake_machine(monkeypatch, "UTC", "24-hour")
+    path = config._config_file("moxi")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[time]\nzone = "Asia/Kolkata"\nclock = "13-hour"\n')
+    assert times.moment("2026-11-08T19:12:00Z") == "2026-11-09 00:42"
+    settings = times.read()
+    assert (settings.zone_name, settings.clock_source) == ("Asia/Kolkata", "machine")
+    assert "time.clock" in settings.problem and "13-hour" in settings.problem
+
+
 def test_check_config_refuses_an_unknown_zone():
     times.check_config('[time]\nzone = "America/Chicago"\n')
     times.check_config('[time]\nzone = "machine"\n')
