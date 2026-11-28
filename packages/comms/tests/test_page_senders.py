@@ -13,7 +13,7 @@ import urllib.parse
 import pytest
 from conftest import wait_until
 
-from moxi_comms import page
+from moxi_comms import local_record, page
 
 from test_page import run
 from test_page_messages import (  # noqa: F401 -- fixtures, found by pytest by name
@@ -72,6 +72,23 @@ def test_only_the_span_is_counted_both_ends_kept(rig, today):
     body = read(name=MAIN, since=whole(at(today, 1, 2)), until=whole(at(today, 1, 4)))
     assert body["senders"] == [{"qualified": REVIEWER, "count": 2, "at": at(today, 1, 4)}]
     assert body["sent"] == 1
+
+
+def test_the_read_stops_at_until_and_never_reads_the_mail_after_it(rig, today, monkeypatch):
+    before = [post(rig, at(today, 1, m), to=(MAIN,), by=PLANNER) for m in (1, 2)]
+    after = [post(rig, at(today, 1, m), to=(MAIN,), by=REVIEWER) for m in (3, 4, 5)]
+    seen: list[str] = []
+    message_of = local_record.LocalRecord._message
+
+    def spied(row):
+        seen.append(str(row[0]))
+        return message_of(row)
+
+    monkeypatch.setattr(local_record.LocalRecord, "_message", staticmethod(spied))
+    body = read(name=MAIN, since=whole(at(today, 0, 0)), until=whole(at(today, 1, 2)))
+    assert body["senders"] == [{"qualified": PLANNER, "count": 2, "at": at(today, 1, 2)}]
+    assert {m.id for m in before} <= set(seen)
+    assert not set(seen) & {m.id for m in after}
 
 
 def test_ties_go_to_the_newest_then_by_name(rig, today):

@@ -41,8 +41,10 @@ The interface, in full:
                                                               in a room with none
                  get_message(message_id) -> Message | None
                  max_message_id(channel_id=None) -> str | None
-                 since(channel_id, timestamp) -> [Message]  (the daemon's boot read of
-                                                           its sent index)
+                 since(channel_id, timestamp, until=) -> [Message]  (the daemon's boot
+                                                           read of its sent index; the
+                                                           page's reads, `until` ending
+                                                           a span)
     events       subscribe(from_id=) -> Subscription / unsubscribe(sub) / close()
 
 Events on a Subscription are exactly two shapes, and the second one is load-bearing:

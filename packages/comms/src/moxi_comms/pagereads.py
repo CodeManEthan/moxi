@@ -816,8 +816,9 @@ def senders(call: Any) -> dict[str, Any]:
             last = None if until is None else stamp(until)
             counts: dict[str, list] = {}
             sent = 0
-            for msg in store.record.since(store.room, stamp(since)):
-                if (last is not None and msg.timestamp > last) or msg.withdrawn_at:
+            # The record's query stops at `until`: nothing after the span is read.
+            for msg in store.record.since(store.room, stamp(since), until=last):
+                if msg.withdrawn_at:
                     continue
                 r = pair.match(msg)
                 if r is None:
