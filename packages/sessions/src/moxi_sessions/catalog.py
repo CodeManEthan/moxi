@@ -117,7 +117,9 @@ hold, so a second find reads no name the first one read. What is kept is a name 
 and no other text. A kept read is served only to a caller that wants no more than it
 holds: a session's kept last-turn facts give its name with no further read, and a kept
 name is never served as last-turn facts, so `details` reads the last turn of a session
-that was only named and its row loses nothing to the cheaper read.
+that was only named and its row loses nothing to the cheaper read. One read of a file's
+name runs at a time: a caller that asks for it meanwhile waits and takes that read's
+name, so finds that overlap read each name once.
 """
 
 from __future__ import annotations
@@ -906,27 +908,34 @@ class Catalog:
     def _name(self, entry: Entry) -> str | None:
         """The newest typed name in a Claude session's last turn: from the kept last-turn
         facts where they stand, else from a kept name, else from one turn read now, which
-        is kept as a name alone. None when there is none or the read failed; a failed
-        read is not kept."""
+        is kept as a name alone. One read of a file as listed runs at a time: a caller
+        that asks while it runs waits and takes its name. None when there is none or the
+        read failed; a failed read is not kept."""
         listed, path = entry.listed, entry.path
         stamp = (listed.size, listed.mtime_ns)
-        with self._lock:
+
+        def kept() -> tuple[str | None] | None:
             tail = self._tails.get((path, ""))
             if tail is not None and tail[0] == stamp:
-                return tail[1].name
-            kept = self._names.get(path)
-            if kept is not None and kept[0] == stamp:
+                return (tail[1].name,)
+            named = self._names.get(path)
+            if named is not None and named[0] == stamp:
                 self._names.move_to_end(path)
-                return kept[1]
-        read, name = read_name(listed)
-        with self._lock:
-            self.name_reads += 1
-            if read:
-                self._names[path] = (stamp, name)
-                self._names.move_to_end(path)
-                while len(self._names) > self._name_max:
-                    self._names.popitem(last=False)
-        return name
+                return (named[1],)
+            return None
+
+        def read() -> tuple[str | None]:
+            ok, name = read_name(listed)
+            with self._lock:
+                self.name_reads += 1
+                if ok:
+                    self._names[path] = (stamp, name)
+                    self._names.move_to_end(path)
+                    while len(self._names) > self._name_max:
+                        self._names.popitem(last=False)
+            return (name,)
+
+        return self._single(f"name {stamp[0]} {stamp[1]} {path}", read, kept)[0]
 
     def facts(self, entry: Entry) -> Facts:
         """What names `entry`: its head's folder and start and its name, each read now

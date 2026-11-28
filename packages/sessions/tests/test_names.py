@@ -4,6 +4,7 @@ little of it is read, and what is kept of that read beside the last-turn facts."
 from __future__ import annotations
 
 import os
+import threading
 
 import pytest
 
@@ -329,6 +330,52 @@ def test_only_a_name_is_kept_of_the_turn_read_for_it(roots):
     assert dict(cat._names) == {entry.path: ((listed.size, listed.mtime_ns),
                                              "typed by hand")}
     assert not cat._tails
+
+
+def test_a_name_asked_for_while_it_is_read_waits_for_that_read(roots, monkeypatch):
+    t = transcript(roots)
+    t.user("one", origin="human")
+    t.title("typed by hand")
+    t.write()
+    cat = Catalog(roots)
+    entry = only(cat)
+    reading, go_on, waiting = threading.Event(), threading.Event(), threading.Event()
+    real = catalog_module.read_name
+
+    def held(listed):
+        reading.set()
+        go_on.wait(10)
+        return real(listed)
+
+    class Watched(threading.Event):
+        def wait(self, timeout=None):
+            waiting.set()
+            return super().wait(timeout)
+
+    class Flight(catalog_module._Flight):
+        def __init__(self) -> None:
+            super().__init__()
+            self.done = Watched()
+
+    monkeypatch.setattr(catalog_module, "read_name", held)
+    monkeypatch.setattr(catalog_module, "_Flight", Flight)
+    names = []
+
+    def ask() -> None:
+        names.append(cat.facts(entry).name)
+
+    first = threading.Thread(target=ask)
+    first.start()
+    assert reading.wait(10)
+    second = threading.Thread(target=ask)
+    second.start()
+    assert waiting.wait(10)                      # the second ask waits on the first read
+    go_on.set()
+    first.join(10)
+    second.join(10)
+
+    assert names == ["typed by hand", "typed by hand"]
+    assert cat.name_reads == 1
 
 
 def test_only_the_most_recently_used_names_are_kept(roots):

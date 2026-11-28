@@ -14061,6 +14061,12 @@ sessions	packages/sessions/tests/test_names.py	-	name	test_a_failed_head_read_le
 sessions	packages/sessions/tests/test_names.py	-	name	test_a_typed_name_comes_with_the_folder_and_the_start	test_a_typed_name_comes_with_the_work_dir_and_the_start
 sessions	packages/sessions/tests/test_names.py	-	name	test_an_opencode_session_has_its_folder_and_start_and_no_name	test_an_opencode_session_has_its_work_dir_and_start_and_no_name
 sessions	packages/sessions/tests/test_names.py	rollouts = tmp_path / "codex" / "sessions"	keep	sessions	sessions
+sessions	packages/sessions/tests/test_names.py	go_on.set()	keep	set	set
+sessions	packages/sessions/tests/test_names.py	names.append(cat.facts(entry).name)	keep	draft	draft
+sessions	packages/sessions/tests/test_names.py	names.append(cat.facts(entry).name)	keep	stale	stale
+sessions	packages/sessions/tests/test_names.py	names.append(cat.facts(entry).name)	keep	turn_open	turn_open
+sessions	packages/sessions/tests/test_names.py	reading.set()	keep	set	set
+sessions	packages/sessions/tests/test_names.py	waiting.set()	keep	set	set
 sessions	packages/sessions/tests/test_opencode.py	a.step_finish(input=1, output=2)	keep	input	input
 sessions	packages/sessions/tests/test_opencode.py	a.step_finish(input=1, output=2)	use	input=	input_tokens=
 sessions	packages/sessions/tests/test_opencode.py	a.step_finish(input=11)	keep	input	input
