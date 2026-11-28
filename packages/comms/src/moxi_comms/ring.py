@@ -65,6 +65,7 @@ from pathlib import Path
 
 from . import chat_address as address_mod
 from . import envelope
+from .chat_address import form, hide_session
 from .adapters.claude_shim import end_line, frame_line
 from .attribution import TIER_OPERATOR, TIER_SEND_ONLY, VERIFIED
 from .chat_redaction import UNSCANNED, redaction
@@ -290,8 +291,9 @@ def outcome(doc: dict, seq: int, cls: str, *, session: str | None = None,
         doc["next_ring_at"] = address_mod.stamp(start + gap)
         if (reason and any(w in reason.lower() for w in STALE_WORDS)
                 and address_mod.same_session(doc.get("session"), attempt.get("session"))):
+            first = envelope.one_line(reason.splitlines()[0])
             doc["stale"] = {"at": address_mod.stamp(time.time()),
-                            "reason": envelope.one_line(reason.splitlines()[0])[:200]}
+                            "reason": hide_session(first, attempt.get("session"))[:200]}
     doc["last_at"] = at
     doc["attempt"] = None
     return True
@@ -534,11 +536,11 @@ def run_claude(claude: str, session: str, text: str, *, env=None):
 
 
 def say(reason: str | None, redact: Callable[[str], str] | None) -> str | None:
-    """A refusal's first line as the status row and the log may show it: redacted, or
-    left out when redaction can't run."""
+    """A refusal's first line as the status row and the log may show it: any session id
+    in it replaced by its form, then redacted, or left out when redaction can't run."""
     if not reason:
         return None
-    first = envelope.one_line(reason.splitlines()[0])[:200]
+    first = hide_session(envelope.one_line(reason.splitlines()[0]))[:200]
     if redact is None:
         return "(the reason is left out: secrets can't redact it)"
     try:
@@ -546,11 +548,6 @@ def say(reason: str | None, redact: Callable[[str], str] | None) -> str | None:
     except Exception:  # noqa: BLE001 - no redaction now
         return "(the reason is left out: secrets can't redact it)"
     return None if UNSCANNED in got else got
-
-
-def form(session: str | None) -> str:
-    """The session's form for the log: `session_` or `cse_`, never the id."""
-    return (session or "").partition("_")[0] + "_" if session else "none"
 
 
 def log_attempt(*, seq, at: float | None, by: str, session: str | None, carried: int,
@@ -585,7 +582,8 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
     """Claim, run, and write the outcome, in this thread. `expect` is what the look read
     from the file (the claim checks it still holds); `settle(cls)` settles the digest
     once the outcome or abort is written. A claim that finds the file changed writes
-    nothing and returns `changed`."""
+    nothing and returns `changed`. The reason it returns and stores holds no session id
+    (`chat_address.hide_session`)."""
     got = Attempt(at=now)
     before: dict[str, dict | None] = {}
 
@@ -609,11 +607,12 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
     try:
         done, error = run(claude, session, text, env=env), None
     except OSError as exc:
-        return _aborted(got, before, env, settle, f"the claude command couldn't be "
-                                                   f"started: {exc}")
+        return _aborted(got, before, env, settle, hide_session(
+            f"the claude command couldn't be started: {exc}", session))
     except BaseException as exc:  # noqa: BLE001 - every other end of the run is unknown
         done, error = None, exc
     got.cls, got.reason = classify(done, error)
+    got.reason = hide_session(got.reason, session)
     address_mod.update(lambda old: _outcome(old, got, session), env)
     if settle:
         settle(got.cls)

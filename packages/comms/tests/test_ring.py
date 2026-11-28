@@ -686,3 +686,35 @@ def test_each_attempt_writes_one_row_to_the_connectors_log(connector_log, monkey
     [row] = [line for line in connector_log().splitlines() if "ring attempt" in line]
     assert ("ring attempt 3 at " + address.stamp(T0 + 3600) + " by ring_chat to a "
             "session_ session: 0 carried, 0 counted, from the memory module: accepted") in row
+
+
+def test_a_refusal_that_names_the_session_stores_and_shows_only_its_form(connector_log,
+                                                                         monkeypatch):
+    record()
+    tail = A.partition("_")[2]
+    r = make({"ok": False, "error": f"cloud session cse_{tail} is archived and cannot "
+                                    "accept new messages"})
+    r.link.push(msg(1))
+    once(r)
+    assert doc()["stale"]["reason"] == ("cloud session cse_ is archived and cannot accept "
+                                        "new messages")
+    rows = address.status_rows(ME) + r.ringer.status_rows()
+    assert "cse_ is archived" in rows[0][2] and "cse_ is archived" in rows[1][2]
+    for text in [*(row[2] for row in rows), connector_log()]:
+        assert tail not in text
+
+    record()                                       # startup gives the id again
+    monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
+    monkeypatch.setattr(ring, "redaction", lambda: (redactor, None))
+    got = ring.ring_chat(by="memory", what="x", clock=lambda: T0 + 3600,
+                         run=Runner({"ok": False, "error": f"Session not found: {A}"}))
+    assert got.why == "refused: Session not found: session_"
+    assert tail not in connector_log() and tail not in str(doc()["stale"])
+
+
+def test_hide_session_puts_the_form_in_place_of_every_id():
+    tail = B.partition("_")[2]
+    assert address.hide_session(f"gone: {B}, cse_{tail}; {tail}.", B) == (
+        "gone: session_, cse_; session_.")
+    assert address.hide_session("Session not found", A) == "Session not found"
+    assert address.hide_session(None) is None

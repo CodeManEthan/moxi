@@ -23,13 +23,16 @@ given and clears `stale`; an id for another session also sets `changed_at`. When
 holds another identity's address, the call writes this identity's in its place.
 
 Nothing shows the id: `status_rows` says whether an address is recorded, when, when it
-last changed and whether it is stale, never the id itself.
+last changed and whether it is stale, never the id itself. A text that may hold an id, a
+refusal's reason from the `claude` command, goes through `hide_session` before it is
+stored, shown or logged, which puts the id's form (`session_` or `cse_`) in its place.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -45,6 +48,11 @@ ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale")
 #: The ring state a new file starts with.
 RING_DEFAULTS = {"messages": {}, "floor": 0, "attempt": None, "seq": 0, "fails": 0,
                  "next_ring_at": None, "last_at": None}
+#: A session id in either form as a text may hold it: `session_` or `cse_`, then at
+#: least 8 letters and digits.
+SESSION_ID = re.compile(r"(?<![0-9A-Za-z])(session|cse)_[0-9A-Za-z]{8,}", re.IGNORECASE)
+#: The fewest characters after the first `_` that `hide_session` looks for on their own.
+TAIL_MIN_CHARS = 8
 
 
 def address_path(env=None) -> Path:
@@ -55,6 +63,24 @@ def address_path(env=None) -> Path:
 def stamp(t: float) -> str:
     """A time as the file writes it: UTC to the second."""
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def form(session: str | None) -> str:
+    """A session id's form, for the log and in place of the id: `session_` or `cse_`,
+    never the id."""
+    return (session or "").partition("_")[0] + "_" if session else "none"
+
+
+def hide_session(text: str | None, session: str | None = None) -> str | None:
+    """`text` with each session id in it replaced by its form, and, when `session` is
+    given, each copy of the text after its first `_` replaced by its form too."""
+    if not text:
+        return text
+    out = SESSION_ID.sub(lambda m: form(m.group(0)), text)
+    tail = (session or "").partition("_")[2]
+    if len(tail) >= TAIL_MIN_CHARS:
+        out = out.replace(tail, form(session))
+    return out
 
 
 def same_session(a: str | None, b: str | None) -> bool:
@@ -144,7 +170,8 @@ def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
     text = f"recorded {doc.get('at')}, last changed {doc.get('changed_at')}"
     stale = doc.get("stale")
     if stale:
-        reason = stale.get("reason") if isinstance(stale, dict) else None
+        reason = (hide_session(stale.get("reason"), doc.get("session"))
+                  if isinstance(stale, dict) else None)
         since = stale.get("at") if isinstance(stale, dict) else None
         return [("chat address", "warn",
                  f"{text}; stale since {since}" + (f": {reason}" if reason else "")
@@ -152,6 +179,6 @@ def status_rows(identity: str, env=None) -> list[tuple[str, str, str]]:
     return [("chat address", "ok", text)]
 
 
-__all__ = ["ADDRESS_FIELDS", "FILE", "RING_DEFAULTS", "address_path", "parse", "read",
-           "record_session", "same_session", "stamp", "status_rows", "update",
-           "with_session"]
+__all__ = ["ADDRESS_FIELDS", "FILE", "RING_DEFAULTS", "SESSION_ID", "TAIL_MIN_CHARS",
+           "address_path", "form", "hide_session", "parse", "read", "record_session",
+           "same_session", "stamp", "status_rows", "update", "with_session"]
