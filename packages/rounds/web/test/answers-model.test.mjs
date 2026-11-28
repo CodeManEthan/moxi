@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  goesWords, pick, pickedOf, questionRef, questionsFor, sendAnswersWords, sendDrafts, spanOf, toSend, waitingDraft,
-  wordsOf, write,
+  goesWords, instantOf, pick, pickedOf, questionRef, questionsFor, sendAnswersWords, sendDrafts, spanOf, toSend,
+  waitingDraft, wordsOf, write,
 } from "../src/answers-model.ts";
 import { EACH, sharedTray, Tray } from "../src/tray.ts";
 
@@ -46,6 +46,35 @@ test("a span is read as instants, each bound left out for none, and a bad time i
   assert.deepEqual(spanOf("2026-11-21T10:00:00Z", null), { since: Date.parse("2026-11-21T10:00:00Z"), until: null });
   assert.equal(spanOf("yesterday", null), null);
   assert.equal(spanOf(null, "soon"), null);
+});
+
+test("a time is read as rounds' server reads it: ISO, and UTC when it names no zone", () => {
+  const zone = process.env.TZ;
+  // A zone far from UTC, so a time read as the browser's own would land hours away.
+  process.env.TZ = "America/New_York";
+  try {
+    const at = Date.parse("2026-11-04T10:44:00Z");
+    assert.equal(instantOf("2026-11-04T10:44:00"), at);
+    assert.equal(instantOf("2026-11-04 10:44"), at);
+    assert.equal(instantOf("2026-11-04T10:44:00+00:00"), at);
+    assert.equal(instantOf("2026-11-04T05:44:00-05:00"), at);
+    assert.equal(instantOf("2026-11-04T16:14:00+0530"), at);
+    assert.equal(instantOf("2026-11-04T10:44:00.250Z"), at + 250);
+    assert.equal(instantOf("2026-11-04"), Date.parse("2026-11-04T00:00:00Z"));
+    for (const text of ["yesterday", "Nov 4 2026", "2026-11-31", "2026-11-04T24:00", "2026-11-04T10:44:00+24:00",
+      "2026-11-04Z", " 2026-11-04"]) {
+      assert.ok(Number.isNaN(instantOf(text)), text);
+    }
+    // One span bounds the block as it bounds the name read: a zone-less bound is UTC.
+    const span = spanOf("2026-11-21T10:00:00", "2026-11-21T10:00:00");
+    assert.deepEqual(span, { since: Date.parse("2026-11-21T10:00:00Z"), until: Date.parse("2026-11-21T10:00:00Z") });
+    assert.deepEqual(questionsFor(BOARD, { name: "atlas", question: null, span }).map((one) => one.id), ["Q1"]);
+    const asked = board([{ ...Q1, at: "2026-11-21T10:00:00" }]);
+    assert.deepEqual(questionsFor(asked, { name: "atlas", question: null, span }).map((one) => one.id), ["Q1"]);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
 });
 
 test("a name holds the questions it asked and those of the rounds it leads", () => {

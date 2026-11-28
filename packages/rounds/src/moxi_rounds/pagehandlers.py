@@ -691,12 +691,12 @@ def name(call: Any) -> dict:
         raise lb.BadRequest("name", "missing")
     since = by_name.when(query.get("since"))
     if since is None:
-        raise lb.BadRequest("since", "not a time with its zone")
+        raise lb.BadRequest("since", "not an ISO time")
     until = None
     if query.get("until"):
         until = by_name.when(query["until"])
         if until is None:
-            raise lb.BadRequest("until", "not a time with its zone")
+            raise lb.BadRequest("until", "not an ISO time")
     made = {"name": who, "since": query["since"], "until": query.get("until") or None,
             "state": "up", "detail": None, "rounds": [], "events": [], "older": 0,
             "questions": []}

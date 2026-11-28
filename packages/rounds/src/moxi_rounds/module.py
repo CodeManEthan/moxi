@@ -88,11 +88,11 @@ COMPONENTS = {
                              "doc": "the agent whose questions it holds, as comms "
                                     "qualifies the name; the answers go to it"},
                     "since": {"type": "string",
-                              "doc": "with name, the earliest a question was asked, a "
-                                     "time with its zone"},
+                              "doc": "with name, the earliest a question was asked, an "
+                                     "ISO time, UTC when it names no zone"},
                     "until": {"type": "string",
-                              "doc": "with name, the latest a question was asked, a "
-                                     "time with its zone"},
+                              "doc": "with name, the latest a question was asked, an "
+                                     "ISO time, UTC when it names no zone"},
                     "question": {"type": "string",
                                  "doc": "one question, as <round>/<id>"},
                 }},

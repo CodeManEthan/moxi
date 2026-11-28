@@ -39,8 +39,8 @@ EVENTS_MAX = 500
 
 
 def when(text: Any) -> dt.datetime | None:
-    """`text` as an instant, None when it isn't a time with its zone. A time with no
-    zone is read as UTC, as rounds writes every time in UTC."""
+    """`text` as an instant, None when it isn't an ISO 8601 time. A time with no zone
+    is read as UTC, as rounds writes every time in UTC."""
     if not isinstance(text, str) or not text:
         return None
     try:

@@ -1605,9 +1605,10 @@ is sent.
 ### One agent's rounds
 
 `GET /api/name` answers for one agent's name, as comms qualifies it (`name@scope`, bare
-for a global name), over a span of time, `since` to `until`, each a time with its zone.
-The name is matched exactly against the leads and builders rounds stores, so a name
-recorded in another form doesn't match. A round is the name's when the name is its lead
+for a global name), over a span of time, `since` to `until`, each an ISO 8601 time, read
+as UTC when it names no zone, as rounds writes every time in UTC. The name is matched
+exactly against the leads and builders rounds stores, so a name recorded in another form
+doesn't match. A round is the name's when the name is its lead
 now (its own, else its project's), or the builder of one of its builds that was
 commissioned by the span's end and is open or was acted on in the span. The open rounds
 are read, and those that ended in or after the span, with how and when they ended.
@@ -1640,10 +1641,12 @@ Another module's page places the operator's open questions with
 `place(host, "rounds", "answers", {name, since, until})`, or one question with
 `{question}`, named `<round>/<id>` (`<project>/<id>` for a project's question). Placed
 with a name, the block holds the open questions that name asked, or that a round it
-leads holds, asked from `since` to `until`, each a time with its zone and each left out
-for no bound; with a question, that question while it is open. Each question shows its
-words, the prepared answer's line, its options with the one recommended marked, and a
-box for the operator's own words.
+leads holds, asked from `since` to `until`, each left out for no bound; with a question,
+that question while it is open. The block reads `since` and `until` as `/api/name` does,
+an ISO 8601 time with no zone as UTC, never as the browser's own time, so one span bounds
+the block and the name read alike. Each question shows its words, the prepared answer's
+line, its options with the one recommended marked, and a box for the operator's own
+words.
 
 A pick, or a word typed, goes into this page's tray (`Your answers`) as it is made. A
 document has one tray, shared by this page and every answers block in it, so a pick in

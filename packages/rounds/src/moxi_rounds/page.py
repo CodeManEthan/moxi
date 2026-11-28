@@ -341,8 +341,8 @@ NAMED = {
 }
 
 #: The name read's query: a name as comms qualifies it (`name@scope`, bare for a
-#: global name), and the span, `since` to `until` (left out: to now), each a time with
-#: its zone.
+#: global name), and the span, `since` to `until` (left out: to now), each an ISO time,
+#: read as UTC when it names no zone.
 NAMED_QUERY = {"name": lb.Field("string", max=QUERY_MAX),
                "since": lb.Field("string", max=QUERY_MAX),
                "until": lb.Field("string", required=False, max=QUERY_MAX)}

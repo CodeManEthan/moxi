@@ -11,8 +11,9 @@
   `rounds`, one vertical rail at 720 px and under. The page draws its own round lines with
   the same code.
 - The `answers` block: the operator's open questions of one agent's name in a span
-  (`name`, `since`, `until`), or one `question`, each with its options, the recommended
-  one marked, and own words. Picks and typing go into the page's tray as they are made; a
+  (`name`, `since`, `until`, read as `/api/name` reads them: ISO 8601, UTC when no zone
+  is named), or one `question`, each with its options, the recommended one marked, and own
+  words. Picks and typing go into the page's tray as they are made; a
   document's blocks and the page share one tray, so a change shows in each at once.
   `Send N answers` posts only the block's own drafts, to the name, and shows each
   receipt. Desk only. The page draws its tray's rows with the same code.

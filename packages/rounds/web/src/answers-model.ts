@@ -10,7 +10,7 @@ import { bodyOf, draftOf, postsOf, sendable } from "./tray.ts";
 import type { Draft, Message, Reach, Receipt, Tray } from "./tray.ts";
 
 export const NO_PLACE = "This block names no one: it needs a name, or a question as <round>/<id>.";
-export const BAD_SPAN = "This block's span can't be read: since and until are times with their zone.";
+export const BAD_SPAN = "This block's span can't be read: since and until are ISO times, UTC when they name no zone.";
 export const NONE_OPEN = "No open questions.";
 export const OWN_WORDS = "Or answer in your own words";
 
@@ -23,10 +23,33 @@ export function questionRef(text: string): { holder: string; id: string } | null
   return { holder: text.trim().slice(0, at), id: text.trim().slice(at + 1) };
 }
 
+/** A date, then a time to the hour, minute, second or a fraction, then a zone. */
+const ISO_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2})(?::(\d{2})(?::(\d{2})(?:[.,](\d+))?)?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/;
+
+/** A time as rounds' server reads one, as an instant in ms: an ISO 8601 date, with or
+ * without a time and a zone, and one with no zone is UTC, as rounds writes every time.
+ * NaN for text that isn't one, or names a day or an hour that doesn't exist. */
+export function instantOf(text: string): number {
+  const found = ISO_TIME.exec(text);
+  if (!found) return NaN;
+  const [year, month, day, hour, minute, second] = found.slice(1, 7).map((part) => Number(part ?? 0));
+  const milli = Number((found[7] ?? "").padEnd(3, "0").slice(0, 3));
+  const at = new Date(Date.UTC(year, month - 1, day, hour, minute, second, milli));
+  // Date.UTC rolls a day or an hour past its end into the next; the server refuses it.
+  if (at.getUTCFullYear() !== year || at.getUTCMonth() !== month - 1 || at.getUTCDate() !== day
+      || at.getUTCHours() !== hour || at.getUTCMinutes() !== minute || at.getUTCSeconds() !== second) return NaN;
+  const zone = found[8];
+  if (!zone || zone === "Z") return at.getTime();
+  const offset = Number(zone.slice(1, 3)) * 60 + (zone.length > 3 ? Number(zone.slice(-2)) : 0);
+  if (offset >= 24 * 60) return NaN;
+  return at.getTime() - (zone[0] === "-" ? -1 : 1) * offset * 60_000;
+}
+
 /** The span the block reads within, as instants in ms: `since` to `until`, each left
- * out for no bound; null when either can't be read. */
+ * out for no bound and read as rounds' server reads them (`instantOf`); null when
+ * either can't be read. */
 export function spanOf(since: string | null, until: string | null): { since: number | null; until: number | null } | null {
-  const read = (text: string | null) => (text ? Date.parse(text) : null);
+  const read = (text: string | null) => (text ? instantOf(text) : null);
   const from = read(since);
   const to = read(until);
   if (Number.isNaN(from) || Number.isNaN(to)) return null;
@@ -52,7 +75,7 @@ export function questionsFor(board: Board, placed: Placed): Entry[] {
   const lead = leadOf(board);
   const { since, until } = placed.span;
   return open.filter((one) => {
-    const at = one.at ? Date.parse(one.at) : NaN;
+    const at = one.at ? instantOf(one.at) : NaN;
     if ((since !== null || until !== null) && Number.isNaN(at)) return false;
     if (since !== null && at < since) return false;
     if (until !== null && at > until) return false;

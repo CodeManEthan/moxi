@@ -138,6 +138,18 @@ def test_events_past_the_most_are_counted_not_carried(kit, monkeypatch):
     assert value["events"][-1]["words"] == "lead changed"
 
 
+def test_a_time_with_no_zone_is_read_as_utc(kit):
+    opening.open_round("kestrel/older", description="an older round", by="planner",
+                       lead=LEAD, at="2001-06-01T11:00:00Z")
+    held = named(name=LEAD, since="2001-06-01T11:00:00", until="2001-06-01T11:00:00")
+    # Only the round opened falls on that one instant, read as UTC.
+    assert [one["words"] for one in held["events"]] == ["round opened"]
+    assert named(name=LEAD, since="2001-06-01T11:00:01", until="2001-06-01T12:00:00")["events"] == []
+    # The refusal asks for a time, not for its zone, since a time with none is read.
+    [(status, value)] = run(("/api/name", {"name": LEAD, "since": "yesterday"}))
+    assert status == 400 and "not an ISO time" in str(value), value
+
+
 @pytest.mark.parametrize("query, key", [
     ({"since": LONG_AGO}, "name"), ({"name": "builder-1"}, "since"),
     ({"name": "builder-1", "since": "yesterday"}, "since"),
