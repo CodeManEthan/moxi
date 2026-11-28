@@ -278,8 +278,8 @@ const STYLES = css`
   .pr .r { color: var(--moxi-text-dim); white-space: nowrap; padding-right: 10px; }
   .pr .r .fix { color: var(--moxi-warn); }
   .pr .r .fix + .run { margin-left: 10px; }
-  .pr .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: currentColor;
-             vertical-align: 1px; }
+  .pr .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
+             background: var(--moxi-state-done); vertical-align: 1px; }
   .pr .acts { display: flex; justify-content: flex-end; }
   .tb { padding: 0; border: 0; background: none; color: var(--moxi-text-dim); font: inherit; text-decoration: none; }
   .pr.act .tb, .tb:hover { color: var(--moxi-text); }
