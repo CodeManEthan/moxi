@@ -161,9 +161,9 @@ the same for all its tools.
 ### startup
 
 The connector's own tool, `startup`, gathers a section from each module that gives one
-(notes' last checkpoint, rounds' questions, comms' mail, the launcher's running sessions)
+(notes' last handoff, rounds' questions, comms' mail, the launcher's running sessions)
 and answers a new chat with them. It takes no input, writes nothing, sends nothing and
-marks no mail read. What it reaches is what those modules hold: the newest checkpoint a
+marks no mail read. What it reaches is what those modules hold: the newest handoff a
 chat filed (its time, title, path and up to four of its items), question and decision
 texts agents filed, the names of agents that mailed the chat's identity, and project keys
 and session names.
@@ -177,17 +177,17 @@ same. That framing is a hint to the model, as it is for the read tools; a hostil
 can fake it.
 
 What is new is that this text reaches the chat unasked. With the line in the app's
-memory, every new chat calls `startup` before its first reply, so a checkpoint's items, a
+memory, every new chat calls `startup` before its first reply, so a handoff's items, a
 question text an agent filed, or an agent's name, is in front of the model at every start,
 not only when the chat calls a read tool. What bounds it is that it is short, redacted and
 framed, and that `startup` itself can change nothing. To keep it out of every chat,
 withhold it with `tools.withheld`, or leave out the line in the app's memory.
 
-### wrap_up
+### handoff
 
-notes' `wrap_up` is a tool that writes, and the read tools' rule that a tool writes
-nothing doesn't bind it; the read tools still only read. It files one note, a checkpoint
-of the chat as short lists, into the `chats` folder under the notes root, and does nothing
+notes' `handoff` is a tool that writes, and the read tools' rule that a tool writes
+nothing doesn't bind it; the read tools still only read. It files one note, a handoff
+of the chat as short lists, into the `chat-handoffs` folder under the notes root, and does nothing
 else: it overwrites no file, sends nothing and runs nothing. Every field is redacted with
 the chat sets before it is written, and each but the free-text `notes` is made one line,
 so no field can add a header key or a heading. The input is at most 12,000 characters, so
@@ -196,7 +196,7 @@ a note is at most about 15 KB.
 Its description tells the app to call it on its own, without being asked: after each
 decision or milestone, about every 15 minutes while something has changed, and whenever
 you ask. Its hints say truthfully that it writes, so the app asks before each call unless
-you set `wrap_up` to always allow, which checkpoints filed without you need. The
+you set `handoff` to always allow, which handoffs filed without you need. The
 connector can't tell who asked for a call or why, nor one chat from another: the app
 sends no caller identity, and every field of a call (`trigger`, `title`, `request`) is
 the chat's own word.
@@ -209,70 +209,70 @@ each with what bounds it:
 
 *Writes no one asked for, and what they set off*
 
-- **Checkpoints.** A chat files checkpoints on its own, and with `wrap_up` set to always
+- **Handoffs.** A chat files handoffs on its own, and with `handoff` set to always
   allow no prompt stands before any of them. So a chat steered by hostile text it read can
-  file that text into your notes. Bounds: at most 90 checkpoints an hour across every
+  file that text into your notes. Bounds: at most 90 handoffs an hour across every
   chat, whatever their trigger or title; each note at most about 15 KB, redacted, in the
-  one `chats` folder (made if missing), never overwriting a file. Always allowing
-  `wrap_up` opens only that write; it sends and shares nothing itself.
+  one `chat-handoffs` folder (made if missing), never overwriting a file. Always allowing
+  `handoff` opens only that write; it sends and shares nothing itself.
 - **A loop that fills the bound.** A looping or hostile chat can file the hour's 90
-  itself; then every chat's `wrap_up`, your asks included, is refused while it keeps
-  calling and for up to an hour after its last filed checkpoint. Bounds: what it files is
-  the 90 above, about 1.4 MB an hour; it loses no filed checkpoint; the newest filed one,
+  itself; then every chat's `handoff`, your asks included, is refused while it keeps
+  calling and for up to an hour after its last filed handoff. Bounds: what it files is
+  the 90 above, about 1.4 MB an hour; it loses no filed handoff; the newest filed one,
   which may be the loop's own, still reaches every start within the section's bounds
-  below; and each refusal's text and the call log, which lists every checkpoint with its
+  below; and each refusal's text and the call log, which lists every handoff with its
   trigger, let you see it. The connector can't tell the loop's chat from the others,
   since the app sends no caller identity.
 - **Commit and push.** When the notes root is a git repo, notes' snapshots commit every
-  checkpoint with your other notes (at most one snapshot per `snapshot.interval_minutes`,
+  handoff with your other notes (at most one snapshot per `snapshot.interval_minutes`,
   and at agent sessions' turns and ends), and push it when `snapshot.push` names a
   remote. Once committed, removing the file leaves it in the history; once pushed, it is
   on the remote and in every clone that pulls. Bounds: the text was redacted when filed;
   notes' commit gate judges the file at snapshot time like any note; nothing is pushed
   unless you set a remote.
-- **Call-log rows.** `startup` and `wrap_up` each log a row per call with counts, the
+- **Call-log rows.** `startup` and `handoff` each log a row per call with counts, the
   path and the `trigger`, and no text read or filed, so no chat text crosses that way.
 
 *Text that reaches a later session unasked*
 
-- **The last checkpoint at every start.** The newest checkpoint that checks out reaches
+- **The last handoff at every start.** The newest handoff that checks out reaches
   every later `startup` for up to 7 days, until a newer one is filed. Bounds: its title
   cut to 120 characters, its path line shown only when it fits whole (at most 180
   characters) and the redaction leaves it unchanged, up to 4 items on lines of at most
   200 characters and one count of the rest, all redacted when filed and again on the way
-  out, framed as information, from the newest checkpoint only; `startup` itself changes
-  nothing. A file an agent on the machine writes by hand in the checkpoint form with a
+  out, framed as information, from the newest handoff only; `startup` itself changes
+  nothing. A file an agent on the machine writes by hand in the handoff form with a
   matching digest gets the same reach within the same bounds, and is shown only when its
   path line passes the same check. Such an agent runs as you and can reach the chat in
   other ways already (mail, notes read on request), but not unasked at every start. It
-  can also hide the real checkpoint from the section, which opens at most 20 files,
+  can also hide the real handoff from the section, which opens at most 20 files,
   newest first by name; that costs you the section's lines, nothing more.
 - **The other sections at every start.** Question texts agents wrote (rounds), senders'
   names (comms) and session names (launcher) reach every start. Bounds: at most 6 lines of
   200 characters per section, redacted, local paths cut, no message text.
 - **The catch-up.** A new session that reads its previous session's tail, as the line in
-  the app's memory asks where its tools allow, may put into its catch-up checkpoint text
+  the app's memory asks where its tools allow, may put into its catch-up handoff text
   the previous session read from a tool, so text that steered one session can reach the
-  next session's start through it. Where the newest checkpoint was another chat's, the
-  catch-up restates that chat's items too, and the next start shows a checkpoint that
-  mixes two conversations until either files again. Bounds: those of a checkpoint and of
-  the last-checkpoint section; a catch-up counts toward the hourly 90 like any call.
+  next session's start through it. Where the newest handoff was another chat's, the
+  catch-up restates that chat's items too, and the next start shows a handoff that
+  mixes two conversations until either files again. Bounds: those of a handoff and of
+  the last-handoff section; a catch-up counts toward the hourly 90 like any call.
 - **Agents' chat recall.** In an agent session whose launch turned memory's recall on,
   each prompt's recall reads the Markdown files under the notes root that match the
-  prompt's words, checkpoints among them, under the scopes that read the notes root, and
+  prompt's words, handoffs among them, under the scopes that read the notes root, and
   hands a fork at most 3 files a part, each at most 3 matching lines with one line around
   each, every line cut at 200 characters, framed as recalled notes; the fork's answer
   reaches the agent. Bounds: those, the match on the agent's own words, and the redaction
   done at filing.
-- **Through a push.** A pushed checkpoint reaches the sessions of every machine that pulls
+- **Through a push.** A pushed handoff reaches the sessions of every machine that pulls
   the notes repo, by the same paths, with the same bounds.
 
 Not unasked: `read_note`, `list_notes` and `search_notes` in a chat, and an agent
-searching or reading the notes folder, bring a checkpoint's text only when that session
+searching or reading the notes folder, bring a handoff's text only when that session
 asks for it.
 
-To stop all of this, withhold `wrap_up` with `tools.withheld`, or leave it set to ask;
-to keep checkpoints out of every start, withhold `startup` or leave out the memory line.
+To stop all of this, withhold `handoff` with `tools.withheld`, or leave it set to ask;
+to keep handoffs out of every start, withhold `startup` or leave out the memory line.
 
 ### memory's `recall`
 
@@ -434,8 +434,8 @@ other connectors you added. A chat steered by what it read could:
 - write a link or image address carrying the text into its answer, which the app may
   fetch;
 - call more read tools to gather more;
-- file it into your notes with `wrap_up`, one redacted checkpoint at a time, on its own
-  where `wrap_up` is set to always allow, and from there into every new chat's start
+- file it into your notes with `handoff`, one redacted handoff at a time, on its own
+  where `handoff` is set to always allow, and from there into every new chat's start
   ("What reaches your notes and later chats unasked" above).
 
 The connector sees only its own tools; it can't see or stop a call to another connector in
@@ -468,7 +468,7 @@ control beyond `tools.withheld`. With the read tools installed, the grant that s
 outside every session can mint a code; "The mint gate" above) was accepted for comms'
 tools, and it is accepted for this wider grant too. Such a process already runs as you and
 can read those files itself, so for that path the tools add no reach. The same grant
-files checkpoints into your notes with `wrap_up`. A person who talks
+files handoffs into your notes with `handoff`. A person who talks
 you into reading out a code does gain reach: they can read your notes and transcripts,
 redacted, until the grant lapses 30 days after its last refresh or you revoke it. With
 memory's `recall` installed and on, the grant also starts agents on your machine that
@@ -481,8 +481,8 @@ Every request and every sign-in event goes to `STATE/connector/calls/<UTC date>.
 0600, kept 30 days. A row holds the time, the route, the status, the tool, the grant's id,
 the client's id and the first 64 characters of the user agent. A read tool adds counts
 to its row (hits, rows, redactions, whether the answer was cut), and `read_note` adds the
-note's path, so you can see afterwards which notes a chat opened; `wrap_up` adds the path
-of the checkpoint it filed and its `trigger`, so you can see which the app filed on its
+note's path, so you can see afterwards which notes a chat opened; `handoff` adds the path
+of the handoff it filed and its `trigger`, so you can see which the app filed on its
 own; no row holds the words
 searched for, the text read or a session id. No row holds a token, a code, an
 `Authorization` header, a query string, a request or answer body, or a message body: the

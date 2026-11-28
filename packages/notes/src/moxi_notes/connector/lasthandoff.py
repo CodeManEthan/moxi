@@ -1,16 +1,16 @@
-"""notes' section of the connector's `startup` tool, `last-wrap-up`, titled `Last
-checkpoint`: when the newest checkpoint was filed, what the conversation was about, the
+"""notes' section of the connector's `startup` tool, `last-handoff`, titled `Last
+handoff`: when the newest handoff was filed, what the conversation was about, the
 path `read_note` takes to read it whole, and the first four things it left open or to do.
 
-**Which file.** The section shows a file only when it checks out as `wrap_up`'s own
-(`chats.check`): it lies directly in the chats folder, its header carries `filed_at` and
-`digest`, and the digest of its body matches. Of those, it shows a file only when its path
-line can be shown whole and as it is (`chats.path_line`: the path at most 180 characters,
-and a line the chat redaction leaves unchanged), the same check `wrap_up` runs when it
-names a file. A file that fails either is skipped, and the next older one that passes is
-shown. Of the names in the chats folder that have a checkpoint's form and a time in the
-last 7 days (`LAST_WRAP_UP_DAYS`), at most 20 are opened, newest first by name. With none,
-the read returns None and the section shows nothing.
+**Which file.** The section shows a file only when it checks out as `handoff`'s own
+(`chathandoffs.check`): it lies directly in the chat-handoffs folder, its header carries
+`filed_at` and `digest`, and the digest of its body matches. Of those, it shows a file only
+when its path line can be shown whole and as it is (`chathandoffs.path_line`: the path at
+most 180 characters, and a line the chat redaction leaves unchanged), the same check
+`handoff` runs when it names a file. A file that fails either is skipped, and the next
+older one that passes is shown. Of the names in the chat-handoffs folder that have a
+handoff's form and a time in the last 7 days (`LAST_HANDOFF_DAYS`), at most 20 are opened,
+newest first by name. With none, the read returns None and the section shows nothing.
 
 **Its lines**, at most 6:
 
@@ -32,25 +32,25 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from . import chats, pathrules
+from . import chathandoffs, pathrules
 from .pathrules import RedactionOff, Refused
 
-KIND = "last-wrap-up"
-TITLE = "Last checkpoint"
-#: Days back a checkpoint is shown for.
-LAST_WRAP_UP_DAYS = 7
+KIND = "last-handoff"
+TITLE = "Last handoff"
+#: Days back a handoff is shown for.
+LAST_HANDOFF_DAYS = 7
 #: The most files the read opens, newest first by name.
 OPENED_MAX = 20
 #: The longest title the first line shows, the most items shown, and the longest item line.
 TITLE_CHARS = 120
 ITEMS_SHOWN = 4
 LINE_CHARS = 200
-#: The title shown when a checkpoint's body has none.
+#: The title shown when a handoff's body has none.
 NO_TITLE = "untitled"
 #: An off reading's reasons: fixed text, no data.
 WHY_REDACTION = "secrets can't be checked"
 WHY_ROOT = "the notes folder can't be read"
-WHY_PLACE = "the chats folder is outside the notes folder or kept out of the chat"
+WHY_PLACE = "the chat-handoffs folder is outside the notes folder or kept out of the chat"
 
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
            "Dec")
@@ -77,31 +77,31 @@ def more(open_left: int, follow_ups_left: int) -> str:
     return f" Also {' and '.join(said)}." if said else ""
 
 
-def lines(found: chats.WrapUp, path_line: str) -> tuple[list[str], dict[str, int]]:
-    """The section's lines for the checkpoint `found`, whose path line is `path_line`,
+def lines(found: chathandoffs.Handoff, path_line: str) -> tuple[list[str], dict[str, int]]:
+    """The section's lines for the handoff `found`, whose path line is `path_line`,
     before the redaction on the way out, and its counts."""
-    lists = chats.heading_lists(found.body)
+    lists = chathandoffs.heading_lists(found.body)
     open_items, follow_ups = lists.get("Open", []), lists.get("Follow-ups", [])
     shown = ([f"Open: {item}" for item in open_items]
              + [f"Follow-up: {item}" for item in follow_ups])[:ITEMS_SHOWN]
     open_shown = min(len(open_items), ITEMS_SHOWN)
     follow_ups_shown = len(shown) - open_shown
-    title = cut(chats.title(found.body) or NO_TITLE, TITLE_CHARS)
+    title = cut(chathandoffs.title(found.body) or NO_TITLE, TITLE_CHARS)
     first = (f"Filed {when(found.filed)}: {title}."
              + more(len(open_items) - open_shown, len(follow_ups) - follow_ups_shown))
     out = [first, path_line] + [cut(item, LINE_CHARS) for item in shown]
     return out, {"open": len(open_items), "follow_ups": len(follow_ups)}
 
 
-def newest(where: chats.Place, now: datetime) -> tuple[chats.WrapUp, str] | None:
-    """The newest checkpoint of the last `LAST_WRAP_UP_DAYS` days that checks out and
+def newest(where: chathandoffs.Place, now: datetime) -> tuple[chathandoffs.Handoff, str] | None:
+    """The newest handoff of the last `LAST_HANDOFF_DAYS` days that checks out and
     whose path line shows whole and as it is, of at most `OPENED_MAX` opened, with that
     line. Raises `RedactionOff`."""
-    got = chats.recent(where, now, back=timedelta(days=LAST_WRAP_UP_DAYS),
+    got = chathandoffs.recent(where, now, back=timedelta(days=LAST_HANDOFF_DAYS),
                        at_most=OPENED_MAX)
     while got:
-        found = chats.newest(got)
-        line = chats.path_line(found.rel)
+        found = chathandoffs.newest(got)
+        line = chathandoffs.path_line(found.rel)
         if line is not None:
             return found, line
         got = [w for w in got if w is not found]
@@ -110,13 +110,13 @@ def newest(where: chats.Place, now: datetime) -> tuple[chats.WrapUp, str] | None
 
 def read(reading: Any, check_redaction, *, now: datetime | None = None):
     """The section's reading, built with the connector's `Reading` (`reading`):
-    `check_redaction()` answers None when every chat set runs. None when no checkpoint
+    `check_redaction()` answers None when every chat set runs. None when no handoff
     checks out."""
     if check_redaction() is not None:
         return reading(state="off", why=WHY_REDACTION)
     try:
         root_dir = pathrules.notes_root()
-        where = chats.place(root_dir)
+        where = chathandoffs.place(root_dir)
         picked = newest(where, now or datetime.now(UTC))
         if picked is None:
             return None
@@ -131,5 +131,5 @@ def read(reading: Any, check_redaction, *, now: datetime | None = None):
     return reading(lines=kept, counts=counts, unscanned=len(shown) - len(kept))
 
 
-__all__ = ["ITEMS_SHOWN", "KIND", "LAST_WRAP_UP_DAYS", "LINE_CHARS", "OPENED_MAX",
+__all__ = ["ITEMS_SHOWN", "KIND", "LAST_HANDOFF_DAYS", "LINE_CHARS", "OPENED_MAX",
            "TITLE", "TITLE_CHARS", "cut", "lines", "more", "newest", "read", "when"]

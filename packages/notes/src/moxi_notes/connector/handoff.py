@@ -1,9 +1,9 @@
-"""`wrap_up`: a Claude app files a checkpoint of a chat into the user's notes, on its own
+"""`handoff`: a Claude app files a handoff of a chat into the user's notes, on its own
 at each decision or milestone and at intervals, and whenever the user asks.
 
-A checkpoint is cumulative: lists of short items restating everything decided, done and
+A handoff is cumulative: lists of short items restating everything decided, done and
 still open in the conversation so far, and the follow-ups, never a transcript, so the
-newest one alone is complete. It becomes one note in the `chats` folder under notes' base
+newest one alone is complete. It becomes one note in the `chat-handoffs` folder under notes' base
 folder, named for the time the call began and its title. Unlike the read tools, this tool
 writes, so its hints say it isn't read-only and a Claude app asks before calling it unless
 the user set it to always allow.
@@ -21,23 +21,23 @@ the user set it to always allow.
   would read them otherwise. `trigger` and `request` go in the header, outside the
   digest, so the digest covers the conversation's state only.
 * **A path the start can show.** The name's slug is cut, or left out, so the path passes
-  `chats.path_line`: at most 180 characters and a path line the redaction leaves as it
+  `chathandoffs.path_line`: at most 180 characters and a path line the redaction leaves as it
   is. When even the name with no slug fails, the call is refused `long-path`.
 * **No name is taken twice.** The note is written whole to a hidden temporary file, then
   put in place with `os.link`, which fails on a taken name on every OS, and the next
   suffix is tried; where the file system makes no links, it is renamed to a name found
   free (`_put`). One lock holds the same-as-newest check, the cap, the name choice and
   the write.
-* **Same as the newest.** A call whose digest equals that of the newest checkpoint filed
+* **Same as the newest.** A call whose digest equals that of the newest handoff filed
   in the last hour answers that file's path with `already_filed`, writes nothing and
   isn't counted.
-* **One cap.** When the chats folder holds `WRAP_UPS_PER_HOUR` checkpoints filed in the
+* **One cap.** When the chat-handoffs folder holds `HANDOFFS_PER_HOUR` handoffs filed in the
   last hour, whatever their trigger and title, a call is refused `too-many`, with the time
   the bound frees. Nothing a call says of itself changes that. Both this and the
-  same-as-newest check count only files that check out (`chats.check`), so a file merely
-  named like a checkpoint neither blocks a filing nor stands in for one.
+  same-as-newest check count only files that check out (`chathandoffs.check`), so a file merely
+  named like a handoff neither blocks a filing nor stands in for one.
 * **A deadline.** The file is put in place only before 15 seconds from the call's start
-  (`WRAP_UP_WRITE_S`), 5 seconds before the provider's `Limit` ends the call; past it,
+  (`HANDOFF_WRITE_S`), 5 seconds before the provider's `Limit` ends the call; past it,
   nothing is written and the answer is `too-late`.
 """
 
@@ -54,14 +54,14 @@ from typing import Any
 
 from .. import frontmatter as _fm
 from .. import settings as _settings
-from . import chats, pathrules
+from . import chathandoffs, pathrules
 from .pathrules import RedactionOff, Refused
 
-NAME = "wrap_up"
+NAME = "handoff"
 #: The four lists, in the note's order, with each one's heading.
 LISTS = (("decided", "Decided"), ("done", "Done"), ("open", "Open"),
          ("follow_ups", "Follow-ups"))
-#: Why a checkpoint is filed; `request` goes only with `asked`.
+#: Why a handoff is filed; `request` goes only with `asked`.
 TRIGGERS = ("asked", "milestone", "interval", "catch-up")
 ASKED = "asked"
 #: The input's bounds.
@@ -80,28 +80,28 @@ SLUG_EMPTY = "chat"
 #: The longest suffix a taken name gets (`-90`), which the cap keeps to 3 characters.
 SUFFIX_CHARS = 3
 #: Seconds from the call's start after which nothing is put in place.
-WRAP_UP_WRITE_S = 15.0
-#: Checkpoints the last hour may hold before a call is refused `too-many`.
-WRAP_UPS_PER_HOUR = 90
+HANDOFF_WRITE_S = 15.0
+#: Handoffs the last hour may hold before a call is refused `too-many`.
+HANDOFFS_PER_HOUR = 90
 #: The most files the same-as-newest check and the cap open, newest first by name.
-RECENT_OPENED_MAX = 2 * WRAP_UPS_PER_HOUR
+RECENT_OPENED_MAX = 2 * HANDOFFS_PER_HOUR
 #: The header's `filed_by` when the call came through no named sign-in.
 FILED_BY_DEFAULT = "connector"
 
 DESCRIPTION = (
-    "File a checkpoint of this conversation into the user's notes. Call it on your own, "
+    "File a handoff of this conversation into the user's notes. Call it on your own, "
     "without being asked: after each decision or milestone, about every 15 minutes while "
     "the conversation goes on and something has changed, and whenever the user asks for a "
-    "wrap-up or a summary. Each call restates everything so far, not only what changed: "
+    "handoff or a summary. Each call restates everything so far, not only what changed: "
     "all that was decided and done, what is still open, and the follow-ups, so the newest "
-    "checkpoint alone is complete. If this session continues a conversation an earlier "
-    "session began, start from its last checkpoint (startup shows it; read_note reads it "
+    "handoff alone is complete. If this session continues a conversation an earlier "
+    "session began, start from its last handoff (startup shows it; read_note reads it "
     "whole). Give short items, not a transcript; as the conversation grows, merge older "
     "items to stay within the bounds. Set trigger to why you are filing, and put the "
     "user's own words in request only when they asked, their first 300 characters if "
     "longer. If a call is refused as too soon, nothing is lost: the next one, after the "
     "time the refusal gives, restates everything.")
-TITLE = "File a checkpoint"
+TITLE = "File a handoff"
 ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
                "openWorldHint": False}
 
@@ -110,25 +110,25 @@ TEXTS = {
               "follow_ups."),
     "redaction-off": ("Secrets can't be checked right now, so nothing was filed. moxi "
                       "doctor connector says why."),
-    "unscanned": ("Secrets couldn't check part of the checkpoint in time, so nothing was "
+    "unscanned": ("Secrets couldn't check part of the handoff in time, so nothing was "
                   "filed. Try again in a moment."),
     "no-root": ("The notes folder isn't there, so nothing was filed. moxi doctor "
                 "connector says why."),
-    "too-many": (f"Not filed: {WRAP_UPS_PER_HOUR} checkpoints were filed in the last "
-                 f"hour, the most wrap_up files in an hour, so a chat may be filing in a "
+    "too-many": (f"Not filed: {HANDOFFS_PER_HOUR} handoffs were filed in the last "
+                 f"hour, the most handoff files in an hour, so a chat may be filing in a "
                  f"loop; the call log lists each with its trigger. The next can be filed "
-                 f"at {{at}} UTC. Nothing is lost by waiting: the next checkpoint restates "
+                 f"at {{at}} UTC. Nothing is lost by waiting: the next handoff restates "
                  f"everything."),
-    "long-path": ("Not filed: under the notes folder's prefix setting, a checkpoint's path "
+    "long-path": ("Not filed: under the notes folder's prefix setting, a handoff's path "
                   "would be too long for the start of a chat to show it whole, or would "
                   "be changed by the redaction. Set a shorter, plain prefix in notes' "
                   "settings."),
-    "too-late": ("Filing the checkpoint took too long, so nothing was filed. Calling again "
+    "too-late": ("Filing the handoff took too long, so nothing was filed. Calling again "
                  "files it once."),
-    "write-failed": "The checkpoint couldn't be written: {why}. Nothing was filed.",
+    "write-failed": "The handoff couldn't be written: {why}. Nothing was filed.",
 }
 #: What a call ended by the provider's `Limit` answers, refused `timeout`.
-TIMEOUT = ("Filing the checkpoint took too long. It was most likely not filed; calling "
+TIMEOUT = ("Filing the handoff took too long. It was most likely not filed; calling "
            "again files it once.")
 
 _LINE_BREAKS = re.compile(r"\r\n|[\r\n\u2028\u2029\x85\x0b\x0c]")
@@ -151,7 +151,7 @@ def input_schema() -> dict:
     """The tool's input schema."""
     return {"type": "object", "properties": {
         "trigger": {"type": "string", "enum": list(TRIGGERS),
-                    "description": "why this checkpoint is filed: the user asked; a "
+                    "description": "why this handoff is filed: the user asked; a "
                                    "decision or milestone; the interval; a new session's "
                                    "catch-up"},
         "request": _string(REQUEST_CHARS, minimum=0,
@@ -230,7 +230,7 @@ def read_input(args: Mapping[str, Any]) -> dict:
         | {k for k, _ in LISTS}
     extra = sorted(set(args) - known)
     if extra:
-        raise BadInput(f"{extra[0]} isn't an input of wrap_up.")
+        raise BadInput(f"{extra[0]} isn't an input of handoff.")
     trigger = args.get("trigger")
     if trigger not in TRIGGERS:
         raise BadInput(f"trigger is one of {', '.join(TRIGGERS)}.")
@@ -334,28 +334,28 @@ def slug(title: str, *, room: int = SLUG_CHARS) -> str:
     return out
 
 
-def _shows(where: chats.Place, name: str) -> bool:
-    """Whether the checkpoint named `name` in the chats folder passes rule 2 and shows
-    whole and as it is at a chat's start (`chats.path_line`). Raises `RedactionOff`."""
+def _shows(where: chathandoffs.Place, name: str) -> bool:
+    """Whether the handoff named `name` in the chat-handoffs folder passes rule 2 and shows
+    whole and as it is at a chat's start (`chathandoffs.path_line`). Raises `RedactionOff`."""
     parts = tuple(p for p in where.rel.split("/") if p) + (name,)
-    return not pathrules.blocked(parts) and chats.path_line("/".join(parts)) is not None
+    return not pathrules.blocked(parts) and chathandoffs.path_line("/".join(parts)) is not None
 
 
-def stem(where: chats.Place, filed: datetime, title: str) -> str | None:
-    """The name a checkpoint filed at `filed` with `title` takes, before `.md` and any
+def stem(where: chathandoffs.Place, filed: datetime, title: str) -> str | None:
+    """The name a handoff filed at `filed` with `title` takes, before `.md` and any
     suffix: the time in UTC and the title's slug, cut to leave room for a suffix of
-    `SUFFIX_CHARS` characters within `chats.CHAT_PATH_CHARS`, or left out when no room is
+    `SUFFIX_CHARS` characters within `chathandoffs.HANDOFF_PATH_CHARS`, or left out when no room is
     left or the redaction would change the path line with it in. None when even the name
     with no slug fails, so nothing can be filed. Raises `RedactionOff`."""
     at = f"{filed:%Y-%m-%d-%H%M}Z"
     base = len(where.rel) + 1 if where.rel else 0
     fixed = base + len(at) + SUFFIX_CHARS + len(".md")
-    room = chats.CHAT_PATH_CHARS - fixed - 1             # the slug's `-`
+    room = chathandoffs.HANDOFF_PATH_CHARS - fixed - 1             # the slug's `-`
     if room > 0:
         part = slug(title, room=room)
         if part and _shows(where, f"{at}-{part}.md"):
             return f"{at}-{part}"
-    if fixed <= chats.CHAT_PATH_CHARS and _shows(where, f"{at}.md"):
+    if fixed <= chathandoffs.HANDOFF_PATH_CHARS and _shows(where, f"{at}.md"):
         return at
     return None
 
@@ -363,8 +363,8 @@ def stem(where: chats.Place, filed: datetime, title: str) -> str | None:
 def body(red: dict, unknown: list[str]) -> str:
     """The note's body, everything after the header: the title, the unknown-project
     line, each list that has items, then the notes. It holds nothing of why or when the
-    checkpoint was filed, so one state gives one digest."""
-    lines = ["", f"# {red['title']}", "", "Checkpoint filed from a Claude app chat."]
+    handoff was filed, so one state gives one digest."""
+    lines = ["", f"# {red['title']}", "", "Handoff filed from a Claude app chat."]
     if unknown:
         lines.append(f"Not a project Moxi knows yet: {', '.join(unknown)}.")
     for key, heading in LISTS:
@@ -394,9 +394,9 @@ def header(red: dict, *, type_name: str, filed: datetime, by: str, digest: str) 
     lines += [f"project: {_fm.render(projects[0] if projects else '')}",
               f"projects: {_fm.render(projects)}",
               f"description: {_fm.render(red['title'])}",
-              "tags: [wrap-up]",
+              "tags: [handoff]",
               f"updated: {filed:%Y-%m-%d}",
-              f"filed_at: {filed.strftime(chats.FILED_AT_FORMAT)}",
+              f"filed_at: {filed.strftime(chathandoffs.FILED_AT_FORMAT)}",
               f"filed_by: {_fm.render(one_line(by))}",
               f"trigger: {_fm.render(red['trigger'])}"]
     if red["request"]:
@@ -435,11 +435,11 @@ class _NoName(Exception):
     pass
 
 
-def _put(where: chats.Place, stem: str, text: str, deadline: float) -> str:
+def _put(where: chathandoffs.Place, stem: str, text: str, deadline: float) -> str:
     """Put `text` in place under the first free name `<stem>.md`, `<stem>-2.md` and on
     whose path the start can show (`_shows`), never over a taken one: the file's name.
     Raises `_TooLate` past `deadline` (on `time.monotonic`'s clock), `_NoName` once a
-    name's path passes `chats.CHAT_PATH_CHARS`, and `OSError` when the folder can't be
+    name's path passes `chathandoffs.HANDOFF_PATH_CHARS`, and `OSError` when the folder can't be
     written.
 
     The note is written whole to a hidden temporary name (`moxi.files.atomic_write`),
@@ -450,7 +450,7 @@ def _put(where: chats.Place, stem: str, text: str, deadline: float) -> str:
     lock keeps the connector's own calls apart."""
     from moxi import files
 
-    tmp = os.path.join(where.path, f".wrap-up-{_random.token_hex(8)}.tmp")
+    tmp = os.path.join(where.path, f".handoff-{_random.token_hex(8)}.tmp")
     files.atomic_write(tmp, text)
     base = len(where.rel) + 1 if where.rel else 0
     links = True
@@ -462,7 +462,7 @@ def _put(where: chats.Place, stem: str, text: str, deadline: float) -> str:
             n += 1
             if time.monotonic() >= deadline:
                 raise _TooLate
-            if base + len(name) > chats.CHAT_PATH_CHARS:
+            if base + len(name) > chathandoffs.HANDOFF_PATH_CHARS:
                 raise _NoName
             if n > 2 and not _shows(where, name):
                 continue
@@ -489,17 +489,17 @@ def _put(where: chats.Place, stem: str, text: str, deadline: float) -> str:
 
 
 def frees_at(filed: list[datetime]) -> datetime:
-    """When the hour that holds the checkpoints filed at `filed` (at least
-    `WRAP_UPS_PER_HOUR` of them) next has room for one more, rounded up to the minute."""
+    """When the hour that holds the handoffs filed at `filed` (at least
+    `HANDOFFS_PER_HOUR` of them) next has room for one more, rounded up to the minute."""
     ordered = sorted(filed)
-    at = ordered[len(ordered) - WRAP_UPS_PER_HOUR] + timedelta(hours=1)
+    at = ordered[len(ordered) - HANDOFFS_PER_HOUR] + timedelta(hours=1)
     if at.second or at.microsecond:
         at = at.replace(second=0, microsecond=0) + timedelta(minutes=1)
     return at
 
 
-class WrapUps:
-    """`wrap_up`'s work for one connector process. `result` builds a result (the
+class Handoffs:
+    """`handoff`'s work for one connector process. `result` builds a result (the
     connector's `Result`); `check_redaction()` answers None when every chat set runs."""
 
     def __init__(self, *, result: Callable, check_redaction: Callable[[], str | None]):
@@ -510,13 +510,13 @@ class WrapUps:
     def refused(self, code: str, text: str | None = None):
         return self.result.refused(code, text if text is not None else TEXTS[code])
 
-    def wrap_up(self, args: Mapping[str, Any], fields: dict, started: float, *,
+    def handoff(self, args: Mapping[str, Any], fields: dict, started: float, *,
                 by: str | None = None) -> Any:
-        """File the checkpoint `args` describes. `started` is the call's start on
+        """File the handoff `args` describes. `started` is the call's start on
         `time.monotonic`'s clock; `by` the sign-in's label."""
         filed = (datetime.now(UTC) - timedelta(seconds=time.monotonic() - started)
                  ).replace(microsecond=0)
-        deadline = started + WRAP_UP_WRITE_S
+        deadline = started + HANDOFF_WRITE_S
         try:
             got = read_input(args)
         except BadInput as exc:
@@ -529,7 +529,7 @@ class WrapUps:
         try:
             red, spans = redact_input(got)
             root_dir = pathrules.notes_root()
-            where = chats.place(root_dir)
+            where = chathandoffs.place(root_dir)
             name_stem = stem(where, filed, red["title"])
         except BadInput as exc:
             return self.refused("bad-input", exc.text)
@@ -542,15 +542,15 @@ class WrapUps:
             if exc.code == "no-root":
                 return self.refused("no-root")
             return self.refused("write-failed", TEXTS["write-failed"].format(
-                why="the chats folder is outside the notes folder or kept out of the chat"))
+                why="the chat-handoffs folder is outside the notes folder or kept out of the chat"))
         fields["redactions"] = spans
         if name_stem is None:
             return self.refused("long-path")
         unknown = unknown_projects(red["projects"])
         text_body = body(red, unknown)
-        digest = chats.digest(text_body)
+        digest = chathandoffs.digest(text_body)
         try:
-            type_name = _settings.read().settings["wrap_up.type"]
+            type_name = _settings.read().settings["handoff.type"]
         except Exception as exc:  # noqa: BLE001 - a config that can't be read
             return self.refused("write-failed", TEXTS["write-failed"].format(
                 why=f"notes' config can't be read ({type(exc).__name__})"))
@@ -569,7 +569,7 @@ class WrapUps:
         finally:
             self.lock.release()
 
-    def _file(self, where: chats.Place, name_stem: str, text: str, digest: str,
+    def _file(self, where: chathandoffs.Place, name_stem: str, text: str, digest: str,
               deadline: float, counts: dict, spans: int, fields: dict):
         """Under the lock: the same-as-newest check, the cap, the name and the write."""
         try:
@@ -577,15 +577,15 @@ class WrapUps:
         except OSError as exc:
             reason = exc.strerror or type(exc).__name__
             return self.refused("write-failed", TEXTS["write-failed"].format(
-                why=f"the chats folder can't be made ({reason})"))
+                why=f"the chat-handoffs folder can't be made ({reason})"))
         now = datetime.now(UTC)
-        filed_lately = chats.recent(where, now, back=timedelta(hours=1),
+        filed_lately = chathandoffs.recent(where, now, back=timedelta(hours=1),
                                     at_most=RECENT_OPENED_MAX)
-        newest = chats.newest(filed_lately)
+        newest = chathandoffs.newest(filed_lately)
         if newest is not None and newest.fields.get("digest") == digest:
             fields.update(note=newest.rel, already_filed=True)
             return self._answer(newest.rel, counts, spans, already_filed=True)
-        if len(filed_lately) >= WRAP_UPS_PER_HOUR:
+        if len(filed_lately) >= HANDOFFS_PER_HOUR:
             at = frees_at([w.filed for w in filed_lately])
             return self.refused("too-many", TEXTS["too-many"].format(at=f"{at:%H:%M}"))
         try:
@@ -607,7 +607,7 @@ class WrapUps:
                          else f"{counts[key]} follow-up{'' if counts[key] == 1 else 's'}"
                          for key, heading in LISTS)
         if already_filed:
-            text = (f"Already filed to your notes as {rel}, the newest checkpoint, which "
+            text = (f"Already filed to your notes as {rel}, the newest handoff, which "
                     f"holds this same state, so nothing new was written: {said}.")
         else:
             text = f"Filed to your notes as {rel}: {said}."
@@ -616,6 +616,6 @@ class WrapUps:
 
 
 __all__ = ["ANNOTATIONS", "DESCRIPTION", "LISTS", "NAME", "OUTPUT", "TEXTS", "TIMEOUT",
-           "TITLE", "TRIGGERS", "WRAP_UPS_PER_HOUR", "WRAP_UP_WRITE_S", "WrapUps", "body",
+           "TITLE", "TRIGGERS", "HANDOFFS_PER_HOUR", "HANDOFF_WRITE_S", "Handoffs", "body",
            "frees_at", "header", "input_schema", "one_line", "read_input", "redact_input",
            "slug", "stem", "unknown_projects"]

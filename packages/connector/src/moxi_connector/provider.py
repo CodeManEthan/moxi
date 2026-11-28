@@ -60,7 +60,7 @@ dropped and counted in `unscanned`. The connector's scrub runs after, as for eve
 answer. A line is one line of at most 200 characters, and a reading at most 6 lines: the
 connector cuts a longer line to 200 characters and drops lines past the sixth.
 
-`SECTION_KINDS` is the order `startup` shows kinds in: `last-wrap-up` first, since a new
+`SECTION_KINDS` is the order `startup` shows kinds in: `last-handoff` first, since a new
 session acts on its time and it is never dropped for length, then what waits on the user,
 the most urgent first; a kind not in it comes after them, and two providers of one kind both show, in module-name order.
 A kind more than one module may give keeps one shape, written here, so a module that
@@ -142,9 +142,9 @@ BUSY = "Another read is running; try again in a moment."
 #: What a call answers, refused `timeout`, when it runs past its time.
 TIMEOUT = "The read took longer than 20 seconds and nothing came back; try a smaller one."
 
-#: The order `startup` shows section kinds in: the last checkpoint first, since a new
+#: The order `startup` shows section kinds in: the last handoff first, since a new
 #: session acts on its time, then what waits on the user, the most urgent first.
-SECTION_KINDS = ("last-wrap-up", "questions", "mail", "work", "usage")
+SECTION_KINDS = ("last-handoff", "questions", "mail", "work", "usage")
 #: A section kind's form and longest length, a title's and an off reading's why's.
 KIND_PATTERN = r"[a-z][a-z0-9-]*"
 KIND_MAX_CHARS = 32

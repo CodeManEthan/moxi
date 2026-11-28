@@ -27,9 +27,9 @@ The rules, first answer wins (each answer's `rule` is the name in brackets):
    resolver inside it. An anchor strictly under home, outside the notes root and outside
    every `exclude` folder gives the base joined with the anchor's parts below home. Home
    itself is not strictly under home, so a session started there gets None. [reserved]
-   An answer under topics, inbox or chats is refused, None, so a code project never
+   An answer under topics, inbox or chat-handoffs is refused, None, so a code project never
    claims a topic's or a one-off's folder, or files its sessions' notes among the
-   wrap-ups the Claude apps file. Only this computed answer is refused: an override, a
+   handoffs the Claude apps file. Only this computed answer is refused: an override, a
    project's own folder or a path inside the notes root (rules 1, 2 and 4) may still
    name one of these folders.
 6. [none] Otherwise None.
@@ -149,7 +149,7 @@ def _absolute(path) -> str:
 
 def computed(anchor: str, places) -> tuple[object, str]:
     """Rule 5 for `anchor`: `(Path, "computed")`, or `(None, "reserved")` for an answer
-    under topics, inbox or chats, or `(None, "none")`."""
+    under topics, inbox or chat-handoffs, or `(None, "none")`."""
     from pathlib import Path
 
     rel = below(anchor, str(Path.home()))
@@ -159,7 +159,7 @@ def computed(anchor: str, places) -> tuple[object, str]:
         return None, "none"
     answer = places.base.joinpath(*rel)
     if any(under(answer, reserved) for reserved in (places.topics, places.inbox,
-                                                    places.chats)):
+                                                    places.chat_handoffs)):
         return None, "reserved"
     return answer, "computed"
 

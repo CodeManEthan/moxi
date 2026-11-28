@@ -1,25 +1,25 @@
-"""The `chats` folder and what makes a file in it a checkpoint: the pieces `wrap_up` files
-with and the `last-wrap-up` section reads with.
+"""The `chat-handoffs` folder and what makes a file in it a handoff: the pieces `handoff`
+files with and the `last-handoff` section reads with.
 
-The folder is `chats` under notes' base folder (`moxi_notes.settings.CHATS`), beside
-`topics` and `inbox`; the resolver reserves it, so no session's computed notes folder
-lands there. A checkpoint's name is `<YYYY-MM-DD>-<HHMM>Z-<slug>.md`, the time in UTC, or
-`<YYYY-MM-DD>-<HHMM>Z.md` with no slug, with `-2`, `-3` and on for a name already taken
-(`NAME`).
+The folder is `chat-handoffs` under notes' base folder
+(`moxi_notes.settings.CHAT_HANDOFFS`), beside `topics` and `inbox`; the resolver reserves
+it, so no session's computed notes folder lands there. A handoff's name is
+`<YYYY-MM-DD>-<HHMM>Z-<slug>.md`, the time in UTC, or `<YYYY-MM-DD>-<HHMM>Z.md` with no
+slug, with `-2`, `-3` and on for a name already taken (`NAME`).
 
 A name is only where a read starts: anything can write a file of that name. A file
-**checks out** as a checkpoint (`check`) when its header carries `filed_at` (UTC ISO
+**checks out** as a handoff (`check`) when its header carries `filed_at` (UTC ISO
 8601) and `digest`, and the digest computed again from its body matches. The digest
 (`digest`) is the sha256 of everything after the header's closing `---` line, as UTF-8,
 each line ending read as `\\n`, cut to its first 16 hex characters. The body holds no
-time and nothing of why the checkpoint was filed, so one state gives one digest, and an
+time and nothing of why the handoff was filed, so one state gives one digest, and an
 edit to the body changes it.
 
-A checkpoint's **path line** (`path_line`), `read_note path: <path>.`, is what the
-section shows to lead a new chat to the file. A file is shown only when that line can be
-shown whole and as it is: the path relative to the notes root is at most
-`CHAT_PATH_CHARS` characters and the chat redaction leaves the line unchanged. `wrap_up`
-names every checkpoint so that it passes the same check.
+A handoff's **path line** (`path_line`), `read_note path: <path>.`, is what the section
+shows to lead a new chat to the file. A file is shown only when that line can be shown
+whole and as it is: the path relative to the notes root is at most `HANDOFF_PATH_CHARS`
+characters and the chat redaction leaves the line unchanged. `handoff` names every handoff
+so that it passes the same check.
 
 Every file opened here is judged by the read tools' path rules (`pathrules`): the notes
 root only, no dot part, no secret path, a plain file of one link, read through the
@@ -39,13 +39,13 @@ from .. import settings as _settings
 from . import pathrules
 from .pathrules import Refused
 
-#: A checkpoint's file name: the date, the hour and minute in UTC, and the slug, if any.
+#: A handoff's file name: the date, the hour and minute in UTC, and the slug, if any.
 NAME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})Z(?:-[a-z0-9-]{1,60})?\.md$")
-#: The largest file opened as a checkpoint; `wrap_up`'s bounds keep one near 15 KB.
-WRAP_UP_CAP_BYTES = 64 << 10
+#: The largest file opened as a handoff; `handoff`'s bounds keep one near 15 KB.
+HANDOFF_CAP_BYTES = 64 << 10
 #: The longest path, relative to the notes root, the section shows.
-CHAT_PATH_CHARS = 180
-#: The line that shows a checkpoint's path.
+HANDOFF_PATH_CHARS = 180
+#: The line that shows a handoff's path.
 PATH_LINE = "read_note path: {path}."
 #: How a header's `filed_at` is written.
 FILED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -54,7 +54,7 @@ DIGEST_CHARS = 16
 
 
 def name_time(name: str) -> datetime | None:
-    """The UTC minute a checkpoint's file name begins with, or None when `name` doesn't have
+    """The UTC minute a handoff's file name begins with, or None when `name` doesn't have
     the form."""
     found = NAME.match(name)
     if found is None:
@@ -76,28 +76,28 @@ def filed_at(value: object) -> datetime | None:
 
 
 def digest(body: str) -> str:
-    """The digest of a checkpoint's body: sha256 over UTF-8 with line endings read as `\\n`,
+    """The digest of a handoff's body: sha256 over UTF-8 with line endings read as `\\n`,
     its first 16 hex characters."""
     text = body.replace("\r\n", "\n").replace("\r", "\n")
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:DIGEST_CHARS]
 
 
 def path_line(rel: str) -> str | None:
-    """The path line for the checkpoint at `rel` (relative to the notes root, `/` between
+    """The path line for the handoff at `rel` (relative to the notes root, `/` between
     parts), or None when it can't be shown whole and as it is: `rel` is longer than
-    `CHAT_PATH_CHARS`, or the chat redaction would change the line. Raises
+    `HANDOFF_PATH_CHARS`, or the chat redaction would change the line. Raises
     `RedactionOff`."""
-    if len(rel) > CHAT_PATH_CHARS:
+    if len(rel) > HANDOFF_PATH_CHARS:
         return None
     text = PATH_LINE.format(path=rel)
     return text if pathrules.chat_redact(text) == text else None
 
 
 @dataclass(frozen=True)
-class WrapUp:
+class Handoff:
     """A file that checks out: `rel`, its path relative to the notes root; `filed`, its
     header's `filed_at`; `fields`, its header; `body`, the text after the header;
-    `changed_ns`, when the file last changed, which orders checkpoints filed in the same
+    `changed_ns`, when the file last changed, which orders handoffs filed in the same
     second."""
 
     rel: str
@@ -107,8 +107,8 @@ class WrapUp:
     changed_ns: int = 0
 
 
-def check(rel: str, text: str) -> WrapUp | None:
-    """`text`, the file at `rel`, as a checkpoint, or None when it doesn't check out."""
+def check(rel: str, text: str) -> Handoff | None:
+    """`text`, the file at `rel`, as a handoff, or None when it doesn't check out."""
     header = _fm.parse(text)
     if not header.present or not header.ok:
         return None
@@ -119,12 +119,12 @@ def check(rel: str, text: str) -> WrapUp | None:
     body = "".join(text.splitlines(keepends=True)[header.end:])
     if digest(body) != stated:
         return None
-    return WrapUp(rel, filed, dict(header.fields), body)
+    return Handoff(rel, filed, dict(header.fields), body)
 
 
 @dataclass(frozen=True)
 class Place:
-    """The chats folder: `root_dir`, the resolved notes root; `rel`, the folder relative
+    """The chat-handoffs folder: `root_dir`, the resolved notes root; `rel`, the folder relative
     to it with `/` between parts; `path`, where it resolves."""
 
     root_dir: str
@@ -133,25 +133,25 @@ class Place:
 
 
 def place(root_dir: str) -> Place:
-    """The chats folder under the resolved notes root `root_dir`, whether or not it
+    """The chat-handoffs folder under the resolved notes root `root_dir`, whether or not it
     exists. `Refused` (`write-failed`'s cases: `outside-root` or `blocked`) when it
     resolves outside the root or a part of it is one the read tools keep out of the chat.
     Raises `RedactionOff`."""
-    chats = os.path.realpath(_settings.read().chats)
-    if not chats.startswith(root_dir.rstrip(os.sep) + os.sep):
+    handoffs_dir = os.path.realpath(_settings.read().chat_handoffs)
+    if not handoffs_dir.startswith(root_dir.rstrip(os.sep) + os.sep):
         raise Refused("outside-root")
-    parts = tuple(p for p in os.path.relpath(chats, root_dir).split(os.sep)
+    parts = tuple(p for p in os.path.relpath(handoffs_dir, root_dir).split(os.sep)
                   if p and p != ".")
     if pathrules.blocked(parts):
         raise Refused("blocked")
-    return Place(root_dir, "/".join(parts), chats)
+    return Place(root_dir, "/".join(parts), handoffs_dir)
 
 
-def candidates(chats_path: str, *, since: datetime, until: datetime) -> list[str]:
-    """The names in the chats folder that have a checkpoint's form and whose time is from
+def candidates(chat_handoffs_path: str, *, since: datetime, until: datetime) -> list[str]:
+    """The names in the chat-handoffs folder that have a handoff's form and whose time is from
     `since` to `until`, newest first by name. A folder that can't be listed has none."""
     try:
-        with os.scandir(chats_path) as found:
+        with os.scandir(chat_handoffs_path) as found:
             names = [item.name for item in found]
     except OSError:
         return []
@@ -163,15 +163,15 @@ def candidates(chats_path: str, *, since: datetime, until: datetime) -> list[str
     return sorted(kept, reverse=True)
 
 
-def open_checked(where: Place, name: str) -> WrapUp | None:
-    """The checkpoint `name` in the chats folder, judged and read by the read tools' path
+def open_checked(where: Place, name: str) -> Handoff | None:
+    """The handoff `name` in the chat-handoffs folder, judged and read by the read tools' path
     rules, or None when a rule refuses it or it doesn't check out. Raises
     `RedactionOff`."""
     rel = f"{where.rel}/{name}" if where.rel else name
     try:
-        judged = pathrules.judge_file(where.root_dir, rel, cap_bytes=WRAP_UP_CAP_BYTES)
+        judged = pathrules.judge_file(where.root_dir, rel, cap_bytes=HANDOFF_CAP_BYTES)
         data = pathrules.read_judged(judged.resolved, judged.st,
-                                     cap_bytes=WRAP_UP_CAP_BYTES)
+                                     cap_bytes=HANDOFF_CAP_BYTES)
     except Refused:
         return None
     got = check(judged.rel, pathrules.decode(data))
@@ -179,8 +179,8 @@ def open_checked(where: Place, name: str) -> WrapUp | None:
 
 
 def recent(where: Place, now: datetime, *, back: timedelta, at_most: int
-           ) -> list[WrapUp]:
-    """The checkpoints filed from `back` before `now` to a minute after it: of the names of
+           ) -> list[Handoff]:
+    """The handoffs filed from `back` before `now` to a minute after it: of the names of
     that form and time, at most `at_most` opened, newest first by name, and those that
     check out with a `filed_at` in the window kept. Raises `RedactionOff`."""
     since, until = now - back, now + timedelta(minutes=1)
@@ -193,14 +193,14 @@ def recent(where: Place, now: datetime, *, back: timedelta, at_most: int
     return out
 
 
-def newest(found: list[WrapUp]) -> WrapUp | None:
+def newest(found: list[Handoff]) -> Handoff | None:
     """The newest of `found` by `filed_at`, then by when the file last changed, or None
     when `found` is empty."""
     return max(found, key=lambda w: (w.filed, w.changed_ns, w.rel), default=None)
 
 
 def heading_lists(body: str) -> dict[str, list[str]]:
-    """The `- ` items of each `## ` list of a checkpoint's body, by heading, without their
+    """The `- ` items of each `## ` list of a handoff's body, by heading, without their
     `- `, up to the `Notes` heading, which is always last and is free text. A heading seen
     twice keeps its first list."""
     lists: dict[str, list[str]] = {}
@@ -217,20 +217,20 @@ def heading_lists(body: str) -> dict[str, list[str]]:
 
 
 def heading_items(body: str) -> dict[str, int]:
-    """How many `- ` items each `## ` list of a checkpoint's body holds, by heading
+    """How many `- ` items each `## ` list of a handoff's body holds, by heading
     (`heading_lists`)."""
     return {heading: len(items) for heading, items in heading_lists(body).items()}
 
 
 def title(body: str) -> str:
-    """The text of a checkpoint body's first `# ` heading, or empty when it has none."""
+    """The text of a handoff body's first `# ` heading, or empty when it has none."""
     for line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if line.startswith("# "):
             return line[2:].strip()
     return ""
 
 
-__all__ = ["CHAT_PATH_CHARS", "DIGEST_CHARS", "FILED_AT_FORMAT", "NAME", "PATH_LINE",
-           "Place", "WRAP_UP_CAP_BYTES", "WrapUp", "candidates", "check", "digest",
+__all__ = ["HANDOFF_PATH_CHARS", "DIGEST_CHARS", "FILED_AT_FORMAT", "NAME", "PATH_LINE",
+           "Place", "HANDOFF_CAP_BYTES", "Handoff", "candidates", "check", "digest",
            "filed_at", "heading_items", "heading_lists", "name_time", "newest", "open_checked",
            "path_line", "place", "recent", "title"]
