@@ -11,8 +11,9 @@ a `SKILL.md` file, by name: its `name` (the folder's name), its `path` (the fold
 What isn't laid out that way gives nothing and never breaks the read: a home folder
 nothing places, a `skills/.system` that is absent, empty, unreadable or a file, an entry
 that is a file, a folder without `SKILL.md` (or with a `SKILL.md` that is no file), and a
-dotted name. A `SKILL.md` whose frontmatter can't be read (none, not YAML, not UTF-8) or
-has no text `description` still lists its skill, with no description. Reads only.
+dotted name. A `SKILL.md` whose frontmatter can't be read (none, not YAML, not UTF-8, nested too
+deep for the YAML reader, or anything else that fails its read) or has no text
+`description` still lists its skill, with no description. Reads only.
 """
 
 from __future__ import annotations
@@ -78,7 +79,7 @@ def _description(md: Path) -> str | None:
 
     try:
         fields, _ = convert.read(md)
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001 - a description that can't be read is None, never an error
         return None
     found = fields.get("description")
     return found if isinstance(found, str) else None

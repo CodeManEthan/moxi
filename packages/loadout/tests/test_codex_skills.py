@@ -99,8 +99,9 @@ def test_an_entry_laid_out_differently_is_left_out_and_the_rest_still_read():
     b"---\nname: atlas\n---\n",
     b"---\nname: atlas\ndescription: [a, list]\n---\n",
     b"---\nname: atlas\ndescription: \xff\xfe\n---\n",
+    b"---\nname: atlas\ndescription: " + b"[" * 5000 + b"]" * 5000 + b"\n---\n",
 ], ids=["none", "unclosed", "not-yaml", "not-a-mapping", "no-description",
-        "not-text", "not-utf8"])
+        "not-text", "not-utf8", "nested-too-deep"])
 def test_a_skill_whose_description_cant_be_read_is_listed_without_one(data):
     atlas = codex_skill("atlas", data=data)
     assert found() == [{"name": "atlas", "path": os.fspath(atlas), "description": None}]
