@@ -812,16 +812,17 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
 
 
 def _codex_start_size(values, defaults, root, text, avail, env) -> int:
-    from .compose.common import identity_block
+    from .compose.common import identity_block, launch_lines, seat_text
 
     posture = values.get("posture") or defaults.get("posture") or ""
     identity = values.get("identity") if avail("comms") else None
     block = identity_block(
-        session_id="00000000-0000-0000-0000-000000000000", cwd=str(root or os.getcwd()),
-        posture=str(posture), project_key=_project_key_of(values), identity=identity,
-        scope=values.get("scope") if identity else None,
+        cwd=str(root or os.getcwd()), project_key=_project_key_of(values),
+        identity=identity, scope=values.get("scope") if identity else None,
         handoff_dir=Layout(MODULE).data_dir(env) / "handoffs", agent_role=None)
-    return len(block) + 2 + len(text.strip())
+    launch = launch_lines(session_id="00000000-0000-0000-0000-000000000000",
+                          posture=str(posture))
+    return len(seat_text(block, text, launch))
 
 
 # -- writing a preset -----------------------------------------------------------------
