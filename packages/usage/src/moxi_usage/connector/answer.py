@@ -791,7 +791,7 @@ def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None) -> str 
     readable (today's line says why)."""
     if off == REDACTION_OFF:
         return ("Today's dearest sessions aren't named: secrets can't be checked right "
-                "now. moxi doctor connector says why.")
+                "now. moxi doctor secrets says why.")
     if off == READ_FAILED:
         return f"Today's dearest sessions couldn't be read; {_DOCTOR}."
     if not rows:

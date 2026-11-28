@@ -772,12 +772,12 @@ digits and underscores, else `other`), session ids, and the redacted session nam
 folders above. No reason text, exception, full path or model id from usage's records goes
 out, and the connector's own scrub still runs over the answer. The redaction is opened for
 each call: when secrets can't redact, the session rows are left out (`sessions_off` is
-`redaction-off`, and the text says so) and the rest of the answer still goes out. The
-`connector` extra brings usage's `secrets` extra, which installs secrets with its
-`personal-data` set for this. When usage's config can't be read, the tool refuses and
-says to run `moxi doctor usage`. `moxi connector status` shows usage's two rows,
-`limits` (each harness's newest reading) and `index` (the last pass); neither writes a
-file. The connector's `docs/security.md` covers the door itself.
+`redaction-off`, and the text says so and that `moxi doctor secrets` says why) and the
+rest of the answer still goes out. The `connector` extra brings usage's `secrets` extra,
+which installs secrets with its `personal-data` set for this. When usage's config can't be
+read, the tool refuses and says to run `moxi doctor usage`. `moxi connector status` shows
+usage's two rows, `limits` (each harness's newest reading) and `index` (the last pass);
+neither writes a file. The connector's `docs/security.md` covers the door itself.
 
 ## Stores and the doctor
 

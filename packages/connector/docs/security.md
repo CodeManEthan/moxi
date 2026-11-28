@@ -219,9 +219,9 @@ secret showing.
 The tools fail closed. When secrets can't run, or one of the sets can't, every tool of
 that module that redacts refuses and returns no text, and `moxi doctor connector` says
 why. `refresh_usage` still answers, with its session rows left out (`sessions_off` is
-`redaction-off`) and before any session is read. A text secrets reports it couldn't scan
-is never returned: `read_note` refuses, a transcript row shows a placeholder, and a search
-drops the hit.
+`redaction-off`) and before any session is read; its text names `moxi doctor secrets`,
+whose rows say why. A text secrets reports it couldn't scan is never returned: `read_note`
+refuses, a transcript row shows a placeholder, and a search drops the hit.
 
 The strings that go out unredacted are those of a fixed vocabulary or format (session
 ids, harness names, kinds, times, counts, flags) and note paths. A path has to come back

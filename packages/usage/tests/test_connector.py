@@ -1300,7 +1300,7 @@ def test_with_no_redaction_the_sessions_are_left_out_and_the_rest_goes_out(env,
     assert fields["sessions"] == 0
     assert result.text.splitlines()[-1] == (
         "Today's dearest sessions aren't named: secrets can't be checked right now. moxi "
-        "doctor connector says why.")
+        "doctor secrets says why.")
 
 
 def secrets_api(chat_redact):
