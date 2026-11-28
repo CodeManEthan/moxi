@@ -8,7 +8,10 @@
 // At the desk, while some module's install choice is unanswered, one line under the top
 // line on every page says how many and links to the Settings page's first module holding
 // one (`review-model.ts`); it is read at the start, when the modules change, when the
-// browser signs in again, and on the Settings page's `REVIEW_EVENT`.
+// browser signs in again, and on the Settings page's `REVIEW_EVENT`. While the read that
+// goes with a panel drawn anew (at the start, at sign-in, and when the modules change the
+// panel) is out, the panel is drawn out of sight (`moxi-held`) and shows with the line in
+// the same frame, so the line's arrival or absence never moves a panel once it is seen.
 
 import type { ComponentInfo } from "./client.ts";
 import type { Gate } from "./hold-model.ts";
@@ -248,13 +251,16 @@ export function boot(deps: ShellDeps): void {
   };
 
   /** The install choices' line, from a fresh review; an older read's answer is dropped. On
-   * the phone, which has no Settings page, it never shows. */
-  const showReview = async (): Promise<void> => {
+   * the phone, which has no Settings page, it never shows. With `hold` the panel is kept
+   * out of sight until a review answers, and shows with the line in the same frame. */
+  const showReview = async ({ hold = false } = {}): Promise<void> => {
     if (choices === null || deps.gateway) return;
     reviews += 1;
     const mine = reviews;
+    if (hold) panel.classList.add("moxi-held");
     const line = reviewLine(await deps.review());
     if (mine !== reviews) return;
+    panel.classList.remove("moxi-held");
     if (line === null) {
       choices.hidden = true;
       choices.replaceChildren();
@@ -396,8 +402,9 @@ export function boot(deps: ShellDeps): void {
   deps.setNavigator(go);
   deps.onModules(() => {
     renderBand();
-    gate.refresh(signature() !== shown, redraw);
-    void showReview();
+    const fresh = signature() !== shown;
+    gate.refresh(fresh, redraw);
+    void showReview({ hold: fresh && !gate.held });
   });
   addEventListener(REVIEW_EVENT, () => { void showReview(); });
   deps.onState(showStatus);
@@ -415,13 +422,13 @@ export function boot(deps: ShellDeps): void {
     reads.hidden = !deps.gateway || !signedIn;
     if (signedIn) {
       gate.refresh(true, redraw);
-      void showReview();
+      void showReview({ hold: !gate.held });
     }
   });
   // The phone's every page says, first under the top line, that it only reads there.
   reads.hidden = !deps.gateway;
   name(topName(deps.gateway, where(location.pathname), deps.modules()));
   renderBand();
+  void showReview({ hold: true });
   void renderPanel();
-  void showReview();
 }

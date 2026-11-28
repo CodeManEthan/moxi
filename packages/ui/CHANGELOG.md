@@ -15,7 +15,8 @@
   has an unanswered install choice, `N install choices to review`, linking to the Settings
   page's first module holding one, from the new `GET /api/settings/review`. It counts again
   after an answer or a save on the Settings page, when the modules change and when the
-  browser signs in again, and goes when none is left.
+  browser signs in again, and goes when none is left. A page opened or drawn anew shows
+  once that count is in, so the line's arrival never moves it.
 - The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on
   to the shell, its page servers and the `moxi` commands they run, so inside a test run
   the core's agent test answers there as it does in the test: a save that turns a timer

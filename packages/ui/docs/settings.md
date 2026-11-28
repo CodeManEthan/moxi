@@ -59,8 +59,11 @@ shows for the same change; `Go back` writes nothing.
 While any module has an unanswered choice, the shell shows one line under the top line on
 every page at the desk, `N install choices to review`, linking to the Settings page's first
 module holding one. It counts again after an answer or a save on the page, when the modules
-change and when the browser signs in again, and goes when none is left. A key set in the
-config file by hand counts as answered, so it never shows a suggestion and isn't counted.
+change and when the browser signs in again, and goes when none is left. When a page is
+opened, or drawn again at sign-in or because the modules changed, the page shows once that
+count is in, with the line or without it, so the line's arrival never moves the page. A
+key set in the config file by hand counts as answered, so it never shows a suggestion and
+isn't counted.
 
 ## A module's table
 

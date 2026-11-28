@@ -14,8 +14,8 @@ the pairing code a phone redeems, a stale phone, Phone access read-only, and no 
 section left in the modules view; the small install; each width and theme, with no heading
 and colour only on Save and on a change that can hurt; `<moxi-ui-form>` in submit mode
 with catalog rows; and a module's install choices, first in its pane, answered there (an
-answer that can hurt asked first, as Save asks), with the shell's line counting those left,
-the launcher's three startup screens among them."""
+answer that can hurt asked first, as Save asks), with the shell's line counting those left
+and never moving Home as it comes, the launcher's three startup screens among them."""
 
 from __future__ import annotations
 
@@ -1603,6 +1603,45 @@ def asked_paged_site(tmp_path_factory):
     """A site holding the fixture that asks install questions and carries page fields, so
     its `loud` question sets a key whose turning on can hurt."""
     return fixture_kit.install(tmp_path_factory.mktemp("asked-paged-site"), fields=True, questions=True)
+
+
+# Notes each place the panel's top is seen at, frame by frame, from the document's start:
+# a top is noted only while the panel shows and holds something.
+_PANEL_TOPS = """
+window.panelTops = [];
+const look = () => {
+  const panel = document.getElementById("moxi-panel");
+  if (panel !== null && panel.childElementCount > 0 && getComputedStyle(panel).visibility === "visible") {
+    const top = panel.getBoundingClientRect().top;
+    if (!window.panelTops.includes(top)) window.panelTops.push(top);
+  }
+  requestAnimationFrame(look);
+};
+requestAnimationFrame(look);
+"""
+
+
+@pytest.mark.parametrize("left", [True, False], ids=["choices-left", "none-left"])
+def test_home_never_moves_when_the_install_choices_line_comes_or_stays_away(
+        ui_shells, ui_contexts, asked_site, left):
+    shell = ui_shells(site=[asked_site])
+    _answer_all_but_the_fixtures(shell, "fixture" if left else "")
+    page = ui_contexts(shell).pages[0]
+    page.add_init_script(_PANEL_TOPS)
+    page.goto("/m/ui/")
+    line = page.locator("#moxi-review")
+    expect(page.locator("#moxi-panel")).to_be_visible()
+    if left:
+        expect(line).to_have_text("3 install choices to review")
+    else:
+        expect(line).to_be_hidden()
+    expect(page.locator("#moxi-panel > moxi-ui-page")).to_be_attached()
+    # Seen at one place only, from its first frame: the line was in its place before it.
+    tops = page.evaluate("window.panelTops")
+    assert len(tops) == 1, tops
+    # With nothing to review no gap is kept: the panel starts where the top line ends.
+    if not left:
+        assert tops[0] == page.evaluate("document.querySelector('.moxi-top').getBoundingClientRect().bottom")
 
 
 def test_an_answer_that_can_hurt_asks_as_save_does_and_go_back_writes_nothing(
