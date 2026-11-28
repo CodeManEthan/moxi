@@ -13,8 +13,8 @@
   smaller rise left at the end makes no climb. Plan readings come in whole percents, so a
   smaller step is mostly rounding. Each climb sums the harness's requests between its two
   readings.
-* **low** and **high** are the lowest and highest output a point any one climb ran at,
-  and their `cost` the lowest and highest dollars a point. They need two
+* **low** and **high** are the climbs that ran at the lowest and the highest output a
+  point, each that one climb's output and dollars a point together. They need two
   climbs; with one or none they are None, and the reason says how many there were. The
   typical rate always comes with how many climbs there were, so no reader gets the one
   rate without knowing whether a range stands beside it.
@@ -387,20 +387,17 @@ def _per_point(spent: Spent, points: float) -> Rate:
 
 
 def _range(climbs: Sequence[Climb]) -> tuple[Rate, Rate, str | None]:
-    """The lowest and highest rate a point the climbs ran at, each measure on its own,
-    and why there are none: fewer than two climbs."""
+    """The rates a point of the climbs that ran at the lowest and the highest output a
+    point, each one climb's output and cost (the first such climb on a tie), and why
+    there are none: fewer than two climbs."""
     if len(climbs) < 2:
         count = len(climbs)
         return (Rate(), Rate(),
                 f"{count} climb{'' if count == 1 else 's'} of {CLIMB_POINTS:g} points or "
                 "more in this window; a range needs 2")
     rates = [_per_point(climb.spent, climb.points) for climb in climbs]
-    outputs = [rate.output for rate in rates]
-    costs = [rate.cost for rate in rates if rate.cost is not None]
-    complete = all(rate.complete for rate in rates)
-    return (Rate(output=min(outputs), cost=min(costs) if costs else None, complete=complete),
-            Rate(output=max(outputs), cost=max(costs) if costs else None, complete=complete),
-            None)
+    return (min(rates, key=lambda rate: rate.output),
+            max(rates, key=lambda rate: rate.output), None)
 
 
 def _buys(rate: Rate, left: float) -> Rate:

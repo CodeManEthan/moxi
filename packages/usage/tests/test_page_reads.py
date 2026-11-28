@@ -466,8 +466,35 @@ def test_an_unpriced_sum_makes_its_rate_incomplete(climbing):
     assert body["climbs"][1]["complete"] is False
     assert body["climbs"][1]["cost"] == pytest.approx(67.5)
     assert body["spent"]["complete"] is False and body["typical"]["complete"] is False
-    assert body["low"]["complete"] is False and body["high"]["complete"] is False
-    assert body["buys"]["high"]["complete"] is False
+    # high is the unpriced climb; low is another, whose sum is whole
+    assert body["high"]["complete"] is False and body["buys"]["high"]["complete"] is False
+    assert body["low"]["complete"] is True and body["buys"]["low"]["complete"] is True
+
+
+def test_low_and_high_are_each_one_climbs_output_and_cost(clock, monkeypatch):
+    """The climb with the least output a point is dearer a point than the one with the
+    most: each of low and high keeps its own climb's cost, not the other's."""
+    monkeypatch.setattr(models, "table", lambda *a, **k: table())
+    put(five(1, 100 * MINUTE), five(5, 60 * MINUTE), five(10, 10 * MINUTE))
+    conn = store.open_index()
+    try:
+        for name, ago, output, model in (("dear", 80, 2_000_000, "m-a"),
+                                         ("cheap", 30, 4_000_000, "m-b")):
+            source(conn, f"/c/{name}.jsonl",
+                   [request(name, NOW - ago * MINUTE, harness="codex", model=model,
+                            input_tokens=0, output=output)],
+                   lane="codex", harness="codex", session_id=name, cwd="/w/app")
+    finally:
+        conn.close()
+    body = get("/api/per-percent", **CODEX)
+    assert [(c["points"], c["output"]) for c in body["climbs"]] == [(4.0, 2_000_000),
+                                                                    (5.0, 4_000_000)]
+    # 500,000 a point at $15 a million, and 800,000 a point at $5 a million
+    assert body["low"] == {"output": pytest.approx(500_000), "cost": pytest.approx(7.5),
+                           "complete": True}
+    assert body["high"] == {"output": pytest.approx(800_000), "cost": pytest.approx(4.0),
+                            "complete": True}
+    assert body["buys"]["low"]["cost"] == pytest.approx(90 * 7.5)
 
 
 def test_a_per_model_cap_has_no_spend(clock, monkeypatch):

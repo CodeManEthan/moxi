@@ -52,12 +52,13 @@ Spend against a window (`moxi_usage.spend`):
 * Under interface 5, `per_percent(harness, limit_id, minutes, *, now=None, env=None)`:
   what a point of one window cost on this machine, as `PerPercent`: the window so far
   over its newest percent (`typical`), the climbs (from a reading to the next at least 3
-  points higher, with what the requests between them spent), the lowest and highest
-  rate a point they ran at (`low`, `high`, which need two climbs), and what the points
-  left buy at each, in output tokens and dollars. Spend is summed only against the
-  harness's main limit, and with an index to read; elsewhere every figure is None and the
-  reasons say why. The plan's percent counts the whole account and the index this
-  machine alone, and the answer says so. None where `readings` answers None.
+  points higher, with what the requests between them spent), the climbs that ran at
+  the lowest and the highest output a point, each with its own cost a point (`low`,
+  `high`, which need two climbs), and what the points left buy at each, in output tokens
+  and dollars. Spend is summed only against the harness's main limit, and with an index
+  to read; elsewhere every figure is None and the reasons say why. The plan's percent
+  counts the whole account and the index this machine alone, and the answer says so.
+  None where `readings` answers None.
 * Under interface 5, `periods(harness, limit_id, minutes, *, count=13, now=None,
   env=None)`: the last `count` (1 to 53) periods of one window, the current first, cut at
   its start and stepped back by its duration, as `Periods`: each harness's cost, output

@@ -599,10 +599,11 @@ _RATE = lb.Out("table", items={"output": _MAYBE_FLOAT, "cost": _MAYBE_FLOAT,
 #: reading, null when spend is not summed against this window (a limit that is not the
 #: harness's main one) or there is no index; `typical` is that over the newest percent,
 #: with `typical_reason` when it is null. A climb runs from a reading to the next at least
-#: 3 points higher; `low` and `high` are the lowest and highest rate a point the climbs
-#: ran at, null with `range_reason` under two climbs, and `climb_count` how many there
-#: were. `buys` is what the points `left` buy at each rate. `note` says what the figures
-#: measure. Times are ISO 8601 UTC but `now`.
+#: 3 points higher; `low` and `high` are the rates a point of the climbs that ran at the
+#: lowest and the highest output a point, each one climb's output and cost, null with
+#: `range_reason` under two climbs, and `climb_count` how many there were. `buys` is
+#: what the points `left` buy at each rate. `note` says what the figures measure. Times
+#: are ISO 8601 UTC but `now`.
 PER_PERCENT = {
     "now": _FLOAT,
     "harness": _TEXT,
