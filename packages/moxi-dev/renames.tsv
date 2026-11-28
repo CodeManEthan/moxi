@@ -7610,3 +7610,7 @@ turns	packages/turns/src/moxi_turns/codex_window.py	self._stop.set()	keep	set	se
 launcher	packages/launcher/src/moxi_launcher/cli.py	declare.add_argument("name", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/declare_guard.py	__all__ = ["CALLS", "DEADLINE_MS", "FLAG", "GUARD_ID", "MATCH", "NAME", "REFUSAL",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/store.py	`actor` is who declared (a comms name, else the OS user), `actor_request_id` the	keep	actor	actor
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": after})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": shim.session_id})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": later})	keep	_client	_client
