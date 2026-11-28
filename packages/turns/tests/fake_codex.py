@@ -45,15 +45,23 @@ LIMITS = {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 12,
           "accountId": "acct-fake", "planType": "pro"}
 
 
-def install(bin_dir: Path) -> Path:
-    """Write an executable `codex` into `folder` that runs this stub."""
+def install(bin_dir: Path, name: str = "codex") -> Path:
+    """Write a program `name` into `bin_dir` that runs this stub, and return its path: an
+    executable script whose first line names this interpreter, or on Windows a `.cmd`
+    file that runs this interpreter on a script beside it."""
     bin_dir.mkdir(parents=True, exist_ok=True)
-    path = bin_dir / "codex"
-    path.write_text(f"#!{sys.executable}\n"
-                    "import sys\n"
-                    f"sys.path.insert(0, {str(HERE)!r})\n"
-                    "import fake_codex\n"
-                    "sys.exit(fake_codex.main(sys.argv[1:]))\n")
+    body = ("import sys\n"
+            f"sys.path.insert(0, {str(HERE)!r})\n"
+            "import fake_codex\n"
+            "sys.exit(fake_codex.main(sys.argv[1:]))\n")
+    if sys.platform == "win32":
+        script = bin_dir / f"{name}.py"
+        script.write_text(body)
+        path = bin_dir / f"{name}.cmd"
+        path.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
+        return path
+    path = bin_dir / name
+    path.write_text(f"#!{sys.executable}\n" + body)
     path.chmod(0o755)
     return path
 

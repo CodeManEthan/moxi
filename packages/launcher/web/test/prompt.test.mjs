@@ -824,6 +824,9 @@ test("a row that started ends the launch, says where and when, and empties the b
     const done = followed(flight, status(launch(state, { slot: "3" })), clock);
     assert.deepEqual([back(done), following(done), done.started, texts(done)], [true, false, true, ["Started in slot 3 · 20:42"]]);
   }
+  const made = followed(flight, ok({ state: "up", detail: null, launches: [launch("started", { slot: "3" })],
+                                     refused: null, slot_made: true }), clock);
+  assert.deepEqual(texts(made), ["Started in slot 3 · 20:42 · made slot 3: no slot was free"]);
   assert.equal(startedWords(launch("started", { target: "headless", slot: null }), clock), "Started headless · 20:42");
   assert.equal(startedWords(launch("started", { created_at: "" }), clock), "Started in slot 2");
 });
