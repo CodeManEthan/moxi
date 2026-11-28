@@ -309,6 +309,7 @@ asks for it.
 To stop all of this, withhold `wrap_up` with `tools.withheld`, or leave it set to ask;
 to keep checkpoints out of every start, withhold `startup` or leave out the memory line;
 to stop rings, set comms' `ring_chat` to false.
+
 ### memory's `recall`
 
 memory's `connector` extra also serves `recall`, a chat's subconscious, which is not a

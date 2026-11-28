@@ -64,10 +64,10 @@ def test_no_mail_names_the_identity_and_counts_zero():
 
 
 def test_waiting_mail_is_counted_with_the_oldest_age_and_the_senders():
-    got = read(fake_link([msg(7, "fleet-lead", 14 * 60), msg(9, "ports-lead", 30),
-                          msg(11, "fleet-lead", 5)]))
+    got = read(fake_link([msg(7, "planner", 14 * 60), msg(9, "reviewer", 30),
+                          msg(11, "planner", 5)]))
     assert got.lines == (f"You are {ME} in comms. 3 messages wait, the oldest 14 minutes "
-                         "old, from fleet-lead and ports-lead.",)
+                         "old, from planner and reviewer.",)
     assert got.counts == {"waiting": 3}
 
 
@@ -113,10 +113,10 @@ def test_an_unbound_link_says_comms_is_unreachable_with_no_count():
 
 def test_every_line_goes_through_the_redaction():
     def redact():
-        return (lambda text: text.replace("ports-lead", "[REDACTED:name]")), None
+        return (lambda text: text.replace("reviewer", "[REDACTED:name]")), None
 
-    got = read(fake_link([msg(1, "ports-lead", 60)]), redact=redact)
-    assert "ports-lead" not in got.lines[0] and "[REDACTED:name]" in got.lines[0]
+    got = read(fake_link([msg(1, "reviewer", 60)]), redact=redact)
+    assert "reviewer" not in got.lines[0] and "[REDACTED:name]" in got.lines[0]
 
 
 def test_redaction_that_cant_run_turns_the_section_off():

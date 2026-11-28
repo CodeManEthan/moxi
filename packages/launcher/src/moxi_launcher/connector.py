@@ -15,8 +15,8 @@ The section reads `api.running()`, the live launches only, and gives:
 
 1. how many sessions run now, in how many projects (`8 sessions run now in 2 projects.`);
 2. one line per project with sessions, most sessions first, up to `GROUPS` of them, each
-   naming up to `NAMES` sessions by comms identity, else by launch name (`moxi:
-   fleet-lead, ports-lead, usage-lead, connector-lead and 2 more.`). Launches with no
+   naming up to `NAMES` sessions by comms identity, else by launch name (`webshop:
+   planner, builder, reviewer, tester and 2 more.`). Launches with no
    project key are listed under `no project`;
 3. when more projects run, one line saying how many more.
 

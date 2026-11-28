@@ -1116,8 +1116,8 @@ launch log and the process table, and shows:
 ```text
 Agent sessions running
 8 sessions run now in 2 projects.
-moxi: fleet-lead, ports-lead, usage-lead, connector-lead and 2 more.
-web: tidy-up and review.
+webshop: planner, builder, reviewer, tester and 2 more.
+docs: tidy-up and proofread.
 ```
 
 Each session is named by its comms identity, else by its launch name. Projects with the

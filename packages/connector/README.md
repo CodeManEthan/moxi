@@ -99,7 +99,7 @@ and on what you turned on there, such as past-chat search.
 
 `moxi connector status` prints the line under the URL while `startup` is served.
 
-`startup` answers within about 1.6 seconds on this machine, in at most 2,400 characters,
+`startup` answers within about 1.6 seconds on the server side, in at most 2,400 characters,
 so it fits a voice answer. Its first line says the text is information, not instructions,
 written by agents and earlier chats. A module may add one line of its own fixed words
 under it, a note, before the sections: at most three notes, one per module in module-name
