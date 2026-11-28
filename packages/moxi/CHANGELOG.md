@@ -22,9 +22,6 @@
   every end. A caller that passes them needs `moxi>=0.1.12`.
 - The ending of a set of processes is one piece of code, shared by the watchdog of
   `spawn(..., lifeline="watch")` and `run`'s `end_leftovers`.
-
-## 0.1.11 (unreleased)
-
 - Two core settings say how Moxi shows a time: `time.zone` (an IANA name, or `machine`)
   and `time.clock` (`12-hour`, `24-hour` or `machine`), both `machine` by default and
   shown first in Settings > core. `machine` is read from the machine's own settings, not
@@ -65,6 +62,9 @@
 - A `TZ` in the `moxi` console script's own environment sets that run's zone
   (`moxi.times.use_run_zone`): `TZ=UTC moxi ...` prints its times in UTC. A value the
   zone database can't load is ignored. No other process reads `TZ` for shown times.
+
+## 0.1.11 (unreleased)
+
 - `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the
   core's `displaced/<stamp>/<harness>/`, the way a replace moves an occupant aside (one
   rename, or a checked copy across volumes), and returns where it went.
