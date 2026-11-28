@@ -71,6 +71,12 @@ from .chat_redaction import UNSCANNED, redaction
 from .paths import state_dir
 
 log = logging.getLogger("comms.ring")
+#: The logger each ring attempt's row goes to: a child of the connector's own logger
+#: (`moxi.log.setup` names a module's logger `moxi.<module>`), so in the connector's
+#: process the row is in the connector's log, through its handler. In any other process,
+#: a `ring_chat` caller's, the row goes where that process's log goes.
+ROW_LOGGER = "moxi.connector.comms"
+rows = logging.getLogger(ROW_LOGGER)
 
 #: What a `Ringing`'s `state` may be.
 RINGING_STATES = ("rung", "too-soon", "off", "failed")
@@ -222,8 +228,9 @@ def close_aged(doc: dict, now: float) -> bool:
                                 "seq": attempt.get("seq")}
     doc["last_at"] = attempt.get("at")
     doc["attempt"] = None
-    log.info("ring attempt %s: closed as unknown, open past %s s",
-             attempt.get("seq"), RING_OPEN_MAX_S)
+    rows.info("ring attempt %s at %s by %s to a %s session: closed as %s, open past %s s",
+              attempt.get("seq"), attempt.get("at"), attempt.get("by"),
+              form(attempt.get("session")), UNKNOWN, RING_OPEN_MAX_S)
     return True
 
 
@@ -546,6 +553,17 @@ def form(session: str | None) -> str:
     return (session or "").partition("_")[0] + "_" if session else "none"
 
 
+def log_attempt(*, seq, at: float | None, by: str, session: str | None, carried: int,
+                counted: int, senders: str, cls: str | None, reason: str | None) -> None:
+    """Write one ring attempt's row to `ROW_LOGGER`: its seq, time, who opened it, the
+    session form it rang, how many messages it carried and counted, the senders, and its
+    outcome class and reason. `reason` is already as `say` shows it."""
+    rows.info("ring attempt %s at %s by %s to a %s session: %d carried, %d counted, "
+              "from %s: %s%s", seq, address_mod.stamp(at or 0), by, form(session),
+              carried, counted, senders or "no one", cls,
+              f" ({reason})" if reason else "")
+
+
 # --------------------------------------------------------------------------- one attempt
 
 @dataclass
@@ -607,8 +625,8 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
 def _outcome(old, got: Attempt, session: str):
     doc = view(old)
     if not outcome(doc, got.seq, got.cls, session=session, reason=got.reason):
-        log.info("ring attempt %s: its outcome (%s) came after it was closed; nothing "
-                 "changes", got.seq, got.cls)
+        rows.info("ring attempt %s: its outcome (%s) came after it was closed; nothing "
+                  "changes", got.seq, got.cls)
     return doc
 
 
@@ -706,9 +724,8 @@ def ring_chat(*, by: str, what: str, identity: str | None = None, env=None,
                                               clock_wait(later, now)))
     if got.cls != ABORT and got.reason:
         got.reason = say(got.reason, redaction()[0])
-    log.info("ring attempt %s at %s by %s through ring_chat to a %s session: %s%s",
-             got.seq, address_mod.stamp(now), by, form(doc["session"]), got.cls,
-             f" ({got.reason})" if got.reason else "")
+    log_attempt(seq=got.seq, at=now, by=BY_RING_CHAT, session=doc["session"], carried=0,
+                counted=0, senders=f"the {by} module", cls=got.cls, reason=got.reason)
     if got.cls == ACCEPTED:
         return Ringing("rung")
     return Ringing("failed", why=f"{got.cls}: {got.reason}" if got.reason else got.cls)
@@ -717,8 +734,8 @@ def ring_chat(*, by: str, what: str, identity: str | None = None, env=None,
 __all__ = ["ABORT", "ACCEPTED", "BY_LINK", "BY_RING_CHAT", "DONE", "OPEN", "REFUSED",
            "REFUSED_CLASS", "RING_BACKOFF_MAX_S", "RING_BODY_CHARS", "RING_CHARS",
            "RING_GAP_S", "RING_OPEN_MAX_S", "RING_STATES_MAX", "RING_TIMEOUT_S",
-           "RING_TRIES", "RINGING_STATES", "UNKNOWN", "Attempt", "Plan", "Ringing",
-           "abort", "aged_closed", "attempt", "claim", "classify", "close_aged",
-           "close_open", "command", "mark_done", "notice_from", "notice_text", "outcome",
-           "plan", "ring_chat", "ring_identity", "ring_text", "ringable", "verified_agent",
-           "view", "write_done"]
+           "RING_TRIES", "RINGING_STATES", "ROW_LOGGER", "UNKNOWN", "Attempt", "Plan",
+           "Ringing", "abort", "aged_closed", "attempt", "claim", "classify", "close_aged",
+           "close_open", "command", "log_attempt", "mark_done", "notice_from",
+           "notice_text", "outcome", "plan", "ring_chat", "ring_identity", "ring_text",
+           "ringable", "verified_agent", "view", "write_done"]

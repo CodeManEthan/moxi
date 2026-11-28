@@ -25,8 +25,8 @@
 - `ring_chat(*, by, what, identity=None)` and its answer `Ringing` in comms' API
   (`moxi_comms.api`, interface 3): another module rings the chat with one line of its own
   fixed words, sharing the address, the setting and the once-a-minute limit with the
-  mail's rings. It runs `claude` in the caller's process, and importing the API still
-  loads nothing of the connector.
+  mail's rings. It runs `claude` in the caller's process, writes its attempt's row to
+  that process's log, and importing the API still loads nothing of the connector.
 - The `connector` extra needs the connector 0.1.2 (`moxi-connector>=0.1.2,<0.2`).
 
 - A delivered message body and a `whois` card now break a line on every character a

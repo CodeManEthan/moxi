@@ -642,3 +642,47 @@ def test_a_missing_claude_is_no_attempt_and_says_so(r):
     r.link.push(msg(1))
     assert once(r) is None and r.link.digests == {}
     assert "isn't on this machine's PATH" in r.ringer.status_rows()[0][2]
+
+
+# --------------------------------------------------------------------------- the log row
+
+@pytest.fixture
+def connector_log(capsys):
+    """The connector's process's logging, as its daemon sets it up: `moxi.connector`
+    with its one stderr handler at INFO, passing nothing on. Undone after the test."""
+    import logging
+
+    import moxi.log
+
+    logger = logging.getLogger("moxi.connector")
+    saved = (list(logger.handlers), logger.propagate, logger.level)
+    moxi.log.setup("connector", "info")
+    capsys.readouterr()
+    yield lambda: capsys.readouterr().err
+    logger.handlers[:] = saved[0]
+    logger.propagate, logger.level = saved[1], saved[2]
+
+
+def test_each_attempt_writes_one_row_to_the_connectors_log(connector_log, monkeypatch):
+    record()
+    r = make({"ok": True}, {"ok": False, "error": "not signed in"})
+    r.link.push(msg(1, name="planner@proj-a"),
+                msg(2, name="reviewer@proj-a", text="x" * (ring.RING_BODY_CHARS + 1)))
+    once(r)
+    [row] = [line for line in connector_log().splitlines() if "ring attempt" in line]
+    assert "INFO moxi.connector.comms: ring attempt 1 at " + address.stamp(T0) in row
+    assert ("by link to a session_ session: 1 carried, 1 counted, from planner@proj-a, "
+            "reviewer@proj-a: accepted") in row
+    assert A not in row and A.partition("_")[2] not in row
+
+    r.clock.t += ring.RING_GAP_S
+    r.link.push(msg(3))
+    once(r)
+    [row] = [line for line in connector_log().splitlines() if "ring attempt" in line]
+    assert "ring attempt 2 at" in row and row.endswith(": refused (not signed in)")
+
+    monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
+    ring.ring_chat(by="memory", what="x", clock=lambda: T0 + 3600, run=Runner())
+    [row] = [line for line in connector_log().splitlines() if "ring attempt" in line]
+    assert ("ring attempt 3 at " + address.stamp(T0 + 3600) + " by ring_chat to a "
+            "session_ session: 0 carried, 0 counted, from the memory module: accepted") in row

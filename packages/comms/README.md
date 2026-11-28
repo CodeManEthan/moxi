@@ -594,7 +594,9 @@ next `check_messages`. A ring is one run of the `claude` command on this machine
   `check_messages`. A session that is gone or archived marks the address stale, and
   nothing rings until the chat passes its id to `startup` again. Failures show in the
   `comms ring` row of `moxi connector status` (the last attempt, its outcome and the
-  reason, redacted), in the connector's log, which has a row for every attempt, and in
+  reason, redacted), in the connector's log, which has a row for every attempt the
+  connector makes (its seq, time, the session's form, how many messages it carried and
+  counted, the senders, the outcome and the reason), and in
   `moxi comms history <name>`, which keeps every message.
 - **What you see.** In the app where this was tested, a ring's line didn't show in the
   chat: a rung turn may be one you don't see. The chat answers it as it answers mail,
@@ -627,7 +629,8 @@ The settings, in `[connector]`:
 Another Moxi module can ring the chat with one line of its own fixed words through
 comms' API, `moxi_comms.api.ring_chat(by=..., what=...)`. It shares the address, the
 setting and the once-a-minute limit with the mail's rings, carries no message, and
-answers `rung`, `too-soon`, `off` or `failed`.
+answers `rung`, `too-soon`, `off` or `failed`. Its attempt's row goes to the log of the
+process that called it: the connector's log when that is the connector's process.
 
 ## Security
 

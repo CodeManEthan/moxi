@@ -20,9 +20,9 @@ from collections.abc import Callable
 
 from .. import chat_address as address_mod
 from ..client import DaemonError, DaemonOffline
-from ..ring import (ABORT, ACCEPTED, RING_GAP_S, Attempt, Plan, address_ok, aged_closed,
-                    attempt, clock_wait, form, notice_text, open_wait, plan, resolve,
-                    ring_identity, ring_text, ringable, run_claude, say, view)
+from ..ring import (ABORT, ACCEPTED, BY_LINK, RING_GAP_S, Attempt, Plan, address_ok,
+                    aged_closed, attempt, clock_wait, log_attempt, notice_text, open_wait,
+                    plan, resolve, ring_identity, ring_text, ringable, run_claude, say, view)
 from ..ring import redaction as default_redaction
 
 log = logging.getLogger("comms.connector.ringer")
@@ -212,10 +212,10 @@ class Ringer:
             self.held = (claude, self.clock() + RING_GAP_S, result.reason)
         names = sorted({str((p.get("author") or {}).get("name") or "") for p in picked
                         if str(p["message_id"]) in ids})
-        log.info("ring attempt %s at %s to a %s session: %d carried, %d counted, from %s: "
-                 "%s%s", result.seq, address_mod.stamp(result.at or 0), form(session),
-                 below, more, ", ".join(n for n in names) if redact else f"{len(names)} "
-                 "senders", result.cls, f" ({result.reason})" if result.reason else "")
+        log_attempt(seq=result.seq, at=result.at, by=BY_LINK, session=session,
+                    carried=below, counted=more,
+                    senders=", ".join(names) if redact else f"{len(names)} senders",
+                    cls=result.cls, reason=result.reason)
 
     # ---------------------------------------------------------------- status
     def status_rows(self) -> list[tuple[str, str, str]]:
