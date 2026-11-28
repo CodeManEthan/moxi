@@ -4,7 +4,7 @@ The listener (`moxi_usage.mark`) runs in each session's endpoint and keeps its s
 there; on disk it keeps only each session's fired purposes. This module reads those:
 
 * `mark(session_id, *, harness=None)`: the marks in force for the session's notice and
-  crossing, their thresholds for the session's model, its current context, and each
+  crossing, each mark's live threshold for the session, its current context, and each
   purpose's state (`armed`, `fired` with when, or `off`), as a `MarkState`; the fired
   notices of its agents in `agents`. The marks in force are read from the live session's
   own environment through turns when turns is installed and the session is live, else
@@ -47,8 +47,8 @@ _DAY = 86400.0
 
 @dataclass(frozen=True)
 class PurposeState:
-    """One purpose of the main session: its mark (`off` for none), the mark's threshold
-    in tokens for the session's model (`UNKNOWN` with `reason` when it can't be said),
+    """One purpose of the main session: its mark (`off` for none), the mark's live
+    threshold in tokens for the session (`UNKNOWN` with `reason` when it can't be said),
     and its state, `fired_at` set when fired."""
 
     purpose: str
