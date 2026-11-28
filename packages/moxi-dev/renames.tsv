@@ -7551,3 +7551,16 @@ rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"pid {fields.get('pid'
 rounds	packages/rounds/tests/test_lane_doctor.py	check_line.write_holder(far.lock, {**check_line.me(), "round": "proj-a/x",	keep	round	round
 rounds	packages/rounds/tests/test_lane_doctor.py	**check_line.me(), "round": "proj-a/x", "stage": "B1", "step": "check",	keep	round	round
 rounds	packages/rounds/tests/test_lane_doctor.py	**check_line.me(), "round": "proj-a/y", "stage": "B2", "step": "check",	keep	round	round
+usage	packages/usage/src/moxi_usage/connector/__init__.py	__all__ = ["ANNOTATIONS", "DESCRIPTION", "INPUT", "INTERFACE", "MODULE", "NAME",	keep	NAME	NAME
+usage	packages/usage/src/moxi_usage/connector/answer.py	"folder": {"type": ["string", "null"]},	keep	folder	folder
+usage	packages/usage/src/moxi_usage/connector/answer.py	"required": ["harness", "session", "name", "folder", "cost_usd", "complete",	keep	folder	folder
+usage	packages/usage/src/moxi_usage/connector/answer.py	"folder": work_dir or None,	keep	folder	folder
+usage	packages/usage/src/moxi_usage/connector/answer.py	label = row["name"] or row["folder"]	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	"name": "Fix the login flow", "folder": "app", "cost_usd": 9.12,	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	"name": None, "folder": "api", "cost_usd": 4.80, "complete": True,	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	"name": "Notes in draft.md", "folder": "site", "cost_usd": 3.05,	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	REDACTED_FIELDS = {"name", "folder"}	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	self.release.set()	keep	set	set
+usage	packages/usage/tests/test_connector.py	self.entered.set()	keep	set	set
+usage	packages/usage/tests/test_connector.py	fake_pass.release.set()	keep	set	set
+usage	packages/usage/tests/test_connector.py	assert row["folder"] == "acme-secret"	keep	folder	folder
