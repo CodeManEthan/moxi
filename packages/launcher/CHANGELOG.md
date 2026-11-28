@@ -33,6 +33,31 @@
 - `moxi config set` and the launch defaults writer no longer crash on a valid
   `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
   written under `[defaults]`, and the file keeps its order and comments.
+- New `moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
+  [--json]`, the step an agent runs before it launches another agent. It prints the
+  name's comms state, whether a seat of that name is in `presets.toml` and whether any
+  launch has used it, an owner line (hand the work over when the owner runs and is not
+  NAME), the kind, the lines of the new setting `declare.rules`, and the mark,
+  `--declaration ID`. It refuses, recording nothing, a held, reserved or retired name and
+  an owner no one knows (exit 3), and a comms daemon that can't be asked (exit 75). Each
+  declaration is a row of the new `declarations` table, listed by `moxi launcher log
+  --table declarations`; `records.keep_days` prunes the ones no launch used.
+- New `moxi launcher run --declaration ID`. A launch given one checks it before its row is
+  written and refuses `declaration-unknown`, `declaration-used` or
+  `declaration-other-name` (exit 3, nothing written); a good one is used in the same write
+  as the launch's row, so one declaration makes one launch.
+- New setting `declare.new_name` (`note`, the default, or `approval`): what `declare`
+  does with a name no launch has used. `note` gives the mark with a `note:` line;
+  `approval` gives it only with `--approved POINTER` (`comms:<id>` or `<session>@<UTC
+  time>`) and refuses the name without one. The step checks only the pointer's shape and
+  keeps it on the declaration; it doesn't check that anyone agreed. A pointer of another
+  shape exits 2.
+- A second turns guard, `launcher.declare`: with the new setting `declare_guard.enabled`
+  (off by default), an agent's `moxi launcher run` or `launcher run` without
+  `--declaration` is refused, naming `moxi launcher declare`. Where comms isn't installed
+  it lets every call through.
+- The launch log moves to schema version 6: the `declarations` table, and a launch row's
+  `declaration`.
 - Home's box has two preset triggers in place of the one `Preset` menu: `Project preset`
   opens a palette of the project presets, sorted by project and then by name, and `Seat
   preset` a palette of the seats, each running seat marked with an `Open`. A palette
@@ -46,7 +71,6 @@
   longer reads `/api/catalog`.
 - `/api/running` gives each entry `seat`, the name of the seat preset the launch was made
   from, or null.
-
 - A relaunch goes past a subagent turns judged stale, with no flag: such an entry is
   listed `idle` with its last write, and holds nothing. The run records each one it went
   past as a `passed-stale` event (`id`, `description`, `last_write_at`, `why`), at a
