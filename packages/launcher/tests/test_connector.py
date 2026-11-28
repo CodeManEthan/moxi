@@ -111,21 +111,21 @@ def test_with_only_interface_one_it_gives_no_section_and_says_so():
 # --- the lines -------------------------------------------------------------------------
 
 def test_sessions_are_grouped_by_project_most_first_named_by_identity_else_name():
-    runs = [run("tidy-1", "web"), run("launch-a", "moxi", identity="fleet-lead"),
-            run("launch-b", "moxi", identity="ports-lead"), run("launch-c", "moxi")]
+    runs = [run("tidy-1", "web"), run("launch-a", "shop", identity="planner"),
+            run("launch-b", "shop", identity="reviewer"), run("launch-c", "shop")]
     reading = read(runs)
     assert reading.state == "ok"
     assert reading.lines == ("4 sessions run now in 2 projects.",
-                             "moxi: fleet-lead, ports-lead and launch-c.",
+                             "shop: planner, reviewer and launch-c.",
                              "web: tidy-1.")
     assert reading.counts == {"sessions": 4, "projects": 2}
     assert reading.unscanned == 0
 
 
 def test_a_project_line_names_four_sessions_and_how_many_more():
-    runs = [run(f"s{i}", "moxi") for i in range(6)]
+    runs = [run(f"s{i}", "shop") for i in range(6)]
     assert read(runs).lines == ("6 sessions run now in 1 project.",
-                                "moxi: s0, s1, s2, s3 and 2 more.")
+                                "shop: s0, s1, s2, s3 and 2 more.")
 
 
 def test_one_session_reads_in_the_singular():
@@ -177,7 +177,7 @@ def test_nothing_running_says_so():
 
 
 def test_a_long_line_names_fewer_sessions_until_it_fits():
-    runs = [run("n" * 60 + str(i), "moxi") for i in range(4)]
+    runs = [run("n" * 60 + str(i), "shop") for i in range(4)]
     line = read(runs).lines[1]
     assert len(line) <= connector.LINE_MAX_CHARS
     assert line.endswith(" and 2 more.")
@@ -217,8 +217,8 @@ def test_an_unscanned_line_is_dropped_and_counted():
     def chat_redact(text):
         return connector.UNSCANNED if "web" in text else text
 
-    reading = read([run("a", "web"), run("b", "moxi")], secrets=Secrets(chat_redact))
-    assert reading.lines == ("2 sessions run now in 2 projects.", "moxi: b.")
+    reading = read([run("a", "web"), run("b", "shop")], secrets=Secrets(chat_redact))
+    assert reading.lines == ("2 sessions run now in 2 projects.", "shop: b.")
     assert reading.unscanned == 1
 
 
@@ -271,7 +271,7 @@ def test_a_launch_log_that_cant_be_read_raises_so_the_section_shows_failed():
 def test_the_section_reads_the_live_launches_from_the_launch_log():
     me = proc.identity(os.getpid())
     with kit.launch_log(HERE) as conn:
-        for request_id, identity, live in (("r-1", "fleet-lead", True),
+        for request_id, identity, live in (("r-1", "planner", True),
                                            ("r-2", None, False)):
             store.insert(conn, request_id=request_id, by="alice", harness="claude",
                          target="headless", cwd="/work/proj-a",
@@ -284,5 +284,5 @@ def test_the_section_reads_the_live_launches_from_the_launch_log():
                             pid_started=me.started if live else 1.0)
     launcher, _ = connector.build(host(), load_secrets=lambda: Secrets())
     reading = launcher.read()
-    assert reading.lines == ("1 session runs now in 1 project.", "proj-a: fleet-lead.")
+    assert reading.lines == ("1 session runs now in 1 project.", "proj-a: planner.")
     assert reading.counts == {"sessions": 1, "projects": 1}
