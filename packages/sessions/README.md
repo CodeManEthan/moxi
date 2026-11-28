@@ -31,7 +31,7 @@ task.
 
 ## The records
 
-Every harness's lines and rows map into the same eight kinds of record:
+Every harness's lines and rows map into the same nine kinds of record:
 
 - `request`, one model request: its id, model, provider, token counts (the whole prompt
   in `input_tokens`, with cache reads and cache writes also counted apart), cost where the
@@ -41,6 +41,14 @@ Every harness's lines and rows map into the same eight kinds of record:
 - `marker`, a point in a session such as a compaction, the start or end of a turn, or a
   change of settings;
 - `limits`, a rate-limit reading;
+- `hook`, what a hook gave the agent or refused it, as Claude Code records it: text a
+  hook added (one record per text), a Stop hook's block, a denied permission request, and
+  a tool call a hook refused before it ran (its result, an error opening
+  `<Event>:<Tool> hook error`, stays a `tool_result` too). Each carries the hook `event`,
+  Claude Code's `label` for the run (the event, the event with its matcher such as
+  `PostToolUse:Bash`, or a plugin's label; it does not name the hook), its `outcome`
+  (`added` or `refused`) and its `text`. Sessions reads hook records from Claude Code
+  only, so Codex and OpenCode sessions give none;
 - `malformed`, a line or row that could not be read;
 - `other`, a line or row no other kind maps, with whether the harness's kind is one the
   mapping knows.
@@ -669,6 +677,35 @@ the list and follows turns' topic `sessions`. Of a message they send at most 64 
 thing said on a row and of a subagent's last message, 300 bytes. The server keeps what
 the list read in memory for as long as it runs, and keeps no more of a message than it
 sends.
+
+**Facts for the session's page.** The routes carry more than today's page draws:
+
+- Each `/api/window` row carries `writer`, who the harness says wrote it (`person`,
+  `model`, `peer`, `hook`, `task` and the rest under Interfaces), null for a record that
+  is neither a message nor a tool call. Hook records come as rows of kind `hook` with
+  their `event`, `label`, `outcome` (`added` or `refused`) and `text`.
+- `/api/session` carries `prompts`, how many messages of the session a person wrote,
+  and `start_hooks`, the hook records before the session's first turn, each with its
+  time, event, label, outcome and text (cut at 64 KiB). `prompts` is null where the
+  row's prompt is not read (Codex, OpenCode, a session a program started);
+  `start_hooks` is null for Codex and OpenCode, since sessions reads hook records from
+  Claude Code only. Both are kept with how far the transcript was read, so an unchanged
+  one is not read again and a grown one is read on from there.
+- Each `/api/subagents` entry carries `started`, `last_at` and `ended` (`{at, status}`
+  or null). A Claude Code subagent ends where the parent's newest task notification for
+  it says so, one naming its call or its agent id as the task id (a later notification
+  can name the task alone), whether the parent's transcript holds it as a message, as an
+  attachment or as a queued command; null while that notification says the agent still
+  has background work running, or its status is `running`. A stop of the subagent
+  (`TaskStop`) ends it too, with the status `killed`. A message that resumes a stopped
+  subagent makes it null again until its next notification or stop. With none, it ends
+  where the call's result comes back; a background launch's reply is not an end. Where
+  all this leaves a subagent running and no resume came last, its sidecar's `finished`
+  ends it, at its `last_at` and with a null status. A Codex child ends at the parent's
+  `completed` or `interrupted` spawn item. OpenCode records no end.
+- `/api/list`, `/api/more` and `/api/folders` take `project`, a project's key, and keep
+  the sessions in that project, as projects' `for_paths` places their folders. Without
+  projects the filter is refused.
 
 The page only reads. It sends no tool call's input and no tool's output, and sends at most
 64 KiB of any one message, saying when it cut one. It reads a session when it is shown and

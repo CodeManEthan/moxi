@@ -7648,3 +7648,31 @@ sessions	packages/sessions/tests/test_names.py	waiting.set()	keep	set	set
 sessions	packages/sessions/tests/test_page_list.py	assert read("/api/folders", "find=" + quote("the tests"))["folders"] == [	keep	folders	folders
 sessions	packages/sessions/tests/test_page_list.py	{"folder": "/work/proj-a", "count": 1, "changed": rows(by_name)[sid(1)]["changed"]}]	keep	changed	changed
 sessions	packages/sessions/tests/test_page_list.py	{"folder": "/work/proj-a", "count": 1, "changed": rows(by_name)[sid(1)]["changed"]}]	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/claude.py	# | a tool result an error, opening           | the tool_result, and a hook `refused`    |	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/page.py	#:   plugin's label; null where it wrote none), `outcome` (`added` or `refused`), `text`	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/shape.py	REFUSED = "refused"	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/shape.py	the text. `outcome` is `added` or `refused`. `text` is what the hook added, or the	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/view.py	did = "Hook refused" if row.get("outcome") == "refused" else "Hook added"	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	"hook", "Stop", "Stop", "refused", "answer the message before you stop")	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	"hook", "PermissionRequest", None, "refused", "")	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	is_error=True)	keep	is_error	is_error
+sessions	packages/sessions/tests/test_claude_shape.py	"PreToolUse", "PreToolUse:Bash", "refused", "Refused before it ran.")	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	("PreToolUse", "PreToolUse:Bash", "refused", None),	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	("Stop", "Stop", "refused", None)]	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	assert any(r["kind"] == "tool_result" and r["is_error"] for r in rows)	keep	any	any
+sessions	packages/sessions/src/moxi_sessions/catalog.py	if not any(mark in line for mark in _START_BYTES):	keep	any	any
+sessions	packages/sessions/src/moxi_sessions/catalog.py	if not any(mark in line for mark in marks):	keep	any	any
+sessions	packages/sessions/src/moxi_sessions/lists.py	the other filters, as `fold_projects` does. It reads every head, as `folder` does. A	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/lists.py	if by_work_dir is None and f.find is None and f.project is None:	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	`/api/folders` takes them all but `folder`. `project` is refused with the reason when	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/page.py	for `off`), and when projects can't answer (its `error` sentence). `folder`,	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/page.py	`find`, `project` and `/api/folders` read the head of every session not read yet, once for the	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	"ended": lb.Out("table", nullable=True,	keep	nullable	nullable
+sessions	packages/sessions/src/moxi_sessions/page.py	"start_hooks": lb.Out("list", items=START_HOOK, nullable=True),	keep	nullable	nullable
+sessions	packages/sessions/src/moxi_sessions/page.py	"project": lb.Field("string", required=False, max=ID_MAX),	keep	required	required
+sessions	packages/sessions/tests/test_page_list.py	"find", "project"}	keep	find	find
+sessions	packages/sessions/tests/test_page_list.py	assert set(found["/api/folders"]["query"]) == {"harness", "since", "until", "find",	keep	find	find
+sessions	packages/sessions/tests/test_page_list.py	assert set(found["/api/folders"]["query"]) == {"harness", "since", "until", "find",	keep	set	set
+sessions	packages/sessions/tests/test_page_list.py	("not yet", "refused")]	keep	refused	refused
+sessions	packages/sessions/tests/test_page_projects.py	listed = read("/api/folders", "project=moxi")["folders"]	keep	folders	folders
+sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f in listed] == ["/work/moxi", "/work/moxi/packages/ui"]	keep	folder	folder
