@@ -32,7 +32,7 @@ import { api, gateway, place, subscribe } from "/m/ui/client.js";
 import { Feed, parseLaunches, parseStates } from "./feed.ts";
 import type { LaunchRow, Launches, States } from "./feed.ts";
 import {
-  addressOf, hasMore, homeLaunch, onePath, PAGE, requestOf, rowReport, shownLaunches,
+  addressOf, hasMore, homeLaunch, keptOlder, onePath, PAGE, requestOf, rowReport, shownLaunches,
 } from "./launches-model.ts";
 import type { HomeLaunch } from "./launches-model.ts";
 import { dropsShown, launchesView, olderLaunchesPath } from "./panel.ts";
@@ -99,7 +99,8 @@ export class LauncherLaunches extends LitElement {
   };
 
   open = false;
-  /** The older pages read after the newest, oldest last. */
+  /** The older pages read after the newest, oldest last, after the rows the newest page
+   * has lost since they were read. */
   older: LaunchRow[] = [];
   /** `All launches` was pressed: every launch read is shown. */
   all = false;
@@ -118,6 +119,8 @@ export class LauncherLaunches extends LitElement {
   #before: [Feed<Launches>, Feed<States>] | null = null;
   #stops: Array<() => void> = [];
   #told = "";
+  /** The newest page as last read, to find the rows a later read of it lost. */
+  #newest: LaunchRow[] = [];
   /** A read of the sought launch by its id is under way. */
   #finding = false;
   /** The launch whose row is to be brought into view once it is drawn. */
@@ -174,10 +177,15 @@ export class LauncherLaunches extends LitElement {
   }
 
   /** After a read of the newest page: whether an older page may hold more, unless one has
-   * been read already, and the launch the address names looked for. */
+   * been read already; once `All launches` was pressed, the rows the newest page lost kept
+   * among the older; and the launch the address names looked for. */
   #read(): void {
     const value = this.#launches?.value;
-    if (this.older.length === 0 && value?.state === "up") this.more = value.launches.length >= PAGE;
+    if (value?.state === "up") {
+      if (this.older.length === 0) this.more = value.launches.length >= PAGE;
+      if (this.all) this.older = keptOlder(this.#newest, value.launches, this.older);
+      this.#newest = value.launches;
+    }
     this.requestUpdate();
     const sought = this.sought;
     if (sought !== null && sought.row === null && !sought.missing) this.#find(sought.request);

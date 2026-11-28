@@ -4,7 +4,8 @@ with today's count; each launch's time, name, preset, harness, model, effort and
 a failed one's reason in the error colour; an opened launch's where, folder, request id,
 reason and, for a live one, its state cell going red; the address that opens a launch,
 on Home's first read and as Home stands, one older than the rows read among them;
-`All launches` reading older pages in place; the row at 1280 and 390 px; and a small
+`All launches` reading older pages in place, and keeping a row a new launch pushes off the
+newest page; the row at 1280 and 390 px; and a small
 install, with no sessions, projects, comms or slots.
 
 Every test seeds launches of its own in the shell's one launch log and looks only at
@@ -234,6 +235,13 @@ def test_an_address_older_than_the_rows_read_is_read_by_its_id_and_all_launches_
             break
     expect(_launch(ui_page, newer[0])).to_be_visible()
     expect(_launch(ui_page, old).locator("[data-field='state']")).to_have_text("spawning (stale)")
+    # A launch made now pushes the newest page's oldest row off it; that row stays listed.
+    shown = _component(ui_page).locator("li").evaluate_all("rows => rows.map((row) => row.dataset.request)")
+    arrived = seed(ui_shell, "arrived")
+    expect(_launch(ui_page, arrived)).to_be_visible()
+    expect(_component(ui_page).locator("li")).to_have_count(len(shown) + 1)
+    for request_id in shown:
+        expect(_launch(ui_page, request_id)).to_have_count(1)
 
 
 # --- widths ---------------------------------------------------------------------------------

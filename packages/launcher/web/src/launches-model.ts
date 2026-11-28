@@ -16,6 +16,7 @@
 //
 // Every string here goes into the page as text.
 
+import type { LaunchRow } from "./feed.ts";
 import type { LaunchItem, LaunchesView } from "./panel.ts";
 import { clock } from "./running-model.ts";
 
@@ -122,6 +123,18 @@ export function rowReport(view: LaunchesView, more: boolean, now: Date): RowRepo
  * it), or with `all` every one read. */
 export function shownLaunches(view: LaunchesView, all: boolean, kept: ReadonlySet<string> = new Set()): LaunchItem[] {
   return all ? view.rows : view.rows.filter((row, at) => at < SHOWN || kept.has(row.request));
+}
+
+/** The older rows to hold once the newest page went from `before` to `after`: each row of
+ * `before` that `after` no longer holds, newest first, then `older`. A new launch pushes
+ * the newest page's oldest row off it, and an older page read before that doesn't hold
+ * it, so without this it would drop out of the list. The log only gains launches, so a
+ * row the newest page lost is older than every row it holds now. */
+export function keptOlder(before: readonly LaunchRow[], after: readonly LaunchRow[],
+                          older: readonly LaunchRow[]): LaunchRow[] {
+  const held = new Set([...after, ...older].map((row) => row.request_id));
+  const dropped = before.filter((row) => !held.has(row.request_id));
+  return dropped.length ? [...dropped, ...older] : [...older];
 }
 
 /** Whether `All launches` has more to show: rows read and not shown, or an older page. */

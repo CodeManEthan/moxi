@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressOf, hasMore, homeLaunch, launchTime, onePath, PAGE, requestOf, rowReport, SHOWN, shownLaunches, stateWord,
+  addressOf, hasMore, homeLaunch, keptOlder, launchTime, onePath, PAGE, requestOf, rowReport, SHOWN, shownLaunches, stateWord,
   todayWords,
 } from "../src/launches-model.ts";
 import { launchesView } from "../src/panel.ts";
@@ -118,6 +118,18 @@ test("the list shows the newest launches, an addressed one, and with All launche
   assert.equal(hasMore(few, false, false), false);
   assert.equal(hasMore(launchesView(feed({ state: "error", detail: "x", launches: [] }), null), false, true), false);
   assert.equal(PAGE, 50);
+});
+
+test("a row a new launch pushes off the newest page is kept ahead of the older pages read", () => {
+  const ids = (rows) => rows.map((item) => item.request_id);
+  const [n3, n2, n1, o1, o2] = ["n3", "n2", "n1", "o1", "o2"].map((request) => row(request));
+  // The newest page held n2 and n1, an older page o1 and o2; a new launch n3 pushes n1 off.
+  assert.deepEqual(ids(keptOlder([n2, n1], [n3, n2], [o1, o2])), ["n1", "o1", "o2"]);
+  // Nothing lost, nothing added; a lost row an older page already holds is held once.
+  assert.deepEqual(ids(keptOlder([n2, n1], [n3, n2, n1], [o1])), ["o1"]);
+  assert.deepEqual(ids(keptOlder([n2, n1], [n3, n2], [n1, o1])), ["n1", "o1"]);
+  // Before the first read there is nothing to lose.
+  assert.deepEqual(ids(keptOlder([], [n3, n2], [])), []);
 });
 
 test("a launch's address names its request id, and only an address of that shape names one", () => {
