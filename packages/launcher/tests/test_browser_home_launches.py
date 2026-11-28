@@ -5,8 +5,8 @@ a failed one's reason in the error colour; an opened launch's where, folder, req
 reason and, for a live one, its state cell going red; the address that opens a launch,
 on Home's first read and as Home stands, one older than the rows read among them;
 `All launches` reading older pages in place, and keeping a row a new launch pushes off the
-newest page; the row at 1280 and 390 px; and a small
-install, with no sessions, projects, comms or slots.
+newest page; the row at 1280 and 390 px; and a small install, with no sessions,
+projects, comms or slots, at both widths.
 
 Every test seeds launches of its own in the shell's one launch log and looks only at
 those, so a test never counts on the log being empty. The phone, through the gateway, is
@@ -298,7 +298,9 @@ def small_shell(ui_shells, tmp_path_factory):
     return ui_shells(site=[str(hidden)], leave_out=list(SMALL))
 
 
-def test_a_small_install_shows_the_row_with_each_launch_and_its_live_state(small_shell, ui_contexts):
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_small_install_shows_the_row_with_each_launch_and_its_live_state(small_shell, ui_contexts,
+                                                                          ui_width_check, width):
     found = subprocess.run([sys.executable, "-c", _AVAILABLE, *SMALL], env=small_shell.env,
                            capture_output=True, text=True, timeout=30)
     assert found.stdout.split() == ["False"] * len(SMALL), (found.stdout, found.stderr)
@@ -307,6 +309,7 @@ def test_a_small_install_shows_the_row_with_each_launch_and_its_live_state(small
     try:
         kit.published(small_shell, "sessions", _live(running))
         page = ui_contexts(small_shell).pages[0]
+        page.set_viewport_size({"width": width, "height": 900})
         page.goto(f"/m/ui/#launch-{running}")
         expect(_entry(page).locator(".row .label")).to_have_text("Launches")
         row = _launch(page, running)
@@ -314,5 +317,6 @@ def test_a_small_install_shows_the_row_with_each_launch_and_its_live_state(small
         expect(row.locator("moxi-launcher-state span.state")).to_have_attribute("data-red", "false")
         expect(_launch(page, failed).locator("[data-field='reason']")).to_have_text("occupied")
         assert _shown(page)[-1] == ROW
+        ui_width_check(page, width=width)
     finally:
         kit.end(small_shell, running)
