@@ -15,9 +15,9 @@ list, one line before the first of those. Under them is one `moxi sessions read`
 that opens the first hit's session around its time. A search that ran exits 0, also with
 no hit ("no match in N rows"), and adds one line for each state it can see that leaves its
 answer incomplete: the first full read still filling, a rebuild running, or archive
-folders no walk has listed whole yet. A folder a walk read before that doesn't answer now isn't named on every search;
-`status` and the doctor name it. A missing or unreadable index exits 1
-with what to run; so does a state store that can't be read, naming the store.
+folders no walk has listed whole yet. A folder a walk read before that doesn't answer now
+isn't named on every search; `status` and the doctor name it. A missing or unreadable
+index exits 1 with what to run; so does a state store that can't be read, naming the store.
 
 `ingest` and `reindex` only start the detached ingest child and exit 0 at once, with the
 `moxi memory status` line to watch it by; no rebuild ever runs inside this command.
@@ -412,7 +412,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
 
     p = verbs.add_parser(
         "search", help="search past sessions",
-        description="Search past sessions for any of WORDS, best match first. Each word "
+        description="Search past sessions for WORDS: hits holding every word first, then "
+                    "hits holding any of them, best match first within each. Each word "
                     "is searched as written, stemmed (running finds runs); punctuation "
                     "only separates words.")
     p.add_argument("words", metavar="WORDS", help="what to search for")
