@@ -942,7 +942,7 @@ def running_entry(found: api.Running) -> dict[str, Any]:
     is the last segment of its directory, and the directory itself is not sent."""
     return {"request_id": found.request_id, "harness": found.harness,
             "session_id": found.session_id, "name": found.name, "identity": found.identity,
-            "where": {"target": found.target, "slot": found.slot,
+            "seat": found.seat, "where": {"target": found.target, "slot": found.slot,
                       "project_key": found.project_key,
                       "folder": os.path.basename(os.path.normpath(found.cwd))},
             "started_at": found.created_at, "model": found.model, "effort": found.effort,
