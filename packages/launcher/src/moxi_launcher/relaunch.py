@@ -723,8 +723,7 @@ def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None
                       f"session {session_id}'s turns endpoint could not judge its {count} "
                       "(it knows no transcript for the session), so it can't tell a stale "
                       "one from a working one, and trying again won't change that",
-                      "send this to the launcher's owner; don't wake the session or ask "
-                      "anyone to")
+                      f"{OWNER}; don't wake the session or ask anyone to")
     raise Refused("old-endpoint",
                   f"session {session_id}'s turns endpoint started before the stale-subagent "
                   f"judgment was installed, so it can't tell its {len(live)} waiting "

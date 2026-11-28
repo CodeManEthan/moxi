@@ -1321,7 +1321,8 @@ def test_a_judging_endpoint_that_could_not_judge_its_waiting_subagents_is_refuse
         f"session {SID}'s turns endpoint could not judge its {count} waiting subagent"
         f"{'s' if count != 1 else ''} (it knows no transcript for the session), so it "
         "can't tell a stale one from a working one, and trying again won't change that")
-    assert "send this to the launcher's owner" in refused.hint
+    assert refused.hint == ("send this, with its session or run id, to the launcher's "
+                            "owner; don't wake the session or ask anyone to")
     assert "keep-warm" not in refused.problem + refused.hint
     nothing_written(conn, slots_api)
 
