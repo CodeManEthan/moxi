@@ -12,10 +12,14 @@ session ready, a turn started, steered or ended, naming each delivery it took by
 caller's `ref`, and the session gone. A delivery can name the module that asked and the
 names its text speaks for, and its end carries the turn's final text. A caller can also
 read the session's subagents, teammates and Codex background terminals; the list says
-`complete` false when turns could not read it whole. A holder can be asked at each Stop
-before the turn ends, and a registered module can add context at a session's start or at
-a prompt. A prompt says whether the person typed it, which delivery it is when turns
-handed it in, and whether it opens a turn or joins one already running.
+`complete` false when turns could not read it whole. On Claude Code a subagent listed
+`waiting` that has sat an hour with nothing it owns writing reads `idle`. The judgment
+reads the session's transcript, which turns keeps across a plugin reload and otherwise
+finds by session id, and the list says `judged` false when it had none to read. A holder
+can be asked at each Stop before the turn ends, and a registered module can add context
+at a session's start or at a prompt. A prompt says whether the person typed it, which
+delivery it is when turns handed it in, and whether it opens a turn or joins one already
+running.
 
 A caller can also fork a Claude Code session's main loop: `fork` starts an agent that
 holds the conversation so far and runs a task beside the main loop's turns, and

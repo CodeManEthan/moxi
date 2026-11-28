@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A launched session's identity lines are reordered so its system prompt caches across
+  launches. The session id and the start posture, which change at each launch, moved out
+  of the identity block into new closing lines, `--- THIS LAUNCH (new at each launch)
+  ---`: in Claude's prompt file they now come after the seat's instructions, so two
+  launches of one seat share every byte before them. A Codex seat's start context puts
+  them right after the identity block, ahead of the instructions, where turns' cut can't
+  drop them. `identity_block` no longer takes `session_id` or `posture`; the new
+  `launch_lines` builds the closing lines, and `seat_text` takes them third.
 - A slot launch that names no slot, when slots made a new slot for it because none was
   free, says so on its line ("made slot N: no slot was free"), even when the launch
   then fails in it, records a `slot-made`
@@ -25,6 +33,35 @@
 - `moxi config set` and the launch defaults writer no longer crash on a valid
   `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
   written under `[defaults]`, and the file keeps its order and comments.
+- A relaunch goes past a subagent turns judged stale, with no flag: such an entry is
+  listed `idle` with its last write, and holds nothing. The run records each one it went
+  past as a `passed-stale` event (`id`, `description`, `last_write_at`, `why`), at a
+  director's call and in a self relaunch's wait, once per entry per run; `--status` and
+  `show` list them with the run's other events. New `quiet.passed_stale`,
+  `quiet.passed_detail` and `Reading.passed_stale`.
+- A director's call held only by waiting subagents that turns' endpoint offers to judge
+  but could not (`Agents.judged` false: it knows no transcript for the session) is
+  refused `unjudged`, exit 3, since trying again won't help; `old-endpoint` stays for an
+  endpoint with no judgment. A list turns could not judge holds with words that say so,
+  and never with the keep-warm line. The refusal and the held words count the same
+  entries: the waiting subagents turns could not judge, never a fork
+  (`quiet.unjudged_waiting`). `quiet.Hold` gains `case` (`incomplete`, `unjudged`), and
+  `quiet.judged(agents)` reads the mark, true from an older turns.
+- Every relaunch refusal and held call names a next step, and none is to wake the
+  session or ask anyone to. A director's held call reads `held: <word>: <detail>;
+  nothing was done. Next: <step>` (it used to end "try again later"), with the step by
+  the hold's word and case (`relaunch.held_next`, `HELD_NEXT`), and `--json` carries
+  `next`. A run that ended `held` or `not-exited` says its next step on its `--status`
+  line (`relaunch.run_next`). Where the caller can't fix it (`old-endpoint`,
+  `unjudged`, `no-slots`, `no-exit`, a launch never claimed or served by another
+  endpoint, a read that keeps failing), the step is to send the words, with the session
+  or run id, to the launcher's owner (`relaunch.OWNER`; `OWNER_DOCTOR` adds `moxi
+  doctor`'s output). `not-director` says to ask a director. The step for subagents at
+  work says "Don't message the session or end its shells: either wakes it", and their
+  held words no longer say it too; the step for a list read only in part says it as
+  well. An exit-session held by subagents ends its line with the relaunch's step for the
+  same list, with the exit to run again (`relaunch.subagents_next`, `exits.held_next`,
+  `next` in `--json`).
 - Interface 4, for a caller that runs its own headless agents: a `LaunchRequest`'s
   `stamps` (a fork's rule), kept in the launch's values; `continue_headless`, a headless
   resume that replays the stored values and stamps, launched by `by` (the caller's

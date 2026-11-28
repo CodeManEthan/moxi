@@ -129,9 +129,8 @@ sends the brief as its first turn, once. If turns cannot say whether it went in,
 launch log says the brief is unconfirmed; it is never sent twice.
 
 **The start posture.** The `posture` row tells the agent how its session begins. The
-launcher writes it as one line, `start posture: <value>`, in the identity block the
-session starts with (the few lines naming its session id, directory, project and comms
-name, which Claude Code gets with its system prompt), or, where a session gets no
+launcher writes it as one line, `start posture: <value>`, in the identity lines the
+session starts with (see "The identity block" below), or, where a session gets no
 identity block (a Codex launch without turns, or a headless one), as the second line of
 its opening prompt. Past one check on the brief, the launcher does nothing else with it:
 the word is for the agent, and your own instructions can say more about each. Unset, the
@@ -228,6 +227,32 @@ sandbox = "workspace-write"
 Every key is a catalog row of the preset's harness or one of the launcher's rows. A seat's
 standing text is `instructions` or `instructions_file`, never both, and a preset names at
 most one place (`cwd`, `project`, `scratch`, or a seat's `home`).
+
+**The identity block.** A launched session gets a few lines that say who and where it is,
+then its seat's instructions, then the lines that are new at each launch:
+
+```text
+--- LAUNCH IDENTITY (stamped at launch) ---
+project cwd:   /home/you/work/site
+project key:   site
+identity:      planner@site
+handoff dir:   ...
+agent role:    reviewer
+keep warm:     on; ...
+
+<the seat's instructions>
+
+--- THIS LAUNCH (new at each launch) ---
+session id:    5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f
+start posture: go
+```
+
+A line shows only when it has a value. Claude Code gets all of it as an appended system
+prompt file (`<runs>/<request id>.prompt.md`). The session id and the start posture
+close the file because they change from one launch of a seat to the next: everything
+before them is the same each time, so Claude's prompt cache reuses it instead of writing
+it again. A Codex seat under turns gets the same lines in its start context, with the
+launch lines ahead of the instructions, since turns cuts a long answer from its end.
 
 **Policy directors.** comms' config names policy directors (`[policy] directors`) that
 direct every comms session on the box, on top of the directors its launch names. A seat
@@ -485,16 +510,32 @@ of at most 64 KiB, not blank, written since that session began, and with notes i
 in that launch's `handoffs/` folder (`moxi launcher handoffs --key KEY` lists it). With
 neither, the call is refused (`handoff`), and with sessions installed it names `moxi
 sessions read SESSION_ID`, which shows how the session ended. A session that isn't
-quiet now is held (exit 75); a subagent at work is named with how long ago it last wrote
-and when it would read stale, and the words say that a message or ending its shells
-would wake the session, and whether keep-warm was on for it. A session whose turns
-endpoint started before turns could judge stale subagents, held only by subagents
-waiting, is refused (`old-endpoint`, exit 3) instead, since trying again won't help:
-wait for it to relaunch itself, or wake it with a message. A background shell never holds
-the call; the exit dialog stops it. The new session starts with the posture `relaunched`
-and the handoff as its first turn, as a self relaunch's does; the line after the header
-names the old session and whether it went cold or could not take a message, and, with
-sessions installed, the `moxi sessions read` command for it. The call follows the run for
+quiet now is held (exit 75): `held: <word>: <detail>; nothing was done. Next: <step>`,
+and `--json` carries the step as `next`. A subagent at work is named with how long ago it
+last wrote and when it would read stale, and the words say whether keep-warm was on for
+it; the step says not to message the session or end its shells, since either wakes it. A
+subagent turns judged stale holds nothing: the call goes past it with no flag, and the run
+records each one it went past as a `passed-stale` event (its id, description, last write
+and why), which `--status` lists with the run's other events; a self relaunch's job
+records the ones its wait went past the same way. A session held only by waiting subagents
+turns did not judge is refused instead (exit 3), since trying again won't help:
+`old-endpoint` when its turns endpoint started before turns could judge stale subagents,
+`unjudged` when the endpoint can judge but knows no transcript for the session. A list
+turns could not judge never gets the keep-warm line. A background shell never holds the
+call; the exit dialog stops it.
+
+Every refusal and every held call names a next step the caller can take, and none is to
+wake the session or ask anyone to. Where the caller can't fix it (an endpoint that can't
+judge, a session the launcher can't exit or didn't start, a platform with no slots, a
+read that keeps failing), the step is to send the words as printed, with the session or
+run id (and `moxi doctor`'s output where a read failed), to the launcher's owner: whoever
+runs the launcher on this machine. A caller that is not a director is told to ask one.
+`--status` adds the next step to a run that ended `held` or `not-exited`.
+
+The new session starts with the posture `relaunched` and the handoff as its first turn,
+as a self relaunch's does; the line after the header names the old session and whether
+it went cold or could not take a message, and, with sessions installed, the `moxi
+sessions read` command for it. The call follows the run for
 `relaunch.follow_s` and prints how it ended; past that it exits 75 and names the run.
 An agent making the call gives Bash a timeout of at least `relaunch.follow_s` plus 30 s,
 since Bash's own default is shorter. The job reads the session's cache again just before
@@ -550,9 +591,13 @@ with "Exit and stop tasks"; elsewhere the session is left at the dialog for a pe
 (`at-dialog`). A Codex session under turns' Codex host is exited by stopping its host:
 SIGTERM, then up to 15 seconds for the host to end (`not-exited` when it still runs); in
 a slot the pane ends with it. A Codex session without the host can't be exited
-(`no-exit`). Every exit tried writes a row to the exit log, `moxi launcher exits`:
-`exited`, `held` (with what held it), `at-dialog`,
-`not-exited` or `refused`.
+(`no-exit`). An exit held by subagents ends its line with the relaunch's next step for
+the same list, with the exit to run again (`--json`: `next`): for subagents still working,
+run the exit again once they finish; for a list read only in part, run it again in a
+moment and, if it repeats, send it to the launcher's owner; for a list turns couldn't
+judge, trying again won't help, so send it to the owner. Each step says once not to wake
+the session. Every exit tried writes a row to the exit log, `moxi launcher exits`:
+`exited`, `held` (with what held it), `at-dialog`, `not-exited` or `refused`.
 
 **Resume.** `moxi launcher sessions` lists past launches, newest first, each with whether
 it is live and whether it can be resumed, and why not: it is live (attach to its slot
