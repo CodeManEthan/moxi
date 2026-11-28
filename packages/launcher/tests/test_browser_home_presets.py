@@ -204,6 +204,16 @@ def pick_place(piece, key: str) -> None:
     piece.locator('[data-menu="where"] .places .row').filter(has_text=key).click()
 
 
+def expect_seat_line(piece, name: str, rest: str):
+    """The seat line under the box reads `Seat <name> · <rest>`; returns the line. Its
+    label's gap is a margin, as on every line under the box, so the text runs on."""
+    line = piece.locator('[data-line="seat"]')
+    expect(line.locator(".k")).to_have_text("Seat")
+    expect(line.locator("b")).to_have_text(name)
+    expect(line).to_have_text(f"Seat{name} · {rest}")
+    return line
+
+
 def headless(piece) -> None:
     piece.locator(".more").click()
     piece.locator('[data-menu="run"] button[data-run="Headless"]').click()
@@ -330,8 +340,7 @@ def test_the_seat_palette_marks_a_running_seat_and_a_preset_that_needs_a_fix(pag
         # The running seat picked: the seat line says where it runs, with `Open`.
         pilot.click()
         expect_faces(piece, "none", "pilot")
-        line = piece.locator('[data-line="seat"]')
-        expect(line).to_have_text("Seat pilot · running in slot 3 · Open")
+        line = expect_seat_line(piece, "pilot", "running in slot 3 · Open")
         line.get_by_role("link", name="Open").click()
         expect(page).to_have_url(re.compile(f"/m/sessions/claude/{sid}$"))
     finally:
@@ -344,7 +353,7 @@ def test_shift_enter_on_a_running_seat_opens_its_session_and_a_seat_not_running_
     try:
         piece = kit.open_home(page)
         pick_preset(piece, "seat", "seat:planner")
-        expect(piece.locator('[data-line="seat"]')).to_have_text("Seat planner · not running")
+        expect_seat_line(piece, "planner", "not running")
         menu = open_palette(piece, "seat")
         expect(menu.locator('.pr[data-preset="seat:critic"] .run')).to_have_text("running")
         menu.locator(".find").fill("critic")
@@ -503,7 +512,7 @@ def test_at_each_width_the_palettes_open_inside_the_page(shell, fake, ui_context
         expect(menu).to_have_count(0)
     # The seat line wraps inside the page too.
     pick_preset(piece, "seat", "seat:planner")
-    expect(piece.locator('[data-line="seat"]')).to_have_text("Seat planner · not running")
+    expect_seat_line(piece, "planner", "not running")
     ui_width_check(page, width=size["width"], height=size["height"])
 
 
