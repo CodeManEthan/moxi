@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on
+  to the shell, its page servers and the `moxi` commands they run, so inside a test run
+  the core's agent test answers there as it does in the test: a save that turns a timer
+  on is judged the same inside an agent's session and in CI.
+  ui now needs `moxi>=0.1.12`, the core that exports the name.
 - `/m/ui/client.js` defines `<moxi-ui-popover>`, a box of the page's content that hangs
   under, over or beside its `anchor`, kept in the window, and sends `moxi-popover-close`
   for Escape or a press outside it; and `<moxi-ui-switch>` with its `<moxi-ui-segment>`
