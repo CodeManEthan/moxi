@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The warn-at mark counts a line as said only once its answer is back in turns' hands in
+  time. turns now hands the after-tool event its `deadline`; with less than 50 ms of it
+  left, the listener answers nothing, keeps the notice armed and keeps the waiting lines,
+  so the next call says them instead of the answer being dropped and the notice lost. A
+  crossing's handlers still run once and a stop's latch is still written at once; their
+  lines (the handlers' and the stop text) join the waiting lines when the answer can't go
+  out in time. Waiting lines are kept in the session's marks file beside the fired marks,
+  so a restarted endpoint still sends them, at most 4,000 characters of them, the newest,
+  with one line saying how many older ones were dropped. An event with no `deadline`, from
+  an older turns, is answered as before.
 - A Claude row whose readings share one reset time shows the newest reading. A higher
   percent wins only among readings observed within 15 minutes of the newest
   (`limits.TIE_WINDOW_S`), so a weekly counter cleared mid-window no longer leaves the

@@ -305,6 +305,21 @@ test("a step record's sections in order, with CI red first and green folded", ()
   assert.deepEqual(stepHead(record, cell("failed", { word: "red" })), { title: "check of B1", sub: "kestrel/a, failed, red" });
 });
 
+test("the drift section shows the paths both changed and the ignored ones, and no ignored row with none", () => {
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
+  const drift = { why: "the target changed 1 path the build changes", owed: true, moved: 2,
+                  meeting: ["README"], shared: [], ignored: ["docs/ledger.tsv"] };
+  const [owed] = stepSections({ round: "kestrel/a", column: "verify-build", stage: "B1", drift }, ctx);
+  assert.equal(owed.head, "Drift: a re-check is owed");
+  assert.deepEqual(owed.rows.map((row) => row.map((one) => one.text).join("")),
+                   ["the target changed 1 path the build changes", "The target moved 2 commits.",
+                    "Both changed: README", "Ignored: docs/ledger.tsv"]);
+  const [apart] = stepSections({ round: "kestrel/a", column: "verify-build", stage: "B1",
+                                 drift: { ...drift, why: null, owed: false, meeting: [], ignored: [] } }, ctx);
+  assert.equal(apart.head, "Drift");
+  assert.deepEqual(apart.rows.map((row) => row.map((one) => one.text).join("")), ["The target moved 2 commits."]);
+});
+
 test("pending CI jobs fold past three; findings open first by severity; docket items open their own popover", () => {
   const jobs = [1, 2, 3, 4].map((n) => ({ name: `j${n}`, reading: "pending" }));
   const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, kindOf: (_r, id) => (id.startsWith("Q") ? "question" : "shown") };
@@ -364,6 +379,10 @@ test("a round's card, open and closed", () => {
                             ends: [{ stage: "B1", how: "landed" }, { stage: "B2", how: "dropped" }] }, ctx);
   assert.equal(closed.sections[1].head, "Ended Nov 20 09:00, closed");
   assert.deepEqual(closed.sections[1].rows.map((row) => row.map((one) => one.text).join("")), ["B1 landed", "B2 dropped"]);
+  const facts = (card) => card.sections[1].rows.map((row) => row.map((one) => one.text).join(""));
+  assert.ok(!facts(open).some((one) => one.startsWith("left at finish")));
+  const left = cardView({ name: "kestrel/c", project: "kestrel", description: "c", kept: 2, rulings: 0 }, ctx);
+  assert.ok(facts(left).includes("left at finish 2 (moxi rounds show lists each)"));
 });
 
 test("a strip card: its words and the step it opens", () => {

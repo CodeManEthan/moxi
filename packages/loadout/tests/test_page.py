@@ -613,11 +613,14 @@ def test_source_dir_names_the_skills_and_agents_no_section_lists(site, lo, tmp_p
     kit.skill(lo / "skills", "bad name")
     kit.agent(lo / "agents" / "helper.md", "helper")
     kit.agent(lo / "agents" / "loose.md", "loose")
+    kit.codex_agent(lo / "agents" / "loose.toml", "loose")
+    kit.codex_agent(lo / "agents" / "coder.toml", "coder")
     (lo / "agents" / "readme.txt").write_text("not an agent\n")
     kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{proj}"]\n'
                      'skills = ["held"]\nagents = ["helper"]\n')
     assert read("/api/folder")["unlisted"] == [
         {"kind": "skill", "name": "spare", "source": str(lo / "skills" / "spare")},
+        {"kind": "agent", "name": "coder", "source": str(lo / "agents" / "coder.toml")},
         {"kind": "agent", "name": "loose", "source": str(lo / "agents" / "loose.md")}]
 
 
