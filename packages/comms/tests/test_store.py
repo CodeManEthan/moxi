@@ -12,7 +12,8 @@ import pytest
 from moxi.store import transaction
 
 from conftest import CHECKS_MODE_BITS
-from moxi_comms import bindings, directory, module, paths, provision, store
+from moxi_comms import bindings, directory, module, paths, provision, ring, store
+from moxi_comms import chat_address as address_mod
 from moxi_comms.local_record import LocalRecord
 from moxi_comms.store import schema
 
@@ -273,12 +274,17 @@ def test_comms_declares_its_stores():
         "root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
         "retention": "keep", "rebuildable": False}
     assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",
-                                  "chat-address"}
-    for name in ("cards", "tokens", "codex", "opencode"):
+                                  "chat-address", "chat-address-lock", "ring"}
+    for name in ("cards", "tokens", "codex", "opencode", "ring"):
         assert module.STORES[name]["kind"] == "dir" and module.STORES[name]["lazy"]
     address = module.STORES["chat-address"]
     assert (address["path"], address["kind"], address["private"], address["lazy"]) == (
         "chat-address.json", "file", True, True)
+    lock = module.STORES["chat-address-lock"]
+    assert (lock["path"], lock["kind"], lock["private"], lock["lazy"]) == (
+        "chat-address.json.lock", "file", True, True)
+    assert module.STORES["ring"]["path"] == ring.RING_DIR
+    assert lock["path"] == address_mod.address_path().name + ".lock"
 
 
 # --------------------------------------------------------------------------- the gate
