@@ -1,7 +1,8 @@
-// <moxi-launcher-launches>: Home's Launches row. It reports `Launches` with how many
-// launches were made today to Home with a `moxi-home-row` event, held open, so its list
-// shows under the line with no click; with nothing launched it reports null and Home shows
-// no row.
+// <moxi-launcher-launches>: Home's Launches row. It reports to Home with a `moxi-home-row`
+// event, held open and bare, so Home draws no line and the list shows with no click; with
+// nothing launched it reports null and Home shows no row. It draws its own full-width
+// heading: `Launches`, how many launches were made today, and `All launches` at its right
+// while there is more to show.
 //
 // The list shows the newest launches, each with when it was made, its name, its preset,
 // harness, model and effort, and its state in a word; a failed one has its reason under it
@@ -73,18 +74,21 @@ export class LauncherLaunches extends LitElement {
     .open p { margin: 0; overflow-wrap: anywhere; }
     code { font-family: var(--moxi-font-mono); font-size: 12px; overflow-wrap: anywhere; }
     .cell { display: inline-block; max-width: 100%; min-width: 0; }
-    .foot { padding: 6px 0 2px; font-size: 13px; line-height: 18px; }
-    .foot button { font: inherit; color: var(--moxi-text-dim); background: none; border: 0; padding: 0; margin: 0;
-                   cursor: pointer; }
-    .foot button:hover:not(:disabled) { text-decoration: underline; }
-    .foot button:disabled { color: var(--moxi-text-faint); opacity: 0.6; cursor: default; }
+    .head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 30px 2px 8px; }
+    h2 { margin: 0; min-width: 0; font-size: 14px; font-weight: 600; line-height: 20px; color: var(--moxi-text); }
+    .count { margin-left: 8px; font-weight: 400; color: var(--moxi-text-dim); }
+    .head button { flex: none; font: inherit; color: var(--moxi-text-dim); background: none; border: 0; padding: 0;
+                   margin: 0; cursor: pointer; }
+    .head button:hover:not(:disabled) { text-decoration: underline; }
+    .head button:disabled { color: var(--moxi-text-faint); opacity: 0.6; cursor: default; }
     .said { margin: 0; padding: 6px 0 2px; font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -2px; }
     @media (max-width: 720px) {
       ul { grid-template-columns: max-content minmax(0, 1fr) auto; }
       .line { row-gap: 2px; }
       .time { padding-right: 10px; }
-      .how { grid-row: 2; grid-column: 2 / -1; padding-right: 0; white-space: normal; overflow-wrap: anywhere; }
+      .how { grid-row: 2; grid-column: 2 / -1; padding-right: 0; font-size: 13px; white-space: normal;
+             overflow-wrap: anywhere; }
     }
   `;
 
@@ -293,23 +297,26 @@ export class LauncherLaunches extends LitElement {
   render() {
     const view = this.#view();
     if (!this.open || view === null || view.state === "gone" || view.state === "loading") return nothing;
-    if (view.state === "error") {
-      return html`<p class="said problem" data-line="error">The launch log could not be read: ${view.detail}</p>`;
-    }
     const now = new Date();
+    const count = rowReport(view, this.more, now)?.parts[0]?.text ?? null;
+    const head = html`<div class="head"><h2>Launches${count === null ? nothing
+      : html`<span class="count" data-line="count">${count}</span>`}</h2>${hasMore(view, this.all, this.more)
+      ? html`<button type="button" data-act="all" ?disabled=${this.reading}
+          @click=${() => void this.#readOlder()}>All launches</button>` : nothing}</div>`;
+    if (view.state === "error") {
+      return html`${head}<p class="said problem" data-line="error">The launch log could not be read: ${view.detail}</p>`;
+    }
     const kept = new Set(this.sought === null ? [] : [this.sought.request]);
     const rows = shownLaunches(view, this.all, kept).map((item) => homeLaunch(item, now));
     const sought = this.sought;
     const missing = sought?.missing && !view.rows.some((row) => row.request === sought.request) ? sought.request : null;
-    return html`
+    return html`${head}
       ${view.state === "failed"
         ? html`<p class="said problem" data-line="failed" title=${view.detail ?? nothing}>Can't reach the launcher's page server.</p>`
         : nothing}
       ${rows.length ? html`<ul>${repeat(rows, (row) => row.request, (row) => this.#row(row))}</ul>` : nothing}
       ${missing === null ? nothing
-        : html`<p class="said" data-line="missing">No launch ${missing} is in the launch log yet.</p>`}
-      ${hasMore(view, this.all, this.more) ? html`<div class="foot"><button type="button" data-act="all"
-        ?disabled=${this.reading} @click=${() => void this.#readOlder()}>All launches</button></div>` : nothing}`;
+        : html`<p class="said" data-line="missing">No launch ${missing} is in the launch log yet.</p>`}`;
   }
 
   #row(row: HomeLaunch) {

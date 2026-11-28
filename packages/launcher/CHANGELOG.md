@@ -9,9 +9,10 @@
 - `moxi config set` and the launch defaults writer no longer crash on a valid
   `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
   written under `[defaults]`, and the file keeps its order and comments.
-- Home has a Launches row, last of its rows and always open: the newest launches, each
-  with its time, name, preset, harness, model, effort and state, a failed one's reason
-  under it, and opened, where it ran, its folder, its request id and its live state.
+- Home has a Launches row, last of its rows and always open under its own heading with
+  today's count and `All launches`: the newest launches, each with its time, name,
+  preset, harness, model, effort and state, a failed one's reason under it, and opened,
+  where it ran, its folder, its request id and its live state.
   `All launches` reads older pages in place, and `#launch-<request id>` on Home opens one
   launch. The phone's Home has no such row.
 - Each row of `GET /api/launches` and the topic `launches` carries `name`, `model` and

@@ -1,6 +1,7 @@
 """Home's Launches row in a browser, through a real shell that starts the launcher's real
-page server: the contract check on the component; the row last of Home's rows, held open,
-with today's count; each launch's time, name, preset, harness, model, effort and state word,
+page server: the contract check on the component; the row last of Home's rows, held open
+with no line of Home's, under its own full-width heading with today's count and `All
+launches` at its right; each launch's time, name, preset, harness, model, effort and state word,
 a failed one's reason in the error colour; an opened launch's where, folder, request id,
 reason and, for a live one, its state cell going red; the address that opens a launch,
 on Home's first read and as Home stands, one older than the rows read among them;
@@ -128,16 +129,20 @@ def test_the_launches_row_keeps_the_contract_and_shows_a_failure_in_the_error_co
 
 # --- the row and its launches ---------------------------------------------------------------
 
-def test_the_row_is_last_held_open_and_counts_today(ui_shell, ui_page, ended):
+def test_the_row_is_last_held_open_under_its_own_heading_and_counts_today(ui_shell, ui_page, ended):
     seed(ui_shell, "counted")
     ui_page.goto("/m/ui/")
-    line = _entry(ui_page).locator(".row")
-    expect(line.locator(".label")).to_have_text("Launches")
-    expect(line.locator(".fact")).to_have_text(re.compile(r"^\d+\+? today$"))
-    # Held open: the line is no button and has no Hide, and the list shows under it.
-    expect(_entry(ui_page).locator("button.row")).to_have_count(0)
-    expect(line.locator(".time")).to_have_text("")
-    expect(_component(ui_page).locator("li").first).to_be_visible()
+    heading = _component(ui_page).get_by_role("heading")
+    expect(heading).to_have_text(re.compile(r"^Launches\s*\d+\+? today$"))
+    expect(heading.locator("[data-line='count']")).to_have_text(re.compile(r"^\d+\+? today$"))
+    # Held open and bare: Home draws no line, and the list shows under the heading.
+    expect(_entry(ui_page).locator(".row")).to_have_count(0)
+    first = _component(ui_page).locator("li").first
+    expect(first).to_be_visible()
+    # The heading and the rows take the full width Home's lines take.
+    health = _entry(ui_page, HEALTH).locator(".row").bounding_box()
+    for box in (_component(ui_page).locator(".head").bounding_box(), first.bounding_box()):
+        assert box["x"] <= health["x"] + 2 and box["x"] + box["width"] >= health["x"] + health["width"] - 2, (box, health)
     shown = _shown(ui_page)
     assert shown[-1] == ROW and HEALTH in shown, shown
 
@@ -226,6 +231,11 @@ def test_an_address_older_than_the_rows_read_is_read_by_its_id_and_all_launches_
     # All launches shows every launch read and reads the next page in place.
     ui_page.goto("/m/ui/")
     button = _component(ui_page).get_by_role("button", name="All launches")
+    # All launches sits at the heading's right.
+    heading = _component(ui_page).locator(".head").bounding_box()
+    at = button.bounding_box()
+    assert heading["y"] <= at["y"] <= heading["y"] + heading["height"], (at, heading)
+    assert at["x"] + at["width"] >= heading["x"] + heading["width"] - 4, (at, heading)
     expect(_launch(ui_page, newer[0])).to_have_count(0)
     reading = _component(ui_page).locator("button[data-act='all']:disabled")
     for _ in range(10):
@@ -311,7 +321,7 @@ def test_a_small_install_shows_the_row_with_each_launch_and_its_live_state(small
         page = ui_contexts(small_shell).pages[0]
         page.set_viewport_size({"width": width, "height": 900})
         page.goto(f"/m/ui/#launch-{running}")
-        expect(_entry(page).locator(".row .label")).to_have_text("Launches")
+        expect(_component(page).get_by_role("heading")).to_have_text(re.compile(r"^Launches"))
         row = _launch(page, running)
         expect(row.locator("[data-field='state']")).to_have_text("running")
         expect(row.locator("moxi-launcher-state span.state")).to_have_attribute("data-red", "false")

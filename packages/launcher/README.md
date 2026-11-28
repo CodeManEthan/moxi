@@ -1049,9 +1049,11 @@ last request that ended without a nudge. Any
 step it can't read counts against it, so the row says `goes cold` whenever a nudge is
 not certain. These reads write nothing, send nothing to a session and never ask slots.
 
-**The Launches row on Home.** Last of Home's rows, `Launches` says how many launches
-were made today (`5 today`, or `50+ today` when every launch of the newest page is
-today's) and stays open, so the newest five launches show under it with no click. Each
+**The Launches row on Home.** Last of Home's rows, the Launches list stays open under a
+full-width heading of its own: `Launches`, how many launches were made today (`5 today`,
+or `50+ today` when every launch of the newest page is today's), and `All launches` at
+its right while there is more to show. The newest five launches show under it with no
+click. Each
 has the time it was made (its date for an earlier day), its name, its preset, harness,
 model and effort, and its state in a word: `spawning` or `failed` before its session
 started, with `(stale)` beside a launch still starting long after it should have, then

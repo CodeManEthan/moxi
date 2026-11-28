@@ -80,10 +80,10 @@ test("a failed launch carries its reason and is marked; only a live one has a se
 
 // --- the row's line -------------------------------------------------------------------------
 
-test("the line counts today's launches and holds the row open", () => {
+test("the count says today's launches, and the row is held open and bare", () => {
   const rows = [row("r1"), row("r2", { created_at: at(26, 0, 5) }), row("r3", { created_at: at(25, 23, 55) })];
   assert.deepEqual(rowReport(launchesView(up(rows), null), false, NOW),
-                   { parts: [{ text: "2 today" }], needs: 0, opens: true, open: true });
+                   { parts: [{ text: "2 today" }], needs: 0, opens: true, open: true, bare: true });
   assert.equal(rowReport(launchesView(up([row("r3", { created_at: at(20) })]), null), false, NOW).parts[0].text, "none today");
   // Every row read is today's and an older page may hold more.
   const view = launchesView(up([row("r1"), row("r2")]), null);

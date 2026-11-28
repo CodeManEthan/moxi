@@ -7,8 +7,9 @@
 // failure reason, the folder, the request id, where it ran and its comms name, and for a
 // live launch the session's state cell.
 //
-// The row's line counts today's launches, and the row holds itself open, so its list shows
-// under the line with no click. The list shows the newest `SHOWN` launches; `All launches`
+// The row holds itself open and bare, so Home draws no line and the list shows with no
+// click under its own full-width heading: `Launches`, today's count, and `All launches` at
+// its right. The list shows the newest `SHOWN` launches; `All launches`
 // shows every launch read so far and reads the next older page of the log in place, as
 // long as the last page read was a full one.
 //
@@ -32,6 +33,8 @@ export interface RowReport {
   needs: 0;
   opens: true;
   open: true;
+  /** Home draws no line: the list draws its own heading, full width. */
+  bare: true;
 }
 
 /** One launch as Home's list draws it. */
@@ -111,12 +114,14 @@ export function todayWords(rows: readonly LaunchItem[], more: boolean, now: Date
   return today === rows.length && more ? `${today}+ today` : `${today} today`;
 }
 
-/** The line Home draws for the row, held open: null while there is nothing to show (the
- * log not read yet, empty, or gone with its module). */
+/** The row's report to Home, held open and bare; its one part is the count the heading
+ * shows. Null while there is nothing to show (the log not read yet, empty, or gone with
+ * its module). */
 export function rowReport(view: LaunchesView, more: boolean, now: Date): RowReport | null {
-  if (view.state === "error") return { parts: [{ text: "can't be read" }], needs: 0, opens: true, open: true };
+  const report = (text: string): RowReport => ({ parts: [{ text }], needs: 0, opens: true, open: true, bare: true });
+  if (view.state === "error") return report("can't be read");
   if (view.rows.length === 0) return null;
-  return { parts: [{ text: todayWords(view.rows, more, now) }], needs: 0, opens: true, open: true };
+  return report(todayWords(view.rows, more, now));
 }
 
 /** The launches the list shows: the newest `SHOWN` and each one `kept` (an address opened
