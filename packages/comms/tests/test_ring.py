@@ -748,3 +748,46 @@ def test_the_ring_row_reads_the_last_seq_from_the_file(monkeypatch):
                                                       now=T0 + 300), d)[1])(ring.view(old)))
     assert r.ringer.status_rows() == [
         ("ring", "ok", f"attempt 3 open since {address.stamp(T0 + 300)}")]
+
+
+def failing_write(monkeypatch, nth):
+    """`chat_address.update` raising `OSError` at its `nth` call only, as a full disk
+    would."""
+    real, calls = address.update, []
+
+    def update(fn, env=None):
+        calls.append(fn)
+        if len(calls) == nth:
+            raise OSError("no space left on device")
+        return real(fn, env)
+    monkeypatch.setattr(address, "update", update)
+
+
+def test_a_claim_that_cant_be_written_settles_the_digest_and_puts_the_mail_back(
+        r, monkeypatch):
+    r.link.push(msg(1))
+    failing_write(monkeypatch, 1)
+    with pytest.raises(OSError):
+        once(r)
+    assert r.run.calls == [] and r.link.settled == [("d1", False)]
+    assert "1" in r.link.buffer                    # check_messages has it again
+    d = doc()
+    assert d["seq"] == 0 and d["attempt"] is None and states() == {}
+    r.clock.t += ring.RING_GAP_S
+    once(r)                                        # and the next look rings it
+    assert ends(r.run.calls[0][2]) == ["1"] and states()["1"] == ("done", 0)
+
+
+def test_an_outcome_that_cant_be_written_settles_the_digest_and_rings_it_never(
+        r, monkeypatch):
+    r.link.push(msg(1))
+    failing_write(monkeypatch, 2)
+    with pytest.raises(OSError):
+        once(r)
+    assert len(r.run.calls) == 1 and r.link.settled == [("d1", False)]
+    assert "1" in r.link.buffer                    # check_messages has it again
+    d = doc()
+    assert d["attempt"]["seq"] == 1 and ring.carried(d, 1) == ["1"]
+    r.clock.t = T0 + ring.RING_OPEN_MAX_S          # the age close: unknown, `done`
+    once(r)
+    assert states()["1"] == ("done", 0) and len(r.run.calls) == 1

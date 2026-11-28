@@ -20,9 +20,10 @@ from collections.abc import Callable
 
 from .. import chat_address as address_mod
 from ..client import DaemonError, DaemonOffline
-from ..ring import (ABORT, ACCEPTED, BY_LINK, RING_GAP_S, Attempt, Plan, address_ok,
-                    aged_closed, attempt, clock_wait, log_attempt, notice_text, open_wait,
-                    plan, resolve, ring_identity, ring_text, ringable, run_claude, say, view)
+from ..ring import (ABORT, ACCEPTED, BY_LINK, RING_GAP_S, UNKNOWN, Attempt, Plan,
+                    address_ok, aged_closed, attempt, clock_wait, log_attempt, notice_text,
+                    open_wait, plan, resolve, ring_identity, ring_text, ringable,
+                    run_claude, say, view)
 from ..ring import redaction as default_redaction
 
 log = logging.getLogger("comms.connector.ringer")
@@ -164,16 +165,29 @@ class Ringer:
                                [by_id[m] for m in counted], chat_redact)
         ids = [*frames_ids, *counted]
         loop = asyncio.get_running_loop()
+        settled: list[str] = []
 
         def settle(cls: str) -> None:
+            settled.append(cls)
             self._settle(digest, cls)
             if cls == ACCEPTED and digest is not None:
                 loop.call_soon_threadsafe(self._consumed, list(kept))
 
-        result = await asyncio.shield(asyncio.to_thread(
-            attempt, identity=self.identity, session=doc["session"], text=text, ids=ids,
-            claude=claude, now=now, env=self.env, run=self.run, cancelled=self.cancelled,
-            expect=doc, settle=settle))
+        try:
+            result = await asyncio.shield(asyncio.to_thread(
+                attempt, identity=self.identity, session=doc["session"], text=text,
+                ids=ids, claude=claude, now=now, env=self.env, run=self.run,
+                cancelled=self.cancelled, expect=doc, settle=settle))
+        except asyncio.CancelledError:
+            raise                          # the attempt's thread runs on and settles
+        except Exception:
+            # A write that failed at the claim, the outcome or the abort: the digest is
+            # settled unread, so check_messages returns its mail. The file decides the
+            # rest: no claim written puts the ids back as they were; a claim left open
+            # keeps them `open`, never rung again, until the age close makes them `done`.
+            if not settled:
+                await asyncio.to_thread(self._settle, digest, UNKNOWN)
+            raise
         if result.changed:
             return 0
         self._record(result, ids, picked, chat_redact, doc["session"], len(kept),
