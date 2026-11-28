@@ -237,26 +237,34 @@ def default_zone_dirs() -> list:
     return dirs
 
 
-#: The names at a zone database's root that are zones: the UTC family. Every other name
-#: there (`localtime`, `posixrules`, `Factory`, the tables) is never the machine's zone.
-ROOT_ZONES = frozenset({"UTC", "UCT", "Universal", "Zulu", "GMT", "GMT0", "GMT+0", "GMT-0",
-                        "Greenwich"})
+#: The files a zone database ships that are no zone. `localtime` (Debian-family tzdata
+#: links it to `/etc/localtime`, so it has a copy's bytes), `posixrules` (a copy of a
+#: zone the database's tools read) and `Factory` (no zone's rules, `-00`) are zone files
+#: that name no zone; the rest are the database's tables and notes.
+NON_ZONES = frozenset({
+    "localtime", "posixrules", "Factory", "zone.tab", "zone1970.tab", "zonenow.tab",
+    "iso3166.tab", "tzdata.zi", "leapseconds", "leap-seconds.list", "SECURITY",
+    "+VERSION"})
 
 
 def is_zone_name(name: str) -> bool:
-    """Whether a zone database's file `name` may be named as the machine's zone: an
-    `Area/City` name or a `ROOT_ZONES` one."""
-    return "/" in name or name in ROOT_ZONES
+    """Whether a zone database's file `name` may be named as the machine's zone: every
+    name but the `NON_ZONES` and the `tzdata` package's Python files (`__init__.py`,
+    `__pycache__/`), whose parts start with `_` as no zone's do."""
+    return name not in NON_ZONES and not any(part.startswith("_")
+                                             for part in name.split("/"))
 
 
 def match_bytes(data: bytes, zone_dirs) -> str | None:
-    """The name of the zone file with exactly `data`'s bytes, or None. Only an `Area/City`
-    name or a UTC-family one is ever returned (`is_zone_name`); on equal bytes the first
-    `Area/City` name in sorted order wins, then the first UTC-family one."""
+    """The name of the zone file with exactly `data`'s bytes, or None. A `NON_ZONES` name
+    is never returned (`is_zone_name`), and a database whose only match is one doesn't
+    stop the search of the next; on equal bytes the first `Area/City` name in sorted order
+    wins (`Asia/Tokyo` over `Japan`), then the first other name (`CST6CDT`)."""
     found = []
     for root in zone_dirs:
         for current, subdirs, files in os.walk(root):
             rel = os.path.relpath(current, root).replace("\\", "/")
+            subdirs[:] = [d for d in subdirs if not d.startswith("_")]
             if rel == ".":
                 subdirs[:] = [d for d in subdirs if d not in ("posix", "right")]
                 rel = ""

@@ -101,13 +101,42 @@ def test_a_copied_file_never_reads_as_a_root_entry_that_is_no_zone(tmp_path):
     assert _machine.match_bytes(b"copied", [db, packaged]) == "Asia/Kolkata"
 
 
-def test_a_utc_family_name_at_the_root_is_a_zone(tmp_path):
+def test_a_zone_name_at_the_root_is_a_zone_and_an_area_city_twin_wins(tmp_path):
     db = tmp_path / "zoneinfo"
-    _zone_files(db, {"localtime": b"utc", "Factory": b"utc", "UTC": b"utc",
-                     "Zulu": b"utc"})
+    _zone_files(db, {"localtime": b"central", "CST6CDT": b"central",
+                     "Japan": b"tokyo", "Asia/Tokyo": b"tokyo",
+                     "UTC": b"utc", "Factory": b"utc", "__init__.py": b"",
+                     "Asia/__init__.py": b""})
+    assert _machine.match_bytes(b"central", [db]) == "CST6CDT"
+    assert _machine.match_bytes(b"tokyo", [db]) == "Asia/Tokyo"
     assert _machine.match_bytes(b"utc", [db]) == "UTC"
-    _zone_files(db, {"Etc/UTC": b"utc"})
-    assert _machine.match_bytes(b"utc", [db]) == "Etc/UTC"
+    assert _machine.match_bytes(b"", [db]) is None
+
+
+def _real_zone_file(name):
+    for root in _machine.default_zone_dirs():
+        path = os.path.join(root, name)
+        if os.path.isfile(path):
+            return path
+    pytest.skip(f"this system's zone databases have no {name}")
+
+
+@pytest.mark.parametrize("name", ["CST6CDT", "EST5EDT", "MST7MDT", "PST8PDT"])
+def test_a_copied_legacy_zone_reads_back_with_its_daylight_saving(tmp_path, name):
+    from datetime import datetime
+
+    localtime = tmp_path / "localtime"
+    with open(_real_zone_file(name), "rb") as fh:
+        localtime.write_bytes(fh.read())
+    answer = _machine.PosixZone(str(localtime), None).read()
+    assert not answer.fell_back
+    assert "has its bytes" in answer.note
+    read, own = zoneinfo.ZoneInfo(answer.value), zoneinfo.ZoneInfo(name)
+    for month in (1, 7):
+        at = datetime(2026, month, 15, 12)
+        assert at.replace(tzinfo=read).utcoffset() == at.replace(tzinfo=own).utcoffset()
+    winter, summer = (datetime(2026, m, 15, 12, tzinfo=read).utcoffset() for m in (1, 7))
+    assert winter != summer
 
 
 def test_a_kept_name_that_is_no_zone_is_matched_again(tmp_path, monkeypatch):
