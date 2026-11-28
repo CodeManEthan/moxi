@@ -12,11 +12,15 @@ process's own.
 
 **The filters.** `harness`, `since` (changed at or after it) and `until` (changed before
 it) are tested on a catalog entry and open no file. `folder` (a session whose own head
-names that folder) and `find` (the session's id starts with the text, or the last segment
-of its folder contains it, without regard to case) need every session's head: asking for
-either reads each head not read yet, once for the catalog's life. Nothing else reads
-every head. Every count an answer gives is exact for the sessions it stands for; where a
-part of a root could not be listed, the answer's `roots` says so.
+names that folder) and `find` (the session's id starts with the text, or the last
+segment of its folder or the name typed for it in the harness contains it, without
+regard to case) need every session's head: asking for either reads each head not read
+yet, once for the catalog's life. For its names, `find` also asks the catalog for the
+name of each Claude Code session its id and folder did not match, which reads that
+session's last turn once while the file stands (`Catalog.facts`); a Codex or an OpenCode
+session has no name. Nothing else reads every head. Every count an answer gives is exact
+for the sessions it stands for; where a part of a root could not be listed, the answer's
+`roots` says so.
 
 A folder is compared as written but for the slashes at its end, so `/work/proj-a/` asks
 for `/work/proj-a`; nothing else is folded, and no link is followed.
@@ -92,7 +96,7 @@ from .errors import Unreadable
 from .find import LISTED, NONE, subagents
 from .read import window
 from .resume import resume
-from .shape import HARNESSES, OPENCODE, Message
+from .shape import CLAUDE, HARNESSES, OPENCODE, Message
 
 #: How many rows a list carries for `recent`, for a day, and for `found`.
 RECENT_ROWS = 30
@@ -195,12 +199,19 @@ def _in_time(entry: Entry, f: _Filters) -> bool:
             and (f.until is None or changed < f.until))
 
 
-def _found(entry: Entry, work_dir: str | None, needle: str) -> bool:
+def _found(cat: Catalog, entry: Entry, work_dir: str | None, needle: str) -> bool:
+    """Whether `find`'s text, `needle`, finds the entry: its id starts with it, or the last
+    segment of its folder or the name typed for it in the harness (a row's `name`)
+    contains it, without regard to case. The name is asked for last, and only of a
+    Claude Code session, the one harness whose sessions have one."""
     if entry.session.lower().startswith(needle):
         return True
-    if not work_dir:
+    if work_dir and needle in work_dir.rstrip("/").rsplit("/", 1)[-1].lower():
+        return True
+    if entry.harness != CLAUDE:
         return False
-    return needle in work_dir.rstrip("/").rsplit("/", 1)[-1].lower()
+    name = cat.facts(entry).name
+    return name is not None and needle in name.lower()
 
 
 def _pool(cat: Catalog, gathered: Gathered, f: _Filters, *,
@@ -218,7 +229,7 @@ def _pool(cat: Catalog, gathered: Gathered, f: _Filters, *,
         where = _work_dir(head.work_dir) if head is not None else None
         if by_work_dir is not None and where != by_work_dir:
             continue
-        if f.find is not None and not _found(entry, where, f.find):
+        if f.find is not None and not _found(cat, entry, where, f.find):
             continue
         out.append(entry)
     return out

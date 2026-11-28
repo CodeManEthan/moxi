@@ -777,6 +777,20 @@ export function refusalWords(found: { code?: string; problem: string; hint: stri
   return sentence(found.problem, found.hint);
 }
 
+/** Home's line for a preset row's `Launch` while the line above the box names no place yet. */
+export const NO_PLACE = "Choose where the agent starts on the line above the box, then launch.";
+
+/** Home's line for a preset row's `Launch` when the launch form for the preset could not be
+ * read; `why` is what the read met, "" when it said nothing. */
+export function formUnread(why: string): string {
+  return why === "" ? "The launch form for this preset can't be read." : `The launch form can't be read: ${why}.`;
+}
+
+/** A launch that never left the page, with the line that says why. */
+export function notLaunched(text: string): Flight {
+  return ended([{ name: "refused", tone: "problem", text }]);
+}
+
 export const FAILED = "The launch failed: ";
 
 function failed(reason: string, notes: Line[] = []): Flight {

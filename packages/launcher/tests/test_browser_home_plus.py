@@ -272,8 +272,7 @@ def test_a_presets_handoff_shows_as_its_line_and_clear_takes_it_out_of_the_launc
         piece = kit.open_home(page)
         line = piece.locator("[data-handoff]")
         expect(line).to_have_count(0)
-        piece.locator('.where [data-item="preset"] > button').click()
-        piece.locator('[data-menu="preset"] button[data-preset="seat:relief"]').click()
+        pick_seat(piece, "relief")
         expect(line.locator(".file")).to_have_text(f"~/work/{work_dir.name}/seat-handoff.md")
         piece.locator(".go:not([disabled])").wait_for()
         line.get_by_role("button", name="Clear the handoff").click()
@@ -293,8 +292,8 @@ def test_a_presets_handoff_shows_as_its_line_and_clear_takes_it_out_of_the_launc
 
 
 def pick_seat(piece, name: str):
-    piece.locator('.where [data-item="preset"] > button').click()
-    piece.locator(f'[data-menu="preset"] button[data-preset="seat:{name}"]').click()
+    piece.locator('.where [data-item="seat-preset"] button.pre').click()
+    piece.locator(f'[data-menu="seats"] .pr[data-preset="seat:{name}"]').click()
 
 
 def launch(page, piece, shell, brief: str) -> tuple[dict, object]:
@@ -358,7 +357,7 @@ def test_a_clear_covers_one_launch_and_the_next_launch_or_preset_shows_and_sends
         field.press("Enter")
         expect(line.locator(".file")).to_have_text(f"~/work/{work_dir.name}/mine-handoff.md")
         pick_seat(piece, "alpha")
-        expect(piece.locator('.where [data-item="preset"] > button')).to_contain_text("alpha")
+        expect(piece.locator('.where [data-item="seat-preset"] button.pre')).to_contain_text("alpha")
         expect(line.locator(".file")).to_have_text(f"~/work/{work_dir.name}/mine-handoff.md")
         # It goes with the next launch and is then let go, so the preset's shows again.
         body, row = launch(page, piece, shell, "fourth")

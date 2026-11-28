@@ -1150,7 +1150,8 @@ class Running:
     (`names.shown`), `identity` its comms name or None, `created_at` when its row was
     written, and `live` whether its process runs now. `model` and `effort` are the values
     its row records for those rows, as the command line spells them, None where the
-    launch set none."""
+    launch set none. `seat` is the name of the seat preset the launch was made from, None
+    for one made from a project preset or none."""
 
     request_id: str
     harness: str
@@ -1165,6 +1166,7 @@ class Running:
     live: bool
     model: str | None = None
     effort: str | None = None
+    seat: str | None = None
 
 
 def _spelled(value: object) -> str | None:
@@ -1198,7 +1200,8 @@ def running(*, live_only: bool = True, limit: int = 200,
                 slot=row.slot, project_key=row.project_key, cwd=row.cwd,
                 name=names.shown(row), identity=row.identity, created_at=row.created_at,
                 live=is_live, model=_spelled(row.values.get("model")),
-                effort=_spelled(row.values.get("effort"))))
+                effort=_spelled(row.values.get("effort")),
+                seat=row.preset_name if row.preset_kind == "seat" else None))
     return tuple(found)
 
 

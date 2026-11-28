@@ -8,22 +8,18 @@
 //
 // - `/api/running`: each project's `at`, its `N running`, the opened project's `agents`,
 //   its `Sessions` lines and its running `stays` line, and the report's `activity`;
-// - `/api/presets` and `/api/catalog`: the `Launch` line's preset clause, which needs
-//   both, since a preset shown without the values of it that can do harm would read safer
-//   than it is;
+// - `/api/presets`: the `Launch` line's preset clause, the project's presets by name;
 // - `/api/last`: that line's `last launched` clause;
 // - `/api/name`: the `Launch` row's second line.
 //
 // The words are Home's for the same facts: `runWords` for where a launch runs,
-// `runsWhere` and `clock` for a running session's line, `presetSets` for what a preset
-// sets and `lastWhen` for when the last launch was made.
+// `runsWhere` and `clock` for a running session's line, `paletteOrder` for the order of a
+// project's presets and `lastWhen` for when the last launch was made.
 //
 // Every string here goes into the page as text.
 
-import type { Catalog, Preset, Presets } from "./panel.ts";
-import { fieldsFor } from "./panel.ts";
-import type { PanelField, Word } from "./options-model.ts";
-import { projectPreset, presetSets } from "./preset-model.ts";
+import type { Preset, Presets } from "./panel.ts";
+import { paletteOrder, presetPlace } from "./preset-model.ts";
 import type { Last } from "./fill-model.ts";
 import { lastWhen } from "./fill-model.ts";
 import type { Named } from "./name-model.ts";
@@ -116,7 +112,6 @@ export interface Report {
 export interface Reads {
   running: Running | null;
   presets: Presets | null;
-  catalog: Catalog | null;
   last: Last | null;
   name: Named | null;
 }
@@ -206,53 +201,18 @@ export function runningWhere(where: Where): string | null {
   return slot === null ? null : runWords({ target: "slot", slot, named: true });
 }
 
-/** One value a preset sets, as text; null when it sets none. */
-function presetValue(preset: Preset, name: string): string | null {
-  const found = preset.values.find((row) => row.name === name);
-  return found !== undefined && typeof found.value === "string" && found.value !== "" ? found.value : null;
-}
-
-/** Where a launch into a slot that names none goes: the launcher takes the lowest slot
- * free then, or makes a new one when none is. The page reads no slot, so it states the
- * rule rather than which case holds now. */
-export const ANY_SLOT = "in the lowest free slot, or a new one when none is free";
-
-/** Where a preset puts the launch: `in slot 3`, `in your terminal`, `headless`, or
- * `ANY_SLOT` for a slot it names no number for; null when it sets no target, or a slot
- * that is no number. */
-export function presetWhere(preset: Preset): string | null {
-  const target = presetValue(preset, "target");
-  if (target === "terminal" || target === "headless") return runWords({ target });
-  if (target !== "slot") return null;
-  const said = presetValue(preset, "slot");
-  if (said === null) return ANY_SLOT;
-  const slot = slotNumber(said);
-  return slot === null ? null : runWords({ target: "slot", slot, named: true });
-}
-
-/** What a preset sets, as Home's menu row lists it: its harness, model and effort, then
- * each value that can do harm. A preset that names no harness is checked against every
- * harness the catalog has, so no value that can do harm is left out. */
-export function presetWords(preset: Preset, catalog: Catalog): Word[] {
-  const harnesses = preset.harness !== null ? [preset.harness] : catalog.harnesses.map((item) => item.name);
-  const words: Word[] = [];
-  for (const harness of harnesses.length ? harnesses : [""]) {
-    for (const word of presetSets(preset, fieldsFor(catalog, harness) as PanelField[])) {
-      if (!words.some((seen) => seen.text === word.text && seen.danger === word.danger)) words.push(word);
-    }
-  }
-  return words;
-}
-
-/** The `Launch` line's preset clause: `preset claude · sonnet · medium, in your terminal`,
- * or `no preset`. */
-export function presetClause(presets: Presets, catalog: Catalog, key: string): string {
-  const preset = projectPreset(presets.presets, key);
-  if (preset === null) return NO_PRESET;
-  const sets = presetWords(preset, catalog).map((word) => word.text).join(" · ");
-  const where = presetWhere(preset);
-  const head = sets === "" ? "preset" : `preset ${sets}`;
-  return clip(where === null ? head : `${head}, ${where}`);
+/** The `Launch` line's preset clause: the project's project presets by name, in the
+ * Project palette's order, `presets kestrel, kestrel-review` (`preset kestrel` for one), or
+ * `no preset`. It names none as what a launch there applies: a preset applies only when
+ * picked. */
+export function presetClause(presets: Presets, key: string): string {
+  const here = (preset: Preset) => {
+    const place = presetPlace(preset, true);
+    return place?.kind === "project" && place.key === key;
+  };
+  const names = paletteOrder(presets.presets, "project", true).filter(here).map((preset) => preset.name);
+  if (!names.length) return NO_PRESET;
+  return clip(`${names.length === 1 ? "preset" : "presets"} ${names.join(", ")}`);
 }
 
 /** The `Launch` line's last-launch clause, `last launched today 18:45`; null with no launch
@@ -274,7 +234,7 @@ export function nameLine(name: Named): string | null {
 /** The `Launch` row, or null when neither of its lines has a part. */
 export function launchSection(reads: Reads, key: string, when: When): Section | null {
   const one: Part[] = [];
-  if (reads.presets !== null && reads.catalog !== null) one.push({ text: presetClause(reads.presets, reads.catalog, key) });
+  if (reads.presets !== null) one.push({ text: presetClause(reads.presets, key) });
   const last = reads.last === null ? null : lastClause(reads.last, when);
   if (last !== null) one.push({ text: last });
   const lines: Line[] = [];
@@ -341,7 +301,7 @@ export function factsReport(reads: Reads, given: readonly Given[], open: string 
   const running = reads.running;
   const opened = open === null ? undefined : given.find((project) => project.key === open);
   if (running === null && opened === undefined) return null;
-  if (running === null && reads.presets === null && reads.catalog === null && reads.last === null
+  if (running === null && reads.presets === null && reads.last === null
       && reads.name === null) return null;
   const keys = new Set(given.map((project) => project.key));
   const by = new Map<string, RunningEntry[]>();
