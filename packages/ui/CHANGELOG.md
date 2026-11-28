@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.9 (unreleased)
 
 - A row component held open may report `bare: true`: Home then draws no line for it, and
   the component, shown at the row's full width, draws its own heading.

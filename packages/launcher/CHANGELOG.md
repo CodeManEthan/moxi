@@ -30,7 +30,8 @@
   preset, harness, model, effort and state, a failed one's reason under it, and opened,
   where it ran, its folder, its request id and its live state.
   `All launches` reads older pages in place, and `#launch-<request id>` on Home opens one
-  launch. The phone's Home has no such row.
+  launch. The phone's Home has no such row. The row is bare (Home draws no line for it),
+  so the `ui` extra asks for moxi-ui 0.2.9 or later, the first to read `bare`.
 - Each row of `GET /api/launches` and the topic `launches` carries `name`, `model` and
   `effort`.
 - Home's lines for a launch that is late or no longer watched link to its row in Home's
