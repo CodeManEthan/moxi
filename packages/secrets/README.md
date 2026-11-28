@@ -164,6 +164,13 @@ found = scan_lines(added_lines, ("credentials",))   # (path, line, text) triples
   see [For a chat](#for-a-chat).
 - `private_names()` returns your list, frozen, for a local caller such as a publishing
   step that needs the author name.
+- `names_fingerprint()` returns a sha256 over your four private-names lists (words,
+  anywhere, emails, allowed) and the author's name and email (counted with the allowed
+  entries, since they cut a match as one does), each entry normalised as the scan reads
+  it, empties left out, each list sorted. It changes when an entry the scan reads
+  changes, and holds no name, so a caller can keep it to notice that the list has
+  changed since it last scanned: moxi publishing does, to scan a whole repo again at the next push. It raises
+  `SetUnavailable` when the list will not load.
 - `describe()` returns each set's rule ids, source, pin, dropped rules and whether it can
   run here.
 - `Hit`, `LineHit`, `SetInfo` and `PrivateNames` are plain frozen classes, not
@@ -389,5 +396,5 @@ modules.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-secrets-v0.1.0/packages/secrets/LICENSE). The vendored gitleaks rules are gitleaks' own, under its MIT
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-secrets-v0.1.1/packages/secrets/LICENSE). The vendored gitleaks rules are gitleaks' own, under its MIT
 licence in `src/moxi_secrets/rules/upstream/LICENSE`.
