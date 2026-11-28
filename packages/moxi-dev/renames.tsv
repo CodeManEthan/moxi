@@ -7650,3 +7650,5 @@ comms	packages/comms/tests/test_ring.py	assert states()["1"] == ("refused", 1) a
 comms	packages/comms/tests/test_ring.py	address.update(lambda old: {**old, "messages": {"2": {"state": "refused", "tries": 1,	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	assert states() == {"2": ("refused", 1)}	keep	refused	refused
 comms	packages/comms/tests/test_ring.py	"2": {"state": "refused", "tries": 2, "seq": 2}}})	keep	refused	refused
+comms	packages/comms/tests/test_ring_rig.py	tools = tools_mod.Tools(link, result=Result, on_refused=Result.refused,	keep	refused	refused
+comms	packages/comms/tests/test_ring_rig.py	], ids=["accepted", "not-found", "refused", "timeout", "no-answer", "raised", "abort"])	keep	refused	refused
