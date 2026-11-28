@@ -71,8 +71,9 @@ SEGMENT = None
 #: `check`, so the verb never writes a file comms would refuse.
 CONFIG_CHECK = "moxi_comms.config:check_text"
 #: What comms keeps, for `moxi paths comms`, the doctor's checks and `moxi uninstall
-#: --purge`. comms.db is the one SQLite store; the rest are folders a holder or an
-#: adapter makes on first use.
+#: --purge`. comms.db is the one SQLite store; chat-address.json is the connector
+#: identity's chat address, written when a chat first gives `startup` its session id; the
+#: rest are folders a holder or an adapter makes on first use.
 STORES = {
     "comms": {"root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
               "retention": "keep", "rebuildable": False},
@@ -84,6 +85,9 @@ STORES = {
               "retention": "keep", "rebuildable": False, "lazy": True},
     "opencode": {"root": "state", "path": "opencode", "kind": "dir", "private": True,
                  "retention": "keep", "rebuildable": False, "lazy": True},
+    "chat-address": {"root": "state", "path": "chat-address.json", "kind": "file",
+                     "private": True, "retention": "keep", "rebuildable": False,
+                     "lazy": True},
 }
 #: The delivery daemon, which `moxi install comms` writes as a unit through the core's
 #: writer.

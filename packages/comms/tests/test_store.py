@@ -272,9 +272,13 @@ def test_comms_declares_its_stores():
     assert module.STORES["comms"] == {
         "root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
         "retention": "keep", "rebuildable": False}
-    assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode"}
+    assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",
+                                  "chat-address"}
     for name in ("cards", "tokens", "codex", "opencode"):
         assert module.STORES[name]["kind"] == "dir" and module.STORES[name]["lazy"]
+    address = module.STORES["chat-address"]
+    assert (address["path"], address["kind"], address["private"], address["lazy"]) == (
+        "chat-address.json", "file", True, True)
 
 
 # --------------------------------------------------------------------------- the gate

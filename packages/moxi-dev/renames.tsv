@@ -18757,6 +18757,20 @@ cache	packages/cache/tests/test_browser_others.py	self.answer: dict = {"refused"
 cache	packages/cache/tests/test_browser_others.py	self._fulfill(route, {"state": "up", "detail": None, "refused": None, "sessions": self.states})	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	stub.answer = {"refused": {"code": "unsupported", "problem": "turns can't nudge this session"}}	keep	refused	refused
 cache	packages/cache/tests/test_browser_others.py	assert any(reads in url for url in check.requests), check.requests	keep	any	any
+comms	packages/comms/src/moxi_comms/connector/address.py	* `stale`, null, or `{"at": ..., "reason": ...}` once a ring found the session gone;	keep	stale	stale
+comms	packages/comms/src/moxi_comms/connector/address.py	given and clears `stale`; an id for another session also sets `changed_at`. When the file	keep	stale	stale
+comms	packages/comms/src/moxi_comms/connector/address.py	ADDRESS_FIELDS = ("identity", "session", "at", "changed_at", "stale")	keep	stale	stale
+comms	packages/comms/src/moxi_comms/connector/address.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+comms	packages/comms/src/moxi_comms/connector/address.py	doc.update(identity=identity, session=session, at=at, stale=None,	keep	at	at
+comms	packages/comms/src/moxi_comms/connector/address.py	doc.update(identity=identity, session=session, at=at, stale=None,	keep	stale	stale
+comms	packages/comms/src/moxi_comms/connector/address.py	stale = doc.get("stale")	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	assert (doc["identity"], doc["session"], doc["stale"]) == (ME, A, None)	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 5),	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	assert doc["stale"] is None	keep	stale	stale
+comms	packages/comms/tests/test_chat_address.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+comms	packages/comms/tests/test_chat_address.py	assert proc.wait(timeout=60) == 0	keep	timeout	timeout
+comms	packages/comms/tests/test_chat_address.py	address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 90),	keep	stale	stale
+comms	packages/comms/tests/test_store.py	assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",	keep	set	set
 moxi-dev	packages/moxi-dev/src/moxi_dev/check.py	picked_dirs: set[str] = set()	keep	set	set
 moxi-dev	packages/moxi-dev/src/moxi_dev/check.py	help="check every package that depends on a touched one as well, "	keep	help	help
 moxi-dev	packages/moxi-dev/src/moxi_dev/contract.py	if not any(isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))	keep	any	any

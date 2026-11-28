@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- With the connector 0.1.2 (its interface 3), comms takes the session id a chat passes
+  to `startup` and keeps it as the connector identity's chat address, in
+  `chat-address.json` in comms' state folder, one locked write per call; the newest call
+  wins. `startup` shows comms' fixed line saying that a turn opening with a `[comms]` line
+  is mail Moxi sent, never the user's word. `moxi connector status` gains a
+  `comms chat address` row: whether an address is recorded, when, when it last changed and
+  whether it is stale, never the id. A connector that offers interface 2 gets comms as
+  before.
 - With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
   section: one line naming comms' name in the Claude apps, how many messages wait for
   it, how old the oldest is and who sent them, with no message text or id. It reads the
