@@ -130,12 +130,13 @@ def write_presets(shell, text: str) -> Path:
 @pytest.fixture(scope="module")
 def shell(ui_shells, module_fake, on_path):
     """A shell without comms, with the projects `proj-a` and `proj-b`, the presets above,
-    and `proj-a` the newest place."""
+    both projects places the line offers, and `proj-a` the newest."""
     module_fake.script(placed=2, slots=kit.free(2, 3))
     shell = ui_shells(leave_out=["comms"], **module_fake.options())
     root = add_project(shell, "proj-a")
-    add_project(shell, "proj-b")
+    other = add_project(shell, "proj-b")
     write_presets(shell, PRESETS)
+    kit.place(shell, "place-project-b", cwd=str(other), project_key="proj-b", at="2097-01-01T09:00:00.000000Z")
     kit.place(shell, "place-project", cwd=str(root), project_key="proj-a", at="2098-01-01T09:00:00.000000Z")
     return shell
 
