@@ -1040,7 +1040,8 @@ def _drift(part_: Part, column: str, stage: str | None) -> dict | None:
     if column != steps.VERIFY_BUILD or moved is None:
         return None
     return {"why": moved.why, "owed": moved.owed, "moved": moved.moved,
-            "meeting": list(moved.meeting), "shared": list(moved.shared)}
+            "meeting": list(moved.meeting), "shared": list(moved.shared),
+            "ignored": list(moved.ignored)}
 
 
 def _gates(part_: Part, step: steps.Step | None, now: Mapping | None) -> dict | None:

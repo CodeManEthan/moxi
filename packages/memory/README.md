@@ -53,10 +53,22 @@ reason.
 
 The words are cut into tokens the way the index cuts text: letters, digits and marks make
 a token, and spaces, punctuation and symbols only separate tokens. Each token is searched
-as written and stemmed (Porter's English rules: `running` finds `runs`), and a hit needs
-any one of them, not all. Hits are ranked by BM25; a tie goes to the newer row. Phrase,
-prefix and NEAR queries are not offered, and no character you type can break a search. A
-query keeps at most 64 tokens of at most 100 characters each.
+as written and stemmed (Porter's English rules: `running` finds `runs`). Phrase, prefix
+and NEAR queries are not offered, and no character you type can break a search. A query
+keeps at most 64 tokens of at most 100 characters each.
+
+Search looks first for rows that hold every word. When fewer than the limit do, it fills
+the list up to the limit with rows that hold any of the words, leaving out the ones
+already shown. The rows with every word come first. Each group is ranked by BM25, and a
+tie goes to the newer row. Where the rows with only some of the words begin, search prints
+one line, N being the limit:
+
+```text
+fewer than N hits had every word; the rest have any word
+```
+
+When no row holds every word, the list is just the rows with any word, and there is no
+line. A search for one word is a single search.
 
 - `--project P`: only sessions whose project label is P (below).
 - `--since TIME`: only rows at or after TIME: an age (`30m`, `12h`, `7d`, `2w`), ISO 8601
@@ -113,8 +125,10 @@ a rebuild doesn't repair it.
 `--json` prints one object: `tokens`, `rows`, `hits` (each with `harness`, `session_id`,
 `agent_id`, `time` in epoch seconds, `at` in UTC ISO 8601, `project`, `kind`, `writer`
 (the row's writer, `person`, `model`, `hook` and so on, or null for a result's end),
-`tier` (`1`, `2` or `"subagent"`), `failed`, `snippet`, `score` and `read_command`, the command that
-opens its session), `filling` (`{"sources_read", "listed"}` or null), `rebuild_started_at`
+`tier` (`1`, `2` or `"subagent"`), `failed`, `snippet`, `score`, `every_word` (whether the
+row holds every word; false on a row added to fill the list) and `read_command`, the
+command that opens its session), `widened` (true when rows with only some of the words
+were added), `filling` (`{"sources_read", "listed"}` or null), `rebuild_started_at`
 (the rebuild's start in epoch seconds, or null), `top_read_command` (the first hit's
 `read_command`) and `notes` (the incomplete-answer lines). With no
 index it prints `{"error": "missing" | "unreadable", "message": ...}` and exits 1.

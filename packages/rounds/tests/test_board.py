@@ -236,6 +236,22 @@ def test_a_build_with_its_check_owed_and_its_drift_owed(kit):
     assert cell_of(made, "verify-build", "B1")["word"] == "drift"
 
 
+def test_the_verify_build_record_carries_the_drift_with_its_ignored_paths(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+
+    moved = drift.Drift(rule=drift.OWED, owed=True, head=TIP, merge_base=BASE, tip=TIP,
+                        target_before=BASE, moved=2, meeting=("README",),
+                        ignored=("docs/ledger.tsv",), why="the target moved")
+    found = board.record(part(seen=seen_of("B1", drift=moved)), "verify-build", "B1",
+                         board.Items())
+
+    assert found["drift"] == {"why": "the target moved", "owed": True, "moved": 2,
+                              "meeting": ["README"], "shared": [],
+                              "ignored": ["docs/ledger.tsv"]}
+
+
 def test_a_build_not_yet_with_work_is_building(kit):
     round_dir = kit()
     verified(round_dir, stage("B1"))
