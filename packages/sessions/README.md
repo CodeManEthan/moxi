@@ -689,10 +689,11 @@ sends.
   a grown one is read on from there.
 - Each `/api/subagents` entry carries `started`, `last_at` and `ended` (`{at, status}`
   or null). A Claude Code subagent ends where the parent's newest task notification for
-  its call says so (null while that notification says the agent still has background
-  work running), or, with none, where the call's result comes back; a background launch's
-  reply is not an end. A Codex child ends at the parent's `completed` or `interrupted`
-  spawn item. OpenCode records no end.
+  it says so, one naming its call or its agent id as the task id (a later notification
+  can name the task alone); null while that notification says the agent still has
+  background work running. With none, it ends where the call's result comes back; a
+  background launch's reply is not an end. A Codex child ends at the parent's
+  `completed` or `interrupted` spawn item. OpenCode records no end.
 - `/api/list`, `/api/more` and `/api/folders` take `project`, a project's key, and keep
   the sessions in that project, as projects' `for_paths` places their folders. Without
   projects the filter is refused.

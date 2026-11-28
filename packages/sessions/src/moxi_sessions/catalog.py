@@ -717,7 +717,7 @@ LAUNCHED = "async_launched"
 #: The Codex spawn item kinds that end a child thread's run.
 CODEX_ENDS = frozenset({"completed", "interrupted"})
 
-_TAG = re.compile(r"<(tool-use-id|status|note)>(.*?)</\1>", re.S)
+_TAG = re.compile(r"<(task-id|tool-use-id|status|note)>(.*?)</\1>", re.S)
 _END_BYTES = {CLAUDE: (NOTIFICATION.encode(), b'"toolUseResult"'),
               CODEX: (codex.SPAWN_ITEM_BYTES,)}
 
@@ -727,10 +727,13 @@ class Ends:
     """What one forward read of a spawning transcript found of its subagents' ends.
 
     * `dev`, `ino`, `size`, `mtime_ns`, `offset`: as `Start` has them.
-    * `found`: by the id a subagent is matched on (a Claude Code subagent's starting
-      call, a Codex child's thread id), the newest end-telling line read for it, as
-      `(how, at, status, interim)`: `how` is `result` for a Claude Code tool result,
-      `note` for a task notification and `item` for a Codex spawn item.
+    * `found`: by the id a subagent is matched on, the newest end-telling line read for
+      it, as `(how, at, status, interim, position)`: `how` is `result` for a Claude Code
+      tool result, `note` for a task notification and `item` for a Codex spawn item, and
+      `position` is the line's byte offset in the file. A Claude Code subagent is
+      matched on its starting call and on its agent id, which a task notification
+      names as its task id (a later notification can carry the task id alone); a Codex
+      child on its thread id.
     """
 
     dev: int
@@ -738,7 +741,7 @@ class Ends:
     size: int
     mtime_ns: int
     offset: int
-    found: Mapping[str, tuple[str, float | None, str | None, bool]]
+    found: Mapping[str, tuple[str, float | None, str | None, bool, int]]
 
     @property
     def stamp(self) -> tuple[int, int, int, int]:
@@ -754,9 +757,10 @@ def _content_text(content: Any) -> str:
     return ""
 
 
-def _claude_ends(entry: dict, found: dict) -> None:
-    """A Claude Code line's ends: a task notification's, and a subagent's tool result
-    that is not a background launch's acknowledgement."""
+def _claude_ends(entry: dict, found: dict, position: int) -> None:
+    """A Claude Code line's ends: a task notification's, under its tool-use id and its
+    task id, and a subagent's tool result that is not a background launch's
+    acknowledgement, under its call."""
     if entry.get("type") != "user":
         return
     message = entry.get("message")
@@ -769,9 +773,11 @@ def _claude_ends(entry: dict, found: dict) -> None:
         tags: dict[str, str] = {}
         for name, value in _TAG.findall(text):
             tags.setdefault(name, value.strip())
-        if tags.get("tool-use-id"):
-            found[tags["tool-use-id"]] = ("note", at, tags.get("status") or None,
-                                          INTERIM_NOTE in tags.get("note", ""))
+        told = ("note", at, tags.get("status") or None,
+                INTERIM_NOTE in tags.get("note", ""), position)
+        for key in (tags.get("tool-use-id"), tags.get("task-id")):
+            if key:
+                found[key] = told
         return
     result = entry.get("toolUseResult")
     if not isinstance(result, dict) or "agentId" not in result \
@@ -783,10 +789,10 @@ def _claude_ends(entry: dict, found: dict) -> None:
                 and isinstance(block.get("tool_use_id"), str)):
             held = found.get(block["tool_use_id"])
             if held is None or held[0] == "result":
-                found[block["tool_use_id"]] = ("result", at, status, False)
+                found[block["tool_use_id"]] = ("result", at, status, False, position)
 
 
-def _codex_ends(entry: dict, found: dict, thread_id: str | None) -> None:
+def _codex_ends(entry: dict, found: dict, thread_id: str | None, position: int) -> None:
     """A Codex line's spawn item: the child's newest item, its kind as the status."""
     payload = entry.get("payload")
     if (entry.get("type") != "event_msg" or not isinstance(payload, dict)
@@ -800,7 +806,8 @@ def _codex_ends(entry: dict, found: dict, thread_id: str | None) -> None:
             isinstance(writer_id, str) and thread_id is not None and writer_id != thread_id):
         return
     kind = item.get("kind") if isinstance(item.get("kind"), str) else None
-    found[child] = ("item", claude.parse_timestamp(entry.get("timestamp")), kind, False)
+    found[child] = ("item", claude.parse_timestamp(entry.get("timestamp")), kind, False,
+                    position)
 
 
 def read_ends(source: Any, kept: Ends | None = None) -> Ends:
@@ -827,6 +834,7 @@ def read_ends(source: Any, kept: Ends | None = None) -> Ends:
                 line = fh.readline(end - offset)
                 if not line.endswith(b"\n"):
                     break                        # the last line is still being written
+                position = offset
                 offset += len(line)
                 if not any(mark in line for mark in marks):
                     continue
@@ -834,23 +842,31 @@ def read_ends(source: Any, kept: Ends | None = None) -> Ends:
                 if entry is None:
                     continue
                 if source.harness == CLAUDE:
-                    _claude_ends(entry, found)
+                    _claude_ends(entry, found, position)
                 else:
-                    _codex_ends(entry, found, source.session_id)
+                    _codex_ends(entry, found, source.session_id, position)
     except OSError as exc:
         raise Unreadable(
             f"{source.path} cannot be read ({exc.strerror or exc})") from exc
     return Ends(*stamp, offset, found)
 
 
-def _ended(held: tuple[str, float | None, str | None, bool] | None
+def _newest(*held: tuple[str, float | None, str | None, bool, int] | None
+            ) -> tuple[str, float | None, str | None, bool, int] | None:
+    """Of the end-telling lines read for one subagent under its ids, the one that
+    decides: a task notification over a tool result, else the later line."""
+    told = [h for h in held if h is not None]
+    return max(told, key=lambda h: (h[0] == "note", h[4])) if told else None
+
+
+def _ended(held: tuple[str, float | None, str | None, bool, int] | None
            ) -> dict[str, Any] | None:
-    """A subagent's `ended` from the newest end-telling line read for it: None for none,
-    for a notification that says its result is interim, and for a Codex item that does
-    not end the run."""
+    """A subagent's `ended` from the end-telling line that decides for it (`_newest`):
+    None for none, for a notification that says its result is interim, and for a Codex
+    item that does not end the run."""
     if held is None:
         return None
-    how, at, status, interim = held
+    how, at, status, interim, _position = held
     if interim or (how == "item" and status not in CODEX_ENDS):
         return None
     return {"at": at, "status": status}
@@ -1381,12 +1397,13 @@ class Catalog:
         was; `ended` from the transcript that spawned it (`read_ends`), kept per
         transcript for at most `OPENED_MAX` of them and read on as it grows.
 
-        * Claude Code: a subagent's starting call (its sidecar's `toolUseId`) is looked
-          for in the main transcript, or in the file of the subagent that spawned it. The
-          newest task notification naming the call gives `{at, status}` (its `status`),
-          or None when it says the agent stopped with background work of its own still
-          running. With none, the call's tool result does, with `toolUseResult.status`;
-          a background launch's acknowledgement is never an end.
+        * Claude Code: a subagent's starting call (its sidecar's `toolUseId`) and its
+          agent id are looked for in the main transcript, or in the file of the subagent
+          that spawned it. The newest task notification naming either, as its tool-use
+          id or as its task id, gives `{at, status}` (its `status`), or None when it
+          says the agent stopped with background work of its own still running. With
+          none, the call's tool result does, with `toolUseResult.status`; a background
+          launch's acknowledgement is never an end.
         * Codex: the newest spawn item naming the child thread in the parent rollout,
           when its kind is `completed` or `interrupted`, which is the `status`.
         * OpenCode records no end: None.
@@ -1401,16 +1418,18 @@ class Catalog:
             if source.harness == CLAUDE:
                 spawner = (source if sub.parent_agent_id is None
                            else getattr(by_id.get(sub.parent_agent_id), "source", None))
-                key = sub.tool_use_id
+                keys = (sub.tool_use_id, sub.agent_id)
             elif source.harness == CODEX:
-                spawner, key = source, sub.agent_id
+                spawner, keys = source, (sub.agent_id,)
             else:
-                spawner = key = None
-            if spawner is not None and isinstance(key, str):
+                spawner, keys = None, ()
+            keys = tuple(key for key in keys if isinstance(key, str) and key)
+            if spawner is not None and keys:
                 if spawner.path not in ends:
                     ends[spawner.path] = self._kept_ends(spawner)
                 read = ends[spawner.path]
-                ended = _ended(read.found.get(key)) if read is not None else None
+                ended = (_ended(_newest(*(read.found.get(key) for key in keys)))
+                         if read is not None else None)
             out[sub.agent_id] = {"started": started, "last_at": last_at, "ended": ended}
         return out
 

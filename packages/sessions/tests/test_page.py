@@ -637,14 +637,17 @@ def test_a_codex_subagent_thread_opens_as_a_session_of_its_own(roots):
     assert _texts(opened)[-2:] == ["explore", "explored"]
 
 
-def notification(call_id: str, status: str = "completed", *, interim: bool = False) -> str:
-    """A task notification as Claude Code writes one into the parent."""
+def notification(call_id: str | None, status: str = "completed", *, interim: bool = False,
+                 task_id: str = "a1") -> str:
+    """A task notification as Claude Code writes one into the parent; with no call id,
+    as it writes a later one, which names the task (the agent's id) only."""
     note = ("This agent stopped with background work of its own still running. It may "
             "resume on its own when that work completes or reports, and the same task-id "
             "notifies again if it does; the result below may be interim."
             if interim else "A task-notification fires each time this agent stops.")
-    return (f"<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>{call_id}"
-            f"</tool-use-id>\n<status>{status}</status>\n<summary>Agent finished"
+    call = "" if call_id is None else f"<tool-use-id>{call_id}</tool-use-id>\n"
+    return (f"<task-notification>\n<task-id>{task_id}</task-id>\n{call}"
+            f"<status>{status}</status>\n<summary>Agent finished"
             f"</summary>\n<note>{note}</note>\n<result>done</result>\n"
             "</task-notification>")
 
@@ -705,6 +708,49 @@ def test_a_later_notification_ends_a_subagent_whose_last_one_was_interim(roots):
     assert listing("claude", SESSION)["entries"][0]["ended"] is None
 
     t.user(notification(call, "failed"), origin="task-notification")
+    t.flush()
+    assert listing("claude", SESSION)["entries"][0]["ended"]["status"] == "failed"
+
+
+# Each notification as (names the call, interim, status); the newest decides.
+_BY_TASK_ID = {
+    "interim by call, then ended by task id":
+        ([(True, True, "completed"), (False, False, "completed")], "completed"),
+    "interim by call, interim by task id, then ended by task id":
+        ([(True, True, "completed"), (False, True, "completed"),
+          (False, False, "failed")], "failed"),
+    "only ever by task id":
+        ([(False, True, "completed"), (False, False, "completed")], "completed"),
+    "ended by call, then interim by task id":
+        ([(True, False, "completed"), (False, True, "completed")], None),
+}
+
+
+@pytest.mark.parametrize("told,status", list(_BY_TASK_ID.values()), ids=list(_BY_TASK_ID))
+def test_a_notification_naming_the_task_alone_counts_as_the_subagents(told, status, roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    for names_call, interim, said in told:
+        t.user(notification(call if names_call else None, said, interim=interim,
+                            task_id=agent), origin="task-notification")
+    t.write()
+    [entry] = listing("claude", SESSION)["entries"]
+    ended = entry["ended"]
+    assert (None if ended is None else ended["status"]) == status
+
+
+def test_a_resumed_subagents_notifications_name_its_task_under_another_call(roots):
+    t = claude_turns(roots["claude"], 1)
+    agent = "a0190b0000000002"
+    call = spawned(t, agent, background=True)
+    t.user(notification(call, task_id=agent), origin="task-notification")
+    resumed = t.request().tool_use("SendMessage", {"to": agent, "message": "go on"})
+    t.user(notification(resumed, interim=True, task_id=agent), origin="task-notification")
+    t.write()
+    assert listing("claude", SESSION)["entries"][0]["ended"] is None
+
+    t.user(notification(None, "failed", task_id=agent), origin="task-notification")
     t.flush()
     assert listing("claude", SESSION)["entries"][0]["ended"]["status"] == "failed"
 
