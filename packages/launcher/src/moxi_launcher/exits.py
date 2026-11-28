@@ -18,9 +18,14 @@ The steps, in this process (no job: the exit is over before the verb returns):
    job. One open run per launch, so the exit loses at insert to any other act on the
    launch, and every other act loses to it while it lasts.
 3. The quiet read. Anything holding (a turn, a subagent, a draft, a person, a read that
-   failed) ends the run `held` with its word: nothing was done. A recall's slot fork is
-   the system's own session, so recent client activity does not count as a person for
-   it; every other hold still does.
+   failed) ends the run `held` with its word: nothing was done. A hold by subagents
+   prints the relaunch's next step for the same list, with the exit to run again
+   (`held_next`): for a list judged live, run the exit again once they finish; for one
+   read only in part, again in a moment, and if it repeats send it to the launcher's
+   owner; for one turns could not judge, trying again won't help, so send it to the
+   owner. Each says once not to wake the session. A recall's slot fork is the system's
+   own session, so recent client activity does not count as a person for it; every other
+   hold still does.
 4. The background shells. A background shell or Monitor the session runs (`claude`'s
    child shell, `background_shells`) holds the exit, word `shells`, unless the session
    has been idle an hour or more: cache's age of its last request, as a clear on expiry
@@ -158,9 +163,11 @@ def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping
                              count_activity=count_activity)
         hold = _held(reading, shells, found.session, count_shells=mode != "park")
         if hold is not None:
-            return Result(codes.TEMPFAIL, (f"held: {hold}; nothing would be done now",),
+            step = held_next(hold)
+            said = f"held: {hold}; nothing would be done now"
+            return Result(codes.TEMPFAIL, (said + (f". Next: {step}" if step else ""),),
                           data={**data, "outcome": "held", "word": hold.word,
-                                "detail": hold.detail})
+                                "detail": hold.detail, **({"next": step} if step else {})})
         how = ("by stopping its Codex host" if host is not None
                else f"through its exit dialog in slot {row.slot}" if in_slot
                else "through turns")
@@ -178,10 +185,20 @@ def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping
     ran.act()
     ended = store.get_run(conn, run.run_id)
     verdict = ran.verdict
-    lines = (_line(ended, verdict),)
+    step = held_next(ran.hold) if verdict == "held" else None
+    lines = (_line(ended, verdict) + (f". Next: {step}" if step else ""),)
     return Result(EXIT_CODES.get(verdict, codes.ERROR), lines, ended,
                   {**data, "run_id": run.run_id, "outcome": verdict, "word": ended.word,
-                   "detail": ended.detail})
+                   "detail": ended.detail, **({"next": step} if step else {})})
+
+
+def held_next(hold: quiet.Hold | None) -> str | None:
+    """The next step of an exit held by `hold`: for subagents, the relaunch's step for the
+    same case with the exit to run again (`relaunch.subagents_next`), else None. The
+    hold's words never say not to wake the session, so the step says it once."""
+    if hold is not None and hold.word == "subagents":
+        return relaunch.subagents_next(hold.case, "exit")
+    return None
 
 
 def _held(reading: quiet.Reading, shells: Shells, session: Any, *,
@@ -298,6 +315,8 @@ class ExitRun(job.RelaunchJob):
         # The exit starts at once: there is no wait for a stop to end.
         self.acting = True
         self.verdict = "not-exited"
+        #: The quiet read's hold that ended the run `held`, else None.
+        self.hold: quiet.Hold | None = None
 
     def check_stop(self) -> None:
         """An exit in this process has no stop signal to defer: Ctrl-C ends it."""
@@ -391,6 +410,7 @@ class ExitRun(job.RelaunchJob):
                                           "idle_s": self.shells.idle_s})
                 return reading.turn_number
             if not self._time_left():
+                self.hold = hold
                 self.end("held", hold.word, hold.detail)
             if hold.word != said:
                 said = hold.word
@@ -520,6 +540,6 @@ def exit_line(row: store.ExitRow) -> str:
 
 
 __all__ = ["EXIT_CODES", "HOST_STOP_S", "OUTCOMES", "PARK_POLL_S", "SHELL_SNAPSHOTS",
-           "VERDICT_OF", "ExitRun", "Refused", "Result", "Shells", "background_shells",
-           "codex_host", "exit_line", "exit_session", "exits", "is_tool_shell", "own_job",
-           "park_exit"]
+           "VERDICT_OF", "ExitRun", "Refused", "Result", "Shells",
+           "background_shells", "codex_host", "exit_line", "exit_session", "exits",
+           "held_next", "is_tool_shell", "own_job", "park_exit"]
