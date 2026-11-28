@@ -153,7 +153,7 @@ def test_lines_one_and_two_are_never_cut_at_the_longest_title_counts_and_prefix(
     tools = {t.name: t for t in provider.tools}
     items = [f"item {n}" for n in range(30)]
     result, _ = call(tools["handoff"], {
-        "trigger": "milestone", "title": "T" * 120, "open": items,
+        "title": "T" * 120, "open": items,
         "follow_ups": [{"what": i} for i in items]})
     assert not result.is_error, result
     lines = _read().lines
@@ -311,7 +311,7 @@ def test_a_missing_root_gives_an_off_section(root):
 def test_a_handoff_filed_by_the_tool_is_the_one_shown(root):
     _, provider = build(API)
     tools = {t.name: t for t in provider.tools}
-    result, _ = call(tools["handoff"], {"trigger": "asked", "request": "wrap up",
+    result, _ = call(tools["handoff"], {"request": "hand off",
                                         "title": "Plans", "open": ["a", "b"],
                                         "done": ["c"]})
     assert not result.is_error, result

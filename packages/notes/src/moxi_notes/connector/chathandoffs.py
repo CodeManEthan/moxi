@@ -124,8 +124,8 @@ def check(rel: str, text: str) -> Handoff | None:
 
 @dataclass(frozen=True)
 class Place:
-    """The chat-handoffs folder: `root_dir`, the resolved notes root; `rel`, the folder relative
-    to it with `/` between parts; `path`, where it resolves."""
+    """The chat-handoffs folder: `root_dir`, the resolved notes root; `rel`, the folder
+    relative to it with `/` between parts; `path`, where it resolves."""
 
     root_dir: str
     rel: str
@@ -148,8 +148,9 @@ def place(root_dir: str) -> Place:
 
 
 def candidates(chat_handoffs_path: str, *, since: datetime, until: datetime) -> list[str]:
-    """The names in the chat-handoffs folder that have a handoff's form and whose time is from
-    `since` to `until`, newest first by name. A folder that can't be listed has none."""
+    """The names in the chat-handoffs folder that have a handoff's form and whose time is
+    from `since` to `until`, newest first by name. A folder that can't be listed has
+    none."""
     try:
         with os.scandir(chat_handoffs_path) as found:
             names = [item.name for item in found]
@@ -164,8 +165,8 @@ def candidates(chat_handoffs_path: str, *, since: datetime, until: datetime) -> 
 
 
 def open_checked(where: Place, name: str) -> Handoff | None:
-    """The handoff `name` in the chat-handoffs folder, judged and read by the read tools' path
-    rules, or None when a rule refuses it or it doesn't check out. Raises
+    """The handoff `name` in the chat-handoffs folder, judged and read by the read tools'
+    path rules, or None when a rule refuses it or it doesn't check out. Raises
     `RedactionOff`."""
     rel = f"{where.rel}/{name}" if where.rel else name
     try:
@@ -230,7 +231,7 @@ def title(body: str) -> str:
     return ""
 
 
-__all__ = ["HANDOFF_PATH_CHARS", "DIGEST_CHARS", "FILED_AT_FORMAT", "NAME", "PATH_LINE",
-           "Place", "HANDOFF_CAP_BYTES", "Handoff", "candidates", "check", "digest",
-           "filed_at", "heading_items", "heading_lists", "name_time", "newest", "open_checked",
-           "path_line", "place", "recent", "title"]
+__all__ = ["DIGEST_CHARS", "FILED_AT_FORMAT", "HANDOFF_CAP_BYTES", "HANDOFF_PATH_CHARS",
+           "Handoff", "NAME", "PATH_LINE", "Place", "candidates", "check", "digest",
+           "filed_at", "heading_items", "heading_lists", "name_time", "newest",
+           "open_checked", "path_line", "place", "recent", "title"]

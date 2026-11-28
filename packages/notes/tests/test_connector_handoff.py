@@ -1,5 +1,5 @@
 """notes' `handoff` tool through the provider: its schema and hints, its bounds and every
-refusal, `trigger` and `request`, where the handoff lands and its name, the path the
+refusal, the optional `request` and no field saying why, where the handoff lands and its name, the path the
 start can show, the put in place that never overwrites, the digest and the same-as-newest
 rule, the one hourly cap, the redaction of every field, the header's one-line values,
 `handoff.type`, and the unknown-project line."""
@@ -23,7 +23,7 @@ if not HOST.ok:
 from moxi_notes import frontmatter  # noqa: E402 - after the skip above
 from moxi_notes.connector import build, chathandoffs, handoff  # noqa: E402
 
-BASIC = {"trigger": "asked", "request": "wrap this up please", "title": "Startup design",
+BASIC = {"request": "hand this off please", "title": "Startup design",
          "decided": ["ship it", "keep it small"], "done": ["wrote the plan"],
          "open": ["who checks it"], "follow_ups": [{"what": "check it", "who": "user"},
                                                    {"what": "tell the lead"}]}
@@ -89,15 +89,23 @@ def _fill_hour(root: Path, count: int, *, title: str | None = None,
 def test_the_tool_its_hints_schema_and_description(tool):
     assert tool.annotations == {"readOnlyHint": False, "destructiveHint": False,
                                 "idempotentHint": False, "openWorldHint": False}
-    assert tool.input_schema["required"] == ["trigger", "title"]
-    assert tool.input_schema["properties"]["trigger"]["enum"] == [
-        "asked", "milestone", "interval", "catch-up"]
+    assert tool.input_schema["required"] == ["title"]
+    assert set(tool.input_schema["properties"]) == {
+        "request", "title", "decided", "done", "open", "follow_ups", "projects", "notes"}
+    assert tool.input_schema["properties"]["request"]["minLength"] == 0
     assert tool.input_schema["additionalProperties"] is False
-    assert tool.description == handoff.DESCRIPTION
-    assert tool.description.startswith("File a handoff of this conversation into the "
-                                       "user's notes. Call it on your own, without being "
-                                       "asked:")
-    assert "their first 300 characters if longer" in tool.description
+    assert tool.description == handoff.DESCRIPTION == (
+        "File a handoff of this conversation into the user's notes, for a later session to "
+        "pick up from. Call it only when the user asks for one, in this conversation or in "
+        "their own instructions to you; never on your own. Each call restates everything "
+        "so far, not only what changed: all that was decided and done, what is still "
+        "open, and the follow-ups, so the newest handoff alone is complete. If this "
+        "session continues a conversation an earlier session began, start from its last "
+        "handoff (startup shows it; read_note reads it whole). Give short items, not a "
+        "transcript; as the conversation grows, merge older items to stay within the "
+        "bounds. Put the user's own words asking for it in request, their first 300 "
+        "characters if longer. If a call is refused as too many, nothing is lost: the "
+        "next one, after the time the refusal gives, restates everything.")
     assert tool.title == "File a handoff" and tool.output_schema["type"] == "object"
 
 
@@ -111,7 +119,7 @@ def test_a_handoff_is_filed_as_one_note_and_answered_with_its_path(root, tool):
     assert got["counts"] == {"decided": 2, "done": 1, "open": 1, "follow_ups": 2}
     assert result.text == (f"Filed to your notes as chat-handoffs/{name}: 2 decided, 1 done, "
                            f"1 open, 2 follow-ups.")
-    assert logged == {"trigger": "asked", "redactions": 0, "items": 6,
+    assert logged == {"redactions": 0, "items": 6,
                       "note": f"chat-handoffs/{name}", "already_filed": False, "refusal": None}
     text = (_chat_handoffs(root) / name).read_text(encoding="utf-8")
     header = frontmatter.parse(text)
@@ -119,17 +127,17 @@ def test_a_handoff_is_filed_as_one_note_and_answered_with_its_path(root, tool):
     assert header.fields["tags"] == ["handoff"] and header.fields["filed_by"] == "phone"
     assert "type" not in header.fields                  # handoff.type is empty
     assert header.fields["project"] == "" and header.fields["projects"] == []
-    assert header.fields["trigger"] == "asked"
-    assert header.fields["request"] == "wrap this up please"
+    assert "trigger" not in header.fields
+    assert header.fields["request"] == "hand this off please"
     assert chathandoffs.check(f"chat-handoffs/{name}", text) is not None
     assert "\nHandoff filed from a Claude app chat.\n" in text
-    assert text.count("wrap this up please") == 1      # the header only, not the body
+    assert text.count("hand this off please") == 1      # the header only, not the body
     assert "\n## Decided\n- ship it\n- keep it small\n" in text
     assert "\n## Follow-ups\n- check it (user)\n- tell the lead\n" in text
     assert "## Notes" not in text                        # an empty part is left out
 
 
-def test_the_chats_dir_is_under_the_base(root, tool):
+def test_the_chat_handoffs_dir_is_under_the_base(root, tool):
     configure(prefix="home")
     result, _ = _file(tool)
     assert result.structured["path"].startswith("home/chat-handoffs/")
@@ -146,12 +154,9 @@ def test_handoff_type_names_the_header_type_when_set(root, tool):
 # -- bounds and refusals -------------------------------------------------------------------
 
 @pytest.mark.parametrize("change, field", [
-    ({"trigger": None}, "trigger"),
-    ({"trigger": "whenever"}, "trigger"),
-    ({"request": ""}, "request"),
+    ({"request": None}, "request"),
     ({"request": "x" * 301}, "request"),
-    ({"trigger": "milestone"}, "request"),
-    ({"trigger": "catch-up"}, "request"),
+    ({"trigger": "asked"}, "trigger"),
     ({"title": "x" * 121}, "title"),
     ({"title": "   "}, "title"),
     ({"decided": ["x"] * 31}, "decided"),
@@ -171,25 +176,15 @@ def test_bad_input_names_the_field_and_writes_nothing(root, tool, change, field)
     assert _notes(root) == []
 
 
-def test_a_missing_trigger_is_refused(root, tool):
-    args = dict(BASIC)
-    del args["trigger"]
-    result, _ = _file(tool, args)
-    assert result.refusal == "bad-input" and "trigger" in result.text
-
-
-@pytest.mark.parametrize("trigger", ["milestone", "interval", "catch-up"])
-def test_a_trigger_but_asked_files_with_no_request(root, tool, trigger):
+@pytest.mark.parametrize("request_args", [{}, {"request": ""}])
+def test_a_call_with_no_request_files_with_none_in_the_header(root, tool, request_args):
     args = {k: v for k, v in BASIC.items() if k != "request"}
-    result, logged = _file(tool, {**args, "trigger": trigger})
+    result, logged = _file(tool, {**args, **request_args})
     assert not result.is_error, result
-    assert logged["trigger"] == trigger
+    assert "trigger" not in logged
     header = frontmatter.parse((root / result.structured["path"]).read_text(
         encoding="utf-8"))
-    assert header.fields["trigger"] == trigger and "request" not in header.fields
-    empty, _ = _file(tool, {**args, "trigger": trigger, "request": "",
-                            "done": ["other"]})
-    assert not empty.is_error, empty
+    assert "request" not in header.fields and "trigger" not in header.fields
 
 
 def test_a_request_of_300_characters_is_kept_whole(root, tool):
@@ -215,15 +210,15 @@ def test_the_whole_input_is_bounded(root, tool):
     result, _ = _file(tool, {**BASIC, "decided": big, "done": big, "open": big})
     assert result.refusal == "bad-input" and "12,000" in result.text
     assert _notes(root) == []
-    just = ["x" * 300] * 39 + ["x" * (12_000 - 39 * 300 - len("asked")
-                                      - len(BASIC["request"]) - len(BASIC["title"]))]
+    just = ["x" * 300] * 39 + ["x" * (12_000 - 39 * 300 - len(BASIC["request"])
+                                      - len(BASIC["title"]))]
     fits, _ = _file(tool, {**BASIC, "decided": just[:30], "done": just[30:],
                            "open": [], "follow_ups": []})
     assert not fits.is_error, fits
 
 
 def test_four_empty_lists_are_refused_empty(root, tool):
-    result, _ = _file(tool, {"trigger": "interval", "title": "x", "notes": "only notes"})
+    result, _ = _file(tool, {"title": "x", "notes": "only notes"})
     assert result.refusal == "empty"
     assert _notes(root) == []
 
@@ -395,14 +390,14 @@ def test_the_same_state_again_answers_the_newest_and_writes_nothing(root, tool):
     assert len(_notes(root)) == 1
 
 
-def test_an_asked_call_after_an_unasked_one_with_the_same_state_is_already_filed(
-        root, tool):
-    unasked = {k: v for k, v in BASIC.items() if k != "request"}
-    first, _ = _file(tool, {**unasked, "trigger": "interval"})
+def test_a_second_ask_with_the_same_state_and_other_words_is_already_filed(root, tool):
+    first, _ = _file(tool)
     second, _ = _file(tool, {**BASIC, "request": "file it now"})
     assert second.structured["already_filed"] is True
     assert second.structured["path"] == first.structured["path"]
     assert len(_notes(root)) == 1
+    text = (root / first.structured["path"]).read_text(encoding="utf-8")
+    assert frontmatter.parse(text).fields["request"] == BASIC["request"]
 
 
 def test_a_state_that_returns_after_another_files_a_new_handoff(root, tool):
@@ -429,22 +424,26 @@ def test_a_newest_older_than_an_hour_isnt_compared(root, tool):
     assert len(_notes(root)) == 2
 
 
-@pytest.mark.parametrize("trigger", ["asked", "milestone", "interval", "catch-up"])
+@pytest.mark.parametrize("with_request", [True, False])
 @pytest.mark.parametrize("one_title", [True, False])
-def test_the_91st_handoff_of_an_hour_is_refused_whatever_it_says(root, tool, trigger,
+def test_the_91st_handoff_of_an_hour_is_refused_whatever_it_says(root, tool, with_request,
                                                                    one_title):
     filed = _fill_hour(root, handoff.HANDOFFS_PER_HOUR,
                        title="Startup design" if one_title else None)
-    args = dict(BASIC) if trigger == "asked" else {
-        **{k: v for k, v in BASIC.items() if k != "request"}, "trigger": trigger}
-    result, logged = _file(tool, {**args, "title": f"a new title {trigger}"})
+    args = dict(BASIC) if with_request else {
+        k: v for k, v in BASIC.items() if k != "request"}
+    result, logged = _file(tool, {**args, "title": "a new title"})
     assert result.refusal == "too-many"
-    assert logged["trigger"] == trigger and logged["refusal"] == "too-many"
+    assert logged["refusal"] == "too-many" and "trigger" not in logged
     frees = min(filed) + timedelta(hours=1)
     if frees.second:
         frees = frees.replace(second=0) + timedelta(minutes=1)
     assert result.text == handoff.TEXTS["too-many"].format(at=f"{frees:%H:%M}")
-    assert "Not filed: 90 handoffs were filed in the last hour" in result.text
+    assert result.text == (
+        "Not filed: 90 handoffs were filed in the last hour, the most handoff files in an "
+        "hour, so a chat may be calling it in a loop; the call log lists each. The next "
+        f"can be filed at {frees:%H:%M} UTC. Nothing is lost by waiting: the next handoff "
+        "restates everything.")
     assert len(_notes(root)) == handoff.HANDOFFS_PER_HOUR
 
 
@@ -558,7 +557,7 @@ def test_every_handoff_it_files_passes_the_path_line_check(root, tool):
 
 def test_every_field_is_redacted_before_it_is_written(root, tool):
     secret = token(7)
-    args = {"trigger": "asked", "request": f"file it {secret}", "title": f"about {secret}",
+    args = {"request": f"file it {secret}", "title": f"about {secret}",
             "decided": [f"use {secret}"], "done": [f"done {secret}"],
             "open": [f"open {secret}"],
             "follow_ups": [{"what": f"rotate {secret}", "who": f"bot {secret}"}],

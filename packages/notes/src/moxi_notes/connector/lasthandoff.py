@@ -93,7 +93,8 @@ def lines(found: chathandoffs.Handoff, path_line: str) -> tuple[list[str], dict[
     return out, {"open": len(open_items), "follow_ups": len(follow_ups)}
 
 
-def newest(where: chathandoffs.Place, now: datetime) -> tuple[chathandoffs.Handoff, str] | None:
+def newest(where: chathandoffs.Place, now: datetime
+           ) -> tuple[chathandoffs.Handoff, str] | None:
     """The newest handoff of the last `LAST_HANDOFF_DAYS` days that checks out and
     whose path line shows whole and as it is, of at most `OPENED_MAX` opened, with that
     line. Raises `RedactionOff`."""

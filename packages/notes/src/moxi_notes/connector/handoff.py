@@ -1,28 +1,29 @@
-"""`handoff`: a Claude app files a handoff of a chat into the user's notes, on its own
-at each decision or milestone and at intervals, and whenever the user asks.
+"""`handoff`: a Claude app files a handoff of a chat into the user's notes when the user
+asks for one.
 
 A handoff is cumulative: lists of short items restating everything decided, done and
 still open in the conversation so far, and the follow-ups, never a transcript, so the
-newest one alone is complete. It becomes one note in the `chat-handoffs` folder under notes' base
-folder, named for the time the call began and its title. Unlike the read tools, this tool
-writes, so its hints say it isn't read-only and a Claude app asks before calling it unless
-the user set it to always allow.
+newest one alone is complete. It becomes one note in the `chat-handoffs` folder under
+notes' base folder, named for the time the call began and its title. The description tells
+the app to call it only when the user asks, in the conversation or in the user's own
+instructions to the app; the tool can't tell who asked, and nothing Moxi ships tells a
+chat to call it unasked. Unlike the read tools, this tool writes, so its hints say it
+isn't read-only and a Claude app asks before calling it unless the user set it to always
+allow.
 
-* **Bounds.** `trigger` (why it is filed: `asked`, `milestone`, `interval` or `catch-up`)
-  and `title` are required; `request`, the user's words or their first 300 characters, is
-  required when `trigger` is `asked` and refused with any other; four lists of at most 30
-  items of at most 300 characters, at least one item in all; `projects` up to 5 keys;
-  `notes` up to 1,000 characters; the whole input at most 12,000 characters
-  (`bad-input`, `empty`).
+* **Bounds.** `title` is required; `request`, the user's words asking for the handoff or
+  their first 300 characters, is optional; four lists of at most 30 items of at most 300
+  characters, at least one item in all; `projects` up to 5 keys; `notes` up to 1,000
+  characters; the whole input at most 12,000 characters (`bad-input`, `empty`).
 * **Redacted before it is written.** Every string goes through `moxi_secrets.chat_redact`
   (`redaction-off` when a chat set can't run, `unscanned` when a field couldn't be
   scanned). Each one-line field has its line breaks turned to spaces first, so no field
   can add a header key, a heading or a list item; header values are quoted where YAML
-  would read them otherwise. `trigger` and `request` go in the header, outside the
-  digest, so the digest covers the conversation's state only.
+  would read them otherwise. `request` goes in the header, outside the digest, so the
+  digest covers the conversation's state only.
 * **A path the start can show.** The name's slug is cut, or left out, so the path passes
-  `chathandoffs.path_line`: at most 180 characters and a path line the redaction leaves as it
-  is. When even the name with no slug fails, the call is refused `long-path`.
+  `chathandoffs.path_line`: at most 180 characters and a path line the redaction leaves as
+  it is. When even the name with no slug fails, the call is refused `long-path`.
 * **No name is taken twice.** The note is written whole to a hidden temporary file, then
   put in place with `os.link`, which fails on a taken name on every OS, and the next
   suffix is tried; where the file system makes no links, it is renamed to a name found
@@ -30,12 +31,13 @@ the user set it to always allow.
   the write.
 * **Same as the newest.** A call whose digest equals that of the newest handoff filed
   in the last hour answers that file's path with `already_filed`, writes nothing and
-  isn't counted.
-* **One cap.** When the chat-handoffs folder holds `HANDOFFS_PER_HOUR` handoffs filed in the
-  last hour, whatever their trigger and title, a call is refused `too-many`, with the time
-  the bound frees. Nothing a call says of itself changes that. Both this and the
-  same-as-newest check count only files that check out (`chathandoffs.check`), so a file merely
-  named like a handoff neither blocks a filing nor stands in for one.
+  isn't counted, so a retried call, or a second ask with nothing new, files once.
+* **One cap, a backstop.** When the chat-handoffs folder holds `HANDOFFS_PER_HOUR`
+  handoffs filed in the last hour, whatever their title, a call is refused `too-many`,
+  with the time the bound frees. Asked use comes nowhere near it; it holds a chat that
+  calls the tool in a loop. Nothing a call says of itself changes that. Both this and the
+  same-as-newest check count only files that check out (`chathandoffs.check`), so a file
+  merely named like a handoff neither blocks a filing nor stands in for one.
 * **A deadline.** The file is put in place only before 15 seconds from the call's start
   (`HANDOFF_WRITE_S`), 5 seconds before the provider's `Limit` ends the call; past it,
   nothing is written and the answer is `too-late`.
@@ -61,9 +63,6 @@ NAME = "handoff"
 #: The four lists, in the note's order, with each one's heading.
 LISTS = (("decided", "Decided"), ("done", "Done"), ("open", "Open"),
          ("follow_ups", "Follow-ups"))
-#: Why a handoff is filed; `request` goes only with `asked`.
-TRIGGERS = ("asked", "milestone", "interval", "catch-up")
-ASKED = "asked"
 #: The input's bounds.
 REQUEST_CHARS = 300
 TITLE_CHARS = 120
@@ -89,18 +88,17 @@ RECENT_OPENED_MAX = 2 * HANDOFFS_PER_HOUR
 FILED_BY_DEFAULT = "connector"
 
 DESCRIPTION = (
-    "File a handoff of this conversation into the user's notes. Call it on your own, "
-    "without being asked: after each decision or milestone, about every 15 minutes while "
-    "the conversation goes on and something has changed, and whenever the user asks for a "
-    "handoff or a summary. Each call restates everything so far, not only what changed: "
-    "all that was decided and done, what is still open, and the follow-ups, so the newest "
-    "handoff alone is complete. If this session continues a conversation an earlier "
-    "session began, start from its last handoff (startup shows it; read_note reads it "
-    "whole). Give short items, not a transcript; as the conversation grows, merge older "
-    "items to stay within the bounds. Set trigger to why you are filing, and put the "
-    "user's own words in request only when they asked, their first 300 characters if "
-    "longer. If a call is refused as too soon, nothing is lost: the next one, after the "
-    "time the refusal gives, restates everything.")
+    "File a handoff of this conversation into the user's notes, for a later session to "
+    "pick up from. Call it only when the user asks for one, in this conversation or in "
+    "their own instructions to you; never on your own. Each call restates everything so "
+    "far, not only what changed: all that was decided and done, what is still open, and "
+    "the follow-ups, so the newest handoff alone is complete. If this session continues a "
+    "conversation an earlier session began, start from its last handoff (startup shows "
+    "it; read_note reads it whole). Give short items, not a transcript; as the "
+    "conversation grows, merge older items to stay within the bounds. Put the user's own "
+    "words asking for it in request, their first 300 characters if longer. If a call is "
+    "refused as too many, nothing is lost: the next one, after the time the refusal "
+    "gives, restates everything.")
 TITLE = "File a handoff"
 ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
                "openWorldHint": False}
@@ -115,9 +113,9 @@ TEXTS = {
     "no-root": ("The notes folder isn't there, so nothing was filed. moxi doctor "
                 "connector says why."),
     "too-many": (f"Not filed: {HANDOFFS_PER_HOUR} handoffs were filed in the last "
-                 f"hour, the most handoff files in an hour, so a chat may be filing in a "
-                 f"loop; the call log lists each with its trigger. The next can be filed "
-                 f"at {{at}} UTC. Nothing is lost by waiting: the next handoff restates "
+                 f"hour, the most handoff files in an hour, so a chat may be calling it "
+                 f"in a loop; the call log lists each. The next can be filed at {{at}} "
+                 f"UTC. Nothing is lost by waiting: the next handoff restates "
                  f"everything."),
     "long-path": ("Not filed: under the notes folder's prefix setting, a handoff's path "
                   "would be too long for the start of a chat to show it whole, or would "
@@ -150,14 +148,10 @@ def _items(description: str) -> dict:
 def input_schema() -> dict:
     """The tool's input schema."""
     return {"type": "object", "properties": {
-        "trigger": {"type": "string", "enum": list(TRIGGERS),
-                    "description": "why this handoff is filed: the user asked; a "
-                                   "decision or milestone; the interval; a new session's "
-                                   "catch-up"},
         "request": _string(REQUEST_CHARS, minimum=0,
-                           description="only when trigger is asked: the user's own words "
-                                       "asking for it, their first 300 characters if "
-                                       "longer"),
+                           description="the user's own words asking for the handoff, "
+                                       "their first 300 characters if longer; empty when "
+                                       "you have none"),
         "title": _string(TITLE_CHARS, description="what the conversation is about, in a "
                                                   "line"),
         "decided": _items("everything the user decided so far"),
@@ -176,7 +170,7 @@ def input_schema() -> dict:
                                     "about"},
         "notes": _string(NOTES_CHARS, minimum=0, description="anything else worth "
                                                              "keeping"),
-    }, "required": ["trigger", "title"], "additionalProperties": False}
+    }, "required": ["title"], "additionalProperties": False}
 
 
 OUTPUT = {"type": "object", "properties": {
@@ -226,22 +220,13 @@ def _strings(value: list, key: str, item_chars: int) -> list[str]:
 
 def read_input(args: Mapping[str, Any]) -> dict:
     """The call's input, checked against its bounds: `BadInput` when it breaks one."""
-    known = {"trigger", "request", "title", "notes", "projects", "follow_ups"} \
+    known = {"request", "title", "notes", "projects", "follow_ups"} \
         | {k for k, _ in LISTS}
     extra = sorted(set(args) - known)
     if extra:
         raise BadInput(f"{extra[0]} isn't an input of handoff.")
-    trigger = args.get("trigger")
-    if trigger not in TRIGGERS:
-        raise BadInput(f"trigger is one of {', '.join(TRIGGERS)}.")
-    if trigger == ASKED:
-        request = _text(args, "request", REQUEST_CHARS, minimum=1)
-    elif args.get("request"):
-        raise BadInput(f"request is given only when trigger is {ASKED}.")
-    else:
-        request = ""
+    request = _text(args, "request", REQUEST_CHARS, minimum=0)
     got: dict = {
-        "trigger": trigger,
         "request": request,
         "title": _text(args, "title", TITLE_CHARS, minimum=1),
         "notes": _text(args, "notes", NOTES_CHARS, minimum=0),
@@ -264,7 +249,7 @@ def read_input(args: Mapping[str, Any]) -> dict:
     got["follow_ups"] = follow_ups
     got["projects"] = _strings(_list(args, "projects", maximum=PROJECTS_MAX), "projects",
                                PROJECT_CHARS)
-    total = (len(trigger) + len(request) + len(got["title"]) + len(got["notes"])
+    total = (len(request) + len(got["title"]) + len(got["notes"])
              + sum(len(x) for key in ("decided", "done", "open", "projects")
                    for x in got[key])
              + sum(len(f["what"]) + len(f["who"]) for f in follow_ups))
@@ -304,8 +289,7 @@ def redact_input(got: dict) -> tuple[dict, int]:
     """Every string of `got` redacted, one-line fields with their line breaks made
     spaces first: `(redacted, spans)`. Raises `RedactionOff`, or `_Unscanned`."""
     red = _Redactor()
-    out = {"trigger": got["trigger"],
-           "request": red(got["request"]).strip() if got["request"] else "",
+    out = {"request": red(got["request"]).strip() if got["request"] else "",
            "title": red(got["title"]).strip(),
            "notes": red(got["notes"], single=False).strip() if got["notes"] else ""}
     for key in ("decided", "done", "open", "projects"):
@@ -336,17 +320,19 @@ def slug(title: str, *, room: int = SLUG_CHARS) -> str:
 
 def _shows(where: chathandoffs.Place, name: str) -> bool:
     """Whether the handoff named `name` in the chat-handoffs folder passes rule 2 and shows
-    whole and as it is at a chat's start (`chathandoffs.path_line`). Raises `RedactionOff`."""
+    whole and as it is at a chat's start (`chathandoffs.path_line`). Raises
+    `RedactionOff`."""
     parts = tuple(p for p in where.rel.split("/") if p) + (name,)
-    return not pathrules.blocked(parts) and chathandoffs.path_line("/".join(parts)) is not None
+    return (not pathrules.blocked(parts)
+            and chathandoffs.path_line("/".join(parts)) is not None)
 
 
 def stem(where: chathandoffs.Place, filed: datetime, title: str) -> str | None:
     """The name a handoff filed at `filed` with `title` takes, before `.md` and any
     suffix: the time in UTC and the title's slug, cut to leave room for a suffix of
-    `SUFFIX_CHARS` characters within `chathandoffs.HANDOFF_PATH_CHARS`, or left out when no room is
-    left or the redaction would change the path line with it in. None when even the name
-    with no slug fails, so nothing can be filed. Raises `RedactionOff`."""
+    `SUFFIX_CHARS` characters within `chathandoffs.HANDOFF_PATH_CHARS`, or left out when
+    no room is left or the redaction would change the path line with it in. None when
+    even the name with no slug fails, so nothing can be filed. Raises `RedactionOff`."""
     at = f"{filed:%Y-%m-%d-%H%M}Z"
     base = len(where.rel) + 1 if where.rel else 0
     fixed = base + len(at) + SUFFIX_CHARS + len(".md")
@@ -385,7 +371,7 @@ def body(red: dict, unknown: list[str]) -> str:
 
 def header(red: dict, *, type_name: str, filed: datetime, by: str, digest: str) -> str:
     """The note's header: the notes default keys, then `projects`, `filed_at`,
-    `filed_by`, `trigger`, `request` when the user asked, and `digest`. Every value is
+    `filed_by`, `request` when given, and `digest`. Every value is
     one line, quoted where YAML would read it otherwise."""
     lines = [_fm.FENCE]
     if type_name:
@@ -397,8 +383,7 @@ def header(red: dict, *, type_name: str, filed: datetime, by: str, digest: str) 
               "tags: [handoff]",
               f"updated: {filed:%Y-%m-%d}",
               f"filed_at: {filed.strftime(chathandoffs.FILED_AT_FORMAT)}",
-              f"filed_by: {_fm.render(one_line(by))}",
-              f"trigger: {_fm.render(red['trigger'])}"]
+              f"filed_by: {_fm.render(one_line(by))}"]
     if red["request"]:
         lines.append(f"request: {_fm.render(red['request'])}")
     lines += [f"digest: {digest}",
@@ -439,8 +424,8 @@ def _put(where: chathandoffs.Place, stem: str, text: str, deadline: float) -> st
     """Put `text` in place under the first free name `<stem>.md`, `<stem>-2.md` and on
     whose path the start can show (`_shows`), never over a taken one: the file's name.
     Raises `_TooLate` past `deadline` (on `time.monotonic`'s clock), `_NoName` once a
-    name's path passes `chathandoffs.HANDOFF_PATH_CHARS`, and `OSError` when the folder can't be
-    written.
+    name's path passes `chathandoffs.HANDOFF_PATH_CHARS`, and `OSError` when the folder
+    can't be written.
 
     The note is written whole to a hidden temporary name (`moxi.files.atomic_write`),
     then linked to its name with `os.link`, which refuses a taken name on every OS. Where
@@ -521,7 +506,6 @@ class Handoffs:
             got = read_input(args)
         except BadInput as exc:
             return self.refused("bad-input", exc.text)
-        fields["trigger"] = got["trigger"]
         if not any(got[key] for key, _ in LISTS):
             return self.refused("empty")
         if self.check_redaction() is not None:
@@ -542,7 +526,8 @@ class Handoffs:
             if exc.code == "no-root":
                 return self.refused("no-root")
             return self.refused("write-failed", TEXTS["write-failed"].format(
-                why="the chat-handoffs folder is outside the notes folder or kept out of the chat"))
+                why="the chat-handoffs folder is outside the notes folder or kept out of "
+                    "the chat"))
         fields["redactions"] = spans
         if name_stem is None:
             return self.refused("long-path")
@@ -615,7 +600,7 @@ class Handoffs:
                                   "already_filed": already_filed})
 
 
-__all__ = ["ANNOTATIONS", "DESCRIPTION", "LISTS", "NAME", "OUTPUT", "TEXTS", "TIMEOUT",
-           "TITLE", "TRIGGERS", "HANDOFFS_PER_HOUR", "HANDOFF_WRITE_S", "Handoffs", "body",
+__all__ = ["ANNOTATIONS", "DESCRIPTION", "HANDOFFS_PER_HOUR", "HANDOFF_WRITE_S",
+           "Handoffs", "LISTS", "NAME", "OUTPUT", "TEXTS", "TIMEOUT", "TITLE", "body",
            "frees_at", "header", "input_schema", "one_line", "read_input", "redact_input",
            "slug", "stem", "unknown_projects"]
