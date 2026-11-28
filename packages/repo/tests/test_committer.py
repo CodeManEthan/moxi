@@ -669,6 +669,25 @@ def test_a_push_run_keeps_when_it_began_and_a_push_that_goes_out_keeps_its_time(
     assert _push_entry(repo)["push"]["main"]["since"] == clock[0]
 
 
+def test_a_push_run_begins_at_its_first_failures_own_time(demo, monkeypatch):
+    """A push that fails slowly ends well before the pass records it: the run's `since` is
+    that failure's `failed_at`, not the time the pass ends."""
+    ticks = [time.time()]
+
+    def tick() -> float:
+        ticks[0] += 30
+        return ticks[0]
+
+    monkeypatch.setattr(committer, "_now", tick)
+    repo = demo.repo()
+    bare = make_remote(demo, repo)
+    deny(bare, enabled=True)
+    write(repo, "notes/a.md")
+    assert moxi_repo.commit(spec(repo, push="origin")).push_error
+    failed = _push_entry(repo)["push"]["main"]
+    assert failed["since"] == failed["failed_at"] < ticks[0]
+
+
 def test_a_failing_push_an_older_repo_recorded_gets_no_since_until_it_clears(demo, clock):
     repo = demo.repo()
     bare = make_remote(demo, repo)

@@ -1262,9 +1262,11 @@ def _record_part(p: _Pass, spec: Spec | None, old: dict) -> None:
         # seen, beside its latest; the entry goes once a push of it clears, so the state
         # holds one entry per failing branch however long it fails. An entry an older repo
         # wrote has no `since`, and gets none until it clears: when it began isn't known.
+        # A run begins at its first failure's own time, which a slow push leaves well
+        # before the pass ends; a failure with no time of its own begins it now.
         before = push.get(branch)
         if before is None:
-            value = {**value, "since": now}
+            value = {**value, "since": value.get("failed_at", now)}
         elif "failed_at" not in value:
             value = {**before, **value}
         elif "since" in before:
