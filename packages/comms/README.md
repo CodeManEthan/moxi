@@ -171,6 +171,7 @@ meets.
 | `moxi comms cache` | how cold each agent's prompt cache is (for the callers `[policy] cache_callers` names) |
 | `moxi comms doctor` | what this machine resolved, and whether the daemon answers |
 | `moxi comms whoami` | which comms identity this session holds |
+| `moxi comms status [--session ID] [--json]` | one session's mail: what is queued for its name, the replies it owes, and its adapter's last refusal |
 | `moxi comms send --as <name> <to> "text"` | send under a send-only name a program registered, from outside every session, with no reply |
 | `moxi comms send-only add\|renew\|remove <name>` | register a send-only name for a program (any program or service, not only a module), replace its token, or free it; inside a session, only a plain `add` of an unused name |
 | `moxi comms exit-session <name> [--scope S \| --global]` | end a headless session by its name, and wait for the name to be released |
@@ -227,12 +228,24 @@ price. A send to an agent whose cache has expired,
 on any adapter, is posted and held: it exits 0, prints a `held:` line for that
 recipient, and the agent reads the message at its next session start, `/clear`,
 compaction or turn (when you type into it, say). Nothing wakes it for that message
-alone. A send to an agent whose cache comms cannot read is refused with exit 75, and the
-output says "Nothing was sent." first and last; send it again in a moment. An agent comms
-has no cache clock for, one on a model with no lifetime row included, gets its mail live.
+alone. A `--held` send to a cold agent prints its `held:` line too. A send to an agent
+whose cache comms cannot read is refused with exit 75, and the output says "Nothing was
+sent." first and last; send it again in a moment. An agent comms has no cache clock for
+(the cache module missing, an agent kind or a harness with no clock, a model with no
+lifetime row) gets its mail at once, and the send reports it `unchecked`, with a line
+saying why, since it may wake a cold session. With `[cache] required = true` a send whose
+read finds the cache module missing is refused instead.
 This holds for every sender, the operator included, and there is no
 override. The daemon checks again at delivery, so a post that skips `moxi comms send` is held
 too.
+
+A cold agent's `held:` line can carry one more line from another module: comms asks each
+entry point in `moxi.comms.hold_lines` (`hold_line(by, recipient, session, *, env)`, the
+sender's name, the cold name and its session id) and prints any text it answers under the
+line; one that fails or answers nothing adds nothing. With launcher installed, a sender
+that directs the cold agent's launch reads "To reach it now, relaunch it fresh from its
+handoff: moxi launcher relaunch <name>." The `send` and `reply` tools' results give each
+recipient this same text as its `reason`, null where the send says nothing for it.
 
 ## Other agents (experimental)
 
@@ -459,12 +472,14 @@ reads adds to it when installed:
 
 - **launcher**, read from its `/api/running`: where each session it runs works, its
   `Session` line with the model and effort the launch was started with, launcher's cache
-  words, the row for a warm session waiting on other agents with nothing keeping it warm,
-  and `Keep warm` on it when launcher can keep it warm. A press is disabled until launcher
-  answers and its next reading comes, or for 20 s; a refusal leads line three with `Not
-  kept warm: <why>` until then. Without launcher, or while its read fails: none of these,
-  the cache fact from comms alone, and the empty state gives the command instead of
-  `Launch one from Home`.
+  words, the next keep-alive at the end of a warm `Cache` line where launcher gives one
+  (`kept warm while 1 agent works, next keep-alive 19:49`, or `next keep-alive due` once
+  that time has come), the row for a warm session waiting on other agents with nothing
+  keeping it warm, and `Keep warm` on it when launcher can keep it warm. A press is
+  disabled until launcher answers and its next reading comes, or for 20 s; a refusal leads
+  line three with `Not kept warm: <why>` until then. Without launcher, or while its read
+  fails: none of these, the cache fact from comms alone, and the empty state gives the
+  command instead of `Launch one from Home`.
 - **connector**: the words `Claude's apps, through the connector` as the where of the
   name the connector's binding holds. Without it, that row has no where.
 - **cache**: the cache fact, `Deliver`, the `held until its next turn` words and the

@@ -46,6 +46,11 @@ def after(event):
     return f"after {event.tool}"
 
 
+def deadline(event):
+    """An after-tool row that answers its event's `deadline`."""
+    return repr(event.deadline)
+
+
 def seen(event):
     CALLS.append((event.event, event.cwd, event.text, event.origin, event.usage,
                   event.received_at))

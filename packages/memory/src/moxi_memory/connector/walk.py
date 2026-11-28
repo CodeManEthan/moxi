@@ -151,11 +151,6 @@ class _Read:
     any: bool
 
 
-def match_every(tokens: tuple[str, ...]) -> str:
-    """The FTS5 query holding every token: each quoted, joined by FTS5's implicit AND."""
-    return " ".join('"' + t.replace('"', '""') + '"' for t in tokens)
-
-
 def squeeze(text: str) -> str:
     """`text` with each whitespace run made one space and none at either end."""
     return " ".join(text.split())
@@ -430,7 +425,7 @@ def walk(query: Query, *, redact: Callable[[str], str], deadline: float, session
             out.rows = _count(conn, filters, hidden)
             out.notes = _notes(conn, rebuild_at)
             if query.tokens:
-                every, any_word = match_every(query.tokens), search.match(query.tokens)
+                every, any_word = search.match_every(query.tokens), search.match(query.tokens)
                 probe = _Probe(every, any_word)
                 try:
                     job = _Walk(query, redact, deadline, clock,
@@ -451,5 +446,4 @@ def walk(query: Query, *, redact: Callable[[str], str], deadline: float, session
 
 
 __all__ = ["CUT_EDGE", "SHOWN_WRITERS", "WINDOW", "Found", "Query", "SchemaTooOld",
-           "Walked", "cut_snippet", "match_every", "path_cut", "snippet_between",
-           "squeeze", "walk"]
+           "Walked", "cut_snippet", "path_cut", "snippet_between", "squeeze", "walk"]

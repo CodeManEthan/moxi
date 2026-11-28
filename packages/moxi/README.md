@@ -58,7 +58,12 @@ commands:
   runs an installed module's setup again and records the version it ran at, installing
   nothing and reaching no index, so it works for a module that isn't on PyPI or was
   installed by other means. It is the doctor's fix when a module's setup last ran at
-  another version.
+  another version. A module's install questions (its `QUESTIONS`, switches it asks about
+  once per machine) are asked `[y/N]`, or `[Y/n]` where the module's `QUESTIONS_YES`
+  suggests yes. With no one at the keyboard (no terminal on standard input, or a run
+  inside an agent's session) nothing is asked, written or recorded: each key keeps its
+  default, one line counts the choices left for the Settings page or `moxi config set`,
+  and a later install at a terminal asks them.
 - `moxi uninstall <module>` runs the module's teardown, then removes its daemons and
   timers, its skills and its package. Its config file is kept, and so are its stores
   unless `--purge` is given (`--yes` answers its questions).
@@ -103,7 +108,9 @@ A module that keeps an act for the person at the keyboard asks `moxi.terminal.ag
 which names the agent (`claude`, `codex` or `opencode`) whose session started the run, or
 None. It reads the process tree and the marks a harness sets, on Windows, macOS and Linux.
 It is a fence, not a lock: a process that clears its environment and runs outside the
-agent's process tree is not caught.
+agent's process tree is not caught. Inside a pytest run that a test kit names, by its pid,
+in `MOXI_TEST_RUN_PID`, it names no harness, so a test run started in an agent's session
+answers as one in CI; a process merely called `pytest` passes nothing.
 
 ## What it does outside its own folders
 
@@ -127,6 +134,15 @@ behalf, and `moxi uninstall` removes what it wrote:
   after the move puts the file back. `moxi.place.move_aside` moves a path no placement
   holds into the same `displaced/` folder the same way, for a module that clears one.
 - Whatever the module's own setup does, which its README describes.
+
+A module that runs a command with `moxi.proc.run(..., end_leftovers=True)` has every
+process that command started ended when it ends, however it ends: the command's process
+group, and every process carrying its `tag` in `MOXI_RUN_TAG`, one that started a session
+of its own included. On Windows the command's Job Object ends its tree, also when the
+module's process dies. A process started with an environment built from scratch that also
+left the group is not reached. This holds with the command's output to a file (`output=`),
+or once its pipes close: with `capture=True`, a leftover that keeps stdout open keeps the
+run waiting until its timeout.
 
 A shortcut (`moxi shortcut`) is a small script written beside the `moxi` on PATH.
 
@@ -181,4 +197,4 @@ shortcut file, or reinstall.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.11/packages/moxi/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.12/packages/moxi/LICENSE).
