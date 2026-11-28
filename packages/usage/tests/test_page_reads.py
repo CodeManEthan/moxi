@@ -590,6 +590,24 @@ def test_a_window_with_no_start_has_no_periods(clock):
     assert "when it opened is unknown" in refused("/api/periods", **CODEX)
 
 
+def test_a_higher_percent_in_the_tie_window_is_every_reads_percent_and_a_periods(clock):
+    """A Claude week at 40% ten minutes ago and a lagging 38% a minute ago: the 40% wins
+    within the tie window, in limits, readings, per-percent and the current period alike;
+    the week before, read at its newest reading, keeps its higher 55% the same way."""
+    before = RESET - 7 * 24 * HOUR
+    put(week(10, "2026-10-02T12:00"), week(40, "2026-10-08T08:50"),
+        week(38, "2026-10-08T08:59"), week(55, "2026-10-01T20:00", resets=before),
+        week(54, "2026-10-01T20:05", resets=before))
+    query = {"harness": "claude", "limit_id": CLAUDE, "minutes": str(WEEK)}
+    rows = [row for row in get("/api/limits")["rows"]
+            if (row["harness"], row["window_minutes"]) == ("claude", WEEK)]
+    assert [row["used_percent"] for row in rows] == [40.0]
+    assert get("/api/readings", **query)["used_percent"] == 40.0
+    assert get("/api/per-percent", **query)["used_percent"] == 40.0
+    assert [p["used_percent"] for p in get("/api/periods", **query, count="2")["periods"]] == [
+        40.0, 55.0]
+
+
 # --- what resuming a session costs ------------------------------------------------------------
 
 #: The day of the resume tests' requests, and a price period that holds its noon.

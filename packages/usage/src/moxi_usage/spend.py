@@ -40,7 +40,8 @@ least what it shows; a rate resting on it is not complete either.
 stepped back by the window's duration (`Periods`). Each period carries every harness's
 requests in it (`by_harness`) and up to the same elapsed point as the current period
 (`to_elapsed`), so an earlier window's cost compares like with like with this one's so
-far, and the last percent the store still holds of it. A period that ended before the
+far, and the percent it last stood at in the readings the store still holds, the reading
+picked as `moxi_usage.limits.pick` picks a window's. A period that ended before the
 window's oldest stored reading is `projected`: its cut is stepped back from today's and
 was not read. `usual` is each harness's median over the closed periods, which needs three. For a
 limit that is not the harness's main one, nothing is summed and `reason` says why.
@@ -162,7 +163,8 @@ class Period:
     """One period of a window: its start and reset (epoch seconds), whether it is the
     current one (`is_open`), each harness's sums over all of it (`by_harness`) and up to
     the current period's elapsed point (`to_elapsed`), each by harness name and None where
-    spend is not summed, and the last percent the store holds of it, or None."""
+    spend is not summed, and the percent it last stood at in the stored readings, picked as
+    `limits.pick` picks, or None."""
 
     opened: float
     resets_at: float
@@ -303,7 +305,8 @@ def periods(harness: str, limit_id: str, minutes: int, *, count: int = PERIODS_D
     out = tuple(Period(opened=start, resets_at=start + duration, is_open=k == 0,
                        by_harness=None if whole is None else whole[k],
                        to_elapsed=None if to_elapsed is None else to_elapsed[k],
-                       used_percent=_last_percent(found.found, start + duration, duration))
+                       used_percent=_last_percent(harness, found.found, start + duration,
+                                                  duration, now))
                 for k, start in enumerate(starts))
     usual = None if whole is None else _usual(whole[1:], to_elapsed[1:])
     return Periods(now=now, harness=harness, limit_id=limit_id,
@@ -323,14 +326,18 @@ def _cut(by: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
             for name, row in by.items()}
 
 
-def _last_percent(found: Sequence[Reading], resets_at: float, duration: float) -> float | None:
-    """The percent of the last stored reading of the period that resets at `resets_at`:
-    a reading whose reset lies within half the duration of it."""
+def _last_percent(harness: str, found: Sequence[Reading], resets_at: float,
+                  duration: float, now: float) -> float | None:
+    """The percent the period that resets at `resets_at` last stood at: of the stored
+    readings whose reset lies within half the duration of it, the one `limits.pick`
+    takes at the newest of them, or at `now` when that is sooner. For the current period
+    that is the reading `limits.current` takes."""
     held = [r for r in found if r.resets_at is not None and r.used_percent is not None
             and abs(r.resets_at - resets_at) <= duration / 2]
     if not held:
         return None
-    return float(max(held, key=lambda r: r.observed_at).used_percent)
+    at = min(now, max(r.observed_at for r in held))
+    return float(plan.pick(harness, held, at).used_percent)
 
 
 def _usual(whole: Sequence[Mapping[str, Mapping[str, Any]]],
