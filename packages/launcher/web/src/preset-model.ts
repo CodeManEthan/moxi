@@ -178,12 +178,19 @@ export function seatIdentity(seat: Preset): string | null {
   return presetValue(seat, "identity");
 }
 
-/** The launches running now that hold a seat's name, newest first: those whose `identity`
- * is the seat's, and those made from the seat. `running` is newest first, as
- * `/api/running` sends it. */
+/** A comms name without its scope: `planner@atlas` is `planner`. */
+function bareName(identity: string): string {
+  return identity.split("@", 1)[0];
+}
+
+/** The launches running now that hold a seat's name, newest first: those whose `identity`,
+ * without its scope, is the seat's, and those made from the seat. `running` is newest
+ * first, as `/api/running` sends it. */
 export function seatHolders(seat: Preset, running: readonly RunningEntry[]): RunningEntry[] {
   const identity = seatIdentity(seat);
-  return running.filter((entry) => entry.seat === seat.name || (identity !== null && entry.identity === identity));
+  const name = identity === null ? "" : bareName(identity);
+  return running.filter((entry) => entry.seat === seat.name
+    || (name !== "" && entry.identity !== null && bareName(entry.identity) === name));
 }
 
 /** The problems `presets.check` finds in one preset at level `error`. */

@@ -165,6 +165,13 @@ test("a seat runs when a launch running now holds its identity or was made from 
   // With no identity row only the launches made from the seat hold it.
   assert.deepEqual(seatHolders(scout, running).map((one) => one.request_id), ["scouting"]);
   assert.deepEqual(seatHolders(idle, running), []);
+  // A launch under the seat's name in a project's scope holds it, and a seat's own scope
+  // plays no part: names are compared without their scope.
+  const scoped = [entry("in-atlas", { identity: "plan-lead@atlas" }), entry("near", { identity: "plan-leader" })];
+  assert.deepEqual(seatHolders(planner, scoped).map((one) => one.request_id), ["in-atlas"]);
+  const [atlasPlanner] = listed(["seat", "planner", "claude", { identity: "plan-lead@atlas" }]);
+  assert.deepEqual(seatHolders(atlasPlanner, [entry("bare", { identity: "plan-lead" }), ...scoped])
+    .map((one) => one.request_id), ["bare", "in-atlas"]);
   const rows = paletteRows("seat", facts({ presets, running }));
   assert.deepEqual(rows.map((row) => [row.name, row.holder?.request_id ?? null, rowAct(row)]),
                    [["idle", null, "Launch"], ["planner", "new", "Open"], ["scout", "scouting", "Open"]]);
