@@ -49,8 +49,9 @@ raises over a setting. `check_config` is the core's `CONFIG_CHECK`, which refuse
 zone before it is written.
 
 The fields come by one of two routes. With `time.zone = machine`, no run zone and no `TZ`
-in the process, from `time.localtime`, which imports nothing; on POSIX `time.tzset()` runs
-again whenever the machine's zone file changes, since the C library loads its zone once.
+in the process (not even an empty one, which the C library reads as UTC), from
+`time.localtime`, which imports nothing; on POSIX `time.tzset()` runs again whenever the
+machine's zone file changes, since the C library loads its zone once.
 On Windows, which has no `tzset`, a change sends the process to the other route for the
 rest of its life. Otherwise from `zoneinfo`, in the setting's, the run's or the machine's
 named zone. This module imports only `os` and `time` when it loads.
@@ -215,7 +216,7 @@ def _resolve() -> _Shown:
         shown = _named(_run["zone"])
     elif zone != MACHINE:
         shown = _named(zone)
-    elif not os.environ.get("TZ"):
+    elif "TZ" not in os.environ:
         shown = _machine_route(zone_reader)
     if shown is None:
         shown = _named(zone_reader.read().value)

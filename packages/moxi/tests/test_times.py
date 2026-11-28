@@ -166,6 +166,14 @@ def test_tz_in_the_process_env_takes_the_named_route(monkeypatch):
     assert times.clock(0) == "05:30"
 
 
+def test_an_empty_tz_takes_the_named_route_the_doctor_names(monkeypatch):
+    fake_machine(monkeypatch, "Asia/Kolkata")
+    monkeypatch.setattr(times, "_localtime", lambda at: pytest.fail("localtime used"))
+    monkeypatch.setenv("TZ", "")
+    assert times.clock(0) == "05:30"
+    assert times.read().zone_name == "Asia/Kolkata"
+
+
 # -- the run zone -----------------------------------------------------------------------
 
 def test_the_run_zone_wins_over_the_setting_and_the_machine(monkeypatch):
