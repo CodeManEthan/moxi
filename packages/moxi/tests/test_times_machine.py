@@ -84,6 +84,52 @@ def test_a_copied_file_nothing_matches_falls_back_to_a_fixed_offset(tmp_path):
     assert (half.value, half.fell_back) == ("UTC", True)
 
 
+def test_a_copied_file_never_reads_as_a_root_entry_that_is_no_zone(tmp_path):
+    # Debian-family tzdata links zoneinfo/localtime to /etc/localtime, so that entry
+    # always has the copy's bytes; posixrules and Factory are no zone either.
+    db = tmp_path / "zoneinfo"
+    _zone_files(db, {"localtime": b"copied", "posixrules": b"copied",
+                     "Factory": b"copied", "America/Chicago": b"central"})
+    (tmp_path / "localtime").write_bytes(b"copied")
+    assert _machine.match_bytes(b"copied", [db]) is None
+    answer = _machine.PosixZone(str(tmp_path / "localtime"), None, zone_dirs=[db],
+                                offset_s=lambda: -6 * 3600).read()
+    assert (answer.value, answer.fell_back) == ("Etc/GMT+6", True)
+    # A database whose only match is no zone doesn't stop the search of the next one.
+    packaged = tmp_path / "tzdata"
+    _zone_files(packaged, {"Asia/Kolkata": b"copied"})
+    assert _machine.match_bytes(b"copied", [db, packaged]) == "Asia/Kolkata"
+
+
+def test_a_utc_family_name_at_the_root_is_a_zone(tmp_path):
+    db = tmp_path / "zoneinfo"
+    _zone_files(db, {"localtime": b"utc", "Factory": b"utc", "UTC": b"utc",
+                     "Zulu": b"utc"})
+    assert _machine.match_bytes(b"utc", [db]) == "UTC"
+    _zone_files(db, {"Etc/UTC": b"utc"})
+    assert _machine.match_bytes(b"utc", [db]) == "Etc/UTC"
+
+
+def test_a_kept_name_that_is_no_zone_is_matched_again(tmp_path, monkeypatch):
+    import json
+
+    # Where tzdata has a zoneinfo/localtime, zoneinfo loads the name `localtime`.
+    monkeypatch.setattr(_machine, "loads", lambda name: True)
+
+    localtime = tmp_path / "localtime"
+    localtime.write_bytes(b"copied")
+    st = os.stat(localtime)
+    kept = tmp_path / "run"
+    kept.mkdir()
+    (kept / _machine.ZONE_FILE).write_text(json.dumps(
+        {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "name": "localtime"}))
+    db = tmp_path / "zoneinfo"
+    _zone_files(db, {"localtime": b"copied", "Asia/Kolkata": b"copied"})
+    answer = _machine.PosixZone(str(localtime), None, zone_dirs=[db],
+                                kept_dir=kept).read()
+    assert (answer.value, answer.fell_back) == ("Asia/Kolkata", False)
+
+
 def test_the_zone_is_read_again_only_when_its_marker_changes(tmp_path, monkeypatch):
     localtime = tmp_path / "localtime"
     localtime.write_bytes(b"x")

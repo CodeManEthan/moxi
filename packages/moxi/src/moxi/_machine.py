@@ -193,7 +193,8 @@ class PosixZone:
         kept = _read_kept(self.kept_dir, ZONE_FILE)
         if kept is not None and all(kept.get(k) == v for k, v in key.items()):
             name = kept.get("name")
-            if name is None or loads(name):
+            if name is None or (isinstance(name, str) and is_zone_name(name)
+                                and loads(name)):
                 return name
         try:
             with open(self.localtime, "rb") as fh:
@@ -236,9 +237,22 @@ def default_zone_dirs() -> list:
     return dirs
 
 
+#: The names at a zone database's root that are zones: the UTC family. Every other name
+#: there (`localtime`, `posixrules`, `Factory`, the tables) is never the machine's zone.
+ROOT_ZONES = frozenset({"UTC", "UCT", "Universal", "Zulu", "GMT", "GMT0", "GMT+0", "GMT-0",
+                        "Greenwich"})
+
+
+def is_zone_name(name: str) -> bool:
+    """Whether a zone database's file `name` may be named as the machine's zone: an
+    `Area/City` name or a `ROOT_ZONES` one."""
+    return "/" in name or name in ROOT_ZONES
+
+
 def match_bytes(data: bytes, zone_dirs) -> str | None:
-    """The name of the zone file with exactly `data`'s bytes, or None. On equal bytes the
-    first `Area/City` name in sorted order wins, then the first other name."""
+    """The name of the zone file with exactly `data`'s bytes, or None. Only an `Area/City`
+    name or a UTC-family one is ever returned (`is_zone_name`); on equal bytes the first
+    `Area/City` name in sorted order wins, then the first UTC-family one."""
     found = []
     for root in zone_dirs:
         for current, subdirs, files in os.walk(root):
@@ -248,6 +262,8 @@ def match_bytes(data: bytes, zone_dirs) -> str | None:
                 rel = ""
             for file in files:
                 name = f"{rel}/{file}" if rel else file
+                if not is_zone_name(name):
+                    continue
                 path = os.path.join(current, file)
                 try:
                     if os.path.getsize(path) != len(data):
