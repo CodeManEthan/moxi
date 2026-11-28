@@ -1,7 +1,7 @@
 """Home in a browser: the main spot and its sentence, the rows Home draws from what row
 components report (nothing to report, a late report, needing the user, opening in place, held
-open, a script that does not load), the column moving aside for a main piece's side panel,
-the Health row on a kept run and on a real one, a small install, the colours and the
+open, held open bare, a script that does not load), the column moving aside for a main
+piece's side panel, the Health row on a kept run and on a real one, a small install, the colours and the
 layout at 360 px.
 
 The module's one test shell serves `ui` and the `fixture` module, whose two rows report
@@ -256,6 +256,24 @@ def test_a_row_that_reports_open_is_shown_opened_with_no_click_and_no_hide(ui_pa
     row.click()
     expect(inside).to_be_visible()
     expect(row.locator(".time")).to_have_text("Hide")
+
+
+def test_a_bare_row_held_open_has_no_line_and_its_component_takes_the_full_width(ui_page):
+    bare = {"parts": [{"text": "two running"}], "time": "2 running", "opens": True, "open": True,
+            "bare": True}
+    _say(ui_page, "row-one", bare)
+    home = _home(ui_page)
+    inside = home.locator("moxi-fixture-row-one").get_by_test_id("inside")
+    expect(inside).to_have_text("Inside row-one, opened")
+    expect(_line(ui_page, ONE)).to_have_count(0)
+    expect(_line(ui_page, HEALTH)).to_be_visible()
+    assert _shown(ui_page) == [ONE, HEALTH]
+    # The component starts where a line starts, not at the fact's column.
+    assert inside.bounding_box()["x"] == _line(ui_page, HEALTH).bounding_box()["x"]
+    # Without open, bare means nothing: the row has its line and opens on a click.
+    _say(ui_page, "row-one", {**bare, "open": False})
+    expect(inside).to_be_hidden()
+    expect(_line(ui_page, ONE).locator(".fact")).to_have_text("two running")
 
 
 def test_a_row_whose_script_does_not_load_shows_nothing_and_stays_on_the_modules_view(ui_page):

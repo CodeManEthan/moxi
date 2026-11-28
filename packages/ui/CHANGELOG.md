@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A row component held open may report `bare: true`: Home then draws no line for it, and
+  the component, shown at the row's full width, draws its own heading.
 - The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on
   to the shell, its page servers and the `moxi` commands they run, so inside a test run
   the core's agent test answers there as it does in the test: a save that turns a timer
