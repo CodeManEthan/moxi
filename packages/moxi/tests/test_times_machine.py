@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import sys
 import time
 import zoneinfo
 
@@ -332,3 +333,55 @@ def test_this_platforms_readers_give_a_zone_that_matches_the_c_library():
     offset = datetime.fromtimestamp(now, zoneinfo.ZoneInfo(name)).utcoffset()
     assert offset.total_seconds() == time.localtime(now).tm_gmtoff
     assert clock_reader.read().value in ("12-hour", "24-hour")
+
+
+# -- a process with no home folder ------------------------------------------------------
+
+@pytest.fixture
+def no_home(default_home, tmp_path, monkeypatch):
+    """A process nothing places a home folder for (a service, a container): no home
+    variable and no home of the account's own, working in an empty directory of its own,
+    the core's roots left to their defaults."""
+    from moxi import _win, paths
+
+    for name in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "XDG_RUNTIME_DIR",
+                 "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(paths, "_account_home", lambda: None)
+
+    def no_profile(kind):
+        raise OSError(f"no {kind} folder")
+
+    monkeypatch.setattr(_win, "known_folder", no_profile)
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    monkeypatch.chdir(work_dir)
+    with pytest.raises(LookupError):
+        paths.home()
+    return work_dir
+
+
+def test_a_process_with_no_home_reads_the_time_without_one(no_home, tmp_path,
+                                                            monkeypatch):
+    from moxi import times
+
+    assert _machine.LocaleClock().files() == list(_machine.LOCALE_FILES)
+    clock = _machine.MacClock(kept_dir=_machine._runtime_kept_dir).read()
+    assert (clock.value, clock.fell_back) == ("24-hour", True)
+    assert "no home folder" in clock.note
+    if sys.platform != "win32":
+        # The runtime root would be a `~` path under the working directory.
+        assert _machine._runtime_kept_dir() is None
+    db = tmp_path / "zoneinfo"
+    _zone_files(db, {"Asia/Kolkata": b"copied"})
+    (tmp_path / "localtime").write_bytes(b"copied")
+    zone = _machine.PosixZone(str(tmp_path / "localtime"), None, zone_dirs=[db],
+                              kept_dir=_machine._runtime_kept_dir).read()
+    assert zone.value == "Asia/Kolkata"
+    # A format call, through this platform's own readers.
+    monkeypatch.setattr(times, "_run", {"zone": None, "ignored": None})
+    monkeypatch.setattr(times, "_loaded", [None, False])
+    monkeypatch.setattr(_machine, "_readers", [])
+    assert times.moment(0)
+    assert times.read().clock in ("12-hour", "24-hour")
+    assert list(no_home.iterdir()) == []

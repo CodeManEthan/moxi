@@ -32,6 +32,11 @@ The Windows zone reader also gives the registry's zone as the C runtime loads it
 standard offset and whether it has daylight saving (`WindowsZone.offsets`), so a process
 can tell whether the zone its C runtime loaded at start is still the machine's.
 
+A process nothing places a home folder for (a service or a container with no home
+variable and no home of its own) reads no account file: its clock comes from the system's
+files or falls back, as for a missing file, and nothing is kept outside an absolute runtime
+directory.
+
 Every path and the registry are parameters, so a test feeds fake sources on any system.
 """
 
@@ -412,11 +417,12 @@ class LocaleClock:
         self._kept = None
 
     def files(self) -> list:
+        """The files read, in order; with no home folder, only the system's."""
         if self._files is not None:
             return list(self._files)
-        from . import paths
-
-        return [str(paths.home() / ".config" / "locale.conf"), *LOCALE_FILES]
+        home = _home()
+        own = [] if home is None else [str(home / ".config" / "locale.conf")]
+        return [*own, *LOCALE_FILES]
 
     def marker(self) -> tuple:
         return tuple((path, _file_marker(path)) for path in self.files())
@@ -467,19 +473,20 @@ def _shell_values(path) -> dict | None:
 
 class MacClock:
     """The clock macOS's global preferences give. `plist` is the file's path (the
-    account's own without one); `kept_dir` keeps the answer for the next process."""
+    account's own without one); `kept_dir` keeps the answer for the next process. With no
+    home folder there is no file to read, and the clock falls back as for a missing one."""
 
     def __init__(self, plist=None, *, kept_dir=None):
         self._plist = plist
         self.kept_dir = kept_dir
         self._kept = None
 
-    def plist(self) -> str:
+    def plist(self) -> str | None:
+        """The preferences file's path, or None when no home folder places it."""
         if self._plist is not None:
             return str(self._plist)
-        from . import paths
-
-        return str(paths.home().joinpath(*GLOBAL_PREFERENCES))
+        home = _home()
+        return None if home is None else str(home.joinpath(*GLOBAL_PREFERENCES))
 
     def marker(self):
         return _file_marker(self.plist())
@@ -495,6 +502,9 @@ class MacClock:
 
     def _read(self, marker) -> Answer:
         path = self.plist()
+        if path is None:
+            return Answer(TWENTY_FOUR, "no home folder, so no preferences file",
+                          fell_back=True)
         if marker is None:
             return Answer(TWENTY_FOUR, f"no {path}", fell_back=True)
         key = {"size": marker[0], "mtime_ns": marker[1]}
@@ -602,11 +612,7 @@ def readers():
     if not _readers:
         import sys
 
-        from . import paths
-
-        def kept_dir():
-            return paths.core().runtime_dir()
-
+        kept_dir = _runtime_kept_dir
         if sys.platform == "win32":
             _readers.extend((WindowsZone(), WindowsClock()))
         elif sys.platform == "darwin":
@@ -618,6 +624,30 @@ def readers():
 
 
 _readers: list = []
+
+
+def _runtime_kept_dir():
+    """The core's runtime directory, where a slow answer is kept for the next process; None
+    when nothing places it as an absolute path (no home folder, and no variable that
+    names a root), so nothing is kept in the working directory."""
+    from . import paths
+
+    try:
+        root = paths.core().runtime_dir()
+    except (LookupError, OSError):
+        return None
+    return root if root.is_absolute() else None
+
+
+def _home():
+    """The account's home folder, or None when nothing places one (a service or a
+    container with no home variable and no home of its own)."""
+    from . import paths
+
+    try:
+        return paths.home()
+    except LookupError:
+        return None
 
 
 # -- the kept answers -------------------------------------------------------------------
@@ -636,7 +666,7 @@ def _kept_path(kept_dir, name):
     if kept_dir is None:
         return None
     root = kept_dir() if callable(kept_dir) else kept_dir
-    return os.path.join(root, name)
+    return None if root is None else os.path.join(root, name)
 
 
 def _read_kept(kept_dir, name) -> dict | None:
