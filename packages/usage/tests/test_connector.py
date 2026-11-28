@@ -660,19 +660,26 @@ def test_the_entry_is_named_for_the_module_and_loads_the_provider():
 
 
 def test_the_connector_extra_alone_brings_secrets_and_its_chat_sets():
-    from packaging.requirements import Requirement
+    # Read from the requirement text itself: usage's tests don't declare packaging.
+    def norm(name):
+        return re.sub(r"[-_.]+", "-", name).lower()
 
     def brought(extra, seen=frozenset()):
         out = {}
         for text in metadata.requires("moxi-usage") or []:
-            req = Requirement(text)
-            if req.marker is None or not req.marker.evaluate({"extra": extra}):
+            head, _, marker = text.partition(";")
+            wanted = {norm(x) for x in re.findall(r"""extra\s*==\s*['"]([^'"]+)['"]""", marker)}
+            if norm(extra) not in wanted:
                 continue
-            if req.name == "moxi-usage":
-                for inner in req.extras - seen:
-                    out.update(brought(inner, seen | {extra}))
+            found = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[([^\]]*)\])?", head)
+            assert found is not None, text
+            name = norm(found.group(1))
+            extras = {norm(x.strip()) for x in (found.group(2) or "").split(",") if x.strip()}
+            if name == "moxi-usage":
+                for inner in extras - seen:
+                    out.update(brought(inner, seen | {norm(extra)}))
             else:
-                out[req.name] = req.extras
+                out[name] = extras
         return out
 
     got = brought("connector")
