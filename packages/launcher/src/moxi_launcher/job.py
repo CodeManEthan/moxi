@@ -24,7 +24,9 @@ started before that, still running, may, and the job ends that run (`CompactJob`
    While a turn is open nothing is read between events: its end is one. Any other hold
    (a draft, subagents, a read that failed) is read whole every 2 s, since its end may
    bring no event.
-   Each change of the first word that holds is one `wait` event. Nothing holding goes on;
+   Each change of the first word that holds is one `wait` event. An entry turns judged
+   stale holds nothing, and the read that goes on records each one it went past, once, as
+   a `passed-stale` event. Nothing holding goes on;
    `relaunch.wait_s` after the run was armed it ends `expired`. Within 60 s of a refusal
    of turns' pace (`rate`, `in-flight`) a quiet session holds as `rate`, so the exit is
    asked at most once a minute while the pace holds. A session whose current
@@ -409,7 +411,9 @@ def launch_check(request: Any, env: Mapping[str, str] | None = None) -> catalog.
         return refused_exc
     except Exception as exc:  # noqa: BLE001  (a check that breaks refuses the launch)
         return LaunchCheckFailed(None, f"the launch could not be checked: {_words(exc)}",
-                                 "check moxi doctor, then try again")
+                                 "check moxi doctor, then try again; if it repeats, "
+                                 "send this, with its session or run id and moxi "
+                                 "doctor's output, to the launcher's owner")
     return None
 
 
@@ -455,6 +459,8 @@ class RelaunchJob:
         #: How many times the run followed its session to a new endpoint.
         self.moves = 0
         self.watch: quiet.Watch | None = None
+        #: The ids of the entries turns judged stale that the wait went past, recorded.
+        self.passed: set[str] = set()
         self.holder = run_id
         self.held: str | None = None
         self.acting = False
@@ -771,6 +777,7 @@ class RelaunchJob:
                 self.event("wait", {"word": holds.word, "detail": holds.detail})
             if holds is None:
                 self.facts = reading.facts
+                self.note_passed(reading)
                 return reading.turn_number
             left = bound - self.wall()
             if left <= 0:
@@ -789,6 +796,17 @@ class RelaunchJob:
                 # A draft cleared, a subagent done or a read that failed again may come
                 # with no event: the whole read again.
                 reading = watch.read(**read)
+
+    def note_passed(self, reading: quiet.Reading) -> None:
+        """One `passed-stale` event for each entry turns judged stale that the quiet read
+        went past, each entry once per run."""
+        from . import relaunch
+
+        for entry in reading.passed_stale:
+            if entry.id in self.passed:
+                continue
+            self.passed.add(entry.id)
+            self.event(relaunch.PASSED_STALE, quiet.passed_detail(entry))
 
     def _watch(self) -> quiet.Watch:
         """The watch of the run's session, opened when there is none."""

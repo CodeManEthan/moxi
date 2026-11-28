@@ -154,7 +154,7 @@ turn, an agent, a shell) is a plain object with no `kind`.
 | kind | fields |
 |---|---|
 | `facts` | `session_id`, `turn_number`, `turn_open`, `turn`, `agents`, `draft`, `at`, `stale`, `ready`, `ended_at`, `box`, `live_error` |
-| `agents` | `entries`, `complete`, `at` |
+| `agents` | `entries`, `complete`, `at`, `judged` |
 | `started` | `delivery`, `ref`, `turn_id`, `agent_id` |
 | `refused` | `delivery`, `ref`, `reason` (a delivery's); `reason` alone (a command's) |
 | `lost` | `delivery`, `ref`, `reason` |
@@ -238,6 +238,11 @@ bound: 1 s on Claude Code, 2 s on Codex and OpenCode. Past the bound it reads un
 - `last_write_at` is the newest write (Unix seconds) the stale judgment read for a
   `waiting` subagent it judged, else null.
 - `complete` is false when the list could not be read whole; then `facts.agents` is null.
+- `judged` is false when the session offers `stale-agents` but the endpoint could not
+  judge this list: it holds a `waiting` subagent and the endpoint knows no record to judge
+  it by, so each such entry keeps the harness's status and counts as live. True otherwise,
+  on a harness with no judgment too. An endpoint that predates the field sends none, and
+  the library reads it true.
 
 Per harness: on Claude Code the entries are what Claude Code lists as its agents (`completed`
 reads `done`, `killed` reads `stopped`), and a workflow's agents are not listed. The
@@ -246,7 +251,11 @@ endpoint judges each `waiting` subagent that is not a fork (`stale-agents`): it 
 `user` or `assistant` record is an assistant `end_turn`, and nothing it owns (the agents it
 started, the output files of the background tasks it started) was written within the hour.
 A transcript missing or unreadable, a record shape the endpoint does not know, and an
-entry not judged within the list's 0.3 s deadline keep Claude Code's status. On Codex
+entry not judged within the list's 0.3 s deadline keep Claude Code's status. The endpoint
+judges by the session's record, which each SessionStart names; a runner loaded again in a
+running session sends the record its last SessionStart named, and an endpoint with
+neither looks for `projects/<any>/<session id>.jsonl` under Claude Code's folder and takes
+it only when exactly one file matches. With no record, the list reads `judged` false. On Codex
 they are the collaborating agents the host has seen (`pendingInit` reads `pending`,
 `errored` reads `failed`, `interrupted` and `shutdown` read `stopped`, `notFound` reads
 `unknown`), and each background terminal as a `shell` entry, `running`, `final` false. A
