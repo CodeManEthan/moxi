@@ -81,6 +81,13 @@ commands:
   --json` print one object, `{changed, problem, fix, units}`, in place of their lines.
   Run inside an agent's session, a `set` or `unset` that would turn a module's timer on
   is refused (exit 3): turning a timer on is for the person at the keyboard.
+- Each key that is one of the module's install questions carries `install` in `show
+  --json`: the question, whether it is answered and whether it is suggested on. A key
+  counts as answered when an install recorded it or the config file sets it, the same
+  test that keeps an install from asking it, and `show` itself records nothing. `moxi
+  config answer <module> <key> on|off` answers one from outside an install, as the
+  Settings page does: it sets the key as `moxi config set` does and records it, so no
+  install asks it again. A key that is not an install question is refused (exit 3).
 - A module may keep one TOML table of rows in a file of its own, which it reads, checks
   and writes itself, and name it in its announcement's `CONFIG_TABLES`
   (`{"defaults": "package.module:NAME"}`, listed by `moxi modules --json` as
