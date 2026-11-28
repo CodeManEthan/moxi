@@ -36,11 +36,17 @@ import {
   choiceKey, choiceOf, dropsShown, chosenPreset, commandLine, emptyGroups, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS,
   followedOf, formPath, HARNESS, keepLabel, launchBody, launchesView, NO_PRESET, olderPath, outcomeOf,
   parseCatalog, parseForm, parsePasts, parsePresets, parsePreview, pastView, presetLines, presetProblems,
-  presetsOf, refusalLine, requestOf, resumeBody,
+  presetsOf, refusalLine, requestOf, resumeBody, slotMadeWords,
 } from "./panel.ts";
 import type {
   Catalog, Choice, Followed, Form, LaunchBody, LaunchItem, Outcome, Past, PastItem, Pasts, Presets, Preview,
 } from "./panel.ts";
+
+/** `; made slot 3: no slot was free` after a followed row's state, or nothing. */
+function madeLine(state: Followed): string {
+  const words = slotMadeWords(state);
+  return words === null ? "" : `; ${words}`;
+}
 
 const TAG = "moxi-launcher-page";
 /** How long after a topic moves the past sessions are read again, so a burst reads once. */
@@ -667,7 +673,7 @@ export class LauncherPage extends LitElement {
     const state = follow.state;
     switch (state.kind) {
       case "row":
-        return html`<p data-follow="row">Its row is in the launches below: ${state.row.state}${state.row.reason ? ` (${state.row.reason})` : ""}.</p>`;
+        return html`<p data-follow="row">Its row is in the launches below: ${state.row.state}${state.row.reason ? ` (${state.row.reason})` : ""}${madeLine(state)}.</p>`;
       case "refused":
         return html`<p class="problem" data-follow="refused" data-code=${state.refusal.code}>It was refused before it started: ${refusalLine(state.refusal)}</p>`;
       case "waiting":

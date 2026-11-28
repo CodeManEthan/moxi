@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi memory search` looks for rows holding every word first. When fewer than the
+  limit do, it fills the list with rows holding any of the words, in their own order,
+  and prints `fewer than N hits had every word; the rest have any word` where those
+  begin. With no row holding every word the list is the any-word one, with no line. A
+  one-word search is unchanged. `--json` adds `widened` and, on each hit, `every_word`;
+  the library's `Result` gains `widened` and `Hit` gains `every_word`. The chat's
+  `search_memory` is unchanged.
 - Delivered messages are indexed again: what a plugin (every comms message), a channel,
   a peer, a coordinator or a background task put into a session enters tier 1 with its
   writer (`hook`, `channel`, `peer`, `coordinator`, `task`), also when Claude Code
@@ -53,6 +60,16 @@
   say whether it is on and why none can start; the doctor also shows the fence's outcome.
   `recall_start.begin` takes `keep_running` and `lock_s`, each defaulting to what it did
   before.
+- Chat recalls now launch. A recall's child checked its launch with an empty brief,
+  which the launcher refuses, and reported that refusal as `claude` missing from the
+  PATH, so every chat recall was lost before it started. The child now builds the brief
+  first and checks the very launch its first round runs, its brief and notes folders
+  included. A launcher refusal is reported as what it is: `no-harness` only when the
+  launcher's PATH lookup can't find `claude` (or can't read the one it found), and a new
+  `skipped` value and doctor and status reason, `refused`, with the launcher's words,
+  for any other. A refusal the child meets ends the recall `lost` with reason `denied`
+  and the launcher's words, as a round's refused launch does. So does a refusal of the
+  fence probe's own launch, which used to stop the child with an error.
 
 - A recall fork's plain-read test reads the shell text through turns' shell reader
   (`read_shell`) in place of a splitter of its own, after the same character filter. It
