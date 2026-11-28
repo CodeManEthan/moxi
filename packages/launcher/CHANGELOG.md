@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Opening the launch log only to read it (`store.connect(create=False)`) no longer
+  creates its tables in an empty file: a file that holds no launch log yet raises
+  `StoreError`, as a missing one does, and is left as it was. Every reader treats that as
+  no launch log. A log at an older schema version is still brought up to date.
+- `moxi config set` and the launch defaults writer no longer crash on a valid
+  `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
+  written under `[defaults]`, and the file keeps its order and comments.
 - The `lead_fleet` row (`--lead-fleet`, off by default, needs turns and fleet) stamps
   `MOXI_FLEET_LEAD=1`, the variable fleet's API names, so fleet's start row makes the
   session the fleet lead. A relaunch and a resume keep it; a fork drops it. A new extra,
