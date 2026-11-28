@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on
+  to the shell, its page servers and the `moxi` commands they run, so inside a test run
+  the core's agent test answers there as it does in the test: a save that turns a timer
+  on is judged the same inside an agent's session and in CI.
+  ui now needs `moxi>=0.1.12`, the core that exports the name.
 - New colour tokens `kind-1` to `kind-5`: five muted colours in every colour set, light
   and dark, `plain` included, for the marks of up to five kinds of item in one list. They
   are told apart from each other and from the state colours, and each holds 3:1 on every
