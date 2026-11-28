@@ -939,7 +939,8 @@ Home shows: the text in the box, and a handoff on its line under the box. A brie
 ask: a dim line under the box names it (`Seat planner's brief is not sent`) with `Send it
 too`. Once chosen, a launch with an empty box sends that brief, and text in the box or a
 brief file goes in its place, since a launch sends one brief; `Don't send it` takes the
-choice back, and it holds while the same preset is applied. Standing instructions written
+choice back. The choice holds across launches while the same preset is applied, and
+applying another preset clears it. Standing instructions written
 inline always go. A handoff they
 name shows on that line, with `Clear`, and goes with the launch unless you clear it. A
 `Clear` covers the next launch only: once it starts or its command is copied, or you pick

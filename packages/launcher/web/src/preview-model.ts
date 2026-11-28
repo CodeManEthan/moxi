@@ -12,14 +12,15 @@
 // `/api/form`, so its text never reaches the page and a launch from the box leaves it out.
 // A dim line under the box names it, `Seat planner's brief is not sent`, with `Send it too`.
 // Once chosen, a launch with the box empty sends that brief; text in the box, or a brief
-// file, is the first turn in its place, since a launch sends one brief. The choice holds for
-// the preset it was made under. Standing instructions written inline are always sent, so
-// they get no line.
+// file, is the first turn in its place, since a launch sends one brief. The choice holds
+// across launches while the preset it was made under stays applied; applying another preset
+// clears it. Standing instructions written inline are always sent, so they get no line.
 //
 // Every string here goes into the page as text.
 
 import type { FieldDescriptor } from "/m/ui/client.js";
 
+import { choiceKey } from "./panel.ts";
 import type { Choice, Form } from "./panel.ts";
 import type { Run } from "./prompt-model.ts";
 
@@ -85,6 +86,12 @@ export function inlineBrief(form: Form | null, fields: readonly FieldDescriptor[
   if (file !== "") return { text: `The brief file is sent in place of ${owner}`, act: DONT_SEND, sending };
   if (box !== "") return { text: `The text in the box is sent in place of ${owner}`, act: DONT_SEND, sending };
   return { text: `${capital(owner)} is sent`, act: DONT_SEND, sending };
+}
+
+/** The preset `Send it too` holds for, by its key, once `choice` is applied: the same while
+ * `choice` is the preset it was chosen under, else null, so another preset clears it. */
+export function sendForAt(sendFor: string | null, choice: Choice): string | null {
+  return sendFor !== null && sendFor === choiceKey(choice) ? sendFor : null;
 }
 
 /** The rows `launchRequest` sends although the form withheld them: the brief, while the line

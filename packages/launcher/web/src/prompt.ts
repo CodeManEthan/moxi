@@ -60,7 +60,7 @@
 // named on a dim line under the box, `Seat planner's brief is not sent`, with `Send it too`.
 // Chosen, a launch with an empty box sends that brief, and the line says the box's text or
 // a brief file goes in its place when one is there; `Don't send it` takes the choice back.
-// The choice holds while the same preset is applied.
+// The choice holds while the same preset is applied; applying another preset clears it.
 //
 // `Options`, beside the chip, opens a panel at the window's right edge, drawn here and
 // fixed to the window, with the box and the button still in use beside it. The piece tells
@@ -203,7 +203,7 @@ import {
 } from "./name-model.ts";
 import type { Draft, NameContext, Named, Piece } from "./name-model.ts";
 import { copyView, PREVIEW_STYLES, previewView } from "./preview.ts";
-import { inlineBrief, PREVIEW_STALE, previewEntry, PREVIEWING, sentRows } from "./preview-model.ts";
+import { inlineBrief, PREVIEW_STALE, previewEntry, PREVIEWING, sendForAt, sentRows } from "./preview-model.ts";
 import type { InlineBrief } from "./preview-model.ts";
 
 const TAG = "moxi-launcher-prompt";
@@ -736,8 +736,10 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** Lets go of each value set on a row the panel no longer draws, once the place the
-   * button launches in, or the form, is another. */
+   * button launches in, or the form, is another, and of `Send it too` once another preset
+   * is applied. */
   protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has("preset")) this.sendFor = sendForAt(this.sendFor, this.preset);
     const query = lastQuery(this.preset, this.pick);
     if (query !== this.#lastQuery) {
       this.#readLast(query);

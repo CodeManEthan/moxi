@@ -4,7 +4,7 @@ import test from "node:test";
 import { NO_PRESET } from "../src/panel.ts";
 import { launchRequest, runMenu } from "../src/prompt-model.ts";
 import {
-  briefOwner, DONT_SEND, inlineBrief, PREVIEW, PREVIEW_SAYS, previewEntry, SEND_TOO, sentRows,
+  briefOwner, DONT_SEND, inlineBrief, PREVIEW, PREVIEW_SAYS, previewEntry, SEND_TOO, sendForAt, sentRows,
 } from "../src/preview-model.ts";
 
 const field = (name, extra = {}) => ({ name, type: "string", default: null, values: null, ...extra });
@@ -59,6 +59,18 @@ test("chosen, the line says what goes: the preset's brief, or the box's text or 
   assert.equal(inlineBrief(withheld, FIELDS, KESTREL, true, "", "notes/first.md").text,
                "The brief file is sent in place of project preset kestrel's brief");
   assert.deepEqual(sentRows(inlineBrief(withheld, FIELDS, KESTREL, true, "", "")), ["brief"]);
+});
+
+test("Send it too holds while its preset stays applied, and another preset clears it", () => {
+  assert.equal(sendForAt("seat:planner", PLANNER), "seat:planner");
+  assert.equal(sendForAt("seat:planner", KESTREL), null);
+  assert.equal(sendForAt("seat:planner", NO_PRESET), null);
+  assert.equal(sendForAt(null, PLANNER), null);
+  // Picking planner again after another preset finds the choice gone: the brief is not sent.
+  const back = sendForAt(sendForAt("seat:planner", KESTREL), PLANNER);
+  assert.equal(back, null);
+  assert.equal(inlineBrief(form(row("brief", "preset")), FIELDS, PLANNER, back === "seat:planner", "", "").text,
+               "Seat planner's brief is not sent");
 });
 
 test("no line where nothing is withheld, for instructions alone, or where the form has no brief row", () => {
