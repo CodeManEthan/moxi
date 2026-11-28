@@ -70,9 +70,10 @@ doesn't offer the judgment (`stale-agents`), `unjudged` when it offers it but co
 run it on this list (`Agents.judged` false). An entry turns judged stale reads `idle` and
 holds nothing: the call goes past it with no flag, and the run records each one it went
 past as a `passed-stale` event (`quiet.passed_detail`), which `--status` lists; a self
-run's job records the ones its wait went past the same way. The run records the cache kind the call read (`first.CACHE_EVENT`),
-which the first turn's words come from. The call then follows the run for
-`relaunch.follow_s` and prints its outcome; past that it exits 75 naming `--status`. A relaunch that came back says the identity, the slot, the
+run's job records the ones its wait went past the same way. The run records the cache
+kind the call read (`first.CACHE_EVENT`), which the first turn's words come from. The
+call then follows the run for `relaunch.follow_s` and prints its outcome; past that it
+exits 75 naming `--status`. A relaunch that came back says the identity, the slot, the
 new session, the posture, the model and whether comms has bound the name within 60 s, or
 could not be read. An agent runs the call with a Bash timeout of at least
 `relaunch.follow_s` plus 30 s. `--status` exits as the call would: by the run's end, 75
@@ -545,7 +546,8 @@ def _session_of(conn: sqlite3.Connection, which: str, comms: Any, turns: Any | N
         raise Refused("comms-offline" if offline else "comms-failed",
                       f"comms could not say which session {which} is bound to: {exc}",
                       "start comms' daemon" if offline
-                      else f"check moxi doctor, then try again; if it repeats, {OWNER_DOCTOR}",
+                      else (f"check moxi doctor, then try again; if it repeats, "
+                            f"{OWNER_DOCTOR}"),
                       exits.TEMPFAIL if offline else exits.ERROR) from None
     if not sid:
         raise Refused("not-bound", f"{which} is no comms name bound to a live session",
@@ -645,8 +647,8 @@ HELD_NEXT: dict[Any, str] = {
     ("subagents", quiet.UNJUDGED): (f"turns could not judge these waiting subagents, so "
                                     f"trying again won't help: {OWNER}. Don't wake the "
                                     "session or ask anyone to"),
-    "draft": (f"text sits in the session's prompt box: run the relaunch again later, and if "
-              f"the draft stays, {OWNER}. Clearing a draft is not a wake"),
+    "draft": (f"text sits in the session's prompt box: run the relaunch again later, and "
+              f"if the draft stays, {OWNER}. Clearing a draft is not a wake"),
     "person": ("someone is using the session's pane: run the relaunch again once they've "
                "left it"),
     "unreadable": (f"run the relaunch again in a moment; if it repeats, run moxi doctor, "
@@ -691,6 +693,8 @@ def run_next(run: store.Run) -> str | None:
     if run.outcome == "not-exited":
         return RUN_NOT_EXITED_NEXT
     return RUN_NEXT.get(run.word or "", RUN_HELD_NEXT)
+
+
 #: The run event naming an entry turns judged stale that the relaunch went past.
 PASSED_STALE = "passed-stale"
 

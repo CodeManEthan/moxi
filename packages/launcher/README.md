@@ -500,10 +500,12 @@ judge, a session the launcher can't exit or didn't start, a platform with no slo
 read that keeps failing), the step is to send the words as printed, with the session or
 run id (and `moxi doctor`'s output where a read failed), to the launcher's owner: whoever
 runs the launcher on this machine. A caller that is not a director is told to ask one.
-`--status` adds the next step to a run that ended `held` or `not-exited`. The new session starts with the posture `relaunched`
-and the handoff as its first turn, as a self relaunch's does; the line after the header
-names the old session and whether it went cold or could not take a message, and, with
-sessions installed, the `moxi sessions read` command for it. The call follows the run for
+`--status` adds the next step to a run that ended `held` or `not-exited`.
+
+The new session starts with the posture `relaunched` and the handoff as its first turn,
+as a self relaunch's does; the line after the header names the old session and whether
+it went cold or could not take a message, and, with sessions installed, the `moxi
+sessions read` command for it. The call follows the run for
 `relaunch.follow_s` and prints how it ended; past that it exits 75 and names the run.
 An agent making the call gives Bash a timeout of at least `relaunch.follow_s` plus 30 s,
 since Bash's own default is shorter. The job reads the session's cache again just before
