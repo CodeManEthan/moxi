@@ -7607,6 +7607,10 @@ turns	packages/turns/tests/test_opencode_plugin.py	plugin_dir.mkdir(exist_ok=Tru
 turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash",)} and REMOVAL.who == "any"	keep	any	any
 usage	packages/usage/tests/test_mark.py	assert set(doc["readers"]["main"]) == {"crossing"}	keep	set	set
 turns	packages/turns/src/moxi_turns/codex_window.py	self._stop.set()	keep	set	set
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": after})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": shim.session_id})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": later})	keep	_client	_client
 moxi	packages/moxi/tests/test_times.py	monkeypatch.setattr(times, "_loaded", [None, False])	keep	_loaded	_loaded
 moxi	packages/moxi/tests/test_times.py	assert {c["form"] for c in cases} == set(FORMS)	keep	set	set
 moxi	packages/moxi/tests/test_times.py	assert {c["clock"] for c in cases} == set(times.CLOCKS)	keep	set	set

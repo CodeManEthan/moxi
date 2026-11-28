@@ -2,8 +2,9 @@
 
 Version 1 is the whole store, version 2 renames the operator's `author_kind`, version 3
 adds `mcp_tokens`, the hashes of the per-session tokens comms' tools take, version 4
-adds `reserved.holder`, which says who holds a send-only name, and version 5 adds
-`scoped`, the words modules declare for scoped senders. Each table
+adds `reserved.holder`, which says who holds a send-only name, version 5 adds
+`scoped`, the words modules declare for scoped senders, and version 6 adds `spans`, the
+session ids each binding served and when. Each table
 names what it holds; the rules about who writes which table live in
 `store/__init__.py`.
 
@@ -244,16 +245,35 @@ CREATE TABLE scoped (
 );
 """
 
+#: Version 6: `spans`, one row per stretch of time a binding served one session id
+#: (`spans.py`): `qualified` the bound name, `binding_id` its `bindings` row (NULL when
+#: that went unrecorded), `from_at` when the session id was bound or became the binding's,
+#: `until_at` when the binding was released or its session id changed, NULL while open.
+#: The table is kept apart from `bindings`, within fixed bounds of its own.
+V6 = """
+CREATE TABLE spans (
+    id             INTEGER PRIMARY KEY,
+    session_id     TEXT NOT NULL,
+    qualified      TEXT NOT NULL,
+    binding_id     INTEGER,
+    from_at        TEXT NOT NULL,
+    until_at       TEXT
+);
+CREATE INDEX spans_session ON spans(session_id);
+CREATE INDEX spans_open ON spans(id) WHERE until_at IS NULL;
+CREATE INDEX spans_ended ON spans(until_at) WHERE until_at IS NOT NULL;
+"""
+
 #: The steps, oldest first; the store's `user_version` counts those run.
-STEPS = (V1, V2, V3, V4, V5)
+STEPS = (V1, V2, V3, V4, V5, V6)
 
 #: The tables the steps make, in the order above.
 TABLES = ("meta", "rooms", "messages", "queue", "digests", "cursors", "bindings",
           "identities", "operators", "reserved", "dropped", "principals", "denied",
-          "mcp_tokens", "scoped")
+          "mcp_tokens", "scoped", "spans")
 
 __all__ = ["ID_BASE", "META_NEXT_ID", "META_MIGRATED_FROM", "META_AUTHOR_STAMPS",
            "META_QUEUE_MIGRATED", "QUEUE_STATES", "BINDING_KINDS",
            "IDENTITY_KINDS", "IDENTITY_STATUSES", "RESERVED_STATES", "RESERVED_HOLDERS",
            "DROP_REASONS", "ROOM_KINDS", "REVOKED_WHY", "SCOPED_STATES", "STEPS", "TABLES",
-           "V1", "V2", "V3", "V4", "V5"]
+           "V1", "V2", "V3", "V4", "V5", "V6"]
