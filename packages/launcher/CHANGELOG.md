@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Opening the launch log only to read it (`store.connect(create=False)`) no longer
+  creates its tables in an empty file: a file that holds no launch log yet raises
+  `StoreError`, as a missing one does, and is left as it was. Every reader treats that as
+  no launch log. A log at an older schema version is still brought up to date.
+- `moxi config set` and the launch defaults writer no longer crash on a valid
+  `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
+  written under `[defaults]`, and the file keeps its order and comments.
 - New `moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
   [--json]`, the step an agent runs before it launches another agent. It prints the
   name's comms state, whether a seat of that name is in `presets.toml` and whether any
