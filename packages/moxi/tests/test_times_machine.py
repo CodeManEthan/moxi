@@ -267,6 +267,27 @@ def test_mac_clock(tmp_path, prefs, clock, forced):
     assert (answer.value, answer.forced, answer.fell_back) == (clock, forced, False)
 
 
+def test_mac_clock_reads_the_accounts_own_preferences_file(tmp_path):
+    from datetime import datetime
+
+    from moxi import paths
+
+    path = paths.home().joinpath(*_machine.GLOBAL_PREFERENCES)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _plist(path, AppleLanguages=["en-US", "fr-FR"], AppleLocale="en_US",
+           AppleICUForce24HourTime=True, AppleMeasurementUnits="Inches",
+           AppleMetricUnits=False, AppleAntiAliasingThreshold=4,
+           NSUserDictionaryReplacementItems=[{"on": 1, "replace": "omw",
+                                              "with": "On my way!"}],
+           NSPreferredWebServices={"NSWebServicesProviderWebSearch": {
+               "NSDefaultDisplayName": "Google", "NSProviderIdentifier": "com.google.www"}},
+           com_apple_sound_beep_volume=0.7788, AKLastIDMSEnvironment=b"\x00\x01",
+           LastUpdate=datetime(2026, 11, 2, 9, 30))
+    answer = _machine.MacClock(kept_dir=tmp_path).read()
+    assert (answer.value, answer.forced) == ("24-hour", ("24-hour", "12-hour"))
+    assert answer.note == f"AppleICUForce24HourTime in {path}"
+
+
 def test_mac_clock_is_kept_for_the_next_process(tmp_path, monkeypatch):
     path = _plist(tmp_path / "prefs.plist", AppleLocale="en_US")
     kept = tmp_path / "run"
