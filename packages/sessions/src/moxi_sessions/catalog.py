@@ -110,15 +110,21 @@ One lock guards what is kept. It is never held while a file or a database is rea
 **A session's name alone.** `Catalog.facts(entry)` reads what names a session, a `Facts`:
 the head's `folder` and `started`, and `name` by the rule `Details.name` states. It is for
 a caller that shows no row: it reads the head and one turn, the last, and no turn before
-it. A Codex or an OpenCode session has no name, so no turn of one is read.
+it; of that turn it decodes only the lines a typed name or the turn's edge needs
+(`last_turn_title`). A Codex or an OpenCode session has no name, so no turn of one is
+read. A list's `find` asks it for the name of every Claude Code session its id and
+folder did not match.
 
 The names it reads are kept apart from the last-turn facts, for at most `NAME_MAX`
 sessions, least recently used dropped, each reused while the file's size and mtime are
-the ones it was read at. What is kept is a name or None and no other text. A kept read is
-served only to a caller that wants no more than it holds: a session's kept last-turn
-facts give its name with no further read, and a kept name is never served as last-turn
-facts, so `details` reads the last turn of a session that was only named and its row
-loses nothing to the cheaper read.
+the ones it was read at. `NAME_MAX` is set far above the sessions a machine is likely to
+hold, so a second find reads no name the first one read. What is kept is a name or None
+and no other text. A kept read is served only to a caller that wants no more than it
+holds: a session's kept last-turn facts give its name with no further read, and a kept
+name is never served as last-turn facts, so `details` reads the last turn of a session
+that was only named and its row loses nothing to the cheaper read. One read of a file's
+name runs at a time: a caller that asks for it meanwhile waits and takes that read's
+name, so finds that overlap read each name once.
 """
 
 from __future__ import annotations
@@ -140,7 +146,7 @@ from moxi.config import ConfigError
 from . import claude, codex
 from .errors import Unreadable
 from .find import Listed, Listing, sources
-from .read import window
+from .read import last_turn_title, typed_title, window
 from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, UNKNOWN, Marker, Message, Request
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
@@ -172,8 +178,9 @@ PROGRAM_ENTRYPOINT = "sdk"
 YOU = "you"
 AGENT = "agent"
 
-#: How many sessions' names a catalog keeps, apart from their last-turn facts.
-NAME_MAX = 5000
+#: How many sessions' names a catalog keeps, apart from their last-turn facts. A find
+#: asks for every Claude Code session's name, so a machine's sessions fit with room.
+NAME_MAX = 50_000
 
 #: How many opened sessions' start hooks a catalog keeps.
 OPENED_MAX = 64
@@ -389,12 +396,12 @@ class Facts:
 
 def read_name(listed: Listed) -> tuple[bool, str | None]:
     """Whether the last turn of a Claude transcript was read, and the newest `custom`
-    title marker in it, None when it holds none. One turn is read and none before it."""
+    title marker in it, None when it holds none (`last_turn_title`). One turn is read and
+    none before it."""
     try:
-        records = window(listed, turns=1).records
+        return True, last_turn_title(listed)
     except (Unreadable, OSError, ValueError):
         return False, None
-    return True, _name(records)
 
 
 def read_head(listed: Listed, imports: Any = None) -> Head | None:
@@ -440,16 +447,6 @@ def _spoken(record: Any) -> bool:
             and bool(record.text.strip()))
 
 
-def _name(records: Sequence[Any]) -> str | None:
-    for record in reversed(records):
-        if (isinstance(record, Marker) and record.marker == "title"
-                and record.fields.get("source") == "custom"):
-            title = _str(record.fields.get("title"))
-            if title is not None:
-                return title
-    return None
-
-
 def _model(records: Sequence[Any]) -> str | None:
     for record in reversed(records):
         if isinstance(record, Request):
@@ -491,7 +488,7 @@ def read_tail(listed: Listed, *, program: bool | None = None) -> Tail | None:
     except (Unreadable, OSError, ValueError):
         return None
     return Tail(program=program,
-                name=_name(records) if listed.source.harness == CLAUDE else None,
+                name=typed_title(records) if listed.source.harness == CLAUDE else None,
                 model=_model(records), activity=_activity(records, program=program))
 
 
@@ -1335,27 +1332,34 @@ class Catalog:
     def _name(self, entry: Entry) -> str | None:
         """The newest typed name in a Claude session's last turn: from the kept last-turn
         facts where they stand, else from a kept name, else from one turn read now, which
-        is kept as a name alone. None when there is none or the read failed; a failed
-        read is not kept."""
+        is kept as a name alone. One read of a file as listed runs at a time: a caller
+        that asks while it runs waits and takes its name. None when there is none or the
+        read failed; a failed read is not kept."""
         listed, path = entry.listed, entry.path
         stamp = (listed.size, listed.mtime_ns)
-        with self._lock:
+
+        def kept() -> tuple[str | None] | None:
             tail = self._tails.get((path, ""))
             if tail is not None and tail[0] == stamp:
-                return tail[1].name
-            kept = self._names.get(path)
-            if kept is not None and kept[0] == stamp:
+                return (tail[1].name,)
+            named = self._names.get(path)
+            if named is not None and named[0] == stamp:
                 self._names.move_to_end(path)
-                return kept[1]
-        read, name = read_name(listed)
-        with self._lock:
-            self.name_reads += 1
-            if read:
-                self._names[path] = (stamp, name)
-                self._names.move_to_end(path)
-                while len(self._names) > self._name_max:
-                    self._names.popitem(last=False)
-        return name
+                return (named[1],)
+            return None
+
+        def read() -> tuple[str | None]:
+            ok, name = read_name(listed)
+            with self._lock:
+                self.name_reads += 1
+                if ok:
+                    self._names[path] = (stamp, name)
+                    self._names.move_to_end(path)
+                    while len(self._names) > self._name_max:
+                        self._names.popitem(last=False)
+            return (name,)
+
+        return self._single(f"name {stamp[0]} {stamp[1]} {path}", read, kept)[0]
 
     def facts(self, entry: Entry) -> Facts:
         """What names `entry`: its head's folder and start and its name, each read now

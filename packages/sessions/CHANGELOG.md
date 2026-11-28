@@ -13,6 +13,13 @@
   `last_at` and `ended`; and `/api/list`, `/api/more` and `/api/folders` take a
   `project` filter, refused without projects. The count, the start hooks and the
   subagents' ends are kept per transcript and read on as it grows.
+- The list's find (the page's find field, `/api/list`, `/api/more` and `/api/folders`,
+  and `find` on `sessions_list`, `sessions_more` and `session_dirs`) also matches part of
+  the name typed for a session in Claude Code, without regard to case, as the row shows
+  it; a title the harness made up and what was said in a session are not matched. The
+  field's placeholder reads `Find a session by its name, id or folder`. A find reads the
+  last turn of each Claude Code session its id and folder did not match, once until the
+  file changes, and the catalog keeps up to 50,000 names in place of 5,000.
 - `moxi sessions read --results` prints each tool result's output under its `Result:`
   line, and `--json` gives each tool result row `output`, `output_cut_chars` and
   `withheld_why`. The output is redacted with the read's redaction before it is cut to its
