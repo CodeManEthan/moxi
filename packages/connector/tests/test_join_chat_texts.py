@@ -29,7 +29,8 @@ HANDOFF = "moxi_notes.connector.handoff"
 SECTIONS = ("moxi_notes.connector.lasthandoff", "moxi_rounds.connector",
             "moxi_comms.connector.mail", "moxi_launcher.connector")
 
-#: A cue to file without an ask: on its own, at a time or an event, or to catch up.
+#: A cue to file without an ask: on its own, at a time or an event, or to fill a gap an
+#: earlier session left.
 UNASKED = re.compile(r"on (?:your|its) own|without (?:being )?ask|unasked|catch[- ]?up|"
                      r"milestone|interval|every \d+ minutes|after (?:each|every) "
                      r"|automatic", re.IGNORECASE)

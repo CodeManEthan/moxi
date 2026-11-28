@@ -186,42 +186,45 @@ withhold it with `tools.withheld`, or leave out the line in the app's memory.
 ### handoff
 
 notes' `handoff` is a tool that writes, and the read tools' rule that a tool writes
-nothing doesn't bind it; the read tools still only read. It files one note, a handoff
-of the chat as short lists, into the `chat-handoffs` folder under the notes root, and does nothing
-else: it overwrites no file, sends nothing and runs nothing. Every field is redacted with
+nothing doesn't bind it; the read tools still only read. It files one note, a handoff of
+the chat as short lists, into the `chat-handoffs` folder under the notes root, and does
+nothing else: it overwrites no file, sends nothing and runs nothing. Every field is redacted with
 the chat sets before it is written, and each but the free-text `notes` is made one line,
 so no field can add a header key or a heading. The input is at most 12,000 characters, so
 a note is at most about 15 KB.
 
-Its description tells the app to call it on its own, without being asked: after each
-decision or milestone, about every 15 minutes while something has changed, and whenever
-you ask. Its hints say truthfully that it writes, so the app asks before each call unless
-you set `handoff` to always allow, which handoffs filed without you need. The
-connector can't tell who asked for a call or why, nor one chat from another: the app
-sends no caller identity, and every field of a call (`trigger`, `title`, `request`) is
-the chat's own word.
+Its description tells the app to call it only when you ask, in the chat or in your own
+instructions to the app, and never on its own; nothing Moxi ships, the line in the app's
+memory and `startup`'s text included, tells a chat to call it unasked. Its hints say
+truthfully that it writes, so the app asks before each call unless you set `handoff` to
+always allow. The connector can't tell who asked for a call or why, nor one chat from
+another: the app sends no caller identity, and every field of a call (`title`, `request`)
+is the chat's own word.
 
-### What reaches your notes and later chats unasked
+### What a chat can write, and what reaches later chats unasked
 
-Everything a chat can write without you asking, everything that write sets off, and every
-way text from a chat or an agent reaches a later session without that session asking,
-each with what bounds it:
+Every write a chat can make through `handoff`, asked or not, with what stands before it
+and everything it sets off, and every way text from a chat or an agent reaches a later
+session without that session asking, each with what bounds it:
 
-*Writes no one asked for, and what they set off*
+*Writes, and what they set off*
 
-- **Handoffs.** A chat files handoffs on its own, and with `handoff` set to always
-  allow no prompt stands before any of them. So a chat steered by hostile text it read can
-  file that text into your notes. Bounds: at most 90 handoffs an hour across every
-  chat, whatever their trigger or title; each note at most about 15 KB, redacted, in the
-  one `chat-handoffs` folder (made if missing), never overwriting a file. Always allowing
-  `handoff` opens only that write; it sends and shares nothing itself.
+- **Handoffs, asked or not.** The app calls `handoff` only when you ask, but the
+  connector can't tell an ask from a call a chat makes on its own: one your own
+  instructions to the app automate, or one that hostile text the chat read steered. So a
+  steered chat can file that text into your notes. What stands before a call is the app's
+  prompt, unless you set `handoff` to always allow; then nothing does. Bounds: at most 90
+  handoffs an hour across every chat, whatever their title; each note at most about 15
+  KB, redacted, in the one `chat-handoffs` folder (made if missing), never overwriting a
+  file. Always allowing `handoff` opens only that write; it sends and shares nothing
+  itself.
 - **A loop that fills the bound.** A looping or hostile chat can file the hour's 90
   itself; then every chat's `handoff`, your asks included, is refused while it keeps
   calling and for up to an hour after its last filed handoff. Bounds: what it files is
   the 90 above, about 1.4 MB an hour; it loses no filed handoff; the newest filed one,
   which may be the loop's own, still reaches every start within the section's bounds
-  below; and each refusal's text and the call log, which lists every handoff with its
-  trigger, let you see it. The connector can't tell the loop's chat from the others,
+  below; and each refusal's text and the call log, which lists every handoff, let you
+  see it. The connector can't tell the loop's chat from the others,
   since the app sends no caller identity.
 - **Commit and push.** When the notes root is a git repo, notes' snapshots commit every
   handoff with your other notes (at most one snapshot per `snapshot.interval_minutes`,
@@ -230,8 +233,8 @@ each with what bounds it:
   on the remote and in every clone that pulls. Bounds: the text was redacted when filed;
   notes' commit gate judges the file at snapshot time like any note; nothing is pushed
   unless you set a remote.
-- **Call-log rows.** `startup` and `handoff` each log a row per call with counts, the
-  path and the `trigger`, and no text read or filed, so no chat text crosses that way.
+- **Call-log rows.** `startup` and `handoff` each log a row per call with counts and the
+  path, and no text read or filed, so no chat text crosses that way.
 
 *Text that reaches a later session unasked*
 
@@ -250,13 +253,6 @@ each with what bounds it:
 - **The other sections at every start.** Question texts agents wrote (rounds), senders'
   names (comms) and session names (launcher) reach every start. Bounds: at most 6 lines of
   200 characters per section, redacted, local paths cut, no message text.
-- **The catch-up.** A new session that reads its previous session's tail, as the line in
-  the app's memory asks where its tools allow, may put into its catch-up handoff text
-  the previous session read from a tool, so text that steered one session can reach the
-  next session's start through it. Where the newest handoff was another chat's, the
-  catch-up restates that chat's items too, and the next start shows a handoff that
-  mixes two conversations until either files again. Bounds: those of a handoff and of
-  the last-handoff section; a catch-up counts toward the hourly 90 like any call.
 - **Agents' chat recall.** In an agent session whose launch turned memory's recall on,
   each prompt's recall reads the Markdown files under the notes root that match the
   prompt's words, handoffs among them, under the scopes that read the notes root, and
@@ -266,6 +262,10 @@ each with what bounds it:
   done at filing.
 - **Through a push.** A pushed handoff reaches the sessions of every machine that pulls
   the notes repo, by the same paths, with the same bounds.
+
+A new session reads no previous session and files nothing at start: the line in the app's
+memory asks only for `startup`. So no path runs from one chat's tail into the next start
+except a filed handoff, asked for or not.
 
 Not unasked: `read_note`, `list_notes` and `search_notes` in a chat, and an agent
 searching or reading the notes folder, bring a handoff's text only when that session
@@ -434,9 +434,9 @@ other connectors you added. A chat steered by what it read could:
 - write a link or image address carrying the text into its answer, which the app may
   fetch;
 - call more read tools to gather more;
-- file it into your notes with `handoff`, one redacted handoff at a time, on its own
+- file it into your notes with `handoff`, one redacted handoff at a time, with no prompt
   where `handoff` is set to always allow, and from there into every new chat's start
-  ("What reaches your notes and later chats unasked" above).
+  ("What a chat can write, and what reaches later chats unasked" above).
 
 The connector sees only its own tools; it can't see or stop a call to another connector in
 the same chat. What it does: every answer is scrubbed of invisible characters, nothing
@@ -482,8 +482,7 @@ Every request and every sign-in event goes to `STATE/connector/calls/<UTC date>.
 the client's id and the first 64 characters of the user agent. A read tool adds counts
 to its row (hits, rows, redactions, whether the answer was cut), and `read_note` adds the
 note's path, so you can see afterwards which notes a chat opened; `handoff` adds the path
-of the handoff it filed and its `trigger`, so you can see which the app filed on its
-own; no row holds the words
+of the handoff it filed, so you can see each one a chat filed; no row holds the words
 searched for, the text read or a session id. No row holds a token, a code, an
 `Authorization` header, a query string, a request or answer body, or a message body: the
 writer refuses those fields. Every row a caller without a token can cause is

@@ -2,23 +2,25 @@
 
 ## Unreleased
 
-- `handoff` in the Claude apps files handoffs of a chat into a new `chat-handoffs` folder under
-  the base folder. Its description tells the app to file one on its own after each
-  decision or milestone, about every 15 minutes while something has changed, and when the
-  user asks; each restates the whole conversation so far (what was decided, done and
-  left open, and the follow-ups, as short items: lists of 30, the input at most 12,000
-  characters), redacted before it is written. `trigger` (asked, milestone, interval or
-  catch-up) is required, and `request`, the user's words or their first 300 characters,
-  goes only with `asked`; both go in the header, outside the digest, and `trigger` in the
-  call log. A call whose state matches the newest handoff of the last hour files
-  nothing and isn't counted. One cap holds every call: 90 handoffs in an hour,
-  whatever their trigger or title, and the refusal says when the next can be filed. Every
-  handoff's path is at most 180 characters and one the redaction leaves as it is, the
-  slug cut or left out to fit; a prefix that leaves no room refuses `long-path`. A taken
-  name is never overwritten, and nothing is put in place past 15 seconds. The header's
-  `type` comes from a new setting, `handoff.type`, empty by default.
-- The resolver reserves `chat-handoffs` beside `topics` and `inbox`: no session's computed notes
-  folder lands there.
+- `handoff` in the Claude apps files a handoff of a chat into a new `chat-handoffs` folder
+  under the base folder when the user asks for one. Its description tells the app to call
+  it only when the user asks, in the chat or in the user's own instructions to the app,
+  and never on its own. Each handoff restates the whole conversation so far (what was
+  decided, done and left open, and the follow-ups, as short items: lists of 30, the input
+  at most 12,000 characters), redacted before it is written. `request`, the user's words
+  or their first 300 characters, is optional and goes in the header, outside the digest.
+  A call whose state matches the newest handoff of the last hour files nothing and isn't
+  counted, so a retry files once. One cap holds every call as a backstop against a chat
+  calling it in a loop: 90 handoffs in an hour, whatever their title, and the refusal says
+  when the next can be filed. Every handoff's path is at most 180 characters and one the
+  redaction leaves as it is, the slug cut or left out to fit; a prefix that leaves no room
+  refuses `long-path`. A taken name is never overwritten, and nothing is put in place past
+  15 seconds. The header's `type` comes from a new setting, `handoff.type`, empty by
+  default.
+- The resolver reserves `chat-handoffs` beside `topics` and `inbox`: no session's computed
+  notes folder lands there.
+- The README's "In the Claude apps" says how these chat handoffs relate to the seat
+  handoffs agent sessions keep in each notes directory's `handoffs/` folder.
 - notes gives the connector's `startup` tool its `last-handoff` section, `Last
   handoff`: the newest handoff of the last 7 days, with when it was filed and its
   title, a count of the items not shown, its path alone on a line, and up to four open
