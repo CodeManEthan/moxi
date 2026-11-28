@@ -52,10 +52,14 @@ empty text; a time is epoch seconds; each answer starts with `shape`.
 The filters, each optional, are the same on `/api/list` and `/api/more`: `harness`;
 `since` (changed at or after it) and `until` (changed before it), epoch seconds as a
 number; `folder`, an absolute path a session's own record names (compared as written,
-but for the slashes at its end); `find`, text of 2 characters or more that a session's id
-starts with or the last segment of its folder contains, without regard to case. `/api/folders` takes them all but `folder`. `folder`,
-`find` and `/api/folders` read the head of every session not read yet, once for the
-server's life; so does `/api/projects`, and no other request.
+but for the slashes at its end); `find`, text of 2 characters or more that a session's
+id starts with, or that the last segment of its folder or the row's `name` (the name
+typed for it in the harness) contains, without regard to case; not what was said in
+it. `/api/folders` takes them all but `folder`. `folder`, `find` and `/api/folders` read
+the head of every session not read yet, once for the server's life; so does
+`/api/projects`, and no other request. `find` also reads the last turn of each Claude
+Code session it has not matched by id or folder, for its name, and again only once the
+file has changed.
 
 *A row* (`LIST_ROW`): `harness`, `session`, `path`, `changed` (the last change, null for
 an OpenCode row without one), `size` (bytes, null for OpenCode), `subagents` (how many;
