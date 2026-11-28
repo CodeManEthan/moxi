@@ -13,8 +13,9 @@ last in each module's install or upgrade, and `on_uninstall(module)` after that 
 function, or drops a piece, and a module that is uninstalled, never leave a closed piece
 refusing commits. `on_uninstall` first notes when the module went (`_uninstalls`), so a
 piece it can't take out of a repo says when its module left, and `on_install` forgets that
-time. `TEARDOWN` runs first in `moxi uninstall repo` and takes out of every
-indexed repo what repo wrote there.
+time. The time is an extra: when repo's state can't be written, a line says so and the
+pieces are still taken out or rewritten. `TEARDOWN` runs first in `moxi uninstall repo`
+and takes out of every indexed repo what repo wrote there.
 """
 
 from __future__ import annotations
@@ -70,6 +71,16 @@ def teardown() -> int:
     return 0
 
 
+def _noted(change, module: str, verb: str) -> None:
+    """Run `change(module)`, a write of the uninstall times; when it fails, print why on
+    stderr and go on, so the pieces' own removal or rewrite still runs."""
+    try:
+        change(module)
+    except OSError as exc:
+        print(f"repo: couldn't {verb} when {module} was uninstalled ({exc}); its pieces "
+              "are seen to all the same", file=sys.stderr)
+
+
 def on_install(module: str, found) -> None:
     """Rewrite module `module`'s registered pieces in every indexed repo from its
     declarations as they now are, and remove each piece it no longer declares, with a line.
@@ -79,7 +90,7 @@ def on_install(module: str, found) -> None:
     from moxi_repo.cli import print_report
 
     if module != _uninstalls.MODULE:
-        _uninstalls.forget(module)
+        _noted(_uninstalls.forget, module, "forget")
     print_report(api.install_module(module))
 
 
@@ -92,7 +103,7 @@ def on_uninstall(module: str) -> None:
     from moxi_repo.cli import print_report
 
     if module != _uninstalls.MODULE:
-        _uninstalls.note(module)
+        _noted(_uninstalls.note, module, "note")
     print_report(api.uninstall_module(module))
 
 

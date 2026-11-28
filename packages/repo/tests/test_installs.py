@@ -426,6 +426,27 @@ def test_repos_own_uninstall_notes_no_time(demo):
     assert not _uninstalls.store_path().exists()
 
 
+def test_a_time_that_cant_be_written_still_lets_on_uninstall_remove_the_pieces(
+        demo, ears, monkeypatch, capsys):
+    """The time is an extra: repo's state can't be written, so a line says so, and the
+    module's piece is still taken out, so it never refuses a commit."""
+    from moxi_repo import _uninstalls
+
+    def unwritable(*_args, **_kwargs):
+        raise PermissionError("read-only state")
+
+    repo = demo.repo()
+    api.add(repo, ["ears/gate", "demo/lint"])
+    ears.entries({})
+    monkeypatch.setattr(_uninstalls, "_change", unwritable)
+    uninstalled("ears")
+    assert "repo: couldn't note when ears was uninstalled (read-only state)" in (
+        capsys.readouterr().err)
+    assert api.status(repo)[0]["problems"] == []
+    change(repo)
+    assert commit(repo).returncode == 0
+
+
 # -- TEARDOWN ------------------------------------------------------------------------------
 
 def _everything(demo):
