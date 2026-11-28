@@ -57,19 +57,32 @@ def test_the_entry_is_named_for_the_module_and_loads_the_provider():
 
 
 def test_the_connector_extra_alone_brings_secrets_and_its_chat_sets():
-    from packaging.requirements import Requirement
+    import re
+
+    def parsed(text):
+        # One Requires-Dist line: a name, maybe [extras], specifiers, and then
+        # "; extra == '<name>'" when an extra brings it. Any other marker fails the test,
+        # so a line this reading can't judge is never skipped by mistake.
+        spec, _, marker = text.partition(";")
+        name, extras = re.match(r"\s*([A-Za-z0-9._-]+)\s*(?:\[([^\]]*)\])?", spec).groups()
+        extras = {e.strip() for e in (extras or "").split(",") if e.strip()}
+        if not marker.strip():
+            return name, extras, None
+        found = re.fullmatch(r"""\s*extra\s*==\s*(['"])([^'"]+)\1\s*""", marker)
+        assert found, f"a marker this test does not read: {marker!r}"
+        return name, extras, found.group(2)
 
     def brought(extra, seen=frozenset()):
         out = {}
         for text in metadata.requires("moxi-launcher") or []:
-            req = Requirement(text)
-            if req.marker is None or not req.marker.evaluate({"extra": extra}):
+            name, extras, of = parsed(text)
+            if of != extra:
                 continue
-            if req.name == "moxi-launcher":
-                for inner in req.extras - seen:
+            if name == "moxi-launcher":
+                for inner in extras - seen:
                     out.update(brought(inner, seen | {extra}))
             else:
-                out[req.name] = req.extras
+                out[name] = extras
         return out
 
     got = brought("connector")
