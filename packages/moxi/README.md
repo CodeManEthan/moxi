@@ -63,7 +63,8 @@ commands:
   suggests yes. With no one at the keyboard (no terminal on standard input, or a run
   inside an agent's session) nothing is asked, written or recorded: each key keeps its
   default, one line counts the choices left for the Settings page or `moxi config set`,
-  and a later install at a terminal asks them.
+  and a later install at a terminal asks them. A question whose setting `needs` a module
+  that isn't installed waits for that module: it isn't asked or counted until then.
 - `moxi uninstall <module>` runs the module's teardown, then removes its daemons and
   timers, its skills and its package. Its config file is kept, and so are its stores
   unless `--purge` is given (`--yes` answers its questions).

@@ -1451,6 +1451,53 @@ def test_the_left_line_counts_every_module_s_unanswered_questions(w, capsys, mon
     assert _settle.left_line(3).startswith("3 install choices left at their defaults")
 
 
+def test_a_question_whose_setting_needs_an_absent_module_waits_for_it(
+        w, capsys, monkeypatch):
+    """Not asked, recorded or counted while the module it needs is absent; asked once it
+    is present."""
+    qmodule(w, {"guard.push": "Guard pushes to main", "guard.tray": "Guard the tray"})
+    w.site.write("moxi_demo/settings.toml", QSETTINGS + """
+[guard.tray]
+type = "bool"
+default = false
+doc = "Guard the tray."
+read = "use"
+needs = "ears"
+""")
+    moxi.modules.reset()
+    asked = at_terminal(monkeypatch, "")
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert asked == ["demo: Guard pushes to main? [y/N] "]
+    assert value("guard.tray") == (False, "default")
+    assert set(recorded_questions()["demo"]) == {"guard.push"}
+    assert _settle.left_main(["demo"]) == 0
+    assert capsys.readouterr().out.strip() == "0"
+    # show --json's mark still calls it unanswered; only install leaves it alone.
+    assert _settle.unanswered("demo", moxi.modules.load("demo")) == ["guard.tray"]
+    w.site.module("ears")
+    moxi.modules.reset()
+    assert _settle.left_main(["demo"]) == 0
+    assert capsys.readouterr().out.strip() == "1"
+    # With the module present, no one at the keyboard still answers nothing: no terminal,
+    # or a terminal an agent's tool holds.
+    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
+    for stdin, agent in ((None, None), (Tty(), "claude")):
+        monkeypatch.setattr(sys, "stdin", stdin)
+        monkeypatch.setattr("moxi.terminal.agent", lambda *a, _agent=agent, **k: _agent)
+        code, out = settle(w, capsys, monkeypatch)
+        assert code == 0, out
+        assert value("guard.tray") == (False, "default")
+        assert set(recorded_questions()["demo"]) == {"guard.push"}
+    monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: None)
+    asked = at_terminal(monkeypatch, "y")
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert asked == ["demo: Guard the tray? [y/N] "]
+    assert value("guard.tray") == (True, "file")
+    assert set(recorded_questions()["demo"]) == {"guard.push", "guard.tray"}
+
+
 def test_an_upgrade_asks_only_the_key_it_adds_and_never_resets_one(w, capsys, monkeypatch):
     qmodule(w, {"guard.push": "Guard pushes to main"})
     at_terminal(monkeypatch, "n")

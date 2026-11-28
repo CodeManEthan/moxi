@@ -2,6 +2,10 @@
 
 ## 0.1.12 (unreleased)
 
+- An install question whose setting `needs` a module that isn't present is left alone
+  until that module is: install doesn't ask, record or write it, and the line an install
+  with no one at the keyboard prints doesn't count it. The Settings page leaves such a
+  key out already, so the two agree. `show --json` still marks it, unanswered.
 - `moxi config <module> show --json` marks each key that is one of the module's install
   questions with `install`: `{question, answered, suggested}`, the question's text,
   whether it counts as answered, and whether it suggests yes (`QUESTIONS_YES`); every
