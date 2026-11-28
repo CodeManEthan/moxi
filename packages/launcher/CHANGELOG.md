@@ -9,6 +9,9 @@
   `LaunchResult`, in `resume --json` and `fork --json`, and in the page's answer for
   that launch; the page's follow line and Home's started line say it too. The `slots`
   extra needs moxi-slots 0.1.2, whose `Placed.made_new` this reads.
+- Every launcher module imports on its own, in any order: `parks` reaches `fork` only when
+  it reads a launch, which ends the import cycle that made `import moxi_launcher.keepwarm`
+  or `moxi_launcher.relaunch` fail when imported first.
 - Opening the launch log only to read it (`store.connect(create=False)`) no longer
   creates its tables in an empty file: a file that holds no launch log yet raises
   `StoreError`, as a missing one does, and is left as it was. Every reader treats that as
