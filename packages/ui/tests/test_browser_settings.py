@@ -1606,12 +1606,12 @@ def asked_paged_site(tmp_path_factory):
 
 
 # Notes each place the panel's top is seen at, frame by frame, from the document's start:
-# a top is noted only while the panel shows and holds something.
+# a top is noted only while the panel can be seen and holds something.
 _PANEL_TOPS = """
 window.panelTops = [];
 const look = () => {
   const panel = document.getElementById("moxi-panel");
-  if (panel !== null && panel.childElementCount > 0 && getComputedStyle(panel).visibility === "visible") {
+  if (panel !== null && panel.childElementCount > 0 && getComputedStyle(panel).opacity !== "0") {
     const top = panel.getBoundingClientRect().top;
     if (!window.panelTops.includes(top)) window.panelTops.push(top);
   }
@@ -1621,6 +1621,12 @@ requestAnimationFrame(look);
 """
 
 
+#: The shell's read of the install choices left to review.
+_REVIEW = "/m/ui/api/settings/review"
+# Resolves after two frames, so a page drawn has been seen.
+_TWO_FRAMES = "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))"
+
+
 @pytest.mark.parametrize("left", [True, False], ids=["choices-left", "none-left"])
 def test_home_never_moves_when_the_install_choices_line_comes_or_stays_away(
         ui_shells, ui_contexts, asked_site, left):
@@ -1628,14 +1634,25 @@ def test_home_never_moves_when_the_install_choices_line_comes_or_stays_away(
     _answer_all_but_the_fixtures(shell, "fixture" if left else "")
     page = ui_contexts(shell).pages[0]
     page.add_init_script(_PANEL_TOPS)
+    # The review answers only once Home is drawn, as it does when its reads are slow.
+    held = []
+    page.route(f"**{_REVIEW}", lambda route: held.append(route))
     page.goto("/m/ui/")
+    expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_attached()
+    wait_for(lambda: len(held) > 0, PROC_WAIT_S, what="the shell's review read")
+    page.wait_for_function(_TWO_FRAMES)
+    with page.expect_response(lambda answer: answer.url.endswith(_REVIEW)):
+        for route in list(held):
+            route.continue_()
+        # A read sent since goes on as it comes.
+        page.unroute(f"**{_REVIEW}")
     line = page.locator("#moxi-review")
-    expect(page.locator("#moxi-panel")).to_be_visible()
+    expect(page.locator("#moxi-panel")).not_to_have_class(re.compile(r"\bmoxi-held\b"))
     if left:
         expect(line).to_have_text("3 install choices to review")
     else:
         expect(line).to_be_hidden()
-    expect(page.locator("#moxi-panel > moxi-ui-page")).to_be_attached()
+    page.wait_for_function(_TWO_FRAMES)
     # Seen at one place only, from its first frame: the line was in its place before it.
     tops = page.evaluate("window.panelTops")
     assert len(tops) == 1, tops
