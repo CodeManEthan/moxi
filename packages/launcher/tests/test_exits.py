@@ -262,6 +262,26 @@ def test_a_session_not_quiet_is_held_and_not_asked_to_exit(conn, session, word):
     assert (row.verdict, row.word) == ("held", word)
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_an_exit_held_by_working_subagents_says_once_not_to_wake_the_session(conn, dry_run):
+    session = FakeSession(agents=[SimpleNamespace(kind="subagent", state="running",
+                                                  final=False, description="build")])
+    result = go(conn, session=session, dry_run=dry_run)
+    [line] = result.lines
+    assert result.exit_code == 75 and result.data["word"] == "subagents"
+    assert '1 still working: "build" (subagent, running)' in line
+    assert line.endswith(
+        ". Next: run the exit again once they finish, or after the stale time each one "
+        "names. Don't message the session or end its shells: either wakes it")
+    assert line.count("message") == 1 and line.count("end its shells") == 1
+    assert result.data["next"] == exits.SUBAGENTS_NEXT
+
+
+def test_an_exit_held_by_a_turn_names_no_step(conn):
+    result = go(conn, session=FakeSession(facts_seq=[facts(turn_open=True)]))
+    assert "Next:" not in result.lines[0] and "next" not in result.data
+
+
 def test_a_person_at_the_pane_holds(conn):
     pane = SimpleNamespace(pane_id="%9", pane_in_mode=True, client_activity=None,
                            pane_activity=None)

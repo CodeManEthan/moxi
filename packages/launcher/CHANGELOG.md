@@ -34,7 +34,8 @@
   or run id, to the launcher's owner (`relaunch.OWNER`; `OWNER_DOCTOR` adds `moxi
   doctor`'s output). `not-director` says to ask a director. The step for subagents at
   work says "Don't message the session or end its shells: either wakes it", and their
-  held words no longer say it too.
+  held words no longer say it too. An exit-session held by subagents judged live ends its
+  line with that step too (`exits.held_next`, `next` in `--json`).
 - Interface 4, for a caller that runs its own headless agents: a `LaunchRequest`'s
   `stamps` (a fork's rule), kept in the launch's values; `continue_headless`, a headless
   resume that replays the stored values and stamps, launched by `by` (the caller's
