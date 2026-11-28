@@ -414,10 +414,13 @@ def _put_contexts(rows: list[dict[str, Any]]) -> None:
 
 def _finds(row: Mapping[str, Any], needle: str, items: Mapping[_Key, Any]) -> bool:
     """Whether the session's typed name, its folder or its project key holds `needle`
-    (already casefolded), whatever the case; the folder and the key are the index's."""
+    (already casefolded), whatever the case. The folder is the one the row shows, the
+    sessions module's when it gives one, and the index's `cwd` too; the key is the
+    index's."""
     item = items.get((row["harness"], row["session_id"])) or {}
-    name = item.get("name")
-    texts = (row["cwd"], row["project"], name if isinstance(name, str) else None)
+    name, folder = item.get("name"), item.get("folder")
+    texts = (row["cwd"], row["project"], name if isinstance(name, str) else None,
+             folder if isinstance(folder, str) else None)
     return any(needle in text.casefold() for text in texts if text)
 
 
