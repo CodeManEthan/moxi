@@ -2158,7 +2158,8 @@ def _wakes(text):
     (relaunch.quiet.Hold("turn", "turn 4 is open"), "wait for the turn to end"),
     (relaunch.quiet.Hold("subagents", "x"), "run the relaunch again once they finish"),
     (relaunch.quiet.Hold("subagents", "x", relaunch.quiet.INCOMPLETE),
-     f"run the relaunch again in a moment; if it repeats, {OWNER}"),
+     f"run the relaunch again in a moment; if it repeats, {OWNER}. Don't message the "
+     "session or end its shells: either wakes it"),
     (relaunch.quiet.Hold("subagents", "x", relaunch.quiet.UNJUDGED),
      f"trying again won't help: {OWNER}. Don't wake the session or ask anyone to"),
     (relaunch.quiet.Hold("draft", "x"), "if the draft stays, " + OWNER),

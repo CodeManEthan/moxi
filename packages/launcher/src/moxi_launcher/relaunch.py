@@ -634,19 +634,32 @@ OWNER = "send this, with its session or run id, to the launcher's owner"
 OWNER_DOCTOR = ("send this, with its session or run id and `moxi doctor`'s output, to the "
                 "launcher's owner")
 
+#: What a step for subagents that may still be working adds: either act wakes them.
+NO_MESSAGE = "Don't message the session or end its shells: either wakes it"
+
+
+def subagents_next(case: str | None, act: str = "relaunch") -> str:
+    """The next step of a call held by subagents, by the hold's case (`quiet.INCOMPLETE`,
+    `quiet.UNJUDGED`; None: judged live), where `act` is what to run again: the relaunch's
+    (`HELD_NEXT`) and exit-session's (`exits.held_next`) words, kept in one place. Each
+    says once not to wake the session."""
+    if case == quiet.UNJUDGED:
+        return (f"turns could not judge these waiting subagents, so trying again won't "
+                f"help: {OWNER}. Don't wake the session or ask anyone to")
+    if case == quiet.INCOMPLETE:
+        return f"run the {act} again in a moment; if it repeats, {OWNER}. {NO_MESSAGE}"
+    return (f"run the {act} again once they finish, or after the stale time each one "
+            f"names. {NO_MESSAGE}")
+
+
 #: A director's held call's next step, by the hold's word (`quiet.WORDS`) and, for
 #: `subagents`, its case (`quiet.INCOMPLETE`, `quiet.UNJUDGED`; None: judged live).
 HELD_NEXT: dict[Any, str] = {
     "turn": ("the session is mid-turn, so it is working, not cold: wait for the turn to "
              "end. Message it if it is warm; run the relaunch again once it is cold"),
-    "subagents": ("run the relaunch again once they finish, or after the stale time each "
-                  "one names. Don't message the session or end its shells: either wakes "
-                  "it"),
-    ("subagents", quiet.INCOMPLETE): f"run the relaunch again in a moment; if it repeats, "
-                                     f"{OWNER}",
-    ("subagents", quiet.UNJUDGED): (f"turns could not judge these waiting subagents, so "
-                                    f"trying again won't help: {OWNER}. Don't wake the "
-                                    "session or ask anyone to"),
+    "subagents": subagents_next(None),
+    ("subagents", quiet.INCOMPLETE): subagents_next(quiet.INCOMPLETE),
+    ("subagents", quiet.UNJUDGED): subagents_next(quiet.UNJUDGED),
     "draft": (f"text sits in the session's prompt box: run the relaunch again later, and "
               f"if the draft stays, {OWNER}. Clearing a draft is not a wake"),
     "person": ("someone is using the session's pane: run the relaunch again once they've "
@@ -1200,4 +1213,4 @@ __all__ = ["ARMED", "HANDOFF_CAP", "JOB_SCRIPT", "LOOK", "REACHABLE",
            "began", "call_director", "check_handoff", "director_handoff", "follow_run",
            "from_record", "is_director", "job_argv",
            "may_recycle", "model_words", "not_warm", "offered",
-           "outcome_result", "run_line", "start_job", "status", "stop_run"]
+           "outcome_result", "run_line", "start_job", "status", "stop_run", "subagents_next"]

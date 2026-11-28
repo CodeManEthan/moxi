@@ -19,11 +19,13 @@ The steps, in this process (no job: the exit is over before the verb returns):
    launch, and every other act loses to it while it lasts.
 3. The quiet read. Anything holding (a turn, a subagent, a draft, a person, a read that
    failed) ends the run `held` with its word: nothing was done. A hold by subagents
-   (judged live, not judged, or a list read in part) prints a next step (`held_next`):
-   run the exit again once they finish, and don't message the session or end its shells,
-   since either wakes it. A recall's
-   slot fork is the system's own session, so recent client activity does not count as a
-   person for it; every other hold still does.
+   prints the relaunch's next step for the same list, with the exit to run again
+   (`held_next`): for a list judged live, run the exit again once they finish; for one
+   read only in part, again in a moment, and if it repeats send it to the launcher's
+   owner; for one turns could not judge, trying again won't help, so send it to the
+   owner. Each says once not to wake the session. A recall's slot fork is the system's
+   own session, so recent client activity does not count as a person for it; every other
+   hold still does.
 4. The background shells. A background shell or Monitor the session runs (`claude`'s
    child shell, `background_shells`) holds the exit, word `shells`, unless the session
    has been idle an hour or more: cache's age of its last request, as a clear on expiry
@@ -82,9 +84,6 @@ EXIT_CODES = {"exited": codes.OK, "held": codes.TEMPFAIL, "at-dialog": codes.ERR
 OUTCOMES = {"exit-pending": "at-dialog", "relaunch-failed": "not-exited"}
 #: The verdict an exit's run outcome is logged as; a fault is `not-exited`.
 VERDICT_OF = {"error": "not-exited"}
-#: The next step of an exit held by subagents (`held_next`).
-SUBAGENTS_NEXT = ("run the exit again once they finish, or after the stale time each one "
-                  "names. Don't message the session or end its shells: either wakes it")
 
 #: How long an exit waits for a Codex host it sent SIGTERM to end, in seconds.
 HOST_STOP_S = 15.0
@@ -194,12 +193,11 @@ def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping
 
 
 def held_next(hold: quiet.Hold | None) -> str | None:
-    """The next step of an exit held by `hold`: `SUBAGENTS_NEXT` for subagents, whatever
-    the case (a list turns could not judge, or read in part, may still be working, so a
-    message may wake the session), else None. The hold's words never say it, so it is
-    said once."""
+    """The next step of an exit held by `hold`: for subagents, the relaunch's step for the
+    same case with the exit to run again (`relaunch.subagents_next`), else None. The
+    hold's words never say not to wake the session, so the step says it once."""
     if hold is not None and hold.word == "subagents":
-        return SUBAGENTS_NEXT
+        return relaunch.subagents_next(hold.case, "exit")
     return None
 
 
@@ -542,6 +540,6 @@ def exit_line(row: store.ExitRow) -> str:
 
 
 __all__ = ["EXIT_CODES", "HOST_STOP_S", "OUTCOMES", "PARK_POLL_S", "SHELL_SNAPSHOTS",
-           "SUBAGENTS_NEXT", "VERDICT_OF", "ExitRun", "Refused", "Result", "Shells",
+           "VERDICT_OF", "ExitRun", "Refused", "Result", "Shells",
            "background_shells", "codex_host", "exit_line", "exit_session", "exits",
            "held_next", "is_tool_shell", "own_job", "park_exit"]

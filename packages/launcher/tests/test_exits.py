@@ -14,7 +14,7 @@ import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 
-from moxi_launcher import exits, first, fork, job, store, target
+from moxi_launcher import exits, first, fork, job, relaunch, store, target
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
 OTHER = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -264,33 +264,33 @@ def test_a_session_not_quiet_is_held_and_not_asked_to_exit(conn, session, word):
     assert (row.verdict, row.word) == ("held", word)
 
 
-def test_an_exit_held_by_working_subagents_says_once_not_to_wake_the_session(conn):
-    session = FakeSession(agents=[SimpleNamespace(kind="subagent", state="running",
+OWNER = "send this, with its session or run id, to the launcher's owner"
+NO_MESSAGE = "Don't message the session or end its shells: either wakes it"
+
+
+@pytest.mark.parametrize("state, complete, judged, case, step", [
+    ("running", True, True, None,
+     "run the exit again once they finish, or after the stale time each one names. "
+     + NO_MESSAGE),
+    ("running", False, True, relaunch.quiet.INCOMPLETE,
+     f"run the exit again in a moment; if it repeats, {OWNER}. {NO_MESSAGE}"),
+    ("waiting", True, False, relaunch.quiet.UNJUDGED,
+     f"turns could not judge these waiting subagents, so trying again won't help: "
+     f"{OWNER}. Don't wake the session or ask anyone to"),
+])
+def test_an_exit_held_by_subagents_names_the_relaunchs_step_for_the_same_list(
+        conn, state, complete, judged, case, step):
+    session = FakeSession(agents=[SimpleNamespace(kind="subagent", state=state,
                                                   final=False, description="build")])
+    session.complete, session.judged = complete, judged
+    relaunch_step = relaunch.held_next(relaunch.quiet.Hold("subagents", "x", case))
+    assert step == relaunch_step.replace("run the relaunch", "run the exit")
     for result in (go(conn, session=session, dry_run=True), go(conn, session=session)):
         [line] = result.lines
         assert result.exit_code == 75 and result.data["word"] == "subagents"
-        assert '1 still working: "build" (subagent, running)' in line
-        assert line.endswith(
-            ". Next: run the exit again once they finish, or after the stale time each one "
-            "names. Don't message the session or end its shells: either wakes it")
-        assert line.count("message") == 1 and line.count("end its shells") == 1
-        assert result.data["next"] == exits.SUBAGENTS_NEXT
-
-
-@pytest.mark.parametrize("agents, complete, judged", [
-    ([SimpleNamespace(kind="subagent", state="waiting", final=False)], True, False),
-    ([], False, True),
-])
-def test_an_exit_held_by_a_list_unjudged_or_read_in_part_says_once_not_to_wake_it(
-        conn, agents, complete, judged):
-    session = FakeSession(agents=agents)
-    session.complete, session.judged = complete, judged
-    result = go(conn, session=session)
-    [line] = result.lines
-    assert result.exit_code == 75 and result.data["word"] == "subagents"
-    assert line.endswith(f". Next: {exits.SUBAGENTS_NEXT}")
-    assert line.count("message") == 1 and line.count("end its shells") == 1
+        assert line.endswith(f". Next: {step}") and result.data["next"] == step
+        said = line.lower()
+        assert said.count("don't message") + said.count("don't wake") == 1
 
 
 def test_an_exit_held_by_a_turn_names_no_step(conn):
