@@ -2200,7 +2200,7 @@ def test_a_run_ended_held_or_not_exited_says_its_next_step_on_its_status_line(
     assert not _wakes(line)
 
 
-def test_a_relaunched_run_names_no_next_step(conn):
+def test_an_expired_run_names_no_next_step(conn):
     assert "Next:" not in relaunch.run_line(ended(conn, "expired"))
 
 
