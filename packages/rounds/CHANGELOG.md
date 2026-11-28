@@ -2,6 +2,13 @@
 
 ## 0.1.6 (unreleased)
 
+- New project setting `drift_ignore`: globs of paths the drift gate leaves out, matched
+  as `shared_paths` globs are. A path on the list no longer meets the build, counts as a
+  shared path (a lockfile included) or stops a merge of the target from counting as
+  verified. `Drift` gains `ignored`, the paths a reading left out: `show --json` and the
+  board's drift section carry it, and the drift line counts them (`1 ignored path
+  changed`) after the shared paths. The config check refuses an entry that is empty,
+  holds a backslash, starts with `/` or `./`, or would match every path.
 - New settings `check_lock.at_once` (how many runs may hold the machine's check lock at
   once, default 1) and `check_lock.need_mib` (the free memory, in MiB, a run needs to
   start beside running ones; 0, the default, sums their `memory_mib`). A project's

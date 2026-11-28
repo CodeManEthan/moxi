@@ -584,8 +584,9 @@ the fix changes nothing a command, hook or page reads, decides, writes, refuses 
 accepts; without it, and for a `blocker` or `major`, the mark is refused and the fix
 gets a re-check of its diff. The build's `verify-build` step is done once its newest
 report is `publishable` and every commit since the head it read is named by a mark or
-is a merge of the target that the drift rule below accepts. Otherwise `next` says a
-re-check is owed, with the range it reads, at the step's re-check tier.
+is a merge of the target that the drift rule below accepts, the paths on the repo's
+`drift_ignore` list left out. Otherwise `next` says a re-check is owed, with the range
+it reads, at the step's re-check tier.
 
 A report step of your own (`does = "report"` in the flow) takes a report of `kind =
 "step"` that names the step in `step`, and reads one build by the same rules of
@@ -689,6 +690,15 @@ and the globs of the repo's `shared_paths`. A glob with no `/` matches a file's 
 any folder, one with a `/` the whole path. The target merged into the branch after the
 verdict needs no re-check when the branch gained nothing else since and the merge
 changes no path of the build and no shared path.
+
+A path on the repo's `drift_ignore` list, matched as a `shared_paths` glob is, counts in
+none of this, a lockfile included: a change to it on the target owes no re-check, and a
+merge of the target that changes it counts as verified for the build's reports, whatever
+the merge wrote there. The check on the merged tree is the net for a clash in such a
+path. The line counts the paths on the list it left out, the ones that would otherwise
+have counted (a build path the target also changed, a shared path the target changed, or
+a build or shared path the merge changed), after the shared ones: `...; 0 paths meet, 1 ignored path changed`. The board's drift section
+names them on its `Ignored:` row, and `show --json` in the drift's `ignored`.
 
 ## Questions
 
@@ -1396,6 +1406,11 @@ and nothing in this version reads them. The `[sweep]` table is this machine's an
 (false: every sweep of leftover folders is a dry run), `at_start` (false) and
 `grace_hours` (2, at least 1). A project's `shared_paths` lists globs of paths every build of its repo shares,
 beside the common lockfiles: a change to one on the target owes a build a re-check.
+A project's `drift_ignore` lists globs of paths the drift rule leaves out, such as a
+ledger every build appends to: `drift_ignore = ["docs/ledger.tsv"]`. A path on the
+list wins over the lockfiles and `shared_paths`. Each entry is relative to the repo's
+root, written with `/`; one that is empty, holds a backslash, starts with `/` or `./`,
+or would match every path is refused.
 
 A project's `private_files` lists files its repo neither tracks nor shows, such as an
 `AGENTS.md` the repo's `.git/info/exclude` hides, each a literal path relative to the

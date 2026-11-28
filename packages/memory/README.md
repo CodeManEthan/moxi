@@ -53,10 +53,22 @@ reason.
 
 The words are cut into tokens the way the index cuts text: letters, digits and marks make
 a token, and spaces, punctuation and symbols only separate tokens. Each token is searched
-as written and stemmed (Porter's English rules: `running` finds `runs`), and a hit needs
-any one of them, not all. Hits are ranked by BM25; a tie goes to the newer row. Phrase,
-prefix and NEAR queries are not offered, and no character you type can break a search. A
-query keeps at most 64 tokens of at most 100 characters each.
+as written and stemmed (Porter's English rules: `running` finds `runs`). Phrase, prefix
+and NEAR queries are not offered, and no character you type can break a search. A query
+keeps at most 64 tokens of at most 100 characters each.
+
+Search looks first for rows that hold every word. When fewer than the limit do, it fills
+the list up to the limit with rows that hold any of the words, leaving out the ones
+already shown. The rows with every word come first. Each group is ranked by BM25, and a
+tie goes to the newer row. Where the rows with only some of the words begin, search prints
+one line, N being the limit:
+
+```text
+fewer than N hits had every word; the rest have any word
+```
+
+When no row holds every word, the list is just the rows with any word, and there is no
+line. A search for one word is a single search.
 
 - `--project P`: only sessions whose project label is P (below).
 - `--since TIME`: only rows at or after TIME: an age (`30m`, `12h`, `7d`, `2w`), ISO 8601
@@ -113,8 +125,10 @@ a rebuild doesn't repair it.
 `--json` prints one object: `tokens`, `rows`, `hits` (each with `harness`, `session_id`,
 `agent_id`, `time` in epoch seconds, `at` in UTC ISO 8601, `project`, `kind`, `writer`
 (the row's writer, `person`, `model`, `hook` and so on, or null for a result's end),
-`tier` (`1`, `2` or `"subagent"`), `failed`, `snippet`, `score` and `read_command`, the command that
-opens its session), `filling` (`{"sources_read", "listed"}` or null), `rebuild_started_at`
+`tier` (`1`, `2` or `"subagent"`), `failed`, `snippet`, `score`, `every_word` (whether the
+row holds every word; false on a row added to fill the list) and `read_command`, the
+command that opens its session), `widened` (true when rows with only some of the words
+were added), `filling` (`{"sources_read", "listed"}` or null), `rebuild_started_at`
 (the rebuild's start in epoch seconds, or null), `top_read_command` (the first hit's
 `read_command`) and `notes` (the incomplete-answer lines). With no
 index it prints `{"error": "missing" | "unreadable", "message": ...}` and exits 1.
@@ -928,11 +942,12 @@ or one of its chat sets can't run (python-stdnum removed, say), the tool refuses
 `forks` (each off by default, as the flags of `moxi memory search`), and `limit` (1 to 20, default 8).
 Each hit gives `session` (the main session's id, which `read_session` opens), `agent`
 (the subagent's id, or null), `harness`, `at` in UTC, `project`, `kind` (`user`,
-`assistant`, `tool` or `result`), `writer`, `failed` and `snippet`. Beside the hits,
+`assistant`, `tool` or `result`), `writer`, `failed`, `snippet` and `every_word` (whether
+it holds every word). Beside the hits,
 `rows` counts the rows the search looked through after its filters, whatever the words;
 `notes` holds memory's lines for an incomplete answer (the index still filling, a rebuild
-running, archive folders not read whole); and `cut` says the search stopped at its time
-limit.
+running, archive folders not read whole); `cut` says the search stopped at its time
+limit; and `widened` says any-word hits were added to fill the list.
 
 **Rows record their writer.** Each row memory stores names who wrote it, from sessions'
 `writer`: `person` (typed at the prompt), `model` (the model's own turn or tool call),
@@ -976,15 +991,19 @@ writer.
 
 **How it picks and ranks.** The tool doesn't take `moxi memory search`'s ranking, which
 is computed over the stored text and so over what the chat redaction hides. It reads the
-newest 500 rows holding every word and the newest 500 holding any word, newest first,
-and puts each through the chat redaction. A row from the first group stays only when
-every word still matches its redacted text, a row from the second when at least one
-does, and a row in both counts once. The rows that stay are ranked together by BM25 over
-their redacted text, a tie going to the newer, and the first `limit` are the hits. So a
-word that sits only inside a redacted value neither makes a hit nor moves one, and which
-hits come back, their order and the counts are the same whether a guessed value is in a
-hidden span or in no row. What it costs: an older row holding only some of the words,
-past the newest 500 that do, isn't found; `moxi memory search` at the machine finds it.
+newest 500 rows holding every word, newest first, and puts each through the chat
+redaction. A row stays only when every word still matches its redacted text. The rows
+that stay are ranked by BM25 over their redacted text, a tie going to the newer. When
+fewer than `limit` stay, the tool does the same with the newest 500 rows holding any
+word, ranks that window on its own, and fills the list without repeating a row. The
+every-word hits come first. Where the any-word hits begin, the text answer says `fewer
+than N hits had every word; the rest have any word`, with `N` as the limit. With no
+every-word hit, the list is the any-word one and the line is absent. A one-word query
+uses one window. So a word that sits only inside a redacted value neither makes a hit
+nor moves one, and which hits come back, their order and the counts are the same whether
+a guessed value is in a hidden span or in no row. What it costs: an older row holding
+only some of the words, past the newest 500 that do, isn't found; `moxi memory search`
+at the machine finds it.
 
 **Snippets.** Each row's text goes through three steps, in order. memory stored long
 texts cut, redacted only with its own `redact.sets`, so the text within 64 characters of

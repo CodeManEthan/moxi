@@ -267,7 +267,9 @@ export interface RecordValue {
     step: string | null; exit_code: number | null; duration_s: number | null; commit: string | null;
     at: string | null; output: string | null; lane?: string | null;
   }[];
-  drift?: { why: string | null; owed: boolean; moved: number | null; meeting: string[]; shared: string[] } | null;
+  drift?: {
+    why: string | null; owed: boolean; moved: number | null; meeting: string[]; shared: string[]; ignored: string[];
+  } | null;
   gates?: {
     unmet: { number: number | null; reason: string; fix: string | null }[];
     actions: { id: string; kind: string | null; state: string | null; landing: string | null; n: number; at: string | null }[];
