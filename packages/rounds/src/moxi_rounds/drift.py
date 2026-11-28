@@ -116,7 +116,8 @@ class Drift:
                 "head": self.head, "merge_base": self.merge_base, "tip": self.tip,
                 "target_before": self.target_before, "moved": self.moved,
                 "meeting": list(self.meeting), "shared": list(self.shared),
-                "ignored": list(self.ignored), "merged_in": self.merged_in, "covered": list(self.covered),
+                "ignored": list(self.ignored), "merged_in": self.merged_in,
+                "covered": list(self.covered),
                 "ranges": self.ranges}
 
 
@@ -188,7 +189,8 @@ def read(git: Git, *, head: str, merge_base: str | None, tip: str, target_before
     owed = bool(whys)
     rule = OWED if owed else MERGED_IN if merged_in else APART
     return Drift(rule, owed=owed, moved=moved, meeting=meeting, shared=shared,
-                 ignored=tuple(sorted(ignored)), merged_in=merged_in, covered=covered, build_from=build_from,
+                 ignored=tuple(sorted(ignored)), merged_in=merged_in, covered=covered,
+                 build_from=build_from,
                  why="; ".join(whys) or None, **at)
 
 
@@ -284,4 +286,5 @@ def line(stage: str, drift: dict) -> str:
 
 
 __all__ = ["LOCKFILES", "NOT_MOVED", "APART", "OWED", "MERGED_IN", "Drift",
-           "shared_globs", "ignore_globs", "is_shared", "read", "newest_verdict", "of_build", "line"]
+           "shared_globs", "ignore_globs", "is_shared", "read", "newest_verdict", "of_build",
+           "line"]

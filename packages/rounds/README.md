@@ -695,8 +695,9 @@ A path on the repo's `drift_ignore` list, matched as a `shared_paths` glob is, c
 none of this, a lockfile included: a change to it on the target owes no re-check, and a
 merge of the target that changes it counts as verified for the build's reports, whatever
 the merge wrote there. The check on the merged tree is the net for a clash in such a
-path. The line counts the paths on the list that the target or the merge changed, after
-the shared ones: `...; 0 paths meet, 1 ignored path changed`. The board's drift section
+path. The line counts the paths on the list it left out, the ones that would otherwise
+have counted (a build path the target also changed, a shared path the target changed, or
+a build or shared path the merge changed), after the shared ones: `...; 0 paths meet, 1 ignored path changed`. The board's drift section
 names them on its `Ignored:` row, and `show --json` in the drift's `ignored`.
 
 ## Questions
