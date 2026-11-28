@@ -86,9 +86,9 @@ def test_a_free_name_never_launched_is_new_and_gets_a_mark():
 
 
 def test_a_seat_never_launched_reads_new():
-    done = declared("cloud-lead", kind="lead", api=comms(), seats=("cloud-lead",))
+    done = declared("infra-lead", kind="lead", api=comms(), seats=("infra-lead",))
     assert done.row.new and done.row.seat
-    assert "seat cloud-lead is in presets.toml" in done.lines[1]
+    assert "seat infra-lead is in presets.toml" in done.lines[1]
 
 
 def test_a_name_a_launch_used_is_not_new():
@@ -246,10 +246,10 @@ def test_a_launched_name_gets_no_note():
 
 def test_under_approval_a_new_name_without_a_pointer_is_refused_and_nothing_recorded():
     with pytest.raises(declare.NeedsApproval) as caught:
-        declared("cloud-lead", new_name="approval")
+        declared("infra-lead", new_name="approval")
     assert caught.value.exit_code == codes.REFUSED
     assert str(caught.value) == (
-        "cloud-lead has never launched; declare.new_name asks for --approved POINTER "
+        "infra-lead has never launched; declare.new_name asks for --approved POINTER "
         "(comms:<id> or <session>@<UTC time>) naming where it was agreed")
     assert rows() == []
 
