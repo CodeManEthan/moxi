@@ -13,7 +13,7 @@ import pytest
 from claim_kit import wait_for
 from moxi import exit as moxi_exit
 from moxi_comms import claimfile
-from moxi_comms.claimhold import (CLAIM_SOCKET_ENV, NOT_INSIDE, ClaimServer, ClaimUnreachable,
+from moxi_comms.claimhold import (CLAIM_SOCKET_ENV, NOT_INSIDE, ClaimServer, MethodUnknown,
                                    call)
 
 ASK = ("import json,os,sys\nfrom moxi_comms import claimhold\n"
@@ -92,7 +92,7 @@ def test_state_answers_and_every_old_act_is_an_unknown_op(servers):
     assert call(operator.socket_path, "state")["claim"] == "operator"
     for op in ("lock", "release", "take", "confirm", "reclaim", "abandon", "contingent",
                "uncontingent"):
-        with pytest.raises(ClaimUnreachable, match=f"refused {op}: method not found"):
+        with pytest.raises(MethodUnknown, match=f"has no method {op}: method not found"):
             call(operator.socket_path, op)
 
 

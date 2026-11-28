@@ -369,3 +369,16 @@ def test_a_leftover_word_required_that_is_false_warns(repo, names):
     assert states(repo)[0] == ("warn", "the push piece still holds the retired "
                                        "word-required (false), which nothing reads")
     assert states(repo)[-1][0] == "ok"
+
+
+def test_a_full_scan_owed_has_its_own_ok_row(repo, names):
+    from moxi_secrets import names_fingerprint
+
+    enabled(repo)
+    git(repo, "config", push.names_scanned_key("main"), names_fingerprint())
+    assert [row for row in doctor.rows() if row.name == f"repo {repo} full scan"] == []
+    write_config("secrets", '[private_names]\nwords = ["bobsecret", "laterword"]\n')
+    rows = [row for row in doctor.rows() if row.name == f"repo {repo} full scan"]
+    assert [(row.state, row.detail.split(":")[0]) for row in rows] == [
+        ("ok", "full scan owed at the next push")]
+    assert f"moxi publishing scan {repo}" in rows[0].detail
