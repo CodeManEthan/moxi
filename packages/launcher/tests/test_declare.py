@@ -357,7 +357,7 @@ def test_log_lists_declarations_newest_first(no_comms, capsys):
                                                                        "one-helper"]
 
 
-def test_the_prune_drops_unused_declarations_past_keep_days():
+def test_the_prune_drops_unused_declarations_past_keep_days_and_keeps_used_ones(tmp_path):
     old = (datetime.now(timezone.utc) - timedelta(days=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn = store.connect()
     try:
@@ -365,9 +365,19 @@ def test_the_prune_drops_unused_declarations_past_keep_days():
                               seat=False, new=True, at=old, declaration_id="aaaaaaaaaaaa")
         store.add_declaration(conn, name="b", by="ann", owner="none", kind="lead",
                               seat=False, new=True, declaration_id="bbbbbbbbbbbb")
+        store.add_declaration(conn, name="c", by="ann", owner="none", kind="lead",
+                              seat=False, new=True, approved="comms:7", at=old,
+                              declaration_id="cccccccccccc")
+        store.insert(conn, request_id="r-c", by="ann", harness="claude", target="terminal",
+                     cwd=str(tmp_path), values={}, argv=["claude"], env={}, posture="",
+                     session_id=SID, identity="c", declaration="cccccccccccc", at=old)
         gone = store.prune(conn, 30)
         assert gone["declarations"] == 1
-        assert [d.declaration_id for d in store.declarations_log(conn)] == ["bbbbbbbbbbbb"]
+        assert [d.declaration_id for d in store.declarations_log(conn)] == [
+            "bbbbbbbbbbbb", "cccccccccccc"]
+        used = store.get_declaration(conn, "cccccccccccc")
+        assert (used.request_id, used.approved) == ("r-c", "comms:7")
+        assert store.get(conn, "r-c").declaration == "cccccccccccc"
     finally:
         conn.close()
 
