@@ -70,7 +70,13 @@ the slots module (Linux and WSL2; macOS untested). `--slot` names the slot; a la
 any other target that names one is refused, exit 2. A named slot whose tmux session is
 gone (`missing`) is made again first; one held by another holder, a park's reservation
 among them, is refused `held`. A slot launch that names no slot takes the lowest slot
-with no session running and no hold, making a missing one again, else a new slot.
+with no session running and no hold, making a missing one again, else a new slot. A launch
+that made a new slot says so on its line ("made slot N: no slot was free"), a launch that
+then fails included, records a
+`slot-made` event with the number, and carries `slot_made: true` in `resume --json` and
+`fork --json` and in the page's answer for that launch (`/api/launches?request=`). Where
+slots' `max_slots` cap is reached, slots refuses the new slot and the launch ends
+`failed`, `no-free-slot`, exit 3, with slots' words naming the setting.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in

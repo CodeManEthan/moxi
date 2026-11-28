@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `moxi comms status [--session ID] [--json]` shows one session's mail: the name it
+  holds and its state, how many messages are queued for the name and the oldest one's
+  time, each reply it owes and why, and the last refusal its adapter was given. With no
+  `--session` it is this process's own session; `--session ID` finds the session whose
+  claim file records that launch or harness session id. A gone adapter or a stopped
+  daemon reads unknown where it matters, and the verb still exits 0; it exits 3 when no
+  adapter is known for the session, an empty `--session` included. Only an adapter with
+  no `mail` method reads as older than this comms; one whose `mail` answer fails says so,
+  and one gone after `state` reads gone. `--json` carries `mail_known` and
+  `adapter_note`, so an unknown reads apart from an empty value. `claimhold.call` raises
+  `MethodUnknown`, a `ClaimUnreachable`, for a method the socket doesn't have.
+- A session's claim socket answers a new op, `mail`, to any local caller: the replies
+  the session owes (each message id, its author, when it was delivered and why it owes:
+  the operator's, a director's or a peer's ask) and the last refusal the daemon gave its
+  adapter, with its time. It carries ids, names and times, never a message body or the
+  token. Every adapter, the Claude shim, `moxi-comms-codex` and `moxi-comms-opencode`,
+  keeps its last refusal in its claim holder, and each answers its owed replies from its
+  ledger; a module's own binding keeps no ledger and answers `owed` null.
 - A digest whose turn had started when its Claude session's turns endpoint went away (a
   plugin reload, a crash) is no longer settled `unhandled` at the loss, so it is not
   handed to the session a second time. It stays open, a steered one too, and the new
