@@ -524,7 +524,7 @@ def test_without_projects_a_project_preset_names_no_project_and_open_goes_to_the
     expect_faces(piece, "none", "none")
     menu = open_palette(piece, "project")
     # Without projects a project preset names no place, so all four sort by name.
-    expect(menu.locator(".pr .nm")).to_have_text(["No project preset", "anywhere", "a-review", "B-main", "proj-a"])
+    expect(menu.locator(".pr .nm")).to_have_text(["No project preset", "a-review", "anywhere", "B-main", "proj-a"])
     expect(menu.locator(".pr:not(.nopre) .pj")).to_have_text(["", "", "", ""])
     if size["width"] < 720:
         menu.get_by_role("button", name="Close").click()
