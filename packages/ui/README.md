@@ -77,6 +77,11 @@ config`.
   `More`, under its title and one line, and the foot names its file too. A row may carry
   the module's words for what its value meets, and a row the module can only remove shows
   its value with `Reset` alone. A file that can't be read locks only its own rows.
+- **Install choices.** A module's pane opens with the questions `moxi install` asks once
+  per machine, each with its question and its value. One not answered yet shows the
+  suggested answer selected, On or Off, and `Confirm` answers it with `moxi config answer`;
+  an answered one is a toggle like any setting. While any is unanswered, a line under the
+  top line on every page, `N install choices to review`, links to the first.
 - **Save.** Nothing is written until Save, which writes the shown module's changes, each
   as its own `moxi config set` or `unset`, and says what was saved and when each change
   applies. A change that can hurt is asked about first. A setting changed since the page

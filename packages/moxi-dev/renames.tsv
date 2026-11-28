@@ -6926,6 +6926,7 @@ ui	packages/ui/tests/test_browser_home.py	fixture_kit.fail_check(shell, on=False
 ui	packages/ui/tests/test_browser_push.py	_hide	kwonly	hidden	hidden
 ui	packages/ui/tests/test_browser_push.py	_in_thread.run	name	err	exc
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "limit", "value": "12"}],	keep	set	set
+ui	packages/ui/tests/test_browser_settings.py	assert shell.moxi("config", "set", "fixture", "loud", "true").returncode == 0	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "rows", "add": "backup"}],	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "rows", "remove": "backup"}],	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "rows", "value": "{backup = true}"}],	keep	set	set

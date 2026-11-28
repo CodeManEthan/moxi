@@ -2,8 +2,10 @@
 only through `moxi config` in a fresh process.
 
     GET  /m/ui/api/settings[?module=m]   the sections, one per module with settings
+    GET  /m/ui/api/settings/review       how many install choices wait for an answer
     POST /m/ui/api/settings/set          `moxi config set <module> <key> ...`
     POST /m/ui/api/settings/unset        `moxi config unset <module> <key>`
+    POST /m/ui/api/settings/answer       `moxi config answer <module> <key> on|off`
     POST /m/ui/api/settings/save         one module's changes, each its own command
 
 The shell imports no module's code, so it never reads a schema itself. A section is what
@@ -21,6 +23,15 @@ same spelling back. A switch table carries one toggle per entry, each named
 (`label`, `line`, `common`, `group`, `unit`, `choices`, `pick`, `hurts`, `terminal`,
 `elsewhere`), its value and its default as JSON text (`json`, `default_json`), and
 `changed`: true when the value is not the default (a switch table: when any entry is on).
+
+A key that is one of the module's install questions carries `install` as `show --json`
+gives it, `{question, answered, suggested}`; every other key has `install` null. An
+unanswered one is answered with `POST /api/settings/answer`, which runs `moxi config
+answer` with `--by ui` after the same checks a write makes, and refuses a key the read
+doesn't mark as an install question, or one it marks answered already (a 409: someone
+answered it since the page read it). `GET /api/settings/review` counts the drawn install
+choices left unanswered across the listed modules that declare install questions, and
+names the first such module in the list's order; it reads only those modules.
 
 A module may keep a table of rows in a file of its own (its `CONFIG_TABLES`), which `show
 --json` lists after its own keys, each named `<table>.<row>`. Such a key also carries
@@ -101,23 +112,30 @@ __all__ = [
     "MARK_NEXT_START",
     "MARK_NOW",
     "MARK_SWITCH",
+    "REVIEW_SHAPE",
     "ROUTES",
     "SAVE_SHAPE",
     "SETTINGS_SHAPE",
     "SchemaRead",
     "WRITE_TIMEOUT_S",
+    "answer",
+    "answer_argv",
     "change",
     "change_argv",
     "descriptor",
     "file_of",
     "find_key",
+    "install_of",
     "is_changed",
     "is_drawn",
     "is_locked",
+    "is_unanswered",
     "locked_entries",
     "logins_of",
     "read_schema",
     "read_section",
+    "review_modules",
+    "review_of",
     "save_one",
     "section_modules",
     "show_argv",
@@ -166,6 +184,11 @@ _ENTRY = Out("table", items={
     "locked": Out("bool"),
 })
 
+#: An install question's mark: its text, whether it is answered, whether it is suggested on.
+_INSTALL = Out("table", nullable=True, items={
+    "question": Out("string"), "answered": Out("bool"), "suggested": Out("bool"),
+})
+
 #: One key's field descriptor: `moxi.config.Key`'s fields, its value and source, and
 #: what the view adds (the mark, a note, the switch table's entries, whether the key is
 #: locked for this run).
@@ -191,7 +214,7 @@ KEY_SHAPE = Out("table", items={
     "changed": Out("bool"),
     "table_title": _STRING, "table_line": _STRING, "table_file": _STRING,
     "warning": _STRING, "refused": _STRING, "clear_only": Out("bool"),
-    "table_error": _STRING, "table_fix": _STRING,
+    "table_error": _STRING, "table_fix": _STRING, "install": _INSTALL,
 })
 
 SECTION_SHAPE = Out("table", items={
@@ -203,6 +226,10 @@ SETTINGS_SHAPE = {"sections": Out("list", items=SECTION_SHAPE), "listed": _STRIN
                   "error": _STRING}
 
 CHANGE_SHAPE = {"ok": Out("bool"), "lines": _STRINGS, "warning": _STRING, "fix": _STRING}
+
+#: How many drawn install choices are unanswered, and the first module in the list's
+#: order that holds one (null when none does).
+REVIEW_SHAPE = {"count": Out("int"), "module": _STRING}
 
 #: One change's result in a save: `outcome` is `saved`, `unchanged`, `refused`, `moved`,
 #: `busy` or `failed`; `mark` the key's mark, when the module's schema names it;
@@ -520,6 +547,7 @@ def descriptor(module: str, item: Mapping[str, Any], *, switches: Iterable[str] 
         **_table_fields(item, env),
         "clear_only": item.get("clear_only") is True,
         "table_error": None, "table_fix": None,
+        "install": install_of(item),
     }
     if switch_table and item.get("declarations") == "unavailable":
         out["declarations"] = "unavailable"
@@ -527,6 +555,24 @@ def descriptor(module: str, item: Mapping[str, Any], *, switches: Iterable[str] 
         out["reason"] = (f"{reason}. Entries not yet switched on can't be listed until "
                          "this clears.")
     return out
+
+
+def install_of(item: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The key's `install` mark from `show --json`, in its declared shape; None for a key
+    that is no install question, and for a mark an older core doesn't print or one of the
+    wrong shape."""
+    mark = item.get("install")
+    if not isinstance(mark, Mapping) or not isinstance(mark.get("question"), str):
+        return None
+    return {"question": mark["question"], "answered": mark.get("answered") is True,
+            "suggested": mark.get("suggested") is True}
+
+
+def is_unanswered(module: str, key: Mapping[str, Any]) -> bool:
+    """Whether descriptor `key` is a drawn install choice no one has answered."""
+    install = key.get("install")
+    return (isinstance(install, Mapping) and install.get("answered") is False
+            and is_drawn(module, key))
 
 
 def _table_fields(item: Mapping[str, Any], env: Mapping[str, str] | None) -> dict[str, Any]:
@@ -550,7 +596,8 @@ def _table_error(name: str, item: Mapping[str, Any], env: Mapping[str, str] | No
             "declarations": None, "reason": None, "locked": False,
             **_page_fields({}), "json": "null", "default_json": "null", "changed": False,
             **_table_fields(item, env), "clear_only": False,
-            "table_error": item["table_error"], "table_fix": _text(item.get("table_fix"))}
+            "table_error": item["table_error"], "table_fix": _text(item.get("table_fix")),
+            "install": None}
 
 
 # --- the commands -----------------------------------------------------------------------
@@ -579,6 +626,12 @@ def change_argv(module: str, key: str, *, value: str | None = None, add: str | N
     if remove is not None:
         return [*head, "set", *by, f"--remove={remove}", "--", module, key]
     return [*head, "set", *by, "--", module, key, value]
+
+
+def answer_argv(module: str, key: str, *, on: bool) -> list[str]:
+    """`moxi config answer` of one install question, by `ui`, in the spawn rule's form."""
+    return [str(python()), "-P", "-m", "moxi", "config", "answer", "--by", BY, "--", module,
+            key, "on" if on else "off"]
 
 
 def _decode(data: bytes | str | None) -> str:
@@ -776,6 +829,43 @@ def change(module: str, key: str, *, value: str | None = None, add: str | None =
         wanted = item.get("default") if unset else {"true": True, "false": False}.get(
             (value or "").strip().lower())
         raise Refused(f"{module} {key} {_terminal_problem(terminal, wanted)}")
+    return _write(module, argv, cwd=cwd, env=env, run=run)
+
+
+def answer(module: str, key: str, *, on: bool, cwd: str, env: Mapping[str, str] | None,
+           locked: Iterable[str] = (),
+           run: Callable[..., subprocess.CompletedProcess] = proc.run) -> dict[str, Any]:
+    """One `moxi config answer` run in a fresh process: the change answer, or `Refused`
+    (422) or `Conflict` (409), as `change` gives them. A locked key, one the module's
+    schema read doesn't mark as an install question, and one it changes at the terminal
+    are refused before the write; one the read marks answered is a `Conflict`, so an
+    answer given elsewhere since the page read it is never overwritten. The answer route
+    calls this. Blocking."""
+    if not _valid_module(module):
+        raise Refused(f"{module!r} is not a module name")
+    if not key:
+        raise Refused("name the key to answer")
+    if is_locked(module, key, locked):
+        raise Refused(f"{module} {key} is locked for this run of the shell, so it can't be "
+                      "changed from a page")
+    schema = read_schema(module, cwd=cwd, env=env, run=run)
+    if _unread(schema, key):
+        raise _schema_refusal(module, schema)
+    item = next((item for item in schema.keys if item.get("name") == key), None)
+    install = None if item is None else install_of(item)
+    if install is None:
+        raise Refused(f"{key} is not one of {module}'s install questions")
+    if (terminal := _terminal(item)) is not None:
+        raise Refused(f"{module} {key} {_terminal_problem(terminal, on)}")
+    if install["answered"]:
+        raise Conflict(f"{module} {key} was answered since the page read it; the page shows "
+                       "it now")
+    return _write(module, answer_argv(module, key, on=on), cwd=cwd, env=env, run=run)
+
+
+def _write(module: str, argv: list[str], *, cwd: str, env: Mapping[str, str] | None,
+           run: Callable[..., subprocess.CompletedProcess]) -> dict[str, Any]:
+    """Runs one `moxi config` write and reads its exit as `change` describes."""
     try:
         done = run(argv, timeout_s=WRITE_TIMEOUT_S, cwd=cwd, env=env)
     except subprocess.TimeoutExpired:
@@ -969,6 +1059,68 @@ async def _change(call: Any, *, unset: bool) -> dict[str, Any]:
         remove=body.get("remove"), unset=unset, locked=locked, cwd=cwd, env=env))
 
 
+async def answer_key(call: Any) -> dict[str, Any]:
+    """`POST /api/settings/answer`: `moxi config answer`, `answer` being `on` or `off`. Its
+    schema read and its write run off the shell's worker threads."""
+    from moxi import aio
+
+    from .page import current
+
+    shell = current()
+    body = call.body
+    said = body["answer"]
+    if said not in ("on", "off"):
+        raise BadRequest("answer", "answer is on or off")
+    locked = _locked_now()
+    cwd, env = str(shell.layout.runtime_dir()), shell.starters.child_env()
+    return await aio.offload(lambda: answer(body["module"], body["key"], on=said == "on",
+                                            locked=locked, cwd=cwd, env=env))
+
+
+def review_modules(listing: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The listed modules, in the list's order, that declare install questions."""
+    by_name = {entry.get("name"): entry for entry in listing}
+    return [name for name in section_modules(by_name.values())
+            if isinstance((by_name.get(name) or {}).get("questions"), Mapping)
+            and by_name[name]["questions"]]
+
+
+def review_of(sections: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """The review answer from `sections`, in the list's order: how many drawn install
+    choices are unanswered, and the first module holding one."""
+    count, first = 0, None
+    for section in sections:
+        module = section["module"]
+        left = sum(1 for key in section["keys"] if is_unanswered(module, key))
+        if left and first is None:
+            first = module
+        count += left
+    return {"count": count, "module": first}
+
+
+async def review(call: Any) -> dict[str, Any]:
+    """`GET /api/settings/review`: the unanswered install choices, read from the sections
+    of the listed modules that declare install questions, two at a time."""
+    from moxi import aio
+
+    from .page import current
+
+    shell = current()
+    listing, _ = await _listing(shell)
+    by_name = {entry["name"]: entry for entry in listing}
+    cwd, env = str(shell.layout.runtime_dir()), shell.starters.child_env()
+    locked = _locked_now()
+    gate = asyncio.Semaphore(READS_AT_ONCE)
+
+    async def one(name: str) -> dict[str, Any]:
+        async with gate:
+            return await aio.offload(lambda: read_section(name, cwd=cwd, env=env,
+                                                          listing=by_name, locked=locked))
+
+    sections = await asyncio.gather(*(one(name) for name in review_modules(listing)))
+    return review_of(sections)
+
+
 async def save(call: Any) -> dict[str, Any]:
     """`POST /api/settings/save`: one module's changes, each its own command, in the order
     sent, after one read of the module's schema. A module the listing doesn't hold runs
@@ -1027,6 +1179,11 @@ ROUTES = (
           returns=CHANGE_SHAPE, body_cap=256 * 1024),
     Route("/api/settings/unset", "act", f"{_HERE}:unset_key",
           body={"module": _MODULE_FIELD, "key": _KEY_FIELD}, returns=CHANGE_SHAPE),
+    Route("/api/settings/answer", "act", f"{_HERE}:answer_key",
+          body={"module": _MODULE_FIELD, "key": _KEY_FIELD,
+                "answer": Field("string", max=3)},
+          returns=CHANGE_SHAPE),
+    Route("/api/settings/review", "read", f"{_HERE}:review", returns=REVIEW_SHAPE),
     Route("/api/settings/save", "act", f"{_HERE}:save",
           body={"module": _MODULE_FIELD,
                 "keys": Field("list", max=SAVE_MAX, items=_KEY_FIELD),

@@ -102,7 +102,7 @@ a:focus-visible, button:focus-visible {
   line-height: 18px;
 }
 
-.moxi-notice, .moxi-status, .moxi-band {
+.moxi-notice, .moxi-status, .moxi-band, .moxi-review {
   margin: 12px 0 0;
   padding: 8px 32px;
   border-top: 1px solid var(--moxi-border);
@@ -114,6 +114,9 @@ a:focus-visible, button:focus-visible {
 .moxi-notice a { color: inherit; font-weight: 600; }
 /* On the phone, while the computer or Moxi doesn't answer. */
 .moxi-band { background: var(--moxi-warn-soft); color: var(--moxi-warn); }
+/* At the desk, while an install choice waits for an answer: a link to it on Settings. */
+.moxi-review { background: var(--moxi-surface-soft); color: var(--moxi-text); }
+.moxi-review a { color: inherit; font-weight: 600; }
 [hidden] { display: none !important; }
 
 .moxi-panel {
@@ -137,6 +140,6 @@ a:focus-visible, button:focus-visible {
   .moxi-pages-group + .moxi-pages-group { margin-top: 16px; }
   .moxi-pages a { display: block; line-height: 32px; }
   .moxi-reads { padding: 22px 18px 0; }
-  .moxi-notice, .moxi-status, .moxi-band { padding: 8px 16px; }
+  .moxi-notice, .moxi-status, .moxi-band, .moxi-review { padding: 8px 16px; }
   .moxi-panel { padding: 16px; }
 }

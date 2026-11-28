@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  LOCKED, NOTHING_HERE, blocksOf, changedCount, controlOf, countOf, defaultsOf, drawnKeys, joined, labelOf, linesOf,
-  listEntries, markLine, moduleOrder, moreWords, ownKeys, paneKeys, paneState, readFailed, readKeys, readonlyKey, rowOf,
-  splitMore, tableFileWords, tablesOf, terminalLine, totalChanged, unreadableWords, valueWords,
+  LOCKED, NOTHING_HERE, answerFailed, blocksOf, changedCount, controlOf, countOf, defaultsOf, drawnKeys, installChoices,
+  isInstall, joined, labelOf, linesOf, listEntries, markLine, moduleOrder, moreWords, ownKeys, paneKeys, paneState,
+  questionWords, readFailed, readKeys, readonlyKey, rowOf, splitMore, tableFileWords, tablesOf, terminalLine, totalChanged,
+  unansweredCount, unansweredWords, unreadableWords, valueWords,
 } from "../src/settings-model.ts";
 
 /** A key as `GET /api/settings` gives it: the value and default as JSON. */
@@ -411,4 +412,38 @@ test("a module whose own file can't be read keeps its tables' keys read, counted
                    { module: "launcher", changed: 3, unreadable: true });
   // With neither, the pane says it can't be read.
   assert.equal(paneState({ ...broken, keys: [] }), "unreadable");
+});
+
+// --- install choices ---------------------------------------------------------------------------
+
+const asked = (name, answered, suggested = false, extra = {}) => key(name, "bool", false, false, {
+  install: { question: `the ${name} guard (refuse what it guards)`, answered, suggested }, ...extra });
+
+test("a module's install choices are its drawn install keys in schema order", () => {
+  const keys = [asked("guards.removal", false, true), key("count", "int", 1, 1), asked("guards.nested", true),
+                asked("hidden", false, false, { elsewhere: "Set on the Fixture page." }),
+                asked("absent", false, false, { needs_absent: true }), key("loose", "bool", false, false, { install: null })];
+  assert.deepEqual(installChoices("turns", keys).map((k) => k.name), ["guards.removal", "guards.nested"]);
+  assert.equal(isInstall(keys[0]), true);
+  assert.equal(isInstall(keys[1]), false);
+  assert.equal(isInstall(keys[5]), false);
+  assert.equal(unansweredCount(section("turns", keys)), 1);
+  // A section whose own file can't be read has no install choice to count.
+  assert.equal(unansweredCount(section("turns", keys, { error: "bad TOML", readonly: true })), 0);
+});
+
+test("a choice's question and the line under an unanswered one", () => {
+  const install = { question: "the removal guard (refuse a shell removal)", answered: false, suggested: true };
+  assert.equal(questionWords(install), "The removal guard (refuse a shell removal)?");
+  assert.equal(unansweredWords(install, false), "Not answered yet · now off · suggested on");
+  assert.equal(unansweredWords({ ...install, suggested: false }, true), "Not answered yet · now on · suggested off");
+});
+
+test("an answer not taken says why", () => {
+  assert.equal(answerFailed(409, { conflict: "turns x was answered since the page read it; the page shows it now" }),
+               "Not answered: turns x was answered since the page read it; the page shows it now.");
+  assert.equal(answerFailed(422, { refused: "Ask them to run it." }), "Not answered: Ask them to run it.");
+  assert.equal(answerFailed(500, null), "Not answered: the shell answered 500.");
+  assert.equal(answerFailed(0, null), "Not answered: no answer from the shell, so the answer may not be written.");
+  assert.equal(answerFailed(403, null), "Not answered: this browser is signed out.");
 });

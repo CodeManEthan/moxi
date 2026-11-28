@@ -5,6 +5,10 @@
 // nodes, never HTML strings. On the phone it hides Settings, which only the desk
 // reaches, and its signed-out notice links to the gateway's sign-in page. Every move off
 // the panel runs through the gate (`hold-model.ts`), so a page that holds is asked first.
+// At the desk, while some module's install choice is unanswered, one line under the top
+// line on every page says how many and links to the Settings page's first module holding
+// one (`review-model.ts`); it is read at the start, when the modules change, when the
+// browser signs in again, and on the Settings page's `REVIEW_EVENT`.
 
 import type { ComponentInfo } from "./client.ts";
 import type { Gate } from "./hold-model.ts";
@@ -12,6 +16,8 @@ import { freshN } from "./passkey.ts";
 import type { UpstreamState } from "./push.ts";
 import { placeOnceMore, scriptFailure } from "./place-model.ts";
 import type { Named } from "./place-model.ts";
+import { REVIEW_EVENT, reviewLine } from "./review-model.ts";
+import type { Review } from "./review-model.ts";
 import { NAME } from "./rules.ts";
 
 /** One installed module as the band sees it. */
@@ -38,6 +44,9 @@ export interface ShellDeps {
   setNavigator(fn: (module: string, route: string) => void): void;
   /** The gate every move off the panel runs through, and a page's hold on it. */
   gate: Gate;
+  /** The unanswered install choices (`GET /m/ui/api/settings/review`); null when the read
+   * gave nothing the shell can use. */
+  review(): Promise<Review | null>;
 }
 
 /** The module and route the URL path names, or null for a path outside `/m/<module>/`. */
@@ -196,7 +205,9 @@ export function boot(deps: ShellDeps): void {
   const notice = root.querySelector("#moxi-notice") as HTMLElement;
   const reads = root.querySelector("#moxi-reads") as HTMLElement;
   const status = root.querySelector("#moxi-status") as HTMLElement;
+  const choices = root.querySelector("#moxi-review") as HTMLElement | null;
   let shown = "";
+  let reviews = 0;
   let seq = 0;
 
   const { gate } = deps;
@@ -234,6 +245,27 @@ export function boot(deps: ShellDeps): void {
     } else {
       status.hidden = true;
     }
+  };
+
+  /** The install choices' line, from a fresh review; an older read's answer is dropped. On
+   * the phone, which has no Settings page, it never shows. */
+  const showReview = async (): Promise<void> => {
+    if (choices === null || deps.gateway) return;
+    reviews += 1;
+    const mine = reviews;
+    const line = reviewLine(await deps.review());
+    if (mine !== reviews) return;
+    if (line === null) {
+      choices.hidden = true;
+      choices.replaceChildren();
+      return;
+    }
+    const link = el("a", line.text);
+    link.href = `/m/ui/${line.route}`;
+    link.dataset.module = "ui";
+    link.dataset.route = line.route;
+    choices.replaceChildren(link);
+    choices.hidden = false;
   };
 
   const renderPanel = async (): Promise<void> => {
@@ -365,7 +397,9 @@ export function boot(deps: ShellDeps): void {
   deps.onModules(() => {
     renderBand();
     gate.refresh(signature() !== shown, redraw);
+    void showReview();
   });
+  addEventListener(REVIEW_EVENT, () => { void showReview(); });
   deps.onState(showStatus);
   // On the phone the way back in is the gateway's sign-in page, with a new `n` each time
   // so no cached answer serves it.
@@ -379,11 +413,15 @@ export function boot(deps: ShellDeps): void {
     if (deps.gateway) signIn.href = `/signin?n=${freshN()}`;
     notice.hidden = signedIn;
     reads.hidden = !deps.gateway || !signedIn;
-    if (signedIn) gate.refresh(true, redraw);
+    if (signedIn) {
+      gate.refresh(true, redraw);
+      void showReview();
+    }
   });
   // The phone's every page says, first under the top line, that it only reads there.
   reads.hidden = !deps.gateway;
   name(topName(deps.gateway, where(location.pathname), deps.modules()));
   renderBand();
   void renderPanel();
+  void showReview();
 }

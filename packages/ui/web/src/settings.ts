@@ -25,6 +25,14 @@
 // editable there. `N changed` under the list opens the changed view, laid out the same way
 // with every changed key. A group holding a change has its own Save line for its module.
 //
+// A module's pane opens with its install choices (`install` on its keys), under their
+// sub-head, in schema order, and its other rows leave them out. An answered choice is its
+// question over the key's own row, changed through Save like any key. An unanswered one is
+// its question, On and Off with the suggested answer selected, and Confirm, which runs
+// `moxi config answer` (`POST /api/settings/answer`) at once and reads the module again;
+// the page writes nothing for a choice until Confirm. After an answer or a save the page
+// sends `REVIEW_EVENT`, so the shell's line counts again.
+//
 // Nothing is written until Save. A change is held per module (`save-model.ts`): its row
 // is heavier and says what it was, with Undo; `Reset` holds the default the same way.
 // The Save line at the pane's foot sends the shown module's changes and nothing else
@@ -47,6 +55,7 @@ import { api, components, holdLeave, installed, setAddress, setTheme } from "/m/
 import type { ThemeMode } from "/m/ui/client.js";
 
 import { accessLine, PHONE_HEAD, REREAD_MS, stateFailed, stateOf } from "./phone-model.ts";
+import { REVIEW_EVENT } from "./review-model.ts";
 import type { GatewayState } from "./phone-model.ts";
 import "./phones.ts";
 import { addressOf, changedView, find, FIND_HELP, FIND_READS, hits, parseAddress } from "./find-model.ts";
@@ -57,11 +66,12 @@ import {
 } from "./save-model.ts";
 import type { SaveResult } from "./save-model.ts";
 import {
-  blocksOf, CORE, defaultOf, drawnKeys, isPhoneKey, listEntries, LOCKED, moduleOrder, moreWords, NOTHING_HERE, ownKeys,
-  paneKeys, paneState, PATH_HINT, PHONE_MODULE, READING, READING_AFTER_MS, readFailed, readKeys, readonlyKey, rowOf,
-  splitMore, tableFileWords, tablesOf, totalChanged, unreadableWords, valueOf,
+  answerFailed, blocksOf, CORE, defaultOf, drawnKeys, INSTALL_HEAD, INSTALL_LINE, installChoices, isInstall, isPhoneKey,
+  listEntries, LOCKED, moduleOrder, moreWords, NOTHING_HERE, ownKeys, paneKeys, paneState, PATH_HINT, PHONE_MODULE,
+  questionWords, READING, READING_AFTER_MS, readFailed, readKeys, readonlyKey, rowOf, splitMore, tableFileWords, tablesOf,
+  totalChanged, unansweredWords, unreadableWords, valueOf,
 } from "./settings-model.ts";
-import type { Control, Row, Section, Setting, Toggle } from "./settings-model.ts";
+import type { Control, Install, Row, Section, Setting, Toggle } from "./settings-model.ts";
 
 const TAG = "moxi-ui-settings";
 /** How many module reads run at once. */
@@ -196,6 +206,13 @@ const STYLES = css`
           margin-top: 6px; padding: 11px 0 2px; }
   .tbll { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); padding-bottom: 2px; }
   .tbl .unreadable { padding-top: 6px; }
+  .inst { padding-bottom: 6px; }
+  .inst .tbll { padding-bottom: 4px; }
+  .ask { padding: 6px 0 2px; }
+  .ask + .ask { border-top: 1px solid var(--moxi-border); }
+  .ask .q { margin: 0; font-size: 14px; line-height: 20px; color: var(--moxi-text); overflow-wrap: anywhere; }
+  .ask .set { padding-top: 2px; }
+  .ask .acts { display: inline-flex; align-items: center; column-gap: 10px; }
   .foot a { color: var(--moxi-text); text-decoration: none; }
   .foot.after { border-top: 0; margin-top: 0; }
   .set.un .lb { font-weight: 600; }
@@ -319,6 +336,13 @@ export class UiSettings extends LitElement {
   #typed = new Map<string, string>();
   /** Releases the page's hold on the shell; null while it holds none. */
   #release: (() => void) | null = null;
+  /** The answer picked for an unanswered install choice, by `<module>/<key>`, until Confirm;
+   * a choice with none shows its suggestion. */
+  #picks = new Map<string, boolean>();
+  /** The choice whose answer is being written, as `<module>/<key>`. */
+  #answering: string | null = null;
+  /** What an answer left beside its choice, by `<module>/<key>`, until its next answer. */
+  #answerSaid = new Map<string, string>();
   /** Reads the gateway's state every 30 s while ui's settings are shown. */
   #stateTimer: ReturnType<typeof setInterval> | null = null;
   readonly #onVisible = (): void => {
@@ -612,12 +636,43 @@ export class UiSettings extends LitElement {
     this.requestUpdate();
     // After any answer the module is read again; the hold is released once that is in.
     await this.#read(module);
+    dispatchEvent(new CustomEvent(REVIEW_EVENT));
     if (module === "ui" && results?.some((result) => saved(result) && THEME_KEYS.includes(result.key))) {
       this.#applyTheme();
     }
     this.#syncHold();
     this.requestUpdate();
     return results;
+  }
+
+  /** Picks On or Off for an unanswered install choice; nothing is written until Confirm. */
+  #pick(at: string, on: boolean): void {
+    this.#picks.set(at, on);
+    this.requestUpdate();
+  }
+
+  /** Confirm on an unanswered install choice: `moxi config answer` for it, then the module
+   * is read again and the shell told to count again. */
+  async #answer(module: string, key: string, on: boolean): Promise<void> {
+    if (this.#answering !== null) return;
+    const at = `${module}/${key}`;
+    this.#answering = at;
+    this.#answerSaid.delete(at);
+    this.requestUpdate();
+    const answer = await api("ui", "api/settings/answer", { module, key, answer: on ? "on" : "off" });
+    const data = answer.data;
+    if (answer.status === 200) {
+      this.#picks.delete(at);
+      if (typeof data?.warning === "string" && data.warning !== "") {
+        this.#answerSaid.set(at, `Answered; ${data.warning}.${typeof data.fix === "string" ? ` Fix: ${data.fix}` : ""}`);
+      }
+    } else {
+      this.#answerSaid.set(at, answerFailed(answer.status, data));
+    }
+    this.#answering = null;
+    this.requestUpdate();
+    await this.#read(module);
+    dispatchEvent(new CustomEvent(REVIEW_EVENT));
   }
 
   /** The shell document's colours from ui's `theme.*` as the read now gives them. */
@@ -879,11 +934,11 @@ export class UiSettings extends LitElement {
 
   #rows(section: Section, at: Address) {
     const keys = paneKeys(section.module, section.keys);
-    const { first, more } = splitMore(ownKeys(keys));
+    const { first, more } = splitMore(ownKeys(keys).filter((key) => !isInstall(key)));
     const saving = this.#saving === section.module;
     const off = section.readonly || saving;
     const phone = section.module === PHONE_MODULE ? this.#phoneGroup(section, at, off) : nothing;
-    const head = section.error !== null ? this.#unreadable(section) : nothing;
+    const head = html`${section.error !== null ? this.#unreadable(section) : nothing}${this.#install(section, off)}`;
     const tables = this.#tables(section, keys, saving);
     if (more === null) return html`${head}${this.#blocks(section, first, off)}${tables}${phone}`;
     const words = moreWords(more);
@@ -894,6 +949,55 @@ export class UiSettings extends LitElement {
           >${at.more ? "Hide" : "Show"}</button>
       </div>
       ${at.more ? this.#blocks(section, more, off) : nothing}${tables}${phone}`;
+  }
+
+  /** The module's install choices, first in its pane, under their sub-head and line. */
+  #install(section: Section, off: boolean) {
+    const choices = installChoices(section.module, readKeys(section));
+    if (choices.length === 0) return nothing;
+    return html`<div class="inst" data-part="install">
+      <div class="subh" data-group="install">${INSTALL_HEAD}</div>
+      <p class="tbll" data-line="install-line">${INSTALL_LINE}</p>
+      ${choices.map((key) => this.#choice(section, key, off))}
+    </div>`;
+  }
+
+  /** One install choice: its question, then the key's own row when it is answered, or On
+   * and Off with the pick (the suggestion until one is made) and Confirm when it is not. */
+  #choice(section: Section, key: Setting, off: boolean) {
+    const install = key.install as Install;
+    const module = section.module;
+    const at = `${module}/${key.name}`;
+    const said = this.#answerSaid.get(at);
+    const question = html`<p class="q" data-line="question">${questionWords(install)}</p>`;
+    const saidLine = said !== undefined ? html`<div class="l2"><span class="said" data-line="answer-said">${said}</span></div>`
+      : nothing;
+    if (install.answered) {
+      return html`<div class="ask" data-install=${key.name} data-answered>${question}${this.#row(section, key, off)}${saidLine}</div>`;
+    }
+    const row: Row = rowOf(key);
+    const on = this.#picks.get(at) ?? install.suggested;
+    const busy = this.#answering === at;
+    const locked = off || row.locked || this.#answering !== null;
+    const name = html`<code class=${row.labelled ? "key" : "key own"} data-line="key">${row.name}</code>`;
+    return html`<div class="ask" data-install=${key.name} data-unanswered>
+      ${question}
+      <div class="set" data-key=${row.name} ?data-locked=${locked}>
+        <div class="l1">
+          <span class="lb">${row.labelled ? html`<span data-line="label">${row.label}</span><wbr>${name}` : name}</span>
+          <span class="ctl acts">
+            <span class="tri" role="radiogroup" aria-label=${row.label} data-control=${row.name}>${[true, false].map((value) => html`<button
+              type="button" role="radio" data-value=${value ? "on" : "off"} aria-checked=${String(value === on)}
+              ?disabled=${locked} @click=${() => this.#pick(at, value)}>${value ? "On" : "Off"}</button>`)}</span>
+            <button type="button" class="link" data-act="answer" ?disabled=${locked}
+              @click=${() => void this.#answer(module, key.name, on)}>${busy ? "Answering…" : "Confirm"}</button>
+          </span>
+        </div>
+        <div class="l2"><span class="said">${row.lines.map((line, i) => html`${i > 0 ? " " : ""}<span data-line="line">${line}</span>`)}</span>
+          <span class="nt" data-line="unanswered">${unansweredWords(install, valueOf(key) === true)}</span></div>
+      </div>
+      ${saidLine}
+    </div>`;
   }
 
   /** Each table's open block: its title, its line, then its rows under their sub-heads, or

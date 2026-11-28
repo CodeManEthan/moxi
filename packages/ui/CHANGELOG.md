@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- The Settings page opens each module's pane with its install choices, the questions
+  `moxi install` asks once per machine (`install` on a key of `moxi config <module> show
+  --json`), under `Install choices`: each with its question; an answered one is the key's
+  own row, saved like any key; an unanswered one shows On and Off with the module's
+  suggested answer selected and `Confirm`, which runs `moxi config answer --by ui` through
+  the new `POST /api/settings/answer`. Nothing is written for a choice until Confirm. The
+  choices leave the pane's other rows. A key set in the config file by hand counts as
+  answered.
+- The shell shows one line under the top line on every page at the desk while any module
+  has an unanswered install choice, `N install choices to review`, linking to the Settings
+  page's first module holding one, from the new `GET /api/settings/review`. It counts again
+  after an answer or a save on the Settings page, when the modules change and when the
+  browser signs in again, and goes when none is left.
 - The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on
   to the shell, its page servers and the `moxi` commands they run, so inside a test run
   the core's agent test answers there as it does in the test: a save that turns a timer

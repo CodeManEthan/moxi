@@ -289,6 +289,11 @@ def test_tab_walks_the_open_band_in_the_order_it_is_seen(ui_page):
     ui_page.keyboard.press("Tab")
     expect(band).to_be_hidden()
     expect(button).to_have_attribute("aria-expanded", "false")
+    # The install choices' line, while it shows, is the next stop on the way in.
+    review = ui_page.locator("#moxi-review a")
+    if review.is_visible():
+        expect(review).to_be_focused()
+        ui_page.keyboard.press("Tab")
     assert ui_page.evaluate(_IN_PANEL)
     # With the band closed, Tab and Shift+Tab are the browser's own.
     button.focus()

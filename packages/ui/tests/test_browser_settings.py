@@ -12,8 +12,9 @@ gone back from; a value changed behind the page, and a change held while the she
 modules again; ui's Phone group on a gateway-mode shell, with its phones, Activity, a revoke,
 the pairing code a phone redeems, a stale phone, Phone access read-only, and no Gateway
 section left in the modules view; the small install; each width and theme, with no heading
-and colour only on Save and on a change that can hurt; and `<moxi-ui-form>` in submit mode
-with catalog rows."""
+and colour only on Save and on a change that can hurt; `<moxi-ui-form>` in submit mode
+with catalog rows; and a module's install choices, first in its pane, answered there, with
+the shell's line counting those left."""
 
 from __future__ import annotations
 
@@ -1522,3 +1523,75 @@ def test_a_locked_table_locks_every_row(ui_shells, ui_contexts, tabled_site):
     expect(view.locator("input[data-control='defaults.count']")).to_be_disabled()
     expect(_row(view, "defaults.mode").locator("[role=radio]").first).to_be_disabled()
     expect(view.locator("input[data-control=limit]")).to_be_editable()
+
+
+# --- install choices ---------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def asked_site(tmp_path_factory):
+    """A site holding the fixture that asks install questions."""
+    return fixture_kit.install(tmp_path_factory.mktemp("asked-site"), questions=True)
+
+
+def _recorded(shell) -> dict:
+    path = shell.state_dir("moxi") / "questions.json"
+    return json.loads(path.read_text()).get("fixture", {}) if path.exists() else {}
+
+
+def _answer_all_but_the_fixtures(shell) -> None:
+    """Answers every other installed module's install questions, through `moxi config
+    answer`, so the fixture's are the only ones left."""
+    listed = json.loads(shell.moxi("modules", "--json").stdout)["modules"]
+    for item in listed:
+        if item["name"] == "fixture" or item.get("state") != "present":
+            continue
+        for key in item.get("questions") or {}:
+            done = shell.moxi("config", "answer", item["name"], key, "off")
+            assert done.returncode == 0, done.stderr
+
+
+def test_install_choices_open_the_pane_and_an_answer_clears_the_shells_line(
+        ui_shells, ui_contexts, asked_site):
+    shell = ui_shells(site=[asked_site])
+    _answer_all_but_the_fixtures(shell)
+    # Set in the file by hand and never recorded: answered, so neither suggested nor counted.
+    assert shell.moxi("config", "set", "fixture", "loud", "true").returncode == 0
+    page = ui_contexts(shell).pages[0]
+    page.goto("/m/ui/")
+    line = page.locator("#moxi-review")
+    expect(line).to_have_text("2 install choices to review")
+    line.get_by_role("link").click()
+    expect(page).to_have_url(re.compile(r"/m/ui/settings/fixture$"))
+    view = _view(page)
+    block = view.locator("[data-part=install]")
+    expect(block.locator("[data-line=question]")).to_have_text([
+        "Loud reads (shout every line)?", "The fixture's guard (refuse what it guards)?",
+        "The fixture's watch (say what it sees)?"])
+    loud = block.locator("[data-install=loud]")
+    expect(loud).to_have_attribute("data-answered", "")
+    expect(loud.locator("[role=switch][data-control=loud]")).to_have_attribute("aria-checked", "true")
+    expect(loud.locator("[role=radio]")).to_have_count(0)
+    # The choices are not drawn again among the other rows.
+    expect(view.locator(".set[data-key=loud]")).to_have_count(1)
+    guard = block.locator("[data-install='asks.guard']")
+    expect(guard.get_by_role("radio", name="On")).to_have_attribute("aria-checked", "true")
+    expect(guard.locator("[data-line=unanswered]")).to_have_text("Not answered yet · now off · suggested on")
+    watch = block.locator("[data-install='asks.watch']")
+    expect(watch.get_by_role("radio", name="Off")).to_have_attribute("aria-checked", "true")
+    expect(watch.locator("[data-line=unanswered]")).to_have_text("Not answered yet · now off · suggested off")
+    # Picking writes nothing; Confirm answers the choice.
+    watch.get_by_role("radio", name="On").click()
+    expect(watch.get_by_role("radio", name="On")).to_have_attribute("aria-checked", "true")
+    assert "asks" not in _file(shell) and _recorded(shell) == {}
+    guard.get_by_role("button", name="Confirm").click()
+    expect(guard).to_have_attribute("data-answered", "")
+    expect(guard.locator("[role=switch][data-control='asks.guard']")).to_have_attribute("aria-checked", "true")
+    expect(line).to_have_text("1 install choice to review")
+    assert _file(shell)["asks"] == {"guard": True} and set(_recorded(shell)) == {"asks.guard"}
+    watch.get_by_role("button", name="Confirm").click()
+    expect(watch).to_have_attribute("data-answered", "")
+    expect(line).to_be_hidden()
+    assert _file(shell)["asks"] == {"guard": True, "watch": True}
+    assert set(_recorded(shell)) == {"asks.guard", "asks.watch"}
+    assert "last set by ui" in shell.moxi("config", "fixture").stdout

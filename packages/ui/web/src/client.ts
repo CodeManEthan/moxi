@@ -39,6 +39,7 @@ import { defineRow } from "./row.ts";
 import { defineRail } from "./rail.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
+import { reviewOf } from "./review-model.ts";
 
 /** The component contract version this script speaks. */
 export const CONTRACT: number = 1;
@@ -812,5 +813,9 @@ if (document.getElementById("moxi-shell") !== null) {
     state: (module) => push.hub.state(module),
     setNavigator: (fn) => { showPanel = fn; },
     gate,
+    review: async () => {
+      const answer = await api("ui", "api/settings/review");
+      return reviewOf(answer.status, answer.data);
+    },
   });
 }
