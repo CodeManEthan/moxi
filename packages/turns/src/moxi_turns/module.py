@@ -54,10 +54,11 @@ QUESTIONS = {
 #: The install questions that suggest yes: the removal guard alone. The no-nested-agents
 #: guard and question mode are asked suggesting no.
 QUESTIONS_YES = ("guards.removal",)
-#: Places Claude Code's plugins and turns' guards hook in the user's Codex config.
+#: Places Claude Code's plugins, turns' guards hook in the user's Codex config, and turns'
+#: guards plugin in the user's OpenCode plugin folder.
 SETUP = "moxi_turns.harness_setup:setup"
-#: Takes the Codex guards hook out, then removes the Claude Code marketplace SETUP added
-#: from turns' placed copy, and the copy.
+#: Takes the Codex guards hook and the OpenCode guards plugin out, then removes the Claude
+#: Code marketplace SETUP added from turns' placed copy, and the copy.
 TEARDOWN = "moxi_turns.harness_setup:teardown"
 SEGMENT = None
 #: turns' page server, which the browser UI shell starts. Nothing here imports it.
