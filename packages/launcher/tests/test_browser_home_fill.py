@@ -387,7 +387,7 @@ def test_a_harness_picked_by_hand_fills_its_comms_identity_with_comms_refusal_an
     # comms' refusal and the live namesake's note go beside it.
     pick_harness(piece, "Codex")
     expect(item(piece)).to_have_text("Comms identity▾")
-    expect(piece.locator(".where .k").last).to_have_text("From last launch")
+    expect(piece.locator(".where .k").nth(1)).to_have_text("From last launch")
     listed = open_list(piece)
     expect(listed.locator("[data-fill]")).to_have_count(1)
     filled = listed.locator('[data-fill="identity"]')
