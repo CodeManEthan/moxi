@@ -19,8 +19,10 @@
   but could not (`Agents.judged` false: it knows no transcript for the session) is
   refused `unjudged`, exit 3, since trying again won't help; `old-endpoint` stays for an
   endpoint with no judgment. A list turns could not judge holds with words that say so,
-  and never with the keep-warm line. `quiet.Hold` gains `case` (`incomplete`,
-  `unjudged`), and `quiet.judged(agents)` reads the mark, true from an older turns.
+  and never with the keep-warm line. The refusal and the held words count the same
+  entries: the waiting subagents turns could not judge, never a fork
+  (`quiet.unjudged_waiting`). `quiet.Hold` gains `case` (`incomplete`, `unjudged`), and
+  `quiet.judged(agents)` reads the mark, true from an older turns.
 - Every relaunch refusal and held call names a next step, and none is to wake the
   session or ask anyone to. A director's held call reads `held: <word>: <detail>;
   nothing was done. Next: <step>` (it used to end "try again later"), with the step by

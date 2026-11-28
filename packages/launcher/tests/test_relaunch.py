@@ -31,9 +31,10 @@ def me() -> str:
 
 
 def agent(kind="subagent", state="running", *, final=False, description=None,
-          last_write_at=None, agent_id="a1"):
+          last_write_at=None, agent_id="a1", is_fork=False):
     return SimpleNamespace(id=agent_id, kind=kind, state=state, final=final,
-                           description=description, last_write_at=last_write_at)
+                           description=description, last_write_at=last_write_at,
+                           is_fork=is_fork)
 
 
 class FakeSession:
@@ -1323,6 +1324,19 @@ def test_a_judging_endpoint_that_could_not_judge_its_waiting_subagents_is_refuse
     assert "send this to the launcher's owner" in refused.hint
     assert "keep-warm" not in refused.problem + refused.hint
     nothing_written(conn, slots_api)
+
+
+def test_the_unjudged_refusal_counts_the_subagents_turns_could_not_judge_not_a_fork(conn):
+    session = judging(agents=[agent(state="waiting"),
+                              agent(state="waiting", agent_id="f1", is_fork=True)],
+                      judged=False)
+    reading = relaunch.quiet.judge(None, session.agents(), None, now=0.0,
+                                   stale_after_s=None)
+    assert "the 1 waiting subagent is stale" in reading.first.detail
+    with pytest.raises(relaunch.Refused) as caught:
+        call(conn, session=session)
+    assert caught.value.code == "unjudged"
+    assert "could not judge its 1 waiting subagent (" in caught.value.problem
 
 
 def test_an_unjudged_list_beside_a_running_subagent_holds_with_honest_words(tmp_path):

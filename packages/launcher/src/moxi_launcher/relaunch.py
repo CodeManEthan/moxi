@@ -714,10 +714,11 @@ def _old_endpoint(session: Any, session_id: str, reading: quiet.Reading) -> None
         judges = STALE_AGENTS in session.capabilities
     except Exception:  # noqa: BLE001  (capabilities not read: the held words stand)
         return
-    count = f"{len(live)} waiting subagent{'s' if len(live) != 1 else ''}"
     if judges:
         if hold.case != quiet.UNJUDGED:
             return
+        waiting = len(quiet.unjudged_waiting(live))
+        count = f"{waiting} waiting subagent{'s' if waiting != 1 else ''}"
         raise Refused("unjudged",
                       f"session {session_id}'s turns endpoint could not judge its {count} "
                       "(it knows no transcript for the session), so it can't tell a stale "

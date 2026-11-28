@@ -170,6 +170,12 @@ def judged(agents: Any) -> bool:
     return getattr(agents, "judged", True) is not False
 
 
+def unjudged_waiting(live: Sequence[Any]) -> list[Any]:
+    """The `waiting` subagents in `live` that turns' judgment did not read: no write read
+    and not a fork (a fork is never judged)."""
+    return [a for a in live if _unjudged(a)]
+
+
 def passed_stale(agents: Any) -> list[Any]:
     """The subagent entries turns' judgment read stale: `idle`, not final, with
     `last_write_at` set."""
@@ -275,7 +281,7 @@ def agents_words(live: Sequence[Any], *, now: float, keep_warm: bool | None = No
                          if any(_last_write(a) is not None for a in live) else None)
     named = "; ".join(_entry_words(a, now, stale_after_s) for a in live)
     if not judged:
-        waiting = sum(1 for a in live if _unjudged(a))
+        waiting = len(unjudged_waiting(live))
         return (f"{len(live)} listed as working: {named}. turns could not judge whether "
                 f"the {waiting} waiting subagent{'s' if waiting != 1 else ''} "
                 f"{'are' if waiting != 1 else 'is'} stale (its endpoint knows no "
@@ -476,4 +482,5 @@ class Watch:
 __all__ = ["INCOMPLETE", "LIVE_KINDS", "LIVE_STATES", "LOOK", "PASSED_WHY", "PERSON_S",
            "UNJUDGED", "WORDS", "Hold", "Reading", "Watch", "agents_words", "judge",
            "judged", "live_agents", "passed_detail", "passed_stale", "person_started",
-           "person_turn", "read", "reread_person", "turns_stale_after_s"]
+           "person_turn", "read", "reread_person", "turns_stale_after_s",
+           "unjudged_waiting"]
