@@ -2,11 +2,12 @@
 //
 // - 4.5:1 (body text) for each token that carries text, on each background and on its own
 //   -soft fill, and for `text` on every soft fill. A step's state colours count as text,
-//   since a marker's word is written in them;
+//   since a marker's word is written in them, and so do the five kind colours, since a
+//   kind's label is written in its colour;
 // - 4.5:1 for `bg` on each solid fill, as on a filled button, and for `on-accent` on
 //   `accent`;
 // - 3:1 (a mark that isn't text) for `border-strong` and each chart series on the page's
-//   backgrounds, and for each kind colour on all four backgrounds, a row's hover included.
+//   backgrounds.
 //
 // `border` is a quiet divider and has no floor.
 
@@ -17,13 +18,13 @@ import test from "node:test";
 const tokens = JSON.parse(fs.readFileSync(new URL("../tokens.json", import.meta.url), "utf8"));
 
 const TEXT = ["text", "text-dim", "text-faint", "accent", "error", "danger", "warn", "ok", "live", "launching",
-              "selected", "attention", "state-done", "state-yours", "state-failed"];
+              "selected", "attention", "state-done", "state-yours", "state-failed",
+              "kind-1", "kind-2", "kind-3", "kind-4", "kind-5"];
 const BACKGROUNDS = ["bg", "bg-raised", "bg-sunken", "bg-hover"];
 const SOFT = ["accent-soft", "error-soft", "warn-soft", "live-soft", "launching-soft", "selected-soft",
               "attention-soft", "add-soft", "del-soft", "state-yours-soft"];
 const FILLS = ["accent", "error", "live", "launching", "selected", "attention"];
 const MARKS = ["border-strong", "series-1", "series-2", "series-3", "series-4", "series-5", "series-6"];
-const KINDS = ["kind-1", "kind-2", "kind-3", "kind-4", "kind-5"];
 
 /** WCAG relative luminance of `#rrggbb`. */
 function luminance(hex) {
@@ -51,7 +52,6 @@ function pairs() {
   for (const fill of FILLS) out.push(["bg", fill, 4.5]);
   out.push(["on-accent", "accent", 4.5]);
   for (const mark of MARKS) for (const bg of ["bg", "bg-raised"]) out.push([mark, bg, 3]);
-  for (const kind of KINDS) for (const bg of BACKGROUNDS) out.push([kind, bg, 3]);
   return out;
 }
 

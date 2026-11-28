@@ -141,13 +141,13 @@ has every attribute, the line's rule, the event, widths and looks.
 ## The kind colours
 
 A page that tells up to five kinds of item apart in one list, such as mail, hooks and
-background work in one feed, colours each kind's mark with one of the theme's five kind
-colours, `--moxi-kind-1` to `--moxi-kind-5`. They are muted colours in every colour set,
-light and dark, `plain` included, told apart from each other and from the state colours
-(`--moxi-state-*`), and each holds 3:1 on every background of the theme. They are for a
-mark, not for text: give each kind its own shape or word as well, so the list still reads
-for someone who can't tell the colours apart. The page chooses which kind takes which
-colour.
+background work in one feed, colours each kind's mark or label with one of the theme's five
+kind colours, `--moxi-kind-1` to `--moxi-kind-5`. They are muted colours in every colour
+set, light and dark, `plain` included, told apart from each other, from the state colours
+(`--moxi-state-*`) and from the text and accent colours, and each holds 4.5:1 on every
+background of the theme, so a kind's label can be written in its colour. Give each kind its
+own shape or word as well, so the list still reads for someone who can't tell the colours
+apart. The page chooses which kind takes which colour.
 
 ## Confirmed acts in a page
 

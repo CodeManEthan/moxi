@@ -222,18 +222,18 @@ test("each kind colour is muted in every set: a colour, not a grey, and no brigh
   }
 });
 
-test("in every set the kinds are told apart from each other and from the state colours", () => {
+test("in every set the kinds are told apart from each other, the state colours, the text and the accent", () => {
   for (const set of Object.keys(tokens.$sets)) {
     const value = (name) => tokens[name].$extensions.moxi.sets[set];
     const near = [];
     KINDS.forEach((a, i) => {
       for (const b of KINDS.slice(i + 1)) {
         const d = distance(value(a), value(b));
-        if (d < 0.1) near.push(`${a} and ${b}: ${d.toFixed(3)}`);
+        if (d < 0.11) near.push(`${a} and ${b}: ${d.toFixed(3)}`);
       }
-      for (const state of ["state-done", "state-yours", "state-failed"]) {
-        const d = distance(value(a), value(state));
-        if (d < 0.08) near.push(`${a} and ${state}: ${d.toFixed(3)}`);
+      for (const other of ["state-done", "state-yours", "state-failed", "text", "text-dim", "accent"]) {
+        const d = distance(value(a), value(other));
+        if (d < 0.08) near.push(`${a} and ${other}: ${d.toFixed(3)}`);
       }
     });
     assert.deepEqual(near, [], set);

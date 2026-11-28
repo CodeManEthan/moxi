@@ -8,9 +8,10 @@
   on is judged the same inside an agent's session and in CI.
   ui now needs `moxi>=0.1.12`, the core that exports the name.
 - New colour tokens `kind-1` to `kind-5`: five muted colours in every colour set, light
-  and dark, `plain` included, for the marks of up to five kinds of item in one list. They
-  are told apart from each other and from the state colours, and each holds 3:1 on every
-  background; they are for marks, not text. The two `plain` sets' descriptions name them.
+  and dark, `plain` included, for the marks and labels of up to five kinds of item in one
+  list. They are told apart from each other, from the state colours and from the text and
+  accent colours, and each holds 4.5:1 on every background, so a kind's label can be
+  written in its colour. The two `plain` sets' descriptions name them.
 - The Settings page draws a table a module keeps in a file of its own (the core's
   `CONFIG_TABLES`; the launcher's launch defaults) as one open block after the module's
   other settings and their `More` line: its title (`table_title`), its line
