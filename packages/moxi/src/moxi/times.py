@@ -181,10 +181,10 @@ def _time_keys_alone(config, schema, exc) -> tuple:
         own = {"time": {name: table[name]}} if name in table else {}
         try:
             values[key] = config._settings("moxi", schema, path, own, config._NO_ENV)[key]
-        except config.ConfigError as bad:
+        except config.ConfigError as key_exc:
             values[key] = MACHINE
             if problem is None:
-                problem = f"the core config can't be read ({bad})"
+                problem = f"the core config can't be read ({key_exc})"
                 fix = "moxi config moxi check"
     return _zone_known(values[ZONE_KEY], values[CLOCK_KEY], path, problem, fix)
 
