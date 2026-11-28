@@ -105,9 +105,10 @@ One lock guards what is kept. It is never held while a file or a database is rea
 **A session's name alone.** `Catalog.facts(entry)` reads what names a session, a `Facts`:
 the head's `folder` and `started`, and `name` by the rule `Details.name` states. It is for
 a caller that shows no row: it reads the head and one turn, the last, and no turn before
-it. A Codex or an OpenCode session has no name, so no turn of one is read. A list's
-`find` asks it for the name of every Claude Code session its id and folder did not
-match.
+it; of that turn it decodes only the lines a typed name or the turn's edge needs
+(`last_turn_title`). A Codex or an OpenCode session has no name, so no turn of one is
+read. A list's `find` asks it for the name of every Claude Code session its id and
+folder did not match.
 
 The names it reads are kept apart from the last-turn facts, for at most `NAME_MAX`
 sessions, least recently used dropped, each reused while the file's size and mtime are
@@ -136,7 +137,7 @@ from moxi.config import ConfigError
 from . import claude
 from .errors import Unreadable
 from .find import Listed, Listing, sources
-from .read import window
+from .read import last_turn_title, typed_title, window
 from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, UNKNOWN, Marker, Message, Request
 from .view import TEXT_MAX
 from .source import (claude_header, claude_named_head, codex_head, codex_header,
@@ -372,12 +373,12 @@ class Facts:
 
 def read_name(listed: Listed) -> tuple[bool, str | None]:
     """Whether the last turn of a Claude transcript was read, and the newest `custom`
-    title marker in it, None when it holds none. One turn is read and none before it."""
+    title marker in it, None when it holds none (`last_turn_title`). One turn is read and
+    none before it."""
     try:
-        records = window(listed, turns=1).records
+        return True, last_turn_title(listed)
     except (Unreadable, OSError, ValueError):
         return False, None
-    return True, _name(records)
 
 
 def read_head(listed: Listed, imports: Any = None) -> Head | None:
@@ -423,16 +424,6 @@ def _spoken(record: Any) -> bool:
             and bool(record.text.strip()))
 
 
-def _name(records: Sequence[Any]) -> str | None:
-    for record in reversed(records):
-        if (isinstance(record, Marker) and record.marker == "title"
-                and record.fields.get("source") == "custom"):
-            title = _str(record.fields.get("title"))
-            if title is not None:
-                return title
-    return None
-
-
 def _model(records: Sequence[Any]) -> str | None:
     for record in reversed(records):
         if isinstance(record, Request):
@@ -474,7 +465,7 @@ def read_tail(listed: Listed, *, program: bool | None = None) -> Tail | None:
     except (Unreadable, OSError, ValueError):
         return None
     return Tail(program=program,
-                name=_name(records) if listed.source.harness == CLAUDE else None,
+                name=typed_title(records) if listed.source.harness == CLAUDE else None,
                 model=_model(records), activity=_activity(records, program=program))
 
 

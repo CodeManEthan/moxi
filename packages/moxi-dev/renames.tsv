@@ -13186,7 +13186,7 @@ sessions	packages/sessions/src/moxi_sessions/catalog.py	seen: set[tuple[str, str
 sessions	packages/sessions/src/moxi_sessions/catalog.py	the head's `folder` and `started`, and `name` by the rule `Details.name` states. It is for	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/catalog.py	unknown = set()	keep	set	set
 sessions	packages/sessions/src/moxi_sessions/catalog.py	who = YOU if record.injected is False else None	keep	injected	injected
-sessions	packages/sessions/src/moxi_sessions/catalog.py	`find` asks it for the name of every Claude Code session its id and folder did not	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/catalog.py	read. A list's `find` asks it for the name of every Claude Code session its id and	keep	find	find
 sessions	packages/sessions/src/moxi_sessions/claude.py	REFUSED = "refused"	keep	refused	refused
 sessions	packages/sessions/src/moxi_sessions/claude.py	_build	kwonly	final	final
 sessions	packages/sessions/src/moxi_sessions/claude.py	_build	name	at	position
@@ -13540,6 +13540,10 @@ sessions	packages/sessions/src/moxi_sessions/read.py	self.closed = closed	keep	c
 sessions	packages/sessions/src/moxi_sessions/read.py	self.seen: set[str] = set()	keep	set	set
 sessions	packages/sessions/src/moxi_sessions/read.py	this batch saw end. A key this batch yields is never also in `closed`.	keep	closed	closed
 sessions	packages/sessions/src/moxi_sessions/read.py	yield from snap.records(session_id, kinds=wanted, keep_raw=keep_raw)	keep	keep_raw	keep_raw
+sessions	packages/sessions/src/moxi_sessions/read.py	first = raw.find(b'"promptId"')	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/read.py	if raw.find(b'"promptId"', first + 10) < 0:	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/read.py	request, records, _ = mapped(raw, offset, prompt, unterminated=unterminated)	keep	unterminated	unterminated
+sessions	packages/sessions/src/moxi_sessions/read.py	name = typed_title(mapped(raw, offset, prompt, unterminated=unterminated)[1])	keep	unterminated	unterminated
 sessions	packages/sessions/src/moxi_sessions/reader.py	* line 1, read first, when asked (`head=True`): a Codex rollout's line 1 says whether the	use	`head=	`read_head=
 sessions	packages/sessions/src/moxi_sessions/reader.py	1, or line 2 with `head`) has been yielded or there was none to yield, `limit` once the	use	`head	`read_head
 sessions	packages/sessions/src/moxi_sessions/reader.py	Reader.__init__	name	head	read_head

@@ -68,15 +68,21 @@ class Clock:
 
 @pytest.fixture
 def turns_read(monkeypatch):
-    """The arguments of every turn read the catalog makes, in order."""
+    """Every turn read the catalog makes, in order: the reader (a row's `window` or a
+    name's `last_turn_title`) and its arguments."""
     reads = []
-    real = catalog_module.window
 
-    def counted(source, **kw):
-        reads.append(kw)
-        return real(source, **kw)
+    def counting(name):
+        real = getattr(catalog_module, name)
 
-    monkeypatch.setattr(catalog_module, "window", counted)
+        def counted(source, **kw):
+            reads.append((name, kw))
+            return real(source, **kw)
+
+        monkeypatch.setattr(catalog_module, name, counted)
+
+    counting("window")
+    counting("last_turn_title")
     return reads
 
 
@@ -187,7 +193,7 @@ def test_one_turn_is_read_and_none_before_it(roots, turns_read):
     cat = Catalog(roots)
 
     assert cat.facts(only(cat)).name is None     # the last turn holds no name
-    assert turns_read == [{"turns": 1}]
+    assert turns_read == [("last_turn_title", {})]
     assert (cat.head_reads, cat.name_reads, cat.tail_reads) == (1, 1, 0)
 
 
@@ -217,16 +223,16 @@ def test_a_failed_turn_read_gives_no_name_and_is_tried_again(roots, monkeypatch)
     t.title("typed by hand")
     t.write()
     cat = Catalog(roots)
-    real = catalog_module.window
+    real = catalog_module.last_turn_title
 
     def broken(source, **kw):
         raise Unreadable("the file cannot be read")
 
-    monkeypatch.setattr(catalog_module, "window", broken)
+    monkeypatch.setattr(catalog_module, "last_turn_title", broken)
     assert cat.facts(only(cat)) == Facts(name=None, work_dir="/work/proj-a",
                                          started=START)
 
-    monkeypatch.setattr(catalog_module, "window", real)
+    monkeypatch.setattr(catalog_module, "last_turn_title", real)
     assert cat.facts(only(cat)).name == "typed by hand"
     assert cat.name_reads == 2
 
