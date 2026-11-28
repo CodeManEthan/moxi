@@ -209,7 +209,7 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
 
     A replay (`request.replay` true) keeps the stored launch's directory, a scratch one
     too, where a resumed session's transcript is found; its session id is the one it
-    resumes when `request.resume_of` is set. It gives the identity block its `posture`,
+    resumes when `request.resume_of` is set. It gives the launch lines their `posture`,
     and a relaunch with a handoff (`relaunch_of` and `handoff` set) the relaunch's header
     and, with `run`, the `RELAUNCH_ENV` stamp. A fork (`fork_of` set) names the session
     it forks to its composer, and carries its `stamps` with the launch's own.
