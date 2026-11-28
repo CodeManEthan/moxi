@@ -213,7 +213,7 @@ class Tools:
         self.shown: OrderedDict[str, None] = OrderedDict()
         #: Ids settled `handled`: no longer in the identity's queue.
         self.consumed: OrderedDict[str, None] = OrderedDict()
-        #: The ringer (`ring.Ringer`) while ringing is on, else None.
+        #: The ringer (`ringer.Ringer`) while ringing is on, else None.
         self.ringer = None
 
     # ---------------------------------------------------------------- guards
@@ -426,7 +426,7 @@ class Tools:
         """While ringing is on, write `ids` done in the ring state: the chat was shown
         them outside a ring."""
         if self.ringer is not None:
-            from .ring import write_done
+            from ..ring import write_done
 
             await asyncio.to_thread(write_done, list(ids), self.ringer.env)
 

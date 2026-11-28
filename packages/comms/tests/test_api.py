@@ -14,7 +14,10 @@ verb's output for the same send.
 from __future__ import annotations
 
 import inspect
+import os
 import re
+import subprocess
+import sys
 
 import pytest
 from conftest import wait_for_queue, wait_until, write_config
@@ -126,7 +129,7 @@ def test_interface_2_holds_its_names():
         "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
         "SHELL_REACH_ENV", "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
         "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-        "SCOPED_REASONS", "delivered_messages", "DeliveredMessage"}
+        "SCOPED_REASONS", "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
@@ -226,6 +229,30 @@ def test_the_reads_and_names_are_pinned():
     assert params["timeout_s"].default == api.READ_DEADLINE
     assert params["with_roster"].default is False
     assert params["with_roster"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_ring_chat_and_ringing_are_pinned():
+    params = inspect.signature(api.ring_chat).parameters
+    assert list(params) == ["by", "what", "identity"]
+    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in params.values())
+    assert params["identity"].default is None
+    assert list(api.Ringing.__dataclass_fields__) == ["state", "wait_s", "why"]
+    assert api.Ringing("too-soon", wait_s=5.0).wait_s == 5.0
+    with pytest.raises(AttributeError):
+        api.Ringing("rung").state = "off"
+
+
+def test_importing_the_api_imports_nothing_of_the_connector():
+    """`ring_chat` is offered without the connector: importing the api brings in neither
+    comms' provider package nor anything only comms' `connector` extra installs."""
+    code = ("import sys, moxi_comms.api\n"
+            "print(sorted(n for n in sys.modules if n.split('.')[0] in "
+            "('moxi_connector', 'moxi_secrets', 'stdnum') "
+            "or n.startswith('moxi_comms.connector')))")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=dict(os.environ), timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
 
 
 def test_api_tokens_holds_the_store_calls():

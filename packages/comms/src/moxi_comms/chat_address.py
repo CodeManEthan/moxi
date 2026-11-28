@@ -34,9 +34,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from ..paths import state_dir
+from .paths import state_dir
 
-log = logging.getLogger("comms.connector.address")
+log = logging.getLogger("comms.chat_address")
 
 #: The address file's name in comms' state folder.
 FILE = "chat-address.json"

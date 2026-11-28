@@ -25,7 +25,8 @@ OPTIONAL = {
                  "brings the secrets extra with it, and while secrets can't redact that "
                  "line is off",
     "secrets": "The chat redaction of the mail line comms gives the connector's startup "
-               "tool; without it that line is off.",
+               "tool and of the mail a ring carries into a chat; without it that line is "
+               "off and a ring carries only Moxi's notice, with no names.",
     "services": "One list of every daemon and timer: with it, a doctor row whose cure is a "
                 "restart of comms' daemon names `moxi services restart comms/daemon`.",
 }

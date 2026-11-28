@@ -22,11 +22,11 @@ either. When no load works, importing this package raises `ImportError` with the
   why the `mail` section is off when secrets can't redact it.
 * `read_mail()` is the `mail` section's read (`mail`), given under interface 2.
 * `take_session(session)` keeps the chat's session id that `startup` hands over as the
-  identity's chat address (`address`), given under interface 3. `NOTE` is the line
+  identity's chat address (`chat_address`), given under interface 3. `NOTE` is the line
   `startup` shows above its sections, given under interface 3 while `[connector]
   ring_chat` is on. `status()` adds the address row and the ring's.
 * While `ring_chat` is on, `start` closes a ring attempt left open past its age and
-  starts the ringer (`ring.Ringer`) on the connector's loop; `stop` stops it first.
+  starts the ringer (`ringer.Ringer`) on the connector's loop; `stop` stops it first.
 * `gate` is comms' mint gate (`gate`).
 """
 
@@ -37,12 +37,13 @@ from collections.abc import Mapping
 
 from moxi import modules
 
+from .. import chat_address as address_mod
 from .. import config as config_mod
-from . import address as address_mod
+from .. import ring as ring_mod
 from . import gate as gate_mod
 from . import mail as mail_mod
-from . import ring as ring_mod
 from . import tools as tools_mod
+from .ringer import Ringer
 from .link import Link
 
 log = logging.getLogger("comms.connector")
@@ -112,7 +113,7 @@ class Comms:
         await asyncio.to_thread(link.start)
         if cfg.connector.ring_chat and takes_sessions(self.api):
             await asyncio.to_thread(ring_mod.close_open, self.env)
-            self.tools.ringer = ring_mod.Ringer(
+            self.tools.ringer = Ringer(
                 self.tools, identity=cfg.connector.identity, text=cfg.connector.ring_text,
                 claude=cfg.connector.claude, env=self.env)
             self.tools.ringer.start()

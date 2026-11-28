@@ -24,7 +24,9 @@ if not modules.load("connector", interface=1).ok:
 
 from moxi_comms import envelope
 from moxi_comms.client import DaemonOffline
-from moxi_comms.connector import address, ring
+from moxi_comms import chat_address as address
+from moxi_comms import ring
+from moxi_comms.connector.ringer import Ringer
 
 ME = "claude-app"
 T0 = 1_800_000_000.0
@@ -127,7 +129,7 @@ def make(*answers, text=True, redaction=lambda: (redactor, None), clock=None):
     tools = SimpleNamespace(link=link, waiting=0, _opening=asyncio.Lock(),
                             consumed=OrderedDict())
     runner = Runner(*answers)
-    ringer = ring.Ringer(tools, identity=ME, text=text, clock=clock or Clock(),
+    ringer = Ringer(tools, identity=ME, text=text, clock=clock or Clock(),
                          run=runner, redaction=redaction, resolver=lambda s: CLAUDE)
     return SimpleNamespace(link=link, tools=tools, run=runner, ringer=ringer,
                            clock=ringer.clock)

@@ -15,7 +15,7 @@ import pytest
 from moxi import modules
 
 from moxi_comms import connector
-from moxi_comms.connector import address
+from moxi_comms import chat_address as address
 
 ME = "claude-app"
 T0 = 1_800_000_000.0
@@ -98,7 +98,7 @@ def test_an_unreadable_file_is_written_afresh():
 
 _WRITER = """
 import sys
-from moxi_comms.connector import address
+from moxi_comms import chat_address as address
 
 def bump(old):
     doc = dict(old or address.RING_DEFAULTS)
@@ -154,7 +154,9 @@ needs_3 = pytest.mark.skipif(
 
 def fake_link(identity, operator):
     return SimpleNamespace(identity=identity, bound=True, start=lambda: None,
-                           stop=lambda: None, status=lambda: [("identity", "ok", identity)])
+                           stop=lambda: None, status=lambda: [("identity", "ok", identity)],
+                           waiter=asyncio.Event, forget=lambda event: None,
+                           pending=lambda: [])
 
 
 @needs_3
