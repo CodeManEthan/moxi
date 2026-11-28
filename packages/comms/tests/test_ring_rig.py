@@ -485,3 +485,34 @@ def test_the_providers_ring_rows():
     assert row().level == "warn" and "couldn't be started" in row().text
     ringer.missing = True
     assert row().level == "warn" and "isn't on this machine's PATH" in row().text
+
+
+@needs_3
+def test_startups_hand_off_wakes_the_ringer_for_mail_already_waiting():
+    from test_ring import FakeLink, msg
+
+    link = FakeLink()
+    link.start = link.stop = lambda: None
+    link.push(msg(1))
+    comms, provider = connector.build(_host3.api, make_link=lambda identity, operator: link)
+    runner = Runner()
+
+    async def go():
+        await provider.start(dict(os.environ))
+        ringer = comms.tools.ringer
+        ringer.resolver, ringer.run = (lambda s: CLAUDE), runner
+        ringer.kick()                              # one look: no address, so it waits
+        await asyncio.sleep(0.1)
+        assert runner.calls == []
+        try:
+            await asyncio.to_thread(provider.on_chat_session, A)
+            for _ in range(100):
+                if runner.calls:
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            await provider.stop()
+
+    run(go())
+    [(_claude, session, text)] = runner.calls
+    assert session == A and ends(text) == ["1"]

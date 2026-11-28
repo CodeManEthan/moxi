@@ -22,7 +22,8 @@ either. When no load works, importing this package raises `ImportError` with the
   why the `mail` section is off when secrets can't redact it.
 * `read_mail()` is the `mail` section's read (`mail`), given under interface 2.
 * `take_session(session)` keeps the chat's session id that `startup` hands over as the
-  identity's chat address (`chat_address`), given under interface 3. `NOTE` is the line
+  identity's chat address (`chat_address`), and wakes the ringer, given under interface
+  3. `NOTE` is the line
   `startup` shows above its sections, given under interface 3 while `[connector]
   ring_chat` is on. `status()` adds the address row and the ring's.
 * While `ring_chat` is on, `start` closes a ring attempt left open past its age and
@@ -147,10 +148,14 @@ class Comms:
 
     def take_session(self, session: str) -> None:
         """`startup`'s hand-off: keep the chat's checked session id as the identity's chat
-        address, in one write. Runs in a thread of the host's; raises before start."""
+        address, in one write, then wake the ringer, so mail already waiting rings
+        without new mail. Runs in a thread of the host's; raises before start."""
         if self.config is None:
             raise RuntimeError("comms' provider hasn't started")
         address_mod.record_session(self.config.identity, session, env=self.env)
+        ringer = self.tools.ringer if self.tools is not None else None
+        if ringer is not None:
+            ringer.wake()
 
     def read_mail(self):
         """The `mail` section's read: a `Reading` of the link's pending mail."""

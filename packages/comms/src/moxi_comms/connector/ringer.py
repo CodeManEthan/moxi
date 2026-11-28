@@ -5,8 +5,8 @@ holds the steps, the state, the text and the command this task runs).
 It is owned by `tools.Tools` and reads that object's `waiting`, takes its `_opening` and
 adds to its `consumed`, so no ring picks mail while a `send_and_wait` call runs and a
 message the ring carried is never shown again by a later wait. It waits for a push, a
-bind or a close of the link, the end of the last running `send_and_wait` (`kick`), or the
-time the clock allows; blocking work (the file, the open and settle, `claude`) runs off
+bind or a close of the link, the end of the last running `send_and_wait` (`kick`), an
+address startup's hand-off wrote (`wake`), or the time the clock allows; blocking work (the file, the open and settle, `claude`) runs off
 the loop in threads. `status_rows` gives the provider's `ring` row.
 """
 
@@ -50,6 +50,7 @@ class Ringer:
         self.redaction = redaction or default_redaction
         self.resolver = resolver
         self.task: asyncio.Task | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
         self.cancelled = threading.Event()
         self._kick: asyncio.Event | None = None
         #: The claude path held after it couldn't be started: (path, until, why).
@@ -62,8 +63,8 @@ class Ringer:
     def start(self) -> None:
         self._kick = asyncio.Event()
         self.cancelled.clear()
-        self.task = asyncio.get_running_loop().create_task(self._loop(),
-                                                           name="comms-ringer")
+        self.loop = asyncio.get_running_loop()
+        self.task = self.loop.create_task(self._loop(), name="comms-ringer")
 
     async def stop(self) -> None:
         self.cancelled.set()
@@ -76,9 +77,21 @@ class Ringer:
             self.task = None
 
     def kick(self) -> None:
-        """Look again now: the last running send_and_wait ended."""
+        """Look again now: the last running send_and_wait ended, or (`wake`) startup's
+        hand-off wrote the address."""
         if self._kick is not None:
             self._kick.set()
+
+    def wake(self) -> None:
+        """`kick` from a thread off the loop: startup's hand-off recorded or refreshed
+        the address, or cleared a stale one, so mail already waiting can ring."""
+        loop = self.loop
+        if loop is None or self.cancelled.is_set():
+            return
+        try:
+            loop.call_soon_threadsafe(self.kick)
+        except RuntimeError:               # the loop has closed: nothing to wake
+            pass
 
     async def _loop(self) -> None:
         while not self.cancelled.is_set():
