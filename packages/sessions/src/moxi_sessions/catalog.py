@@ -687,12 +687,12 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
                 line = fh.readline(end - offset)
                 if not line.endswith(b"\n"):
                     break                        # the last line is still being written
-                at = offset
+                position = offset
                 offset += len(line)
                 if not any(mark in line for mark in _START_BYTES):
                     continue
                 _request, records, turn = claude.line_records(
-                    line, position={"line": None, "offset": at},
+                    line, position={"line": None, "offset": position},
                     session_id=source.session_id, agent_id=source.agent_id)
                 if turn is not None:
                     settled = True
