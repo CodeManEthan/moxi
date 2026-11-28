@@ -219,19 +219,41 @@ class Ringer:
 
     # ---------------------------------------------------------------- status
     def status_rows(self) -> list[tuple[str, str, str]]:
+        """The `ring` row. The last attempt's seq, and the backoff, come from the address
+        file, so they hold after a restart and count `ring_chat`'s attempts from any
+        process. The file keeps no attempt's outcome: the row gives it, with its time
+        and reason, only for an attempt this ringer made; for another it says so and
+        gives the start of the last attempt that may have run `claude`."""
         if self.missing:
             return [("ring", "warn", "the claude command isn't on this machine's PATH; "
                      "set [connector] claude to its path, mail waits for check_messages")]
         if self.held is not None and self.clock() < self.held[1]:
             return [("ring", "warn", self.held[2])]
+        doc = view(address_mod.read(self.env))
+        seq = int(doc.get("seq") or 0)
+        opened = doc.get("attempt")
+        if opened:
+            return [("ring", "ok", f"attempt {opened.get('seq')} open since "
+                     f"{opened.get('at')}")]
+        if seq == 0:
+            return [("ring", "ok", "on; no ring yet")]
         last = self.last
-        if last is None or last.cls is None:
-            return [("ring", "ok", "on; no ring since the connector started")]
-        when = address_mod.stamp(last.at or 0)
-        text = f"last attempt {when}: {last.cls}" + (
-            f" ({last.reason})" if last.reason else "")
-        return [("ring", "ok" if last.cls == ACCEPTED else "warn", text)]
-
+        level = "ok"
+        if last is not None and last.seq == seq and last.cls is not None:
+            text = f"last attempt {seq} at {address_mod.stamp(last.at or 0)}: {last.cls}" + (
+                f" ({last.reason})" if last.reason else "")
+            level = "ok" if last.cls == ACCEPTED else "warn"
+        else:
+            text = (f"last attempt {seq}, made before this connector started or by "
+                    "ring_chat: its outcome isn't known here")
+            if doc.get("last_at"):
+                text += f"; the last that may have run claude started {doc['last_at']}"
+        fails = int(doc.get("fails") or 0)
+        if fails:
+            level = "warn"
+            text += (f"; {fails} refused in a row, the next ring waits until "
+                     f"{doc.get('next_ring_at')}")
+        return [("ring", level, text)]
 
 
 

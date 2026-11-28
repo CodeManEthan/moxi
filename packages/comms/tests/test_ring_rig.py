@@ -468,13 +468,19 @@ def test_the_providers_ring_rows():
     def row():
         return next(r for r in provider.status() if r.name == "ring")
 
-    assert (row().level, row().text) == ("ok", "on; no ring since the connector started")
+    assert (row().level, row().text) == ("ok", "on; no ring yet")
+    address.update(lambda old: {**ring.view(old), "seq": 1,
+                                "last_at": address.stamp(T0)})
     ringer.last = ring.Attempt(seq=1, cls=ring.ACCEPTED, at=T0)
-    assert (row().level, row().text) == ("ok", f"last attempt {address.stamp(T0)}: "
+    assert (row().level, row().text) == ("ok", f"last attempt 1 at {address.stamp(T0)}: "
                                                "accepted")
+    address.update(lambda old: {**old, "seq": 2, "fails": 1,
+                                "next_ring_at": address.stamp(T0 + 180)})
     ringer.last = ring.Attempt(seq=2, cls=ring.REFUSED_CLASS, reason="not signed in",
                                at=T0 + 60)
-    assert row().level == "warn" and row().text.endswith("refused (not signed in)")
+    assert row().level == "warn" and row().text == (
+        f"last attempt 2 at {address.stamp(T0 + 60)}: refused (not signed in); 1 refused "
+        f"in a row, the next ring waits until {address.stamp(T0 + 180)}")
     ringer.held = (CLAUDE, time.time() + 60, "the claude command couldn't be started: x")
     assert row().level == "warn" and "couldn't be started" in row().text
     ringer.missing = True

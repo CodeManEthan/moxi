@@ -718,3 +718,33 @@ def test_hide_session_puts_the_form_in_place_of_every_id():
         "gone: session_, cse_; session_.")
     assert address.hide_session("Session not found", A) == "Session not found"
     assert address.hide_session(None) is None
+
+
+def test_the_ring_row_reads_the_last_seq_from_the_file(monkeypatch):
+    record()
+    r = make({"ok": True})
+    assert r.ringer.status_rows() == [("ring", "ok", "on; no ring yet")]
+    r.link.push(msg(1))
+    once(r)
+    assert r.ringer.status_rows() == [
+        ("ring", "ok", f"last attempt 1 at {address.stamp(T0)}: accepted")]
+
+    restarted = make(clock=Clock(T0 + 10))         # a restart keeps the seq
+    [(_n, level, text)] = restarted.ringer.status_rows()
+    assert level == "ok" and text.startswith("last attempt 1, made before this connector "
+                                             "started or by ring_chat")
+    assert text.endswith(f"the last that may have run claude started {address.stamp(T0)}")
+
+    monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
+    monkeypatch.setattr(ring, "redaction", lambda: (redactor, None))
+    ring.ring_chat(by="memory", what="x", clock=lambda: T0 + 60,
+                   run=Runner({"ok": False, "error": "not signed in"}))
+    [(_n, level, text)] = r.ringer.status_rows()   # ring_chat from another process
+    assert level == "warn" and text.startswith("last attempt 2, made before")
+    assert text.endswith(f"1 refused in a row, the next ring waits until "
+                         f"{address.stamp(T0 + 60 + 2 * ring.RING_GAP_S)}")
+
+    address.update(lambda old: (lambda d: (ring.claim(d, identity=ME, session=A, ids=[],
+                                                      now=T0 + 300), d)[1])(ring.view(old)))
+    assert r.ringer.status_rows() == [
+        ("ring", "ok", f"attempt 3 open since {address.stamp(T0 + 300)}")]

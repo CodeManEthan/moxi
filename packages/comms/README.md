@@ -593,11 +593,13 @@ next `check_messages`. A ring is one run of the `claude` command on this machine
   and a message is carried by at most three refused rings, then waits for
   `check_messages`. A session that is gone or archived marks the address stale, and
   nothing rings until the chat passes its id to `startup` again. Failures show in the
-  `comms ring` row of `moxi connector status` (the last attempt, its outcome and the
-  reason, redacted), in the connector's log, which has a row for every attempt the
-  connector makes (its seq, time, the session's form, how many messages it carried and
-  counted, the senders, the outcome and the reason), and in
-  `moxi comms history <name>`, which keeps every message.
+  `comms ring` row of `moxi connector status`, in the connector's log and in `moxi comms
+  history <name>`, which keeps every message. The ring row gives the last attempt's
+  number, kept across restarts and counting `ring_chat`'s, and the backoff; for an
+  attempt the running connector made, also its time, outcome and reason, redacted. The
+  connector's log has a row for every attempt the connector makes: its number, time, the
+  session's form (never the id), how many messages it carried and counted, the senders,
+  the outcome and the reason.
 - **What you see.** In the app where this was tested, a ring's line didn't show in the
   chat: a rung turn may be one you don't see. The chat answers it as it answers mail,
   and may reply through `send`. Each ring is a turn of the chat, counted toward your
