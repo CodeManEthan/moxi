@@ -211,9 +211,9 @@ other runs. It writes the record when what is on changed.
 run on the machine is guarded, one typed by hand and `codex exec` included. It does this
 only when Codex is installed (`codex` on PATH, or the program `codex.program` names);
 without it the setup skips this step with one line, makes no Codex folder, and `moxi
-doctor turns` reads the row `off`, "not installed". Run `moxi install turns` again once
-Codex is installed. A hook left from before while Codex is gone also reads `off`, and
-`moxi uninstall turns` takes it out either way. It writes one `PreToolUse` group into
+doctor turns` reads the row `off`, "not installed", and names no guard running on Codex.
+Run `moxi install turns` again once Codex is installed. A hook left from before while
+Codex is gone also reads `off`, and `moxi uninstall turns` takes it out either way. It writes one `PreToolUse` group into
 `CODEX_HOME` (else `~/.codex`): into `hooks.json`, or into `config.toml`'s `[hooks]`
 table when your hooks are there, after your own groups. Codex
 runs a user hook only while `config.toml` holds its trust entry, so turns writes that
@@ -253,7 +253,8 @@ folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`
 machine is guarded: one typed by hand, and the `opencode serve` turns' OpenCode host
 starts. It does this only when OpenCode is installed (`opencode` on PATH, else in
 OpenCode's installer folder); without it the setup skips this step with one line, makes
-no OpenCode folder, and `moxi doctor turns` reads the row `off`, "not installed". Run
+no OpenCode folder, and `moxi doctor turns` reads the row `off`, "not installed", and
+names no guard running on OpenCode. Run
 `moxi install turns` again once OpenCode is installed. A plugin left from before while
 OpenCode is gone also reads `off`, and `moxi uninstall turns` takes it out either way.
 OpenCode's hook has no tool filter, so every tool call starts one short judge

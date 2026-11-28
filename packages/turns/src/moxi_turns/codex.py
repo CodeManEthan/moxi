@@ -1860,8 +1860,10 @@ def launch_args(argv) -> dict:
 def rows() -> list[moxi_doctor.Row]:
     """The Codex rows. The host is optional: a missing extra or binary is `off`; a
     missing hook command in an installed turns is a fault, and so is a `codex.program`
-    that names no program here. Last, the guards hook in the user's Codex config
-    (`codex_user.row`), which asks Codex whether it trusts the hook."""
+    that names no program here. With Codex not installed (`codex_user.installed`) the hook
+    command row reads `off` in the words of the hook's row. Last, the guards hook in the
+    user's Codex config (`codex_user.row`), which asks Codex whether it trusts the
+    hook."""
     from .codex_host import EXTRA_IMPORT, codex_host_available
 
     installed = codex_host_available()
@@ -1879,15 +1881,20 @@ def rows() -> list[moxi_doctor.Row]:
     else:
         output.append(moxi_doctor.Row(MODULE, "Codex binary", "ok" if binary else "off",
                                       binary or "codex is not on PATH"))
-    try:
-        ping = script("moxi-turns-ping")
-    except FileNotFoundError as exc:
-        output.append(moxi_doctor.Row(MODULE, "Codex hook command", "fail", str(exc)))
-    else:
-        output.append(moxi_doctor.Row(MODULE, "Codex hook command", "ok", str(ping)))
-    from .codex_user import row
+    from . import codex_user
 
-    output.append(row())
+    if not codex_user.installed():
+        output.append(moxi_doctor.Row(MODULE, "Codex hook command", "off",
+                                      f"{codex_user.NOT_INSTALLED}, so turns places no "
+                                      "hook for it"))
+    else:
+        try:
+            ping = script("moxi-turns-ping")
+        except FileNotFoundError as exc:
+            output.append(moxi_doctor.Row(MODULE, "Codex hook command", "fail", str(exc)))
+        else:
+            output.append(moxi_doctor.Row(MODULE, "Codex hook command", "ok", str(ping)))
+    output.append(codex_user.row())
     return output
 
 

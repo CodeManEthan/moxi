@@ -32,7 +32,7 @@
   (`opencode_plugin.place`, `opencode_plugin.remove`).
 - The doctor's "OpenCode plugin" row names a plugin that is missing, or whose settings
   name a ping that isn't there. A guard on reads as running "opencode in the plugin"
-  while the plugin is in place.
+  while the plugin is in place and OpenCode is installed.
 - `moxi install turns` places the Codex hook only where Codex is installed (`codex` on
   PATH, or the program `codex.program` names), and the OpenCode plugin only where
   OpenCode is (`opencode` on PATH, else in OpenCode's installer folder), as it already
@@ -40,7 +40,9 @@
   writes nothing and makes no folder; run `moxi install turns` again once that harness
   is installed. The doctor's "Codex hook" and "OpenCode plugin" rows read `off`, "not
   installed", for a harness that isn't here, with no warning, also when turns' hook or
-  plugin is left from before. `moxi uninstall turns` removes both either way
+  plugin is left from before; so does "Codex hook command", and each guard on says, in
+  the same words, that it runs nowhere on that harness, which the `guards` row no
+  longer lists. `moxi uninstall turns` removes both either way
   (`codex_user.installed`, `opencode_plugin.installed`).
 
 - `moxi install turns` suggests the removal guard on: it asks it `[Y/n]`, so an empty

@@ -49,6 +49,9 @@ _FIX = "moxi install turns"
 #: The line setup says when it skips OpenCode's step.
 SKIPPED = ("OpenCode is not installed; skipped its guards plugin. Run moxi install turns "
            "again once OpenCode is installed to place it.")
+#: How each doctor row that speaks of OpenCode's plugin says OpenCode isn't here
+#: (`installed`).
+NOT_INSTALLED = "OpenCode is not installed here"
 
 
 def installed(env: Mapping[str, str] | None = None) -> bool:
@@ -187,12 +190,11 @@ def row(env: Mapping[str, str] | None = None):
 
     if not installed(env):
         if is_placed(env):
-            return Row(MODULE, ROW, "off", "OpenCode is not installed here; turns' plugin "
-                       f"from before is still in {plugin_dir(env)}, unchecked until "
-                       "OpenCode is installed")
-        return Row(MODULE, ROW, "off", "OpenCode is not installed here, so turns places "
-                   "no plugin for it; moxi install turns places it once OpenCode is "
-                   "installed")
+            return Row(MODULE, ROW, "off", f"{NOT_INSTALLED}; turns' plugin from before "
+                       f"is still in {plugin_dir(env)}, unchecked until OpenCode is "
+                       "installed")
+        return Row(MODULE, ROW, "off", f"{NOT_INSTALLED}, so turns places no plugin for "
+                   "it; moxi install turns places it once OpenCode is installed")
     try:
         plugins_dir = plugin_dir(env)
     except LookupError as exc:
@@ -228,6 +230,6 @@ def row(env: Mapping[str, str] | None = None):
                "started with --pure")
 
 
-__all__ = ["PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_SUBDIR", "ROW", "SETTINGS_FILE",
-           "SKIPPED", "installed", "is_placed", "place", "ping_argv", "plugin_dir",
+__all__ = ["NOT_INSTALLED", "PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_SUBDIR", "ROW",
+           "SETTINGS_FILE", "SKIPPED", "installed", "is_placed", "place", "ping_argv", "plugin_dir",
            "plugin_source", "remove", "row", "write_settings"]

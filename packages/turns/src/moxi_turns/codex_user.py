@@ -645,6 +645,8 @@ _FIX = "moxi install turns"
 #: The line setup says when it skips Codex's step.
 SKIPPED = ("Codex is not installed; skipped its guards hook. Run moxi install turns "
            "again once Codex is installed to place it.")
+#: How each doctor row that speaks of Codex's hook says Codex isn't here (`installed`).
+NOT_INSTALLED = "Codex is not installed here"
 
 
 def row(env: Mapping[str, str] | None = None, *, cwd=None,
@@ -729,16 +731,16 @@ def _not_installed_row(row_type, module, env: Mapping[str, str] | None):
     except (LookupError, CodexConfigError):
         placed = None
     if placed is None:
-        return row_type(module, ROW, "off", "Codex is not installed here, so turns places "
-                        "no hook for it; moxi install turns places it once Codex is "
-                        "installed")
-    return row_type(module, ROW, "off", f"Codex is not installed here; turns' hook from "
-                    f"before is still in {placed.path}, unchecked until Codex is installed")
+        return row_type(module, ROW, "off", f"{NOT_INSTALLED}, so turns places no hook "
+                        "for it; moxi install turns places it once Codex is installed")
+    return row_type(module, ROW, "off", f"{NOT_INSTALLED}; turns' hook from before is "
+                    f"still in {placed.path}, unchecked until Codex is installed")
 
 
 __all__ = ["ASK_TIMEOUT_S", "CODEX_HOME_ENV", "CONFIG_FILE", "CodexConfigError",
            "CodexUnasked", "HOOKS_FILE", "Placed", "ROW", "TIMEOUT_S", "ask", "codex_dir",
-           "NO_UNIX_SOCKETS", "command_line", "command_words", "files_status", "find",
+           "NOT_INSTALLED", "NO_UNIX_SOCKETS", "command_line", "command_words",
+           "files_status", "find",
            "find_program", "group_hash", "installed", "is_ours", "patterns", "ping_argv",
            "ping_present", "place", "remove", "row", "SKIPPED", "trust_entry", "trust_key",
            "unix_sockets", "wanted"]
