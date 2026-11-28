@@ -483,16 +483,15 @@ quiet now is held (exit 75): `held: <word>: <detail>; nothing was done. Next: <s
 and `--json` carries the step as `next`. A subagent at work is named with how long ago it
 last wrote and when it would read stale, and the words say whether keep-warm was on for
 it; the step says not to message the session or end its shells, since either wakes it. A
-subagent
-turns judged stale holds nothing: the call goes past it with no flag, and the run records
-each one it went past as a `passed-stale` event (its id, description, last write and
-why), which `--status` lists with the run's other events; a self relaunch's job records
-the ones its wait went past the same way. A session held only by waiting subagents turns
-did not judge is refused instead (exit 3), since trying again won't help: `old-endpoint`
-when its turns endpoint started before turns could judge stale subagents, `unjudged` when
-the endpoint can judge but knows no transcript for the session. A list turns could not
-judge never gets the keep-warm line. A background shell never holds the call; the exit
-dialog stops it.
+subagent turns judged stale holds nothing: the call goes past it with no flag, and the run
+records each one it went past as a `passed-stale` event (its id, description, last write
+and why), which `--status` lists with the run's other events; a self relaunch's job
+records the ones its wait went past the same way. A session held only by waiting subagents
+turns did not judge is refused instead (exit 3), since trying again won't help:
+`old-endpoint` when its turns endpoint started before turns could judge stale subagents,
+`unjudged` when the endpoint can judge but knows no transcript for the session. A list
+turns could not judge never gets the keep-warm line. A background shell never holds the
+call; the exit dialog stops it.
 
 Every refusal and every held call names a next step the caller can take, and none is to
 wake the session or ask anyone to. Where the caller can't fix it (an endpoint that can't
