@@ -140,3 +140,7 @@ The first version.
   its own or as a remote's, so the old record of a branch deleted outside a push no
   longer keeps the scan owed once the branch is gone from both. publishing needs
   moxi-secrets 0.1.1, the first with `names_fingerprint()`.
+- The site check `moxi publishing ci siblings` runs declares its names variable,
+  `MOXI_PUBLISHING_SITE_CHECK_NAMES`, in `RUN_INPUT_ENV`, so a test kit that clears an
+  agent session's variables when a run starts keeps it and the check reads the wheel's
+  names.
