@@ -898,7 +898,9 @@ A new name meets the setting `declare.new_name`. Under `note`, the default, it g
 mark and a `note:` line saying it has never launched. Under `approval` it gets the mark
 only with `--approved POINTER`, where the name was agreed, written `comms:<id>` or
 `<session>@<UTC time>` (`planner@2026-11-26T14:05Z`); without one it is refused with exit
-3. A name some launch has used needs no pointer. A pointer of another shape is a bad
+3. The step checks the pointer's shape and keeps it on the declaration. It doesn't open
+the message or session, so it can't tell whether anyone agreed: the pointer is a record
+for a reader, not a proof. A name some launch has used needs no pointer. A pointer of another shape is a bad
 argument (exit 2) whatever the setting.
 
 The launch carries the mark: `moxi launcher run --declaration ID`. The launch checks it

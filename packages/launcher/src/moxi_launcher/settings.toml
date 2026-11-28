@@ -281,7 +281,7 @@ group = "Declare"
 type = "enum"
 values = ["note", "approval"]
 default = "note"
-doc = "What moxi launcher declare does with a name no launch has used: note gives the mark, with a note that the name is new; approval gives it only with --approved POINTER naming where the name was agreed (comms:<id> or <session>@<UTC time>), so an agent can't launch under a new name until someone agrees to it."
+doc = "What moxi launcher declare does with a name no launch has used: note gives the mark, with a note that the name is new; approval gives it only with --approved POINTER naming where the name was agreed (comms:<id> or <session>@<UTC time>). The step checks the pointer's shape and keeps it on the declaration; it doesn't open the message or session, so it can't tell whether anyone agreed."
 read = "use"
 label = "A name never launched"
 choices = { note = "give the mark, with a note", approval = "ask for --approved" }

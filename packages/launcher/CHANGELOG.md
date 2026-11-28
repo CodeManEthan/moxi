@@ -28,7 +28,9 @@
 - New setting `declare.new_name` (`note`, the default, or `approval`): what `declare`
   does with a name no launch has used. `note` gives the mark with a `note:` line;
   `approval` gives it only with `--approved POINTER` (`comms:<id>` or `<session>@<UTC
-  time>`) and refuses the name without one. A pointer of another shape exits 2.
+  time>`) and refuses the name without one. The step checks only the pointer's shape and
+  keeps it on the declaration; it doesn't check that anyone agreed. A pointer of another
+  shape exits 2.
 - A second turns guard, `launcher.declare`: with the new setting `declare_guard.enabled`
   (off by default), an agent's `moxi launcher run` or `launcher run` without
   `--declaration` is refused, naming `moxi launcher declare`. Where comms isn't installed
