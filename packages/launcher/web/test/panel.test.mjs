@@ -5,7 +5,7 @@ import {
   choiceKey, choiceOf, chosenPreset, commandLine, dropsShown, emptyGroups, fieldsFor, filledFields, followedOf, formPath,
   HARNESS, keepLabel, launchBody, launchesView, leaveOutChoice, NO_PRESET, olderLaunchesPath, olderPath, outcomeOf, parseCatalog,
   parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, presetLines, presetProblems, presetsOf,
-  quote, refusalLine, requestOf, resumeBody, shownValue, sourceNote, statusOf,
+  quote, refusalLine, requestOf, resumeBody, shownValue, slotMadeWords, sourceNote, statusOf,
 } from "../src/panel.ts";
 
 const T = "2026-10-31T10:01:02.123456Z";
@@ -409,13 +409,24 @@ const ROW = { request_id: "q1", created_at: T, updated_at: T, actor: "page", har
 
 test("a status path gives the row, a refusal from before the row, or nothing yet", () => {
   const up = (extra) => ({ status: 200, data: { state: "up", detail: null, launches: [], refused: null, ...extra } });
-  assert.deepEqual(followedOf(up({ launches: [ROW] })), { kind: "row", row: ROW, why: null });
+  assert.deepEqual(followedOf(up({ launches: [ROW] })), { kind: "row", row: ROW, why: null, slotMade: false });
   assert.equal(followedOf(up({ launches: [ROW], why: "slot 3 is taken" })).why, "slot 3 is taken");
   assert.deepEqual(followedOf(up({ refused: { code: "no-cwd", row: null, problem: "p", hint: "h" } })),
                    { kind: "refused", refusal: { code: "no-cwd", row: null, problem: "p", hint: "h" } });
   assert.deepEqual(followedOf(up({})), { kind: "waiting" });
   assert.deepEqual(followedOf({ status: 200, data: { state: "error", detail: "it broke" } }), { kind: "failed", text: "it broke" });
   assert.equal(followedOf({ status: 503, data: null }).kind, "failed");
+});
+
+test("a row slots made a new slot for says so, and only then", () => {
+  const up = (extra) => ({ status: 200, data: { state: "up", detail: null, launches: [ROW], refused: null, ...extra } });
+  const made = followedOf(up({ slot_made: true }));
+  assert.equal(made.slotMade, true);
+  assert.equal(slotMadeWords(made), "made slot 3: no slot was free");
+  assert.equal(slotMadeWords(followedOf(up({ slot_made: false }))), null);
+  assert.equal(slotMadeWords(followedOf(up({}))), null);
+  assert.equal(slotMadeWords({ kind: "row", row: { ...ROW, slot: null }, slotMade: true }), null);
+  assert.equal(slotMadeWords({ kind: "waiting" }), null);
 });
 
 // --- the lists -------------------------------------------------------------------------------

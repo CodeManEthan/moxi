@@ -114,8 +114,9 @@ request, its `filled` included, is refused `bad-ticket`, an old one `expired`. I
 again, as the presets file is now, and writes the request file
 (`STATE/runs/<request id>.request.json`, 0600, made only if it is not there) and spawns
 `moxi-launcher-job launch <request id>` detached, then answers 202 with the status path
-`/api/launches?request=<request id>`, which shows the launch's row once it is written, or
-the refusal the job recorded before it. A ticket used a second time is a 409, whether its
+`/api/launches?request=<request id>`, which shows the launch's row once it is written
+(with `slot_made` true when slots made a new slot for it), or the refusal the job recorded
+before it. A ticket used a second time is a 409, whether its
 request file is still there or the launch log already knows its id.
 
 `/api/resume` takes a session id, a slot in place of the launch's own, a brief or a brief
@@ -538,34 +539,38 @@ def refusal(detail: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _requested(conn: sqlite3.Connection, request_id: str
-               ) -> tuple[list[store.LaunchRow], dict[str, Any] | None, str | None]:
-    """One launch's row, or the refusal met before it was written, and for a failed row
-    the newest sentence its events recorded for the failure."""
+               ) -> tuple[list[store.LaunchRow], dict[str, Any] | None, str | None, bool]:
+    """One launch's row, or the refusal met before it was written; for a failed row the
+    newest sentence its events recorded for the failure; and whether slots made a new
+    slot for it (its `slot-made` event)."""
     row = store.get(conn, request_id)
     events = store.events(conn, request_id)
     if row is not None:
         said = [e.detail.get("why") for e in events] if row.state == "failed" else []
         why = [text for text in said if isinstance(text, str) and text]
-        return [row], None, why[-1] if why else None
+        made = any(e.kind == targets.SLOT_MADE for e in events)
+        return [row], None, why[-1] if why else None, made
     refused = [e for e in events if e.kind == store.LAUNCH_REFUSED]
-    return [], refusal(refused[-1].detail) if refused else None, None
+    return [], refusal(refused[-1].detail) if refused else None, None, False
 
 
 def launches(*, limit: int = LIMIT, before: str | None = None,
              request: str | None = None) -> dict[str, Any]:
     """The launch log page the route and the `launches` topic send: newest first, or the
     one launch `request` names, with the refusal of a page launch refused before its row
-    was written, or the sentence recorded for why it failed."""
+    was written, or the sentence recorded for why it failed, and whether slots made a new
+    slot for it."""
     rows: list[store.LaunchRow] = []
     refused = why = None
+    made = False
     with _store() as conn:
         if conn is not None and request is not None:
-            rows, refused, why = _requested(conn, request)
+            rows, refused, why, made = _requested(conn, request)
         elif conn is not None:
             rows = store.log(conn, limit=limit, before=before)
     after, now = store.stale_after_s(), datetime.now(timezone.utc)
     return _up(launches=[launch_row(row, after, now) for row in rows], refused=refused,
-               why=why)
+               why=why, slot_made=made)
 
 
 def read_launches(call: Any) -> dict[str, Any]:
@@ -578,7 +583,7 @@ def read_launches(call: Any) -> dict[str, Any]:
             return launches(limit=limit, before=before, request=query.get("request"))
         except Exception as exc:
             return _failed(exc, "reading the launch log failed", launches=[], refused=None,
-                           why=None)
+                           why=None, slot_made=False)
 
 
 # -- /api/runs ------------------------------------------------------------------------------
@@ -1994,7 +1999,7 @@ def _known(request_id: str) -> bool:
     with _store() as conn:
         if conn is None:
             return False
-        rows, refused, _ = _requested(conn, request_id)
+        rows, refused, _, _ = _requested(conn, request_id)
         return bool(rows) or refused is not None
 
 

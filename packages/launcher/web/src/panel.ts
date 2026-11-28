@@ -622,9 +622,10 @@ export function outcomeOf(result: ApiResult): Outcome {
 }
 
 /** Where a started launch or resume stands, read from its status path. `why` is the
- * sentence recorded for a failed row, null or absent where none was read. */
+ * sentence recorded for a failed row, null or absent where none was read; `slotMade` is
+ * true when slots made a new slot for the launch because none was free. */
 export type Followed =
-  | { kind: "row"; row: LaunchRow; why?: string | null }
+  | { kind: "row"; row: LaunchRow; why?: string | null; slotMade?: boolean }
   | { kind: "refused"; refusal: Refusal }
   | { kind: "waiting" }
   | { kind: "failed"; text: string };
@@ -636,7 +637,9 @@ export function followedOf(result: ApiResult): Followed {
   if (data.state === "error") return { kind: "failed", text: text(data.detail) ?? "the launcher's page server hit an error" };
   if (Array.isArray(data.launches)) {
     const row = data.launches.find((item) => isTable(item) && typeof item.request_id === "string");
-    if (row !== undefined) return { kind: "row", row: row as LaunchRow, why: text(data.why) };
+    if (row !== undefined) {
+      return { kind: "row", row: row as LaunchRow, why: text(data.why), slotMade: data.slot_made === true };
+    }
   }
   if (isRefusal(data.refused)) return { kind: "refused", refusal: refusal(data.refused) };
   return { kind: "waiting" };
@@ -645,6 +648,13 @@ export function followedOf(result: ApiResult): Followed {
 /** How long a started launch or resume is followed by its status path, and how often. */
 export const FOLLOW_MS = 2000;
 export const FOLLOW_FOR_MS = 11 * 60 * 1000;
+
+/** `made slot 3: no slot was free`, for a launch slots made a new slot for; null for
+ * one it didn't, or whose row names no slot. */
+export function slotMadeWords(followed: Followed): string | null {
+  if (followed.kind !== "row" || followed.slotMade !== true || !followed.row.slot) return null;
+  return `made slot ${followed.row.slot}: no slot was free`;
+}
 
 // --- the launch log ----------------------------------------------------------------------
 

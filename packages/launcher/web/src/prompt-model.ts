@@ -22,6 +22,7 @@ import type { ApiResult, FieldDescriptor, FormValue } from "/m/ui/client.js";
 import type { LaunchRow } from "./feed.ts";
 import {
   followedOf, HARNESS, launchBody, leaveOutChoice, NO_PRESET, outcomeOf, parsePreview, requestOf, same, shownValue,
+  slotMadeWords,
 } from "./panel.ts";
 import type { Choice, Form, LaunchBody, Preview, Status } from "./panel.ts";
 
@@ -887,7 +888,7 @@ export function startedWords(row: LaunchRow, hour: Clock = HOUR, word = "Started
 
 /**
  * A followed launch after one read of its status path. A row that started ends the launch
- * and empties the box; a failed row, or a refusal met before the row was written, ends it
+ * and empties the box, its line saying so when slots made a new slot for it; a failed row, or a refusal met before the row was written, ends it
  * with the reason: the sentence recorded for the failure, else the row's reason word. A row
  * that reads stale while it is still starting gives the button back and is followed on. No
  * row yet, or a read that failed, changes nothing. A resume's lines say `Resumed` and `The
@@ -902,7 +903,8 @@ export function followed(flight: Flight, result: ApiResult, hour: Clock = HOUR):
   if (read.kind !== "row") return flight;
   const row = read.row;
   if (LAUNCHED.includes(row.state)) {
-    const text = startedWords(row, hour, resume ? RESUMED : "Started");
+    const made = slotMadeWords(read);
+    const text = startedWords(row, hour, resume ? RESUMED : "Started") + (made === null ? "" : ` · ${made}`);
     return { ...ended([{ name: "started", tone: "plain", text }], flight.notes), started: true };
   }
   if (row.state === "failed") {

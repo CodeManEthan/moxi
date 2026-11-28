@@ -50,6 +50,7 @@ is checked. A failed check makes the module `broken`, with the reason.
                     `moxi config` shows and changes as keys `<table>.<row>` (see
                     `moxi.config`); imported only there
     QUESTIONS       {settings key: one line}: install questions
+    QUESTIONS_YES   [settings key]: the `QUESTIONS` keys whose question suggests yes
 
 A "target" is "package.module:function". An inner key of a `DAEMONS`, `TIMERS` or
 `STORES` entry that this moxi does not know makes the module broken: a new inner key comes
@@ -136,6 +137,7 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "CONFIG_CHECK": None,
     "CONFIG_TABLES": _EMPTY,
     "QUESTIONS": _EMPTY,
+    "QUESTIONS_YES": (),
 })
 
 #: The `Found` field each announcement name is read into.
@@ -289,7 +291,7 @@ class Found(_Frozen):
         "internal_env", "settings", "setup", "segment", "daemons", "timers", "units_from",
         "health", "doctor", "stores", "budgets", "skills", "page", "components",
         "reserved_names", "teardown", "session_env", "config_check", "config_tables",
-        "questions")
+        "questions", "questions_yes")
     _defaults = MappingProxyType({
         "reason": "", "distribution": None, "version": None, "target": None,
         "package": None, "api": None,
@@ -338,6 +340,8 @@ class Found(_Frozen):
     #: `moxi.config`.
     config_tables: Mapping[str, str]
     questions: Mapping[str, str]
+    #: The `QUESTIONS` keys asked `[Y/n]`, an empty answer meaning yes.
+    questions_yes: tuple[str, ...]
 
     @property
     def ok(self) -> bool:
@@ -939,6 +943,9 @@ def _across(values: Mapping[str, object], fields: dict, module: str | None) -> l
     if fields["units_from"] is None:
         for key in sorted(set(fields["health"]) - set(daemons)):
             problems.append(f"has HEALTH for {key!r}, which is no daemon in DAEMONS")
+    for key in fields["questions_yes"]:
+        if key not in fields["questions"]:
+            problems.append(f"has QUESTIONS_YES key {key!r}, which is no key in QUESTIONS")
     if module and names.is_module_name(module):
         prefix = names.env_prefix(module)
         internal = fields["internal_env"]
@@ -1041,6 +1048,13 @@ def _questions(value, name):
             for k, v in value.items()):
         raise _shape(name, value, "a table of settings keys to one non-empty line each")
     return MappingProxyType(dict(value))
+
+
+def _questions_yes(value, name):
+    if not isinstance(value, (list, tuple)) or not all(
+            isinstance(k, str) and _KEY.fullmatch(k) for k in value):
+        raise _shape(name, value, "a list of settings keys")
+    return tuple(value)
 
 
 def _budgets(value, name):
@@ -1335,6 +1349,7 @@ _CHECKS = {
     "CONFIG_CHECK": _target,
     "CONFIG_TABLES": _config_tables,
     "QUESTIONS": _questions,
+    "QUESTIONS_YES": _questions_yes,
 }
 
 

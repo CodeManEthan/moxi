@@ -25,7 +25,7 @@ import pytest
 from moxi import modules
 from moxi import proc
 
-from moxi_launcher import catalog, first, names, page, pagehandlers, presets, slots, store
+from moxi_launcher import catalog, first, names, page, pagehandlers, presets, slots, store, targets
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the web build writes the page's assets.
@@ -625,6 +625,15 @@ def test_a_failed_launch_asked_by_its_id_carries_the_sentence_recorded_for_it(co
     assert get("/api/launches")[1]["why"] is None
 
 
+def test_a_launch_asked_by_its_id_says_when_slots_made_a_slot_for_it(conn):
+    _, said, _ = get("/api/launches", "request=r2")
+    assert said["slot_made"] is False
+    store.add_event(conn, targets.SLOT_MADE, {"slot": 4}, request_id="r2")
+    _, said, _ = get("/api/launches", "request=r2")
+    assert said["slot_made"] is True
+    assert get("/api/launches")[1]["slot_made"] is False
+
+
 @pytest.mark.parametrize("query,words", [
     ("request=r1&limit=2", "request is asked alone, without limit"),
     ("before=yesterday", "before is a time"),
@@ -638,7 +647,8 @@ def test_a_query_the_launch_log_cant_take_is_refused(conn, query, words):
 def test_no_launch_log_reads_empty_and_makes_none():
     status, said, _ = get("/api/launches")
     assert (status, said) == (200, {"state": "up", "detail": None, "launches": [],
-                                    "refused": None, "why": None})
+                                    "refused": None, "why": None,
+                                    "slot_made": False})
     assert not store.path().exists()
 
 
