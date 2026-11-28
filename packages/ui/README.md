@@ -171,9 +171,10 @@ closes.
   on its close button, or Delete on a closable tab, sends `moxi-tab-close`. Each bubbles
   and crosses shadow roots, with `{key}` (null for a tab with none). A key held down or
   held with a modifier sends nothing.
-- **Keys.** The strip is one tab stop: the selected tab, else the first. The left and
-  right arrows move the focus along the tabs, wrapping at the ends, and Home and End go to
-  the first and the last; moving the focus selects nothing. Once a tab closed with the
+- **Keys.** The strip is one tab stop: the selected tab, else the first, of the tabs
+  drawn, so hiding or showing a tab moves it. The left and right arrows move the focus
+  along the tabs drawn, wrapping at the ends, and Home and End go to the first and the
+  last; moving the focus selects nothing. Once a tab closed with the
   focus in it is gone, the focus goes to the tab in its place, else the new last one.
 - **Overflow.** Tabs that don't fit scroll sideways, and the edge with tabs out of sight
   fades. The strip scrolls to show the selected tab and the tab the focus moves to, and a

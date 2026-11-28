@@ -178,6 +178,45 @@ def test_the_strip_is_one_tab_stop_at_the_selected_tab(ui_page):
     assert _focused(ui_page) == "t-0"
 
 
+def test_hiding_or_showing_a_tab_moves_the_tab_stop_the_arrows_and_the_gap(ui_page):
+    _place(ui_page, LEDGER)
+
+    def hide(tab_id: str, *, hidden: bool) -> None:
+        ui_page.locator(f"#{tab_id}").evaluate("(node, hidden) => { node.hidden = hidden; }", hidden)
+
+    # The selected tab hidden: the first tab still drawn is the stop, and the arrows pass it by.
+    hide("t-0", hidden=True)
+    expect(ui_page.get_by_role("tab")).to_have_count(5)
+    ui_page.get_by_role("button", name="Before").focus()
+    ui_page.keyboard.press("Tab")
+    assert _focused(ui_page) == "t-1"
+    ui_page.keyboard.press("ArrowLeft")
+    assert _focused(ui_page) == "t-5"
+    ui_page.keyboard.press("Home")
+    assert _focused(ui_page) == "t-1"
+    # A tab that isn't selected, hidden: the arrows pass it by too.
+    hide("t-2", hidden=True)
+    ui_page.keyboard.press("ArrowRight")
+    assert _focused(ui_page) == "t-3"
+    # Shown again, the selected tab is the stop once more.
+    hide("t-0", hidden=False)
+    hide("t-2", hidden=False)
+    ui_page.get_by_role("button", name="Before").focus()
+    ui_page.keyboard.press("Tab")
+    assert _focused(ui_page) == "t-0"
+    ui_page.keyboard.press("ArrowRight")
+    ui_page.keyboard.press("ArrowRight")
+    assert _focused(ui_page) == "t-2"
+    # The first closable tab hidden: the gap goes before the next one, and comes back with it.
+    gap = re.compile(r"\bgap\b")
+    hide("t-4", hidden=True)
+    expect(ui_page.locator("#t-5").locator(".cell")).to_have_class(gap)
+    hide("t-4", hidden=False)
+    expect(ui_page.locator("#t-4").locator(".cell")).to_have_class(gap)
+    expect(ui_page.locator("#t-5").locator(".cell")).not_to_have_class(gap)
+    assert _events(ui_page) == []
+
+
 def test_the_arrows_home_and_end_move_the_focus_and_select_nothing(ui_page):
     _place(ui_page, LEDGER)
     ui_page.get_by_role("tab", name="Overview").focus()

@@ -8,10 +8,11 @@
 // tab's close button, or Delete on it, sends `moxi-tab-close`. The page sets `selected`
 // on the tab it shows and removes the tab it closes.
 //
-// The strip is one tab stop, the selected tab (else the first). The arrow keys move the
-// focus along the tabs, wrapping at the ends, and Home and End to the first and the last;
-// moving the focus selects nothing. Once a tab closed from the keyboard or its button is
-// gone, the focus goes to the tab that took its place.
+// The strip is one tab stop, the selected tab (else the first) of the tabs drawn, so
+// hiding or showing a tab moves it. The arrow keys move the focus along the tabs drawn,
+// wrapping at the ends, and Home and End to the first and the last; moving the focus
+// selects nothing. Once a tab closed from the keyboard or its button is gone, the focus
+// goes to the tab that took its place.
 //
 // The tabs scroll sideways when they don't fit, closable tabs first shrinking to their
 // narrowest, and the edge with tabs out of sight fades; the `action` slot stays just after
@@ -21,7 +22,7 @@
 
 import {
   afterClose, CLOSE_EVENT, closeName, gapBefore, isCloseKey, isSelectKey, moveTo, scrollToShow, SELECT_EVENT,
-  stopIndex, TAB_ATTRIBUTES,
+  stopIndex, TAB_OBSERVED_ATTRIBUTES,
 } from "./tabs-model.ts";
 
 const STRIP = "moxi-ui-tabs";
@@ -114,7 +115,7 @@ export function defineTabs(): void {
     #text = new MutationObserver(() => this.#render());
 
     static get observedAttributes(): string[] {
-      return [...TAB_ATTRIBUTES];
+      return [...TAB_OBSERVED_ATTRIBUTES];
     }
 
     constructor() {
@@ -265,12 +266,15 @@ export function defineTabs(): void {
       return this.#tabs().find((tab) => tab.hasAttribute("selected")) ?? null;
     }
 
-    /** Hands each tab its tab stop and gap, moves the focus on after a close, and shows a
-     * newly selected tab. */
+    /** Hands each tab drawn its tab stop and gap, and every other tab neither, moves the
+     * focus on after a close, and shows a newly selected tab. */
     #layout(): void {
       const children = this.#tabs();
       const stop = stopIndex(children.map((tab) => tab.hasAttribute("selected")));
       const gaps = gapBefore(children.map((tab) => tab.hasAttribute("closable")));
+      for (const tab of this.children) {
+        if (!children.includes(tab as HTMLElement)) tabs.get(tab)?.lay({ stop: false, gap: false });
+      }
       children.forEach((tab, i) => tabs.get(tab)?.lay({ stop: i === stop, gap: gaps[i] }));
       const closing = this.#closing;
       if (closing !== null && children.length < closing.count) {

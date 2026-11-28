@@ -8,8 +8,12 @@
 export const TAB_TEXT_ATTRIBUTES = ["key", "label"] as const;
 /** The attributes of `<moxi-ui-tab>` that are on when present, whatever their value. */
 export const TAB_FLAG_ATTRIBUTES = ["selected", "closable"] as const;
-/** Every attribute a tab reads. */
+/** Every attribute of its own a tab reads. */
 export const TAB_ATTRIBUTES: readonly string[] = [...TAB_TEXT_ATTRIBUTES, ...TAB_FLAG_ATTRIBUTES];
+/** The attributes whose change lays the strip out again: a tab's own, and the native
+ * `hidden`, which takes the tab out of the strip, so its tab stop and gap go to the tabs
+ * still drawn. */
+export const TAB_OBSERVED_ATTRIBUTES: readonly string[] = [...TAB_ATTRIBUTES, "hidden"];
 
 /** The event the strip sends for a click, Enter or Space on a tab. */
 export const SELECT_EVENT = "moxi-tab-select";

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  CLOSE_EVENT, MOVE_KEYS, SELECT_EVENT, TAB_ATTRIBUTES, TAB_FLAG_ATTRIBUTES, TAB_TEXT_ATTRIBUTES,
+  CLOSE_EVENT, MOVE_KEYS, SELECT_EVENT, TAB_ATTRIBUTES, TAB_FLAG_ATTRIBUTES, TAB_OBSERVED_ATTRIBUTES,
+  TAB_TEXT_ATTRIBUTES,
   afterClose, closeName, gapBefore, isCloseKey, isSelectKey, moveTo, scrollToShow, stopIndex,
 } from "../src/tabs-model.ts";
 
@@ -12,6 +13,8 @@ test("a tab reads two text attributes and two flags, and the strip sends two eve
   assert.deepEqual([...TAB_TEXT_ATTRIBUTES], ["key", "label"]);
   assert.deepEqual([...TAB_FLAG_ATTRIBUTES], ["selected", "closable"]);
   assert.deepEqual(TAB_ATTRIBUTES, [...TAB_TEXT_ATTRIBUTES, ...TAB_FLAG_ATTRIBUTES]);
+  // The native hidden lays the strip out again too, as it takes a tab out of it.
+  assert.deepEqual(TAB_OBSERVED_ATTRIBUTES, [...TAB_ATTRIBUTES, "hidden"]);
   assert.equal(SELECT_EVENT, "moxi-tab-select");
   assert.equal(CLOSE_EVENT, "moxi-tab-close");
   assert.deepEqual([...MOVE_KEYS], ["ArrowLeft", "ArrowRight", "Home", "End"]);
