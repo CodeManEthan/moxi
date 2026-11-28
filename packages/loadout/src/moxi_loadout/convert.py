@@ -104,8 +104,8 @@ def codex_overlay(data: bytes, extra: Mapping) -> str:
 
     from moxi.files import atomic_write, edit_toml
 
-    with tempfile.TemporaryDirectory(prefix="moxi-loadout-") as folder:
-        path = Path(folder) / "agent.toml"
+    with tempfile.TemporaryDirectory(prefix="moxi-loadout-") as scratch_dir:
+        path = Path(scratch_dir) / "agent.toml"
         atomic_write(path, data)
         try:
             with edit_toml(path) as doc:

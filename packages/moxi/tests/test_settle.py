@@ -1203,6 +1203,12 @@ default = false
 doc = "Guard force pushes."
 read = "use"
 
+[guard.ask]
+type = "bool"
+default = false
+doc = "Guard questions."
+read = "use"
+
 [guards]
 type = "table"
 items = "bool"
@@ -1408,6 +1414,21 @@ def test_a_suggested_yes_answered_n_is_off_with_its_line(w, capsys, monkeypatch)
     assert ("demo: Guard pushes to main is off; turn it on with: moxi config set demo "
             "guard.push true") in out
     assert set(recorded_questions()["demo"]) == {"guard.push"}
+
+
+def test_with_one_of_three_suggested_yes_enter_at_each_turns_on_only_that_one(
+        w, capsys, monkeypatch):
+    """A module shipping three guards and suggesting only the first, as turns does."""
+    qmodule(w, {"guard.push": "Guard pushes to main", "guard.force": "Guard force pushes",
+                "guard.ask": "Guard questions"}, QUESTIONS_YES="('guard.push',)")
+    asked = at_terminal(monkeypatch, "", "", "")
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert asked == ["demo: Guard pushes to main? [Y/n] ", "demo: Guard force pushes? [y/N] ",
+                     "demo: Guard questions? [y/N] "]
+    assert value("guard.push") == (True, "file")
+    assert value("guard.force") == (False, "file") and value("guard.ask") == (False, "file")
+    assert set(recorded_questions()["demo"]) == {"guard.push", "guard.force", "guard.ask"}
 
 
 def test_a_recorded_key_is_not_asked_with_a_suggested_yes(w, capsys, monkeypatch):

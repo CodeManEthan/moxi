@@ -602,31 +602,12 @@ def test_the_announcement_passes_the_core_check():
     found = modules.load("turns")
     assert found.state == modules.PRESENT, found
     assert dict(found.questions) == module.QUESTIONS
+    # The installer asks them in this order, suggesting yes only for the removal guard:
+    # Enter at each turns the removal guard on and leaves the other two off (the core's
+    # own tests hold the asking).
+    assert list(found.questions) == ["guards.removal", "guards.no_nested_agents",
+                                     "guards.question_mode"]
     assert found.questions_yes == ("guards.removal",)
-
-
-def test_install_suggests_only_the_removal_guard_on(turns_env, monkeypatch):
-    from moxi import _settle, modules
-
-    asked = []
-
-    def ask(question, *, suggest_yes=False):
-        asked.append(question)
-        return suggest_yes
-
-    monkeypatch.setattr(_settle, "keyboard", lambda: True)
-    monkeypatch.setattr(_settle, "_ask", ask)
-    found = modules.load("turns")
-    assert _settle._ask_questions(types.SimpleNamespace(module="turns", found=found))
-    q = module.QUESTIONS
-    assert asked == [f"turns: {q['guards.removal']}? [Y/n] ",
-                     f"turns: {q['guards.no_nested_agents']}? [y/N] ",
-                     f"turns: {q['guards.question_mode']}? [y/N] "]
-    # Pressing Enter at each turns the removal guard on and leaves the other two off.
-    on = config.load()
-    assert on["guards.removal"] is True
-    assert on["guards.no_nested_agents"] is False
-    assert on["guards.question_mode"] is False
 
 
 def test_a_shipped_switch_turns_its_guard_on_and_nothing_else_does(turns_env):
