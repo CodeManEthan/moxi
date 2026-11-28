@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The renames step looks for a row's leftovers only where a use could reach what it
+  renamed: its own package and the files that import its module, directly, by a dotted
+  import or through a package `__init__` that re-exports from it. In reach, a keyword is
+  a leftover only on a call by the row's function name, a builtin call the file never
+  binds is the builtin, and a row whose scope is gone reports nothing.
 - `moxi-dev check`, with or without `--base`, runs only the packages the change
   touches. A path under `packages/<p>/` touches `p` (one under `packages/moxi-dev/`
   touches `moxi-dev` alone), and a root path the packages whose tests read it: the root
@@ -37,7 +42,7 @@
   the run it names, so a run started in an agent's session answers as one in CI. A child
   whose environment a test builds from nothing lacks it and answers as outside a test.
 - `moxi-dev check` (any form but `--only`) runs its steps in a memory-capped
-  `systemd-run --user --scope` of its own: MemoryHigh 2496 MiB plus 512 MiB per worker,
+  `systemd-run --user --scope` of its own: MemoryHigh 4928 MiB plus 384 MiB per worker,
   MemoryMax 1536 MiB above it, no swap (`MOXI_TEST_MEMORY_HIGH_MIB` and
   `MOXI_TEST_MEMORY_MAX_MIB` replace them; `none` runs uncapped). A check that holds its
   unreclaimable memory at 95 % of MemoryHigh for 5 s at MemoryHigh is ended with exit 1

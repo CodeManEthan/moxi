@@ -58,6 +58,8 @@ class FakeRunner:
         self.live_answer: dict | None = None
         #: Every `guards` line's table, in order; the hello's table is in `first`.
         self.tables: queue.Queue = queue.Queue()
+        #: Every `guards` line whole, in order.
+        self.guards_lines: queue.Queue = queue.Queue()
         self._seq = itertools.count(1)
         self._first = threading.Event()
         self.parked = threading.Event()
@@ -79,6 +81,7 @@ class FakeRunner:
                 continue
             if line.get("op") == leg.LINE_GUARDS:
                 self.tables.put(line["table"])
+                self.guards_lines.put(line)
                 continue
             if line.get("op") == leg.LINE_AGENTS:
                 if self.answer_live:

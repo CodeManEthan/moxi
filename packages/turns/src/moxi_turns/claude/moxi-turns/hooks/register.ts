@@ -18,12 +18,17 @@
 //
 // Endpoint to runner: one JSON object per line on the child's stdout, by `op`:
 //   hello    {op, leg: 5, mod_sock, stop_wait_ms, listen_wait_ms, prompt_wait_ms,
-//            endpoint_version, pid, stop_after_clear, guards, after_tool_wait_ms, floors}
+//            endpoint_version, pid, stop_after_clear, guards, guards_ok, stand_in,
+//            after_tool_wait_ms, floors}
 //            the first line. Before it the runner sends nothing, and it sends nothing to an
 //            endpoint whose leg it does not speak. `stop_after_clear` false: after a clear
 //            the runner stops no shell (each listed one is left, `not-stopped-after-clear`).
 //            `guards` is the guard table (below); `floors` the after-tool rows (below).
-//   guards   {op, table}   the guard table again, at each ready; it replaces the one held
+//            A headless session's endpoint (`--guards-only`) sends only `op`, `leg`,
+//            `mod_sock`, `endpoint_version`, `pid`, `guards`, `guards_ok` and `stand_in`,
+//            and no other line.
+//   guards   {op, table, guards_ok, stand_in}   the guard table again, at each ready; it
+//            replaces the one held
 //   floors   {op, rows}    every after-tool row's floor, at each change; replaces the map
 //   failed   {op, leg, error}   the endpoint could not start: its only line
 //   submit   {op, delivery, kind, text, nonce, note?}
@@ -175,8 +180,11 @@
 // session.start says nobody is at the prompt (`isInteractive` false). The runner decides
 // at its first session.start and keeps that for the module load; until then the session
 // is not headless. A missing or non-boolean `isInteractive` counts as interactive, with one
-// log line naming what it carried. A headless run spawns no endpoint and every hook
-// returns at once.
+// log line naming what it carried. A headless run spawns its endpoint with `--guards-only`
+// after the command, reads the record, and judges tool calls and permission asks by the
+// table as an interactive session does (the guards, below); every other hook returns at
+// once, and it reports nothing but the session line, writes no mod.sock path and takes
+// no ready.
 // A main classic.SessionStart that runs before the decision holds for it, at most 1 s. The
 // hold ends in one step: decided (the decision came first) or ran out (the bound came
 // first, and that step records the SessionStart's source, session id and transcript path
@@ -236,11 +244,13 @@
 // catch makes no trip, since it gets 1 s: it refuses "turns could not check this call"
 // when `next` was not called and a covering entry declared `on_error` deny, else it
 // passes the call on.
-// No table yet: until the endpoint has sent a table (on the hello or a `guards` line) the
-// runner can't ask a guard, so it refuses at once, with no trip, what a guard could have
-// refused:
+// No table yet: until the endpoint has sent a table made from a config that reads (on the
+// hello or a `guards` line; a line with `guards_ok` false brings none, and one with no
+// `guards_ok` counts as true) the runner can't ask a guard, so it refuses at once, with no
+// trip, what a guard could have refused:
 //   - every `AskUserQuestion` call, a subagent's too, with "turns' guards aren't loaded, so
-//     question mode can't check this call; ask in prose", whatever the record says;
+//     question mode can't check this call; ask in prose", whatever the record says, except
+//     in a headless session, where question mode is off;
 //   - a subagent's `Agent` or `Task` call (no-nested-agents), when the record says
 //     `no_nested_agents` or there is no record;
 //   - a `Bash` call whose `command` matches REMOVAL_MATCH, the removal guard's pre-filter,
@@ -248,16 +258,23 @@
 //   - at the ask step, a permission ask in `bypassPermissions` mode, except `ExitPlanMode`
 //     and `EnterPlanMode`, when the record says `ask_step` or there is no record: nobody
 //     is there to answer it.
-// Each refusal's reason says the guard table didn't load and what to do; each is logged,
-// and the catches refuse the same way. Every other call and ask passes with no trip, as
-// with an empty table. A headless session is not refused, and a table that came stays
-// when the endpoint ends.
+// Each refusal's reason says the guard table or the guard didn't load and what to do; each
+// is logged, and the catches refuse the same way. Every other call and ask goes to the
+// table the runner holds, if any, else passes with no trip. In a headless session a call
+// or ask these rules refuse first waits for the endpoint's first line, at most 2 s (none
+// once the endpoint has ended or has no command), and is decided again once it comes. A
+// table that came stays when the endpoint ends; a headless session never holds question
+// mode's entry, even from an endpoint that sends it.
+// The stand-ins: while the runner holds a table made from a config that reads, it refuses
+// by the same rules, with the same reasons, the calls of each fact the line's `stand_in`
+// names (`removal`, `no_nested_agents`, `ask_step`: a guard that is on didn't load), before
+// the table decides.
 // The record (`guards-seen.json`, the endpoint's file; the runner writes nothing): the
 // facts of the last table any endpoint handed over, `removal`, `no_nested_agents` and
 // `ask_step`. Its path is `MOXI_TURNS_GUARDS_SEEN` in the session's environment (a read
 // that throws, or an empty value, counts as unset), else `guards_seen` in
-// `endpoint.json`. It is read once per module load, at the first session.start of a
-// session not known to be headless. Until that read ends, and when the record is missing,
+// `endpoint.json`. It is read once per module load, at the first session.start. Until
+// that read ends, and when the record is missing,
 // unreadable, not JSON or lacks one of the three facts as a boolean, there is no record.
 //
 // The ask step: at `classic.PermissionRequest` the runner matches the `ask` entries
@@ -435,10 +452,20 @@ const REMOVAL_RE = new RegExp(REMOVAL_MATCH, 'i')
 const AGENT_TOOLS = new Set(['Agent', 'Task'])
 /** The asks whose dialogs stay up before a table, in a bypass session too. */
 const PLAN_TOOLS = new Set(['ExitPlanMode', 'EnterPlanMode'])
-/** The refusals before a table, one per guard the runner stands in for. */
-export const NO_TABLE_REMOVAL_DENY = "turns' guard table didn't load, so the removal guard can't check this command; nothing ran. Remove files with literal paths once guards load, or ask the person."
-export const NO_TABLE_NESTED_DENY = "turns' guard table didn't load, so the no-nested-agents guard can't check this call; nothing ran. Finish what you can, then report to your parent agent what else needs doing."
-export const NO_TABLE_ASK_DENY = "turns' guard table didn't load, so no guard can check this permission prompt, and in a bypass session nobody is there to answer it; it was refused. Try again once guards load, or do it another way."
+/** The refusals of the three guards' stand-ins, before a table and while a line's
+ *  `stand_in` names their fact: copies of the Python `guards.seen.STAND_IN_REASONS`,
+ *  which a Python test holds equal. */
+export const NO_TABLE_REMOVAL_DENY = "turns' guard table, or its removal guard, didn't load, so the removal guard can't check this command; nothing ran. Remove files with literal paths once guards load, or ask the person."
+export const NO_TABLE_NESTED_DENY = "turns' guard table, or its no-nested-agents guard, didn't load, so the no-nested-agents guard can't check this call; nothing ran. Finish what you can, then report to your parent agent what else needs doing."
+export const NO_TABLE_ASK_DENY = "turns' guard table, or a guard that checks permission prompts, didn't load, so no guard can check this permission prompt, and in a bypass session nobody is there to answer it; it was refused. Try again once guards load, or do it another way."
+/** The argument a headless session's endpoint is spawned with, after its command. */
+export const GUARDS_ONLY = '--guards-only'
+/** Question mode's table id: a headless session drops it from any table that holds it. */
+const QUESTION_MODE_ID = 'turns.question-mode'
+/** Every fact on: what stands in for a record that is missing or can't be used. */
+const ALL_ON: LastTable = { removal: true, noNestedAgents: true, askStep: true }
+/** No fact on: the stand-ins before any line names one. */
+const NONE_ON: LastTable = { removal: false, noNestedAgents: false, askStep: false }
 /** The keys of a `tool.call` envelope that are no argument of the tool. */
 const NOT_INPUT = new Set(['tool', 'tool_use_id', 'agentId', 'requestMeta', 'consent'])
 const SHELL_STOP_MS = 10_000
@@ -557,6 +584,11 @@ let ownCommands = 0
 let guards: Guard[] = []
 /** Set once the endpoint has sent a table, empty or not. */
 let tableSeen = false
+/** Whether turns' config read when the last table was made (its line's `guards_ok`). A
+ *  table made while it didn't counts as no table for the three guards' refusals. */
+let guardsOk = true
+/** The facts whose stand-ins the last table's line named (`stand_in`). */
+let standIn: LastTable = NONE_ON
 /** The prompts waiting for a main turn, in the order seen. */
 let waiting: Seen[] = []
 /** The prompts of the main turn now running (or of the last one, until the next starts). */
@@ -1278,16 +1310,18 @@ async function onLine($: Dollar, line: string): Promise<void> {
     if (typeof kept?.transcript_path === 'string' && kept.transcript_path !== '') fields.transcript_path = kept.transcript_path
     queue.unshift({ kind: 'session', fields, seq: 0, landed, land })
     hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS) }
-    if (m.guards !== undefined) takeTable($, m.guards)
+    if (m.guards !== undefined) takeTable($, m.guards, m)
     if (m.floors !== undefined) takeFloors($, m.floors)
     helloSeen()
     void pump($)
-    void writeSock($).catch(err => log($, `the mod.sock path was not written: ${String(err)}`))
+    // The gate needs the path only for the runner's own prompts, which a headless session
+    // never submits.
+    if (headless !== true) void writeSock($).catch(err => log($, `the mod.sock path was not written: ${String(err)}`))
     return
   }
   if (hello === undefined) return
   if (op === 'guards') {
-    takeTable($, m.table)
+    takeTable($, m.table, m)
     return
   }
   if (op === 'floors') {
@@ -1436,11 +1470,13 @@ async function readLastTable($: Dollar): Promise<LastTable | null> {
 async function spawn($: Dollar): Promise<void> {
   if (spawned) return
   spawned = true
-  const argv = await readArgv($)
-  if (argv === undefined) {
+  const command = await readArgv($)
+  if (command === undefined) {
     endpointEnded($, 'no endpoint command')
     return
   }
+  // A headless session's endpoint serves the guards alone.
+  const argv = headless === true ? [...command, GUARDS_ONLY] : command
   void (async () => {
     let buf = ''
     try {
@@ -1479,7 +1515,7 @@ function takeDecision($: Dollar, isInteractive: unknown): ReadyFacts | null {
     const carried = isInteractive === undefined ? 'nothing' : JSON.stringify(isInteractive)
     log($, `session.start carried no boolean isInteractive (${carried}); the session counts as interactive`)
   }
-  if (headless) log($, 'session.start says the session is not interactive: no endpoint, and every hook passes')
+  if (headless) log($, 'session.start says the session is not interactive: a guards-only endpoint, and every hook but the guards passes')
   return took
 }
 
@@ -1646,7 +1682,10 @@ export function parseTable(v: unknown): Guard[] | null {
   return out
 }
 
-function takeTable($: Dollar, v: unknown): void {
+/** Take a table and what its line `m` says of it: `guards_ok` (missing: true) and
+ *  `stand_in` (missing: none). In a headless session question mode's entry, which an older
+ *  endpoint may send, is dropped: nobody is at the keyboard. */
+function takeTable($: Dollar, v: unknown, m: Json): void {
   const table = parseTable(v)
   if (table === null) {
     log($, 'the endpoint sent a guard table that is not a list; the last one stays')
@@ -1654,35 +1693,90 @@ function takeTable($: Dollar, v: unknown): void {
   }
   if (Array.isArray(v) && table.length !== v.length) log($, `${v.length - table.length} guard entries were not entries and are left out`)
   for (const g of table) if (g.bad !== null) log($, `guard ${g.id}: ${g.bad}`)
-  guards = table
+  guards = headless === true ? table.filter(g => g.id !== QUESTION_MODE_ID) : table
   tableSeen = true
+  guardsOk = m.guards_ok !== false
+  standIn = parseStandIn(m.stand_in)
+  if (!guardsOk) log($, "the endpoint's table was made while turns' config didn't read; the three guards refuse by the record until a table made from a config that reads comes")
+  const named = standInNames(standIn)
+  if (named.length > 0) log($, `the endpoint names stand-ins for ${named.join(', ')}: a guard that is on didn't load`)
 }
 
-/** Is this call refused because no guard table has come? Only an `AskUserQuestion` call,
- *  before the endpoint's first table, in a session not known to be headless: question mode
- *  may be on, and nothing can check the call. */
+/** A line's `stand_in` as the facts it names; anything but a list names none. */
+export function parseStandIn(v: unknown): LastTable {
+  const names = Array.isArray(v) ? v : []
+  return { removal: names.includes('removal'), noNestedAgents: names.includes('no_nested_agents'), askStep: names.includes('ask_step') }
+}
+
+const standInNames = (f: LastTable): string[] => [
+  ...(f.removal ? ['removal'] : []), ...(f.noNestedAgents ? ['no_nested_agents'] : []), ...(f.askStep ? ['ask_step'] : []),
+]
+
+/** Whether the runner holds a table made from a config that reads. */
+const tableGood = (): boolean => tableSeen && guardsOk
+
+/** Is this call refused because no table made from a config that reads has come? Only an
+ *  `AskUserQuestion` call, before such a table, in a session not known to be headless:
+ *  question mode may be on, and nothing can check the call. */
 export function noTableRefuses(tool: unknown, seen: boolean, headlessNow: boolean | undefined): boolean {
   return !seen && headlessNow !== true && tool === QUESTION_TOOL
 }
 
-/** The refusal of a tool call before the endpoint's first table, or null: question mode's
- *  (`noTableRefuses`), then no-nested-agents' and the removal guard's, each when `last`
- *  says that guard was on or there is no record (`last` null). */
+/** The refusal of a tool call before a table made from a config that reads (`seen`
+ *  false), or null: question mode's (`noTableRefuses`, never in a headless session), then
+ *  no-nested-agents' and the removal guard's, each when `last` says that guard was on or
+ *  there is no record (`last` null). */
 export function noTableDeny(tool: unknown, agentId: unknown, input: Json, seen: boolean, headlessNow: boolean | undefined, last: LastTable | null): string | null {
-  if (seen || headlessNow === true) return null
-  if (tool === QUESTION_TOOL) return NO_TABLE_DENY
-  if (typeof tool === 'string' && AGENT_TOOLS.has(tool) && !isMain(agentId) && (last === null || last.noNestedAgents)) return NO_TABLE_NESTED_DENY
-  if (tool === 'Bash' && typeof input.command === 'string' && REMOVAL_RE.test(input.command) && (last === null || last.removal)) return NO_TABLE_REMOVAL_DENY
+  if (seen) return null
+  if (noTableRefuses(tool, seen, headlessNow)) return NO_TABLE_DENY
+  return coverDeny(tool, agentId, input, last ?? ALL_ON)
+}
+
+/** The cover rules of removal and no-nested-agents, for the facts `facts` holds: a
+ *  subagent's `Agent` or `Task` call, and a `Bash` call whose `command` matches
+ *  REMOVAL_MATCH. The refusal, or null. */
+export function coverDeny(tool: unknown, agentId: unknown, input: Json, facts: LastTable): string | null {
+  if (typeof tool === 'string' && AGENT_TOOLS.has(tool) && !isMain(agentId) && facts.noNestedAgents) return NO_TABLE_NESTED_DENY
+  if (tool === 'Bash' && typeof input.command === 'string' && REMOVAL_RE.test(input.command) && facts.removal) return NO_TABLE_REMOVAL_DENY
   return null
 }
 
-/** The refusal of a permission ask before the endpoint's first table, or null: an ask in
- *  `bypassPermissions` mode other than the plan tools', when `last` says an ask-step guard
- *  was on or there is no record. */
+/** The refusal of a permission ask before a table made from a config that reads, or
+ *  null: the ask-step cover rule (`coverAskDeny`) when `last` says an ask-step guard was
+ *  on or there is no record. */
 export function noTableAskDeny(e: Json, seen: boolean, headlessNow: boolean | undefined, last: LastTable | null): string | null {
-  if (seen || headlessNow === true) return null
+  if (seen) return null
+  return coverAskDeny(e, last ?? ALL_ON)
+}
+
+/** The ask step's cover rule: an ask in `bypassPermissions` mode other than the plan
+ *  tools', when `facts` holds `askStep`. The refusal, or null. */
+export function coverAskDeny(e: Json, facts: LastTable): string | null {
   if (e.permission_mode !== 'bypassPermissions' || PLAN_TOOLS.has(String(e.tool_name))) return null
-  return last === null || last.askStep ? NO_TABLE_ASK_DENY : null
+  return facts.askStep ? NO_TABLE_ASK_DENY : null
+}
+
+/** What refuses a call before its table decides, now: the pre-table rule while no table
+ *  made from a config that reads is held, else the stand-ins the last line named. */
+function earlyDenyNow(tool: unknown, agentId: unknown, input: Json): string | null {
+  if (!tableGood()) return noTableDeny(tool, agentId, input, false, headless, lastTable)
+  return coverDeny(tool, agentId, input, standIn)
+}
+
+function earlyAskDenyNow(e: Json): string | null {
+  if (!tableGood()) return noTableAskDeny(e, false, headless, lastTable)
+  return coverAskDeny(e, standIn)
+}
+
+/** `early` again once the endpoint's first line has come, when the pre-table rule refused
+ *  in a headless session: such a run's first call often comes at once, so it waits for
+ *  that line at most HELLO_WAIT_MS. No wait once the endpoint has ended, or has sent its
+ *  first line. */
+async function afterHello<T>($: Dollar, early: () => T | null): Promise<T | null> {
+  const d = early()
+  if (d === null || headless !== true || hello !== undefined || ended) return d
+  await Promise.race([helloP, after($, HELLO_WAIT_MS)])
+  return early()
 }
 
 /** What the table says of one call. */
@@ -1960,16 +2054,14 @@ export const register: Register = on => {
     try {
       const first = headless === undefined
       const took = first ? takeDecision($, (e as Json).isInteractive) : null
-      if (headless !== true) {
-        // Read once, beside the endpoint's spawn; a call before it ends counts as no record.
-        const reading = first ? readLastTable($).then(t => { lastTable = t }) : undefined
-        // Spawned before `next`, so the endpoint's start overlaps the session's.
-        await spawn($)
-        await reading
-        // Claude Code awaits the first session.start before the first prompt, so the late
-        // ready lands before turn one.
-        if (took !== null) await lateReady($, took)
-      }
+      // Read once, beside the endpoint's spawn; a call before it ends counts as no record.
+      const reading = first ? readLastTable($).then(t => { lastTable = t }) : undefined
+      // Spawned before `next`, so the endpoint's start overlaps the session's.
+      await spawn($)
+      await reading
+      // Claude Code awaits the first session.start before the first prompt, so the late
+      // ready lands before turn one. A headless session makes no ready.
+      if (took !== null && headless !== true) await lateReady($, took)
       return behind(hook, performance.now(), await next(e))
     } finally {
       timeHook($, 'session.start', hook)
@@ -2142,12 +2234,12 @@ export const register: Register = on => {
       tasksMarked = true
     }
     try {
-      const early = own ? null : noTableDeny(e.tool, e.agentId, inputOf(e as Json), tableSeen, headless, lastTable)
+      const early = own ? null : await afterHello($, () => earlyDenyNow(e.tool, e.agentId, inputOf(e as Json)))
       if (early !== null) {
-        log($, `refused ${e.tool}: no guard table has come from the endpoint`)
+        log($, `refused ${e.tool}: ${tableGood() ? 'a stand-in applies' : 'no guard table has come from the endpoint'}`)
         return { deny: early }
       }
-      const d = own || headless === true || guards.length === 0 ? null : decide(guards, e.tool, e.agentId, inputOf(e as Json))
+      const d = own || guards.length === 0 ? null : decide(guards, e.tool, e.agentId, inputOf(e as Json))
       let lines: string[] = []
       if (d !== null && (d.covering.length > 0 || d.broken.length > 0)) {
         const verdict = await judge($, hook, e as Json, d)
@@ -2155,7 +2247,9 @@ export const register: Register = on => {
         lines = verdict.lines
       }
       const r = behind(hook, performance.now(), await next(e))
-      if (own || headless === true) return r
+      if (own) return r
+      // A headless session asks no after-tool row; the guards' lines still go.
+      if (headless === true) return withLines(r, lines)
       return withLines(r, [...lines, ...(forks ? [] : await afterTool($, hook, e as Json, r))])
     } finally {
       if (!own) {
@@ -2168,7 +2262,7 @@ export const register: Register = on => {
     // A grace of 1 s: decide at once, with no trip.
     if (next.called) return next(e)
     const own = ownCall(next.origin.plugin, e.agentId, e.tool, (e as Json).task_id, stopping)
-    const early = own ? null : noTableDeny(e.tool, e.agentId, inputOf(e as Json), tableSeen, headless, lastTable)
+    const early = own ? null : earlyDenyNow(e.tool, e.agentId, inputOf(e as Json))
     if (early !== null) return { deny: early }
     if (!own && catchRefuses(guards, e as Json)) return { deny: CANNOT_CHECK }
     if (!own) tasksMarked = true
@@ -2181,12 +2275,12 @@ export const register: Register = on => {
     const hook = watch()
     try {
       const ev = e as unknown as Json
-      const early = noTableAskDeny(ev, tableSeen, headless, lastTable)
+      const early = await afterHello($, () => earlyAskDenyNow(ev))
       if (early !== null) {
-        log($, `refused the ${String(ev.tool_name)} ask: no guard table has come from the endpoint`)
+        log($, `refused the ${String(ev.tool_name)} ask: ${tableGood() ? 'a stand-in applies' : 'no guard table has come from the endpoint'}`)
         return { decision: { behavior: 'deny', message: early } }
       }
-      const d = headless === true || guards.length === 0 ? null : decide(guards, String(ev.tool_name), ev.agent_id, askInput(ev), 'ask')
+      const d = guards.length === 0 ? null : decide(guards, String(ev.tool_name), ev.agent_id, askInput(ev), 'ask')
       if (d === null || (d.covering.length === 0 && d.broken.length === 0)) return behind(hook, performance.now(), await next(e))
       const message = await judgeAsk($, hook, ev, d)
       if (message !== null) return { decision: { behavior: 'deny', message } }
@@ -2197,7 +2291,7 @@ export const register: Register = on => {
   }).catch(($, e, next) => {
     // A grace of 1 s: decide at once, with no trip.
     if (next.called) return next(e)
-    const early = noTableAskDeny(e as unknown as Json, tableSeen, headless, lastTable)
+    const early = earlyAskDenyNow(e as unknown as Json)
     if (early !== null) return { decision: { behavior: 'deny', message: early } }
     if (catchRefusesAsk(guards, e as unknown as Json)) return { decision: { behavior: 'deny', message: CANNOT_CHECK } }
     return next(e)
