@@ -33,6 +33,20 @@
 - `moxi config set` and the launch defaults writer no longer crash on a valid
   `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
   written under `[defaults]`, and the file keeps its order and comments.
+- Home's box has two preset triggers in place of the one `Preset` menu: `Project preset`
+  opens a palette of the project presets, sorted by project and then by name, and `Seat
+  preset` a palette of the seats, each running seat marked with an `Open`. A palette
+  finds as you type, moves with the arrow keys, picks with Enter and launches a row with
+  Shift+Enter or its `Launch`; a preset with an error reads `needs a fix`, and the presets
+  file's problems show at its foot. A picked seat gets a line under the box saying whether
+  and where it runs. On a phone a palette fills the screen.
+- A preset applies only when picked: picking a project on Home's line, or opening Home on
+  one, no longer applies that project's preset. The Projects page's `Launch` line now
+  names the project's presets by name (`presets atlas-api, atlas-api-review`) and no
+  longer reads `/api/catalog`.
+- `/api/running` gives each entry `seat`, the name of the seat preset the launch was made
+  from, or null.
+
 - A relaunch goes past a subagent turns judged stale, with no flag: such an entry is
   listed `idle` with its last write, and holds nothing. The run records each one it went
   past as a `passed-stale` event (`id`, `description`, `last_write_at`, `why`), at a

@@ -1058,7 +1058,7 @@ export function listView(state: ListState, { launcher = false, zone = LOCAL, run
 
 // -- the find field and the filter line -----------------------------------------------------
 
-export const FIND_PLACEHOLDER = "Find a session by its id or folder";
+export const FIND_PLACEHOLDER = "Find a session by its name, id or folder";
 export const FIND_LABEL = "Find a session";
 export const CLEAR = "Clear";
 export const RANGE_FROM = "From";

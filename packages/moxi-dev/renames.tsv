@@ -7611,6 +7611,43 @@ comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"ident
 comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": shim.session_id})	keep	_client	_client
 comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P})	keep	_client	_client
 comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": later})	keep	_client	_client
+sessions	packages/sessions/src/moxi_sessions/catalog.py	read. A list's `find` asks it for the name of every Claude Code session its id and	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/lists.py	names that folder) and `find` (the session's id starts with the text, or the last	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/lists.py	yet, once for the catalog's life. For its names, `find` also asks the catalog for the	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/lists.py	"""Whether `find`'s text, `needle`, finds the entry: its id starts with it, or the last	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/lists.py	name = cat.facts(entry).name	keep	draft	draft
+sessions	packages/sessions/src/moxi_sessions/lists.py	name = cat.facts(entry).name	keep	stale	stale
+sessions	packages/sessions/src/moxi_sessions/lists.py	name = cat.facts(entry).name	keep	turn_open	turn_open
+sessions	packages/sessions/src/moxi_sessions/lists.py	if f.find is not None and not _found(cat, entry, where, f.find):	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	but for the slashes at its end); `find`, text of 2 characters or more that a session's	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	it. `/api/folders` takes them all but `folder`. `folder`, `find` and `/api/folders` read	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	it. `/api/folders` takes them all but `folder`. `folder`, `find` and `/api/folders` read	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/page.py	`/api/projects`, and no other request. `find` also reads the last turn of each Claude	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/read.py	first = raw.find(b'"promptId"')	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/read.py	if raw.find(b'"promptId"', first + 10) < 0:	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/read.py	request, records, _ = mapped(raw, offset, prompt, unterminated=unterminated)	keep	unterminated	unterminated
+sessions	packages/sessions/src/moxi_sessions/read.py	name = typed_title(mapped(raw, offset, prompt, unterminated=unterminated)[1])	keep	unterminated	unterminated
+sessions	packages/sessions/tests/test_lists.py	found = group(find("export"), FOUND)	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert ids(group(find("LING EX"), FOUND)["rows"]) == [sid(1)]	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert ids(group(find("kestrel"), FOUND)["rows"]) == [sid(2)]	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("thing")["total"] == 0          # what was typed at the prompt is not a name	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert ids(group(find("renamed"), FOUND)["rows"]) == [sid(1)]	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("given at")["total"] == 0       # the row's name is the later one	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("made up")["total"] == 0        # a title the harness made up is no name	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("named nowhere")["total"] == 0	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("opencode title")["total"] == 0  # whose hand wrote it is not known	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert list_work_dirs(cat, find="builder-3 pass")["folders"] == [	keep	folders	folders
+sessions	packages/sessions/tests/test_lists.py	{"folder": "/work/proj-1", "count": 1, "changed": NOW - 3 * HOUR}]	keep	changed	changed
+sessions	packages/sessions/tests/test_lists.py	{"folder": "/work/proj-1", "count": 1, "changed": NOW - 3 * HOUR}]	keep	folder	folder
+sessions	packages/sessions/tests/test_names.py	go_on.set()	keep	set	set
+sessions	packages/sessions/tests/test_names.py	names.append(cat.facts(entry).name)	keep	draft	draft
+sessions	packages/sessions/tests/test_names.py	names.append(cat.facts(entry).name)	keep	stale	stale
+sessions	packages/sessions/tests/test_names.py	names.append(cat.facts(entry).name)	keep	turn_open	turn_open
+sessions	packages/sessions/tests/test_names.py	reading.set()	keep	set	set
+sessions	packages/sessions/tests/test_names.py	waiting.set()	keep	set	set
+sessions	packages/sessions/tests/test_page_list.py	assert read("/api/folders", "find=" + quote("the tests"))["folders"] == [	keep	folders	folders
+sessions	packages/sessions/tests/test_page_list.py	{"folder": "/work/proj-a", "count": 1, "changed": rows(by_name)[sid(1)]["changed"]}]	keep	changed	changed
+sessions	packages/sessions/tests/test_page_list.py	{"folder": "/work/proj-a", "count": 1, "changed": rows(by_name)[sid(1)]["changed"]}]	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	for one in value.get("closed", ()):	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	"record", "name", "events"]	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/by_name.py	return {"round": name, "stage": stage if stage is not None else event.get("stage"),	keep	round	round
