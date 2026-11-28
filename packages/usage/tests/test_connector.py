@@ -327,6 +327,27 @@ def test_an_unknown_window_has_no_window_name():
     assert other["window"] == "60m"
 
 
+@pytest.mark.parametrize("used, reset, state, why, said", [
+    (float("nan"), NOW + 3600, "unavailable", "no-percent",
+     "5-hour has no percent in its reading; it resets at 17:20."),
+    (40.0, (NOW + 3600) * 1000, "reset", "reset-no-time",
+     "5-hour has reset; its newest reading gives no new reset time yet."),
+    (float("inf"), float("nan"), "unavailable", "no-percent",
+     "5-hour has no percent in its reading."),
+], ids=["nan-percent", "reset-in-ms", "neither"])
+def test_a_fresh_row_whose_values_dont_format_takes_the_state_they_give(
+        env, monkeypatch, used, reset, state, why, said):
+    row = limits.Row(harness="codex", limit_id="codex", window_minutes=300, label="5h",
+                     state="fresh", used_percent=used, resets_at=reset,
+                     observed_at=NOW - 30)
+    monkeypatch.setattr(limits, "limits", lambda **_kw: SimpleNamespace(rows=[row]))
+    out = answer.limit_row(row, NOW)
+    assert (out["state"], out["why"], out["used_percent"]) == (state, why, None)
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    assert f"Codex, read just now: {said}" in found.text
+
+
 # --- today's part ---------------------------------------------------------------------
 
 def test_todays_cost_is_the_local_days_sum_with_its_bounds(env):
@@ -1322,6 +1343,38 @@ def test_a_sessions_read_that_raises_gives_read_failed(env, monkeypatch, caplog)
     assert "sessions could not be read" in caplog.text
     assert "/home/you" not in found.text
     assert found.text.splitlines()[-1].startswith("Today's dearest sessions couldn't be read")
+
+
+class SetUnavailable(Exception):
+    """A stand-in for secrets' own: a chat set stopped running mid-call."""
+
+
+def test_a_session_row_that_raises_gives_read_failed_and_the_rest_goes_out(env, caplog):
+    example_readings()
+    example_index()
+
+    def redact(text, **_kw):
+        raise SetUnavailable("/home/you/.config broke")
+
+    found = answer.build(env, now=NOW, tz=PLUS_2, redaction=lambda: redact)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    value = found.structured
+    assert (value["sessions"], value["sessions_off"]) == (None, "read-failed")
+    assert len(value["limits"]) == 4 and value["today"]["cost_usd"] == 23.41
+    assert "sessions could not be built" in caplog.text
+    assert "/home/you" not in found.text + json.dumps(value)
+    assert found.text.splitlines()[-1].startswith("Today's dearest sessions couldn't be read")
+
+
+def test_a_path_cut_that_raises_gives_read_failed(env, monkeypatch, caplog):
+    one_session("s1", 900, title="Read /home/you/notes.md")
+
+    def broken(text, env=None):
+        raise ImportError("cut_local")
+
+    monkeypatch.setattr(sessions, "cut_local", broken)
+    assert answer.sessions_part(env, "2026-05-12", tz=PLUS_2) == (None, "read-failed")
+    assert "sessions could not be built" in caplog.text
 
 
 def test_with_no_readable_index_the_sessions_are_off_and_unsaid(env):

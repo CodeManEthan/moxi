@@ -71,7 +71,8 @@ from .. import index as index_mod
 from .. import limits as limits_mod
 from .. import reports, store
 from .. import settings as settings_mod
-from ..windows import CLAUDE, CODEX, FIVE_HOUR, FRESH, LABELS, MAIN_LIMIT, RESET, SEVEN_DAY
+from ..windows import (CLAUDE, CODEX, FIVE_HOUR, FRESH, LABELS, MAIN_LIMIT, RESET,
+                       SEVEN_DAY, row_state)
 
 log = logging.getLogger("moxi.usage.connector")
 
@@ -287,13 +288,14 @@ def limits_part(env: Mapping[str, str] | None, now: float
     return [limit_row(row, now) for row in found.rows if row.harness in HARNESSES], None
 
 
-def why(row: limits_mod.Row) -> str | None:
+def why(row: limits_mod.Row, *, state: str | None = None) -> str | None:
     """Why a row is not fresh, from its data: `reset` with a reset time, `reset-no-time`
     without one, `no-turns` for Claude with turns absent, `no-reading` with no reading,
-    else `no-percent`."""
-    if row.state == FRESH:
+    else `no-percent`. `state` is the row's state as it goes out, its own when None."""
+    state = row.state if state is None else state
+    if state == FRESH:
         return None
-    if row.state == RESET:
+    if state == RESET:
         return WHY_RESET if utc(row.resets_at) is not None else WHY_RESET_NO_TIME
     if row.reason == limits_mod.NO_TURNS:
         return WHY_NO_TURNS
@@ -305,12 +307,21 @@ def why(row: limits_mod.Row) -> str | None:
 def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
     """One window as it goes out: `used_percent` only on a fresh row, `resets_at`
     whenever the reading gives one and `resets_in_s` only while it is to come, `full_at`
-    only on a fresh row and before the reset, and the reading's time and age."""
+    only on a fresh row and before the reset, and the reading's time and age.
+
+    A percent that is not a finite number, or a reset time that is not a time, goes out
+    as none, and a fresh row with either is given the state usage's `row_state` gives
+    the values as they go out: `unavailable` without its percent, `reset` without its
+    reset time. So a fresh row always has both."""
     minutes = row.window_minutes
     minutes = (int(minutes) if isinstance(minutes, int) and not isinstance(minutes, bool)
                and minutes > 0 else None)
-    fresh = row.state == FRESH
     resets = number(row.resets_at) if utc(row.resets_at) is not None else None
+    percent = number(row.used_percent)
+    state = row.state
+    if state == FRESH and (percent is None or resets is None):
+        state, _reason = row_state(percent, resets, now)
+    fresh = state == FRESH
     full = number(row.full_at) if fresh and utc(row.full_at) is not None else None
     if full is not None and resets is not None and full >= resets:
         full = None
@@ -321,9 +332,9 @@ def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
         "limit": limit_id(row.limit_id),
         "window": None if minutes is None else LABELS.get(minutes, f"{minutes}m"),
         "window_minutes": minutes,
-        "state": row.state,
-        "why": why(row),
-        "used_percent": number(row.used_percent) if fresh else None,
+        "state": state,
+        "why": why(row, state=state),
+        "used_percent": percent if fresh else None,
         "resets_at": utc(resets),
         "resets_in_s": (whole_s(resets - now) if resets is not None and resets > now
                         else None),
@@ -586,8 +597,10 @@ def sessions_part(env: Mapping[str, str] | None, day: str, *, tz: dt.tzinfo | No
                   ) -> tuple[list[dict[str, Any]] | None, str | None]:
     """`(rows, None)`, today's dearest sessions, at most `SESSIONS_MAX`, dearest first
     (the later last request first between equals), or `(None, code)`: `redaction-off`
-    when `redaction()` raises `RedactionOff`, before anything is read, and `read-failed`
-    for a report that raised, which is logged. `moxi.config.ConfigError` is raised."""
+    when `redaction()` raises `RedactionOff`, before anything is read, and `read-failed`,
+    logged, for a report that raised or a row that raised while it was built (its
+    redaction or its path cut). The rest of the answer still goes out.
+    `moxi.config.ConfigError` from the report is raised."""
     try:
         redact = redaction()
     except RedactionOff as exc:
@@ -600,12 +613,16 @@ def sessions_part(env: Mapping[str, str] | None, day: str, *, tz: dt.tzinfo | No
     except Exception:  # noqa: BLE001 - logged, and the answer says only the code
         log.warning("refresh_usage: today's sessions could not be read", exc_info=True)
         return None, READ_FAILED
-    ranked = sorted((row for row in found.rows
-                     if isinstance(row.get("session_id"), str)
-                     and SESSION_ID.fullmatch(row["session_id"])),
-                    key=lambda row: (number(row.get("cost")) or 0.0,
-                                     number(row.get("last_ts")) or 0.0), reverse=True)
-    rows = [session_row(row, redact, env) for row in ranked[:SESSIONS_MAX]]
+    try:
+        ranked = sorted((row for row in found.rows
+                         if isinstance(row.get("session_id"), str)
+                         and SESSION_ID.fullmatch(row["session_id"])),
+                        key=lambda row: (number(row.get("cost")) or 0.0,
+                                         number(row.get("last_ts")) or 0.0), reverse=True)
+        rows = [session_row(row, redact, env) for row in ranked[:SESSIONS_MAX]]
+    except Exception:  # noqa: BLE001 - logged, and the answer says only the code
+        log.warning("refresh_usage: today's sessions could not be built", exc_info=True)
+        return None, READ_FAILED
     return [row for row in rows if row is not None], None
 
 
