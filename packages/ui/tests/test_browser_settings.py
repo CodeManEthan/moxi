@@ -13,8 +13,9 @@ modules again; ui's Phone group on a gateway-mode shell, with its phones, Activi
 the pairing code a phone redeems, a stale phone, Phone access read-only, and no Gateway
 section left in the modules view; the small install; each width and theme, with no heading
 and colour only on Save and on a change that can hurt; `<moxi-ui-form>` in submit mode
-with catalog rows; and a module's install choices, first in its pane, answered there, with
-the shell's line counting those left, the launcher's three startup screens among them."""
+with catalog rows; and a module's install choices, first in its pane, answered there (an
+answer that can hurt asked first, as Save asks), with the shell's line counting those left,
+the launcher's three startup screens among them."""
 
 from __future__ import annotations
 
@@ -1595,6 +1596,47 @@ def test_install_choices_open_the_pane_and_an_answer_clears_the_shells_line(
     assert _file(shell)["asks"] == {"guard": True, "watch": True}
     assert set(_recorded(shell)) == {"asks.guard", "asks.watch"}
     assert "last set by ui" in shell.moxi("config", "fixture").stdout
+
+
+@pytest.fixture(scope="module")
+def asked_paged_site(tmp_path_factory):
+    """A site holding the fixture that asks install questions and carries page fields, so
+    its `loud` question sets a key whose turning on can hurt."""
+    return fixture_kit.install(tmp_path_factory.mktemp("asked-paged-site"), fields=True, questions=True)
+
+
+def test_an_answer_that_can_hurt_asks_as_save_does_and_go_back_writes_nothing(
+        ui_shells, ui_contexts, asked_paged_site):
+    shell = ui_shells(site=[asked_paged_site])
+    _answer_all_but_the_fixtures(shell)
+    view = _settings(ui_contexts(shell).pages[0])
+    line = _save_line(view)
+    loud = view.locator("[data-part=install] [data-install=loud]")
+    expect(loud).to_have_attribute("data-unanswered", "")
+    loud.get_by_role("radio", name="On").click()
+    loud.get_by_role("button", name="Confirm").click()
+    # Save's own confirm, word for word, in the Save line's place.
+    expect(line).to_have_attribute("data-state", "confirm")
+    expect(line.locator("[data-line=save]")).to_have_text(
+        "Turn on Loud? From its next read, the page shouts every line. Nothing else in this save can hurt.")
+    expect(line.get_by_role("button")).to_have_text(["Go back", "Turn on and save"])
+    line.get_by_role("button", name="Go back").click()
+    expect(line).to_have_attribute("data-state", "rest")
+    expect(loud).to_have_attribute("data-unanswered", "")
+    assert "loud" not in _file(shell) and _recorded(shell) == {}
+    # Confirmed, it answers.
+    loud.get_by_role("button", name="Confirm").click()
+    line.get_by_role("button", name="Turn on and save").click()
+    expect(loud).to_have_attribute("data-answered", "")
+    expect(loud.locator("[role=switch][data-control=loud]")).to_have_attribute("aria-checked", "true")
+    expect(line).to_have_attribute("data-state", "rest")
+    assert _file(shell)["loud"] is True and set(_recorded(shell)) == {"loud"}
+    # An answer that can't hurt goes at once.
+    guard = view.locator("[data-install='asks.guard']")
+    guard.get_by_role("button", name="Confirm").click()
+    expect(guard).to_have_attribute("data-answered", "")
+    expect(line).to_have_attribute("data-state", "rest")
+    assert set(_recorded(shell)) == {"loud", "asks.guard"}
 
 
 @pytest.mark.skipif(not _installed("launcher", "slots"),

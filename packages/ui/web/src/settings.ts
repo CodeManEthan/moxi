@@ -30,8 +30,10 @@
 // question over the key's own row, changed through Save like any key. An unanswered one is
 // its question, On and Off with the suggested answer selected, and Confirm, which runs
 // `moxi config answer` (`POST /api/settings/answer`) at once and reads the module again;
-// the page writes nothing for a choice until Confirm. After an answer or a save the page
-// sends `REVIEW_EVENT`, so the shell's line counts again.
+// the page writes nothing for a choice until Confirm. An answer that can hurt asks first,
+// in the Save line's place, with the confirm Save shows for the same change, and Go back
+// writes nothing. After an answer or a save the page sends `REVIEW_EVENT`, so the shell's
+// line counts again.
 //
 // Nothing is written until Save. A change is held per module (`save-model.ts`): its row
 // is heavier and says what it was, with Undo; `Reset` holds the default the same way.
@@ -61,10 +63,10 @@ import "./phones.ts";
 import { addressOf, changedView, find, FIND_HELP, FIND_READS, hits, parseAddress } from "./find-model.ts";
 import type { Address, Group } from "./find-model.ts";
 import {
-  allSaved, answerWords, changeLabel, clockOf, confirmOf, heldWords, leaveAsk, numberValue, Pending, same, saved,
+  allSaved, answerConfirmOf, answerWords, changeLabel, clockOf, confirmOf, heldWords, leaveAsk, numberValue, Pending, same, saved,
   shownKey, staysWarned, transportWords,
 } from "./save-model.ts";
-import type { SaveResult } from "./save-model.ts";
+import type { Confirm, SaveResult } from "./save-model.ts";
 import {
   answerFailed, blocksOf, CORE, defaultOf, drawnKeys, INSTALL_HEAD, INSTALL_LINE, installChoices, isInstall, isPhoneKey,
   listEntries, LOCKED, moduleOrder, moreWords, NOTHING_HERE, ownKeys, paneKeys, paneState, PATH_HINT, PHONE_MODULE,
@@ -341,6 +343,8 @@ export class UiSettings extends LitElement {
   #picks = new Map<string, boolean>();
   /** The choice whose answer is being written, as `<module>/<key>`. */
   #answering: string | null = null;
+  /** The install choice whose Confirm waits on the Save line's confirm, while it shows. */
+  #answerAsk: { module: string; key: string; on: boolean } | null = null;
   /** What an answer left beside its choice, by `<module>/<key>`, until its next answer. */
   #answerSaid = new Map<string, string>();
   /** Reads the gateway's state every 30 s while ui's settings are shown. */
@@ -490,6 +494,7 @@ export class UiSettings extends LitElement {
     this.#held.query = "";
     this.#held.showAll.clear();
     this.#confirm = null;
+    this.#answerAsk = null;
     try {
       setAddress("ui", addressOf(address));
       this.#path = location.pathname;
@@ -515,6 +520,7 @@ export class UiSettings extends LitElement {
   #search(text: string): void {
     this.#held.query = text;
     this.#confirm = null;
+    this.#answerAsk = null;
     this.requestUpdate();
   }
 
@@ -562,6 +568,7 @@ export class UiSettings extends LitElement {
   #changed(module: string): void {
     this.#held.said.delete(module);
     if (this.#confirm === module) this.#confirm = null;
+    if (this.#answerAsk?.module === module) this.#answerAsk = null;
     this.#syncHold();
     this.requestUpdate();
   }
@@ -614,10 +621,12 @@ export class UiSettings extends LitElement {
     if (changes.length === 0) return null;
     if (!confirmed && confirmOf(keys, changes) !== null) {
       this.#confirm = module;
+      this.#answerAsk = null;
       this.requestUpdate();
       return null;
     }
     this.#confirm = null;
+    this.#answerAsk = null;
     this.#saving = module;
     this.#held.said.delete(module);
     this.requestUpdate();
@@ -648,13 +657,25 @@ export class UiSettings extends LitElement {
   /** Picks On or Off for an unanswered install choice; nothing is written until Confirm. */
   #pick(at: string, on: boolean): void {
     this.#picks.set(at, on);
+    if (this.#answerAsk !== null && `${this.#answerAsk.module}/${this.#answerAsk.key}` === at) this.#answerAsk = null;
     this.requestUpdate();
   }
 
-  /** Confirm on an unanswered install choice: `moxi config answer` for it, then the module
-   * is read again and the shell told to count again. */
-  async #answer(module: string, key: string, on: boolean): Promise<void> {
+  /** Confirm on an unanswered install choice: when the answer can hurt, the Save line's
+   * confirm first; then `moxi config answer` for it, the module read again and the shell
+   * told to count again. */
+  async #answer(module: string, key: string, on: boolean, confirmed = false): Promise<void> {
     if (this.#answering !== null) return;
+    if (!confirmed && answerConfirmOf(this.#held.sections.get(module)?.keys ?? [], key, on) !== null) {
+      this.#answerAsk = { module, key, on };
+      this.#confirm = null;
+      this.requestUpdate();
+      void this.updateComplete.then(() => {
+        this.renderRoot.querySelector("[data-part=save]")?.scrollIntoView({ block: "nearest" });
+      });
+      return;
+    }
+    this.#answerAsk = null;
     const at = `${module}/${key}`;
     this.#answering = at;
     this.#answerSaid.delete(at);
@@ -700,6 +721,7 @@ export class UiSettings extends LitElement {
 
   #goBack(): void {
     this.#confirm = null;
+    this.#answerAsk = null;
     this.#leaving = null;
     this.requestUpdate();
   }
@@ -713,6 +735,7 @@ export class UiSettings extends LitElement {
   #ask(go: () => void): void {
     this.#leave = go;
     this.#confirm = null;
+    this.#answerAsk = null;
     this.requestUpdate();
     void this.updateComplete.then(() => {
       this.renderRoot.querySelector("[data-part=save]")?.scrollIntoView({ block: "nearest" });
@@ -1317,7 +1340,8 @@ export class UiSettings extends LitElement {
   }
 
   /** The Save line at the pane's foot: what is held, or what the last save answered, with
-   * Discard and Save; the confirm in its place when a change can hurt, and the leave ask
+   * Discard and Save; the confirm in its place when a change or an install choice's answer
+   * can hurt, and the leave ask
    * when the shell asks to move. `named`, a group's line in Find or the changed view, says
    * which module its count is in. */
   #saveLine(section: Section, named = false) {
@@ -1326,16 +1350,16 @@ export class UiSettings extends LitElement {
     const keys = section.keys;
     const pending = this.#held.pending;
     const changes = pending.changes(module, keys);
+    const asked = this.#answerAsk?.module === module ? this.#answerAsk : null;
+    const choice = asked !== null ? keys.find((key) => key.name === asked.key) : undefined;
+    const answerConfirm = asked !== null && choice?.install?.answered === false
+      ? answerConfirmOf(keys, asked.key, asked.on) : null;
+    if (asked !== null && answerConfirm !== null) {
+      return this.#confirmLine(answerConfirm, () => void this.#answer(module, asked.key, asked.on, true));
+    }
     if (this.#confirm === module) {
       const confirm = confirmOf(keys, changes);
-      if (confirm !== null) {
-        return html`<div class="save conf" data-part="save" data-state="confirm">
-          <p class="msg" data-line="save">${confirm.asks.map((ask, i) => html`${i > 0 ? " " : ""}<b class="w"
-            data-line="ask">${ask.ask}</b> ${ask.confirm}`)} ${confirm.rest}</p>
-          <span class="btns"><button type="button" class="link" @click=${() => this.#goBack()}>${confirm.back}</button>
-            <button type="button" class="btn wn" @click=${() => void this.#confirmed(module)}>${confirm.button}</button></span>
-        </div>`;
-      }
+      if (confirm !== null) return this.#confirmLine(confirm, () => void this.#confirmed(module));
     }
     const saving = this.#saving === module;
     const said = this.#held.said.get(module);
@@ -1352,6 +1376,17 @@ export class UiSettings extends LitElement {
           >Discard</button>` : nothing}
         <button type="button" class=${open ? "btn acc" : "btn"} ?disabled=${!open} @click=${() => void this.#save(module)}
           >Save</button></span>
+    </div>`;
+  }
+
+  /** The confirm in the Save line's place: each act's question and sentence, Go back, and
+   * the button that goes on with `go`. */
+  #confirmLine(confirm: Confirm, go: () => void) {
+    return html`<div class="save conf" data-part="save" data-state="confirm">
+      <p class="msg" data-line="save">${confirm.asks.map((ask, i) => html`${i > 0 ? " " : ""}<b class="w"
+        data-line="ask">${ask.ask}</b> ${ask.confirm}`)} ${confirm.rest}</p>
+      <span class="btns"><button type="button" class="link" @click=${() => this.#goBack()}>${confirm.back}</button>
+        <button type="button" class="btn wn" @click=${go}>${confirm.button}</button></span>
     </div>`;
   }
 

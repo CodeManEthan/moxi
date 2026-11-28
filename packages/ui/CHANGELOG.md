@@ -7,7 +7,8 @@
   --json`), under `Install choices`: each with its question; an answered one is the key's
   own row, saved like any key; an unanswered one shows On and Off with the module's
   suggested answer selected and `Confirm`, which runs `moxi config answer --by ui` through
-  the new `POST /api/settings/answer`. Nothing is written for a choice until Confirm. The
+  the new `POST /api/settings/answer`. Nothing is written for a choice until Confirm, and
+  an answer that can hurt asks first with the confirm Save shows for the same change. The
   choices leave the pane's other rows. A key set in the config file by hand counts as
   answered.
 - The shell shows one line under the top line on every page at the desk while any module

@@ -52,7 +52,9 @@ install or because the config file sets it, is the key's own row under its quest
 through Save like any key. One no one has answered shows On and Off with the suggested
 answer selected (on for the module's suggested-yes questions, off for every other), the
 value now and `Not answered yet`, and `Confirm`, which answers it at once with `moxi config
-answer` and reads the module again. Picking On or Off writes nothing.
+answer` and reads the module again. Picking On or Off writes nothing. An answer that is a
+change the key's `hurts` names asks first, in the Save line's place, with the confirm Save
+shows for the same change; `Go back` writes nothing.
 
 While any module has an unanswered choice, the shell shows one line under the top line on
 every page at the desk, `N install choices to review`, linking to the Settings page's first

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  BUSY, NOT_FINISHED, NOTHING_ELSE, Pending, allSaved, answerWords, clockOf, confirmOf, heldWords, hurtsOf, leaveAsk,
+  BUSY, NOT_FINISHED, NOTHING_ELSE, Pending, allSaved, answerConfirmOf, answerWords, clockOf, confirmOf, heldWords, hurtsOf, leaveAsk,
   numberValue, outcomeNote, same, shownKey, staysWarned, transportWords,
 } from "../src/save-model.ts";
 import { clock } from "../src/health-model.ts";
@@ -274,6 +274,18 @@ test("Save turns into a confirm naming each act, then that nothing else can hurt
   assert.deepEqual(confirm.asks.map((a) => a.ask), ["Add B to Carry into a relaunch?", "Remove bob from People?"]);
   assert.equal(confirm.button, "Save anyway");
   assert.equal(confirmOf(UI, []), null);
+});
+
+test("an install choice's answer asks the confirm Save asks for the same change", () => {
+  const p = new Pending();
+  p.edit("launcher", TRUST, true);
+  const saving = confirmOf([TRUST, PORT], p.changes("launcher", [TRUST, PORT]));
+  assert.deepEqual(answerConfirmOf([TRUST, PORT], TRUST.name, true), saving);
+  assert.equal(saving.button, "Turn on and save");
+  // An answer that is no change, or that its hurts doesn't name, asks nothing.
+  assert.equal(answerConfirmOf([TRUST, PORT], TRUST.name, false), null);
+  assert.equal(answerConfirmOf([GUARD], GUARD.name, true), null);
+  assert.deepEqual(answerConfirmOf([GUARD], GUARD.name, false).asks.map((a) => a.ask), ["Turn off No nested agents?"]);
 });
 
 test("a key whose held value is the danger stays in the warning colour while it holds it", () => {
