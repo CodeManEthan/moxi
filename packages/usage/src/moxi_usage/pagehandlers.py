@@ -418,9 +418,9 @@ def _finds(row: Mapping[str, Any], needle: str, items: Mapping[_Key, Any]) -> bo
     sessions module's when it gives one, and the index's `cwd` too; the key is the
     index's."""
     item = items.get((row["harness"], row["session_id"])) or {}
-    name, folder = item.get("name"), item.get("folder")
+    name, work_dir = item.get("name"), item.get("folder")
     texts = (row["cwd"], row["project"], name if isinstance(name, str) else None,
-             folder if isinstance(folder, str) else None)
+             work_dir if isinstance(work_dir, str) else None)
     return any(needle in text.casefold() for text in texts if text)
 
 

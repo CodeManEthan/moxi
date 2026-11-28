@@ -110,7 +110,7 @@ def test_find_keeps_a_typed_name_a_cwd_or_a_project_whatever_the_case(found):
     assert get("/api/sessions", q="nowhere", utc="true")["count"] == 0
 
 
-def test_find_keeps_the_folder_a_row_shows_where_the_sessions_module_gives_one(found):
+def test_find_keeps_the_work_dir_a_row_shows_where_the_sessions_module_gives_one(found):
     found.held[("claude", "b")] = {"folder": "/visible/Shown-Here", "started": T0 + 60}
     body = get("/api/sessions", q="shown-here", utc="true")
     assert [(row["session_id"], row["folder"], row["cwd"]) for row in body["rows"]] == [
