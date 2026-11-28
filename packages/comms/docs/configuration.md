@@ -32,7 +32,8 @@ layout (`~/.local/state/moxi/<host>/comms/`) are read where they are; a later re
 moxi moves them. `moxi paths comms` prints every directory.
 
 `comms.db` is comms' one store: the record of messages, each name's waiting mail and
-cursor, the binding history, the identities and the reserved names. An install that
+cursor, the binding history and the session spans, the identities and the reserved
+names. An install that
 still has comms 0.2's files (`record.db`, `cursors/`, and `directory.db` and
 `bindings.db` under DATA) moves them into it at the first open, and renames each to
 `<name>.0.2-moved` in place; `moxi comms migrate --dry-run` says what it would move, and

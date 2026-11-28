@@ -8,6 +8,14 @@
   extra brings the new `secrets` extra with it; while secrets can't redact the section
   is off and the provider's `redaction` row says why. See "In the Claude apps" in the
   README.
+- A launched session's identity lines are reordered so its system prompt caches across
+  launches. The session id and the start posture, which change at each launch, moved out
+  of the identity block into new closing lines, `--- THIS LAUNCH (new at each launch)
+  ---`: in Claude's prompt file they now come after the seat's instructions, so two
+  launches of one seat share every byte before them. A Codex seat's start context puts
+  them right after the identity block, ahead of the instructions, where turns' cut can't
+  drop them. `identity_block` no longer takes `session_id` or `posture`; the new
+  `launch_lines` builds the closing lines, and `seat_text` takes them third.
 - A slot launch that names no slot, when slots made a new slot for it because none was
   free, says so on its line ("made slot N: no slot was free"), even when the launch
   then fails in it, records a `slot-made`
