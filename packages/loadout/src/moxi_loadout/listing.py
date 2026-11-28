@@ -44,8 +44,13 @@ def _source(found, kind: str, name: str, section) -> str:
         return os.fspath(own)
     if kind not in _KIND_DIRS:
         return os.fspath(found.path)
-    filename = name + (".md" if kind == "agent" else "")
+    from moxi_loadout import convert
+
+    filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
     mine = found.loadout_dir / _KIND_DIRS[kind] / filename
+    if kind == "agent" and not os.path.lexists(mine):
+        toml = mine.with_name(name + convert.TOML_SUFFIX)
+        mine = toml if os.path.lexists(toml) else mine
     if os.path.lexists(mine) or section.is_user:
         return os.fspath(mine)
     return "held by the project"

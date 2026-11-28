@@ -1,5 +1,8 @@
 """Codex hook flags, their per-launch trust, and the host's ping server.
 
+The ping (``main``) forwards a hook to the host. Run with ``--guards-only`` it has no
+host: it judges one tool call in its own process (``guards_ping``).
+
 Hook commands carry their socket path on the command line because Codex runs them with
 the session's saved environment. SessionStart and UserPromptSubmit return listener text
 through ``moxi_turns.hooks``. Stop uses a two-phase block: the ping flushes the block to
@@ -28,9 +31,10 @@ carries no origin and no delivery, so a delivery whose text Codex changed never 
 the person's. The host also says whether the prompt opens its turn: the first prompt
 naming a turn opens it, a later one naming the same turn joins it.
 
-The tool hooks. ``PreToolUse`` is in the launch's hook list only when a guard that is on
-covers Codex, with a ``matcher`` built from every such guard's Codex patterns
-(``matcher``), so Codex starts the ping only for those tools; ``PostToolUse`` only when an
+The tool hooks. ``PreToolUse`` is in the launch's hook list only when the host's table
+covers Codex (a guard that is on, or a stand-in of one that didn't load), with a
+``matcher`` built from every such entry's Codex patterns (``matcher``), so Codex starts
+the ping only for those tools; ``PostToolUse`` only when an
 installed listener row names ``after-tool``, for every tool. Both lists are fixed for the
 launch: a guard turned on later covers Codex calls from the next launch on, and one
 turned off stops at the next ``ready``. The ping forwards the tool's name, input and
@@ -42,7 +46,9 @@ so parallel subagents' calls are judged together.
 
 A guard that declared ``on_error = "deny"`` holds when the host can't answer. The
 ``PreToolUse`` command carries ``--refuse-unanswered``, the cover rule (patterns, ``who``,
-``match``) of every such guard at launch, fixed for the launch like the matcher. A ping
+``match``) of every entry the host hands ``refuse_table`` at launch, fixed for the launch
+like the matcher: a host with no window hands it the removal, no-nested-agents and
+ask-step entries (``on_error = "deny"`` there) and the stand-ins too. A ping
 that gets no answer (no host, a host fault, or its wait passed) refuses the call when one
 of those rows covers it, by the rule the host matches with, and prints nothing otherwise,
 so the call runs. A call or a table it can't read refuses. A deny guard turned off later
@@ -72,6 +78,7 @@ import os
 import re
 import shlex
 import socket
+import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -647,6 +654,13 @@ def _deny(event: str, reason: str) -> str:
 
 
 def main(argv=None) -> int:
+    """The ping. With `--guards-only` it judges the call itself, with no host
+    (`guards_ping`); else it forwards the hook to the host on `--socket`."""
+    words = sys.argv[1:] if argv is None else list(argv)
+    if "--guards-only" in words:
+        from . import guards_ping
+
+        return guards_ping.main(words)
     parser = argparse.ArgumentParser(prog="moxi-turns-ping", allow_abbrev=False)
     parser.add_argument("event", choices=PING_EVENTS)
     parser.add_argument("--socket", required=True)

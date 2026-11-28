@@ -37,8 +37,11 @@ the launch's own: a replay may come with the hold on its slot), and as missing
 when slots has no such slot (a session of its name with no registry row included). A
 named slot whose tmux session is gone, with no hold or the launch's own, is made again
 (`create`) just before the start. One that names none takes the lowest slot with nothing
-running in it, made again when it is missing, or a new one. slots claims the slot and opens the window in one step (`start`), with the
-launch's environment on that command only; a relaunch goes back into its slot's ended run
+running in it, made again when it is missing, or a new one. A new one is recorded as a
+`slot-made` event with its number, the launch's line says "made slot N: no slot was
+free" (a failed launch's line too), and `Started.slot_made` is true. slots claims the
+slot and opens the window in one step (`start`), with the launch's environment on that
+command only; a relaunch goes back into its slot's ended run
 pane (`respawn`), which keeps the pane, and a launch with the slot's hold passes it, which
 ends with the start. slots keeps the launch's request id, session id and chain (the first
 request id of its relaunches) as the slot's `meta`. The row records the slot, the pane and the
@@ -161,6 +164,8 @@ UNCONFIRMED = "unconfirmed"
 READY_UNKNOWN = "ready-unknown"
 #: The `events` kind of a finding that flags a relaunch instead of failing it.
 FLAGGED = "flagged"
+#: The event of a slot launch for which slots made a new slot, with its number.
+SLOT_MADE = "slot-made"
 #: The startup watch's findings that flag a relaunch: its session is running, held on a
 #: screen. `exited` is not here: a session that died fails every launch.
 FLAGGED_AT_SCREENS = frozenset({startup.SCREEN_NOT_ANSWERED, startup.SCREEN_MISMATCH})
@@ -288,8 +293,9 @@ class Launch:
 class Started:
     """What a target did: the state it left the row in, the reason with a `failed`, the
     process it started, the code the launch exits with, a line for the caller, the first
-    turn's outcome when the target sent it itself, and `finding`, the code of what flagged
-    a relaunch (`screen-not-answered`, `screen-mismatch` or `no-ready`), else None."""
+    turn's outcome when the target sent it itself, `finding`, the code of what flagged
+    a relaunch (`screen-not-answered`, `screen-mismatch` or `no-ready`), else None, and
+    `slot_made`, whether slots made a new slot for the launch because none was free."""
 
     state: str
     exit_code: int
@@ -300,6 +306,7 @@ class Started:
     line: str = ""
     outcome: first.Outcome | None = None
     finding: str | None = None
+    slot_made: bool = False
 
 
 class Target:
@@ -506,6 +513,17 @@ class Slot(Target):
         return composition.argv[0]
 
     def start(self, launch: Launch) -> Started:
+        made: list[int] = []
+        started = self._start(launch, made)
+        if not made:
+            return started
+        # Every line says a slot was made, a failed launch's too: the slot stays made.
+        words = _made_words(made[0])
+        line = started.line if words in started.line else f"{started.line}; {words}"
+        return replace(started, slot_made=True, line=line)
+
+    def _start(self, launch: Launch, made: list[int]) -> Started:
+        """The slot launch; a slot slots made for it goes on `made`."""
         conn, rid = launch.conn, launch.request_id
         api = slots.api()
         if api is None:
@@ -549,6 +567,9 @@ class Slot(Target):
 
         slot, pane_id = placed.slot, placed.pane_id
         where = {"slot": str(slot), "pane_id": pane_id}
+        if placed.made_new:
+            made.append(slot)
+            store.add_event(conn, SLOT_MADE, {"slot": slot}, request_id=rid)
         verdict = placed.exec
         if verdict not in (STARTED, UNCONFIRMED):
             line = placed.exec_line or verdict or "no verdict"
@@ -578,6 +599,8 @@ class Slot(Target):
         if verdict == UNCONFIRMED:
             here += (" (slots could not confirm that the command started: "
                      f"{placed.exec_line or 'no verdict'})")
+        if made:
+            here += f"; {_made_words(slot)}"
 
         screens = _startup_list(launch.composition.harness, api, current)
         is_ready = False
@@ -690,6 +713,11 @@ def _on_started(conn: sqlite3.Connection, request_id: str, pid: int) -> None:
     ident = proc.identity(pid)
     store.set_state(conn, request_id, "started", leaving=("spawning",), pid=pid,
                     pid_started=ident.started if ident is not None else None)
+
+
+def _made_words(slot: int | str) -> str:
+    """The words a launch's line carries when slots made slot `slot` for it."""
+    return f"made slot {slot}: no slot was free"
 
 
 def fail(conn: sqlite3.Connection, request_id: str, reason: str, why: str,
