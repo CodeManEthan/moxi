@@ -22,8 +22,8 @@ from .. import chat_address as address_mod
 from ..client import DaemonError, DaemonOffline
 from ..ring import (ABORT, ACCEPTED, BY_LINK, RING_GAP_S, UNKNOWN, Attempt, Plan,
                     address_ok, aged_closed, attempt, clock_wait, log_attempt, notice_text,
-                    open_wait, plan, resolve, ring_identity, ring_text, ringable,
-                    run_claude, say, view)
+                    open_wait, plan, resolve, ring_identity, framed_text, ringable,
+                    run_claude, shown_reason, view)
 from ..ring import redaction as default_redaction
 
 log = logging.getLogger("comms.connector.ringer")
@@ -32,17 +32,19 @@ log = logging.getLogger("comms.connector.ringer")
 class Ringer:
     """The ringer: one asyncio task on the connector's loop, owned by `tools` (its
     `waiting`, `_opening` and `consumed`), ringing `identity`'s chat for the link's
-    mail. `redaction` is comms' `chat_redaction.redaction`; `run` the command's runner;
-    `clock` the wall clock; `resolver` resolves the claude command."""
+    mail. `carries_text` is `[connector] ring_text`: a ring carries the mail in frames,
+    or, false, only the notice. `redaction` is comms' `chat_redaction.redaction`; `run`
+    the command's runner; `clock` the wall clock; `resolver` resolves the claude
+    command."""
 
-    def __init__(self, tools, *, identity: str, text: bool = True, claude: str = "",
-                 env=None, clock: Callable[[], float] = time.time, run=run_claude,
-                 redaction: Callable | None = None,
+    def __init__(self, tools, *, identity: str, carries_text: bool = True,
+                 claude: str = "", env=None, clock: Callable[[], float] = time.time,
+                 run=run_claude, redaction: Callable | None = None,
                  resolver: Callable[[str | None], str | None] = resolve):
         self.tools = tools
         self.link = tools.link
         self.identity = identity
-        self.text = text
+        self.carries_text = carries_text
         self.claude_setting = claude
         self.env = env
         self.clock = clock
@@ -152,7 +154,7 @@ class Ringer:
                 return None
             # secrets' first import, its entry-point scan and the chat sets' self-test
             chat_redact, _why = await asyncio.to_thread(self.redaction)
-            the_plan = (await asyncio.to_thread(plan, picked, chat_redact) if self.text
+            the_plan = (await asyncio.to_thread(plan, picked, chat_redact) if self.carries_text
                         else Plan(counted=[str(p["message_id"]) for p in picked]))
             digest, kept = None, []
             if the_plan.frames:
@@ -208,7 +210,7 @@ class Ringer:
         the identity redacted. Runs in a thread: redaction is blocking work."""
         identity = ring_identity(self.identity, chat_redact)
         if kept:
-            return ring_text(identity, [the_plan.frames[m] for m in kept],
+            return framed_text(identity, [the_plan.frames[m] for m in kept],
                              len(the_plan.counted))
         by_id = {str(p["message_id"]): p for p in picked}
         return notice_text(identity, [by_id[m] for m in the_plan.counted], chat_redact)
@@ -239,7 +241,7 @@ class Ringer:
 
     def _record(self, result: Attempt, ids, picked, redact, session, below, more,
                 claude) -> None:
-        result.reason = say(result.reason, redact) if result.cls != ABORT else result.reason
+        result.reason = shown_reason(result.reason, redact) if result.cls != ABORT else result.reason
         self.last = result
         if result.cls == ABORT and "couldn't be started" in (result.reason or ""):
             self.held = (claude, self.clock() + RING_GAP_S, result.reason)

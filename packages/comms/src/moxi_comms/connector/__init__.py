@@ -115,8 +115,9 @@ class Comms:
         if cfg.connector.ring_chat and takes_sessions(self.api):
             await asyncio.to_thread(ring_mod.close_open, self.env)
             self.tools.ringer = Ringer(
-                self.tools, identity=cfg.connector.identity, text=cfg.connector.ring_text,
-                claude=cfg.connector.claude, env=self.env)
+                self.tools, identity=cfg.connector.identity,
+                carries_text=cfg.connector.ring_text, claude=cfg.connector.claude,
+                env=self.env)
             self.tools.ringer.start()
 
     async def stop(self) -> None:

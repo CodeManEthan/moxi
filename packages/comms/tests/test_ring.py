@@ -124,13 +124,13 @@ class Clock:
         return self.t
 
 
-def make(*answers, text=True, redaction=lambda: (redactor, None), clock=None):
+def make(*answers, carries_text=True, redaction=lambda: (redactor, None), clock=None):
     link = FakeLink()
     tools = SimpleNamespace(link=link, waiting=0, _opening=asyncio.Lock(),
                             consumed=OrderedDict())
     runner = Runner(*answers)
-    ringer = Ringer(tools, identity=ME, text=text, clock=clock or Clock(),
-                         run=runner, redaction=redaction, resolver=lambda s: CLAUDE)
+    ringer = Ringer(tools, identity=ME, carries_text=carries_text, clock=clock or Clock(),
+                    run=runner, redaction=redaction, resolver=lambda s: CLAUDE)
     return SimpleNamespace(link=link, tools=tools, run=runner, ringer=ringer,
                            clock=ringer.clock)
 
@@ -275,7 +275,7 @@ def test_a_chat_set_that_cant_run_sends_the_notice_with_no_names():
 
 def test_the_notice_form_names_three_then_counts_and_opens_no_digest():
     record()
-    r = make(text=False)
+    r = make(carries_text=False)
     r.link.push(*[msg(i, name=n, text="body text") for i, n in
                   enumerate(["a", "b", "c", "d", "e", "UNSCAN"], 1)])
     once(r)

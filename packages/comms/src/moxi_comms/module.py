@@ -4,7 +4,8 @@ Standard library only, and imports nothing of comms: the umbrella reads it to li
 module, dispatch `moxi comms`, offer its extras and check its contract.
 """
 
-#: Interface 3 is interface 2 plus scoped senders (`api.send_scoped` and its reads).
+#: Interface 3 is interface 2 plus scoped senders (`api.send_scoped` and its reads) and
+#: rings (`api.ring_chat` and its answer, `Ringing`).
 INTERFACES = frozenset({2, 3})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"

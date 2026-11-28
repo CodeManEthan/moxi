@@ -31,7 +31,7 @@ only from an accepted or refused outcome.
 one that may have run `claude`; after a refused one, `next_ring_at` is that start plus
 `RING_GAP_S x 2^fails`, at most `RING_BACKOFF_MAX_S`.
 
-**The text** is comms' frame (`ring_text`): an opening line of comms' own, then each
+**The text** is comms' frame (`framed_text`): an opening line of comms' own, then each
 message as its frame line, its body redacted and indented, and its end line, within
 `RING_BODY_CHARS` a body and `RING_CHARS` a ring; or one fixed notice line
 (`notice_text`) when `[connector] ring_text` is off or nothing could be carried. Every
@@ -431,7 +431,7 @@ def plan(picked: list[Mapping], redact: Callable[[str], str] | None) -> Plan:
     return out
 
 
-def ring_text(identity: str, frames: list[str], more: int) -> str:
+def framed_text(identity: str, frames: list[str], more: int) -> str:
     return "\n\n".join([opening_line(identity, len(frames), more), *frames])
 
 
@@ -535,7 +535,7 @@ def run_claude(claude: str, session: str, text: str, *, env=None):
                     cwd=ring_dir(env))
 
 
-def say(reason: str | None, redact: Callable[[str], str] | None) -> str | None:
+def shown_reason(reason: str | None, redact: Callable[[str], str] | None) -> str | None:
     """A refusal's first line as the status row and the log may show it: any session id
     in it replaced by its form, then redacted, or left out when redaction can't run."""
     if not reason:
@@ -554,7 +554,7 @@ def log_attempt(*, seq, at: float | None, by: str, session: str | None, carried:
                 counted: int, senders: str, cls: str | None, reason: str | None) -> None:
     """Write one ring attempt's row to `ROW_LOGGER`: its seq, time, who opened it, the
     session form it rang, how many messages it carried and counted, the senders, and its
-    outcome class and reason. `reason` is already as `say` shows it."""
+    outcome class and reason. `reason` is already as `shown_reason` gives it."""
     rows.info("ring attempt %s at %s by %s to a %s session: %d carried, %d counted, "
               "from %s: %s%s", seq, address_mod.stamp(at or 0), by, form(session),
               carried, counted, senders or "no one", cls,
@@ -722,7 +722,7 @@ def ring_chat(*, by: str, what: str, identity: str | None = None, env=None,
         return Ringing("too-soon", wait_s=max(1.0, open_wait(later, now) or 0.0,
                                               clock_wait(later, now)))
     if got.cls != ABORT and got.reason:
-        got.reason = say(got.reason, redaction()[0])
+        got.reason = shown_reason(got.reason, redaction()[0])
     log_attempt(seq=got.seq, at=now, by=BY_RING_CHAT, session=doc["session"], carried=0,
                 counted=0, senders=f"the {by} module", cls=got.cls, reason=got.reason)
     if got.cls == ACCEPTED:
@@ -736,5 +736,5 @@ __all__ = ["ABORT", "ACCEPTED", "BY_LINK", "BY_RING_CHAT", "DONE", "OPEN", "REFU
            "RING_TRIES", "RINGING_STATES", "ROW_LOGGER", "UNKNOWN", "Attempt", "Plan",
            "Ringing", "abort", "aged_closed", "attempt", "claim", "classify", "close_aged",
            "close_open", "command", "log_attempt", "mark_done", "notice_from",
-           "notice_text", "outcome", "plan", "ring_chat", "ring_identity", "ring_text",
+           "notice_text", "outcome", "plan", "ring_chat", "ring_identity", "framed_text",
            "ringable", "verified_agent", "view", "write_done"]
