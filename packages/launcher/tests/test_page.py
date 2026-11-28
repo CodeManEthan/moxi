@@ -1098,8 +1098,10 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     # The Projects page's facts read the launcher's own routes through the client and
     # follow only its own topic.
     facts = (WEB / "project-facts.js").read_text(encoding="utf-8")
-    for route in ("api/running", "api/presets", "api/catalog", "api/last?", "api/name?"):
+    for route in ("api/running", "api/presets", "api/last?", "api/name?"):
         assert f'"{route}' in facts or f"`{route}" in facts, route
+    # The Launch line names presets only, so the facts read no catalog.
+    assert "api/catalog" not in facts
     assert '"launcher",' in facts and '"running"' in facts
     assert "fetch(" not in facts and "WebSocket" not in facts and "EventSource" not in facts
     # The panel reads and acts only through its own routes, follows both topics, draws the
