@@ -901,7 +901,6 @@ def test_a_dead_row_says_why_the_script_reads_no_file_there(tmp_path, capsys):
             "under packages/") in out
 
 
-
 MERGED = {"packages/p/src/p/x.py": "def call(flag, size):\n    return flag\n"
                                    "old = 1\nshown = call(True, 2)\nseen = dict(False)\n"
                                    "print(old)\n"}
