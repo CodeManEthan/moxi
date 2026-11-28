@@ -7607,6 +7607,10 @@ turns	packages/turns/tests/test_opencode_plugin.py	plugin_dir.mkdir(exist_ok=Tru
 turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash",)} and REMOVAL.who == "any"	keep	any	any
 usage	packages/usage/tests/test_mark.py	assert set(doc["readers"]["main"]) == {"crossing"}	keep	set	set
 turns	packages/turns/src/moxi_turns/codex_window.py	self._stop.set()	keep	set	set
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": after})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": shim.session_id})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": later})	keep	_client	_client
 sessions	packages/sessions/src/moxi_sessions/claude.py	# | a tool result an error, opening           | the tool_result, and a hook `refused`    |	keep	refused	refused
 sessions	packages/sessions/src/moxi_sessions/page.py	#:   plugin's label; null where it wrote none), `outcome` (`added` or `refused`), `text`	keep	refused	refused
 sessions	packages/sessions/src/moxi_sessions/shape.py	REFUSED = "refused"	keep	refused	refused
