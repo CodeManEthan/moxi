@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.2 (unreleased)
+
+- A new setting, `max_slots` (1 to 999, default 999), caps how many slots there may be.
+  Under the module lock, a start with `create=True` that finds no slot to take,
+  `create`, and `attach_argv` for a number that isn't a slot refuse `no-free-slot` when
+  a new number would put more slots in the registry than it allows, naming the setting
+  and the value that would let it in. A missing slot made again adds no number and is
+  never stopped. Lowering it removes no slot. A value outside 1 to 999 is read as the
+  nearest end, not as unset, and `moxi doctor` gives a `max_slots` warning row naming
+  the value written and the value used.
+
+- `Placed` gains `made_new`, a keyword-only bool: true when the start added a new slot
+  number for the launch, false when it took a registered slot (made again when it was
+  missing) and for every `respawn`. `to_json()` carries it.
+
 ## 0.1.1 (unreleased)
 
 - The registry moves to version 2 at the first change this version makes (a hold, a

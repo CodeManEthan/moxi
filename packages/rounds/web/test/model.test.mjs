@@ -277,8 +277,8 @@ test("a step record's sections in order, with CI red first and green folded", ()
              output: null },
            { step: "check", exit_code: 1, duration_s: 29.4, commit: "0123456789ab", at: "2026-11-21T11:00:00Z",
              output: "/home/u/.cache/check-1.log" },
-           { step: "check.local", exit_code: 0, duration_s: 31, commit: "0123456789ab", at: "2026-11-21T10:00:00Z",
-             output: null }],
+           { step: "check", exit_code: 0, duration_s: 31, commit: "0123456789ab", at: "2026-11-21T10:00:00Z",
+             output: null, lane: "far" }],
     verdicts: [], findings: null, drift: null, gates: null, decisions: null, items: [], settled: [], close: [], fixes: [],
     next: { state: "ready", by: "builder", who: "builder-1", waits: [{ reason: "CI is red", fix: "push a fix" }],
             then: ["moxi rounds check kestrel/a B1"], reads: [], write: null, questions: [] },
@@ -296,7 +296,7 @@ test("a step record's sections in order, with CI red first and green folded", ()
   assert.deepEqual(sections[1].folds.map((one) => one.label), ["1 green job"]);
   assert.equal(sections[2].rows[0].map((one) => one.text).join(""), "check failed (exit 1) in 29 s at 0123456, 11:00");
   assert.equal(sections[2].rows[1][0].text, "~/.cache/check-1.log");
-  assert.equal(sections[2].rows[2].map((one) => one.text).join(""), "local check passed in 31 s at 0123456, 10:00");
+  assert.equal(sections[2].rows[2].map((one) => one.text).join(""), "check passed in 31 s at 0123456 on lane far, 10:00");
   assert.deepEqual(sections[2].folds.map((one) => [one.label, one.rows.length]), [["1 earlier run", 1]]);
   assert.deepEqual(sections[3].wells, ["moxi rounds check kestrel/a B1"]);
   assert.equal(sections[4].rows.length, 4);
@@ -364,6 +364,10 @@ test("a round's card, open and closed", () => {
                             ends: [{ stage: "B1", how: "landed" }, { stage: "B2", how: "dropped" }] }, ctx);
   assert.equal(closed.sections[1].head, "Ended Nov 20 09:00, closed");
   assert.deepEqual(closed.sections[1].rows.map((row) => row.map((one) => one.text).join("")), ["B1 landed", "B2 dropped"]);
+  const facts = (card) => card.sections[1].rows.map((row) => row.map((one) => one.text).join(""));
+  assert.ok(!facts(open).some((one) => one.startsWith("left at finish")));
+  const left = cardView({ name: "kestrel/c", project: "kestrel", description: "c", kept: 2, rulings: 0 }, ctx);
+  assert.ok(facts(left).includes("left at finish 2 (moxi rounds show lists each)"));
 });
 
 test("a strip card: its words and the step it opens", () => {

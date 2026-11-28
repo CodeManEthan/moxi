@@ -265,7 +265,7 @@ export interface RecordValue {
   } | null;
   runs?: {
     step: string | null; exit_code: number | null; duration_s: number | null; commit: string | null;
-    at: string | null; output: string | null;
+    at: string | null; output: string | null; lane?: string | null;
   }[];
   drift?: { why: string | null; owed: boolean; moved: number | null; meeting: string[]; shared: string[] } | null;
   gates?: {
@@ -287,6 +287,8 @@ export interface RecordValue {
   opened?: string | null;
   standing?: string | null;
   stages?: { finished: number; building: number; not_started: number };
+  /** What the finishes of the round's builds left behind, counted. */
+  kept?: number;
   rulings?: number;
   newest_rulings?: { id: string; text: string | null; at: string | null }[];
   phrase?: PhrasePart[];

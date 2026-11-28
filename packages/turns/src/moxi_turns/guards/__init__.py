@@ -899,15 +899,23 @@ NO_NESTED_AGENTS_DENY = (
 )
 
 #: turns' shipped guards, each off until its switch or `guards.run` turns it on. The group
-#: entry `turns = "moxi_turns.guards"` names this module.
+#: entry `turns = "moxi_turns.guards"` names this module. Codex 0.153.0's hook names a
+#: subagent spawn `collaborationspawn_agent` (its namespace and name joined), and its own
+#: alias table names the spawn tool `spawn_agent`; no-nested-agents names both, and judges
+#: by the call's `agent_id` (none on the main loop). On OpenCode a subagent runs in a child
+#: session, whose id is the call's agent id.
 GUARDS = (
-    Guard(name="removal", calls={"claude": ("Bash",)}, match={"command": REMOVAL_MATCH},
-          match_flags="i", judge="moxi_turns.guards.removal:judge", on_error="allow",
-          switch="guards.removal",
+    Guard(name="removal",
+          calls={"claude": ("Bash",), "codex": ("Bash",), "opencode": ("bash",)},
+          match={"command": REMOVAL_MATCH}, match_flags="i",
+          judge="moxi_turns.guards.removal:judge", on_error="allow", switch="guards.removal",
           doc="Refuse a shell command with a cd, an rm and a *, which Claude Code would stop "
-              "for the user's approval even in bypass mode."),
+              "for the user's approval even in bypass mode, and which with nobody watching "
+              "can delete files in a folder nobody checked."),
     Guard(name="no-nested-agents",
-          calls={"claude": ("Agent", "Task"), "codex": ("spawn_agent",)}, who="agents",
+          calls={"claude": ("Agent", "Task"),
+                 "codex": ("spawn_agent", "collaborationspawn_agent"),
+                 "opencode": ("task",)}, who="agents",
           deny=NO_NESTED_AGENTS_DENY, switch="guards.no_nested_agents",
           doc="Stop subagents from starting subagents of their own."),
     Guard(name="question-mode", calls={"claude": ("AskUserQuestion",)},
