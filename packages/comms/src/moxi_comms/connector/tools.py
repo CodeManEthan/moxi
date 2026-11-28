@@ -213,6 +213,8 @@ class Tools:
         self.shown: OrderedDict[str, None] = OrderedDict()
         #: Ids settled `handled`: no longer in the identity's queue.
         self.consumed: OrderedDict[str, None] = OrderedDict()
+        #: The ringer (`ring.Ringer`) while ringing is on, else None.
+        self.ringer = None
 
     # ---------------------------------------------------------------- guards
     def _unbound(self):
@@ -408,6 +410,10 @@ class Tools:
                 # The binding's close puts the digest's rows back to waiting.
                 log.warning("digest %s couldn't be settled (%s); its messages wait again",
                             digest, exc)
+                if written:
+                    # The chat has them, and they will be pushed again: no ring may
+                    # carry them.
+                    await self._shown_outside_a_ring(ids)
                 return
             if written:
                 for mid in ids:
@@ -415,6 +421,14 @@ class Tools:
                 while len(self.consumed) > SHOWN_MAX:
                     self.consumed.popitem(last=False)
         return settle
+
+    async def _shown_outside_a_ring(self, ids) -> None:
+        """While ringing is on, write `ids` done in the ring state: the chat was shown
+        them outside a ring."""
+        if self.ringer is not None:
+            from .ring import write_done
+
+            await asyncio.to_thread(write_done, list(ids), self.ringer.env)
 
     async def _waiting(self) -> int:
         """The daemon's count of the identity's unread mail: the rows its queue holds for
@@ -448,6 +462,8 @@ class Tools:
                                              wait, ctx)
         finally:
             self.waiting -= 1
+            if not self.waiting and self.ringer is not None:
+                self.ringer.kick()
 
     async def _send_and_wait(self, to: str, text: str, wait: int, ctx) -> Any:
         result = await self._send([to], text, posture=machine_line.POSTURE_ONCE)
@@ -489,6 +505,9 @@ class Tools:
                 self.shown[mid] = None
                 while len(self.shown) > SHOWN_MAX:
                     self.shown.popitem(last=False)
+                # Shown before its push: it is still unread and will be pushed, so no
+                # ring may carry it.
+                await self._shown_outside_a_ring([mid])
                 break
             if mid in gone:
                 # Withdrawn or expired by the open, comms' last check: not a reply to

@@ -22,8 +22,11 @@ either. When no load works, importing this package raises `ImportError` with the
   why the `mail` section is off when secrets can't redact it.
 * `read_mail()` is the `mail` section's read (`mail`), given under interface 2.
 * `take_session(session)` keeps the chat's session id that `startup` hands over as the
-  identity's chat address (`address`), and `NOTE` is the line `startup` shows above its
-  sections, both given under interface 3. `status()` adds the address row.
+  identity's chat address (`address`), given under interface 3. `NOTE` is the line
+  `startup` shows above its sections, given under interface 3 while `[connector]
+  ring_chat` is on. `status()` adds the address row and the ring's.
+* While `ring_chat` is on, `start` closes a ring attempt left open past its age and
+  starts the ringer (`ring.Ringer`) on the connector's loop; `stop` stops it first.
 * `gate` is comms' mint gate (`gate`).
 """
 
@@ -38,6 +41,7 @@ from .. import config as config_mod
 from . import address as address_mod
 from . import gate as gate_mod
 from . import mail as mail_mod
+from . import ring as ring_mod
 from . import tools as tools_mod
 from .link import Link
 
@@ -106,10 +110,19 @@ class Comms:
             wait_default_s=cfg.connector.wait_default_s, wait_max=cfg.connector.wait_max_s,
             record=self.record, env=dict(env))
         await asyncio.to_thread(link.start)
+        if cfg.connector.ring_chat and takes_sessions(self.api):
+            await asyncio.to_thread(ring_mod.close_open, self.env)
+            self.tools.ringer = ring_mod.Ringer(
+                self.tools, identity=cfg.connector.identity, text=cfg.connector.ring_text,
+                claude=cfg.connector.claude, env=self.env)
+            self.tools.ringer.start()
 
     async def stop(self) -> None:
         import asyncio
 
+        if self.tools is not None and self.tools.ringer is not None:
+            await self.tools.ringer.stop()
+            self.tools.ringer = None
         if self.link is not None:
             await asyncio.to_thread(self.link.stop)
 
@@ -123,6 +136,12 @@ class Comms:
                              f"off, startup shows no mail: secrets can't be checked ({why})"))
         if takes_sessions(self.api) and self.config is not None:
             rows.extend(address_mod.status_rows(self.config.identity, self.env))
+            ringer = self.tools.ringer if self.tools is not None else None
+            if not self.config.ring_chat:
+                rows.append(("ring", "ok", "ringing is off ([connector] ring_chat = "
+                             "false); mail waits for check_messages"))
+            elif ringer is not None:
+                rows.extend(ringer.status_rows())
         return [self.api.StatusRow(*row) for row in rows]
 
     def take_session(self, session: str) -> None:
@@ -150,7 +169,9 @@ class Comms:
         extra = ({"section": api.Section(mail_mod.KIND, mail_mod.TITLE, self.read_mail)}
                  if has_sections(api) else {})
         if takes_sessions(api):
-            extra.update(on_chat_session=self.take_session, note=NOTE)
+            extra["on_chat_session"] = self.take_session
+            if _rings():
+                extra["note"] = NOTE
         return api.Provider(
             tools=tuple(api.Tool(name, tools_mod.DESCRIPTIONS[name], schemas[name],
                                  self.tool(name), output_schema=tools_mod.OUTPUTS[name],
@@ -159,6 +180,15 @@ class Comms:
                         for name in tools_mod.NAMES),
             start=self.start, stop=self.stop, status=self.status,
             gate=api.Gate(peer=gate_mod.peer, shell=gate_mod.shell), **extra)
+
+
+def _rings() -> bool:
+    """`[connector] ring_chat` as comms' config says it now; on when the config can't be
+    read, as its default is (the provider's start refuses a bad config anyway)."""
+    try:
+        return bool(config_mod.load().connector.ring_chat)
+    except Exception:  # noqa: BLE001 - a bad config: the start says why
+        return True
 
 
 def build(api=None, **kw):

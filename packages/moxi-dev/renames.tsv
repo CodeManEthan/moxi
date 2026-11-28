@@ -7637,3 +7637,16 @@ comms	packages/comms/tests/test_chat_address.py	assert proc.wait(timeout=60) == 
 comms	packages/comms/tests/test_chat_address.py	address.update(lambda old: {**old, "stale": {"at": address.stamp(T0 + 90),	keep	stale	stale
 comms	packages/comms/tests/test_line_breaks.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 comms	packages/comms/tests/test_store.py	assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",	keep	set	set
+comms	packages/comms/src/moxi_comms/connector/ring.py	`refused` (carried by `tries` refused attempts, fewer than `RING_TRIES`) or `done`	keep	refused	refused
+comms	packages/comms/src/moxi_comms/connector/ring.py	OPEN, REFUSED, DONE = "open", "refused", "done"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/connector/ring.py	ACCEPTED, REFUSED_CLASS, UNKNOWN, ABORT = "accepted", "refused", "unknown", "abort"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/connector/ring.py	"""`new`, `open`, `refused` or `done`."""	keep	refused	refused
+comms	packages/comms/src/moxi_comms/connector/ring.py	"""The chat was shown `ids` outside a ring: each `new` or `refused` one is `done`."""	keep	refused	refused
+comms	packages/comms/src/moxi_comms/connector/ring.py	return REFUSED_CLASS, lines[0] if lines else "refused"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/connector/ring.py	self.link.settle(digest, handled=cls == ACCEPTED)	keep	handled	handled
+comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "Session not found: x"}, "refused", False, ("refused", 1)),	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	({"ok": False, "error": "not signed in"}, "refused", False, ("refused", 1)),	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert states()["1"] == ("refused", 1) and d["fails"] == 1	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	address.update(lambda old: {**old, "messages": {"2": {"state": "refused", "tries": 1,	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	assert states() == {"2": ("refused", 1)}	keep	refused	refused
+comms	packages/comms/tests/test_ring.py	"2": {"state": "refused", "tries": 2, "seq": 2}}})	keep	refused	refused
