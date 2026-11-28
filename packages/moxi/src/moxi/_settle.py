@@ -42,8 +42,10 @@ relative path), `SETUP` failed, or steps 1 to 3 raised; a unit the plan refused,
 start the `finally` couldn't make, leaves them to run and the step exits 1. Each install
 question (`QUESTIONS`) is asked once per module and recorded in `questions.json`
 (`moxi._questions`): a key the config file already sets is recorded without a question
-or a write, and with nobody at the keyboard a key is set off with the line that turns it
-on. Every listener's `on_install(module, found)` is called, the module's own included; one
+or a write. A key the module names in `QUESTIONS_YES` is asked `[Y/n]`, an empty answer
+being yes; every other is asked `[y/N]`. With no one at the keyboard (`keyboard`) nothing
+is asked, written or recorded, so the defaults apply and a later install at a terminal
+asks; `moxi install` then prints one line for all its modules (`left_line`). Every listener's `on_install(module, found)` is called, the module's own included; one
 that fails is printed, the rest still run, and the step exits 1.
 
 Signals. The child takes SIGINT, SIGTERM, SIGHUP and SIGQUIT (on Windows SIGINT for
@@ -668,7 +670,10 @@ def _shared(step: Settle, change, others: list[str]) -> bool:
     return True
 
 
-def _ask(question: str) -> bool:
+def _ask(question: str, *, suggest_yes: bool = False) -> bool:
+    """Ask `question` at a terminal. `y` or `yes` is yes; an empty answer is
+    `suggest_yes`; anything else is no. With no terminal on standard input, or at its end,
+    the answer is no."""
     stdin = sys.stdin
     if stdin is None or not stdin.isatty():
         return False
@@ -677,7 +682,71 @@ def _ask(question: str) -> bool:
     except EOFError:
         say("")
         return False
-    return answer.strip().lower() in ("y", "yes")
+    answer = answer.strip().lower()
+    return answer in ("y", "yes") or (suggest_yes and not answer)
+
+
+def keyboard() -> bool:
+    """Whether someone is at the keyboard to answer an install question: standard input
+    is a terminal, and the core's agent test (`moxi.terminal.agent()`) names no harness,
+    since an agent's tool can hold a terminal of its own. The test errs wide, so a person
+    whose terminal inherited a harness's mark counts as absent; that only leaves a
+    question for a later install."""
+    from . import terminal
+
+    stdin = sys.stdin
+    if stdin is None or not stdin.isatty():
+        return False
+    return terminal.agent() is None
+
+
+def unanswered(module: str, found) -> list[str]:
+    """`module`'s install questions (`found.questions`) that neither `questions.json`
+    records nor its config file sets, in the order declared. A config that won't load
+    counts every unrecorded key."""
+    from . import _questions, config
+
+    if not found.questions:
+        return []
+    done = _questions.recorded(module)
+    try:
+        settings = config.load(module, config.schema_for(found))
+    except config.ConfigError:
+        settings = None
+    left = []
+    for key in found.questions:
+        if key in done:
+            continue
+        try:
+            if settings is not None and settings.source(key) == "file":
+                continue
+        except (KeyError, config.ConfigError):
+            pass
+        left.append(key)
+    return left
+
+
+def left_main(module_names: list[str]) -> int:
+    """Print how many install questions `module_names` leave unanswered, together
+    (`unanswered`); a module that isn't present counts none. `moxi install` runs it in a
+    fresh process (`moxi.install.left_count`)."""
+    from . import modules
+
+    count = 0
+    for module in module_names:
+        found = modules.load(module)
+        if found.state == modules.PRESENT:
+            count += len(unanswered(module, found))
+    print(count)
+    return 0
+
+
+def left_line(count: int) -> str:
+    """The one line an install with no one at the keyboard prints for every install
+    question it left unanswered, across all its modules."""
+    choices = "install choice" if count == 1 else "install choices"
+    return (f"{count} {choices} left at their defaults (no one at the keyboard); review "
+            f"them on the Settings page, or set one with: moxi config set MODULE KEY true")
 
 
 def _describe(change) -> str:
@@ -1083,10 +1152,12 @@ def _ask_questions(step: Settle) -> bool:
     A key that isn't switch-shaped (a bool read at use, no `env`, default false; or a
     switch table's entry) is not asked: one line says why, and the step exits 1. A key
     recorded for the module is not asked again. A key the config file already sets is
-    recorded without a question or a write. Otherwise, at a terminal it is asked,
-    default no; with nobody at the keyboard it is no. The answer is set with
-    `moxi.config.set` and then recorded, both in one held span; an answer of no prints
-    the line that turns the key on."""
+    recorded without a question or a write. Otherwise, with someone at the keyboard
+    (`keyboard`) it is asked: `[Y/n]` for a key in `QUESTIONS_YES`, `[y/N]` for the rest.
+    The answer is set with `moxi.config.set` and then recorded, both in one held span; an
+    answer of no prints the line that turns the key on. With no one at the keyboard the
+    key is left as it is: nothing set, nothing recorded, no line here (`moxi install`
+    prints one for all its modules)."""
     from . import _questions, config
     from .units import switch_problem
 
@@ -1100,6 +1171,7 @@ def _ask_questions(step: Settle) -> bool:
         return False
     done = _questions.recorded(module)
     ok = True
+    present: bool | None = None
     for key, text in found.questions.items():
         problem = switch_problem(schema, key)
         if problem is not None:
@@ -1118,7 +1190,12 @@ def _ask_questions(step: Settle) -> bool:
             with held():
                 _questions.record(module, key)
             continue
-        on = _ask(f"{module}: {text}? [y/N] ")
+        if present is None:
+            present = keyboard()
+        if not present:
+            continue
+        yes = key in found.questions_yes
+        on = _ask(f"{module}: {text}? {'[Y/n]' if yes else '[y/N]'} ", suggest_yes=yes)
         try:
             with held():
                 config.set_value(module, key, on, by="moxi install")

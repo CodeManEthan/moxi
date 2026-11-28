@@ -250,6 +250,26 @@ Every ref pushed points at a commit or a tag of one, and each ref name goes thro
 secrets' sets. A `free-ref` pattern never applies to a branch or a release tag, even one
 written into git config by hand. GitHub's rulesets still hold on the server.
 
+What a push makes public for the first time is scanned as a commit would have been; a
+file already public is not read again. So when you add a name to secrets' private names
+list, the next push also scans the whole tree, with no one asking: the piece keeps, for
+each branch in the repo's git config (`moxi-publishing.<branch>.names-scanned`), a
+fingerprint of the list that branch's last passing whole-tree scan used, which holds no
+name. For each branch the push creates or moves whose record differs from the list, or
+which has none yet, the push scans the whole tree at its new tip, as `moxi publishing
+scan` does. The record is per branch because only the branches pushed are scanned: a
+later push of another branch still scans its own tree. A hit refuses the push: the text is
+already public in earlier commits, and the push is refused so a new tip doesn't publish
+it again. Take it out in a new commit, or allow it (in the repo's allowlist, or for a
+name in secrets' `private_names.allowed`), and push again. Once every tree passes, the
+fingerprint is recorded for each branch scanned. A push that only deletes, or only
+pushes tags, scans no whole tree; a branch it deletes has its record dropped. `moxi
+publishing list` and `moxi doctor publishing` show a repo whose next push owes the full
+scan; they read only the records of branches the repo still has, as its own branches or a
+remote's as the last fetch or push left them, so the record of a branch deleted outside a
+push (and pruned) keeps nothing owed. The scan runs only on your machine: CI's scan has
+no private names.
+
 ### Pushing tags
 
 A push creates at most one tag, of any kind: a release tag, or a tag a `free-ref`
@@ -662,7 +682,9 @@ push log can't be written. It fails a push piece that still holds the retired
 `word-required = true` (every push is then refused), naming both commands that move it to
 push approval, and warns where it holds any other value.
 A repo left out of project add gets one more `ok` row, `repo <root> project add`,
-saying so.
+saying so. A public repo whose next push owes a full scan, because secrets' private names
+changed since a branch's last whole-tree scan passed, or none has run yet
+([The push piece](#the-push-piece)), gets one more `ok` row, `repo <root> full scan`, saying so.
 
 For a repo whose push piece sets `standing-branch`, it fails a bad pattern (the piece then
 refuses every push) and an unset `moxi-publishing.github` (no push of `main` then waits
