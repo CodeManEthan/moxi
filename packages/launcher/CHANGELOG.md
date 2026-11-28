@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- A launched session's identity lines are reordered so its system prompt caches across
+  launches. The session id and the start posture, which change at each launch, moved out
+  of the identity block into new closing lines, `--- THIS LAUNCH (new at each launch)
+  ---`: in Claude's prompt file they now come after the seat's instructions, so two
+  launches of one seat share every byte before them. A Codex seat's start context puts
+  them right after the identity block, ahead of the instructions, where turns' cut can't
+  drop them. `identity_block` no longer takes `session_id` or `posture`; the new
+  `launch_lines` builds the closing lines, and `seat_text` takes them third.
+- A slot launch that names no slot, when slots made a new slot for it because none was
+  free, says so on its line ("made slot N: no slot was free"), even when the launch
+  then fails in it, records a `slot-made`
+  event with the number, and carries `slot_made: true` (false otherwise) on
+  `LaunchResult`, in `resume --json` and `fork --json`, and in the page's answer for
+  that launch; the page's follow line and Home's started line say it too. The `slots`
+  extra needs moxi-slots 0.1.2, whose `Placed.made_new` this reads.
+- comms' send to a cold session now names the call that reaches it: the launcher answers
+  comms' new `moxi.comms.hold_lines` group (`notices.hold_line`) with "To reach it now,
+  relaunch it fresh from its handoff: moxi launcher relaunch <name>." when the sender is
+  one of the directors (the launch's own or the box's policy directors) of the live
+  launch holding the cold session, and with nothing otherwise. It reads the launch log
+  once per cold recipient and writes nothing.
+- Every launcher module imports on its own, in any order: `parks` reaches `fork` only when
+  it reads a launch, which ends the import cycle that made `import moxi_launcher.keepwarm`
+  or `moxi_launcher.relaunch` fail when imported first.
 - Opening the launch log only to read it (`store.connect(create=False)`) no longer
   creates its tables in an empty file: a file that holds no launch log yet raises
   `StoreError`, as a missing one does, and is left as it was. Every reader treats that as

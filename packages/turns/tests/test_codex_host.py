@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import itertools
+import json
 import os
 import sys
 import threading
@@ -21,7 +23,7 @@ from moxi_turns.client import Session
 from moxi_turns.codex import CodexHarness
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.results import Ended, Lost, Refused, Started, StopFacts
-from conftest import bare, end_endpoint
+from conftest import bare, end_endpoint, write_config
 from fake_codex import LIMITS
 
 
@@ -788,6 +790,182 @@ def test_untrusted_hooks_give_up_on_the_first_load(turns_env):
         end_endpoint(endpoint)
 
 
+# -- the trust check: hooks/list at each attach -----------------------------------------
+
+class _NoWindow:
+    """A window factory that opens nothing."""
+
+    def __init__(self, host, **kwargs):
+        pass
+
+    def start(self):
+        return self
+
+    def stop(self):
+        pass
+
+
+def _trust_host(turns_env, answers, *, window):
+    """A host whose clients answer `hooks/list` by `answers`, one per client in turn (the
+    last repeats): each a function of the host's hook keys that returns `hooks/list`'s
+    answer or raises."""
+    # The removal guard on, so the host has a PreToolUse hook beside its event hooks.
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    harness = None
+    made = []
+
+    class TrustClient(FakeClient):
+        def call(self, method, params=None, timeout=None):
+            if method == "hooks/list":
+                self.calls.append((method, params))
+                return self.answer(dict(self.harness.hook_keys))
+            return super().call(method, params, timeout)
+
+    def clients(**kwargs):
+        client = TrustClient(harness, **kwargs)
+        client.answer = answers[min(len(made), len(answers) - 1)]
+        made.append(client)
+        return client
+
+    harness = CodexHarness(
+        turns_env, window=window, ping=["/env/bin/moxi-turns-ping"],
+        client_factory=clients, app_server_factory=FakeAppServer,
+        window_factory=_NoWindow, backoff_factory=lambda: itertools.repeat(0.01),
+    )
+    endpoint = Endpoint(harness, session_id=None).open()
+    return endpoint, harness, made
+
+
+def _listed(keys, key=None, **change):
+    """`hooks/list`'s answer listing every key trusted and enabled, with `change` made to
+    `key`'s entry, or `key` left out when `change` is empty."""
+    hooks = []
+    for k in keys:
+        hook = {"key": k, "enabled": True, "trustStatus": codex_hooks.TRUSTED}
+        if k == key:
+            if not change:
+                continue
+            hook.update(change)
+        hooks.append(hook)
+    return {"data": [{"hooks": hooks}]}
+
+
+def _trusted(keys):
+    """Every hook listed trusted and enabled."""
+    return _listed(keys)
+
+
+def _pre_tool_key():
+    return codex_hooks.hook_key(codex_hooks.PRE_TOOL.label)
+
+
+def _other_key(keys):
+    return next(k for k in keys if k != _pre_tool_key())
+
+
+#: Each way a hook can be listed wrong: the change to its entry, and the reason's words.
+WRONG = {
+    "untrusted": ({"trustStatus": "untrusted"}, "as 'untrusted', not trusted"),
+    "modified": ({"trustStatus": "modified"}, "as 'modified', not trusted"),
+    "disabled": ({"enabled": False}, "as disabled"),
+    "unlisted": ({}, "Codex does not list turns' hook"),
+}
+
+
+def _thread_calls(client):
+    return [m for m, _ in client.calls if m.startswith("thread/")]
+
+
+@pytest.mark.parametrize("window", [False, True], ids=["windowless", "windowed"])
+@pytest.mark.parametrize("which", ["pre-tool", "other"])
+@pytest.mark.parametrize("wrong", sorted(WRONG))
+def test_a_hook_listed_wrong_ends_the_host_at_its_first_load(turns_env, wrong, which,
+                                                            window):
+    change, words = WRONG[wrong]
+
+    def answer(keys):
+        key = _pre_tool_key() if which == "pre-tool" else _other_key(keys)
+        return _listed(keys, key, **change)
+
+    endpoint, harness, made = _trust_host(turns_env, [answer], window=window)
+    try:
+        assert _pre_tool_key() in harness.hook_keys
+        with pytest.raises(codex_hooks.HooksUntrusted) as caught:
+            harness.start()
+        assert words in str(caught.value)
+        assert harness._stop.is_set() and not harness.app_server.alive
+        assert len(made) == 1 and _thread_calls(made[0]) == []
+    finally:
+        end_endpoint(endpoint)
+
+
+@pytest.mark.parametrize("window", [False, True], ids=["windowless", "windowed"])
+@pytest.mark.parametrize("wrong", sorted(WRONG))
+def test_a_hook_listed_wrong_at_a_reload_ends_the_host_with_its_reason(turns_env, wrong,
+                                                                      window):
+    change, words = WRONG[wrong]
+    endpoint, harness, made = _trust_host(
+        turns_env, [_trusted, lambda keys: _listed(keys, _pre_tool_key(), **change)],
+        window=window)
+    try:
+        harness.start()
+        assert harness._accepted.wait(2)
+        assert _thread_calls(made[0])[0] == "thread/start"
+        # The app-server goes away; the reload asks hooks/list again.
+        harness.app_server.alive = False
+        made[0].connected = False
+        wait_for(lambda: endpoint.is_gone, what="the host to end")
+        assert words in (harness.trouble or "")
+        assert len(made) == 2 and ("hooks/list", {"cwds": [harness.cwd]}) in made[1].calls
+        assert _thread_calls(made[1]) == []
+    finally:
+        end_endpoint(endpoint)
+
+
+@pytest.mark.parametrize("window", [False, True], ids=["windowless", "windowed"])
+@pytest.mark.parametrize("failure", [
+    proto.CodexError(-32603, "hooks/list failed"),
+    proto.NoReply("Codex app-server timed out on hooks/list"),
+], ids=["error", "timeout"])
+def test_a_hooks_list_that_fails_loads_nothing_and_is_asked_again(turns_env, failure,
+                                                                 window):
+    def fails(keys):
+        raise failure
+
+    endpoint, harness, made = _trust_host(turns_env, [fails, fails, _trusted],
+                                          window=window)
+    try:
+        harness.start()
+        assert harness._accepted.wait(2)
+        assert harness.session_id == "thread-1" and not endpoint.is_gone
+        assert len(made) == 3
+        for client in made[:2]:
+            assert [m for m, _ in client.calls] == ["hooks/list"]
+        assert _thread_calls(made[2])[0] == "thread/start"
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_ready_asks_no_hooks_list(monkeypatch, turns_env):
+    endpoint, harness, made = _trust_host(turns_env, [_trusted], window=False)
+    try:
+        harness.start()
+        assert harness._accepted.wait(2)
+        asked = [m for m, _ in made[0].calls].count("hooks/list")
+        assert asked == 1
+        harness.guards_ready()
+        harness.mcp_ready()
+        # A SessionStart through the hook server, as Codex sends it at a ready.
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+            {"session_id": "thread-1", "source": "startup"})))
+        monkeypatch.setattr(sys, "stdout", io.StringIO())
+        assert codex_hooks.main(["--socket", str(harness.hook_server.socket_path),
+                                 "SessionStart"]) == 0
+        assert [m for m, _ in made[0].calls].count("hooks/list") == asked
+    finally:
+        end_endpoint(endpoint)
+
+
 def test_close_cleans_a_candidate_started_during_shutdown(turns_env):
     start_entered = threading.Event()
     release_start = threading.Event()
@@ -1061,9 +1239,6 @@ def _start_listener():
 
 
 def _session_start(monkeypatch, harness, source):
-    import io
-    import json
-
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
         {"session_id": "thread-1", "source": source})))
     output = io.StringIO()
