@@ -20,8 +20,9 @@ Trust. Codex runs a user's hook only while the user's `config.toml` holds
 `[hooks.state."<file>:pre_tool_use:<group>:<handler>"]` whose `trusted_hash` is the hash
 Codex computes over the group's event, handler and matcher (`codex_hooks.trusted_hash`).
 Each write of the hook writes that entry at its group's key, keeping the entry's other
-fields and the rest of the file as they were. A hook Codex doesn't trust is skipped with
-no word, so the doctor asks Codex (`row`).
+fields and the rest of the file as they were, but for an `enabled = false` there, which it
+takes out: `moxi install turns` turns turns' own hook back on, and no other. A hook Codex
+doesn't trust is skipped with no word, so the doctor asks Codex (`row`).
 
 Its place, and the user's hooks. A key carries the group's index; a hash doesn't. So:
 the first write appends turns' group after every user group; a later write rewrites the
@@ -41,6 +42,7 @@ import os
 
 import shlex
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -128,27 +130,47 @@ def command_line(argv: list[str]) -> str:
     return shlex.join(argv)
 
 
-def is_ours(group) -> bool:
-    """Whether a `PreToolUse` group is turns': one handler, running the guards-only ping
-    for Codex, wherever its interpreter is."""
+def command_words(group) -> list[str]:
+    """The words of a one-handler group's command, split as `command_line` joins them, the
+    first unquoted; [] when the group isn't one handler with a command that splits."""
     if not isinstance(group, Mapping):
-        return False
+        return []
     hooks = group.get("hooks")
     if not isinstance(hooks, list) or len(hooks) != 1 or not isinstance(hooks[0], Mapping):
-        return False
+        return []
     command = hooks[0].get("command")
     if not isinstance(command, str):
-        return False
+        return []
     try:
         words = shlex.split(command, posix=os.name != "nt")
     except ValueError:
-        return False
+        return []
+    if words:
+        words[0] = words[0].strip('"')
+    return words
+
+
+def is_ours(group) -> bool:
+    """Whether a `PreToolUse` group is turns': one handler, running the guards-only ping
+    for Codex, wherever its interpreter is."""
+    words = command_words(group)
     if not words:
         return False
-    stem = Path(words[0].strip('"')).name
+    stem = Path(words[0]).name
     stem = stem[:-4] if stem.lower().endswith(".exe") else stem
     return stem == codex_hooks.PING_SCRIPT and "--guards-only" in words \
         and "codex" in words
+
+
+def ping_present(group) -> bool:
+    """Whether the program turns' group runs is there: the file its command names, or a
+    bare name found on `PATH`."""
+    words = command_words(group)
+    if not words:
+        return False
+    if os.path.dirname(words[0]):
+        return Path(words[0]).is_file()
+    return shutil.which(words[0]) is not None
 
 
 # -- what ----------------------------------------------------------------------------------
@@ -350,15 +372,21 @@ def _state_table(doc, *, create: bool):
 
 
 def _set_trust(doc, key: str, hash_value: str) -> bool:
+    """Trust turns' group at `key` by `hash_value`, and turn it back on when the entry
+    there turns it off. Touches no other entry."""
     state = _state_table(doc, create=True)
-    if key in state:
-        entry = state[key]
-        if entry.get("trusted_hash") == hash_value:
-            return False
-        entry["trusted_hash"] = hash_value
-    else:
+    if key not in state:
         state[key] = {"trusted_hash": hash_value}
-    return True
+        return True
+    entry = state[key]
+    changed = False
+    if entry.get("enabled") is False:
+        del entry["enabled"]
+        changed = True
+    if entry.get("trusted_hash") != hash_value:
+        entry["trusted_hash"] = hash_value
+        changed = True
+    return changed
 
 
 def _carry_down(doc, path: Path, removed: int) -> bool:
@@ -455,7 +483,10 @@ def remove(env: Mapping[str, str] | None = None) -> list[str]:
     trust of the user's later groups down with them. Returns a line per removal.
     Raises `CodexConfigError`."""
     lines: list[str] = []
-    config_dir = codex_dir(env)
+    try:
+        config_dir = codex_dir(env)
+    except LookupError:
+        return lines
     if not (config_dir / HOOKS_FILE).exists() and not (config_dir / CONFIG_FILE).exists():
         return lines
     for _ in range(16):
@@ -517,14 +548,28 @@ def find_program(env: Mapping[str, str] | None = None) -> str | None:
     return program(env)
 
 
+#: Why the doctor can't ask Codex on a system whose Python has no Unix sockets.
+NO_UNIX_SOCKETS = ("turns reaches Codex's app-server by a Unix socket, which Python has "
+                   "none of on this system")
+
+
+def unix_sockets() -> bool:
+    """Whether this Python has Unix sockets, the way `ask` reaches Codex's app-server."""
+    return hasattr(socket, "AF_UNIX")
+
+
 def ask(placed: Placed, program: str, *, cwd=None, timeout_s: float = ASK_TIMEOUT_S,
         env: Mapping[str, str] | None = None) -> dict:
     """Codex's own entry for turns' hook: `program` started as `codex app-server` on a
     private socket, `initialize`, then `hooks/list` for `cwd` (default this process's
     folder; a user hook is the same in every folder), all within `timeout_s`, and the
     app-server stopped again. Returns the listed hook, or {} when Codex doesn't list it.
-    Raises `CodexUnasked` with the reason when Codex can't be asked."""
+    Raises `CodexUnasked` with the reason when Codex can't be asked, without starting it
+    when this Python has no Unix sockets (Windows)."""
     from .codex_appserver import AppServer
+
+    if not unix_sockets():
+        raise CodexUnasked(NO_UNIX_SOCKETS)
 
     try:
         from .codex_ws import AppServerClient
@@ -588,23 +633,28 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         timeout_s: float = ASK_TIMEOUT_S):
     """The doctor's row for turns' hook in the user's Codex config, read on every run.
 
-    It passes only when Codex, asked (`ask`), lists the hook as trusted and enabled and
-    its matcher names the Codex patterns of every guard on. A hook missing from the files
-    fails, or reads `off` when there is no Codex program here either; one Codex lists as
-    missing, disabled, `untrusted` or `modified` fails. When Codex
-    can't be asked (no Codex program, an app-server that doesn't start, a `hooks/list`
-    that errs or doesn't answer in time), that is never read as trusted: the files are
-    read by Codex's rule, and the row warns, saying why Codex wasn't asked, when they show
-    the hook trusted, and fails naming what they show otherwise."""
+    It passes only when Codex, asked (`ask`), lists the hook as trusted and enabled, its
+    matcher names the Codex patterns of every guard on, and the ping its command names is
+    there. A hook missing from the files fails, or reads `off` when there is no Codex
+    program here either; one whose ping isn't there fails (Codex can't start it and runs
+    the call); one Codex lists as missing, disabled, `untrusted` or `modified` fails. When
+    Codex can't be asked (no Codex program, an app-server that doesn't start, a
+    `hooks/list` that errs or doesn't answer in time, or a system with no Unix sockets,
+    Windows among them), that is never read as trusted: the files are read by Codex's
+    rule, and the row warns, saying why Codex wasn't asked, when they show the hook
+    trusted, and fails naming what they show otherwise. A home folder nothing places
+    fails, naming that."""
     from moxi.doctor import Row
 
     from .config import MODULE
 
     try:
+        config_dir = codex_dir(env)
         placed, status = files_status(env)
+    except LookupError as exc:
+        return Row(MODULE, ROW, "fail", f"Codex's config folder can't be found: {exc}")
     except CodexConfigError as exc:
         return Row(MODULE, ROW, "fail", str(exc), _FIX)
-    config_dir = codex_dir(env)
     if placed is None:
         try:
             present = find_program(env) is not None
@@ -615,6 +665,11 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
                        f"guards hook isn't in {config_dir}", _FIX)
         return Row(MODULE, ROW, "fail", f"turns' guards hook is missing from {config_dir}: "
                    "Codex runs every call unguarded", _FIX)
+    if not ping_present(placed.group):
+        words = command_words(placed.group)
+        return Row(MODULE, ROW, "fail", f"turns' hook in {placed.path} names a ping that "
+                   f"isn't there ({words[0] if words else '?'}): Codex can't start it and "
+                   "runs every call unguarded", _FIX)
     try:
         unnamed = _unnamed(placed.matcher, env)
     except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
@@ -642,8 +697,8 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         return Row(MODULE, ROW, "fail", f"Codex does not list turns' hook {placed.key}: "
                    "Codex skips it", _FIX)
     if not listed.get("enabled", True):
-        return Row(MODULE, ROW, "fail", f"Codex lists turns' hook {placed.key} as disabled",
-                   _FIX)
+        return Row(MODULE, ROW, "fail", f"Codex lists turns' hook {placed.key} as disabled: "
+                   "Codex skips it, and moxi install turns turns it back on", _FIX)
     trust = listed.get("trustStatus")
     if trust != codex_hooks.TRUSTED:
         return Row(MODULE, ROW, "fail", f"Codex lists turns' hook {placed.key} as "
@@ -654,6 +709,7 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
 
 __all__ = ["ASK_TIMEOUT_S", "CODEX_HOME_ENV", "CONFIG_FILE", "CodexConfigError",
            "CodexUnasked", "HOOKS_FILE", "Placed", "ROW", "TIMEOUT_S", "ask", "codex_dir",
-           "command_line", "files_status", "find", "find_program", "group_hash",
-           "is_ours", "patterns", "ping_argv", "place", "remove", "row", "trust_entry",
-           "trust_key", "wanted"]
+           "NO_UNIX_SOCKETS", "command_line", "command_words", "files_status", "find",
+           "find_program", "group_hash", "is_ours", "patterns", "ping_argv",
+           "ping_present", "place", "remove", "row", "trust_entry", "trust_key",
+           "unix_sockets", "wanted"]

@@ -221,7 +221,12 @@ through install, rewrite and `moxi uninstall turns`, which takes the hook and it
 out. In a session under turns' Codex host, the host judges the tools its launch routes to
 it and this hook the rest, so each call is judged once. Codex skips a hook it doesn't
 trust without a word, so `moxi doctor turns` asks Codex on every run whether it trusts
-turns' hook; when Codex can't be asked it reads the files and warns. Two Codex calls
+turns' hook; when Codex can't be asked it reads the files and warns. On Windows the doctor
+can't ask Codex yet (it reaches Codex's app-server by a Unix socket), so there the row
+reads the files and warns at best. The row also fails when the ping the hook names is
+gone, as after the environment that wrote it moved. If you turn turns' hook off in Codex's
+hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
+they are. Two Codex calls
 reach no hook: input typed into a shell already running, and code mode's `wait`.
 
 turns ships an OpenCode plugin, `opencode-plugin/moxi-turns-guards.js` in the package,

@@ -18,7 +18,10 @@
   rest (`codex_hooks.HOST_ENV`, `CodexHarness.answers_for`).
 - The doctor's "Codex hook" row asks Codex (`hooks/list` on a short-lived app-server,
   10 s in all) whether it trusts turns' hook, on every run. When Codex can't be asked
-  it reads the files by Codex's rule and warns, never passes.
+  it reads the files by Codex's rule and warns, never passes; on Windows it can't ask
+  yet, since it reaches the app-server by a Unix socket. It fails when the ping the
+  hook names isn't there. `moxi install turns` turns turns' own hook back on when
+  Codex lists it as disabled, and no other.
 - Every OpenCode run on the machine is guarded, one typed by hand included:
   `moxi install turns` places turns' OpenCode plugin and its settings file in your
   OpenCode plugin folder (`opencode/plugins` under `XDG_CONFIG_HOME`, else `~/.config`),

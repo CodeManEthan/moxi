@@ -29,7 +29,7 @@ def setup() -> int:
     failed = claude_setup.setup() != 0
     try:
         print(f"turns: {codex_user.place()}")
-    except (codex_user.CodexConfigError, OSError) as exc:
+    except (codex_user.CodexConfigError, OSError, LookupError) as exc:
         print(f"turns: cannot place the Codex guards hook: {exc}. Codex runs every call "
               "unguarded until it is placed; fix that and run moxi install turns again",
               file=sys.stderr)
@@ -49,7 +49,7 @@ def teardown() -> int:
     try:
         for line in codex_user.remove():
             print(f"turns: {line}")
-    except (codex_user.CodexConfigError, OSError) as exc:
+    except (codex_user.CodexConfigError, OSError, LookupError) as exc:
         print(f"turns: cannot remove the Codex guards hook: {exc}. Fix that and uninstall "
               "again, or uninstall without it: moxi uninstall turns --skip-teardown",
               file=sys.stderr)

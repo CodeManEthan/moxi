@@ -28,6 +28,9 @@ PING = ["/opt/moxi/bin/moxi-turns-ping", "--guards-only", "--harness", "codex"]
 MOVED = ["/srv/other/bin/moxi-turns-ping", "--guards-only", "--harness", "codex"]
 REAL_CODEX = shutil.which("codex")
 needs_codex = pytest.mark.skipif(REAL_CODEX is None, reason="no Codex program on PATH")
+#: The tests that reach an app-server or the host's hook server by a Unix socket.
+needs_unix_sockets = pytest.mark.skipif(sys.platform == "win32",
+                                        reason="no Unix socket paths on Windows")
 RM = "cd /tmp/x && rm -rf *"
 #: A guard file of the user's own, data-only, covering Codex's patches.
 PATCH_GUARD = ('[[guard]]\nname = "patch"\ndeny = "no patches"\n'
@@ -292,6 +295,7 @@ def test_install_rewrite_and_removal_keep_every_user_hooks_trust(form, turns_env
 
 
 @needs_codex
+@needs_unix_sockets
 @pytest.mark.parametrize("form", ["json", "toml"])
 def test_codex_itself_reads_every_user_hooks_trust_as_before(form, tmp_path):
     _user_layout(form)
@@ -331,6 +335,24 @@ def test_setup_that_cannot_place_the_hook_fails(capsys):
     assert "cannot place the Codex guards hook" in capsys.readouterr().err
 
 
+def _no_home(monkeypatch):
+    def nowhere(env=None):
+        raise LookupError("nothing places the home folder")
+
+    monkeypatch.delenv(codex_user.CODEX_HOME_ENV, raising=False)
+    monkeypatch.setattr("moxi.paths.home", nowhere)
+
+
+def test_with_no_home_setup_says_so_and_teardown_has_nothing_to_remove(monkeypatch,
+                                                                         capsys):
+    _no_home(monkeypatch)
+    assert harness_setup.setup() == 1
+    err = capsys.readouterr().err
+    assert "cannot place the Codex guards hook: nothing places the home folder" in err
+    assert "Traceback" not in err
+    assert codex_user.remove() == []
+
+
 def test_teardown_that_cannot_read_the_codex_config_stops(capsys):
     codex_user.place(ping=PING)
     with open(config_dir() / CONFIG_FILE, "a") as fh:
@@ -357,12 +379,22 @@ def stub_codex(monkeypatch, tmp_path):
     return program
 
 
+@pytest.fixture
+def here_ping(tmp_path) -> list[str]:
+    """A guards-only ping command whose program is there."""
+    program = tmp_path / "ping-bin" / "moxi-turns-ping"
+    program.parent.mkdir(parents=True)
+    program.write_text("")
+    return [str(program), "--guards-only", "--harness", "codex"]
+
+
 def doctor_row(**kwargs):
     return codex_user.row(cwd=config_dir().parent, **kwargs)
 
 
-def test_the_row_passes_when_codex_lists_the_hook_trusted(stub_codex):
-    codex_user.place(ping=PING)
+@needs_unix_sockets
+def test_the_row_passes_when_codex_lists_the_hook_trusted(stub_codex, here_ping):
+    codex_user.place(ping=here_ping)
     row = doctor_row()
     assert row.state == "ok", row
     assert "trusted" in row.detail
@@ -378,8 +410,9 @@ def test_the_row_is_off_with_no_hook_and_no_codex():
     assert doctor_row().state == "off"
 
 
-def test_the_row_fails_on_a_stale_hash_from_hooks_list(stub_codex):
-    codex_user.place(ping=PING)
+@needs_unix_sockets
+def test_the_row_fails_on_a_stale_hash_from_hooks_list(stub_codex, here_ping):
+    codex_user.place(ping=here_ping)
     data = hooks_json()
     data["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 12
     (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
@@ -387,8 +420,9 @@ def test_the_row_fails_on_a_stale_hash_from_hooks_list(stub_codex):
     assert row.state == "fail" and "'modified'" in row.detail, row
 
 
-def test_the_row_fails_on_a_user_group_put_ahead_from_hooks_list(stub_codex):
-    codex_user.place(ping=PING)
+@needs_unix_sockets
+def test_the_row_fails_on_a_user_group_put_ahead_from_hooks_list(stub_codex, here_ping):
+    codex_user.place(ping=here_ping)
     data = hooks_json()
     data["hooks"]["PreToolUse"].insert(0, user_group("ahead"))
     (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
@@ -396,18 +430,70 @@ def test_the_row_fails_on_a_user_group_put_ahead_from_hooks_list(stub_codex):
     assert row.state == "fail" and "'untrusted'" in row.detail, row
 
 
-def test_the_row_fails_when_codex_lists_the_hook_disabled(stub_codex):
-    codex_user.place(ping=PING)
+@needs_unix_sockets
+def test_the_row_fails_when_codex_lists_the_hook_disabled(stub_codex, here_ping):
+    codex_user.place(ping=here_ping)
     key = codex_user.trust_key(config_dir() / HOOKS_FILE, 0)
     text = (config_dir() / CONFIG_FILE).read_text()
     (config_dir() / CONFIG_FILE).write_text(text.replace(
         f'[hooks.state."{key}"]\n', f'[hooks.state."{key}"]\nenabled = false\n'))
     row = doctor_row()
     assert row.state == "fail" and "disabled" in row.detail, row
+    assert "moxi install turns turns it back on" in row.detail
 
 
-def test_the_row_fails_on_a_matcher_that_misses_a_guard_on(turns_env, tmp_path, stub_codex):
+@needs_unix_sockets
+def test_install_turns_its_own_disabled_hook_back_on_and_no_users(stub_codex, here_ping):
+    config_dir().mkdir(parents=True)
+    mine = user_group("mine")
+    (config_dir() / HOOKS_FILE).write_text(json.dumps({"hooks": {"PreToolUse": [mine]}}))
+    (config_dir() / CONFIG_FILE).write_text(entry_line(
+        config_dir() / HOOKS_FILE, 0, codex_user.group_hash(mine), enabled=False))
+    codex_user.place(ping=here_ping)
+    users, ours = (codex_user.trust_key(config_dir() / HOOKS_FILE, i) for i in (0, 1))
+    text = (config_dir() / CONFIG_FILE).read_text()
+    (config_dir() / CONFIG_FILE).write_text(text.replace(
+        f'[hooks.state."{ours}"]\n', f'[hooks.state."{ours}"]\nenabled = false\n'))
+    assert codex_user.files_status()[1] == codex_user.DISABLED
+    assert "wrote" in codex_user.place(ping=here_ping)
+    assert "enabled" not in state()[ours]
+    assert state()[users]["enabled"] is False
+    assert doctor_row().state == "ok"
+    assert "in place" in codex_user.place(ping=here_ping)
+
+
+def test_the_row_fails_on_a_hook_whose_ping_isnt_there(stub_codex):
+    # A hook written by an environment that has since moved: Codex still trusts it, but
+    # can't start it.
     codex_user.place(ping=PING)
+    row = doctor_row()
+    assert (row.state, row.fix) == ("fail", "moxi install turns"), row
+    assert "isn't there" in row.detail and PING[0] in row.detail
+
+
+def test_without_unix_sockets_the_row_says_it_cannot_ask_codex(monkeypatch, stub_codex,
+                                                               here_ping):
+    monkeypatch.setattr(codex_user, "unix_sockets", lambda: False)
+    codex_user.place(ping=here_ping)
+    row = doctor_row()
+    assert row.state == "warn", row
+    assert codex_user.NO_UNIX_SOCKETS in row.detail and "trusted" in row.detail
+    data = hooks_json()
+    data["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
+    (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
+    row = doctor_row()
+    assert row.state == "fail" and "modified" in row.detail, row
+
+
+def test_with_no_home_the_row_fails_saying_so(monkeypatch):
+    _no_home(monkeypatch)
+    row = codex_user.row(cwd=Path.cwd())
+    assert row.state == "fail" and "nothing places the home folder" in row.detail, row
+
+
+def test_the_row_fails_on_a_matcher_that_misses_a_guard_on(turns_env, tmp_path, stub_codex,
+                                                           here_ping):
+    codex_user.place(ping=here_ping)
     guard = tmp_path / "patch.toml"
     guard.write_text(PATCH_GUARD)
     write_config(turns_env, f"[guards]\nrun = [{json.dumps(str(guard))}]\n")
@@ -417,13 +503,13 @@ def test_the_row_fails_on_a_matcher_that_misses_a_guard_on(turns_env, tmp_path, 
 
 @pytest.mark.parametrize("how", ["no program", "never answers", "errs"])
 def test_with_codex_unasked_it_warns_on_trusted_files_and_fails_on_untrusted(
-        how, monkeypatch, tmp_path):
+        how, monkeypatch, tmp_path, here_ping):
     if how != "no program":
         program = fake_codex.install(tmp_path / "stub-bin")
         monkeypatch.setattr(codex_user, "find_program", lambda env=None: str(program))
         monkeypatch.setenv("FAKE_CODEX_SILENT" if how == "never answers"
                            else "FAKE_CODEX_HOOKS_ERROR", "1")
-    codex_user.place(ping=PING)
+    codex_user.place(ping=here_ping)
     row = doctor_row(timeout_s=3.0)
     assert row.state == "warn" and "could not ask Codex" in row.detail, row
     # The trust entry's hash goes stale: the files show the hook modified.
@@ -485,6 +571,7 @@ def _config(turns_env, text):
     write_config(turns_env, text)
 
 
+@needs_unix_sockets
 def test_a_call_the_hosts_matcher_names_is_left_to_the_host(turns_env, host_server):
     _config(turns_env, "[guards]\nremoval = true\n")
     sock = host_server()
@@ -493,6 +580,7 @@ def test_a_call_the_hosts_matcher_names_is_left_to_the_host(turns_env, host_serv
     assert _ping(_payload("Bash", {"command": RM}), env) is None
 
 
+@needs_unix_sockets
 def test_a_tool_the_hosts_matcher_doesnt_name_is_judged_by_the_ping(turns_env, tmp_path,
                                                                      host_server):
     sock = host_server(matcher="Bash")
@@ -505,6 +593,7 @@ def test_a_tool_the_hosts_matcher_doesnt_name_is_judged_by_the_ping(turns_env, t
     assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
+@needs_unix_sockets
 @pytest.mark.parametrize("case", ["other thread", "no answer", "no socket"])
 def test_a_host_that_doesnt_answer_for_the_call_leaves_it_to_the_ping(case, turns_env,
                                                                       host_server,
@@ -547,6 +636,7 @@ def test_the_host_answers_only_for_the_thread_it_holds_and_its_matcher(short_run
     assert not h.answers_for("T1", "Bash")          # its connection ended
 
 
+@needs_unix_sockets
 def test_the_host_names_its_socket_to_the_hooks_on_its_app_server(short_runtime):
     from moxi_turns.codex import CodexHarness
 
@@ -571,6 +661,7 @@ def test_the_host_names_its_socket_to_the_hooks_on_its_app_server(short_runtime)
 
 
 @needs_codex
+@needs_unix_sockets
 def test_the_host_trust_key_is_the_key_codex_reports(tmp_path):
     """The host trusts its `-c` hooks by `codex_hooks.KEY_SOURCE` keys; this Codex lists
     them under the same keys on this system, so it trusts them."""
