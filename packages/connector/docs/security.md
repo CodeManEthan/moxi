@@ -244,8 +244,9 @@ each with what bounds it:
   path and the `trigger`, and no text read or filed, so no chat text crosses that way.
 - **The chat's address.** `startup` is marked read-only and records one thing, the calling
   chat's own address (its session id), through comms, into one file in comms' state
-  folder. The newest call wins, and the id is never shown: `moxi comms status` says only
-  whether an address is recorded, when, when it last changed and whether it is stale.
+  folder. The newest call wins, and the id is never shown: the `comms chat address` row
+  of `moxi connector status` says only whether an address is recorded, when, when it last
+  changed and whether it is stale.
 
 *Text that reaches a session unasked*
 
@@ -299,8 +300,8 @@ each with what bounds it:
   A chat steered by text it read could pass another session's id from the same account,
   and rings would then go there as that session's user turns. Bounds: only sessions the
   machine's claude.ai sign-in can reach, the same framed and capped text, and the next
-  `startup` with the right id takes the address back. `moxi comms status` shows when the
-  address last changed.
+  `startup` with the right id takes the address back. `moxi connector status` shows when
+  the address last changed.
 
 Not unasked: `read_note`, `list_notes` and `search_notes` in a chat, and an agent
 searching or reading the notes folder, bring a checkpoint's text only when that session
