@@ -50,7 +50,7 @@ def test_unknown_survives_copy_and_pickle_as_itself():
 
 def test_every_kind_has_its_class_and_kind_reads_like_a_field():
     assert set(KINDS) == {"request", "message", "tool_call", "tool_result", "marker",
-                          "limits", "malformed", "other"}
+                          "limits", "malformed", "other", "skill_load"}
     for kind, cls in KINDS.items():
         assert cls(harness="claude").kind == kind
 

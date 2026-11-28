@@ -175,7 +175,7 @@ def test_interface_2_reads_and_holds_the_shape():
         assert getattr(api, name) is getattr(shape, name), name
     assert api.SHAPE == 1
     assert set(api.KINDS) == {"request", "message", "tool_call", "tool_result", "marker",
-                              "limits", "malformed", "other"}
+                              "limits", "malformed", "other", "skill_load"}
     sig = inspect.signature(api.records_since)
     assert list(sig.parameters)[:4] == ["source", "cursor", "kinds", "max_bytes"]
     assert list(inspect.signature(api.last_request).parameters)[:3] == [

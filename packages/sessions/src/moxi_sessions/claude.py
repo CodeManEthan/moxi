@@ -966,8 +966,8 @@ def skill_dir(texts: Iterable[str]) -> str | None:
     for text in texts:
         stripped = text.lstrip()
         if stripped.startswith(BASE_DIR):
-            folder = stripped[len(BASE_DIR):].split("\n", 1)[0].strip()
-            return folder or None
+            base_dir = stripped[len(BASE_DIR):].split("\n", 1)[0].strip()
+            return base_dir or None
     return None
 
 

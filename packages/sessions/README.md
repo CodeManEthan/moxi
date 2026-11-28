@@ -31,7 +31,7 @@ task.
 
 ## The records
 
-Every harness's lines and rows map into the same eight kinds of record:
+Every harness's lines and rows map into the same kinds of record:
 
 - `request`, one model request: its id, model, provider, token counts (the whole prompt
   in `input_tokens`, with cache reads and cache writes also counted apart), cost where the
@@ -44,6 +44,8 @@ Every harness's lines and rows map into the same eight kinds of record:
 - `malformed`, a line or row that could not be read;
 - `other`, a line or row no other kind maps, with whether the harness's kind is one the
   mapping knows.
+- `skill_load`, one skill that one of the harness's own skill mechanisms loaded, given
+  only to a read that names the kind in `kinds`.
 
 A message says who submitted it, in `injected`. It is true when the harness's own field
 for where the message came from names something other than the person at the session's

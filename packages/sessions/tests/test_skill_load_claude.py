@@ -20,7 +20,7 @@ FORK = "00000000-0000-4000-8000-00000000bbbb"
 AGENT = "a0123456789abcdef"
 TURN = "11111111-1111-4111-8111-111111111111"
 TURN2 = "22222222-2222-4222-8222-222222222222"
-FOLDER = "/work/skills/review"
+SKILL_DIR = "/work/skills/review"
 STAMP = "2026-11-20T10:00:00.000Z"
 LOADS = {"skill_load"}
 
@@ -89,9 +89,9 @@ def meta(text: str, *, uuid: str, turn: str = TURN, source: str | None = None,
     return {**line, **extra}
 
 
-def skill_text(folder: str | None = FOLDER) -> str:
+def skill_text(skill_dir: str | None = SKILL_DIR) -> str:
     body = "# Review\n\nRead the diff first."
-    return f"Base directory for this skill: {folder}\n\n{body}" if folder else body
+    return f"Base directory for this skill: {skill_dir}\n\n{body}" if skill_dir else body
 
 
 def typed(name: str, *, uuid: str, turn: str = TURN, **extra) -> dict:
@@ -99,11 +99,12 @@ def typed(name: str, *, uuid: str, turn: str = TURN, **extra) -> dict:
                   f"<command-name>/{name}</command-name>", uuid=uuid, turn=turn, **extra)
 
 
-def preload(name: str, *, uuid: str, folder: str | None = FOLDER, turn: str = TURN) -> dict:
+def preload(name: str, *, uuid: str, skill_dir: str | None = SKILL_DIR,
+            turn: str = TURN) -> dict:
     head = (f"<command-message>{name}</command-message>\n<command-name>{name}</command-name>\n"
             "<skill-format>true</skill-format>")
     line = meta(head, uuid=uuid, turn=turn, agentId=AGENT, isSidechain=True)
-    line["message"]["content"].append({"type": "text", "text": skill_text(folder)})
+    line["message"]["content"].append({"type": "text", "text": skill_text(skill_dir)})
     return line
 
 
@@ -112,14 +113,14 @@ def attachment(kind: str, **fields) -> dict:
             "attachment": {"type": kind, **fields}}
 
 
-def one_call(n: int = 1, *, skill: str = "review", folder: str | None = FOLDER,
+def one_call(n: int = 1, *, skill: str = "review", skill_dir: str | None = SKILL_DIR,
              turn: str = TURN) -> list[dict]:
     """A whole `Skill` call: the prompt, the call, its result and its meta line."""
     call = f"toolu_{n:04d}"
     return [prompt("review this", uuid=uid(n * 10), turn=turn),
             assistant(skill_use(call, skill), uuid=uid(n * 10 + 1), msg=f"msg_{n:04d}"),
             result(call, skill, uuid=uid(n * 10 + 2), turn=turn),
-            meta(skill_text(folder), uuid=uid(n * 10 + 3), turn=turn, source=call)]
+            meta(skill_text(skill_dir), uuid=uid(n * 10 + 3), turn=turn, source=call)]
 
 
 def write(path: Path, lines: list[dict]) -> Path:
@@ -160,11 +161,11 @@ def cut_reads(tmp_path: Path, lines: list[dict], **kw) -> None:
 
 # --- each mechanism ----------------------------------------------------------------------------
 
-def test_a_skill_call_is_a_load_with_its_folder_and_outcome(tmp_path):
+def test_a_skill_call_is_a_load_with_its_dir_and_outcome(tmp_path):
     path = write(tmp_path / "s.jsonl", one_call())
     [load] = loads(path)
     assert (load.harness, load.via, load.id, load.name, load.dir) == (
-        "claude", "skill", "toolu_0001", "review", FOLDER)
+        "claude", "skill", "toolu_0001", "review", SKILL_DIR)
     assert (load.ok, load.final, load.copy, load.why) == (True, True, False, None)
     assert (load.turn_id, load.agent_id, load.session_id) == (TURN, None, SESSION)
     assert load.at == {"line": 2, "offset": len(path.read_bytes().split(b"\n")[0]) + 1}
@@ -177,8 +178,8 @@ def test_a_plugin_skill_keeps_its_prefix_and_a_leading_slash_is_dropped(tmp_path
         ("kit:review", "toolu_0001"), ("kit:audit", "toolu_0002")]
 
 
-def test_a_skill_with_no_files_has_no_folder(tmp_path):
-    [load] = loads(write(tmp_path / "s.jsonl", one_call(folder=None)))
+def test_a_skill_with_no_files_has_no_dir(tmp_path):
+    [load] = loads(write(tmp_path / "s.jsonl", one_call(skill_dir=None)))
     assert (load.dir, load.ok, load.final) == (None, True, True)
 
 
@@ -195,7 +196,7 @@ def test_a_call_with_no_result_yet_comes_unfinished(tmp_path):
     assert (load.ok, load.final, load.dir) == (None, False, None)
 
 
-def test_outcome_and_folder_come_in_a_later_batch(tmp_path):
+def test_outcome_and_dir_come_in_a_later_batch(tmp_path):
     lines = one_call()
     path = write(tmp_path / "s.jsonl", lines[:2])
     first = records_since(source(path), kinds=LOADS)
@@ -206,12 +207,12 @@ def test_outcome_and_folder_come_in_a_later_batch(tmp_path):
     write(path, lines)
     third = records_since(source(path), second.cursor, kinds=LOADS)
     assert [(r.id, r.final, r.ok, r.dir) for r in third.records] == [
-        ("toolu_0001", True, True, FOLDER)]
+        ("toolu_0001", True, True, SKILL_DIR)]
     assert third.records[0].at == first.records[0].at
 
 
 def test_every_cut_of_a_call_gives_what_the_whole_read_gives(tmp_path):
-    lines = (one_call(1) + one_call(2, turn=TURN2, folder=None)
+    lines = (one_call(1) + one_call(2, turn=TURN2, skill_dir=None)
              + [assistant(skill_use("toolu_f", "gone"), uuid=uid(70)),
                 failed("toolu_f", "gone", uuid=uid(71), turn=TURN2)])
     cut_reads(tmp_path, lines)
@@ -222,7 +223,7 @@ def test_a_typed_skill_is_a_load_identified_by_its_meta_lineage(tmp_path):
     lines = [typed("review", uuid=uid(2)), meta(skill_text(), uuid=meta_uuid)]
     [load] = loads(write(tmp_path / "s.jsonl", lines))
     assert (load.via, load.name, load.dir, load.id) == (
-        "typed", "review", FOLDER, meta_uuid[:24])
+        "typed", "review", SKILL_DIR, meta_uuid[:24])
     assert (load.ok, load.final, load.turn_id) == (True, True, TURN)
     cut_reads(tmp_path, lines)
 
@@ -247,7 +248,7 @@ def test_a_preload_is_a_load_of_the_subagent(tmp_path):
     path = write(tmp_path / "agent-a0123456789abcdef.jsonl", lines)
     [load] = loads(path, agent=AGENT)
     assert (load.via, load.name, load.dir, load.id, load.agent_id) == (
-        "preload", "review", FOLDER, uid(5)[:24], AGENT)
+        "preload", "review", SKILL_DIR, uid(5)[:24], AGENT)
     assert (load.ok, load.final) == (True, True)
     cut_reads(tmp_path, lines, agent=AGENT)
 
@@ -258,14 +259,14 @@ def test_what_is_not_a_load(tmp_path):
     lines = [
         prompt("look at the skill", uuid=uid(1)),
         # a plain read of a placed SKILL.md, outside every skill mechanism
-        assistant(tool_use("toolu_r", "Read", {"file_path": FOLDER + "/SKILL.md"}),
+        assistant(tool_use("toolu_r", "Read", {"file_path": SKILL_DIR + "/SKILL.md"}),
                   uuid=uid(2)),
         {**result("toolu_r", "x", uuid=uid(3)), "toolUseResult": {"type": "text"}},
         # the listing of skills, skills found in a folder, and skills restored after a
         # compaction
         attachment("skill_listing", content="- review: Read the diff first."),
-        attachment("dynamic_skill", skillDir=FOLDER, skillNames=["review"]),
-        attachment("invoked_skills", skills=[{"name": "review", "path": FOLDER,
+        attachment("dynamic_skill", skillDir=SKILL_DIR, skillNames=["review"]),
+        attachment("invoked_skills", skills=[{"name": "review", "path": SKILL_DIR,
                                               "content": skill_text()}]),
         # a meta line no mechanism wrote
         meta(skill_text(), uuid=uid(4)),
@@ -348,7 +349,7 @@ def test_a_teleport_keeps_every_id_and_marks_no_copy(tmp_path):
             "timestamp": STAMP}
     teleported = [head, *({**line, "sessionId": FORK} for line in lines)]
     [load] = loads(write(tmp_path / "t.jsonl", teleported), session=FORK)
-    assert (load.id, load.copy, load.final, load.dir) == ("toolu_0001", False, True, FOLDER)
+    assert (load.id, load.copy, load.final, load.dir) == ("toolu_0001", False, True, SKILL_DIR)
 
 
 def test_a_branch_keeps_every_id_and_marks_each_copy(tmp_path):
@@ -407,7 +408,7 @@ def test_a_fork_made_inside_a_subagent(tmp_path):
     lines = copied + rebuilt
     got = loads(write(tmp_path / "agent-a0123456789abcdef.jsonl", lines), agent=AGENT)
     assert [(r.id, r.final, r.ok, r.dir, r.agent_id, r.copy) for r in got] == [
-        ("toolu_0001", True, True, FOLDER, AGENT, False),
+        ("toolu_0001", True, True, SKILL_DIR, AGENT, False),
         ("toolu_spawn", False, None, None, AGENT, False)]
     assert got[1].at["line"] == len(copied)            # the copied line, not the rebuilt
     cut_reads(tmp_path, lines, agent=AGENT)
@@ -455,7 +456,7 @@ def test_a_restored_skill_call_counts_once(tmp_path):
     lines = [*turn, BOUNDARY, *(restored(line, 0x100 + i) for i, line in enumerate(turn))]
     got = loads(write(tmp_path / "s.jsonl", lines))
     assert [(r.id, r.final, r.dir, r.at["line"]) for r in got] == [
-        ("toolu_0001", True, FOLDER, 2)]
+        ("toolu_0001", True, SKILL_DIR, 2)]
     cut_reads(tmp_path, lines)
 
 
@@ -466,7 +467,7 @@ def test_unknown_fields_stay_unknown(tmp_path):
     assert load.time is UNKNOWN and load.session_id is UNKNOWN and load.turn_id is UNKNOWN
 
 
-@pytest.mark.parametrize("folder", ["C:\\work\\skills\\review", "/work/skills/review/"])
-def test_the_folder_is_served_as_written(tmp_path, folder):
-    [load] = loads(write(tmp_path / "s.jsonl", one_call(folder=folder)))
-    assert load.dir == folder
+@pytest.mark.parametrize("skill_dir", ["C:\\work\\skills\\review", "/work/skills/review/"])
+def test_the_dir_is_served_as_written(tmp_path, skill_dir):
+    [load] = loads(write(tmp_path / "s.jsonl", one_call(skill_dir=skill_dir)))
+    assert load.dir == skill_dir
