@@ -24,8 +24,10 @@ runs, and its outcome is written after (`outcome`). An attempt that ends before 
 gets its text (`abort`) puts its messages back as they were. One whose outcome is unknown
 leaves them `done`: they are never rung again and still wait for `check_messages`. One
 left open past `RING_OPEN_MAX_S` is closed as unknown by the next look (`close_aged`),
-which is how a restart finds a connector that died mid-ring. Counts and the backoff change
-only from an accepted or refused outcome.
+which is how a restart finds a connector that died mid-ring; its thread, if it still runs,
+then writes nothing: it never runs `claude` when it finds its seq gone at its check, and
+an outcome that comes late is only logged, its digest settled unread. Counts and the
+backoff change only from an accepted or refused outcome.
 
 **The clock.** At most one attempt every `RING_GAP_S`, counted from the start of the last
 one that may have run `claude`; after a refused one, `next_ring_at` is that start plus
@@ -88,8 +90,8 @@ class Ringing:
     """What `ring_chat` did: `state` is `rung`; `too-soon`, with `wait_s`, the seconds
     until the clock allows a ring or an open attempt comes of age; `off`, with `why`
     (ringing is off, no address is recorded, or it is stale); or `failed`, with `why`
-    (no claude command, a command that couldn't start, or a ring refused or of unknown
-    outcome)."""
+    (no claude command, a command that couldn't start, a ring refused or of unknown
+    outcome, or an attempt found closed at its check so `claude` never ran)."""
 
     state: str
     wait_s: float | None = None
@@ -127,6 +129,11 @@ BY_LINK, BY_RING_CHAT = "link", "ring_chat"
 OPEN, REFUSED, DONE = "open", "refused", "done"
 #: Outcome classes, and an abort.
 ACCEPTED, REFUSED_CLASS, UNKNOWN, ABORT = "accepted", "refused", "unknown", "abort"
+
+#: Why an attempt ended before `claude` ran, and the note on an outcome that came late.
+STOPPED = "stopped before claude ran"
+SEQ_GONE = "closed past its age before claude ran; claude didn't run"
+LATE = "late: the attempt was already closed as unknown, so nothing was written"
 
 #: How the ring's last line ends: comms' words, never an agent's.
 NOT_TYPED = "sent by Moxi, not typed by the user"
@@ -572,6 +579,7 @@ class Attempt:
     reason: str | None = None
     at: float | None = None
     changed: bool = False                  # the claim found the file changed
+    late: bool = False                     # the outcome came after the age close
 
 
 def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: str,
@@ -581,9 +589,18 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
             settle: Callable[[str], None] | None = None) -> Attempt:
     """Claim, run, and write the outcome, in this thread. `expect` is what the look read
     from the file (the claim checks it still holds); `settle(cls)` settles the digest
-    once the outcome or abort is written. A claim that finds the file changed writes
-    nothing and returns `changed`. The reason it returns and stores holds no session id
-    (`chat_address.hide_session`)."""
+    once the outcome or abort is written, read (`ACCEPTED`) only after an accepted
+    outcome this thread wrote. A claim that finds the file changed writes nothing and
+    returns `changed`.
+
+    Just before `run`, one look under the file's lock reads the stop flag `cancelled`
+    and whether the attempt still holds its seq. Seq gone (the age close ended it while
+    this thread stalled): nothing is written, `run` is never called, and the attempt
+    ends `abort` with `SEQ_GONE`. Flag set: the abort is written in that same write.
+    An outcome that finds the attempt already closed is late: it writes nothing, the
+    attempt keeps the run's class with `late` set, and the digest is settled unread.
+    The reason it returns and stores holds no session id (`chat_address.hide_session`).
+    """
     got = Attempt(at=now)
     before: dict[str, dict | None] = {}
 
@@ -602,8 +619,26 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
         if settle:
             settle(ABORT)
         return got
-    if cancelled is not None and cancelled.is_set():
-        return _aborted(got, before, env, settle, "stopped before claude ran")
+    verdict: list[str] = []
+
+    def check_fn(old):
+        doc = view(old)
+        held = doc.get("attempt") or {}
+        if held.get("seq") != got.seq:
+            verdict.append(SEQ_GONE)
+            return None
+        if cancelled is not None and cancelled.is_set():
+            verdict.append(STOPPED)
+            abort(doc, got.seq, before)
+            return doc
+        return None
+
+    address_mod.update(check_fn, env)
+    if verdict:
+        got.cls, got.reason = ABORT, verdict[0]
+        if settle:
+            settle(ABORT)
+        return got
     try:
         done, error = run(claude, session, text, env=env), None
     except OSError as exc:
@@ -614,8 +649,10 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
     got.cls, got.reason = classify(done, error)
     got.reason = hide_session(got.reason, session)
     address_mod.update(lambda old: _outcome(old, got, session), env)
+    if got.late:
+        got.reason = f"{got.reason}; {LATE}" if got.reason else LATE
     if settle:
-        settle(got.cls)
+        settle(UNKNOWN if got.late else got.cls)
     if isinstance(error, (KeyboardInterrupt, SystemExit)):
         raise error
     return got
@@ -623,9 +660,11 @@ def attempt(*, identity: str, session: str, text: str, ids: list[str], claude: s
 
 def _outcome(old, got: Attempt, session: str):
     doc = view(old)
-    if not outcome(doc, got.seq, got.cls, session=session, reason=got.reason):
+    got.late = not outcome(doc, got.seq, got.cls, session=session, reason=got.reason)
+    if got.late:
         rows.info("ring attempt %s: its outcome (%s) came after it was closed; nothing "
                   "changes", got.seq, got.cls)
+        return None
     return doc
 
 
@@ -733,8 +772,8 @@ def ring_chat(*, by: str, what: str, identity: str | None = None, env=None,
 __all__ = ["ABORT", "ACCEPTED", "BY_LINK", "BY_RING_CHAT", "DONE", "OPEN", "REFUSED",
            "REFUSED_CLASS", "RING_BACKOFF_MAX_S", "RING_BODY_CHARS", "RING_CHARS",
            "RING_GAP_S", "RING_OPEN_MAX_S", "RING_STATES_MAX", "RING_TIMEOUT_S",
-           "RING_TRIES", "RINGING_STATES", "ROW_LOGGER", "UNKNOWN", "Attempt", "Plan",
-           "Ringing", "abort", "aged_closed", "attempt", "claim", "classify", "close_aged",
+           "RING_TRIES", "RINGING_STATES", "ROW_LOGGER", "SEQ_GONE", "STOPPED", "UNKNOWN",
+           "Attempt", "Plan", "Ringing", "abort", "aged_closed", "attempt", "claim", "classify", "close_aged",
            "close_open", "command", "log_attempt", "mark_done", "notice_from",
            "notice_text", "outcome", "plan", "ring_chat", "ring_identity", "framed_text",
            "ringable", "verified_agent", "view", "write_done"]

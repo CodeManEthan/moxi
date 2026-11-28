@@ -781,7 +781,7 @@ def test_a_claim_that_cant_be_written_settles_the_digest_and_puts_the_mail_back(
 def test_an_outcome_that_cant_be_written_settles_the_digest_and_rings_it_never(
         r, monkeypatch):
     r.link.push(msg(1))
-    failing_write(monkeypatch, 2)
+    failing_write(monkeypatch, 3)                  # the claim, the check, the outcome
     with pytest.raises(OSError):
         once(r)
     assert len(r.run.calls) == 1 and r.link.settled == [("d1", False)]
@@ -810,3 +810,188 @@ def test_redaction_and_the_text_run_off_the_event_loop(body):
     r.link.push(msg(1, text=body))
     once(r)
     assert len(r.run.calls) == 1 and on_loop and not any(on_loop)
+
+
+# --------------------------------------------------------------------------- every end after the claim
+
+def after_claim(monkeypatch, then):
+    """`chat_address.update` calling `then()` right after its first call, the claim, as
+    a hook between the claim and the thread's check."""
+    real, calls = address.update, []
+
+    def update(fn, env=None):
+        calls.append(fn)
+        got = real(fn, env)
+        if len(calls) == 1:
+            then()
+        return got
+    monkeypatch.setattr(address, "update", update)
+
+
+def first_delay(r, monkeypatch):
+    """Run the ringer's loop for one look and return the wait it then takes."""
+    seen = []
+
+    async def wait(waits, timeout=None, return_when=None):
+        seen.append(timeout)
+        r.ringer.cancelled.set()
+        return set(), set(waits)
+
+    async def go():
+        r.tools._opening = asyncio.Lock()
+        r.ringer._kick = asyncio.Event()
+        monkeypatch.setattr(asyncio, "wait", wait)
+        await r.ringer._loop()
+    asyncio.run(go())
+    return seen
+
+
+def test_a_text_that_cant_be_built_claims_nothing_and_looks_again_in_a_minute(
+        r, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("the redaction failed")
+    monkeypatch.setattr(r.ringer, "_text", broken)
+    r.link.push(msg(1))
+    assert first_delay(r, monkeypatch) == [ring.RING_GAP_S]
+    d = doc()
+    assert d["seq"] == 0 and d["attempt"] is None and states() == {}
+    assert r.run.calls == [] and r.link.settled == [("d1", False)]
+    assert "1" in r.link.buffer                    # check_messages has it again
+
+
+def test_a_stop_before_the_threads_check_writes_the_abort_and_never_runs(r, monkeypatch):
+    address.update(lambda old: {**old, "messages": {"2": {"state": "refused", "tries": 1,
+                                                          "seq": 0}},
+                                "fails": 1, "next_ring_at": address.stamp(T0 - 1),
+                                "last_at": address.stamp(T0 - 600)})
+    r.link.push(msg(1), msg(2))
+    after_claim(monkeypatch, r.ringer.cancelled.set)
+    once(r)
+    d = doc()
+    assert r.run.calls == [] and r.link.settled == [("d1", False)]
+    assert states() == {"2": ("refused", 1)}       # each id back as it was
+    assert (d["seq"], d["attempt"], d["fails"], d["next_ring_at"], d["last_at"]) == (
+        1, None, 1, address.stamp(T0 - 1), address.stamp(T0 - 600))
+    assert (r.ringer.last.cls, r.ringer.last.reason) == ("abort", ring.STOPPED)
+
+
+def test_a_stop_while_claude_runs_then_ok_writes_the_outcome(r):
+    r.link.push(msg(1))
+    r.run.during = r.ringer.cancelled.set
+    once(r)
+    d = doc()
+    assert states() == {"1": ("done", 0)}
+    assert (d["attempt"], d["fails"], d["last_at"]) == (None, 0, address.stamp(T0))
+    assert r.link.settled == [("d1", True)] and list(r.tools.consumed) == ["1"]
+    later = make(clock=Clock(T0 + 600))            # a restart never rings them again
+    later.link.push(msg(1))
+    assert once(later) is None and later.run.calls == []
+
+
+def test_a_late_outcome_writes_nothing_and_settles_its_digest_unread(r, connector_log):
+    r.link.push(msg(1))
+    closed = {}
+
+    def stall():                                   # a second process's look, past the age
+        r.clock.t = T0 + ring.RING_OPEN_MAX_S
+        closed.update(address.update(lambda old: ring.aged_closed(
+            old, T0 + ring.RING_OPEN_MAX_S)))
+    r.run.during = stall
+    once(r)
+    assert doc() == ring.view(closed)              # nothing more written
+    assert states() == {"1": ("done", 0)}
+    assert r.link.settled == [("d1", False)] and "1" in r.link.buffer
+    assert not r.tools.consumed                    # check_messages returns it once
+    assert "ring attempt 1: its outcome (accepted) came after it was closed" in (
+        connector_log())
+    assert r.ringer.last.late and r.ringer.last.cls == "accepted"
+    assert r.ringer.status_rows()[0][1] == "warn"
+    r.clock.t += ring.RING_GAP_S
+    r.link.push(msg(1))
+    assert once(r) is None and len(r.run.calls) == 1   # and no ring carries it
+
+
+@pytest.mark.parametrize("end", ["outcome", "stop", "oserror"])
+def test_an_end_write_that_raises_leaves_the_attempt_to_the_age_close(r, monkeypatch, end):
+    r.link.push(msg(1))
+    if end == "stop":                              # the abort is the check's write
+        r.ringer.cancelled.set()
+        failing_write(monkeypatch, 2)
+    else:
+        if end == "oserror":
+            r.run.answers = [PermissionError("not executable")]
+        failing_write(monkeypatch, 3)
+    with pytest.raises(OSError):
+        once(r)
+    d = doc()
+    assert d["attempt"]["seq"] == 1 and states() == {"1": ("open", 0)}
+    assert r.link.settled == [("d1", False)] and "1" in r.link.buffer
+    assert r.ringer.look(T0 + ring.RING_OPEN_MAX_S)["attempt"] is None
+    d = doc()
+    assert states() == {"1": ("done", 0)} and d["last_at"] == address.stamp(T0)
+
+
+def test_a_thread_stalled_past_the_age_close_writes_nothing_and_never_runs(
+        r, monkeypatch, connector_log):
+    r.link.push(msg(1))
+    closed = {}
+
+    def stalled():
+        closed.update(address.update(lambda old: ring.aged_closed(
+            old, T0 + ring.RING_OPEN_MAX_S)))
+    after_claim(monkeypatch, stalled)
+    once(r)
+    assert r.run.calls == [] and doc() == ring.view(closed)
+    assert r.link.settled == [("d1", False)] and "1" in r.link.buffer
+    assert (r.ringer.last.cls, r.ringer.last.reason) == ("abort", ring.SEQ_GONE)
+    closed_row, row = [line for line in connector_log().splitlines()
+                       if "ring attempt 1 at" in line]
+    assert closed_row.endswith("closed as unknown, open past 60 s")
+    assert row.endswith(f"1 carried, 0 counted, from planner@proj-a: abort ({ring.SEQ_GONE})")
+    assert r.ringer.status_rows()[0][2].endswith(f": abort ({ring.SEQ_GONE})")
+
+
+def test_ring_chat_whose_attempt_is_closed_at_its_check_answers_failed(monkeypatch):
+    monkeypatch.setattr(ring, "resolve", lambda s: CLAUDE)
+    record()
+    after_claim(monkeypatch, lambda: address.update(lambda old: ring.aged_closed(
+        old, T0 + ring.RING_OPEN_MAX_S)))
+    runner = Runner()
+    got = ring.ring_chat(by="memory", what="x", clock=lambda: T0, run=runner)
+    assert runner.calls == []
+    assert got == ring.Ringing("failed", why=f"abort: {ring.SEQ_GONE}")
+
+
+@pytest.mark.parametrize("step", ["open", "text"])
+def test_a_cancel_while_the_digest_opens_or_the_text_is_built_claims_nothing(r, step):
+    r.link.push(msg(1))
+    entered, release = threading.Event(), threading.Event()
+    if step == "open":
+        real = r.link.open_digest
+
+        def blocking(ids):
+            entered.set()
+            release.wait(5)
+            return real(ids)
+        r.link.open_digest = blocking
+    else:
+        real = r.ringer._text
+
+        def blocking(*a):
+            entered.set()
+            release.wait(5)
+            return real(*a)
+        r.ringer._text = blocking
+
+    async def go():
+        r.ringer.start()
+        r.tools._opening = asyncio.Lock()
+        await asyncio.to_thread(entered.wait, 5)
+        await r.ringer.stop()
+        release.set()
+        await asyncio.sleep(0.1)
+    asyncio.run(go())
+    d = doc()
+    assert d["seq"] == 0 and d["attempt"] is None and states() == {}
+    assert r.run.calls == [] and r.link.settled == []   # left to the binding's close
+

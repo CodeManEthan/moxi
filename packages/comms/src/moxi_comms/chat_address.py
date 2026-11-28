@@ -116,9 +116,15 @@ def dumps(doc: dict) -> bytes:
     return (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
-def update(fn: Callable[[dict | None], dict], env=None) -> dict:
+class _Unchanged(Exception):
+    """`fn` of `update` returned None: leave the file as it is."""
+
+
+def update(fn: Callable[[dict | None], dict | None], env=None) -> dict | None:
     """Change the file in one write under its lock: `fn` gets the fields (None when the
-    file is missing or unreadable) and returns the new ones. Returns what was written."""
+    file is missing or unreadable) and returns the new ones. Returns what was written.
+    When `fn` returns None, nothing is written and None is returned: `fn` read the file
+    under its lock and changed nothing."""
     from moxi import files
 
     path = address_path(env)
@@ -127,13 +133,19 @@ def update(fn: Callable[[dict | None], dict], env=None) -> dict:
 
     def change(data: bytes | None) -> bytes:
         old = parse(data)
+        new = fn(old)
+        if new is None:
+            raise _Unchanged
         if data is not None and old is None:
             log.warning("chat address: %s isn't a JSON object; writing it afresh", path)
         written.clear()
-        written.update(fn(old))
+        written.update(new)
         return dumps(written)
 
-    files.update(path, change)
+    try:
+        files.update(path, change)
+    except _Unchanged:
+        return None
     return written
 
 

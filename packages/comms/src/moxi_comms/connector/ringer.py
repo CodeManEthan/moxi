@@ -277,7 +277,7 @@ class Ringer:
         if last is not None and last.seq == seq and last.cls is not None:
             text = f"last attempt {seq} at {address_mod.stamp(last.at or 0)}: {last.cls}" + (
                 f" ({last.reason})" if last.reason else "")
-            level = "ok" if last.cls == ACCEPTED else "warn"
+            level = "ok" if last.cls == ACCEPTED and not last.late else "warn"
         else:
             text = (f"last attempt {seq}, made before this connector started or by "
                     "ring_chat: its outcome isn't known here")
