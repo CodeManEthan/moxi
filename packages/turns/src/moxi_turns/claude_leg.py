@@ -184,7 +184,13 @@ Requests (runner and gate to endpoint, `POST` on `mod.sock`)
 `/report` — one report from the runner's ordered queue. Each carries `seq`, the queue's
 own count from 1 for this load, and `kind`:
 
-    session        {session_id, mod_version}       the runner's `$.session.id()`
+    session        {session_id, mod_version, transcript_path?}
+                                                    the runner's `$.session.id()`; a
+                                                    runner loaded again in a running
+                                                    session adds the `transcript_path` of
+                                                    its last ready, kept in its session
+                                                    record, when that ready's session id is
+                                                    this one
     turn.start     {turn_id}                        a main-loop `turn.start`
     turn.complete  {turn_id, reason, is_aborted, answer}
                                                     a main-loop `turn.complete`; `answer`

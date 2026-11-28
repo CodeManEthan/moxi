@@ -392,6 +392,11 @@ def test_the_filters_narrow_the_list_and_keep_the_counts_exact(roots):
     assert list(rows(found)) == [seeded["opencode"]]
     by_id = read("/api/list", f"find={sid(2)[:30]}")
     assert set(rows(by_id)) >= {sid(2)} and rows(by_id)[sid(2)]["by_program"] is True
+    by_name = read("/api/list", "find=" + quote("THE TESTS"))
+    assert list(rows(by_name)) == [sid(1)] and rows(by_name)[sid(1)]["name"] == "fix the tests"
+    assert read("/api/list", "find=" + quote("fix them"))["total"] == 0     # a prompt is not
+    assert read("/api/folders", "find=" + quote("the tests"))["folders"] == [
+        {"folder": "/work/proj-a", "count": 1, "changed": rows(by_name)[sid(1)]["changed"]}]
 
 
 def test_the_setting_decides_what_counts_as_recent(roots, own_config):
