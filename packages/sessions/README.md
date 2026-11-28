@@ -47,8 +47,8 @@ Every harness's lines and rows map into the same nine kinds of record:
   `<Event>:<Tool> hook error`, stays a `tool_result` too). Each carries the hook `event`,
   Claude Code's `label` for the run (the event, the event with its matcher such as
   `PostToolUse:Bash`, or a plugin's label; it does not name the hook), its `outcome`
-  (`added` or `refused`) and its `text`. Codex's and OpenCode's records hold no hook
-  result, so they give none;
+  (`added` or `refused`) and its `text`. Sessions reads hook records from Claude Code
+  only, so Codex and OpenCode sessions give none;
 - `malformed`, a line or row that could not be read;
 - `other`, a line or row no other kind maps, with whether the harness's kind is one the
   mapping knows.
@@ -684,9 +684,9 @@ sends.
   and `start_hooks`, the hook records before the session's first turn, each with its
   time, event, label, outcome and text (cut at 64 KiB). `prompts` is null where the
   row's prompt is not read (Codex, OpenCode, a session a program started);
-  `start_hooks` is null for Codex and OpenCode, whose records hold no hooks. Both are
-  kept with how far the transcript was read, so an unchanged one is not read again and
-  a grown one is read on from there.
+  `start_hooks` is null for Codex and OpenCode, since sessions reads hook records from
+  Claude Code only. Both are kept with how far the transcript was read, so an unchanged
+  one is not read again and a grown one is read on from there.
 - Each `/api/subagents` entry carries `started`, `last_at` and `ended` (`{at, status}`
   or null). A Claude Code subagent ends where the parent's newest task notification for
   it says so, one naming its call or its agent id as the task id (a later notification

@@ -1331,8 +1331,8 @@ class Catalog:
     def start_hooks(self, entry: Entry) -> list[dict[str, Any]] | None:
         """The hook records of a Claude Code session before its first turn
         (`read_start`), oldest first; kept for at most `OPENED_MAX` sessions, least
-        recently used dropped. None for Codex and OpenCode, whose records hold no hook,
-        and when the read failed, which keeps nothing new."""
+        recently used dropped. None for Codex and OpenCode, since hook records are read
+        from Claude Code only, and when the read failed, which keeps nothing new."""
         if entry.harness != CLAUDE:
             return None
         path = entry.path

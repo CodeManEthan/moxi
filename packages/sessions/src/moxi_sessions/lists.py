@@ -851,7 +851,8 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
     * `start_hooks`: the hook records before the session's first turn, oldest first,
       each `{time, event, label, outcome, text, text_bytes, truncated, unknown}` as a
       window's hook row has them (`Catalog.start_hooks`). None for a Codex or an
-      OpenCode session, whose records hold no hook, and when the read failed.
+      OpenCode session, since hook records are read from Claude Code only, and when
+      the read failed.
 
     None when the catalog holds no such main session."""
     cat = _catalog(cat)

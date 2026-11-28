@@ -150,8 +150,8 @@ row's `prompt` is not read, so for every Codex and OpenCode session and a sessio
 program started), `start_hooks` (the `hook` records before the session's first turn,
 oldest first, each `{time, event, label, outcome, text, text_bytes, truncated,
 unknown}` as a window's hook row; `text` is marked `redact` and cut at `TEXT_MAX`; null
-for Codex and OpenCode, whose records hold no hook, and when the transcript could not be
-read), and `today` and `home`, as the list's. The count and the start hooks are kept
+for Codex and OpenCode, since hook records are read from Claude Code only, and when the
+transcript could not be read), and `today` and `home`, as the list's. The count and the start hooks are kept
 with the length of the transcript they were read to, so a read of an unchanged
 transcript reads none of it again, and a grown one is read on from that length. It says nothing of whether the session
 is working. An id that is not a main session's (a subagent's, a spawned Codex thread's,
