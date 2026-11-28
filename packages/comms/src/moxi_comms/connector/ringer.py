@@ -137,7 +137,8 @@ class Ringer:
             picked = ringable(self.link.pending(), doc)
             if not picked:
                 return None
-            chat_redact, _why = self.redaction()
+            # secrets' first import, its entry-point scan and the chat sets' self-test
+            chat_redact, _why = await asyncio.to_thread(self.redaction)
             the_plan = (await asyncio.to_thread(plan, picked, chat_redact) if self.text
                         else Plan(counted=[str(p["message_id"]) for p in picked]))
             digest, kept = None, []
@@ -155,15 +156,7 @@ class Ringer:
         if not kept and not counted:
             await asyncio.to_thread(self._settle, digest, ABORT)
             return None
-        frames_ids = kept
-        if kept:
-            text = ring_text(ring_identity(self.identity, chat_redact), [
-                the_plan.frames[m] for m in kept], len(counted))
-        else:
-            by_id = {str(p["message_id"]): p for p in picked}
-            text = notice_text(ring_identity(self.identity, chat_redact),
-                               [by_id[m] for m in counted], chat_redact)
-        ids = [*frames_ids, *counted]
+        ids = [*kept, *counted]
         loop = asyncio.get_running_loop()
         settled: list[str] = []
 
@@ -174,6 +167,8 @@ class Ringer:
                 loop.call_soon_threadsafe(self._consumed, list(kept))
 
         try:
+            text = await asyncio.to_thread(self._text, the_plan, kept, picked,
+                                           chat_redact)
             result = await asyncio.shield(asyncio.to_thread(
                 attempt, identity=self.identity, session=doc["session"], text=text,
                 ids=ids, claude=claude, now=now, env=self.env, run=self.run,
@@ -181,10 +176,11 @@ class Ringer:
         except asyncio.CancelledError:
             raise                          # the attempt's thread runs on and settles
         except Exception:
-            # A write that failed at the claim, the outcome or the abort: the digest is
-            # settled unread, so check_messages returns its mail. The file decides the
-            # rest: no claim written puts the ids back as they were; a claim left open
-            # keeps them `open`, never rung again, until the age close makes them `done`.
+            # The text that failed, or a write that failed at the claim, the outcome or
+            # the abort: the digest is settled unread, so check_messages returns its
+            # mail. The file decides the rest: no claim written puts the ids back as they
+            # were; a claim left open keeps them `open`, never rung again, until the age
+            # close makes them `done`.
             if not settled:
                 await asyncio.to_thread(self._settle, digest, UNKNOWN)
             raise
@@ -193,6 +189,16 @@ class Ringer:
         self._record(result, ids, picked, chat_redact, doc["session"], len(kept),
                      len(counted), claude)
         return 0
+
+    def _text(self, the_plan: Plan, kept: list[str], picked, chat_redact) -> str:
+        """The ring's text, the frames `kept` or else the notice for the counted, with
+        the identity redacted. Runs in a thread: redaction is blocking work."""
+        identity = ring_identity(self.identity, chat_redact)
+        if kept:
+            return ring_text(identity, [the_plan.frames[m] for m in kept],
+                             len(the_plan.counted))
+        by_id = {str(p["message_id"]): p for p in picked}
+        return notice_text(identity, [by_id[m] for m in the_plan.counted], chat_redact)
 
     def look(self, now: float) -> dict:
         """The file, read, with an attempt open past its age closed first (one write)."""

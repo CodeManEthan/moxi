@@ -791,3 +791,22 @@ def test_an_outcome_that_cant_be_written_settles_the_digest_and_rings_it_never(
     r.clock.t = T0 + ring.RING_OPEN_MAX_S          # the age close: unknown, `done`
     once(r)
     assert states()["1"] == ("done", 0) and len(r.run.calls) == 1
+
+
+@pytest.mark.parametrize("body", ["hi", "x" * (ring.RING_BODY_CHARS + 1)],
+                         ids=["frames", "notice"])
+def test_redaction_and_the_text_run_off_the_event_loop(body):
+    on_loop = []
+
+    def redact(text):
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return redactor(text)
+
+    def redaction():
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return redact, None
+    record()
+    r = make(redaction=redaction)
+    r.link.push(msg(1, text=body))
+    once(r)
+    assert len(r.run.calls) == 1 and on_loop and not any(on_loop)
