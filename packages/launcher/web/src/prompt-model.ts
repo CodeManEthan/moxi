@@ -326,7 +326,9 @@ export function valueOf(fields: readonly FieldDescriptor[], set: Readonly<Record
 // --- the chip ------------------------------------------------------------------------------
 
 /** The harnesses' names, by the row's value. */
-export const HARNESS_NAMES: Readonly<Record<string, string>> = { claude: "Claude Code", codex: "Codex" };
+export const HARNESS_NAMES: Readonly<Record<string, string>> = {
+  claude: "Claude Code", codex: "Codex", grok: "Grok",
+};
 
 /** A harness as the menu names it; one with no name here is drawn as its value. */
 export function harnessName(value: string): string {

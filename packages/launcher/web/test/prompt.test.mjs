@@ -295,6 +295,7 @@ test("a harness with no effort row never shows the third part", () => {
 test("the harnesses are drawn by their names, and one with no name as its value", () => {
   assert.equal(harnessName("claude"), "Claude Code");
   assert.equal(harnessName("codex"), "Codex");
+  assert.equal(harnessName("grok"), "Grok");
   assert.equal(harnessName("other"), "other");
   assert.equal(harnessName("constructor"), "constructor");
 });
