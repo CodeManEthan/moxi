@@ -21,11 +21,11 @@ const TODAY = "2026-11-08";
 const entry = (request, fields = {}) => ({
   request_id: request, harness: "claude", session_id: `s-${request}`, name: `${request}-Nov-08-2026 12:45`, identity: null,
   where: { target: "slot", slot: "3", project_key: "atlas-api", folder: "atlas-api" }, started_at: iso("12:45"),
-  cache: { state: "warm", until: iso("19:52"), estimated: false }, waits: null, covered: false, coverable: null,
+  cache: { state: "warm", until: iso("19:52"), estimated: false }, waits: null, covered: false,
   activity: { at: iso("18:52"), by: "agent", text: "Done. I changed three files." }, ...fields,
 });
 const uncovered = (request, fields = {}) =>
-  entry(request, { waits: { kind: "agents", count: 2 }, coverable: { cap: 3 }, ...fields });
+  entry(request, { waits: { kind: "agents", count: 2 }, ...fields });
 const running = (sessions, fields = {}) => ({ state: "up", detail: null, count: sessions.length, sessions, ...fields });
 const up = (sessions) => runningRead({ status: 200, data: running(sessions) });
 
@@ -91,10 +91,6 @@ test("a running row is named and worded as Home's running rows: where, the fact,
   assert.equal(launched.key, "launch/a");
   assert.equal(quiet({ waits: { kind: "subagents", count: 1 }, covered: true }).fact, "kept warm while 1 subagent runs");
   assert.equal(quiet({ cache: { state: "warm", until: iso("20:08"), estimated: true } }).fact, "warm until 20:08, est.");
-  // The loud row reads the same whether or not launcher says keep-warm could cover it.
-  const bare = runningRowView(parseRunning(running([uncovered("b", { coverable: null })])).sessions[0], state, { zone: UTC });
-  assert.deepEqual(bare, loud);
-  assert.equal("coverable" in parseRunning(running([uncovered("b")])).sessions[0], false);
 });
 
 test("a running session shows in the running group only, and the rest keep their groups", () => {
@@ -150,7 +146,7 @@ test("the words are launcher's own, where its source sits beside sessions'", asy
   if (!existsSync(theirs)) return;
   const launcher = await import(theirs.href);
   const clock = (epoch) => launcher.clock(new Date(epoch * 1000).toISOString());
-  const entries = [entry("a"), uncovered("b"), uncovered("c", { covered: true }), uncovered("d", { coverable: null }),
+  const entries = [entry("a"), uncovered("b"), uncovered("c", { covered: true }),
                    entry("e", { cache: { state: "cold", until: null, estimated: false } }), entry("f", { cache: null }),
                    uncovered("g", { waits: { kind: "subagents", count: 1 }, cache: { state: "warm", until: null, estimated: true } }),
                    uncovered("h", { covered: true, waits: { kind: "subagents", count: 2 } }),

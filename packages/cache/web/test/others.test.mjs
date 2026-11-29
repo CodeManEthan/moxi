@@ -25,7 +25,7 @@ const entry = (request, session, ago, extra = {}) => ({
   where: { target: "slot", slot: "4", project_key: "atlas-api", folder: "atlas-api" },
   started_at: iso(NOW - 7200), model: "sonnet", effort: "high",
   cache: { state: "warm", until: iso(NOW - ago + 3600), estimated: false },
-  waits: null, covered: false, coverable: null, activity: null, ...extra,
+  waits: null, covered: false, activity: null, ...extra,
 });
 const launched = (entries) => parseLaunched({ state: "up", detail: null, count: entries.length, sessions: entries });
 const states = (list) => parseKeepWarms({ state: "up", detail: null, refused: null, sessions: list.map(([request, session, keepWarm]) =>
@@ -56,9 +56,9 @@ test("a launched row is named by its launch where none was typed, and placed whe
 test("launcher's case wins while cache's clock counts the row warm", () => {
   const facts = others({ launched: launched([
     entry("r-1", "s1", 600, { waits: { kind: "agents", count: 1 }, covered: true }),
-    entry("r-2", "s2", 600, { waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } }),
+    entry("r-2", "s2", 600, { waits: { kind: "agents", count: 2 } }),
     entry("r-3", "s3", 600, { cache: { state: "warm", until: iso(NOW + 3000), estimated: true } }),
-    entry("r-4", "s4", 4000, { waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } }),
+    entry("r-4", "s4", 4000, { waits: { kind: "agents", count: 2 } }),
   ]), usage: usageOf({ "claude/s1": 412_000, "claude/s2": 655_000, "claude/s4": 100_000 }) });
   const draw = (session, ago) => rowModel(row(session, ago), NOW, new Map(), TODAY, false, UTC, facts);
   const covered = draw("s1", 600);
@@ -160,7 +160,7 @@ test("a topic value of launcher's whose state is not up leaves no piece of its l
   // launcher publishes its gather's failure on both topics as `state: "error"` and no sessions
   let changes = 0;
   const changed = () => { changes += 1; };
-  const loud = entry("r-1", "s1", 600, { waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } });
+  const loud = entry("r-1", "s1", 600, { waits: { kind: "agents", count: 2 } });
   const runningRead = new OtherRead(async () => ({ status: 200, data: { state: "up", detail: null, count: 1, sessions: [loud] } }),
                                     parseLaunched, changed);
   const stateRead = new OtherRead(async () => ({ status: 200, data: { state: "up", detail: null, refused: null,

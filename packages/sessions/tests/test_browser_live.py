@@ -158,7 +158,7 @@ def test_running_rows_say_their_state_what_is_busy_and_their_trouble(full_shell,
 def test_after_a_heavy_lead_turns_words_come_second(full_shell, ui_contexts):
     page = ui_contexts(full_shell).pages[0]
     TurnsStub(page, [live("claude-a", sid(1), turn_open=False, agents=[agent("s1", "shell")])])
-    LauncherStub(page, [launch("r-1", sid(1), "builder-1", waits=2, coverable=True)])
+    LauncherStub(page, [launch("r-1", sid(1), "builder-1", waits=2)])
     row = launched_row(open_list(page), "r-1")
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
     expect(row).to_have_attribute("lead-heavy", "")

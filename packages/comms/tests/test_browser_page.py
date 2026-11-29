@@ -14,10 +14,10 @@ token store and its daemon's socket, all under the test's tmp. The first test pr
 page server reads the rig's record: a message the rig posted is on the page.
 
 Launcher's `/api/running` is answered by a route stub in the browser (`LauncherStub`) in
-launcher's declared shape, its entries joined to the rig's session ids, and the stub also
-records any post to launcher's `/api/keep-warm`; so is turns' `/api/sessions`
-(`TurnsStub`), each session's facts read under a rig session id. The small install leaves out every module but the core, ui and comms, and comms'
-seam finds no cache.
+launcher's declared shape, its entries joined to the rig's session ids; so is turns'
+`/api/sessions` (`TurnsStub`), each session's facts read under a rig session id. The
+small install leaves out every module but the core, ui and comms, and comms' seam finds no
+cache.
 """
 
 from __future__ import annotations
@@ -117,7 +117,7 @@ def iso_in(seconds: float) -> str:
 
 
 def running_entry(request_id: str, session_id: str, name: str, *, slot_number: str, project: str,
-                  waits: int = 0, covered: bool = False, coverable: bool = False,
+                  waits: int = 0, covered: bool = False,
                   model: str | None = None, effort: str | None = None) -> dict:
     """One running launch in launcher's declared shape (`RUNNING_LAUNCH`), warm for 20
     minutes, waiting on `waits` agents, started with `model` and `effort`."""
@@ -128,22 +128,19 @@ def running_entry(request_id: str, session_id: str, name: str, *, slot_number: s
         "started_at": iso_in(-3600), "model": model, "effort": effort,
         "cache": {"state": "warm", "until": iso_in(20 * 60), "estimated": False},
         "waits": {"kind": "agents", "count": waits} if waits else None,
-        "covered": covered, "coverable": {"cap": 3} if coverable else None, "activity": None,
+        "covered": covered, "activity": None,
         "next_keep_alive_at": None,
     }
 
 
 class LauncherStub:
     """Launcher's `running` route, answered in the browser: `sessions` is what `running`
-    lists. Between `hold()` and `release()` a read of `running` waits unanswered. `posts`
-    holds each body posted to launcher's `keep-warm` route, which the page never calls."""
+    lists. Between `hold()` and `release()` a read of `running` waits unanswered."""
 
     def __init__(self, page: Any, sessions: list[dict]) -> None:
         self.sessions = sessions
-        self.posts: list[dict] = []
         self.held: list[Any] | None = None
         page.route("**/m/launcher/api/running", self._running)
-        page.route("**/m/launcher/api/keep-warm", self._keep_warm)
 
     def hold(self) -> None:
         """Answer no read of `running` until `release()`."""
@@ -161,10 +158,6 @@ class LauncherStub:
             return
         body = {"state": "up", "detail": None, "count": len(self.sessions), "sessions": self.sessions}
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
-
-    def _keep_warm(self, route: Any) -> None:
-        self.posts.append(route.request.post_data_json)
-        route.fulfill(status=200, content_type="application/json", body=json.dumps({"refused": None}))
 
 
 def turns_session(session_id: str, *, turn_open: bool) -> dict:
@@ -431,15 +424,14 @@ def test_which_names_need_launching_one_row_per_name_with_its_address_line(
 # --- the loud row, through the stub ---------------------------------------------------------
 
 @needs_launcher
-def test_a_loud_row_is_a_plain_warning_with_message_alone_and_posts_nothing(page_shell, rig, ui_contexts):
+def test_a_loud_row_is_a_plain_warning_with_message_alone(page_shell, rig, ui_contexts):
     planner = rig.shim(**PLANNER)
     bound(rig, P)
     shell = page_shell()
     roster_kit.current(shell, holding([P]))
-    # Launcher says keep-warm could cover it; the row draws nothing for that.
     loud = running_entry("r-planner", planner.session_id, "planner's session", slot_number="3",
-                         project="atlas-api", waits=2, coverable=True)
-    page, root, stub = open_page(shell, ui_contexts, [loud])
+                         project="atlas-api", waits=2)
+    page, root, _ = open_page(shell, ui_contexts, [loud])
     row = agent(root, P)
     expect(row).to_have_attribute("fact", re.compile(r"^goes cold at \S+"))
     expect(row).to_have_attribute("fact-heavy", "")
@@ -450,11 +442,10 @@ def test_a_loud_row_is_a_plain_warning_with_message_alone_and_posts_nothing(page
     expect(acts).to_have_attribute("data-action", "message")
     expect(row.locator('[data-action="keep-warm"]')).to_have_count(0)
     expect(row.get_by_role("button", name="Keep warm")).to_have_count(0)
-    # A read of `running` again changes nothing, and nothing was posted.
+    # A read of `running` again changes nothing.
     roster_kit.show_tab(page)
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
     expect(row.locator('[slot~="acts"]')).to_have_count(1)
-    assert stub.posts == []
 
 
 # --- M4: who owes a reply, to him and between agents -----------------------------------------

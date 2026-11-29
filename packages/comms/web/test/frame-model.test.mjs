@@ -232,14 +232,14 @@ test("a placement kept stays open after the ask it answered is gone", () => {
 
 // --- with launcher ------------------------------------------------------------------------------
 
-test("with launcher: a loud row launcher says keep-warm could cover is a plain warning with Message alone", () => {
+test("with launcher: a loud row is a plain warning with Message alone", () => {
   const value = roster([bound("builder-1", { cache: { kind: "warm", until: at("19:22") } })],
                        [{ qualified: "builder-1", count: 1, since: at("18:28") }]);
   const sessions = [{
     request_id: "r1", harness: "claude", session_id: "s-builder-1", name: "b1", identity: null,
     where: { target: "slot", slot: "4", project_key: "atlas-api", folder: "atlas-api" }, started_at: "",
     cache: { state: "warm", until: "2026-11-12T19:22:00Z", estimated: false }, waits: { kind: "agents", count: 2 },
-    covered: false, coverable: { cap: 3 }, activity: null,
+    covered: false, activity: null,
   }];
   const launched = joinRunning({ state: "up", detail: null, sessions }, value.rows, CLOCK.time);
   const base = { rosterValue: value, roster: read(value), kept: { value, at: NOW }, hasLauncher: true, launched };
