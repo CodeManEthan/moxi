@@ -420,7 +420,7 @@ def _row_problem(row, seen: dict, env=None) -> str | None:
 def _harness_dir(name: str, kind: str, value: str, env=None) -> Path | None:
     """A row's folder of `kind`, or the built-in one, from `env` alone; not made absolute
     (`harness_dirs`). The built-in ones are under the harness's own folder
-    (`moxi.harnesses.own_dir`), but codex's skills folder, `~/.agents/skills`."""
+    (`moxi.harnesses.own_dir`)."""
     from .paths import _expanduser
 
     env = os.environ if env is None else env
