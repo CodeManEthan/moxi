@@ -118,7 +118,7 @@ def test_offline_reads_trying_inside_the_bound_and_unsent_past_it(clock):
           teller._new_line("outcome", KEY, send=0, n=1, outcome="offline", code="offline",
                            why="the daemon is down", message_id=None, deliveries=None))
     assert one().sends[0].state == "trying"
-    clock.advance(3600)
+    clock.advance(3600 + 1)
     send = one().sends[0]
     assert send.state == "unsent" and send.code == "offline"
     assert "the daemon is down" in send.why

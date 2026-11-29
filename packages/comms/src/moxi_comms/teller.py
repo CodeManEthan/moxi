@@ -401,8 +401,11 @@ def _recipients_state(fold: _Fold, now: float) -> tuple[str, str]:
     return "incomplete", why
 
 
-def _told(module: str, gen: list, now: float, *, already_told: bool = False) -> Told:
-    """A key's lines folded into its `Told` at `now`."""
+def _told(module: str, gen: list, now: float, *, already_told: bool = False,
+          overlay: dict | None = None) -> Told:
+    """A key's lines folded into its `Told` at `now`. `overlay` maps a send's index to the
+    state and why its caller knows and the file doesn't hold (a post whose outcome line
+    couldn't be written)."""
     fold = _fold_lines(gen)
     head = fold.head
     sends: list[Send] = []
@@ -411,6 +414,8 @@ def _told(module: str, gen: list, now: float, *, already_told: bool = False) -> 
     else:
         for one in fold.sends:
             send_state, send_why, code = _send_state(fold, one, now)
+            if overlay and len(sends) in overlay:
+                send_state, send_why = overlay[len(sends)]
             posted = next((each["outcome"] for each in reversed(one.tries)
                            if (each["outcome"] or {}).get("outcome") == "sent"), None)
             deliveries = (posted or {}).get("deliveries")
@@ -565,3 +570,386 @@ def _new_line(kind: str, key: tuple, **fields) -> dict:
     """A record line of `kind` for `key`, stamped now."""
     return {"v": LINE_VERSION, "kind": kind, "key": list(key), "at": _stamp(_clock()),
             **fields}
+
+
+# --------------------------------------------------------------------------- comms' side
+
+def _send_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool):
+    """One send under `module`'s reserved `name` (`api.send_as`)."""
+    from . import api
+
+    return api.send_as(module, name, to, text, expires=expires, interrupt=interrupt)
+
+
+def _live_agents() -> list:
+    """Every name the roster lists live, not send-only, holding a session; raises
+    `DaemonOffline` when the daemon can't be reached."""
+    from . import api
+
+    return [row.qualified for row in api.roster_rows()
+            if row.live and row.kind != "send-only" and row.session_id]
+
+
+def _policy_directors() -> tuple:
+    from . import api
+
+    return api.policy_directors()
+
+
+def _as_comms_reads(name: str) -> str:
+    """`name` as comms qualifies a recipient: a bare name is the global identity."""
+    from .scoping import GLOBAL, qualify, split_tag
+
+    bare, scope = split_tag(name)
+    return qualify(bare, scope or GLOBAL)
+
+
+def _recipients(head: dict) -> list:
+    """The key's names: `to`, then live agents, then policy directors, each once as
+    comms qualifies a name. Raises `DaemonOffline` from the live agents' read."""
+    names = [str(name) for name in head.get("named") or ()]
+    if head.get("to_live_agents") is True:
+        names += _live_agents()
+    if head.get("to_directors") is True:
+        names += list(_policy_directors())
+    out, seen = [], set()
+    for name in names:
+        qualified = _as_comms_reads(name)
+        if qualified not in seen:
+            seen.add(qualified)
+            out.append(name)
+    return out
+
+
+def _words(exc: BaseException) -> str:
+    return str(exc) or type(exc).__name__
+
+
+# --------------------------------------------------------------------------- deciding
+
+def _decide_recipients(fold: _Fold, now: float, mine: list) -> str | None:
+    """`try`, `end` or None for the recipients' read, from its newest line."""
+    if fold.recipient_end is not None:
+        return None
+    if not fold.recipient_tries:
+        if fold.head in mine:
+            return "try"
+        if now - fold.first < SENDING_S:
+            return None
+        return "end" if _past_bound(fold, now) else "try"
+    last = fold.recipient_tries[-1]
+    outcome = last["outcome"]
+    if outcome is None:
+        if now - last["at"] < SENDING_S:
+            return None
+        return "end" if _past_bound(fold, now) else "try"
+    if outcome.get("outcome") in RETRIED:
+        return "end" if _past_bound(fold, now) else "try"
+    return None
+
+
+def _decide_send(fold: _Fold, one: _SendFold, now: float, mine: list) -> str | None:
+    """`try`, `end` or None for one send, from its newest line (the deciding table)."""
+    if one.ended is not None:
+        return None
+    if not one.tries:
+        if fold.resolved in mine:
+            return "try"
+        if now - _epoch(fold.resolved["at"]) < SENDING_S:
+            return None
+        return "end" if _past_bound(fold, now) else "try"
+    outcome = one.tries[-1]["outcome"]
+    if outcome is None or not _retried(fold, outcome):
+        return None
+    return "end" if _past_bound(fold, now) else "try"
+
+
+def _next_step(fold: _Fold, now: float, mine: list, done: set) -> tuple | None:
+    """The first `(send, act)` owed and not yet tried in this pass; `send` None is the
+    recipients' read."""
+    if fold.sends is None:
+        if None in done:
+            return None
+        act = _decide_recipients(fold, now, mine)
+        return (None, act) if act else None
+    for index, one in enumerate(fold.sends):
+        if index in done:
+            continue
+        act = _decide_send(fold, one, now, mine)
+        if act:
+            return (index, act)
+    return None
+
+
+def _end_why(fold: _Fold, index, now: float) -> str:
+    """Why a send (or the recipients' read) past its bound ends `unsent`."""
+    if index is None:
+        tries = fold.recipient_tries
+    else:
+        tries = fold.sends[index].tries
+    last = (tries[-1]["outcome"] or {}) if tries else {}
+    said = str(last.get("why") or last.get("code") or "") or "not tried"
+    return f"not taken in {fold.bound_s:g} s: {said}"
+
+
+# --------------------------------------------------------------------------- a pass
+
+def _snapshot(module: str, key: tuple):
+    """Under the lock: the key's lines, read now (none when not kept)."""
+    with _held(module) as rec:
+        return rec.generation(key, _clock())
+
+
+def _write(module: str, key: tuple, seen: tuple, line: dict, *,
+           durable: bool = False) -> bool:
+    """One line by the write rule: whether it was written."""
+    with _held(module) as rec:
+        return rec.write(key, seen, line, durable=durable)
+
+
+def _append_own(module: str, line: dict) -> None:
+    """A writer's own try's outcome: under the lock, with no rule."""
+    with _held(module) as rec:
+        rec.append(line)
+
+
+def _send_outcome(key: tuple, index: int, n: int, result) -> dict:
+    refusal = getattr(result, "refusal", None)
+    recipients = getattr(result, "recipients", ()) or ()
+    deliveries = {getattr(r, "qualified", ""): getattr(r, "delivery", None)
+                  for r in recipients} if result.outcome == "sent" else None
+    return _new_line("outcome", key, send=index, n=n, outcome=str(result.outcome),
+                     code=getattr(refusal, "code", None),
+                     why=str(getattr(refusal, "text", "") or ""),
+                     message_id=getattr(result, "message_id", None), deliveries=deliveries)
+
+
+def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
+          floor: float | None = None) -> bool:
+    """Decide every send of `key` once, and try or end each one owed, by the write rule.
+    Lines this call writes that its own later decisions count as its own go in `mine`;
+    a post whose outcome line couldn't be written goes in `overlay`. Whether it wrote a
+    line; `floor` is the earliest time it decides as of. Raises `OSError` or
+    `moxi.files.LockTimeout` when the record fails it."""
+    from .client import DaemonOffline
+
+    wrote, done, rechecked = False, set(), None
+    while True:
+        gen = _snapshot(module, key)
+        if not gen:
+            return wrote
+        now = _clock() if floor is None else max(_clock(), floor)
+        fold = _fold_lines(gen)
+        step = _next_step(fold, now, mine, done)
+        if step is None:
+            return wrote
+        index, act = step
+        seen = _mark(gen)
+        if act == "end":
+            ended = _new_line("ended", key, send=index, state="unsent",
+                              why=_end_why(fold, index, now))
+            if _write(module, key, seen, ended):
+                wrote = True
+                done.add(index)
+            continue
+        extra = {}
+        if recheck is not None:
+            if rechecked is None:
+                fields = dict(fold.fields)
+                why = recheck(_told(module, gen, now), fields)
+                rechecked = (why, fields if fields != fold.fields else None)
+            why, changed = rechecked
+            if why:
+                ended = _new_line("ended", key, send=index, state="unsent", why=str(why))
+                if _write(module, key, seen, ended):
+                    wrote = True
+                    done.add(index)
+                continue
+            if changed is not None:
+                extra["fields"] = changed
+        tries = fold.recipient_tries if index is None else fold.sends[index].tries
+        n = len(tries) + 1
+        attempt = _new_line("try", key, send=index, n=n, pid=os.getpid(), **extra)
+        if not _write(module, key, seen, attempt, durable=True):
+            continue
+        wrote = True
+        done.add(index)
+        head = fold.head
+        if index is None:
+            try:
+                names = _recipients(head)
+            except DaemonOffline as exc:
+                result = _new_line("outcome", key, send=None, n=n, outcome="offline",
+                                   code="offline", why=_words(exc), message_id=None,
+                                   deliveries=None)
+            except Exception as exc:  # noqa: BLE001  (a read that fails is recorded)
+                result = _new_line("outcome", key, send=None, n=n, outcome="error",
+                                   code=None, why=_words(exc), message_id=None,
+                                   deliveries=None)
+            else:
+                groups = ([[name] for name in names] if head.get("split") is True
+                          else ([names] if names else []))
+                result = _new_line("resolved", key, sends=groups)
+                mine.append(result)
+            _append_own(module, result)
+            continue
+        try:
+            sent = _send_as(module, str(head.get("name")), list(fold.sends[index].to),
+                            str(head.get("text")), expires=head.get("expires"),
+                            interrupt=head.get("interrupt") is True)
+        except Exception as exc:  # noqa: BLE001  (a send that raises is recorded)
+            result = _new_line("outcome", key, send=index, n=n, outcome="error", code=None,
+                               why=_words(exc), message_id=None, deliveries=None)
+        else:
+            result = _send_outcome(key, index, n, sent)
+        try:
+            _append_own(module, result)
+        except (OSError, files.LockTimeout):
+            if result["outcome"] in ("sent", "unknown"):
+                overlay[index] = ("unknown", "posted; its outcome could not be recorded")
+            raise
+
+
+def _owed(module: str, key: tuple) -> bool:
+    """Whether something of `key` is still owed a try or an end."""
+    gen = _snapshot(module, key)
+    return bool(gen) and _next_step(_fold_lines(gen), _clock(), [], set()) is not None
+
+
+#: The first wait of a hold, in seconds; each later one doubles, up to `HOLD_MOST_WAIT_S`.
+HOLD_FIRST_WAIT_S = 2.0
+HOLD_MOST_WAIT_S = 60.0
+# A wait this close to the hold's end is its last: the clock's own rounding never adds
+# a try of its own.
+_HOLD_SLACK_S = 0.001
+
+
+def _hold(until: float, wait: float) -> tuple[float, bool]:
+    """Wait `wait` seconds, capped at `HOLD_MOST_WAIT_S` and shortened to end at `until`:
+    the next wait, and whether this was the last (it ended at `until`)."""
+    left = until - _clock()
+    if left <= min(wait, HOLD_MOST_WAIT_S) + _HOLD_SLACK_S:
+        _sleep(max(0.0, left))
+        return wait * 2, True
+    _sleep(min(wait, HOLD_MOST_WAIT_S))
+    return wait * 2, False
+
+
+# --------------------------------------------------------------------------- tell
+
+def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = False,
+         to_directors: bool = False, split: bool = False, expires=None,
+         interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
+         retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
+         why_nobody: str = "") -> Told:
+    """Send `text` under `module`'s reserved `name`, once per `key` (`api.tell`)."""
+    head = _key_fields(module, name, key, to, text, to_live_agents=to_live_agents,
+                       to_directors=to_directors, split=split, expires=expires,
+                       interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
+                       retry_reserved=retry_reserved, keep_days=keep_days,
+                       fields=fields, why_nobody=why_nobody)
+    key = as_key(key)
+    first = _new_line("key", key, **head)
+    with _held(module) as rec:
+        gen = rec.generation(key, _clock())
+        if gen:
+            return _told(module, gen, _clock(), already_told=True)
+        rec.write(key, _mark([]), first, durable=True)
+    mine, overlay = [first], {}
+    until = _epoch(first["at"]) + hold_s
+    wait = HOLD_FIRST_WAIT_S
+    try:
+        _pass(module, key, mine=mine, overlay=overlay)
+        last = hold_s <= 0
+        while not last and _owed(module, key):
+            wait, last = _hold(until, wait)
+            # The last wait ended at `until`: decide as of then at least, so a hold that
+            # reaches the bound ends what is left (a clock read back a hair early would
+            # otherwise try it again).
+            _pass(module, key, mine=mine, overlay=overlay, floor=until if last else None)
+    except (OSError, files.LockTimeout):
+        pass
+    try:
+        gen = _generations(_read(module)).get(key) or mine
+    except OSError:
+        gen = mine
+    return _told(module, gen, _clock(), overlay=overlay)
+
+
+def _key_fields(module, name, key, to, text, *, to_live_agents, to_directors, split,
+                expires, interrupt, bound_s, hold_s, retry_reserved, keep_days, fields,
+                why_nobody) -> dict:
+    """The `key` line's fields, or `ValueError` for an argument `tell` refuses."""
+    check_module(module)
+    as_key(key)
+    if not isinstance(name, str) or not name:
+        raise ValueError("name must be a send-only name")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("text must be the message's text")
+    if to is None:
+        named = []
+    else:
+        raw = to.split(",") if isinstance(to, str) else [str(each) for each in to]
+        named = [each.strip() for each in raw if each.strip()]
+    if not named and not to_live_agents and not to_directors:
+        raise ValueError("tell needs `to`, `to_live_agents` or `to_directors` to name "
+                         "someone")
+    if expires is not None:
+        from .sending import expiry_seconds
+
+        expiry_seconds(expires)               # a bad duration raises ValueError
+    for label, value in (("bound_s", bound_s), ("hold_s", hold_s),
+                         ("keep_days", keep_days)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+            raise ValueError(f"{label} must be a number, not {value!r}")
+    if bound_s <= 0:
+        raise ValueError("bound_s must be more than 0")
+    if not 0 <= hold_s <= bound_s:
+        raise ValueError("hold_s must be 0 or more and not exceed bound_s")
+    if keep_days < 1 or keep_days * _DAY_S < bound_s:
+        raise ValueError("keep_days must be at least 1 and at least bound_s")
+    if fields is None:
+        fields = {}
+    if not isinstance(fields, dict):
+        raise ValueError("fields must be a JSON object (a dict)")
+    try:
+        json.dumps(fields)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"fields must be JSON: {exc}") from None
+    return {"name": name, "text": text, "named": named,
+            "to_live_agents": bool(to_live_agents), "to_directors": bool(to_directors),
+            "split": bool(split), "expires": expires, "interrupt": bool(interrupt),
+            "bound_s": float(bound_s), "keep_days": keep_days,
+            "retry_reserved": bool(retry_reserved), "fields": fields,
+            "why_nobody": str(why_nobody or "")}
+
+
+# --------------------------------------------------------------------------- retry_told
+
+def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
+               ) -> tuple[Told, ...]:
+    """Try again every send of `module` still owed a try, and end those past their
+    bound; with `prefix`, only the keys it selects (`api.retry_told`). The records it
+    touched, in the record's order."""
+    check_module(module)
+    lead = None if prefix is None else as_prefix(prefix)
+    if isinstance(hold_s, bool) or not isinstance(hold_s, (int, float)) or hold_s < 0:
+        raise ValueError("hold_s must be 0 or more")
+    until = _clock() + hold_s
+    wait, last = HOLD_FIRST_WAIT_S, False
+    touched: list = []
+    while True:
+        now = _clock()
+        owed = [key for key, gen in _generations(_read(module)).items()
+                if (lead is None or selects(lead, key)) and _kept(gen, now)
+                and _next_step(_fold_lines(gen), now, [], set()) is not None]
+        for key in owed:
+            if _pass(module, key, mine=[], overlay={}, recheck=recheck) \
+                    and key not in touched:
+                touched.append(key)
+        if hold_s <= 0 or not owed or last:
+            break
+        wait, last = _hold(until, wait)
+    now = _clock()
+    gens = _generations(_read(module))
+    return tuple(_told(module, gens[key], now) for key in gens if key in touched)
