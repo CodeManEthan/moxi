@@ -4,16 +4,17 @@ rounds and projects. One test per job of the page: the contract check; no style 
 shell's policy refuses; what waits on the operator and the walk through it; a question
 with its options and passage from its marker; a failed check's red job, run and output
 file; a build in a git repo, on the small flow, with its state and its check failed at
-the tip; a build's verdict; a strip card and its stage's tabs, and the card staying
-open with its build when the strip moves; the folds of a many-stage round; a stage's
-name beside its line's rail, never on it; a long name and branch whole on two lines,
-with no ellipsis on the board, strip or phone; a current step's ▼ clear of the line
-above; each round in one box; a round's card and the key; where-it-is codes with their words, and the key's
-list of them; an address that opens its popover; a ruling of a round with no
-docket, under its line; a sent correction whose replacing ruling was read back already,
-recorded with who recorded it; a project's read-back showing a closed round's found ruling;
-a new question without a reload; the strip's way back to a line
-a filter hides; a closed round's card; and the phone layout at 390 px."""
+the tip; a build's verdict; a strip card and its stage's tabs; a strip card's step, with
+no act word; the card staying open with its build when the strip moves; the folds of a
+many-stage round; a stage's name beside its line's rail, never on it; a long name and
+branch whole on two lines, with no ellipsis on the board, strip or phone; a current
+step's ▼ clear of the line above; each round in one box; a round's card and the key;
+where-it-is codes with their words, and the key's list of them; an address that opens
+its popover; a ruling of a round with no docket, under its line; a sent correction whose
+replacing ruling was read back already, recorded with who recorded it; a project's
+read-back showing a closed round's found ruling; a new question without a reload; the
+strip's way back to a line a filter hides; a closed round's card; and the phone layout
+at 390 px."""
 
 from __future__ import annotations
 
@@ -188,6 +189,22 @@ def test_a_strip_card_opens_its_step_and_moves_along_its_stage(shell, ui_page):
     expect(pop.locator(".title")).to_have_text("commission of B1")
     expect(pop).to_contain_text("builder-1")
     expect(pop.get_by_role("button", name="Show its line on the board")).to_be_visible()
+
+
+def test_a_strip_card_shows_the_step_its_build_is_on_and_no_act_word(shell, ui_page):
+    panel = open_panel(ui_page)
+    cards = panel.locator(".strip .card")
+    busy = cards.filter(has_text="billing-export B1")
+    nest = cards.filter(has_text="nest B1")
+    dropped = cards.filter(has_text="billing-export B2")
+    # Each card reads its build's step and what it waits for; the act words its round's
+    # log holds for these builds (sent back, check failed) are gone from the strip.
+    expect(busy.locator(".on")).to_have_text("build waits")
+    expect(nest.locator(".on")).to_have_text("check waits")
+    expect(dropped.locator(".on")).to_have_text("dropped")
+    expect(busy).not_to_contain_text("sent back")
+    expect(nest).not_to_contain_text("check failed")
+    expect(busy).to_have_attribute("aria-label", re.compile(r"^billing-export B1, build waits"))
 
 
 def test_an_open_strip_card_stays_with_its_build_when_the_strip_moves(ui_shells,

@@ -134,6 +134,9 @@ export interface Recent {
   closed: boolean;
   act_at: string | null;
   act: string;
+  /** The step the build is on, its stage's first step not settled, and that step's
+   * state; `landed` or `dropped`, done, once the build has ended. */
+  on?: { step: string; state: string } | null;
   builder: string | null;
   branch: string | null;
   /** The stage's step ids, parallel to `cells`. */

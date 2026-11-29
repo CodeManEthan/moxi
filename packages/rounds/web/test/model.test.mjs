@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressRoute, ageWord, arrange, KEY_CODES, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
+  addressRoute, ageWord, arrange, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
   recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
@@ -411,9 +411,21 @@ test("a strip card: its words and the step it opens", () => {
   const entry = { round: "kestrel/a", project: "kestrel", stage: "B2", build: 7, closed: false, act_at: "2026-11-21T09:00:00Z",
                   act: "CI green", builder: "builder-1", branch: "b2", steps: ["commission", "build", "check", "verify-build", "finish"],
                   cells: [cell("done"), cell("done"), cell("done", { word: "green" }), cell("owed"), cell("waiting")] };
-  assert.deepEqual(stripCard(entry, NOW), { slug: "a", stage: "B2", age: "3h", act: "CI green", label: "a B2, CI green, 3h ago" });
+  assert.deepEqual(stripCard(entry, NOW), { slug: "a", stage: "B2", age: "3h", on: "", label: "a B2, 3h ago" });
+  const on = { ...entry, on: { step: "verify-build", state: "ready" } };
+  assert.deepEqual(stripCard(on, NOW), { slug: "a", stage: "B2", age: "3h", on: "verify owed", label: "a B2, verify owed, 3h ago" });
   assert.equal(stripStep(entry), "verify-build");
   assert.equal(stripStep({ ...entry, cells: entry.cells.map(() => cell("done")) }), "finish");
+});
+
+test("a strip card says the step its build is on, never its last act", () => {
+  assert.equal(onWords({ step: "check", state: "ready" }), "check owed");
+  assert.equal(onWords({ step: "verify-build", state: "waiting" }), "verify waits");
+  assert.equal(onWords({ step: "finish", state: "not-due" }), "finish not due");
+  assert.equal(onWords({ step: "landed", state: "done" }), "landed");
+  assert.equal(onWords({ step: "dropped", state: "done" }), "dropped");
+  assert.equal(onWords({ step: "staging", state: "ready" }), "staging owed");
+  assert.equal(onWords(undefined), "");
 });
 
 test("a strip card is known by its build, not by where it sits in the strip", () => {

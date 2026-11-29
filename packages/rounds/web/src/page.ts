@@ -160,7 +160,7 @@ export class RoundsPage extends LitElement {
     .card .top .slug { flex: 1; min-width: 0; overflow-wrap: anywhere; }
     .card .top .age { white-space: nowrap; }
     .card .bottom { margin-top: 3px; flex-wrap: wrap; }
-    .card .act { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+    .card .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
 
     .head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
     .head .count { color: var(--moxi-text-dim); margin-right: 14px; }
@@ -224,7 +224,7 @@ export class RoundsPage extends LitElement {
     .phone .round .phrase { display: block; padding: 4px 0 0; white-space: normal; min-width: 0; contain: none; }
     .phone .recent { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 2px; }
     .phone .recent .strong { overflow-wrap: anywhere; }
-    .phone .recent .act { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
+    .phone .recent .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
     .sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 78vh; overflow: auto; z-index: 10;
              background: var(--moxi-bg-raised); border-top: 1px solid var(--moxi-border-strong);
              border-radius: 12px 12px 0 0; padding: 14px 16px 24px;
@@ -731,7 +731,7 @@ export class RoundsPage extends LitElement {
               aria-label=${card.label} @click=${() => this.#openStrip(entry)}>
             <span class="top"><span class="slug"><span class="strong">${card.slug}</span>
               <span class="dim">${card.stage}</span></span><span class="dim age">${card.age}</span></span>
-            <span class="bottom">${smallRail(entry.cells, card.label)}<span class="act">${card.act}</span></span>
+            <span class="bottom">${smallRail(entry.cells, card.label)}<span class="on">${card.on}</span></span>
           </button>`;
         })}</div>`}`;
   }
@@ -1388,7 +1388,7 @@ export class RoundsPage extends LitElement {
     const recent = html`<div class="group">${STRIP_HEAD}</div>${value.recent.slice(0, 5).map((entry) => {
       const card = stripCard(entry, now);
       return html`<div class="recent"><span class="strong">${card.slug}</span><span class="dim">${card.stage}</span>
-        ${smallRail(entry.cells, card.label)}<span class="act">${card.act}</span>
+        ${smallRail(entry.cells, card.label)}<span class="on">${card.on}</span>
         <span class="dim">${card.age}</span></div>`;
     })}`;
     return html`<div class="phone ${this.#feed?.failure ? "stale" : ""}">

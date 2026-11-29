@@ -1180,13 +1180,26 @@ export function stripKey(entry: Recent): string {
   return `${entry.round}#${entry.build}`;
 }
 
-/** A strip card's words: the slug and stage, its age, and the act. */
-export function stripCard(entry: Recent, now: number | null): { slug: string; stage: string; age: string; act: string;
+/** How a strip card says the state of the step its build is on. */
+const ON_STATES: Record<string, string> = { ready: "owed", waiting: "waits", "not-due": "not due" };
+
+/** The step a strip card's build is on, in words: the step and what it waits for, such as
+ * `check owed` or `verify waits`; `landed` or `dropped` once the build has ended. */
+export function onWords(on: Recent["on"]): string {
+  if (!on) return "";
+  const step = on.step === "verify-build" || on.step === "verify-design" ? "verify" : on.step;
+  const state = ON_STATES[on.state];
+  return state ? `${step} ${state}` : step;
+}
+
+/** A strip card's words: the slug and stage, its age, and the step its build is on. */
+export function stripCard(entry: Recent, now: number | null): { slug: string; stage: string; age: string; on: string;
                                                                    label: string } {
   const slug = slugOf(entry.round);
   const age = ageWord(entry.act_at, now);
-  return { slug, stage: entry.stage, age, act: entry.act,
-           label: `${slug} ${entry.stage}, ${entry.act}${age ? `, ${age} ago` : ""}` };
+  const on = onWords(entry.on);
+  return { slug, stage: entry.stage, age, on,
+           label: `${slug} ${entry.stage}${on ? `, ${on}` : ""}${age ? `, ${age} ago` : ""}` };
 }
 
 /** A strip card's tabs: each of its stage's steps, with its cell. */
