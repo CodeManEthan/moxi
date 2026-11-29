@@ -1137,7 +1137,10 @@ a press sends, and the button resumes that session. A line at the top of the box
 the session: its harness, where it ran, its comms name, its place and when it last ran,
 or its id until the launcher has answered or when no launch holds it. The press sends
 only the session and the brief, so the place, the harness and model chip and Options
-are shown off there. Nothing goes to `/api/resume` until the button. A session the launcher never launched leaves the button off and says
+are shown off there. Nothing goes to `/api/resume` until the button. After a press the
+button stays off until the session is read again once the resume has ended, and again
+whenever a running launch starts or stops holding it, so a session the resume made live
+can't be pressed twice. A session the launcher never launched leaves the button off and says
 `Nothing to resume`. `/m/ui/box/name/<name>` fills the identity with that comms name,
 ready to launch. `/m/ui/box/project/<key>` puts the line on that project. The id is one
 path segment, encoded. The shell shows the address as Home.

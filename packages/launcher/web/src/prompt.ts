@@ -761,8 +761,14 @@ export class LauncherPrompt extends LitElement {
   #address: BoxAddress | null = null;
   /** The past session a resume address names, once that read has answered; null when it names none. */
   #resume: Past | null = null;
-  /** Whether that read has answered. The resume button stays off until it has. */
+  /** Whether that read has answered since the last press. The resume button stays off until
+   * it has: a resume makes the session live, so what the last read said goes stale. */
   #resumeRead = false;
+  /** The number of the session's read asked last, so an older answer is dropped. */
+  #resumeAsked = 0;
+  /** Whether a launch running now held the session at the last value of `running`; null
+   * before the first. */
+  #resumeRunning: boolean | null = null;
   /** The name address's identity has been set, so an edit of it stands. */
   #nameHeld = false;
   /** Whether projects is there, worked out once when the piece connects. */
@@ -1176,6 +1182,19 @@ export class LauncherPrompt extends LitElement {
   #takeRunning(data: unknown): void {
     const value = parseRunning(data);
     if (value !== null && value.state === "up") this.running = value.sessions;
+    this.#runningChanged();
+  }
+
+  /** On a resume address, reads the session again when a launch running now starts or
+   * stops holding it, since that is when it may become one launcher can't resume, or can
+   * again. */
+  #runningChanged(): void {
+    if (this.#address?.state !== "resume" || !this.#resumeRead) return;
+    const id = this.#address.id;
+    const held = this.running.some((entry) => entry.session_id === id);
+    const before = this.#resumeRunning;
+    this.#resumeRunning = held;
+    if (before !== null && before !== held) void this.#readResume();
   }
 
   /** The listed preset `choice` names, if any. */
@@ -1220,17 +1239,37 @@ export class LauncherPrompt extends LitElement {
    * The button stays off until the read answers, and off when the session is not there
    * or cannot be resumed. Nothing is sent until the button is pressed. */
   async #takeResume(mine: number): Promise<void> {
+    const past = await this.#readResume();
+    if (mine !== this.#opened || past === undefined) return;
+    if (past !== null) this.pick = resumePlace(past, this.#withProjects);
+    void this.updateComplete.then(() => this.#intoView());
+  }
+
+  /** Reads the one past session a resume address names, keeps what it says, and returns it;
+   * undefined when a later read was asked meanwhile. The place stays where it is. */
+  async #readResume(): Promise<Past | null | undefined> {
     const id = this.#address?.state === "resume" ? this.#address.id : "";
+    const asked = (this.#resumeAsked += 1);
+    this.#resumeRead = false;
     const answer = await api("launcher", sessionRead(id));
-    if (mine !== this.#opened) return;
+    if (asked !== this.#resumeAsked) return undefined;
     const read = answer.status === 200 ? parsePasts(answer.data) : null;
     const found = read !== null && read.state === "up" ? read.sessions[0] ?? null : null;
     const past = found !== null && found.session_id === id ? found : null;
     this.#resume = past;
     this.#resumeRead = true;
-    if (past !== null) this.pick = resumePlace(past, this.#withProjects);
+    this.#resumeRunning = this.running.some((entry) => entry.session_id === id);
     this.requestUpdate();
-    void this.updateComplete.then(() => this.#intoView());
+    return past;
+  }
+
+  /** A press of the resume address's button: the session is resumed, and the button stays
+   * off until the session is read again once the resume has ended, as the session is then
+   * live or another launch's. */
+  async #pressResume(past: Past): Promise<void> {
+    this.#resumeRead = false;
+    await this.#continue(past);
+    if (!following(this.flight)) void this.#readResume();
   }
 
   #toggleChip(): void {
@@ -2482,7 +2521,11 @@ export class LauncherPrompt extends LitElement {
   #landed(next: Flight): void {
     if (next === this.flight) return;
     this.flight = next;
-    if (!following(next)) this.#stopFollow();
+    if (!following(next)) {
+      this.#stopFollow();
+      // A resume address's session is read again once its resume has ended.
+      if (this.#address?.state === "resume") void this.#readResume();
+    }
     if (!next.started) return;
     if (this.#sent !== null && this.brief === this.#sent) this.brief = "";
     if (this.#sentFile !== null && this.briefFile === this.#sentFile) this.briefFile = "";
@@ -2560,7 +2603,7 @@ export class LauncherPrompt extends LitElement {
     const words = past === null ? "Resume" : resumeWords(past.target, past.slot);
     const able = this.#resumeRead && past !== null && past.resumable && !busy;
     return html`<span class="split"><button type="button" class="go" data-act="resume"
-      ?disabled=${!able} @click=${() => { if (past !== null) void this.#continue(past); }}>${
+      ?disabled=${!able} @click=${() => { if (past !== null) void this.#pressResume(past); }}>${
       busy ? RESUMING : words}</button></span>`;
   }
 

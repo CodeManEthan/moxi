@@ -91,6 +91,24 @@ def posts(page) -> list[str]:
     return sent
 
 
+def live_after_first(page) -> list[str]:
+    """Answers the page's reads of one past session: the first as launcher answers it, each
+    later one with the entry live and not resumable, as after a resume. Returns the reads."""
+    reads: list[str] = []
+
+    def answer(route) -> None:
+        response = route.fetch()
+        body = response.json()
+        reads.append(route.request.url)
+        if len(reads) > 1:
+            for entry in body.get("sessions", []):
+                entry.update(live=True, resumable=False, why="it is live", hint=None)
+        route.fulfill(response=response, json=body)
+
+    page.route("**/m/launcher/api/sessions?session=*", answer)
+    return reads
+
+
 def opened(page, path: str):
     """The box, once the address `path` has opened Home and the button has settled."""
     page.goto(path)
@@ -105,6 +123,7 @@ def test_a_resume_address_opens_the_box_on_that_session_and_resumes_on_the_butto
     other.mkdir(parents=True, exist_ok=True)
     sid = kit.seed(shell, "picked-up", target="slot", cwd=str(other), by=kit.actor(shell))
     sent = posts(page)
+    reads = live_after_first(page)
     piece = opened(page, f"/m/ui/box/resume/{sid}")
     expect(page.locator("#moxi-pages-button")).to_contain_text("Home")
     expect(page).to_have_title("Home - Moxi")
@@ -136,6 +155,12 @@ def test_a_resume_address_opens_the_box_on_that_session_and_resumes_on_the_butto
     assert start["cwd"] == str(other) and sid in start["argv"], start
     row = kit.newest_launch(shell)
     assert (row.resume_of, row.brief) == ("picked-up", "Pick this back up."), row
+    # Once the resume has ended the session is read again, and the button follows that
+    # read, not the one from before the press.
+    expect(piece.locator("[data-line=resume]")).to_have_text("it is live")
+    expect(go).to_have_text("Resume in slot 3")
+    expect(go).to_be_disabled()
+    assert len(reads) >= 2, reads
 
 
 def test_an_unknown_session_opens_the_box_with_the_button_off(page):

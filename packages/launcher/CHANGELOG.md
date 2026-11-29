@@ -8,7 +8,7 @@
   session (its harness, where it ran, its comms name, its place and when it last ran),
   and the place, the harness and model chip and Options are shown off, since the press
   sends only the session and the brief. Nothing is sent to `/api/resume` until the
-  button. A session the launcher never launched leaves the button
+  button, and after a press the button waits for the session to be read again. A session the launcher never launched leaves the button
   off and says `Nothing to resume`. `name/<name>` fills the box with that comms name,
   ready to launch. `project/<key>` puts the line on that project. `GET
   /api/sessions?session=<id>`, asked alone, returns the one past entry that id belongs
