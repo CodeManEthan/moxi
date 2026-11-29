@@ -11,9 +11,10 @@ records: each goes out only through secrets' chat redaction, the name with each 
 in it cut to its last part and the folder cut to its last part, the cut run between the
 redaction's two passes, as sessions' `list_sessions` sends them. The zone's name is the
 zone the text's times are in, as `zone_name` gives it: an IANA key, or the name the zone
-gives itself. When the caller names no zone it is the zone Moxi shows times in by default
-(none was handed in), the core's (`machine_zone`), by its IANA name; only where the core has no name for
-the machine's zone, just a fixed offset, is it the machine's own as the system names it.
+gives itself. When the caller names no zone it is the zone Moxi shows times in by
+default, the core's (`machine_zone`), by its IANA name; only where the core has no name
+for the machine's zone, just a fixed offset, is it the machine's own as the system names
+it.
 
 * `limits_part(env, now)` gives one row per plan window from `limits.limits(pull=False)`,
   which never asks a harness for a new reading. A row's state is usage's own
@@ -59,8 +60,8 @@ the machine's zone, just a fixed offset, is it the machine's own as the system n
   read, then gives the `Answer`: the structured value under `OUTPUT` and its text. The
   value's top level names the zone `tz` names (`machine_zone`'s when None, which then
   cuts today's day and the sessions' too), `zone` and `utc_offset`, whether it is the
-  machine's zone, and the configured history in days, so a reader of the value alone can
-  repeat its text.
+  zone Moxi shows times in by default (no zone was handed in), and the configured history
+  in days, so a reader of the value alone can repeat its text.
 """
 
 from __future__ import annotations

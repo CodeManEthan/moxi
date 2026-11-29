@@ -996,7 +996,8 @@ limits history. Where the machine names no zone, `zone` is the name the system g
 own (such as `CST`). The text is rendered from this structured answer alone: it reads no
 clock, setting or machine zone. It gives each time in the answer's zone at its own
 offset, in 24-hour form. The day is that zone's day. Where `zone` has no IANA name,
-every time uses the value's `utc_offset`; no daylight-saving rules are inferred.
+or names one whose offset at `now` is not the value's `utc_offset`, every time uses the
+value's `utc_offset`; no daylight-saving rules are inferred.
 
 What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
 limits readings store (creating it on first use), copies in the readings the newest Codex
