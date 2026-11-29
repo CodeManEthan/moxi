@@ -51,12 +51,12 @@ export function periodModelsPath(period: Pick<Period, "opened" | "resets_at">): 
 }
 
 /** How many dearest sessions the inspector lists. */
-export const DEAREST = 10;
+export const INSPECTOR_DEAREST = 10;
 
 /** `/api/sessions` over one closed period, the window's harness alone, the dearest first. */
 export function periodSessionsPath(period: Pick<Period, "opened" | "resets_at">, harness: string): string {
   const query = new URLSearchParams([["since", period.opened], ["until", period.resets_at], ["harness", harness],
-                                     ["top", String(DEAREST)]]);
+                                     ["top", String(INSPECTOR_DEAREST)]]);
   return `api/sessions?${query.toString()}`;
 }
 

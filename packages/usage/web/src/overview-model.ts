@@ -559,7 +559,7 @@ export function perPercentPath(row: Pick<Window, "harness" | "limit_id" | "windo
 // --- the history ------------------------------------------------------------------------
 
 /** How many sessions the dearest list shows. */
-export const DEAREST = 3;
+export const WINDOW_DEAREST = 3;
 export const EACH_DAY = "Each day, last 30";
 export const DEAREST_SESSION = "Dearest session";
 export const DEAREST_WINDOW = "Dearest this window";
@@ -608,7 +608,7 @@ export function chartKey(periods: Periods | null, bars: Pick<ChartBar, "period" 
 
 /** The path of the window's dearest sessions since it opened (ISO 8601). */
 export function dearestPath(opened: string): string {
-  return `api/sessions?${new URLSearchParams({ since: opened, top: String(DEAREST) }).toString()}`;
+  return `api/sessions?${new URLSearchParams({ since: opened, top: String(WINDOW_DEAREST) }).toString()}`;
 }
 
 /** One session of the dearest list, named as the page names it. */
@@ -628,7 +628,7 @@ export interface Dearest {
 
 export function dearestModel(report: Report<SessionRow> | null, name: (row: SessionRow) => string): Dearest | null {
   if (report === null) return null;
-  const rows = report.rows.filter((row) => row.session_id !== null).slice(0, DEAREST).map((row) => ({
+  const rows = report.rows.filter((row) => row.session_id !== null).slice(0, WINDOW_DEAREST).map((row) => ({
     harness: row.harness, session: row.session_id as string, name: name(row),
     cost: `${row.complete || row.cost === null ? "" : "at least "}${fmtCost(row.cost)}`,
   }));
