@@ -112,22 +112,23 @@ export function placeKey(row: Pick<ProjectRow, "project" | "cwd">, folders: bool
   return folders ? row.cwd : row.project ?? row.cwd;
 }
 
-/** Whether a range's place charts read a period by day or by month. */
-export function chartBy(range: TabRange, opened: string | null, today: string): "day" | "month" {
+/** Whether a range's place charts read a period by day or by month. This window counts
+ * its days from the local day it opened on, as `chartSpan` does. */
+export function chartBy(range: TabRange, opened: string | null, today: string,
+                        clock: Clock = LOCAL): "day" | "month" {
   const shown = rangeInForce(range, opened);
   if (shown.kind !== "window") return rangeBy(shown, today);
   const at = seconds(opened);
   if (at === null) return "day";
-  const since = new Date(at * 1000).toISOString().slice(0, 10);
-  return daysFrom(since, today) + 1 > DAYS_MAX ? "month" : "day";
+  return daysFrom(clock.day(at), today) + 1 > DAYS_MAX ? "month" : "day";
 }
 
 /** A place's chart read: its cost in each period of the tab's range. */
 export function chartPath(row: Pick<ProjectRow, "project" | "cwd">, folders: boolean, range: TabRange,
-                          opened: string | null, today: string): string | null {
+                          opened: string | null, today: string, clock: Clock = LOCAL): string | null {
   const key = placeKey(row, folders);
   if (key === null) return null;
-  return withQuery("api/daily", [["by", chartBy(range, opened, today)], ...rangeKeys(range, opened, today),
+  return withQuery("api/daily", [["by", chartBy(range, opened, today, clock)], ...rangeKeys(range, opened, today),
                                  [folders ? "folder" : "project", key]]);
 }
 
@@ -306,7 +307,7 @@ export function shadeStart(opened: string | null, days: string[], clock: Clock =
 export function projectsModel(facts: ProjectsFacts, clock: Clock = LOCAL): ProjectsModel {
   const { folders, window, table, today } = facts;
   const noun = folders ? "Folders" : "Projects";
-  const by = chartBy(facts.range, facts.opened, today);
+  const by = chartBy(facts.range, facts.opened, today, clock);
   const days = chartPeriods(facts, by, clock);
   const inWindow = rangeInForce(facts.range, facts.opened).kind === "window";
   const shadeFrom = inWindow ? null : shadeStart(facts.opened, days, clock);

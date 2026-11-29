@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  chartedPlaces, chartPath, CHARTS, choiceRange, customDays, dayCosts, dearestFirst, NOTHING_HERE, placeKey, placeName,
+  chartBy, chartedPlaces, chartPath, CHARTS, choiceRange, customDays, dayCosts, dearestFirst, NOTHING_HERE, placeKey, placeName,
   placePatch, placesTable, projectsModel, projectsPaths, rangeChoices, rangeInForce, rangeKeys, rangeTitle, shadeStart,
 } from "../src/projects-model.ts";
 
@@ -165,6 +165,22 @@ test("until the range's places answer, nothing is charted or listed", () => {
   assert.deepEqual(model.charts, []);
   assert.equal(model.rows, null);
   assert.equal(model.count, null);
+});
+
+test("This window's charts count its days from the local day it opened on", () => {
+  // Ten hours east of UTC the window opened on Aug 21, the day after its UTC date: 92
+  // days to TODAY, which a chart still draws by day.
+  const east = { time: (at) => UTC.time(at + 36000), day: (at) => UTC.day(at + 36000) };
+  const opened = "2026-08-20T15:00:00+00:00";
+  assert.equal(chartBy({ kind: "window" }, opened, TODAY, east), "day");
+  assert.equal(chartBy({ kind: "window" }, opened, TODAY, UTC), "month");
+  assert.equal(chartPath({ project: "atlas", cwd: null }, false, { kind: "window" }, opened, TODAY, east),
+               `api/daily?by=day&since=${encodeURIComponent(opened)}&project=atlas`);
+  const model = projectsModel({ range: { kind: "window" }, opened, today: TODAY, folders: false,
+                                window: WINDOW, table: WINDOW, daily: new Map() }, east);
+  assert.equal(model.chartsHeading, "Projects, each day, This window");
+  assert.equal(model.days.length, 92);
+  assert.equal(model.days[0], "2026-08-21");
 });
 
 test("the window range charts only the window and does not repeat it as a comparison", () => {
