@@ -125,6 +125,27 @@ def test_param_id_is_the_same_every_run(value, expected):
     assert "0x" not in param_id(value)
 
 
+# --- shown times -----------------------------------------------------------------------
+
+@pytest.mark.parametrize("zone, clock, fell_back, source", [
+    ("Asia/Kolkata", "12-hour", False, "machine"),
+    ("Etc/GMT+6", "24-hour", True, "fallback"),
+])
+def test_pin_machine_time_has_the_core_read_the_pinned_zone_and_clock(zone, clock,
+                                                                       fell_back, source):
+    from moxi import times
+
+    before = times.read()
+    with pytest.MonkeyPatch.context() as patch:
+        testing.pin_machine_time(patch, zone, clock, fell_back=fell_back)
+        shown = times.read()
+        assert (shown.zone_name, shown.clock) == (zone, clock)
+        assert (shown.zone_source, shown.clock_source) == (source, "machine")
+    after = times.read()
+    assert (after.zone_name, after.clock, after.zone_source) == (
+        before.zone_name, before.clock, before.zone_source)
+
+
 # --- the fsync seam --------------------------------------------------------------------
 
 # --- timed_slack -------------------------------------------------------------------------

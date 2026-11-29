@@ -25,8 +25,9 @@ from types import SimpleNamespace
 import pytest
 
 import moxi.store
-from moxi import _machine, modules
+from moxi import modules
 from moxi.config import ConfigError
+from moxi_dev.testing import pin_machine_time
 from moxi_sessions import api as sessions
 from moxi_usage import index, limits, models, readings, reports, store
 from moxi_usage import connector
@@ -585,23 +586,11 @@ def test_the_texts_times_follow_the_zone_handed_in_and_the_value_stays_utc(env):
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)
 
 
-class _Reader:
-    """A machine reader of the core's that answers `value`, so a test pins the machine's
-    zone and clock whatever machine runs it."""
-
-    def __init__(self, value, *, fell_back=False):
-        self.value, self.fell_back = value, fell_back
-
-    def read(self):
-        return _machine.Answer(self.value, "the test's", fell_back=self.fell_back)
-
-
 @pytest.fixture
 def machine(monkeypatch):
     """`machine(zone, fell_back=False)` pins the zone the core reads for the machine."""
     def pin(zone, *, fell_back=False):
-        readers = (_Reader(zone, fell_back=fell_back), _Reader("24-hour"))
-        monkeypatch.setattr(_machine, "readers", lambda: readers)
+        pin_machine_time(monkeypatch, zone, "24-hour", fell_back=fell_back)
 
     return pin
 
