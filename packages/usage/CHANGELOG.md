@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- The warn-at mark counts a line as said only once its answer is back in turns' hands in
+  time. turns now hands the after-tool event its `deadline`; with less than 50 ms of it
+  left, the listener answers nothing, keeps the notice armed and keeps the waiting lines,
+  so the next call says them instead of the answer being dropped and the notice lost. A
+  crossing's handlers still run once and a stop's latch is still written at once; their
+  lines (the handlers' and the stop text) join the waiting lines when the answer can't go
+  out in time. Waiting lines are kept in the session's marks file beside the fired marks,
+  so a restarted endpoint still sends them, at most 4,000 characters of them, the newest,
+  with one line saying how many older ones were dropped. An event with no `deadline`, from
+  an older turns, is answered as before.
+- A Claude row whose readings share one reset time shows the newest reading. A higher
+  percent wins only among readings observed within 15 minutes of the newest
+  (`limits.TIE_WINDOW_S`), so a weekly counter cleared mid-window no longer leaves the
+  row stuck on its old number.
+- `refresh_usage`, a tool for the Claude apps through the connector, behind a new
+  `connector` extra and the `usage` entry of `moxi.connector.providers`. It answers each
+  plan window's percent used, reset and fill time, and today's estimated cost, with how
+  old each figure is: times in UTC in the structured answer and in the machine's zone in
+  the text. It reads through `limits` with no pull and the `daily` report, after running
+  the index pass when the last one is over 10 minutes old (in one child process of the
+  connector's Python, never in the connector's own process, cut off 12 seconds after the
+  call began and ended 2 seconds after that if it still runs, `busy` without waiting when
+  another pass runs). It
+  names today's three dearest sessions from the `sessions` report, each name and folder
+  through secrets' chat redaction with paths cut to their last part, which a new
+  `secrets` extra installs (`moxi-secrets[personal-data]`) and the `connector` extra
+  brings with it; without the redaction the sessions are left out and the rest still
+  answers. Every other string it sends is a number, time, fixed word or id. It
+  adds `limits` and `index` rows to `moxi connector status`.
 - A `project-facts` component for the Projects page: each project's cost today on its
   row, the opened project's `Cost` row (today, 7 days, 30 days) linking to Usage, and
   each folder in no project with its 7-day cost. Usage takes the address

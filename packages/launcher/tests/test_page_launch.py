@@ -717,15 +717,18 @@ def _presets_names(module) -> set[str]:
             and isinstance(node.value, ast.Name) and node.value.id == "presets"}
 
 
-def test_no_route_or_handler_names_a_writer_of_the_presets_file():
+def test_the_presets_file_is_written_only_through_save_and_remove():
     readers = {"read", "check", "layered", "harness_of", "Request", "Presets", "Preset",
                "Layered", "ERROR", "DEFAULTS", "PRESET", "TWO_SPELLINGS", "mode_of",
                "off_posture_rows", "SHIPPED", "TYPED", "LEFT_OUT", "dir_place", "HOME",
-               "projects_api"}
+               "projects_api", "INLINE_TEXT", "spelling", "UNSPELLED", "Unsaved",
+               "PresetChanged"}
+    writers = {"save", "remove"}
     for module in (page, pagehandlers):
         text = Path(module.__file__).read_text(encoding="utf-8")
         assert "presets.toml" not in text and "presets.path" not in text, module.__name__
-        assert _presets_names(module) <= readers, module.__name__
+        assert _presets_names(module) <= readers | writers, module.__name__
+    assert writers <= _presets_names(pagehandlers)
 
 
 def test_the_page_server_writes_nothing_to_the_presets_file(rule_file, work, harness,

@@ -47,7 +47,7 @@ export type PageRoute =
   | { view: "unknown"; line: string };
 
 /** The line for a route the page has no view for. */
-export const UNKNOWN_ROUTE = "There is no such view here. Find the session in the list by its id or folder.";
+export const UNKNOWN_ROUTE = "There is no such view here. Find the session in the list by its name, id or folder.";
 /** The line for a route that names an agent under a harness whose subagents are sessions
  * of their own. */
 export const AGENT_ONLY_CLAUDE = "Only a Claude Code subagent opens under its parent's session. "

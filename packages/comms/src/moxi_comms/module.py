@@ -17,7 +17,8 @@ OPTIONAL = {
              "through turns' Codex host, which needs the websockets package.",
     "cache": "The cold-send hold: mail to an agent whose prompt cache went cold waits for "
              "its next turn, and a cache comms cannot read refuses the send. Without it "
-             "every agent reads as having no cache and gets its mail live.",
+             "every agent reads as having no cache, gets its mail at once, and each "
+             "send reports it unchecked.",
     "ui": "The comms panel, its roster of agents and its row on Home, in the browser UI shell.",
     "connector": "comms' tools in the Claude apps, text chat and voice mode, through the "
                  "public MCP host",
@@ -101,8 +102,8 @@ BUDGETS = {"idle_cpu": 0.01, "rss": "150M", "fds": 64}
 #: comms' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_comms.page:PAGE"
 #: What comms offers the browser UI shell: its panel, the roster any home view or page
-#: may place, and its row on Home, which says how much mail waits for names no session
-#: holds.
+#: may place, its row on Home, which says how much mail waits for names no session
+#: holds, and its send box, which any page may place for one address (desk only).
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Comms", "contract": 1, "place": "page",
              "group": "daily", "order": 40,
@@ -112,6 +113,15 @@ COMPONENTS = {
     "mail": {"script": "mail.js", "title": "Comms", "contract": 1, "place": "block",
              "home": True, "home_as": "row", "order": 200,
              "doc": "Mail waiting for names no session runs, on one line"},
+    "send": {"script": "send.js", "title": "Message", "contract": 1, "place": "block",
+             "doc": "A message to one address as the operator, checked before it is sent",
+             "attributes": {
+                 "to": {"type": "string", "required": True,
+                        "doc": "the address the message goes to, a qualified name"},
+                 "session": {"type": "string",
+                             "doc": "the session id that holds the address, so the check "
+                                    "can say when that session is working"},
+             }},
     "project-facts": {"script": "project-facts.js", "title": "Comms",
                       "doc": "Which of the opened project's agents no session holds, for the "
                              "Projects page",

@@ -132,13 +132,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                       "give it --brief, --brief-file or --handoff")
 
     block = common.identity_block(
-        session_id=ctx.session_id, cwd=cwd, posture=ctx.posture_of(values),
-        project_key=ctx.project_key, identity=identity, scope=scope,
+        cwd=cwd, project_key=ctx.project_key, identity=identity, scope=scope,
         handoff_dir=ctx.handoff_dir,
         agent_role=common.agent_role(str(values.get("agent") or ""), found=ctx.role_found),
         keep_warm=values.get("keep_warm") == "on")
+    launch = common.launch_lines(session_id=ctx.session_id, posture=ctx.posture_of(values))
     prompt_file = PromptFile(common.prompt_path(ctx.runs_dir, ctx.request_id),
-                             common.seat_text(block, ctx.instructions))
+                             common.seat_text(block, ctx.instructions, launch))
 
     owned = {"resume" if ctx.resume else "session_id": ctx.session_id,
              "append_system_prompt_file": prompt_file.path}

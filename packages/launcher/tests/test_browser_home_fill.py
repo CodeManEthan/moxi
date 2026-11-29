@@ -188,9 +188,11 @@ def pick_project(piece, key: str) -> None:
 
 
 def pick_seat(piece, name: str) -> None:
-    piece.locator('.where [data-item="preset"] > button').click()
-    piece.locator(f'[data-menu="preset"] button[data-preset="seat:{name}"]').click()
-    expect(piece.locator('.where [data-item="preset"] > button')).to_have_text(f"{name}▾")
+    """The seat `name` picked in the Seat palette; "" picks none."""
+    face = piece.locator('.where [data-item="seat-preset"] button.pre')
+    face.click()
+    piece.locator(f'[data-menu="seats"] .pr[data-preset="{f"seat:{name}" if name else ""}"]').click()
+    expect(face).to_have_text(f"{name or 'none'}▾")
 
 
 def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_back(page, harness, shell):
@@ -211,8 +213,8 @@ def test_a_value_the_last_launch_typed_fills_its_row_and_clear_puts_the_forms_ba
     expect(item(piece)).to_have_count(0)
     pick_project(piece, "proj-a")
     expect(item(piece)).to_have_text("2 settings▾")
-    expect(piece.locator(".where .k")).to_have_text(["Project", "Preset", "From last launch"])
-    kit.assert_colour(piece.locator(".where .k").last, "text-dim")
+    expect(piece.locator(".where .k")).to_have_text(["Project", "From last launch", "Seat preset"])
+    kit.assert_colour(piece.locator(".where .k").nth(1), "text-dim")
     kit.assert_colour(item(piece).locator("span").first, "text")
     expect(piece.locator(".opt")).to_have_text("Options")
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
@@ -273,8 +275,7 @@ def test_two_seats_with_one_home_do_not_fill_from_each_other(page, shell):
     expect(piece.locator(".go")).to_be_enabled()
     expect(item(piece)).to_have_count(0)
     # Neither does the project the seats share: a seat's launch is the seat's alone.
-    piece.locator('.where [data-item="preset"] > button').click()
-    piece.locator('[data-menu="preset"] button[data-preset=""]').click()
+    pick_seat(piece, "")
     expect(piece.locator(".go")).to_be_enabled()
     expect(item(piece)).to_have_count(0)
     # The planner's own.
@@ -386,7 +387,7 @@ def test_a_harness_picked_by_hand_fills_its_comms_identity_with_comms_refusal_an
     # comms' refusal and the live namesake's note go beside it.
     pick_harness(piece, "Codex")
     expect(item(piece)).to_have_text("Comms identity▾")
-    expect(piece.locator(".where .k").last).to_have_text("From last launch")
+    expect(piece.locator(".where .k").nth(1)).to_have_text("From last launch")
     listed = open_list(piece)
     expect(listed.locator("[data-fill]")).to_have_count(1)
     filled = listed.locator('[data-fill="identity"]')

@@ -396,7 +396,7 @@ def test_the_dir_filter_lists_the_dirs_narrows_them_and_narrows_the_list(seeded,
 def test_the_find_field_finds_by_dir_and_by_id_a_program_session_too(seeded, ui_page):
     view = open_list(ui_page)
     field = view.get_by_label("Find a session")
-    expect(field).to_have_attribute("placeholder", "Find a session by its id or folder")
+    expect(field).to_have_attribute("placeholder", "Find a session by its name, id or folder")
     field.fill("p")
     ui_page.wait_for_timeout(400)
     expect(count_line(view)).to_have_text(f"{ALL} sessions")

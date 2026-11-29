@@ -20,7 +20,9 @@ moxi install usage
 
 `moxi install usage` brings sessions with it and asks about usage's optional extras:
 `turns` (Claude limits, Codex limits pulled from its app-server, the warn-at mark, the
-worker ceiling and the stop), `projects` (a session's project in the reports) and `ui` (the page). Add
+worker ceiling and the stop), `projects` (a session's project in the reports), `ui` (the page),
+`connector` (`refresh_usage` in the Claude apps, below) and `secrets` (the redaction
+`refresh_usage` names today's dearest sessions through, which `connector` brings). Add
 one later with `moxi install usage --with <extra>`. The core's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command.
@@ -130,8 +132,10 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,
 `reset` or `unavailable` with the reason. Claude's row takes the reading with the latest
-future reset time (on a tie the highest percent), so an idle session's old number never
-passes for fresh; Codex's takes the newest reading. When a window has three or more
+future reset time, so an idle session's old number never passes for fresh; on a tie the
+newest reading, or the highest percent among readings observed within 15 minutes of it,
+so a counter cleared before its reset shows its new number. Codex's takes the newest
+reading. When a window has three or more
 readings of its current period in the last `limits.projection_minutes` (60), a straight
 line through them says when it reaches 100%, given only when that comes after now and
 before the reset. Of what else a reading says, the line prints only a spend limit's
@@ -311,12 +315,21 @@ notice is appended to it after `. `, so the model sees one line; on a call with 
 it is a line of its own. Each rise fires the crossing again: a reading below its mark arms
 it once more, so a launch told at its mark is told again at every rise. usage itself
 does nothing on a crossing. The wait is per handler, and turns bounds the whole listener
-call by its own `after_tool.wait_ms` (300): two handlers that each take most of their
-200 ms outlast it, and turns then drops the call's answer, the notice with it. A handler
-should return at once and start any slow work on its own.
+call by its own `after_tool.wait_ms` (300). A handler should return at once and start any
+slow work on its own.
 
-Fired marks are kept in `STATE/usage/marks/`, so a restarted endpoint doesn't say one
-twice; a session's file goes when its endpoint ends. `moxi usage marks SESSION` prints a
+A line counts as said only once it is back in turns' hands inside that bound. turns hands
+the listener the bound's end, and with less than 50 ms of it left the listener answers
+nothing: the notice stays armed and is said on the next call, and lines that are waiting
+(an agent's line for its parent, the handlers' lines, the stop text) wait on. A crossing
+still counts once its handlers have run, and a stop once its latch is written, so neither
+acts twice; only their lines wait. With a turns too old to hand the bound's end, every
+answer counts as in time.
+
+Fired marks and waiting lines are kept in `STATE/usage/marks/`, so a restarted endpoint
+doesn't say a mark twice or lose a line; a session's file goes when its endpoint ends. At
+most 4,000 characters of waiting lines are kept, the newest; when older ones are dropped,
+the answer that sends the rest starts with a line saying how many. `moxi usage marks SESSION` prints a
 session's marks, thresholds and states; `moxi usage marks` lists the fired marks on disk.
 
 ## The stop
@@ -710,6 +723,61 @@ and the last pass is over 10 minutes old. With no index yet, or one an older usa
 the page says to run `moxi usage index`, and it builds or migrates nothing itself. Days are
 the page server's local days, or UTC when asked. The page only reads and shows; it changes
 no setting and runs no command but the pass.
+
+## In the Claude apps
+
+With its `connector` extra (`moxi install usage --with connector`), usage gives the
+connector, Moxi's MCP door for the Claude apps, one tool: `refresh_usage`. Ask Claude how your usage stands, in text chat or voice mode, and it
+answers from usage's own records on this machine:
+
+- each plan window of Claude and Codex, as `moxi usage limits --no-pull` shows it: the
+  percent used, when it resets, when it fills at the recent rate if that comes first,
+  and when it was read. A reading over 10 minutes old is marked stale, and a window that
+  has reset since its reading says so;
+- today's estimated cost at API prices, as the `daily` report gives it, with the day's
+  bounds, whether every model in it was priced, and how long ago the index behind it was
+  brought up to date. When the index's last pass is over 10 minutes old, the tool first
+  runs usage's index pass, as the Usage page does, from this machine's harness files only.
+  The pass runs in one child process the tool starts from the connector's own Python
+  and waits for, with no worker processes, so none of the pass's memory stays in the
+  connector. It is cut off 12 seconds after the call began, and a child still running
+  2 seconds after that is ended: a cut pass keeps what it read, and the answer says
+  today's figure may be short. When another pass is already running, in the Usage page,
+  `moxi usage index` or another call, the tool doesn't wait for it: it reads the index as
+  it is and says so. There is no pass when there is no index yet or an older usage wrote
+  it; `moxi usage index` builds or brings it up;
+- the three sessions that cost most today, as the `sessions` report gives them: each
+  one's harness, id, cost, requests, first and last request today, name and the last part
+  of its folder. The name and folder go through secrets' chat redaction, as
+  `list_sessions` sends them: a path in a name and the folder are cut to their last part.
+  A session the index holds with no session id, or with an id other than 1 to 64 letters,
+  digits, `_` and `-`, is left out.
+
+A Claude window is read from Claude Code sessions, so use since its last reading, the
+chat's own included, isn't counted. The structured answer gives every time in UTC; the
+text gives them in this machine's time zone, 24-hour, and names the zone. The day is
+this machine's local day.
+
+What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
+limits readings store (creating it on first use), copies in the readings the newest Codex
+rollout holds that the store lacks, and prunes readings past `limits.history_days` once an
+hour. When the pass above runs, it writes the token index, as opening the Usage page
+does. These are usage's own records of files already on the machine. It never asks Codex
+for a new reading and starts no harness, app-server or network request: the one process
+it starts is the pass's own child above, which reads this machine's files only, so it
+reaches nothing off the machine.
+
+What it sends: numbers, times, fixed words, a limit's id (1 to 32 lowercase letters,
+digits and underscores, else `other`), session ids, and the redacted session names and
+folders above. No reason text, exception, full path or model id from usage's records goes
+out, and the connector's own scrub still runs over the answer. The redaction is opened for
+each call: when secrets can't redact, the session rows are left out (`sessions_off` is
+`redaction-off`, and the text says so and that `moxi doctor secrets` says why) and the
+rest of the answer still goes out. The `connector` extra brings usage's `secrets` extra,
+which installs secrets with its `personal-data` set for this. When usage's config can't be
+read, the tool refuses and says to run `moxi doctor usage`. `moxi connector status` shows
+usage's two rows, `limits` (each harness's newest reading) and `index` (the last pass);
+neither writes a file. The connector's `docs/security.md` covers the door itself.
 
 ## Stores and the doctor
 
