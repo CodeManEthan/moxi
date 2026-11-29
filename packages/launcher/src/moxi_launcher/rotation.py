@@ -419,18 +419,15 @@ def save(name: str, values: Mapping[str, object], cleared: Sequence[str] = (), *
 def _inline(value: object) -> object:
     """A limit rule as one inline table, so it stays on the entry's own lines."""
     if isinstance(value, Mapping):
-        from moxi._vendor import tomlkit
+        return files.toml_item(_plain(value), inline=True)
+    return value
 
-        table = tomlkit.inline_table()
-        table.update({k: _inline(v) for k, v in value.items()})
-        return table
-    if isinstance(value, list) and value and all(isinstance(v, Mapping) for v in value):
-        from moxi._vendor import tomlkit
 
-        array = tomlkit.array()
-        for item in value:
-            array.append(_inline(item))
-        return array
+def _plain(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
     return value
 
 

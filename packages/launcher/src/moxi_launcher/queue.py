@@ -1,0 +1,554 @@
+"""The run queue's verbs on jobs: add one, show it, hold and release it, take it out.
+
+A queued job is a launch waiting its turn: a brief (its text copied in at add, so a later
+edit of the file changes nothing) and the launch settings passed beside it. `add` checks
+every setting before it writes anything:
+
+- the brief: given and not empty (`no-brief`);
+- each typed row (`model`, `effort`, `add_dir`, `max_budget_usd`) by the catalog's own
+  check of that row; `model` needs a harness (`model-needs-harness`), and a row only some
+  harnesses offer needs one too (`needs-harness`);
+- the harness: one the catalog has, or `any`; never one only a person may start
+  (`person-only`);
+- the target: `headless` or `slot`; `terminal` is refused (`no-terminal`), since a tick
+  has no terminal;
+- the preset: one that exists and launches the job's harness; one whose posture rows
+  differ from `[defaults]` only as a rotation entry's own preset with `off_posture`
+  (`off-posture-preset`);
+- the folder: one that exists (`no-cwd`);
+- who is told: where comms is installed, `--notify` or `queue.notify_default`
+  (`no-notify`);
+- the declaration: one the launcher's declaration check takes;
+- `--pre-merge` and the run limit are not built yet (`not-yet`).
+
+`--after ID` binds at add to the job that holds that id then: the one not yet ended, else
+the newest ended one. An id no job holds is kept unbound and read again at each tick.
+`--again JOB` copies an ended job's brief and settings and lays the flags given over them;
+its `after` bindings and declaration are not copied.
+
+`hold` holds a waiting or continuing job by hand and `release` lets it go back to what it
+was. `remove` takes out a job that has no run going; `remove --end` first ends a running
+job's run (the launcher's exit for a slot, the tree ender for a headless run).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from moxi import exit as codes
+
+from . import catalog, queue_store, rotation, store
+
+#: What one unfinished job holds: its folder's git repository, or only its folder.
+ONE_PER = ("repo", "folder")
+#: The typed rows a job may set, as the launch's rows.
+TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd")
+#: The settings not built yet, by their flag.
+NOT_YET = {"pre_merge": "--pre-merge", "run_limit_s": "--run-limit-s",
+           "run_limit_calls": "--run-limit-calls"}
+#: Settings an `--again` copy leaves behind: they belong to the job they were given to.
+NOT_COPIED = ("after", "declaration", "again_of", "held_from")
+_ID = re.compile(r"^[A-Za-z0-9._-]+$")
+_ANY = "any"
+
+
+class QueueRefused(catalog.Refused):
+    """A queue verb refused, with its own short code."""
+
+    def __init__(self, code: str, problem: str, hint: str, *, row: str | None = None,
+                 exit_code: int = codes.REFUSED) -> None:
+        self.code = code
+        self.exit_code = exit_code
+        super().__init__(row, problem, hint)
+
+
+@dataclass(frozen=True)
+class Said:
+    """What a queue verb prints and returns: its lines, its data and its exit code."""
+
+    lines: tuple[str, ...]
+    data: Mapping[str, Any]
+    exit_code: int = codes.OK
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What `queue add` is given. None (or empty) is a flag not given."""
+
+    brief_file: str | None = None
+    job_id: str | None = None
+    harness: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    cwd: str | None = None
+    add_dir: Sequence[str] = ()
+    target: str | None = None
+    work: str | None = None
+    after: Sequence[str] = ()
+    pre_merge: Sequence[str] = ()
+    one_per: str | None = None
+    chain: str | None = None
+    notify: str | None = None
+    preset: str | None = None
+    run_limit_s: int | None = None
+    run_limit_calls: int | None = None
+    max_budget_usd: float | None = None
+    keep_open: bool | None = None
+    again: str | None = None
+    declaration: str | None = None
+    caller_cwd: str | None = None
+    by: str | None = None
+
+
+# -- add ----------------------------------------------------------------------------------
+
+
+def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
+        notify_default: str | None = None) -> Said:
+    """Check `asked` and add its job, waiting. Raises a refusal with nothing written."""
+    for name, flag in NOT_YET.items():
+        value = getattr(asked, name)
+        if value not in (None, (), []):
+            raise QueueRefused("not-yet", f"{flag} is not built yet",
+                               f"queue the job without {flag}")
+    here = asked.caller_cwd or os.getcwd()
+    conn = store.connect(env=env)
+    try:
+        base = _again(conn, asked.again) if asked.again else None
+        brief = _brief(asked.brief_file, here, base)
+        settings = {k: v for k, v in (base.settings if base else {}).items()
+                    if k not in NOT_COPIED}
+        harness = _harness(asked.harness if asked.harness is not None
+                           else (base.harness if base else None))
+        settings["harness"] = harness
+        for name in TYPED_ROWS:
+            value = getattr(asked, name)
+            if name == "add_dir":
+                value = [_absolute(p, here) for p in value] if value else None
+            if value is not None:
+                settings[name] = value
+        if settings.get("model") and harness is None:
+            raise QueueRefused("model-needs-harness",
+                               "a job that names a model names its harness too",
+                               "give --harness with --model", row="model",
+                               exit_code=codes.USAGE)
+        for name in TYPED_ROWS:
+            if settings.get(name) is not None:
+                settings[name] = _typed(harness, name, settings[name])
+        target = asked.target if asked.target is not None else settings.get("target")
+        settings["target"] = _target(target)
+        if asked.keep_open is not None:
+            settings["keep_open"] = bool(asked.keep_open)
+        work = asked.work or (base.work if base else rotation.WORKS[0])
+        _name_ok("work", work)
+        one_per = asked.one_per or settings.get("one_per") or ONE_PER[0]
+        if one_per not in ONE_PER:
+            raise QueueRefused("bad-value", f"--one-per is {one_per!r}",
+                               f"give {' or '.join(ONE_PER)}", row="one_per",
+                               exit_code=codes.USAGE)
+        settings["one_per"] = one_per
+        if asked.cwd is not None:
+            settings["cwd"] = _cwd_dir(asked.cwd, here)
+        elif settings.get("cwd"):
+            settings["cwd"] = _cwd_dir(str(settings["cwd"]), here)
+        settings["caller_cwd"] = here
+        preset = asked.preset if asked.preset is not None else settings.get("preset")
+        if preset is not None:
+            _preset_ok(preset, harness, env)
+            settings["preset"] = preset
+        notify = asked.notify or (base.notify if base else None) or notify_default
+        if notify is None:
+            notify = _notify_default()
+        if not notify and _comms_installed(comms):
+            raise QueueRefused("no-notify", "every queued job names someone to tell of its "
+                               "end, and this one names nobody",
+                               "give --notify NAME, or set queue.notify_default with moxi "
+                               "config set launcher queue.notify_default NAME")
+        if asked.declaration is not None:
+            _declaration_ok(asked.declaration, preset, here, env)
+            settings["declaration"] = asked.declaration
+        if base is not None:
+            settings["again_of"] = base.job_id
+        job_id = asked.job_id or _default_id(conn, asked.brief_file, base)
+        _name_ok("id", job_id)
+        settings["after"] = [_bind(conn, dep) for dep in asked.after]
+        job_dir = str(settings.get("cwd") or here)
+        job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env),
+                              work=work, harness=harness or _ANY,
+                              chain=asked.chain or job_id, notify=notify or None,
+                              cwd=job_dir, brief=brief, settings=settings)
+        ahead = sum(1 for other in queue_store.jobs(conn, ("waiting", "held", "continuing"))
+                    if other.seq < job.seq)
+    finally:
+        conn.close()
+    shown = f"{harness} harness" if harness else "any harness"
+    line = f"queued {job.job_id} (work {work}, {shown}); {ahead} ahead of it"
+    return Said((line,), {"outcome": "queued", "job": job.as_json(), "ahead": ahead})
+
+
+def _again(conn, job_id: str) -> queue_store.Job:
+    found = queue_store.find(conn, job_id)
+    if found is None:
+        raise _no_job(job_id)
+    if not found.ended:
+        raise QueueRefused("not-ended", f"job {job_id} is {found.state}, not ended",
+                           "--again copies a job that has ended")
+    return found
+
+
+def _brief(path: str | None, here: str, base: queue_store.Job | None) -> str:
+    if path is None:
+        if base is not None:
+            return base.brief
+        raise QueueRefused("no-brief", "a queued job needs a brief",
+                           "give --brief-file FILE", exit_code=codes.USAGE)
+    try:
+        text = Path(_absolute(path, here)).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise QueueRefused("no-brief", f"the brief {path} can't be read: {exc}",
+                           "give a brief file that exists") from None
+    if not text.strip():
+        raise QueueRefused("no-brief", f"the brief {path} is empty",
+                           "write what the job is to do in it")
+    return text
+
+
+def _harness(value: str | None) -> str | None:
+    if value in (None, "", _ANY):
+        return None
+    if value not in catalog.HARNESSES:
+        raise QueueRefused("bad-value", f"no harness the catalog has is named {value!r}",
+                           f"give one of {', '.join(catalog.HARNESSES)}, or any",
+                           row="harness", exit_code=codes.USAGE)
+    if rotation.person_only(value):
+        raise rotation.PersonOnly(value)
+    return value
+
+
+def _typed(harness: str | None, name: str, value: object) -> object:
+    """`value` checked by the catalog's row `name` of `harness`, or of every harness when
+    the job names none (`needs-harness` when one of them lacks the row)."""
+    harnesses = [harness] if harness else list(catalog.HARNESSES)
+    checked = value
+    for one in harnesses:
+        row = catalog.row(one, name)
+        if row is None:
+            if harness:
+                raise QueueRefused("bad-value", f"{harness} takes no {name}",
+                                   f"leave out --{name.replace('_', '-')}", row=name,
+                                   exit_code=codes.USAGE)
+            raise QueueRefused("needs-harness", f"{name} is a row only some harnesses "
+                               f"take, and the job names no harness",
+                               "give --harness too", row=name, exit_code=codes.USAGE)
+        checked = row.check(value)
+    if name == "max_budget_usd" and not (isinstance(checked, (int, float))
+                                         and checked > 0):
+        raise QueueRefused("bad-value", f"--max-budget-usd is {value!r}, not above 0",
+                           "give a number of dollars above 0", row=name,
+                           exit_code=codes.USAGE)
+    return checked
+
+
+def _target(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if value == "terminal":
+        raise QueueRefused("no-terminal", "a queued job can't run in a terminal: the tick "
+                           "that starts it has none", "give --target headless or slot",
+                           row="target", exit_code=codes.USAGE)
+    if value not in rotation.TARGETS:
+        raise QueueRefused("bad-value", f"--target is {value!r}",
+                           f"give {' or '.join(rotation.TARGETS)}", row="target",
+                           exit_code=codes.USAGE)
+    return value
+
+
+def _name_ok(what: str, value: str) -> None:
+    if not value or not _ID.match(value):
+        raise QueueRefused("bad-value", f"the {what} {value!r} is not letters, digits, "
+                           "'.', '_' and '-'", f"give another {what}", row=what,
+                           exit_code=codes.USAGE)
+
+
+def _absolute(path: str, here: str) -> str:
+    return os.path.normpath(os.path.join(here, os.path.expanduser(path)))
+
+
+def _cwd_dir(path: str, here: str) -> str:
+    cwd_dir = _absolute(path, here)
+    if not os.path.isdir(cwd_dir):
+        raise QueueRefused("no-cwd", f"the folder {cwd_dir} does not exist",
+                           "make it, or give another --cwd", row="cwd")
+    return cwd_dir
+
+
+def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) -> None:
+    """Refuse a preset that is missing, of another harness, or setting posture rows
+    other than `[defaults]` when no rotation entry takes it as its own off-posture
+    preset."""
+    from . import presets
+
+    found = presets.read(env=env)
+    kind, _, name = preset.partition(".")
+    if kind not in presets.KINDS or not name:
+        raise QueueRefused("bad-value", f"--preset is {preset!r}",
+                           "name it as seat.NAME or project.NAME", row="preset",
+                           exit_code=codes.USAGE)
+    held = found.table(kind).get(name)
+    if held is None:
+        raise QueueRefused("no-preset", f"no {kind} preset is named {name!r}",
+                           "moxi launcher presets list shows them", row="preset")
+    own = held.harness or found.defaults.get("harness") \
+        or catalog.launcher()["harness"].default
+    if harness is not None and own != harness:
+        raise QueueRefused("preset-harness", f"preset {preset} launches {own}, not "
+                           f"{harness}", "name a preset of the job's harness", row="preset")
+    if rotation.off_posture_rows(held, found.defaults, str(own)) and not any(
+            item.preset == preset and item.off_posture for item in rotation.entries(found)):
+        raise off_posture(preset)
+
+
+def off_posture(preset: str) -> QueueRefused:
+    return QueueRefused("off-posture-preset", f"preset {preset} sets posture rows other "
+                        "than [defaults], and only a rotation entry's own preset may",
+                        "leave --preset out, so the entry's own preset is used",
+                        row="preset")
+
+
+def _notify_default() -> str:
+    from . import settings
+
+    try:
+        return str(settings.current()["queue.notify_default"] or "")
+    except Exception:  # noqa: BLE001 -- settings unreadable: no default
+        return ""
+
+
+def _comms_installed(comms: Any) -> bool:
+    if comms is ...:
+        from moxi import modules
+
+        return modules.available("comms")
+    return bool(comms)
+
+
+def _declaration_ok(declaration: str, preset: str | None, here: str,
+                    env: Mapping[str, str] | None) -> None:
+    """The launcher's declaration check, now: the declaration is there and unused, and,
+    when the job names its preset, for the name that preset's launch takes."""
+    from . import api, presets
+
+    name = None
+    if preset is not None:
+        kind, _, preset_name = preset.partition(".")
+        request = api.LaunchRequest(seat=preset_name if kind == "seat" else None,
+                                    project_preset=preset_name if kind == "project"
+                                    else None, cwd=here)
+        name = api.launch_name(presets.resolve(request, env=env))
+    check_one = api._declaration_check(declaration, name)
+
+    def unused(found):
+        refused = check_one(found)
+        if preset is None and isinstance(refused, api.DeclarationOtherName):
+            return None
+        return refused
+
+    api._check_declaration(declaration, unused, env)
+
+
+def _default_id(conn, brief_file: str | None, base: queue_store.Job | None) -> str:
+    """The brief's file stem (or the copied job's id without its number), then `-<n>`,
+    one past the highest such id the store holds."""
+    if brief_file is not None:
+        stem = Path(brief_file).stem
+    else:
+        stem = re.sub(r"-\d+$", "", base.job_id) if base else "job"
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-") or "job"
+    taken = 0
+    for job_id in queue_store.ids_like(conn, stem):
+        tail = job_id[len(stem) + 1:]
+        if tail.isdigit():
+            taken = max(taken, int(tail))
+    return f"{stem}-{taken + 1}"
+
+
+def _bind(conn, dep: str) -> dict[str, Any]:
+    """One `--after` binding: the job holding `dep` now, else unbound."""
+    _name_ok("--after id", dep)
+    found = queue_store.find(conn, dep)
+    if found is None:
+        return {"id": dep, "seq": None, "end": None}
+    return {"id": dep, "seq": found.seq, "end": None}
+
+
+def _actor(env: Mapping[str, str] | None) -> str:
+    from . import first
+
+    return first.actor(env)
+
+
+# -- show, hold, release, remove ----------------------------------------------------------
+
+
+def _no_job(job_id: str) -> QueueRefused:
+    return QueueRefused("no-job", f"no queued job has the id {job_id}",
+                        "moxi launcher queue list shows them")
+
+
+def _found(conn, job_id: str) -> queue_store.Job:
+    found = queue_store.find(conn, job_id)
+    if found is None:
+        raise _no_job(job_id)
+    return found
+
+
+def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
+    """One job: its settings, state, why it waits, its runs and its events."""
+    conn = store.connect(env=env)
+    try:
+        job = _found(conn, job_id)
+        events = queue_store.events(conn, job.seq)
+    finally:
+        conn.close()
+    lines = [f"{job.job_id}  {job.state}" + (f"  ({job.reason})" if job.reason else ""),
+             f"  work {job.work}, harness {job.harness}, chain {job.chain}, "
+             f"notify {job.notify or '-'}",
+             f"  folder {job.cwd}, added {job.created_at[:19]}Z by {job.actor}"]
+    shown = {k: v for k, v in job.settings.items()
+             if v not in (None, [], "") and k not in ("caller_cwd", "harness")}
+    if shown:
+        lines.append("  settings: " + ", ".join(f"{k} {_word(v)}"
+                                                for k, v in sorted(shown.items())))
+    for run in job.runs:
+        lines.append("  run " + ", ".join(f"{k} {_word(v)}" for k, v in run.items()
+                                          if v not in (None, "")))
+    lines.append("  events:")
+    lines += ["    " + queue_store.event_line(event) for event in events]
+    first_line = job.brief.strip().splitlines()[0] if job.brief.strip() else ""
+    lines.append(f"  brief: {first_line}")
+    data = {"outcome": "shown", "job": job.as_json(),
+            "events": [event.as_json() for event in events]}
+    return Said(tuple(lines), data)
+
+
+def _word(value: object) -> str:
+    if isinstance(value, list):
+        return "[" + ", ".join(_word(v) for v in value) + "]"
+    if isinstance(value, Mapping):
+        return "{" + ", ".join(f"{k} {_word(v)}" for k, v in value.items()
+                               if v is not None) + "}"
+    return str(value)
+
+
+def hold(job_id: str, *, reason: str | None = None,
+         env: Mapping[str, str] | None = None) -> Said:
+    """Hold a waiting or continuing job by hand."""
+    conn = store.connect(env=env)
+    try:
+        job = _found(conn, job_id)
+        if job.state not in queue_store.PICKABLE:
+            raise QueueRefused("not-waiting", f"job {job_id} is {job.state}; only a "
+                               "waiting or continuing job is held",
+                               "moxi launcher queue show " + job_id)
+        why = reason or "held by hand"
+        new = queue_store.update(
+            conn, job.seq, expect=queue_store.PICKABLE, state="held", reason=why,
+            settings={**job.settings, "held_from": job.state},
+            events=[queue_store.NewEvent("held", {"reason": why, "from": job.state})])
+    finally:
+        conn.close()
+    if new is None:
+        raise QueueRefused("busy", f"job {job_id} changed while it was held",
+                           "try again", exit_code=codes.TEMPFAIL)
+    return Said((f"held {job_id}: {why}",), {"outcome": "held", "job": new.as_json()})
+
+
+def release(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
+    """Let a held job go back to what it was."""
+    conn = store.connect(env=env)
+    try:
+        job = _found(conn, job_id)
+        if job.state != "held":
+            raise QueueRefused("not-held", f"job {job_id} is {job.state}, not held",
+                               "moxi launcher queue show " + job_id)
+        back = job.settings.get("held_from") or "waiting"
+        settings = {k: v for k, v in job.settings.items() if k != "held_from"}
+        new = queue_store.update(conn, job.seq, expect=("held",), state=back, reason=None,
+                                 settings=settings,
+                                 events=[queue_store.NewEvent("released", {"to": back})])
+    finally:
+        conn.close()
+    if new is None:
+        raise QueueRefused("busy", f"job {job_id} changed while it was released",
+                           "try again", exit_code=codes.TEMPFAIL)
+    return Said((f"released {job_id}: {back}",),
+                {"outcome": "released", "job": new.as_json()})
+
+
+def remove(job_id: str, *, end: bool = False,
+           env: Mapping[str, str] | None = None) -> Said:
+    """Take a job out: one with no run going, or with `end` a running one, whose run is
+    ended first."""
+    conn = store.connect(env=env)
+    try:
+        job = _found(conn, job_id)
+        if job.ended:
+            raise QueueRefused("ended", f"job {job_id} has already ended ({job.state})",
+                               "nothing to take out")
+        lines: list[str] = []
+        detail: dict[str, Any] = {"by": "hand"}
+        if job.state in ("launching", "running"):
+            if not end:
+                raise QueueRefused("running", f"job {job_id} is {job.state}",
+                                   "end its run first with moxi launcher exit-session, or "
+                                   f"moxi launcher queue remove {job_id} --end")
+            how = end_run(conn, job, env=env)
+            lines.append(f"ended {job_id}'s run: {how}")
+            detail["ended"] = how
+        new = queue_store.update(conn, job.seq, expect=tuple(
+            s for s in queue_store.STATES if s not in queue_store.ENDED),
+            state="removed", reason="removed by hand",
+            events=[queue_store.NewEvent("removed", detail)])
+    finally:
+        conn.close()
+    if new is None:
+        raise QueueRefused("busy", f"job {job_id} ended while it was taken out",
+                           "moxi launcher queue show " + job_id, exit_code=codes.TEMPFAIL)
+    lines.append(f"removed {job_id}")
+    return Said(tuple(lines), {"outcome": "removed", "job": new.as_json()})
+
+
+def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None) -> str:
+    """End a running job's run, and say how: a slot by the launcher's exit, a headless
+    run by the tree ender. The run is marked as ended by hand first, so its settling
+    reads `removed`."""
+    run = job.last_run or {}
+    request_id = run.get("request_id") or job.request_id
+    runs = [dict(r) for r in job.runs]
+    if runs:
+        runs[-1]["ended_by_hand"] = True
+        queue_store.update(conn, job.seq, runs=runs)
+    if not request_id:
+        return "no run to end"
+    row = store.get(conn, request_id)
+    if row is None:
+        return "its launch is not recorded"
+    from . import api
+
+    if row.target == "slot" and row.session_id:
+        try:
+            result = api.exit_session(row.session_id, env=env)
+        except catalog.Refused as exc:
+            return f"not exited: {exc.problem}"
+        return str(result.data.get("outcome", "asked"))
+    ended = api.end_headless(request_id, env=env)
+    return ended.outcome + (f": {ended.error}" if ended.error else "")
+
+
+__all__ = ["NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked", "QueueRefused", "Said", "add",
+           "end_run", "hold", "off_posture", "release", "remove", "show"]

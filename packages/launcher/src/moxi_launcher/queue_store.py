@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from moxi import exit as codes
 from moxi import store as core_store
 
 from . import store
@@ -56,10 +57,13 @@ class IdInUse(core_store.StoreError):
     """A job not yet ended holds the id."""
 
     code = "id-in-use"
+    exit_code = codes.REFUSED
 
     def __init__(self, job_id: str) -> None:
         super().__init__(f"job {job_id} is queued and not yet ended; give another --id")
         self.job_id = job_id
+        self.problem = f"job {job_id} is queued and not yet ended"
+        self.hint = "give another --id"
 
 
 @dataclass(frozen=True)

@@ -156,7 +156,7 @@ def test_every_verb_has_a_handler():
     assert set(cli.VERBS) == {"run", "preview", "declare", "log", "presets", "catalog", "handoff",
                               "handoffs", "deliver", "relaunch", "exit-session", "exits",
                               "sessions", "resume", "fork", "park", "restore", "unpark",
-                              "clear-expired", "keep-warm", "show"}
+                              "clear-expired", "keep-warm", "show", "queue"}
 
 
 REFUSED = [

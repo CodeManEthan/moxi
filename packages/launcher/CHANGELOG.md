@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi launcher queue add` queues a launch: a brief, its text copied in, and the launch's
+  settings beside it (`--harness`, `--model`, `--effort`, `--cwd`, `--add-dir`,
+  `--target`, `--work`, `--after`, `--one-per`, `--chain`, `--notify`, `--preset`,
+  `--max-budget-usd`, `--keep-open`, `--again`, `--declaration`), each checked at add
+  with nothing written on a refusal. `--after` binds to the job holding the id then;
+  `--again` copies an ended job under the flags given. `--pre-merge` and the run limit
+  are refused for now (`not-yet`). `queue show`, `hold`, `release` and `remove` (with
+  `--end` for a running job) act on one job.
 - The declare guard covers a queued launch too: an agent's `moxi launcher queue add` (or
   `launcher queue add`) with no `--declaration` is refused as a bare `launcher run` is.
 - The launch log keeps a run queue (schema version 7): `queue_jobs`, one row per queued job

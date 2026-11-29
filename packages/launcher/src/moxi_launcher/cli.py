@@ -36,6 +36,15 @@ launched.
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
     moxi launcher show [SESSION_ID] [--json]
+    moxi launcher queue add --brief-file FILE [--id ID] [--harness H|any] [--model M]
+                      [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T] [--work W]
+                      [--after ID ...] [--one-per repo|folder] [--chain C] [--notify NAME]
+                      [--preset P] [--max-budget-usd N] [--keep-open] [--again JOB]
+                      [--declaration ID] [--json]
+    moxi launcher queue show JOB [--json]
+    moxi launcher queue hold JOB [--reason TEXT] [--json]
+    moxi launcher queue release JOB [--json]
+    moxi launcher queue remove JOB [--end] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
 nothing. `declare` is the step an agent runs before it launches another agent: it tests
@@ -75,6 +84,10 @@ whose current session is ID;
 takes its reads and writes nothing. `keep-warm hold`, `release` and `holds` open, release
 and list this session's named holds. `show` shows a launched session's relaunch, recycle
 and keep-warm state, and whether it needs a look.
+
+`queue add` queues a launch to wait its turn: a brief, copied in, and the launch's settings
+beside it. `queue show` shows one job, `queue hold` and `release` hold a waiting job by hand
+and let it go, and `queue remove` takes a job out (`--end` ends a running job's run first).
 
 `run` and `preview` keep what this parser does not know as `rest`, and read it again
 against the catalog of the harness the launch starts: the one `--harness` names, else the
@@ -870,6 +883,30 @@ def _declare(args: argparse.Namespace, prog: str) -> int:
                                  approved=args.approved), args)
 
 
+def _queue(args: argparse.Namespace, prog: str) -> int:
+    from . import queue
+
+    if args.action == "add":
+        asked = queue.Asked(
+            brief_file=args.brief_file, job_id=args.id, harness=args.harness,
+            model=args.model, effort=args.effort, cwd=args.cwd,
+            add_dir=tuple(args.add_dir or ()), target=args.target, work=args.work,
+            after=tuple(args.after or ()), pre_merge=tuple(args.pre_merge or ()),
+            one_per=args.one_per, chain=args.chain, notify=args.notify,
+            preset=args.preset, run_limit_s=args.run_limit_s,
+            run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
+            keep_open=True if args.keep_open else None, again=args.again,
+            declaration=args.declaration, caller_cwd=os.getcwd())
+        return _said(queue.add(asked), args)
+    if args.action == "show":
+        return _said(queue.show(args.job), args, shown=True)
+    if args.action == "hold":
+        return _said(queue.hold(args.job, reason=args.reason), args)
+    if args.action == "release":
+        return _said(queue.release(args.job), args)
+    return _said(queue.remove(args.job, end=args.end), args)
+
+
 def _state(args: argparse.Namespace, prog: str) -> int:
     from . import state
 
@@ -898,6 +935,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "clear-expired": _clear_expired,
     "keep-warm": _keep_warm,
     "show": _state,
+    "queue": _queue,
 }
 
 
@@ -1217,6 +1255,8 @@ def _act_parsers(verbs) -> None:
                                             "and the launches it replaced.")
     listed.add_argument("--json", action="store_true", help="print one JSON object")
 
+    _queue_parsers(verbs)
+
     state = verbs.add_parser(
         "show", help="show a launched session's state", allow_abbrev=False,
         description="Show a launched session's relaunch, recycle and keep-warm state, and "
@@ -1224,6 +1264,78 @@ def _act_parsers(verbs) -> None:
     state.add_argument("session_id", nargs="?", metavar="SESSION_ID",
                        help="the session; this one when left out")
     state.add_argument("--json", action="store_true", help="print one JSON object")
+
+
+def _queue_parsers(verbs) -> None:
+    """The parsers of `queue` and its actions."""
+    from . import rotation
+
+    queue = verbs.add_parser(
+        "queue", help="queue a launch, or show, hold, release or remove a queued job",
+        allow_abbrev=False,
+        description="The run queue: launches waiting their turn, started by the queue's "
+                    "timer on a rotation entry with room.")
+    actions = queue.add_subparsers(dest="action", metavar="ACTION", required=True)
+    add = actions.add_parser(
+        "add", help="queue a launch", allow_abbrev=False,
+        description="Queue a launch: the brief's text is copied in at add, and the launch "
+                    "settings are kept beside it. Every setting is checked now; a refusal "
+                    "writes nothing.")
+    add.add_argument("--brief-file", metavar="FILE", help="the brief (required unless "
+                     "--again copies one)")
+    add.add_argument("--id", metavar="ID", help="the job's id: letters, digits, '.', '_' "
+                     "and '-'; default the brief's file stem, then -<n>")
+    add.add_argument("--harness", metavar="H", help="the harness, or any (the default)")
+    add.add_argument("--model", metavar="M", help="the model; needs --harness")
+    add.add_argument("--effort", metavar="E", help="reasoning effort, as the catalog takes it")
+    add.add_argument("--cwd", metavar="DIR", help="the working folder; default the "
+                     "preset's place")
+    add.add_argument("--add-dir", metavar="DIR", action="append",
+                     help="another folder the session may reach (repeatable)")
+    add.add_argument("--target", metavar="T", help="headless or slot; default the "
+                     "rotation entry's")
+    add.add_argument("--work", metavar="W",
+                     help=f"what kind of work it is: {', '.join(rotation.WORKS)}, or a "
+                          "name of your own; default build")
+    add.add_argument("--after", metavar="ID", action="append",
+                     help="launch only once that job ended done (repeatable)")
+    add.add_argument("--pre-merge", metavar="REF", action="append",
+                     help="merge these into the folder before the first run; refused "
+                          "for now (not-yet)")
+    add.add_argument("--one-per", metavar="W", help="what one unfinished job holds: repo "
+                     "(the default) or folder")
+    add.add_argument("--chain", metavar="C", help="the chain its end notices count in; "
+                     "default the job's id")
+    add.add_argument("--notify", metavar="NAME", help="the comms name told of its failure, "
+                     "a cut-off and its chain's end; default queue.notify_default")
+    add.add_argument("--preset", metavar="P", help="seat.NAME or project.NAME; default the "
+                     "rotation entry's")
+    add.add_argument("--run-limit-s", metavar="N", type=int,
+                     help="seconds each turn may run; refused for now (not-yet)")
+    add.add_argument("--run-limit-calls", metavar="N", type=int,
+                     help="tool calls each turn may make; refused for now (not-yet)")
+    add.add_argument("--max-budget-usd", metavar="N", type=float,
+                     help="Claude's own dollar stop for a headless run")
+    add.add_argument("--keep-open", action="store_true",
+                     help="a slot run stays open after its first turn")
+    add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
+                     "settings, then lay the flags given over them")
+    add.add_argument("--declaration", metavar="ID",
+                     help="the mark moxi launcher declare gave; its first run uses it")
+    add.add_argument("--json", action="store_true", help="print one JSON object")
+    for action, what in (("show", "show one job: settings, state, runs and events"),
+                         ("hold", "hold a waiting job by hand"),
+                         ("release", "let a held job go"),
+                         ("remove", "take a job out")):
+        one = actions.add_parser(action, help=what, allow_abbrev=False,
+                                 description=what[0].upper() + what[1:] + ".")
+        one.add_argument("job", metavar="JOB", help="the job's id")
+        if action == "hold":
+            one.add_argument("--reason", metavar="TEXT", help="why it is held")
+        if action == "remove":
+            one.add_argument("--end", action="store_true",
+                             help="end a running job's run first, then take it out")
+        one.add_argument("--json", action="store_true", help="print one JSON object")
 
 
 def _check_relaunch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

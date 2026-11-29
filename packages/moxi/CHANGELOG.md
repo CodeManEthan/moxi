@@ -2,6 +2,9 @@
 
 ## 0.1.12 (unreleased)
 
+- `moxi.files.toml_item` makes a value to set in `edit_toml`'s document, a table inside a
+  list written inline, so a module writes an inline table without the core's vendored
+  tomlkit. An array inside an inline table now stays on one line, as TOML requires.
 - A timer takes `stop`, as a daemon does: with `stop = "process"` what its run starts
   detached (`moxi.proc.spawn(detached=True)`) outlives the run. systemd writes
   `KillMode=process` on the timer's service, launchd `AbandonProcessGroup`, and Task

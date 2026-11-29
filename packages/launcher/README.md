@@ -1020,14 +1020,55 @@ fails used its declaration too, and its retry declares again. `relaunch`, `resum
 **The declare guard**, `launcher.declare`, is a turns guard that asks for the mark. Before
 an agent's shell call runs (Claude Code's `Bash` and `PowerShell` tools, Codex's `Bash`, in
 a main session or a subagent), it reads the call through turns' shell reader, as the wake
-guard does, and refuses a `moxi launcher run` (or `launcher run`, the shortcut) that has no
-`--declaration` with a value. The refusal names the step and the flag, so the agent can
+guard does, and refuses a `moxi launcher run` or `moxi launcher queue add` (or `launcher
+run` and `launcher queue add`, the shortcut) that has no `--declaration` with a value. A
+queued job's declaration is checked at add and used by its first run. The refusal names the step and the flag, so the agent can
 declare and run the launch again. `run --help` passes, and so does every other verb. Where
 comms isn't installed it lets every call through, since there a launch takes no name but a
 seat's. It judges only an agent's tool calls: a launch you type in a terminal, or make
 from the page, never meets it. It ships off; turn it on with
 `moxi config set launcher declare_guard.enabled true`, which takes effect from each
 session's next start, or name `launcher.declare` on turns' `guards.run`.
+
+## The run queue
+
+The run queue holds launches waiting their turn. A queued job is a brief plus the launch
+settings passed beside it, never as headers inside it:
+
+    moxi launcher queue add --brief-file fix-typo.md --cwd ~/work/site --notify site-lead
+    queued fix-typo-1 (work build, any harness); 2 ahead of it
+
+The brief's text is copied in at add, so a later edit of the file changes nothing. The
+settings, each a flag of `queue add`:
+
+| flag | default | what |
+|---|---|---|
+| `--brief-file FILE` | required | the brief |
+| `--id ID` | the brief's file stem, then `-<n>` | the job's name: letters, digits, `.`, `_`, `-` |
+| `--harness H` | `any` | which harness; one only a person may start is refused (`person-only`) |
+| `--model M`, `--effort E` | the preset's | checked by the catalog's rows; `--model` needs `--harness`, and so does a row only some harnesses take |
+| `--cwd DIR`, `--add-dir DIR` | the preset's place, none | the working folder, and more folders the session may reach |
+| `--target headless\|slot` | the rotation entry's | `terminal` is refused (`no-terminal`): the tick that starts a job has none |
+| `--work W` | `build` | a label: `build`, `check`, `recheck`, `draft`, `bookkeeping`, `trial`, or a name of your own; a rotation entry takes only the work it accepts |
+| `--after ID` | none | launch only once that job ended `done` (repeatable); bound at add to the job holding the id then |
+| `--one-per repo\|folder` | `repo` | what one unfinished job holds: its folder's git repository, or only its folder |
+| `--chain C` | the job's id | the chain its end notices count in |
+| `--notify NAME` | `queue.notify_default` | who is told of its failure, a cut-off and its chain's end; where comms is installed one is required (`no-notify`) |
+| `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; one whose posture rows differ from `[defaults]` only as an entry's own preset with `off_posture` (`off-posture-preset`) |
+| `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
+| `--keep-open` | off | a slot run stays open after its first turn |
+| `--again JOB` | none | copy an ended job's brief and settings, then lay the flags given over them |
+| `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
+
+`--pre-merge REF` and the run limit (`--run-limit-s`, `--run-limit-calls`) are refused for
+now (`not-yet`). A refusal writes nothing.
+
+`queue show JOB` shows a job's settings, state, why it waits, its runs and its events.
+`queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
+it go. `queue remove JOB` takes out a job with no run going; a running one is refused
+(`running`) unless `--end` is given, which ends its run first (the launcher's exit for a
+slot, the tree ender for a headless run). `moxi launcher log --table queue` lists the
+queue's events, newest first.
 
 ## The page
 
@@ -1284,7 +1325,7 @@ nothing has used it for a while.
 | `moxi launcher preview ... [--json]` | print the command and environment a launch would use |
 | `--leave-out ROW`, on `run` and `preview`, repeatable | leave a catalog row out of this launch, whatever `[defaults]` or the preset sets |
 | `moxi launcher log [--limit N] [--before TIME] [--json]` | the launch log, newest first; `--json` prints one row per line |
-| `moxi launcher log --table runs\|exits\|holds\|declarations [...]` | the runs (with their events), the exit log, every hold, or the declarations, newest first |
+| `moxi launcher log --table runs\|exits\|holds\|declarations\|queue [...]` | the runs (with their events), the exit log, every hold, the declarations, or the run queue's events, newest first |
 | `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
 | `--declaration ID`, on `run` | the mark `declare` printed for this launch |
 | `moxi launcher presets [list \| show NAME \| check] [--json]` | list, show or check the presets |
@@ -1312,6 +1353,10 @@ nothing has used it for a while.
 | `moxi launcher keep-warm --session ID [--dry-run] [--json]`, `keep-warm --dry-run [--json]` | the keep-warm ask of one session now; with `--dry-run` alone, of every live launch keep-warm is on for |
 | `moxi launcher keep-warm hold NAME`, `release NAME`, `holds [--json]` | this session's named holds |
 | `moxi launcher show [SESSION_ID] [--json]` | a launched session's state, and whether it needs a look |
+| `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
+| `moxi launcher queue show JOB [--json]` | one queued job: settings, state, runs and events |
+| `moxi launcher queue hold JOB [--reason TEXT]`, `release JOB` | hold a waiting job by hand, and let it go |
+| `moxi launcher queue remove JOB [--end]` | take a job out; `--end` ends a running job's run first |
 
 `--dry-run` takes an act's checks and writes nothing. `--json` prints the verb's data, its
 outcome word among it.
