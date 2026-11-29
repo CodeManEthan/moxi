@@ -8,13 +8,14 @@ the tip; a build's verdict; a strip card and its stage's tabs; a strip card's st
 the step that failed, with no act word; the card staying open with its build when the
 strip moves; the folds of a many-stage round; a stage's name beside its line's rail,
 never on it; a long name and branch whole on two lines, with no ellipsis on the board,
-strip or phone; the full flow's board whole at desk width; a current step's ▼ clear of
-the line above; each round in one box; a round's card and the key; where-it-is codes
-with their words, and the key's list of them; an address that opens its popover; a
-ruling of a round with no docket, under its line; a sent correction whose replacing
-ruling was read back already, recorded with who recorded it; a project's read-back
-showing a closed round's found ruling; a new question without a reload; the strip's way
-back to a line a filter hides; a closed round's card; and the phone layout at 390 px."""
+strip or phone; the full flow's board whole at desk width; an unreadable round's reason
+inside the board when it scrolls; a current step's ▼ clear of the line above; each round
+in one box; a round's card and the key; where-it-is codes with their words, and the
+key's list of them; an address that opens its popover; a ruling of a round with no
+docket, under its line; a sent correction whose replacing ruling was read back already,
+recorded with who recorded it; a project's read-back showing a closed round's found
+ruling; a new question without a reload; the strip's way back to a line a filter hides;
+a closed round's card; and the phone layout at 390 px."""
 
 from __future__ import annotations
 
@@ -316,6 +317,35 @@ def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell
     reason = panel.locator(".line.unreadable .phrase").bounding_box()
     line_box = panel.locator(".line.unreadable").bounding_box()
     assert reason["y"] >= line_box["y"] and reason["y"] + reason["height"] <= line_box["y"] + line_box["height"] + 0.5
+
+
+#: The unreadable round's reason and the board, each as its left and right edge, and
+#: whether the board scrolls.
+REASON_EDGES = """(page) => {
+  const board = page.shadowRoot.querySelector(".board").getBoundingClientRect();
+  const reason = page.shadowRoot.querySelector(".line.unreadable .phrase").getBoundingClientRect();
+  const scroller = page.shadowRoot.querySelector(".board");
+  return { left: reason.left, right: reason.right, boardLeft: board.left, boardRight: board.right,
+           scrolls: scroller.scrollWidth > scroller.clientWidth };
+}"""
+
+
+def test_an_unreadable_rounds_reason_wraps_inside_the_board_when_it_scrolls(shell,
+                                                                             ui_contexts):
+    page = ui_contexts(shell, viewport={"width": 1000, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".line.unreadable")).to_have_count(1)
+    for width in (1000, 900):
+        page.set_viewport_size({"width": width, "height": 900})
+
+        def inside():
+            edges = panel.evaluate(REASON_EDGES)
+            return edges if edges["right"] <= edges["boardRight"] + 0.5 else None
+
+        edges = page_kit.wait_for(inside, 5, what=f"the reason inside the board at {width} px")
+        # The board scrolls here, yet the whole reason reads in its shown width.
+        assert edges["scrolls"], edges
+        assert edges["left"] >= edges["boardLeft"], edges
 
 
 #: A round name and a branch of sixty characters each.

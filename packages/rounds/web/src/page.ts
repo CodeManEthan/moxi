@@ -174,8 +174,10 @@ export class RoundsPage extends LitElement {
     .group { font-weight: 600; margin: 18px 0 4px; }
     .group .dim { font-weight: 400; margin-left: 6px; }
     .line.unreadable { height: auto; min-height: var(--board-line); padding: 6px 0; box-sizing: border-box; }
-    /* An unreadable round's reason runs from the stage column to the end, and sizes no column. */
-    .unreadable .phrase { grid-column: 2 / -1; white-space: normal; contain: inline-size; }
+    /* An unreadable round's reason runs from the stage column, sizes no column, and wraps
+       inside the board's shown width, however far the board scrolls. */
+    .unreadable .phrase { grid-column: 2 / -1; white-space: normal; contain: inline-size; box-sizing: border-box;
+                          max-width: var(--board-room, none); padding-right: 4px; }
     .closed .name { color: var(--moxi-text-dim); }
     .closedfold { margin-top: 18px; }
     .closedfold .foldin { grid-column: 1 / -1; }
@@ -300,6 +302,9 @@ export class RoundsPage extends LitElement {
   /** Each sent own-words answer's and correction's feed value (`Feed.taken`) when its
    * record was last read. */
   #readAt = new Map<string, number>();
+  /** Watches the board and its name column, to keep `--board-room` up to date. */
+  #room: ResizeObserver | null = null;
+  #roomOf: Element | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -333,6 +338,9 @@ export class RoundsPage extends LitElement {
     window.removeEventListener("keydown", this.#onKey);
     this.#untray?.();
     this.#untray = null;
+    this.#room?.disconnect();
+    this.#room = null;
+    this.#roomOf = null;
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -345,6 +353,26 @@ export class RoundsPage extends LitElement {
 
   protected updated(): void {
     this.#place();
+    this.#watchRoom();
+  }
+
+  /** Keeps `--board-room` on the board: the width the board shows right of its name
+   * column, so a text that spans the columns after the name wraps inside the board
+   * however far its grid runs past it. */
+  #watchRoom(): void {
+    const board = (this.renderRoot as ShadowRoot).querySelector<HTMLElement>(".board");
+    if (board === this.#roomOf) return;
+    this.#room?.disconnect();
+    this.#roomOf = board;
+    if (board === null) return;
+    const name = board.querySelector(".labels .name");
+    const measure = () => {
+      const width = name?.getBoundingClientRect().width ?? 0;
+      board.style.setProperty("--board-room", `${Math.max(board.clientWidth - width, 0)}px`);
+    };
+    this.#room = new ResizeObserver(measure);
+    this.#room.observe(board);
+    if (name) this.#room.observe(name);
   }
 
   #onMedia = (): void => {
