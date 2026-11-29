@@ -405,8 +405,20 @@ def test_equal_rows_are_matched_in_order(demo):
 
 def test_a_value_of_another_type_is_set_in_place(demo):
     made(demo, '[[model]]\nid = "a"\nprice = 1  # an int\n')
-    config.set_many("demo", [("model", [{"id": "a", "price": 1.0}])], by="cli")
-    assert demo.read_text() == '[[model]]\nid = "a"\nprice = 1.0  # an int\n'
+    config.set_many("demo", [("model", [{"id": "a", "price": True}])], by="cli")
+    assert demo.read_text() == '[[model]]\nid = "a"\nprice = true  # an int\n'
+
+
+@pytest.mark.parametrize("sent", [3, 3.0])
+def test_an_int_and_an_equal_float_are_one_number(demo, sent):
+    text = ('[[model]]\nid = "a"\nprice = 3.0  # per M\n\n'
+            '# above b\n[[model]]\nid = "b"\nprice = 3\n')
+    made(demo, text)
+    config.set_many("demo", [("model", [{"id": "a", "price": sent},
+                                        {"id": "b", "price": float(sent)}])], by="cli")
+    assert demo.read_text() == text
+    config.add_item("demo", "model", {"id": "a", "price": sent}, by="cli")   # held
+    assert demo.read_text() == text
 
 
 def test_the_last_row_removed_leaves_an_empty_list_and_the_text_around(demo):

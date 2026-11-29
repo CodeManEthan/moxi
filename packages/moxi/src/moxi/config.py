@@ -1579,12 +1579,20 @@ def _plain(value):
 
 def _same(a, b) -> bool:
     """Equal and of one type, all the way down, so that the item 1 is not the item true,
-    nor the table `{a = 1}` the table `{a = true}`."""
+    nor the table `{a = 1}` the table `{a = true}`. A number is one type: 3 and 3.0 are
+    the same number, so a value sent back without its `.0` (as JSON does) matches the
+    file's and the file keeps its spelling."""
     if isinstance(a, dict) and isinstance(b, dict):
         return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if _number(a) and _number(b):
+        return a == b
     return type(a) is type(b) and a == b
+
+
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _edit_list(doc, parts, target, op, item, path, module, key) -> None:
