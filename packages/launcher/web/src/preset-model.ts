@@ -8,7 +8,8 @@
 //
 // `Project preset` and `Seat preset` each open a palette of their own kind: a find field,
 // the count, `No project preset` (or `No seat preset`) while nothing is typed, then a row
-// per preset with where it puts the launch, what it sets and `Launch`. The Project palette
+// per preset with where it puts the launch, what it sets and `Launch`. The active row also
+// offers `Edit`. The Project palette
 // sorts by project, then by preset name, case folded, a preset that names no project after
 // those that do; the Seat palette sorts by name. Find keeps that order and matches a
 // preset's name, its place and what it sets, case folded. A preset with a problem at level
@@ -66,12 +67,12 @@ export const PALETTES: Readonly<Record<Kind, PaletteWords>> = {
   project: {
     trigger: "Project preset", title: "Project presets", sub: "where to work, by project",
     find: "Find a project preset", none: "No project preset", heads: ["Preset", "Project", "Sets"],
-    keys: [["↵", "pick"], ["shift ↵", "launch"]],
+    keys: [["↵", "pick"], ["shift ↵", "launch"], ["e", "edit"]],
   },
   seat: {
     trigger: "Seat preset", title: "Seat presets", sub: "named agents, each with its project",
     find: "Find a seat or its project", none: "No seat preset", heads: ["Seat", "Project", "Sets"],
-    keys: [["↵", "pick"], ["shift ↵", "launch or open"]],
+    keys: [["↵", "pick"], ["shift ↵", "launch or open"], ["e", "edit"]],
   },
 };
 

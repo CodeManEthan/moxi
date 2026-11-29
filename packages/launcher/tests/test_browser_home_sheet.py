@@ -1,0 +1,307 @@
+"""The side sheet for one preset on Home, through a real shell without comms.
+
+`Edit` on the active row of a palette, and `e` while its find field is empty, open
+the sheet on that preset. The sheet draws the preset's own rows and every catalog
+row of its harness, each with where the value came from and `Clear` where the preset
+sets it. `Save preset` writes the preset; `Cancel` leaves it; a refusal sits under
+the row it names; a table that changed on disk is answered with `Reopen`. Opening
+the sheet closes Options, and the reverse. On a narrow page the sheet fills the
+screen.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import expect
+
+import launcher_page_kit as kit
+from moxi_launcher import presets
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
+              pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                 reason="projects' picker is checked in a browser on Linux")]
+
+DESK = {"width": 1280, "height": 900}
+PHONE = {"width": 390, "height": 844}
+
+PRESETS = """\
+[seat.planner]
+harness = "claude"
+model = "opus"
+effort = "high"
+home = "proj-b"
+brief = "plan the week"
+
+[seat.pilot]
+harness = "claude"
+model = "sonnet"
+
+[project.proj-a]
+project = "proj-a"
+harness = "claude"
+model = "sonnet"
+effort = "low"
+
+[project.anywhere]
+harness = "claude"
+model = "haiku"
+"""
+
+REFUSAL = {
+    "refused": {"code": "bad-value", "row": "model",
+                "problem": "opus is not a model this harness offers",
+                "hint": "pick one it offers"},
+    "rows": [], "changed": False, "preset": None,
+    "problems": [{"where": "project.proj-a", "key": "model",
+                  "problem": "opus is not a model this harness offers",
+                  "hint": "pick one it offers", "code": "bad-value", "level": "error"}],
+}
+
+CHANGED = {
+    "refused": {"code": "preset-changed", "row": None,
+                "problem": "project.proj-a has changed in the presets file since it was read: model differs",
+                "hint": "reopen it, which reads it as the file holds it now, and save again"},
+    "rows": ["model"], "changed": False, "preset": None, "problems": [],
+}
+
+
+@pytest.fixture(scope="module")
+def harness(tmp_path_factory):
+    return kit.Harness(tmp_path_factory.mktemp("fake-harness"))
+
+
+@pytest.fixture(scope="module")
+def on_path(harness):
+    with kit.first_on_path(harness.bin):
+        yield
+
+
+@pytest.fixture(scope="module")
+def module_fake(tmp_path_factory):
+    return kit.FakeSlots(tmp_path_factory.mktemp("fake-slots"))
+
+
+def add_project(shell, key: str) -> Path:
+    where = Path(shell.env["HOME"]) / "work" / key
+    where.mkdir(parents=True, exist_ok=True)
+    done = shell.moxi("projects", "add", key, "--root", str(where))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return where
+
+
+def write_presets(shell, text: str) -> Path:
+    file = presets.path(env=shell.env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+    return file
+
+
+@pytest.fixture(scope="module")
+def shell(ui_shells, module_fake, on_path):
+    """A shell without comms, with two projects and the presets above."""
+    module_fake.script(placed=2, slots=kit.free(2, 3))
+    shell = ui_shells(leave_out=["comms"], **module_fake.options())
+    root = add_project(shell, "proj-a")
+    other = add_project(shell, "proj-b")
+    write_presets(shell, PRESETS)
+    kit.place(shell, "place-project-b", cwd=str(other), project_key="proj-b", at="2097-01-01T09:00:00.000000Z")
+    kit.place(shell, "place-project", cwd=str(root), project_key="proj-a", at="2098-01-01T09:00:00.000000Z")
+    return shell
+
+
+@pytest.fixture
+def page(shell, ui_contexts):
+    return ui_contexts(shell, viewport=DESK).pages[0]
+
+
+@pytest.fixture
+def preset_file(shell):
+    """The presets file, put back as this module wrote it once the test ends."""
+    file = presets.path(env=shell.env)
+    original = file.read_text()
+    yield file
+    file.write_text(original)
+
+
+def trigger(piece, kind: str):
+    return piece.locator(f'.where [data-item="{kind}-preset"] button.pre')
+
+
+def open_palette(piece, kind: str):
+    trigger(piece, kind).click()
+    menu = piece.locator(f'[data-menu="{"projects" if kind == "project" else "seats"}"]')
+    expect(menu).to_be_visible()
+    expect(menu.locator(".find")).to_be_focused()
+    return menu
+
+
+def open_sheet(piece, kind: str, name: str):
+    """The sheet for `kind` preset `name`, opened from `Edit` on its row."""
+    menu = open_palette(piece, kind)
+    row = menu.locator(f'.pr[data-preset="{kind}:{name}"]')
+    row.hover()
+    expect(row).to_have_class(re.compile(r"\bact\b"))
+    row.get_by_role("button", name=f"Edit {name}").click()
+    sheet = piece.locator("[data-sheet]")
+    expect(sheet).to_be_visible()
+    expect(sheet.get_by_role("button", name="Save preset")).to_be_enabled()
+    expect(menu).to_have_count(0)
+    return sheet
+
+
+def open_group(sheet, key: str):
+    sheet.locator(f'button[data-group="{key}"]').click()
+    expect(sheet.locator(f'[data-body="{key}"]')).to_be_visible()
+
+
+def test_edit_opens_the_sheet_and_save_writes_the_preset(page, shell, preset_file):
+    piece = kit.open_home(page)
+    piece.get_by_role("button", name="Options", exact=True).click()
+    expect(piece.locator("[data-panel]")).to_be_visible()
+    sheet = open_sheet(piece, "project", "proj-a")
+    # The sheet takes Options' place.
+    expect(piece.locator("[data-panel]")).to_have_count(0)
+    expect(sheet.locator(".ph b")).to_have_text("Project preset proj-a")
+    expect(sheet.locator(".ssub")).to_have_text("where to work, by project")
+    expect(sheet.locator('[data-row="name"] input')).to_have_value("proj-a")
+    expect(sheet.locator('[data-row="project"]')).to_be_visible()
+    expect(sheet.locator('[data-source="project"]')).to_contain_text("set by the project preset proj-a")
+    # Rows the Options panel leaves out are here, in the Preset group.
+    for name in ("cwd", "brief", "brief_file", "target", "slot"):
+        expect(sheet.locator(f'[data-row="{name}"]')).to_be_visible()
+    expect(sheet.locator('[data-source="cwd"]')).to_have_count(0)
+    expect(sheet.locator('button[data-group="model"]')).to_contain_text("Harness")
+    expect(sheet.locator('button[data-group="seat"]')).to_be_visible()
+    open_group(sheet, "model")
+    model = sheet.locator('[data-row="model"]')
+    expect(model.locator("input")).to_have_value("sonnet")
+    expect(sheet.locator('[data-source="model"]')).to_contain_text("set by the project preset proj-a")
+    expect(model.get_by_role("button", name="Clear Model")).to_be_visible()
+    # Cancel writes nothing.
+    before = preset_file.read_text()
+    sheet.get_by_role("button", name="Cancel", exact=True).click()
+    expect(sheet).to_have_count(0)
+    assert preset_file.read_text() == before
+    # Save writes the row the user set, and keeps the preset's other rows.
+    sheet = open_sheet(piece, "project", "proj-a")
+    open_group(sheet, "model")
+    sheet.locator('[data-row="model"] input').fill("opus")
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    saved = tomllib.loads(preset_file.read_text())["project"]["proj-a"]
+    assert saved["model"] == "opus", saved
+    assert saved["effort"] == "low" and saved["project"] == "proj-a", saved
+    # Clear takes the row out of the preset.
+    sheet = open_sheet(piece, "project", "proj-a")
+    open_group(sheet, "model")
+    sheet.locator('[data-row="model"]').get_by_role("button", name="Clear Model").click()
+    expect(sheet.locator('[data-row="model"]').get_by_role("button", name="Clear Model")).to_have_count(0)
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    cleared = tomllib.loads(preset_file.read_text())["project"]["proj-a"]
+    assert "model" not in cleared, cleared
+    assert cleared["effort"] == "low", cleared
+    # A seat's sheet names it, its home, and a withheld brief as words.
+    sheet = open_sheet(piece, "seat", "planner")
+    expect(sheet.locator(".ph b")).to_have_text("Seat preset planner")
+    expect(sheet.locator(".ssub")).to_have_text("a named agent, with its project")
+    expect(sheet.locator('[data-row="home"] input')).to_have_value("proj-b")
+    expect(sheet.locator('[data-source="home"]')).to_contain_text("set by the seat planner")
+    # The catalog calls the row Comms identity. It sits in the Preset group, not again under Seat.
+    expect(sheet.locator('[data-row="identity"]')).to_have_count(1)
+    open_group(sheet, "seat")
+    expect(sheet.locator('[data-body="seat"] [data-row="identity"]')).to_have_count(0)
+    brief = sheet.locator('[data-row="brief"]')
+    expect(brief).to_contain_text("inline text, kept")
+    expect(brief.get_by_role("button", name="Replace")).to_be_visible()
+    expect(brief.get_by_role("button", name="Clear Brief")).to_be_visible()
+    # Opening Options closes the sheet.
+    piece.get_by_role("button", name="Options", exact=True).click()
+    expect(sheet).to_have_count(0)
+    expect(piece.locator("[data-panel]")).to_be_visible()
+
+
+def test_a_refusal_sits_under_its_row_and_a_changed_table_offers_reopen(page, preset_file):
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "project", "proj-a")
+    open_group(sheet, "model")
+    sheet.locator('[data-row="model"] input').fill("opus")
+    held = [REFUSAL]
+
+    def answer(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        route.fulfill(json=held[0])
+
+    page.route("**/m/launcher/api/preset", answer)
+    try:
+        sheet.get_by_role("button", name="Save preset").click()
+        expect(sheet.locator('[data-row="model"] [data-problem="model"]')).to_have_text(
+            "opus is not a model this harness offers pick one it offers")
+        expect(sheet.locator("[data-banner]")).to_have_count(0)
+        expect(sheet).to_be_visible()
+        held[0] = CHANGED
+        sheet.get_by_role("button", name="Save preset").click()
+        banner = sheet.locator('[data-banner="preset-changed"]')
+        expect(banner).to_contain_text("model differs")
+        expect(banner.get_by_role("button", name="Reopen")).to_be_visible()
+        expect(sheet.locator('[data-problem="model"]')).to_have_count(0)
+        banner.get_by_role("button", name="Reopen").click()
+        expect(banner).to_have_count(0)
+        expect(sheet.locator('[data-row="model"] input')).to_have_value("sonnet")
+        assert tomllib.loads(preset_file.read_text())["project"]["proj-a"]["model"] == "sonnet"
+    finally:
+        page.unroute("**/m/launcher/api/preset", answer)
+
+
+def test_e_edits_the_active_preset_and_any_other_e_is_typed(page):
+    piece = kit.open_home(page)
+    menu = open_palette(piece, "project")
+    find = menu.locator(".find")
+    # The none row is active, and it has no Edit. e types into the find field.
+    expect(menu.locator(".pr.act .nm")).to_have_text("No project preset")
+    expect(menu.locator('[data-act="edit"]')).to_have_count(0)
+    find.press("e")
+    expect(find).to_have_value("e")
+    expect(piece.locator("[data-sheet]")).to_have_count(0)
+    find.fill("")
+    find.press("ArrowDown")
+    expect(menu.locator(".pr.act")).to_have_attribute("data-preset", "project:proj-a")
+    expect(menu.locator('[data-act="edit"]')).to_have_count(1)
+    expect(menu.locator(".pr.act").get_by_role("button", name="Edit proj-a")).to_be_visible()
+    # A search can contain e.
+    find.fill("r")
+    find.press("e")
+    expect(find).to_have_value("re")
+    expect(piece.locator("[data-sheet]")).to_have_count(0)
+    find.fill("")
+    find.press("ArrowDown")
+    find.press("e")
+    sheet = piece.locator("[data-sheet]")
+    expect(sheet.locator(".ph b")).to_have_text("Project preset proj-a")
+    expect(menu).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(sheet).to_have_count(0)
+
+
+def test_the_sheet_fills_a_narrow_page_and_sits_at_the_desk_edge(page, shell, ui_contexts):
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "project", "proj-a")
+    box = sheet.bounding_box()
+    width = page.viewport_size["width"]
+    assert box["width"] < 500, box
+    assert abs(box["x"] + box["width"] - width) <= 2, box
+    phone = ui_contexts(shell, viewport=PHONE).pages[0]
+    piece = kit.open_home(phone)
+    sheet = open_sheet(piece, "seat", "planner")
+    box = sheet.bounding_box()
+    assert box["x"] < 1 and box["y"] < 1, box
+    assert abs(box["width"] - PHONE["width"]) <= 1, box
+    assert abs(box["height"] - PHONE["height"]) <= 1, box
+    expect(sheet.locator(".ph b")).to_have_text("Seat preset planner")
