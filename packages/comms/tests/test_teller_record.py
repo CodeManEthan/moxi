@@ -201,6 +201,25 @@ def test_a_torn_last_line_never_swallows_the_next(clock, monkeypatch):
     assert calls == [("lead",)]
 
 
+def test_a_torn_line_that_cant_be_mended_gets_nothing_appended(clock, monkeypatch):
+    calls = []
+    monkeypatch.setattr(teller, "_send_as", lambda *a, **k: calls.append(a))
+    path = teller.record_path(MODULE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torn = '{"v": 1, "kind": "key", "key": ["acme"'                 # a killed writer
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(torn)
+
+    def refuse(*args, **kwargs):
+        raise OSError("the disk said no")
+
+    monkeypatch.setattr(teller.files, "atomic_write", refuse)
+    with pytest.raises(OSError):
+        teller.tell(MODULE, "usage", KEY, "lead", "hi")
+    assert path.read_text(encoding="utf-8") == torn
+    assert calls == []
+
+
 # ------------------------------------------------------------------------------- reads
 
 def test_told_records_selects_by_whole_key_or_prefix_newest_last(clock):

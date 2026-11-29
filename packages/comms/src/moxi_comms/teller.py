@@ -544,18 +544,16 @@ class _Held:
         mid-line), write one, so the next line never joins the torn one."""
         if self.mended:
             return
-        self.mended = True
         try:
             data = self.path.read_bytes()
         except FileNotFoundError:
-            return
-        if not data or data.endswith(b"\n"):
-            return
-        try:
+            data = b""
+        if data and not data.endswith(b"\n"):
+            # A mend that can't write raises, as a line that can't be written does, and
+            # the hold stays unmended: appending after a torn line would join the two and
+            # lose the new one.
             files.atomic_write(self.path, data + b"\n")
-        except OSError:
-            # As a failed prune: the file stays as it was and the next hold tries again.
-            self.mended = False
+        self.mended = True
 
     def _prune(self) -> None:
         """When the file's first key is past its keep, rewrite the file without every
