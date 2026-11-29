@@ -3,12 +3,16 @@
 from the process's own."""
 
 import time
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
+from moxi import times
 from moxi_dev.testing import assert_no_raw_times, far_zone, time_settings
 from moxi_sessions import api as sessions
 
 from moxi_memory import clock, cli, doctor, ingest, links, state
+from moxi_memory import search as searching
 
 T = sessions.testing
 #: 2023-11-14T22:13:20Z.
@@ -103,3 +107,61 @@ def test_the_doctor_says_an_unfinished_rebuild_in_the_settings(far, monkeypatch)
     row = next(row for row in doctor.rows() if row.name == "index")
     assert f"a rebuild started at {text} did not finish" in row.detail
     assert_no_raw_times(row.detail, clock_name)
+
+
+# -- times typed back -----------------------------------------------------------------
+
+def day_start(zone: str, day: str) -> float:
+    """The start of `day` (`YYYY-MM-DD`) in `zone`, as epoch seconds."""
+    return datetime.fromisoformat(day).replace(tzinfo=ZoneInfo(zone)).timestamp()
+
+
+def test_since_reads_back_every_time_memory_and_the_formatter_print(far):
+    clock_name, text = far
+    minute = START - START % 60
+    assert cli.parse_since(text) == minute
+    assert cli.parse_since(clock.show(START)) == minute
+    assert cli.parse_since(times.moment(START, show_seconds=True)) == START
+    for shown in (times.near(START, now=START), times.near(START, now=START, say_today=True),
+                  times.clock(START), times.near(START, now=START + 3 * 86400),
+                  times.near(START, now=START - 3 * 86400)):
+        assert cli.parse_since(shown, now=START) == minute, shown
+    assert cli.parse_since(text.lower()) == minute
+
+
+def test_since_reads_a_day_from_its_start_in_the_setting_zone(far):
+    zone = times.read().zone_name
+    day = times.day(START)
+    for shown in (day, times.date(START, now=START), "today"):
+        assert cli.parse_since(shown, now=START) == day_start(zone, day), shown
+    naive = datetime.fromisoformat(f"{day}T00:00:00")
+    assert cli.parse_since(naive.isoformat()) == day_start(zone, day)
+    assert searching.since_seconds(naive) == day_start(zone, day)
+
+
+def test_since_keeps_its_ages_epoch_seconds_and_zoned_times(far):
+    assert cli.parse_since("7d", now=START) == START - 7 * 86400
+    assert cli.parse_since("1700000000") == START
+    assert cli.parse_since("2023-11-14T22:13:20Z") == START
+    assert searching.since_seconds(datetime.fromtimestamp(START, UTC)) == START
+
+
+def test_since_refuses_a_weekday_with_no_date(far, capsys):
+    with pytest.raises(ValueError, match="give the date"):
+        cli.parse_since("Wed 23:58", now=START)
+    assert cli.main(["search", "x", "--since", "Wed 11:58 PM"], prog="moxi memory") == 2
+    assert "give the date" in capsys.readouterr().err
+
+
+def test_a_search_since_a_time_it_printed(far, capsys):
+    clock_name, text = far
+    for n, at in enumerate((START - 3600, START + 60), 1):
+        t = T.ClaudeTranscript(sessions.root("claude"),
+                               session_id=f"0190b000-0000-7000-8000-00000000000{n}", start=at)
+        t._count = 1000 * n
+        t.user("the lemur question")
+        t.write()
+    ingest.run("walk", launcher=links.Link(links.NONE), then=lambda args: None)
+    assert cli.main(["search", "lemur", "--since", text], prog="moxi memory") == 0
+    hits = [line for line in capsys.readouterr().out.splitlines() if line[:1].isdigit()]
+    assert [line.split()[2] for line in hits] == ["0190b000-0000-7000-8000-000000000002"]

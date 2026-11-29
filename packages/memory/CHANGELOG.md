@@ -8,6 +8,14 @@
   `2026-11-08 7:12 PM` in the setting's zone, where they were the process's local time in
   24 hours. `clock.show` hands each to `moxi.times.moment`. `--json` and stored times
   keep their form. memory now requires `moxi>=0.1.12`.
+- `moxi memory search --since` and the chat's `search_memory` `since` read a time back
+  through `moxi.times`, so a time memory or any Moxi command prints pastes back in either
+  clock: `2026-11-06 7:12 PM`, `2026-11-06 19:12`, `Nov 4 19:12`, `today 4:27 PM`, and a
+  day (`2026-11-06`, `Nov 5`, `today`) from its start. A time or day with no zone, and a
+  `datetime` with none handed to `search(since=...)`, is read in the zone of the time
+  setting, where it was the process's local time. A weekday with no date (`Wed 23:58`)
+  is refused with the fix to give the date. Ages, epoch seconds and ISO 8601 with a zone
+  read as before.
 - `moxi memory search` looks for rows holding every word first. When fewer than the
   limit do, it fills the list with rows holding any of the words, in their own order,
   and prints `fewer than N hits had every word; the rest have any word` where those

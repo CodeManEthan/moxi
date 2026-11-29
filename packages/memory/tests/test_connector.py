@@ -481,6 +481,25 @@ def test_project_since_and_harness_filter(db):
     assert snippets(search({"words": "deploy", "since": "7d"})[0]) == ["deploy there"]
 
 
+@pytest.mark.parametrize("clock_name", ["12-hour", "24-hour"])
+def test_since_reads_back_a_time_the_text_shows(db, clock_name):
+    from moxi import times
+    from moxi_dev.testing import far_zone, time_settings
+
+    time_settings(far_zone(), clock_name)
+    at = 1_700_000_000.0
+    put(db, "deploy before", at=at - 3600)
+    put(db, "deploy after", at=at + 60)
+    put(db, "deploy later", at=at + 2 * 86400)
+    for since in (times.moment(at), times.moment(at).lower()):
+        found = snippets(search({"words": "deploy", "since": since})[0])
+        assert sorted(found) == ["deploy after", "deploy later"]
+    since = times.day(at + 2 * 86400)
+    assert snippets(search({"words": "deploy", "since": since})[0]) == ["deploy later"]
+    result, _ = search({"words": "deploy", "since": "Wed 11:58 PM"})
+    assert result.refusal == "bad-since" and "Nov 4 19:12" in result.text
+
+
 # --- the snippet steps -------------------------------------------------------------------
 
 def test_a_row_stored_before_a_set_comes_back_redacted_with_it(db):

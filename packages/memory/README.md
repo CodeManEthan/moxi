@@ -71,9 +71,13 @@ When no row holds every word, the list is just the rows with any word, and there
 line. A search for one word is a single search.
 
 - `--project P`: only sessions whose project label is P (below).
-- `--since TIME`: only rows at or after TIME: an age (`30m`, `12h`, `7d`, `2w`), ISO 8601
-  (`2026-11-06`, `2026-11-06T14:03:22Z`; no zone means local time) or epoch seconds. A
-  bare number of four digits or fewer, such as `2026`, is refused rather than read as a
+- `--since TIME`: only rows at or after TIME: an age (`30m`, `12h`, `7d`, `2w`); a time
+  as Moxi shows one, in either clock (`2026-11-06 7:12 PM`, `2026-11-06 19:12`, `Nov 4
+  19:12`, `today 4:27 PM`), so a time search or `status` printed pastes back; a day
+  (`2026-11-06`, `Nov 5`, `today`), from its start; ISO 8601 (`2026-11-06T14:03:22Z`); or
+  epoch seconds. A time or day with no zone is read in the zone of Moxi's time setting
+  (`time.zone`). A weekday with no date, such as `Wed 23:58`, is refused: give the date.
+  A bare number of four digits or fewer, such as `2026`, is refused rather than read as a
   moment in 1970; give `2026-01-01` for a year.
 - `--harness H`: only `claude`, `codex` or `opencode` sessions.
 - `--results`: search the ends of tool results too.
@@ -900,7 +904,7 @@ failed ingest child.
 - `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`. `since` is epoch
   seconds or a
-  `datetime` (no zone is local time). A `Result` holds `hits` (each a `Hit`: `harness`,
+  `datetime` (no zone is the zone of Moxi's time setting). A `Result` holds `hits` (each a `Hit`: `harness`,
   `session_id`, always the main session's, `agent_id` on a subagent's hit, `time`,
   `project`, `kind`, `tier`, `snippet`, `key`, `score`, `failed` and `writer`), `rows` (how
   many rows
@@ -938,7 +942,8 @@ or one of its chat sets can't run (python-stdnum removed, say), the tool refuses
 
 **`search_memory`** searches past sessions in memory's index. Inputs: `words` (required,
 1 to 500 characters, cut into at most 64 tokens as `moxi memory search` cuts them),
-`project` (a project label), `since` (an age such as `7d` or `12h`, or an ISO 8601 time),
+`project` (a project label), `since` (what `--since` reads: an age such as `7d` or
+`12h`, a time as the tool's text shows one, a day, or an ISO 8601 time),
 `harness` (`claude`, `codex` or `opencode`), `results`, `subagents`, `scratch` and
 `forks` (each off by default, as the flags of `moxi memory search`), and `limit` (1 to 20, default 8).
 Each hit gives `session` (the main session's id, which `read_session` opens), `agent`
