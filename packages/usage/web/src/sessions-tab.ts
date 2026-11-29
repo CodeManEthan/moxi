@@ -427,7 +427,7 @@ export class SessionsTab {
 
 /** The tab's own styles, beside the page's. */
 export const SESSIONS_TAB_STYLES = css`
-  .stab { display: grid; gap: 10px; }
+  .stab { display: grid; gap: 10px; margin-top: 14px; }
   .stab .chips, .stab .narrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
   .stab .find { min-width: 180px; flex: 1 1 180px; max-width: 320px; }
   .stab .said { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 18px; font-size: 14px; line-height: 20px; }

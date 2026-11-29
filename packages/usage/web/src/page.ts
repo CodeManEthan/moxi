@@ -1420,13 +1420,15 @@ export class UsagePage extends LitElement {
     });
     const session = sessionOfTab(tab);
     if (session !== null) return html`<div class="old">${this.#placedRow(today)}</div>`;
+    // The Sessions tab draws its own filters and list, the page's whole width.
+    if (tab === "sessions") return !frame.below ? nothing : this.#tab.render(this.#tabFacts(state, today), line, this.#tabActs(line));
     // A held chart is drawn as it was, under the range it was read for.
     const chartRange = chart?.loading === true && this.#heldChartRange !== null ? this.#heldChartRange : state.range;
     const group = !frame.below || report === null || tab !== "overview" ? null
       : chartGroup(report, chartRange, state.measure, today, this.tabled, this.#chartTerms?.value ?? null, state.split);
     const empty = group?.nothing ?? false;
     const sections = !frame.below ? [] : tab === "overview" ? [this.#kinds(kindsSection(this.#terms?.value ?? null))]
-      : tab === "sessions" ? [this.#tab.render(this.#tabFacts(state, today), line, this.#tabActs(line))]
+      : tab === "sessions" ? [this.#sessions(sessionsClosed(this.#sessionsTop?.value ?? null, today, LOCAL, this.#running()), today)]
         : tab === "projects" ? [this.#section(this.#folders() ? "folders" : "projects", this.#placesSection,
                                               placesSection(this.#placesSection?.value ?? null, this.#folders()))]
           : tab === "prices" ? [
@@ -1443,7 +1445,7 @@ export class UsagePage extends LitElement {
                    this.#prices, this.#sessionsTop].some((feed) => feed?.stale === true);
     return html`<div class="old">
       ${limitsTop}
-      ${line === null || tab === "sessions" ? nothing : this.#filters(line)}
+      ${line === null ? nothing : this.#filters(line)}
       ${group === null && heat === null && shown.length === 0 ? nothing : html`<div class=${stale ? "grps below stale" : "grps below"} data-part="below">${
         group === null ? nothing : this.#chartGroup(group)}${heat === null ? nothing : this.#heatGroup(heat.model, heat.report)}${shown}</div>`}
     </div>`;
