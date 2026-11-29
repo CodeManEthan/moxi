@@ -42,7 +42,7 @@ ASSIGNED = {
     ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors", "posture"},
     ("seat", "Instructions"): {"instructions", "instructions_file"},
     ("seat", "Name & notes"): {"name", "native_name", "notes_dir"},
-    ("seat", None): {"handoff"},
+    ("seat", None): {"handoff", "handoff_to"},
     ("runs-in", None): {"output_format"},
     ("runs-in", "Remote"): {"remote_control"},
     ("lifecycle", None): {"max_turns"},
@@ -57,8 +57,8 @@ ASSIGNED = {
 #: The settable rows with no group: another control of the page sets each.
 ELSEWHERE = {"cwd", "project", "inbox", "target", "slot", "brief", "brief_file"}
 #: The rows never filled from an earlier launch.
-NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "handoff", "target",
-               "slot", "name"}
+NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "handoff", "handoff_to",
+               "target", "slot", "name"}
 LABELS = {
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
     "max_budget_usd": "Budget (USD)",
@@ -68,6 +68,7 @@ LABELS = {
     "posture": "Start posture", "instructions": "Standing instructions (inline)",
     "instructions_file": "Standing instructions (file)", "brief": "Brief",
     "brief_file": "Brief from a file", "handoff": "Handoff file as first turn",
+    "handoff_to": "Write hand-off to",
     "target": "Where it runs", "slot": "Slot", "extra_flags": "Extra harness flags",
     "name": "Session name", "notes_dir": "Notes folder", "warn_at": "Warn at context mark",
     "keep_warm": "Keep warm", "recycle_on_expiry": "Recycle on cache expiry",
