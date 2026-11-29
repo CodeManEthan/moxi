@@ -160,19 +160,26 @@ export function cellAt(line: Line | Recent, columns: readonly Column[], column: 
 
 // --- phrases -------------------------------------------------------------------------------
 
-/** How many of a phrase's parts the board shows. */
-export const PHRASE_SHOWN = 3;
-
-/** A phrase's parts as the board shows them: the first three. A round's own line with
- * none reads `nothing owed`; a stage's line with none reads nothing, its markers say it. */
-export function phraseShown(phrase: readonly PhrasePart[], { roundLine = true } = {}): PhrasePart[] {
+/** A phrase's parts as the board shows them: every part. A round's own line with none
+ * reads `nothing owed`; a stage's line with none reads nothing, its markers say it. */
+export function phraseParts(phrase: readonly PhrasePart[], { roundLine = true } = {}): PhrasePart[] {
   if (phrase.length === 0) return roundLine ? [{ text: "nothing owed", weight: "quiet" }] : [];
-  return phrase.slice(0, PHRASE_SHOWN);
+  return [...phrase];
 }
 
-/** A phrase as one line of text. */
-export function phraseText(phrase: readonly PhrasePart[]): string {
-  return phraseShown(phrase).map((one) => one.text).join(", ");
+/** How many characters a name or a branch keeps on one line. */
+export const ONE_LINE = 40;
+
+/** A name or a branch as the board writes it: whole on one line up to `ONE_LINE`
+ * characters; longer, on two lines, broken after the hyphen nearest its middle. A text
+ * with no hyphen stays on one line. */
+export function lineBreak(text: string): string[] {
+  if (text.length <= ONE_LINE) return [text];
+  let best = -1;
+  for (let at = text.indexOf("-"); at !== -1 && at < text.length - 1; at = text.indexOf("-", at + 1)) {
+    if (best === -1 || Math.abs(at + 1 - text.length / 2) < Math.abs(best + 1 - text.length / 2)) best = at;
+  }
+  return best === -1 ? [text] : [text.slice(0, best + 1), text.slice(best + 1)];
 }
 
 // --- groups, filters and folds -------------------------------------------------------------

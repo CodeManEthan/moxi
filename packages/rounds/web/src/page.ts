@@ -43,7 +43,7 @@ import { api, installed, navigate, setAddress, subscribe } from "/m/ui/client.js
 import type { PopoverClose, PopoverElement } from "/m/ui/client.js";
 
 import { failureWhy, Feed, parseBoard, readRecord } from "./feed.ts";
-import { attributes, labelsRow, LINE_STYLES, roundLines, smallRail } from "./lines.ts";
+import { attributes, labelsRow, LINE_STYLES, phraseView, roundLines, smallRail } from "./lines.ts";
 import type { LineHost } from "./lines.ts";
 import type { Board, Cell, Line, Recent, RecordRead, RecordValue, Round } from "./feed.ts";
 import {
@@ -51,7 +51,7 @@ import {
   closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdOf, isManyProjects, isOpenNow,
   isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_COLUMNS, KEY_HERE, KEY_STATES, KEY_TITLE,
   LOCAL, markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
-  parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, phraseShown, POP_WIDE, POP_WIDTH,
+  parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
   READ_PASSAGE, READING, READING_AFTER_MS, recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, SHOW_LINE,
   slugOf, stateWords, stepHead, stepName, stepSections, STRIP_CAPTION, STRIP_EMPTY, STRIP_HEAD, stripCard, stripKey,
@@ -150,13 +150,16 @@ export class RoundsPage extends LitElement {
     h2 { font-size: 15px; font-weight: 600; margin: 0; display: inline; }
     .strip-head { margin-bottom: 8px; }
     .strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 24px; }
-    .card { display: block; text-align: left; border: 1px solid var(--moxi-border); border-radius: 8px;
-            background: var(--moxi-bg-raised); padding: 7px 10px; cursor: pointer; min-width: 0; }
+    .card { display: flex; flex-direction: column; justify-content: flex-start; text-align: left;
+            border: 1px solid var(--moxi-border); border-radius: 8px; background: var(--moxi-bg-raised);
+            padding: 7px 10px; cursor: pointer; min-width: 0; }
     .card[aria-expanded="true"] { border-color: var(--moxi-accent); box-shadow: 0 0 0 1px var(--moxi-accent); }
-    .card .top, .card .bottom { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
-    .card .top .slug { overflow: hidden; text-overflow: ellipsis; flex: 1; }
-    .card .bottom { margin-top: 3px; }
-    .card .act { overflow: hidden; text-overflow: ellipsis; color: var(--moxi-text-dim); }
+    .card .top, .card .bottom { display: flex; gap: 8px; align-items: center; }
+    .card .top { align-items: flex-start; }
+    .card .top .slug { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .card .top .age { white-space: nowrap; }
+    .card .bottom { margin-top: 3px; flex-wrap: wrap; }
+    .card .act { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
 
     .head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
     .head .count { color: var(--moxi-text-dim); margin-right: 14px; }
@@ -170,9 +173,11 @@ export class RoundsPage extends LitElement {
     .group { font-weight: 600; margin: 18px 0 4px; }
     .group .dim { font-weight: 400; margin-left: 6px; }
     .line.unreadable { height: auto; min-height: var(--board-line); padding: 6px 0; box-sizing: border-box; }
-    .unreadable .phrase { white-space: normal; }
+    /* An unreadable round's reason runs from the stage column to the end, and sizes no column. */
+    .unreadable .phrase { grid-column: 2 / -1; white-space: normal; contain: inline-size; }
     .closed .name { color: var(--moxi-text-dim); }
-    .closedfold { margin-top: 18px; padding-left: 0; }
+    .closedfold { margin-top: 18px; }
+    .closedfold .foldin { grid-column: 1 / -1; }
     .emptyhead { font-size: 18px; margin: 24px 0 6px; }
 
     .foot { margin-top: 24px; color: var(--moxi-text-dim); display: flex; flex-direction: column; gap: 2px; }
@@ -211,11 +216,12 @@ export class RoundsPage extends LitElement {
     .phone .round { display: block; width: 100%; text-align: left; background: none; border: 0;
                     border-bottom: 1px solid var(--moxi-border); padding: 10px 2px; cursor: pointer; }
     .phone .round .top { display: flex; align-items: center; gap: 8px; }
-    .phone .round .slug { font-weight: 600; font-size: 15px; display: block; margin-bottom: 4px; }
+    .phone .round .slug { font-weight: 600; font-size: 15px; display: block; margin-bottom: 4px; overflow-wrap: anywhere; }
     .phone .round .grow { flex: 1; }
     .phone .round .phrase { display: block; padding: 4px 0 0; white-space: normal; min-width: 0; contain: none; }
-    .phone .recent { display: flex; gap: 8px; align-items: center; padding: 6px 2px; white-space: nowrap; }
-    .phone .recent .act { overflow: hidden; text-overflow: ellipsis; color: var(--moxi-text-dim); }
+    .phone .recent { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 2px; }
+    .phone .recent .strong { overflow-wrap: anywhere; }
+    .phone .recent .act { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
     .sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 78vh; overflow: auto; z-index: 10;
              background: var(--moxi-bg-raised); border-top: 1px solid var(--moxi-border-strong);
              border-radius: 12px 12px 0 0; padding: 14px 16px 24px;
@@ -721,7 +727,7 @@ export class RoundsPage extends LitElement {
           return html`<button type="button" class="card" data-card=${key} aria-expanded=${open === key ? "true" : "false"}
               aria-label=${card.label} @click=${() => this.#openStrip(entry)}>
             <span class="top"><span class="slug"><span class="strong">${card.slug}</span>
-              <span class="dim">${card.stage}</span></span><span class="dim">${card.age}</span></span>
+              <span class="dim">${card.stage}</span></span><span class="dim age">${card.age}</span></span>
             <span class="bottom">${smallRail(entry.cells, card.label)}<span class="act">${card.act}</span></span>
           </button>`;
         })}</div>`}`;
@@ -831,8 +837,8 @@ export class RoundsPage extends LitElement {
   #closedFold(value: Board): TemplateResult | typeof nothing {
     if (value.closed.length === 0) return nothing;
     const open = this.#unfolded.has(CLOSED_FOLD);
-    return html`<div class="fold closedfold"><button type="button" aria-expanded=${open ? "true" : "false"}
-        @click=${() => this.#flip(CLOSED_FOLD)}>${open ? "▾" : "▸"} ${closedFoldText(value.closed)}</button></div>
+    return html`<div class="fold closedfold"><span class="foldin"><button type="button" aria-expanded=${open ? "true" : "false"}
+        @click=${() => this.#flip(CLOSED_FOLD)}>${open ? "▾" : "▸"} ${closedFoldText(value.closed)}</button></span></div>
       ${open ? value.closed.map((one) => html`<div class="line closed">
         <span class="name"><button type="button" class="link" data-name=${one.name}
           @click=${() => this.#toggle({ kind: "round", round: one.name })}>${slugOf(one.name)}</button></span>
@@ -1390,8 +1396,7 @@ export class RoundsPage extends LitElement {
           <span class="slug">${round.slug}</span>
           <span class="top">${smallRail(round.lines[0].cells, round.slug)}<span class="grow"></span>
             <span class="dim">${ageWord(round.last_at, now)}</span></span>
-          <span class="phrase">${phraseShown(round.phrase).map((part, i) => html`${i ? ", " : ""}<span
-            class="w-${part.weight}">${part.text}</span>`)}</span></button>`)}
+          <span class="phrase">${phraseView(round.phrase)}</span></button>`)}
         ${view.unreadable.map((one) => html`<div class="round"><span class="slug">${slugOf(one.name)}</span>
           <span class="w-bad">${UNREADABLE_LEAD}</span> <span class="dim">${unreadableWords(one)}</span></div>`)}
         ${n === 0 && view.group === "yours" ? recent : nothing}`)}

@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   addressRoute, ageWord, arrange, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
-  parseAddress, parseMarkKey, passageText, phoneWaiting, phraseShown, phraseText, pointerPath, popoverWidth,
+  parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
   recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
@@ -92,14 +92,23 @@ test("a mark's attributes: flags set or left off, the key with its stage, nothin
   assert.deepEqual(parseMarkKey("close"), { column: "close", stage: null });
 });
 
-test("a phrase shows its first three parts, and nothing owed when it has none", () => {
+test("a phrase shows every part, and nothing owed when it has none", () => {
   const phrase = ["15 questions", "1 to read back", "CI linux red on B13", "check owed (builder)"]
     .map((text) => ({ text, weight: "moves" }));
-  assert.equal(phraseShown(phrase).length, 3);
-  assert.deepEqual(phraseShown([]), [{ text: "nothing owed", weight: "quiet" }]);
-  assert.deepEqual(phraseShown([], { roundLine: false }), []);
-  assert.equal(phraseText(phrase), "15 questions, 1 to read back, CI linux red on B13");
-  assert.equal(phraseText([]), "nothing owed");
+  assert.deepEqual(phraseParts(phrase), phrase);
+  assert.deepEqual(phraseParts([]), [{ text: "nothing owed", weight: "quiet" }]);
+  assert.deepEqual(phraseParts([], { roundLine: false }), []);
+});
+
+test("a name over forty characters breaks once, after the hyphen nearest its middle", () => {
+  assert.deepEqual(lineBreak("billing-export"), ["billing-export"]);
+  assert.deepEqual(lineBreak("a".repeat(40)), ["a".repeat(40)]);
+  const long = "the-quarterly-billing-export-with-its-ledger-and-header-rows";
+  assert.equal(long.length, 60);
+  assert.deepEqual(lineBreak(long), ["the-quarterly-billing-export-", "with-its-ledger-and-header-rows"]);
+  assert.equal(lineBreak(long).join(""), long);
+  // With no hyphen there is nowhere to break: it stays whole on one line.
+  assert.deepEqual(lineBreak("x".repeat(60)), ["x".repeat(60)]);
 });
 
 test("groups draw in order, none empty, unreadable rounds under stuck", () => {

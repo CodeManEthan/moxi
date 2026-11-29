@@ -6,7 +6,8 @@ with its options and passage from its marker; a failed check's red job, run and 
 file; a build in a git repo, on the small flow, with its state and its check failed at
 the tip; a build's verdict; a strip card and its stage's tabs, and the card staying
 open with its build when the strip moves; the folds of a many-stage round; a stage's
-name beside its line's rail, never on it; a current step's ▼ clear of the line
+name beside its line's rail, never on it; a long name and branch whole on two lines,
+with no ellipsis on the board, strip or phone; a current step's ▼ clear of the line
 above; a round's card and the key; an address that opens its popover; a ruling of a round with no
 docket, under its line; a sent correction whose replacing ruling was read back already,
 recorded with who recorded it; a project's read-back showing a closed round's found ruling;
@@ -294,6 +295,65 @@ def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell
     reason = panel.locator(".line.unreadable .phrase").bounding_box()
     line_box = panel.locator(".line.unreadable").bounding_box()
     assert reason["y"] >= line_box["y"] and reason["y"] + reason["height"] <= line_box["y"] + line_box["height"] + 0.5
+
+
+#: A round name and a branch of sixty characters each.
+LONG_NAME = "the-quarterly-billing-export-with-its-ledger-and-header-rows"
+LONG_BRANCH = "a-branch-name-that-runs-well-past-forty-characters-of-text-x"
+
+#: The class of each element in the page that cuts its text with an ellipsis.
+ELLIPSES = """(page) => [...page.shadowRoot.querySelectorAll("*")]
+  .filter((one) => getComputedStyle(one).textOverflow === "ellipsis").map((one) => one.className)"""
+
+
+def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, ui_shell_options,
+                                                         ui_contexts):
+    # A shell of its own, so the round it adds changes no other test's counts.
+    own = ui_shells(**ui_shell_options)
+    name = f"kestrel/{LONG_NAME}"
+    assert len(LONG_NAME) == len(LONG_BRANCH) == 60
+    with page_kit.under(own):
+        rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
+        opening.open_round(name, description="a round with a long name", by="planner",
+                           flow="staged")
+        page_kit.design(rounds_dir / LONG_NAME, name,
+                        f'[[stage]]\nid = "B1"\nrepo = "kestrel"\nbranch = "{LONG_BRANCH}"\n'
+                        "after = []\n")
+        page_kit.append(rounds_dir / LONG_NAME, "build.commissioned", stage="B1",
+                        repo="kestrel", branch=LONG_BRANCH, base=page_kit.BASE,
+                        target="main", builder="builder-1", build="0123456789abcdef",
+                        worktree="/w/long")
+    page = ui_contexts(own).pages[0]
+    panel = open_panel(page)
+    line = panel.locator(".line").filter(
+        has=page.locator(f'moxi-ui-rail[data-round="{name}"][data-line="0"]'))
+    named = line.get_by_role("button", name=LONG_NAME, exact=True)
+    branch = line.locator(".branch")
+    expect(named).to_have_text(LONG_NAME)
+    expect(branch).to_have_text(LONG_BRANCH)
+    box = line.bounding_box()
+    for cell in (named, branch):
+        # Whole, on two lines, inside its line's height.
+        assert cell.evaluate("(one) => one.scrollWidth <= one.clientWidth")
+        lines = cell.locator(".two > span")
+        expect(lines).to_have_count(2)
+        assert lines.nth(1).bounding_box()["y"] > lines.nth(0).bounding_box()["y"]
+        own_box = cell.bounding_box()
+        assert box["y"] - 0.5 <= own_box["y"]
+        assert own_box["y"] + own_box["height"] <= box["y"] + box["height"] + 0.5
+    # The strip's card shows the name whole, wrapped inside the card.
+    card = panel.locator(".strip .card").filter(has_text=LONG_NAME)
+    expect(card.locator(".slug")).to_contain_text(LONG_NAME)
+    assert card.evaluate("(one) => one.scrollWidth <= one.clientWidth")
+    assert panel.evaluate(ELLIPSES) == []
+    # On the phone the round and its strip row wrap inside the width.
+    phone = ui_contexts(own, viewport={"width": 390, "height": 844}).pages[0]
+    phone.goto("/m/rounds/")
+    small = phone.locator("#moxi-panel > moxi-rounds-page")
+    expect(small.locator(f'.round[data-name="{name}"] .slug')).to_have_text(LONG_NAME)
+    expect(small.locator(".recent").filter(has_text=LONG_NAME).first).to_be_visible()
+    assert small.evaluate(ELLIPSES) == []
+    assert phone.evaluate("document.documentElement.scrollWidth") <= 390
 
 
 #: Each board line's top and bottom, its ▼ boxes and its step words' boxes, through each
