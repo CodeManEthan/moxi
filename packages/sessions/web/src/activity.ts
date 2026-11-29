@@ -530,12 +530,15 @@ function activityItems(facts: ThreadFacts, from: number): Timed[] {
     }
   }
   events.sort((a, b) => a.at - b.at);
-  const newest = new Map<string, number>();
-  events.forEach((event, index) => newest.set(event.round, index));
-  events.forEach((event, index) => out.push({
-    type: "round", key: `round:${event.round}:${event.stage ?? ""}:${event.at}:${index}`, at: event.at, kind: "round",
-    event, newest: newest.get(event.round) === index,
-  }));
+  // An event's key is what it says, never its place among those read, so reading earlier
+  // events keeps each card's key; one said twice is one item.
+  const keyed = new Map<string, RoundEvent>();
+  for (const event of events) keyed.set(`round:${event.round}:${event.stage ?? ""}:${event.at}:${event.words}`, event);
+  const newest = new Map<string, RoundEvent>();
+  for (const event of keyed.values()) newest.set(event.round, event);
+  for (const [key, event] of keyed) {
+    out.push({ type: "round", key, at: event.at, kind: "round", event, newest: newest.get(event.round) === event });
+  }
   for (const agent of facts.subagents ?? []) {
     if (finite(agent.started) && agent.started >= from) {
       out.push({ type: "bg", key: `bg:${agent.agent_id}:start`, at: agent.started, kind: "bg", agent, ended: false });
@@ -565,6 +568,16 @@ export function threadOf(facts: ThreadFacts): ThreadItem[] {
   }
   while (next < others.length) out.push(others[next++]);
   return out;
+}
+
+/** The keys of the items new since the thread was last drawn, which the page tints: a key
+ * not drawn before, of an item at or after `from`, the oldest record of the thread's first
+ * drawing. An item older than that is one `Earlier` brought in, not a new one. With
+ * nothing drawn before (`seen` null), none is new. */
+export function freshKeys(items: readonly ThreadItem[], seen: ReadonlySet<string> | null, from: number | null): Set<string> {
+  if (seen === null) return new Set();
+  return new Set(items.filter((item) => !seen.has(item.key) && (from === null || (item.at !== null && item.at >= from)))
+    .map((item) => item.key));
 }
 
 // -- the words of an item ------------------------------------------------------------------

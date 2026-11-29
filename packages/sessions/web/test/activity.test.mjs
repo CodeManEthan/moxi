@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  bgWords, chatOnly, chatPressed, countsOf, DEFAULT_LEVELS, deliveryWords, firstLine, hideOnly, hookWords, JUST_THE_CHAT,
+  bgWords, chatOnly, chatPressed, countsOf, DEFAULT_LEVELS, deliveryWords, firstLine, freshKeys, hideOnly, hookWords, JUST_THE_CHAT,
   KINDS, kindOf, LEVEL_CHOICES, levelOf, loadedFrom, mailKind, mailPath, namedPath, openQuestions, parseLevels, parseMailPage, parseNamed,
   parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, showOnly, spanBounds, startHooksOf, startWords, threadOf,
   toolsWords, toWords,
@@ -139,6 +139,29 @@ test("rounds' events are one item each, the newest of each round marked, and que
   assert.equal(kindOf(thread.find((item) => item.type === "question")), null);
   assert.equal(roundWords(named.events[1]), "atlas/r1 B1 · check running");
   assert.equal(roundWords(named.events[2]), "atlas/r2 · round opened");
+});
+
+test("a round card keeps its key when earlier records bring in older events, and an event said twice is one card", () => {
+  const events = [{ round: "atlas/r1", stage: "B1", step: "build", at: 150, words: "commissioned" },
+                  { round: "atlas/r1", stage: "B1", step: "check", at: 250, words: "check running" }];
+  const named = [{ span: span("lead", 0), named: { events, questions: [] } }];
+  const later = [say("person", "user", "a", 200, { turn_id: "p1" }), say("model", "assistant", "b", 300)];
+  const earlier = [say("person", "user", "z", 100, { turn_id: "p0" }), ...later];
+  const keys = (rows, over = named) => threadOf(facts(rows, { named: over })).filter((item) => item.type === "round")
+    .map((item) => item.key);
+  const [shown] = keys(later);
+  assert.equal(keys(earlier)[1], shown);
+  assert.equal(keys(earlier).length, 2);
+  const twice = [{ span: span("lead", 0), named: { events: [...events, { ...events[1] }], questions: [] } }];
+  assert.deepEqual(keys(earlier, twice), keys(earlier));
+});
+
+test("only an item drawn for the first time, and no older than the first drawing, is new", () => {
+  const item = (key, at) => ({ type: "record", key, at, item: null, who: null });
+  const items = [item("old", 50), item("untimed", null), item("seen", 150), item("new", 210), item("edge", 100)];
+  assert.deepEqual([...freshKeys(items, null, 100)], []);
+  assert.deepEqual([...freshKeys(items, new Set(["seen"]), 100)].sort(), ["edge", "new"]);
+  assert.deepEqual([...freshKeys(items, new Set(["seen"]), null)].sort(), ["edge", "new", "old", "untimed"]);
 });
 
 test("a subagent's start and end are Background items where the harness says them", () => {

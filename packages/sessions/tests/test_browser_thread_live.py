@@ -4,7 +4,8 @@ the `Levels` row, a switch per kind with `Show only` and `Hide only`, open at fi
 desk and closed at 390 px, and `Just the chat`, whose levels the browser keeps for every
 session; `Now`, turns' turn with the open questions, which never block it, `Round` and
 the foot while a turn is open; `Mail from`, who mailed the name, what it sent and the
-mail held for it, where a name opens its latest message, reading `Earlier` to it; and the
+mail held for it, where a name opens its latest message, reading `Earlier` to it; `Earlier`
+keeping a card folded by hand and tinting nothing it brings in; and the
 dock at the desk, rounds' answers folded at first on a narrow screen, the busy agents and
 comms' message box only while the session holds its name. A small install, with ui and
 sessions only, draws the Activity line of its own kinds and nothing of the others. Each
@@ -33,7 +34,7 @@ from playwright.sync_api import expect
 
 from test_browser_list import changed_at, env_of, sid
 from test_browser_thread import DESK, PANEL, PHONE, SMALL, T as CLOCK
-from test_browser_thread_activity import NAME, T, Activity, bound, message, open_thread
+from test_browser_thread_activity import NAME, T, Activity, bound, iso, message, open_thread
 from test_browser_thread_activity import seed as seed_one
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
@@ -336,6 +337,45 @@ def test_mail_from_counts_who_mailed_the_name_and_a_name_reads_earlier_to_its_la
     assert chips(page)[0].startswith("Agent mail 1 minimal")
     ui_width_check(page, width=PHONE)
     expect(strip).to_be_visible()
+
+
+@pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
+def test_earlier_keeps_a_cards_fold_and_tints_none_of_what_it_brings_in(full_shell, ui_contexts, ui_width_check):
+    page = ui_contexts(full_shell).pages[0]
+    stubs = Around(page)
+    stubs.spans = [{"qualified": NAME, "from": LONG[0] - 60, "until": None}]
+    stubs.messages = [message(21, LONG[1] + 5, "lead@atlas", [NAME], "Before the first records read.")]
+    stubs.named = {"events": [
+        {"round": "atlas/tooltips", "stage": "B1", "step": "build", "n": 1, "at": iso(LONG[1] + 6), "words": "commissioned"},
+        {"round": "atlas/tooltips", "stage": "B1", "step": "check", "n": 2, "at": iso(LONG[6] + 6),
+         "words": "check running"}], "questions": []}
+    page.set_viewport_size(DESK)
+    page.goto(f"/m/sessions/claude/{sid(2)}")
+    thread = page.locator(PANEL).locator('ol.thread[data-part="records"]')
+    rounds = thread.locator('li[data-kind="round"]')
+    expect(rounds).to_have_count(1)
+    # Every item drawn tinted as new from here on, by its key.
+    thread.evaluate("""list => {
+        window.tinted = [];
+        const note = () => list.querySelectorAll(':scope > li.fresh').forEach(li => window.tinted.push(li.dataset.key));
+        new MutationObserver(note).observe(list, { subtree: true, childList: true, attributes: true,
+                                                   attributeFilter: ['class'] });
+    }""")
+    # The newest card of the round starts open; fold it by hand.
+    newest = rounds.first.locator(".card-head")
+    expect(newest).to_have_attribute("aria-expanded", "true")
+    newest.click()
+    expect(newest).to_have_attribute("aria-expanded", "false")
+    page.locator(PANEL).get_by_role("button", name="Earlier turns").click()
+    expect(rounds).to_have_count(2)
+    expect(thread.locator('li[data-kind="mail"]')).to_have_count(1)
+    # The card folded by hand stays folded, and what Earlier brought in is not new.
+    expect(rounds.nth(1).locator(".card-head")).to_have_attribute("aria-expanded", "false")
+    expect(rounds.nth(0).locator(".card-head")).to_have_attribute("aria-expanded", "false")
+    brought = {"mail:21", rounds.nth(0).get_attribute("data-key")}
+    assert brought.isdisjoint(page.evaluate("window.tinted"))
+    ui_width_check(page, width=PHONE)
+    expect(rounds.nth(1).locator(".card-head")).to_have_attribute("aria-expanded", "false")
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds") and has("turns")), reason="comms, rounds and turns are not installed")

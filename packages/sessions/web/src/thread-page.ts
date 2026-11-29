@@ -52,7 +52,7 @@ import { api, components, gateway, installed, listKeys, navigate, place, setAddr
 import type { FrameElement, ListKeys, SwitchChange } from "/m/ui/client.js";
 
 import {
-  bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, HIDE_LEVELS, HIDE_ONLY, hideOnly, hookWords,
+  bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, freshKeys, HIDE_LEVELS, HIDE_ONLY, hideOnly, hookWords,
   JUST_THE_CHAT, KIND_COLOURS, KIND_NAMES, KIND_WORDS, KINDS, kindOf, LEVEL_CHOICES, levelOf, LEVELS, LEVELS_ITEM,
   LEVELS_NOTE, loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, openQuestions, parseLevels, parseMailPage,
   parseNamed, parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, SHOW_ONLY, showOnly, spanBounds, startHooksOf,
@@ -338,6 +338,9 @@ export class SessionThread extends SessionView {
   #cards = new Map<string, boolean>();
   /** The keys of the items drawn so far; null before the thread's first drawing. */
   #seen: Set<string> | null = null;
+  /** The oldest record's time at the thread's first drawing: an item older than it was
+   * brought in by `Earlier`, and is not tinted as new. */
+  #tintFrom: number | null = null;
   /** The name the agent's replies are drawn under. */
   #agentName: string | null = null;
   /** How many items of each kind the thread drawn last holds; null when it drew none. */
@@ -446,6 +449,7 @@ export class SessionThread extends SessionView {
     this.#senderReads += 1;
     this.#cards = new Map();
     this.#seen = null;
+    this.#tintFrom = null;
     const path = target !== null ? headPath(target) : null;
     if (path !== null) this.#head = new Feed<SessionAnswer>(() => api("sessions", path), parseSession, () => this.requestUpdate());
     this.#byHand = null;
@@ -1055,11 +1059,11 @@ export class SessionThread extends SessionView {
       const kind = kindOf(item);
       return kind === null || levels[kind] !== "hidden";
     });
-    const seen = this.#seen;
-    const fresh = (key: string): boolean => seen !== null && !seen.has(key);
-    this.#seen = new Set([...(seen ?? []), ...items.map((item) => item.key)]);
+    this.#tintFrom ??= loadedFrom(rows);
+    const fresh = freshKeys(items, this.#seen, this.#tintFrom);
+    this.#seen = new Set([...(this.#seen ?? []), ...items.map((item) => item.key)]);
     return html`<ol class="thread" data-part="records" aria-label="The thread, oldest first">
-      ${repeat(drawn, (item) => item.key, (item) => this.#threadItem(item, levels, operators, fresh(item.key)))}</ol>`;
+      ${repeat(drawn, (item) => item.key, (item) => this.#threadItem(item, levels, operators, fresh.has(item.key)))}</ol>`;
   }
 
   #open(key: string, start: boolean): boolean {
