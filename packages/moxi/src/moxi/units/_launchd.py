@@ -40,7 +40,8 @@ A timer has no RunAtLoad and no KeepAlive. Its ProgramArguments is the gate's ar
 `<scripts>/moxi run [--if <module>.<switch>] --record <module>/<name> -- <command>`;
 `every` is StartInterval in seconds; `at` is a StartCalendarInterval array of {Hour,
 Minute} dicts, crossed with Weekday (0 is Sunday) when `days` is not all seven. It keeps
-the daemon's log file, ProcessType and MOXI_LOG_FILE.
+the daemon's log file, ProcessType and MOXI_LOG_FILE, and AbandonProcessGroup with `stop =
+"process"`, so what a run starts detached outlives the run.
 
 Every supervisor call goes through the fence's launchd verbs: `bootstrap gui/<uid> <plist>`,
 `bootout`, `enable`, `disable`, `kickstart -k` and `kill SIGTERM` of `gui/<uid>/<label>`,
@@ -169,7 +170,7 @@ class LaunchdBackend:
         body["StandardOutPath"] = log
         body["StandardErrorPath"] = log
         body["EnvironmentVariables"] = {LOG_FILE_ENV: log, **dict(spec.env)}
-        if spec.kind == "daemon" and spec.stop == "process":
+        if spec.stop == "process":
             body["AbandonProcessGroup"] = True
         if spec.kind == "daemon" and spec.socket is not None:
             body["Sockets"] = _sockets(spec)

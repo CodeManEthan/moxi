@@ -120,6 +120,12 @@ type = "table"
 default = {}
 doc = "The project presets, one table each: where a session works."
 read = "use"
+
+[rotation]
+type = "table"
+default = {}
+doc = "The run queue's rotation entries, one table each: a harness that takes queued work, and on what terms."
+read = "use"
 """
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -251,6 +257,9 @@ class Presets:
     defaults: Mapping[str, object]
     seats: Mapping[str, Preset]
     projects: Mapping[str, Preset]
+    #: The run queue's rotation entries, `name: values`, in the file's order; checked by
+    #: `rotation`, not here.
+    rotation: Mapping[str, Mapping[str, object]] = MappingProxyType({})
 
     def table(self, kind: str) -> Mapping[str, Preset]:
         if kind not in KINDS:
@@ -318,7 +327,8 @@ def read(file: str | os.PathLike | None = None, *,
          env: Mapping[str, str] | None = None) -> Presets:
     """Read the presets file (`file`, else `path(env)`) in place. Raises
     `moxi.config.ConfigError` naming the file when it is not TOML, holds a table other
-    than `[defaults]`, `[seat.*]` and `[project.*]`, or a preset that is not a table."""
+    than `[defaults]`, `[seat.*]`, `[project.*]` and `[rotation.*]`, or a preset or
+    rotation entry that is not a table."""
     where = Path(file) if file is not None else path(env)
     settings = load_config(MODULE, schema(), env=env, path=where)
     tables = {}
@@ -331,8 +341,15 @@ def read(file: str | os.PathLike | None = None, *,
                                   "under it")
             out[name] = Preset(kind, name, MappingProxyType(dict(values)))
         tables[kind] = MappingProxyType(out)
+    rotation = {}
+    for name, values in settings["rotation"].items():
+        if not isinstance(values, dict):
+            raise ConfigError(where, f"rotation.{name}", "is a value, not a rotation "
+                              "entry's table", f"write it as [rotation.{name}] with its "
+                              "keys under it")
+        rotation[name] = MappingProxyType(dict(values))
     return Presets(where, MappingProxyType(dict(settings["defaults"])), tables["seat"],
-                   tables["project"])
+                   tables["project"], MappingProxyType(rotation))
 
 
 # -- checking -------------------------------------------------------------------------
