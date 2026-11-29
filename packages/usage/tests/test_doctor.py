@@ -440,7 +440,7 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert all(entry["private"] and entry["lazy"] for entry in found.stores.values())
     assert set(found.session_env) == {"MOXI_USAGE_WARN_AT", "MOXI_USAGE_CROSSING_AT",
                                       "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFFS"}
-    assert set(found.optional) == {"turns", "projects", "ui"}
+    assert set(found.optional) == {"turns", "projects", "ui", "connector", "secrets"}
     assert dict(found.budgets) == {"hook_ms": 2.0}
     assert set(found.timers) == {"measure"}
     # each store's path is the one the code writes

@@ -136,13 +136,13 @@ def _module(name, rows):
 
 
 def test_the_default_order_is_the_schemas_and_an_uninstalled_module_is_skipped():
-    assert listeners.default_order() == ("launcher", "comms", "notes", "memory")
+    assert listeners.default_order() == ("launcher", "comms", "notes", "memory", "fleet")
     reg = listeners.load([Entry("comms", [("start", "listener_targets:comms")])], order=None,
                          limit=0)
     plan = listeners.plan(reg, present=lambda name: name == "comms")
     assert [e.entry for e in plan.entries] == ["comms"]
     assert dict(plan.skipped) == {"launcher": "not installed", "notes": "not installed",
-                                  "memory": "not installed"}
+                                  "memory": "not installed", "fleet": "not installed"}
     assert listeners.ask(reg, event("ready", source="startup"), 2.0) == "comms at start"
 
 
@@ -194,6 +194,24 @@ def test_shares_pass_on_and_a_long_answer_is_cut_on_a_line_with_a_last_line():
     # Equal shares when every answer is long.
     out = listeners.share_out([("a", long), ("b", long)], 400)
     assert out.count("[turns: ") == 2 and len(out) <= 400
+
+
+def test_a_silent_entry_takes_no_room_wherever_it_stands(caplog):
+    long = "\n".join(f"line {i:03d} " + "x" * 30 for i in range(100))
+    answering = [("a", long), ("b", "short"), ("c", long), ("d", long)]
+    for total in (300, 401, 9000):
+        for silent in (None, ""):
+            for at in range(len(answering) + 1):
+                with_silent = answering[:at] + [("quiet", silent)] + answering[at:]
+                assert (listeners.share_out(with_silent, total)
+                        == listeners.share_out(answering, total))
+    assert listeners.share_out([("a", None), ("b", "")], 300) is None
+    # Every entry answering: the share is the total over all of them, as before.
+    out = listeners.share_out([("a", long), ("b", long), ("c", long)], 300)
+    assert out.count("[turns: ") == 3 and len(out) <= 300
+    held = [r.message.rsplit("it held ", 1)[1] for r in caplog.records
+            if r.message.startswith("start context of a cut")]
+    assert held[-1] == "100)"
 
 
 def test_the_limit_is_clamped_to_the_harness_ceiling():
