@@ -8083,3 +8083,10 @@ comms	packages/comms/tests/test_shutdown.py	proc.wait(timeout=20)	keep	timeout	t
 usage	packages/usage/tests/test_allowlist.py	"git -C %s add -- up/.." % repo, want=DOTS_BEFORE_LINKS)	keep	want	want
 usage	packages/usage/tests/test_allowlist.py	name, {"file_path": notes + "/uplink/../outside.md"}, want=DOTS_BEFORE_LINKS)	keep	want	want
 usage	packages/usage/tests/test_allowlist.py	patch(add(notes + "/uplink/../outside.md", "x")), want=DOTS_BEFORE_LINKS)	keep	want	want
+comms	packages/comms/tests/test_cold_every_sender.py	"unhandled": unhandled_d}, timeout=5.0)	keep	timeout	timeout
+comms	packages/comms/tests/test_cold_every_sender.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
+comms	packages/comms/tests/test_cold_every_sender.py	return [pushes.client.call("open_digest", {"ids": ids}, timeout=5.0)["digest"]]	keep	timeout	timeout
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	parser.add_argument("--package", metavar="NAME", action="append", default=[],	keep	NAME	NAME
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed.py	parser.add_argument("--machine", metavar="NAME", default=None,	keep	NAME	NAME
+moxi-dev	packages/moxi-dev/src/moxi_dev/timed_record.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME
+loadout	packages/loadout/tests/test_install.py	home = Path(os.environ["HOME"])	keep	HOME	HOME
