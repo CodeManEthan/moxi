@@ -7,14 +7,15 @@ description: The judgment a round in moxi rounds leaves to you. When a design ne
 
 rounds checks the steps, the gates and the records. This skill holds what a tool can't
 check. For commands, run `moxi rounds next`: it prints the step, who does it, what they
-read and the command that completes it. Every refusal names its fix, and every verb has
+read and the command that completes it. Every refusal names its fix; every verb has
 `--help`.
 
 A verifier's brief starts with the group `next` prints for its step, as a builder's
 starts with the commission block: it names the checklist items marked, their skills
 and the project's lines for verifiers. Mark what a design touches in its block's
 `checklist` key, `[]` for none; a round with no design step marks at its opening. The
-watched-paths guard, when on, adds a line after a watched write and never refuses.
+watched-paths guard, off until its switch is on, adds a line after a watched write and
+never refuses.
 
 ## The brake on design passes
 
@@ -47,13 +48,13 @@ A flow names a tier for each step, and the `models` setting maps each tier to a 
   So does the drift re-check at finish, and the retrospective, which reads numbers and
   reports.
 
-Write the model that actually ran in a report's `model`; one below its step's tier is
+Write the model that ran in a report's `model`; one below its step's tier is
 flagged and counted, not refused.
 
 ## Is a decision major?
 
 A decision is a choice the build made that the operator would notice: what the operator
-gets differs from what was ruled or what the design said. The checker weighs it.
+gets differs from what was ruled or the design said. The checker weighs it.
 
 - **Major**: it changes what a user sees or types, what a command accepts, refuses or
   writes, a stored format, a default, or what one of the operator's rulings plainly means. The
@@ -120,7 +121,7 @@ phone.
 
 ## What a re-check reads
 
-A re-check reads what changed and what depends on it, not the whole again.
+A re-check reads what changed and what depends on it, not the whole.
 
 - A design re-check reads the diff from the last verified version, and the sections
   that use what changed. `next` names the two frozen files.
