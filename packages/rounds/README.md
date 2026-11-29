@@ -1925,19 +1925,38 @@ operator answers from it (see Acting from the page). Top to bottom:
   `list --waiting` says is not put to the operator is not counted, here or in a round's
   line.
 - **Last acted on.** The ten builds with the newest recorded step, across projects and
-  closed rounds, each with a small rail of its stage and the act in words (`landed`,
-  `CI green`). A card opens its build's current step, with the stage's five steps as
-  tabs, and `Show its line on the board`.
+  closed rounds, each with a small rail of its stage and the step its build is on, with
+  that step's state: `check owed`, `verify waits`, `finish not due`, or `landed` or
+  `dropped` once the build has ended. When a step of its stage failed, the card says so
+  in its place, `check failed`, `CI red` or `sent back`, and its rail keeps the red
+  mark. A card opens its build's current step, with the stage's five steps as tabs, and
+  `Show its line on the board`.
 - **Open rounds**, with chips for `Your turn`, `Stuck`, `Moving` and `Wrapping up`, a
   project picker and `Key`. The rounds are grouped in that order. A round's line holds
-  its slug, its markers, a phrase for where it is and the age of its last act. Landed
-  stages and stages not started are folded under their counts, and the closed rounds
-  under one line at the foot.
+  its slug, its stage and branch, its markers, where it is as short codes, and the age of
+  its last act. Each round's lines and folds sit in one box. Landed stages and stages not
+  started are folded under their counts, and the closed rounds under one line at the
+  foot.
+
+No text on the board, the strip or the phone is cut. The lines share one grid, its
+columns as wide as their longest entry: a name or branch over 40 characters takes two
+lines inside its line, the stage cell shows the stage id, the whole branch and `+N`, and
+a board wider than the page scrolls sideways with the names held at the left. With names
+of a busy project's length the full flow's board fits a 1280 px window.
+
+Where it is reads as short codes, space apart, each in its weight (bold for the
+operator's, red for what failed); a code's words are its hover title and its accessible
+name. The codes are `2Q` (questions), `1R` (rulings to read back), `1D` (decisions),
+`1J` (jobs for the operator), `design back`, `B2 CI red`, `B2 back`, `B2 check failed`
+(any other failed step reads the same way), `B2 waits` (finish waits), `design changed`,
+`B7 start L`, `3 start L`, `check B`, `B3 verify C`, `3 check` (owed on several stages)
+and `-` (nothing owed). Roles read `L` lead, `B` builder and `C` checker, any other role
+in full, and a stage's own line leaves out its stage id.
 
 Each step is a marker of one of eight states, drawn by the shell's rail element. Three
 of them have a colour, each with a shape of its own so it also reads in greyscale:
 green for done, amber for waiting on the operator, red for failed or sent back. `Key`
-lists them all. A marker opens its step's record in place: a build's CI, the checks run
+lists them all, and every where-it-is code with its words. A marker opens its step's record in place: a build's CI, the checks run
 and their output files, verdicts and their open findings, finish gates, what the step
 waits on and the command that clears it, and the newest events. A marker that waits on
 the operator opens the question, decision or job, with the answers it takes. A round's

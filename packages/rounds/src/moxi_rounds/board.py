@@ -603,9 +603,10 @@ def _ci_red_name(part_: Part, stage: str) -> str:
 
 def phrase(part_: Part, found: Mapping, items: Items, *,
            stage: str | None = None) -> list[dict]:
-    """The "where it is" words, as parts in order, each with its weight: the operator's
-    items, what went wrong, what waits, what moves; `nothing owed` with none. With
-    `stage`, made from that stage alone."""
+    """The "where it is" words, as parts in order, each its words (`text`), its short
+    code (`code`, such as `2Q` or `B2 check failed`) and its weight: the operator's
+    items, what went wrong, what waits, what moves; `nothing owed` (`-`) with none.
+    With `stage`, made from that stage alone, its codes leaving out the stage id."""
     made: list[dict] = []
     if stage is None:
         for count, word, many, suffix in (
