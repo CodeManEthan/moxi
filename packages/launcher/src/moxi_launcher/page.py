@@ -31,6 +31,10 @@
     POST /api/launch    the launch a ticket was issued for, run as a detached job (202)
     POST /api/resume    a past session resumed: a slot one as a detached job (202), a
                         terminal one answered with the command to copy
+    POST /api/preset    one seat or project preset written: the rows set and cleared,
+                        refused when the table changed on disk since the page read it
+    POST /api/preset-remove
+                        one seat or project preset taken out of the presets file
     POST /api/keep-warm keep-warm cover for a running launch's session, set when a press
                         would make keep-warm's next ask nudge it; nothing is sent to it
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
@@ -404,6 +408,35 @@ REQUEST = {
                     items=Field("string", max=QUERY_MAX)),
 }
 
+#: The keys of a preset's table the page can send: every settable row, of the launcher
+#: and of each harness, and a seat's `home`, each spelled as a launch request's `values`
+#: spells it.
+PRESET_VALUES = {**VALUES, "home": Field("string", required=False, max=PATH_MAX)}
+#: The most row names a preset save's lists take.
+PRESET_ROWS_MAX = 256
+_ROW_NAMES = Field("list", required=False, max=PRESET_ROWS_MAX,
+                   items=Field("string", max=QUERY_MAX))
+
+#: A preset as the page saves it. `values` holds the rows set, `cleared` names the rows
+#: taken out; a row neither names is kept as the file has it. `was` is the table as the
+#: page read it from `/api/presets`, each row spelled as there and a row sent with no
+#: value or items (an inline brief) as "", with `was_rows` naming every row it held,
+#: those `was` can't carry among them; with no `was` the preset is new. `old_name`
+#: renames it; `start_from` (`seat.NAME` or `project.NAME`) starts a new one from
+#: another preset's own rows.
+PRESET_SAVE = {
+    "kind": Field("enum", values=("seat", "project")),
+    "name": Field("string", max=QUERY_MAX),
+    "values": Field("table", required=False, items=PRESET_VALUES),
+    "cleared": _ROW_NAMES,
+    "was": Field("table", required=False, items=PRESET_VALUES),
+    "was_rows": _ROW_NAMES,
+    "old_name": Field("string", required=False, max=QUERY_MAX),
+    "start_from": Field("string", required=False, max=QUERY_MAX),
+}
+#: A preset the page removes, with the table as it read it, as a save sends it.
+PRESET_REMOVE = {key: PRESET_SAVE[key] for key in ("kind", "name", "was", "was_rows")}
+
 #: What a launch would start. `refused` lists what stops it; `ticket` is issued only when
 #: nothing does and the target is not `terminal`, whose `command` the page shows to copy.
 #: `left_out` names the rows the launch leaves out that a layer set.
@@ -427,6 +460,16 @@ ACTED = {"refused": Out("table", items=REFUSAL.items, nullable=True)}
 #: A page launch's refusal; for a launch in a terminal, which the page never runs, the
 #: `moxi launcher run` command to copy too.
 LAUNCHED = {**ACTED, "command": _text(nullable=True, mark="redact")}
+#: A preset save's answer: `refused`, with `rows` naming the rows that differ when the
+#: table changed on disk since the page read it; `changed`, whether the file changed;
+#: `preset`, the preset as the file now holds it, spelled as `/api/presets` spells it
+#: (null when refused); `problems`, the warnings it meets, or, when the check refused
+#: it, every problem it meets.
+PRESET_SAVED = {**ACTED, "rows": _texts(), "changed": Out("bool"),
+                "preset": Out("table", items=PRESET.items, nullable=True),
+                "problems": Out("list", items=PROBLEM)}
+#: A preset removal's answer: `refused`, with `rows` as a save's.
+PRESET_REMOVED = {**ACTED, "rows": _texts()}
 
 #: Whose launches a read is about: a seat's, else a project's, else a folder's. The first
 #: of the three that is given decides.
@@ -495,6 +538,10 @@ PAGE = lb.Page(
                        "brief_file": Field("string", required=False, max=PATH_MAX),
                        "plain": Field("bool", required=False)},
                  returns={**ACTED, "command": _text(nullable=True)}),
+        lb.Route("/api/preset", "act", _target("save_preset"), body=PRESET_SAVE,
+                 returns=PRESET_SAVED),
+        lb.Route("/api/preset-remove", "act", _target("remove_preset"), body=PRESET_REMOVE,
+                 returns=PRESET_REMOVED),
         lb.Route("/api/keep-warm", "act", _target("keep_warm"),
                  body={"request_id": Field("string", max=QUERY_MAX)}, returns=ACTED),
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
@@ -511,7 +558,9 @@ PAGE = lb.Page(
 
 __all__ = ["ACTED", "ACTIVITY", "CACHE", "CATALOG", "COVERABLE", "FIELD", "FORM", "FORM_MODE",
            "FORM_ROW", "HANDED", "LAST", "LAUNCH", "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX",
-           "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS", "PREVIEW",
+           "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS",
+           "PRESET_REMOVE", "PRESET_REMOVED", "PRESET_ROWS_MAX", "PRESET_SAVE",
+           "PRESET_SAVED", "PRESET_VALUES", "PREVIEW",
            "PROBLEM", "RECENT", "RECENTS", "RECENT_LAUNCH", "RECENT_REQUEST", "RECENT_SHOWS",
            "REFUSAL", "REQUEST", "RUN", "RUNNING", "RUNNING_LAUNCH", "RUNS", "RUN_EVENT",
            "RUN_LINE", "SESSIONS", "SESSION_STATE", "SLOT", "STANDING", "STATE", "TARGETS",

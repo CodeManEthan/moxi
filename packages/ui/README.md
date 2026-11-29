@@ -371,6 +371,10 @@ components. The browser fixtures need the `testing` extra and a browser:
 `pip install 'moxi-ui[testing]'`, then `playwright install chromium`. The plugin's
 docstring lists every fixture.
 
+A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
+places no module's component, so a test shell starts a module's page server only when a
+test opens something of that module; a test that reads Home opens `/m/ui/` itself.
+
 A test presses a control through `ui_press(locator)`. While reads that decide a page's
 layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with
 `data-reading="<n>"`, their count: each `api` read until its answer has been drawn, each

@@ -87,6 +87,17 @@ its project's agents that sets no identity, the seat's own name; else a project 
 that name. With no launch at all the answer has no `at` and no values, only the
 identities.
 
+**A preset from the page** is written by `/api/preset` and taken out by
+`/api/preset-remove`, through `presets.save` and `presets.remove`, each one locked edit of
+the presets file that keeps every other byte. A save sends the rows set and the rows
+cleared; a row it names in neither keeps what the file holds, an inline brief or
+instructions byte for byte, since the page is never sent that text. It sends the table
+as the page read it (`was`), and a table that differs on disk now is refused
+`preset-changed` with the rows that differ; with no `was` the preset is new, and a name
+its kind holds is refused `preset-exists`. A save the check refuses answers every
+problem the table meets and writes nothing; one it takes answers the warnings and the
+preset as the file now holds it, spelled as `/api/presets` spells it.
+
 **A launch from the page** goes in two steps. The request carries the whole form: each
 field showing a value in `values`, each shown empty in `leave_out`. Each value is read as
 typed, as the command line reads it: it becomes its row's option and goes through
@@ -96,7 +107,7 @@ layer as its source, and a leave-out of a row the layers leave at its shipped de
 dropped, since nothing is there to remove. What is left is typed, or left out, as on the
 command line with `--leave-out`. A row typed in a group of rows that exclude each other
 (the place rows, a text's two spellings) makes the group's other values typed too, so two
-of them are refused. Nothing here writes the presets file. `/api/preview` answers
+of them are refused. A launch writes nothing to the presets file. `/api/preview` answers
 `api.preview`'s composition and the rows left out beside every
 refusal `api.check` finds, and, for a launch not in a terminal, whether the command is on
 the PATH the launch job would start it with, which is this server's (a refusal
@@ -203,7 +214,7 @@ UNREADABLE = ("the launcher could not read this session's state ({}); the page s
               "has the details")
 #: The catalog rows whose text a preset's values never send: a brief or standing
 #: instructions written inline.
-WITHHELD = ("brief", "instructions")
+WITHHELD = presets.INLINE_TEXT
 #: The run event detail keys never sent: a notice's whole text, which the run's other
 #: events already describe; a pane's id, which a run is never sent with; and the path of a
 #: saved screen, which the detail's text can't mark as a path.
@@ -259,20 +270,10 @@ def spelled(value: object) -> str | None:
     return str(value)
 
 
-def _spelled_items(value: object) -> list[str] | None:
-    if not isinstance(value, (list, tuple)) or not value:
-        return None
-    return [str(item) for item in value]
-
-
 def _value_of(row: catalog.Row | None, value: object) -> tuple[str | None, list[str] | None]:
-    """`(value, items)` for one value of `row`: a list row's items, any other's spelling.
-    A switch with an optional value that is off spells nothing."""
-    if isinstance(value, (list, tuple)):
-        return None, _spelled_items(value)
-    if row is not None and row.optional_value and value is False:
-        return None, None
-    return spelled(value), None
+    """`(value, items)` for one value of `row`: a list row's items, any other's spelling
+    (`presets.spelling`). A switch with an optional value that is off spells nothing."""
+    return presets.spelling(row, value)
 
 
 # -- /api/catalog ---------------------------------------------------------------------------
@@ -386,6 +387,80 @@ def read_presets(call: Any) -> dict[str, Any]:
                        problems=[p.as_json() for p in problems])
         except Exception as exc:
             return _failed(exc, "reading the presets failed", presets=[], problems=[])
+
+
+# -- /api/preset and /api/preset-remove ---------------------------------------------------
+
+
+def _was(body: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The table the page read, from a save's or a removal's `body`: `was`, with each row
+    `was_rows` names that `was` doesn't carry as `presets.UNSPELLED`; None with no
+    `was`."""
+    if "was" not in body:
+        return None
+    was: dict[str, Any] = dict(body.get("was") or {})
+    for name in body.get("was_rows") or ():
+        was.setdefault(name, presets.UNSPELLED)
+    return was
+
+
+def _saved(**answer: Any) -> dict[str, Any]:
+    return {"refused": None, "rows": [], "changed": False, "preset": None, "problems": [],
+            **answer}
+
+
+def saved_preset(body: Mapping[str, Any]) -> dict[str, Any]:
+    """`/api/preset`'s answer for the page's `body`: the preset saved (`presets.save`),
+    new when `body` has no `was`, or the refusal, with the rows that differ for
+    `preset-changed` and every problem for a refusal of the check."""
+    was = _was(body)
+    try:
+        saved = presets.save(str(body["kind"]), str(body["name"]),
+                             body.get("values") or {}, body.get("cleared") or [], was,
+                             create=was is None, old_name=body.get("old_name") or None,
+                             start_from=body.get("start_from") or None,
+                             available=_available())
+    except presets.Unsaved as exc:
+        return _saved(refused=_refusal(exc), problems=[p.as_json() for p in exc.problems])
+    except presets.PresetChanged as exc:
+        return _saved(refused=_refusal(exc), rows=list(exc.rows))
+    except REFUSALS as exc:
+        return _saved(refused=_refusal(exc))
+    return _saved(changed=saved.changed, preset=_preset(saved.preset),
+                  problems=[p.as_json() for p in saved.warnings])
+
+
+def save_preset(call: Any) -> dict[str, Any]:
+    """`POST /api/preset`: one seat or project preset written to the presets file."""
+    with call.busy("preset"):
+        try:
+            return saved_preset(call.body)
+        except Exception as exc:
+            return _saved(refused=_unexpected(exc, "a preset save from the page failed"))
+
+
+def removed_preset(body: Mapping[str, Any]) -> dict[str, Any]:
+    """`/api/preset-remove`'s answer for the page's `body`: the preset taken out
+    (`presets.remove`), or the refusal, with the rows that differ for
+    `preset-changed`."""
+    try:
+        presets.remove(str(body["kind"]), str(body["name"]), was=_was(body))
+    except presets.PresetChanged as exc:
+        return {"refused": _refusal(exc), "rows": list(exc.rows)}
+    except REFUSALS as exc:
+        return {"refused": _refusal(exc), "rows": []}
+    return {"refused": None, "rows": []}
+
+
+def remove_preset(call: Any) -> dict[str, Any]:
+    """`POST /api/preset-remove`: one seat or project preset taken out of the presets
+    file."""
+    with call.busy("preset"):
+        try:
+            return removed_preset(call.body)
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "a preset removal from the page failed"),
+                    "rows": []}
 
 
 # -- /api/form ------------------------------------------------------------------------------
@@ -2353,7 +2428,8 @@ __all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "
            "WITHHELD", "alive", "body_of", "canonical", "danger", "events", "field", "fields", "form", "form_rows",
            "gather_launches", "gather_running", "gather_sessions", "handed_rows", "head", "last", "launch", "launch_request", "launch_row",
            "launched", "launches", "launches_of", "live", "live_states", "made_again", "modes", "name_now", "on_path", "page_key",
-           "places", "preview", "previewed", "read_catalog", "read_form", "read_last", "read_launches",
+           "places", "preview", "previewed", "read_catalog", "remove_preset", "removed_preset",
+           "save_preset", "saved_preset", "read_form", "read_last", "read_launches",
            "read_name", "read_places", "read_presets", "read_recent", "read_recents", "read_running", "read_runs", "read_sessions", "read_state",
            "read_targets", "recent", "recents", "refusal", "request_of", "resumable", "resume", "resumed", "run_entry", "running_entry",
            "TRY_AGAIN", "keep_warm", "press",

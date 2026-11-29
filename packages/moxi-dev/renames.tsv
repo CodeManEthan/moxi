@@ -7607,6 +7607,22 @@ turns	packages/turns/tests/test_opencode_plugin.py	plugin_dir.mkdir(exist_ok=Tru
 turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash",)} and REMOVAL.who == "any"	keep	any	any
 usage	packages/usage/tests/test_mark.py	assert set(doc["readers"]["main"]) == {"crossing"}	keep	set	set
 turns	packages/turns/src/moxi_turns/codex_window.py	self._stop.set()	keep	set	set
+usage	packages/usage/src/moxi_usage/connector/__init__.py	__all__ = ["ANNOTATIONS", "DESCRIPTION", "INPUT", "INTERFACE", "MODULE", "NAME",	keep	NAME	NAME
+usage	packages/usage/src/moxi_usage/connector/answer.py	"folder": {"type": ["string", "null"]},	keep	folder	folder
+usage	packages/usage/src/moxi_usage/connector/answer.py	"required": ["harness", "session", "name", "folder", "cost_usd", "complete",	keep	folder	folder
+usage	packages/usage/src/moxi_usage/connector/answer.py	"folder": work_dir or None,	keep	folder	folder
+usage	packages/usage/src/moxi_usage/connector/answer.py	label = row["name"] or row["folder"]	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	"name": "Fix the login flow", "folder": "app", "cost_usd": 9.12,	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	"name": None, "folder": "api", "cost_usd": 4.80, "complete": True,	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	"name": "Notes in draft.md", "folder": "site", "cost_usd": 3.05,	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	REDACTED_FIELDS = {"name", "folder"}	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	self.release.set()	keep	set	set
+usage	packages/usage/tests/test_connector.py	self.entered.set()	keep	set	set
+usage	packages/usage/tests/test_connector.py	fake_run.release.set()	keep	set	set
+usage	packages/usage/tests/test_connector.py	assert row["folder"] == "acme-secret"	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/cli.py	declare.add_argument("name", metavar="NAME",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/declare_guard.py	__all__ = ["CALLS", "DEADLINE_MS", "FLAG", "GUARD_ID", "MATCH", "NAME", "REFUSAL",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/store.py	`actor` is who declared (a comms name, else the OS user), `actor_request_id` the	keep	actor	actor
 comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": after})	keep	_client	_client
 comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": shim.session_id})	keep	_client	_client
 comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P})	keep	_client	_client
@@ -7648,6 +7664,196 @@ sessions	packages/sessions/tests/test_names.py	waiting.set()	keep	set	set
 sessions	packages/sessions/tests/test_page_list.py	assert read("/api/folders", "find=" + quote("the tests"))["folders"] == [	keep	folders	folders
 sessions	packages/sessions/tests/test_page_list.py	{"folder": "/work/proj-a", "count": 1, "changed": rows(by_name)[sid(1)]["changed"]}]	keep	changed	changed
 sessions	packages/sessions/tests/test_page_list.py	{"folder": "/work/proj-a", "count": 1, "changed": rows(by_name)[sid(1)]["changed"]}]	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/claude.py	# | a tool result an error, opening           | the tool_result, and a hook `refused`    |	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/page.py	#:   plugin's label; null where it wrote none), `outcome` (`added` or `refused`), `text`	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/shape.py	REFUSED = "refused"	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/shape.py	the text. `outcome` is `added` or `refused`. `text` is what the hook added, or the	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/view.py	did = "Hook refused" if row.get("outcome") == "refused" else "Hook added"	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	"hook", "Stop", "Stop", "refused", "answer the message before you stop")	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	"hook", "PermissionRequest", None, "refused", "")	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	is_error=True)	keep	is_error	is_error
+sessions	packages/sessions/tests/test_claude_shape.py	"PreToolUse", "PreToolUse:Bash", "refused", "Refused before it ran.")	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	("PreToolUse", "PreToolUse:Bash", "refused", None),	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	("Stop", "Stop", "refused", None)]	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	assert any(r["kind"] == "tool_result" and r["is_error"] for r in rows)	keep	any	any
+sessions	packages/sessions/src/moxi_sessions/catalog.py	if not any(mark in line for mark in _START_BYTES):	keep	any	any
+sessions	packages/sessions/src/moxi_sessions/catalog.py	if not any(mark in line for mark in marks):	keep	any	any
+sessions	packages/sessions/src/moxi_sessions/lists.py	the other filters, as `fold_projects` does. It reads every head, as `folder` does. A	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/lists.py	if by_work_dir is None and f.find is None and f.project is None:	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	`/api/folders` takes them all but `folder`. `project` is refused with the reason when	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/page.py	for `off`), and when projects can't answer (its `error` sentence). `folder`,	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/page.py	`find`, `project` and `/api/folders` read the head of every session not read yet, once for the	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	"ended": lb.Out("table", nullable=True,	keep	nullable	nullable
+sessions	packages/sessions/src/moxi_sessions/page.py	"start_hooks": lb.Out("list", items=START_HOOK, nullable=True),	keep	nullable	nullable
+sessions	packages/sessions/src/moxi_sessions/page.py	"project": lb.Field("string", required=False, max=ID_MAX),	keep	required	required
+sessions	packages/sessions/tests/test_page_list.py	"find", "project"}	keep	find	find
+sessions	packages/sessions/tests/test_page_list.py	assert set(found["/api/folders"]["query"]) == {"harness", "since", "until", "find",	keep	find	find
+sessions	packages/sessions/tests/test_page_list.py	assert set(found["/api/folders"]["query"]) == {"harness", "since", "until", "find",	keep	set	set
+sessions	packages/sessions/tests/test_page_list.py	("not yet", "refused")]	keep	refused	refused
+sessions	packages/sessions/tests/test_page_projects.py	listed = read("/api/folders", "project=moxi")["folders"]	keep	folders	folders
+sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f in listed] == ["/work/moxi", "/work/moxi/packages/ui"]	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	for one in value.get("closed", ()):	keep	closed	closed
+rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	"record", "name", "events"]	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/by_name.py	return {"round": name, "stage": stage if stage is not None else event.get("stage"),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/by_name.py	led: set[str] = set()	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/by_name.py	"round": part_.name, "project": part_.found.project, "leads": leads_it,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/by_name.py	found_events.sort(key=lambda one: (when(one["at"]), one["round"], one["n"] or 0))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/by_name.py	rounds.sort(key=lambda one: one["round"])	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/module.py	"round": {"script": "round.js", "title": "Round", "contract": 1, "place": "block",	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/module.py	"round": {"type": "string", "required": True,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "project": TEXT, "leads": BOOL, "stages": WORDS,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/page.py	"step": lb.Out("table", nullable=True, items={"step": _s("scrub"), "stage": _s(),	keep	nullable	nullable
+rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "stage": _s(), "step": _s(), "n": lb.Out("int", nullable=True),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "stage": _s(), "step": _s(), "n": lb.Out("int", nullable=True),	keep	nullable	nullable
+rounds	packages/rounds/src/moxi_rounds/page.py	"until": lb.Field("string", required=False, max=QUERY_MAX)}	keep	required	required
+rounds	packages/rounds/tests/test_browser_round.py	return ui_component_check(ui_page, "rounds", "round", attrs, keep=True,	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	check = ui_component_check(ui_page, "rounds", "round", {"round": BUSY, "stage": "B1"},	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	assert any(url.endswith("/m/rounds/api/rounds") for url in check.requests), check.requests	keep	any	any
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": BUSY})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": BUSY, "stage": "B1"})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": SHUT})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	gone = placed(ui_page, ui_component_check, {"round": "kestrel/nowhere"})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": page_kit.FRESH})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	timeout=30_000)	keep	timeout	timeout
+rounds	packages/rounds/tests/test_browser_round.py	ui_width_check(page, module="rounds", name="round", attrs={"round": BUSY, "stage": "B1"},	keep	round	round
+rounds	packages/rounds/tests/test_browser_answers.py	assert any(url.endswith("/m/rounds/api/rounds") for url in check.requests), check.requests	keep	any	any
+rounds	packages/rounds/tests/test_browser_answers.py	expect(asked_card).to_be_visible(timeout=30_000)	keep	timeout	timeout
+rounds	packages/rounds/tests/test_browser_answers.py	expect(mine).to_contain_text("Recorded by this page", timeout=30_000)	keep	timeout	timeout
+rounds	packages/rounds/tests/test_browser_answers.py	expect(mine.locator('[data-line="none"]')).to_have_text("No open questions.", timeout=30_000)	keep	timeout	timeout
+rounds	packages/rounds/tests/test_page_name.py	monkeypatch.setattr(ph, "_logged", set())	keep	set	set
+rounds	packages/rounds/tests/test_page_name.py	return next(one for one in value["rounds"] if one["round"] == name)	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert [one["round"] for one in value["rounds"]] == [BUSY]	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert all(one["round"] == BUSY for one in value["events"])	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert [(one["round"], one["stages"]) for one in small["rounds"]] == [(SMALL, ["B1"])]	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert {one["round"] for one in early["rounds"]} == {FRESH, "kestrel/older"}	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert [(one["round"], one["words"]) for one in early["events"]] == [	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert shelf["ended"]["how"] == "closed" and shelf["ended"]["at"]	keep	closed	closed
+rounds	packages/rounds/tests/test_page_name.py	assert {page.NAMED_ROUND.items[key].mark for key in ("round", "project")} == {None}	keep	round	round
+launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_ACTIONS = ("list", "show", "check", "set", "remove")	keep	set	set
+launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_ACTIONS = ("list", "show", "check", "set", "remove")	keep	show	show
+launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_WRITES = ("set", "remove")	keep	set	set
+launcher	packages/launcher/src/moxi_launcher/cli.py	if args.action == "set":	keep	set	set
+launcher	packages/launcher/src/moxi_launcher/cli.py	outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/cli.py	"file": str(presets.path()), "set": list(values), "unset": unset,	keep	set	set
+launcher	packages/launcher/src/moxi_launcher/cli.py	if not saved.changed:	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/cli.py	print(f"{where}: {'made' if saved.is_new else 'changed'}"	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/cli.py	presets = verbs.add_parser("presets", help="list, show, check, set or remove the presets",	keep	help	help
+launcher	packages/launcher/src/moxi_launcher/cli.py	help="for set and remove, the preset's name; then, for set, each "	keep	help	help
+launcher	packages/launcher/src/moxi_launcher/cli.py	help="with set, remove the row ROW from the preset; give it once "	keep	help	help
+launcher	packages/launcher/src/moxi_launcher/cli.py	"""Refuse (exit 2) a `presets` action given words it doesn't take. For `set` and	keep	set	set
+launcher	packages/launcher/src/moxi_launcher/cli.py	if args.name is not None and action != "show":	keep	show	show
+launcher	packages/launcher/src/moxi_launcher/cli.py	if action == "show" and args.name is None:	keep	show	show
+launcher	packages/launcher/src/moxi_launcher/cli.py	seen: set[str] = set()	keep	set	set
+launcher	packages/launcher/src/moxi_launcher/page.py	PRESET_VALUES = {**VALUES, "home": Field("string", required=False, max=PATH_MAX)}	keep	required	required
+launcher	packages/launcher/src/moxi_launcher/page.py	_ROW_NAMES = Field("list", required=False, max=PRESET_ROWS_MAX,	keep	required	required
+launcher	packages/launcher/src/moxi_launcher/page.py	"values": Field("table", required=False, items=PRESET_VALUES),	keep	required	required
+launcher	packages/launcher/src/moxi_launcher/page.py	"was": Field("table", required=False, items=PRESET_VALUES),	keep	required	required
+launcher	packages/launcher/src/moxi_launcher/page.py	"old_name": Field("string", required=False, max=QUERY_MAX),	keep	required	required
+launcher	packages/launcher/src/moxi_launcher/page.py	"start_from": Field("string", required=False, max=QUERY_MAX),	keep	required	required
+launcher	packages/launcher/src/moxi_launcher/page.py	#: A preset save's answer: `refused`, with `rows` naming the rows that differ when the	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/page.py	#: table changed on disk since the page read it; `changed`, whether the file changed;	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/page.py	PRESET_SAVED = {**ACTED, "rows": _texts(), "changed": Out("bool"),	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/page.py	"preset": Out("table", items=PRESET.items, nullable=True),	keep	nullable	nullable
+launcher	packages/launcher/src/moxi_launcher/page.py	#: A preset removal's answer: `refused`, with `rows` as a save's.	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/page.py	"NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {"refused": None, "rows": [], "changed": False, "preset": None, "problems": [],	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {"refused": None, "rows": [], "changed": False, "preset": None, "problems": [],	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return _saved(changed=saved.changed, preset=_preset(saved.preset),	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {"refused": _refusal(exc), "rows": list(exc.rows)}	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {"refused": _refusal(exc), "rows": []}	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {"refused": None, "rows": []}	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {"refused": _unexpected(exc, "a preset removal from the page failed"),	keep	refused	refused
+launcher	packages/launcher/src/moxi_launcher/presets.py	if any(p.level == ERROR for p in problems):	keep	any	any
+launcher	packages/launcher/src/moxi_launcher/presets.py	if any(problem.level == ERROR for problem in problems):	keep	any	any
+launcher	packages/launcher/src/moxi_launcher/presets.py	last = max((i for i, (key, _) in enumerate(body) if key is not None), default=-1)	keep	default	default
+launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "seat", "planner", "model=opus", "add_dir=[\"/a\"]", "--unset",	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	{"action": "set", "kind": "seat", "name": "planner",	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "project", "web", "--unset", "a", "--unset", "b"],	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "seat", "x", "extra_flags=[\"--verbose=a=b\"]"],	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	["presets", "show", "planner", "extra"],	keep	show	show
+launcher	packages/launcher/tests/test_cli.py	["presets", "set"],	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	["presets", "set", "seat"],	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	["presets", "set", "bench", "planner", "model=x"],	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	["presets", "set", "seat", "planner", "model"],	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	["presets", "set", "seat", "planner", "=x"],	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	["presets", "set", "seat", "planner", "model=a", "model=b"],	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	["presets", "set", "seat", "planner", "--project", "moxi"],	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	code, out, err = run(["presets", "set", "seat", "planner", "effort=high",	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	code, out, _ = run(["presets", "set", "project", "web", "harness=codex", "cwd=/work/web",	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	assert shown["set"] == ["harness", "cwd", "search"] and shown["unset"] == []	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	code, out, _ = run(["presets", "set", "project", "web", "search=true"], capsys)	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	code, out, err = run(["presets", "set", "seat", "coder", "identity=coder"], capsys)	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "seat", "planner", "effort=lots"], codes.USAGE, "bad-value"),	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "seat", "planner", "scratch=maybe"], codes.USAGE, "bad-value"),	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "seat", "planner", "model="], codes.USAGE, "bad-value"),	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "seat", "planner", "model=x", "--unset", "model"], codes.USAGE,	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	(["presets", "set", "seat", "planner", "project=moxi"], codes.USAGE, "two-places"),	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	for argv in (["presets", "set", "seat", "a", "model=x"], ["presets", "remove", "seat", "a"]):	keep	set	set
+launcher	packages/launcher/tests/test_page_preset.py	monkeypatch.setattr(pagehandlers, "_logged", set())	keep	set	set
+launcher	packages/launcher/tests/test_page_preset.py	where.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"] is None and said["changed"] is True and said["rows"] == []	keep	changed	changed
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"] is None and said["changed"] is True and said["rows"] == []	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert status == 200 and said["refused"] is None	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"] is None and said["changed"] is True	keep	changed	changed
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"] is None and said["changed"] is True	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "preset-exists" and said["preset"] is None	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"] is None	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"] is None and said["preset"]["name"] == "architect"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert set(presets.read().seats) == {"architect"}	keep	set	set
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "bad-value" and said["refused"]["row"] == "effort"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["problem"].startswith("seat.planner: ")	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["changed"] is False and said["preset"] is None	keep	changed	changed
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "preset-changed" and said["rows"] == ["model"]	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert "reopen" in said["refused"]["hint"]	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"] is None and "bogus" not in text()	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "bad-config"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "busy"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert status == 200 and said["refused"]["code"] == "busy"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "error" and "RuntimeError" in said["refused"]["problem"]	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert (status, said) == (200, {"refused": None, "rows": []})	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert status == 200 and said["refused"]["code"] == "no-preset"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "preset-changed" and said["rows"] == ["search"]	keep	refused	refused
+launcher	packages/launcher/tests/test_preset_write.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+launcher	packages/launcher/tests/test_preset_write.py	assert saved.changed and dict(saved.preset.values) == {"harness": "claude",	keep	changed	changed
+launcher	packages/launcher/tests/test_preset_write.py	assert saved.changed	keep	changed	changed
+launcher	packages/launcher/tests/test_preset_write.py	assert not saved.changed and wrote == []	keep	changed	changed
+launcher	packages/launcher/tests/test_preset_write.py	assert save("project", "moxi", {"search": "false"}, was=moxi_read).changed	keep	changed	changed
+launcher	packages/launcher/tests/test_preset_write.py	assert save("seat", "planner", {"effort": "low"}, was=PLANNER_READ).changed	keep	changed	changed
+launcher	packages/launcher/tests/test_preset_write.py	assert saved.changed and saved.preset.name == "architect"	keep	changed	changed
+launcher	packages/launcher/tests/test_preset_write.py	assert set(presets.read().seats) == {"a", "b"}	keep	set	set
+launcher	packages/launcher/tests/test_preset_write.py	assert set(found.seats) == {"coder", "reviewer"} and set(found.projects) == {"moxi"}	keep	set	set
+launcher	packages/launcher/tests/test_preset_write.py	assert set(presets.read().seats) == {"planner", "coder"}	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	_, _, err = run(["presets", "set", "seat", "planner", "model=x", "--unset", "model"],	keep	set	set
+launcher	packages/launcher/tests/test_cli.py	_, _, err = run(["presets", "set", "seat", "planner", "model="], capsys)	keep	set	set
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "bad-value"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["problem"] == "model is both set and cleared"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["hint"] == "clear model to leave it to the layers under the preset"	keep	refused	refused
+launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "dotted-preset"	keep	refused	refused
+launcher	packages/launcher/tests/test_preset_write.py	assert set(presets.read().seats) == {"reviewer"}	keep	set	set
+moxi	packages/moxi/tests/test_times.py	monkeypatch.setattr(times, "_loaded", [None, False])	keep	_loaded	_loaded
+moxi	packages/moxi/tests/test_times.py	assert {c["form"] for c in cases} == set(FORMS)	keep	set	set
+moxi	packages/moxi/tests/test_times.py	assert {c["clock"] for c in cases} == set(times.CLOCKS)	keep	set	set
+moxi	packages/moxi/tests/test_times.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+moxi	packages/moxi/tests/test_times.py	return set(out.stdout.split())	keep	set	set
+moxi	packages/moxi/tests/test_times.py	read(case["text"], now=case.get("now"))	keep	now	now
+moxi	packages/moxi/tests/test_times.py	assert read(case["text"], now=case.get("now")) == times._epoch(case["at"])	keep	now	now
+moxi	packages/moxi/tests/test_times.py	assert read(case["text"], now=case.get("now")) == case["day"]	keep	now	now
+moxi	packages/moxi/tests/test_times_config.py	monkeypatch.setattr(times, "_loaded", [None, False])	keep	_loaded	_loaded
+moxi	packages/moxi/tests/test_times_config.py	assert cli.main(["config", "set", "moxi", "time.zone", "America/Chicago"]) == 0	keep	set	set
+moxi	packages/moxi/tests/test_times_config.py	assert cli.main(["config", "set", "moxi", "time.clock", "12-hour"]) == 0	keep	set	set
+moxi	packages/moxi/tests/test_times_config.py	assert cli.main(["config", "set", "moxi", "time.zone", "Asia/Kolkata"]) == 0	keep	set	set
+moxi	packages/moxi/tests/test_times_config.py	assert cli.main(["config", "set", "moxi", "time.zone", "Mars/Base"]) != 0	keep	set	set
+moxi	packages/moxi/tests/test_times_config.py	assert cli.main(["config", "set", "moxi", "time.clock", "13-hour"]) != 0	keep	set	set
+moxi	packages/moxi/tests/test_times_config.py	_file().parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+moxi	packages/moxi/tests/test_times_machine.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+moxi	packages/moxi/tests/test_times_machine.py	self.opened = 0	keep	opened	opened
+moxi	packages/moxi/tests/test_times_machine.py	self.opened += 1	keep	opened	opened
+moxi	packages/moxi/tests/test_times_machine.py	assert registry.opened == 1  # the key stays open	keep	opened	opened
+moxi	packages/moxi/tests/test_times_machine.py	for name in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "XDG_RUNTIME_DIR",	keep	HOME	HOME
+moxi	packages/moxi/tools/cldr.py	parser.add_argument("tag", help="a cldr-json release tag, such as 49.0.0")	keep	help	help
+moxi	packages/moxi/tools/cldr.py	parser.add_argument("--from", dest="from_dir", type=Path,	keep	type	type
+moxi	packages/moxi/tools/cldr.py	help="read the three JSON files and backward from this folder")	keep	help	help
+launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale
 launcher	packages/launcher/tests/test_browser_home_launches.py	return lambda data: any(row["request_id"] == request_id for row in data["sessions"])	keep	any	any
 launcher	packages/launcher/tests/test_browser_home_launches.py	assert any(url.endswith("/m/launcher/api/launches") for url in check.requests), check.requests	keep	any	any

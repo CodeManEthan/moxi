@@ -65,6 +65,9 @@ OPTIONAL = {
               "one), each stamped where memory reads it. A recall's slot fork is left "
               "to memory to end: park, crash discovery and restore leave it out. "
               "Without it those rows aren't offered.",
+    "fleet": "The fleet lead: the lead_fleet row stamps the variable that makes a launch "
+             "the fleet lead, whose start text gives its role, its task paths and the "
+             "Moxi modules installed. A fork drops it. Without it the row isn't offered.",
 }
 GATED = {}
 #: Each Moxi variable the launcher reads outside moxi.paths and moxi.config, and why: the

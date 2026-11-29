@@ -33,6 +33,51 @@
   every end. A caller that passes them needs `moxi>=0.1.12`.
 - The ending of a set of processes is one piece of code, shared by the watchdog of
   `spawn(..., lifeline="watch")` and `run`'s `end_leftovers`.
+- Two core settings say how Moxi shows a time: `time.zone` (an IANA name, or `machine`)
+  and `time.clock` (`12-hour`, `24-hour` or `machine`), both `machine` by default and
+  shown first in Settings > core. `machine` is read from the machine's own settings, not
+  the process's environment: on Linux `/etc/localtime` and the locale files, on macOS
+  `/etc/localtime` and the global preferences, on Windows the registry, with CLDR's
+  Windows zone map and hour-cycle regions kept in the core (`moxi._cldr`, written by
+  `tools/cldr.py` from a CLDR release and a tz release). The map gives IANA's own name
+  for each Windows zone (`Asia/Kolkata`, not CLDR's `Asia/Calcutta`), so it loads on a
+  system whose tz database leaves out the old names' links, and keeps the zone's other
+  names to try where that name doesn't load. The core depends on `tzdata` on Windows
+  only.
+- New `moxi.times`, the formatter every time Moxi shows a person goes through: `clock`,
+  `near`, `moment`, `day` and `date`, with `show_seconds` and `say_today`, built from one
+  set of fields in the zone with English month and weekday names and ISO dates in both
+  clocks; `time_of_day` and `parse_time_of_day` for a schedule's time of day; `read()`
+  for the zone and clock in use and where each came from; `zone()` for cutting days. The
+  zone and clock are resolved at each call, so a long-running process follows a change.
+  `tests/time_cases.json` holds the cases it is tested against.
+- `moxi.times.duration(length_s)` or `duration(start=, end=)` shows a length of time the
+  same in every zone and clock, each length cut down to the unit shown: `0m` for zero or
+  less, `<1m`, `14m`, `3h 05m` (minutes kept below ten hours), `13h`, `2d 4h` (hours
+  kept below ten days), `12d`.
+- `moxi.times.read_local` and `read_day` read back what the formatter prints, in either
+  clock, so a time a command shows pastes back into one that takes a time: a `moment`,
+  `near` or `clock` text, ISO 8601 (a zone-less one in the zone) and epoch seconds; a
+  day as `2026-11-08`, `Nov 5` or `today`. A text with no year reads in the year that
+  puts it nearest now across the year's end; a weekday with no date is refused.
+- `moxi config set moxi time.zone` refuses a zone the zone database doesn't know and
+  leaves the file as it was: the core has a `CONFIG_CHECK` of its own,
+  `moxi.times.check_config`, which `moxi config moxi check` runs too (both take a
+  module's check from `moxi.config._check_target`). A file edited by hand to a bad zone
+  still reads: times fall back to the machine's zone and the doctor's new `time` row
+  fails, naming the key, the value and the fix. A bad key elsewhere in the file leaves
+  the time settings in use. The row says which zone and clock times
+  are shown in and where each came from, and warns on a fixed-offset fallback, an
+  ignored `TZ`, or a macOS clock forced against its locale.
+- The core's own shown times follow the time settings: `moxi doctor`'s unit "since",
+  a timer's last run and a held record's time, `moxi config <module>`'s "last set at",
+  and the settle text's schedule times (`time_of_day`), which add "machine time" when
+  times are shown in another zone (`moxi.times.in_machine_zone`). The README gains a
+  "Times" section.
+- A `TZ` in the `moxi` console script's own environment sets that run's zone
+  (`moxi.times.use_run_zone`): `TZ=UTC moxi ...` prints its times in UTC. A value the
+  zone database can't load is ignored. No other process reads `TZ` for shown times.
+- The catalogue lists fleet, the fleet lead, marked `unreleased`. Its version is 8.
 
 ## 0.1.11 (unreleased)
 

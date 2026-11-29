@@ -162,6 +162,16 @@ Developer Mode on. `can_symlink()` tries a real one once per process and keeps t
 answer; a test that needs one asks for the `needs_symlinks` fixture, or calls
 `need_symlinks()` at the point it needs one, and is skipped where the account may not.
 
+Shown times. `time_settings(zone, clock)` sets the core's `time.zone` and `time.clock`
+in the test's own Moxi home, so a test checks a shown time under settings of its choice.
+It also has the C library read the machine's zone again, since the fence took away a `TZ`
+the run may have started with. `far_zone()` names a zone far from this process's own
+(Asia/Kolkata, or America/St_Johns on a machine near Kolkata's offset) and `far_clock()`
+the clock opposite the machine's, so a time formatted outside `moxi.times` reads wrong
+on any machine. `assert_no_raw_times(text, clock)` refuses an ISO stamp, a time with `Z`
+or ` UTC`, and under `12-hour` a 24-hour time (an hour from 13 or with a leading zero
+and no AM or PM), under `24-hour` any AM or PM.
+
 The fsync seam: `os.fsync` (and `os.fdatasync`) is a no-op in every test that is not
 marked `honest_fsync`; the no-op still refuses a closed descriptor. Code must call
 `os.fsync(...)` through the module for the seam to reach it.
@@ -2316,6 +2326,70 @@ def _statements(script: str) -> Iterator[str]:
         yield pending
 
 
+# --- shown times ------------------------------------------------------------------------
+
+#: A zone far from most machines' own, and the one used on a machine near it.
+FAR_ZONES = ("Asia/Kolkata", "America/St_Johns")
+_ISO_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+_UTC_TIME = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z\b|\s?UTC\b)")
+_CLOCK_TIME = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?::\d{2})?(?![\d:])(\s*[AaPp][Mm]\b)?")
+
+
+def time_settings(zone: str, clock: str) -> None:
+    """Set the core's `time.zone` to `zone` and `time.clock` to `clock` in the test's
+    Moxi home (module doc)."""
+    import time
+
+    from moxi import config
+
+    os.environ.pop("TZ", None)
+    if hasattr(time, "tzset"):
+        time.tzset()
+    config.set_value("moxi", "time.zone", zone, by="test")
+    config.set_value("moxi", "time.clock", clock, by="test")
+
+
+def far_zone() -> str:
+    """A zone whose offset now is at least three hours from this process's own."""
+    import time
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    if hasattr(time, "tzset"):
+        os.environ.pop("TZ", None)
+        time.tzset()
+    now = time.time()
+    own = time.localtime(now).tm_gmtoff
+    for name in FAR_ZONES:
+        offset = datetime.fromtimestamp(now, ZoneInfo(name)).utcoffset().total_seconds()
+        if abs(offset - own) >= 3 * 3600:
+            return name
+    return FAR_ZONES[-1]
+
+
+def far_clock() -> str:
+    """The clock opposite the machine's own (`moxi.times`'s reader of it)."""
+    from moxi import _machine
+
+    return "24-hour" if _machine.readers()[1].read().value == "12-hour" else "12-hour"
+
+
+def assert_no_raw_times(text: str, clock: str) -> None:
+    """Refuse a time in `text` that `moxi.times` didn't format under `clock` (module
+    doc)."""
+    found = _ISO_STAMP.search(text) or _UTC_TIME.search(text)
+    if found is not None:
+        raise AssertionError(f"a raw time {found.group(0)!r} in {text!r}")
+    for found in _CLOCK_TIME.finditer(text):
+        hour, half = found.group(1), found.group(3)
+        if clock == "24-hour" and half:
+            raise AssertionError(f"a 12-hour time {found.group(0)!r} under 24-hour in "
+                                 f"{text!r}")
+        if clock == "12-hour" and not half and (int(hour) >= 13 or hour.startswith("0")):
+            raise AssertionError(f"a 24-hour time {found.group(0)!r} under 12-hour in "
+                                 f"{text!r}")
+
+
 __all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV",
            "GATE_CHAIN_S", "GATE_RESAMPLE_S", "GATE_SAMPLE_S", "GAUGES", "Fence",
            "FenceError", "Gauge", "GaugeReading", "HARNESS_HOMES", "IDLE_ENV", "Idle",
@@ -2324,7 +2398,9 @@ __all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV",
            "PROC_WAIT_S", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
            "SHUTDOWN_POLL", "STACKS_AT_ENV", "STACKS_ENV", "Seam", "Selection", "TIERS", "TIERS_ENV",
            "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV", "TIMED_SLACK_ENV",
-           "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "arm_stacks", "console_script", "fence",
+           "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "FAR_ZONES", "arm_stacks",
+           "assert_no_raw_times", "console_script", "far_clock", "far_zone", "fence",
            "findings_of", "idle", "param_id", "selection", "served", "short_dir",
            "stat_counts", "terminal_record", "timed_reading", "timed_slack",
-           "touches_match", "uv_env", "wait_for", "watch_parent", "write_sqlite"]
+           "time_settings", "touches_match", "uv_env", "wait_for", "watch_parent",
+           "write_sqlite"]

@@ -211,7 +211,7 @@ def test_slots_that_cant_be_read_are_said_under_the_box_and_no_slots_are_not(fak
     expect(go).to_have_text("Copy command")
     expect(line).to_have_text(unread)
     assert line.evaluate("line => line.className") == "dim"
-    assert open_run(piece).locator(".row").evaluate_all(
+    assert open_run(piece).locator(".row[data-run]").evaluate_all(
         "rows => rows.map((row) => row.dataset.run)") == ["Your terminal", "Headless"]
     # Read again once they can be, the line goes and the button names a slot.
     fake.script(placed=2, slots=kit.free(2))
@@ -245,7 +245,7 @@ def test_the_menu_lists_each_slot_with_its_state_and_only_a_choosable_one_can_be
     more = piece.get_by_role("button", name="Where it runs")
     menu = open_run(piece)
     expect(more).to_have_attribute("aria-expanded", "true")
-    rows = menu.locator(".row")
+    rows = menu.locator(".row[data-run]")
     assert rows.evaluate_all("rows => rows.map((row) => row.dataset.run)") == [
         "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5", "Slot 6", "Your terminal", "Headless"]
 
@@ -264,13 +264,14 @@ def test_the_menu_lists_each_slot_with_its_state_and_only_a_choosable_one_can_be
         assert menu.locator(f'[data-run="{lead}"]').evaluate("row => row.localName") == "div"
     for lead in ("Slot 2", "Slot 3", "Slot 6", "Your terminal", "Headless"):
         expect(menu.locator(f'button[data-run="{lead}"]')).to_be_enabled()
-    # The tick is on the default, and a hairline parts the slots from the rest.
+    # The tick is on the default, and a hairline parts the slots from the rest; the other
+    # parts the places from Preview.
     current = menu.locator('.row[data-current="true"]')
     expect(current).to_have_count(1)
     expect(current).to_have_attribute("data-run", "Slot 2")
     expect(current).to_contain_text("✓")
-    expect(menu.locator("hr")).to_have_count(1)
-    line = menu.locator("hr").bounding_box()["y"]
+    expect(menu.locator("hr")).to_have_count(2)
+    line = menu.locator("hr").first.bounding_box()["y"]
     assert (menu.locator('[data-run="Slot 6"]').bounding_box()["y"] < line
             < menu.locator('[data-run="Your terminal"]').bounding_box()["y"])
     # A new slot is not offered while a slot is free: a launch that names none takes it.
@@ -286,7 +287,7 @@ def test_a_new_slot_is_offered_and_ticked_when_no_slot_is_free(fake, ui_page):
     menu = open_run(piece)
     new = menu.locator('button[data-run="A new slot"]')
     expect(new).to_have_attribute("data-current", "true")
-    assert menu.locator(".row").evaluate_all("rows => rows.map((row) => row.dataset.run)") == [
+    assert menu.locator(".row[data-run]").evaluate_all("rows => rows.map((row) => row.dataset.run)") == [
         "Slot 1", "A new slot", "Your terminal", "Headless"]
 
 

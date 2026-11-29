@@ -2,6 +2,55 @@
 
 ## 0.2.10 (unreleased)
 
+- Every Codex run on the machine is guarded, one typed by hand and `codex exec`
+  included: `moxi install turns` writes a `PreToolUse` hook running
+  `moxi-turns-ping --guards-only --harness codex` into your Codex config folder
+  (`CODEX_HOME`, else `~/.codex`), in `hooks.json` or in `config.toml`'s `[hooks]` table,
+  whichever already holds your hooks, after your own groups, and writes its trust entry
+  into your `config.toml`. Its matcher names the Codex patterns of every available
+  guard, on or off, so each shell command and subagent spawn, and each tool a guard of
+  your own names, starts one short judge process: about 0.2 s on Linux, more on Windows.
+  A guard you turn on reaches a running session at its next such call. Your own hooks
+  keep their trust through install, rewrite and removal. `moxi uninstall turns` takes
+  the hook and its trust out (`codex_user`, `harness_setup`).
+- A call in a session under turns' Codex host is judged once: the host answers for its
+  thread and the tools its launch's matcher names, and the user-level hook judges the
+  rest (`codex_hooks.HOST_ENV`, `CodexHarness.answers_for`).
+- The doctor's "Codex hook" row asks Codex (`hooks/list` on a short-lived app-server,
+  10 s in all) whether it trusts turns' hook, on every run. When Codex can't be asked
+  it reads the files by Codex's rule and warns, never passes; on Windows it can't ask
+  yet, since it reaches the app-server by a Unix socket. It fails when the ping the
+  hook names isn't there. `moxi install turns` turns turns' own hook back on when
+  Codex lists it as disabled, and no other.
+- Every OpenCode run on the machine is guarded, one typed by hand included:
+  `moxi install turns` places turns' OpenCode plugin and its settings file in your
+  OpenCode plugin folder (`opencode/plugins` under `XDG_CONFIG_HOME`, else `~/.config`),
+  and the OpenCode host's server loads it from there. OpenCode's hook has no tool filter,
+  so every tool call starts one short judge process: about 0.2 s on Linux, more on
+  Windows. A run started with `--pure` loads no plugin and is unguarded.
+  `moxi uninstall turns` takes the two files out and leaves OpenCode's own files
+  (`opencode_plugin.place`, `opencode_plugin.remove`).
+- The doctor's "OpenCode plugin" row names a plugin that is missing, or whose settings
+  name a ping that isn't there. A guard on reads as running "opencode in the plugin"
+  while the plugin is in place and OpenCode is installed.
+- `moxi install turns` places the Codex hook only where Codex is installed (`codex` on
+  PATH, or the program `codex.program` names), and the OpenCode plugin only where
+  OpenCode is (`opencode` on PATH, else in OpenCode's installer folder), as it already
+  skipped Claude Code's step without `claude`. A skipped step says so in one line,
+  writes nothing and makes no folder; run `moxi install turns` again once that harness
+  is installed. The doctor's "Codex hook" and "OpenCode plugin" rows read `off`, "not
+  installed", for a harness that isn't here, with no warning, also when turns' hook or
+  plugin is left from before; so does "Codex hook command", and each guard on says, in
+  the same words, that it runs nowhere on that harness, which the `guards` row no
+  longer lists. `moxi uninstall turns` removes both either way
+  (`codex_user.installed`, `opencode_plugin.installed`).
+- Without `claude` on PATH, where setup skips Claude Code's step, the doctor's Claude
+  plugin, placed copy and `endpoint.json` rows read `off`, "not installed", with no fix,
+  also when a copy is left from before; they no longer read the package's plugins `ok`
+  or warn on `endpoint.json` with a fix that would skip. Each guard on says it runs
+  nowhere on Claude Code, and the `guards` row no longer says it runs there
+  (`claude_setup.installed`).
+
 - `moxi install turns` suggests the removal guard on: it asks it `[Y/n]`, so an empty
   answer turns it on (`QUESTIONS_YES`). The no-nested-agents guard and question mode are
   still asked `[y/N]`. The removal question says it covers Claude Code, Codex and
@@ -95,6 +144,19 @@
 
 ## 0.2.9 (unreleased)
 
+- `start.order`'s default gains `fleet` last: `["launcher", "comms", "notes", "memory",
+  "fleet"]`. fleet's start row answers only a fleet lead's session, and an entry with
+  nothing to say takes no start room, so no other session's start context changes.
+- An entry on the start list with nothing to say takes no start room: `share_out` splits
+  `start.limit_chars` equally over the entries that answered, as if a silent entry weren't
+  on the list, so a start row that answers only in some sessions costs the others no room.
+  The total is unchanged, and with every entry answering the shares are what they were. A
+  session where every answer fits reads exactly what it read before. A session that is
+  cut and has a silent entry reads a different split: the room is now even across the
+  entries that answered, where before the entry right after the silent one got the extra
+  and a silent last entry's share was lost. So the claim that a row answering only some
+  sessions leaves the others' start context unchanged holds where no entry is cut.
+  `start_plan`'s shares stay what each entry holds when every entry answers.
 - The stale judgment survives a plugin reload. The runner keeps a session record in its
   plugin state (`session`: the session id and the `transcript_path` of the last ready
   that named them), and a runner loaded again in a running session, which gets no
@@ -111,7 +173,6 @@
   judge the list (it holds a `waiting` subagent and no transcript is known), so each such
   entry keeps the harness's status. True otherwise; an older endpoint sends none and the
   library reads it true. The socket protocol's `agents` value carries it.
-
 - `command_word_index` reads every option of each wrapper that still runs the command,
   short and long, as the tool's own manual gives it, with a value in the next word or
   after `=`: `sudo`'s `-B`/`--bell`, `-N`/`--no-update`, `-T`/`--command-timeout`,

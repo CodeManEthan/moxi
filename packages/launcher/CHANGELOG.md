@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A seat or project preset can be written without editing `presets.toml` by hand. `moxi
+  launcher presets set seat|project NAME ROW=VALUE ... [--unset ROW ...]` writes the rows
+  given to one preset, making it when the file lacks it, and removes the rows `--unset`
+  names; `moxi launcher presets remove seat|project NAME` takes one out. Both take
+  `--json`. The page server's `POST /api/preset` and `POST /api/preset-remove` do the
+  same for the page, refusing `preset-changed`, with the rows that differ, a save over a
+  table changed in the file since the page read it, and `preset-exists` a new preset
+  whose name is taken; a save can rename a preset and start a new one from another's own
+  rows. A preset holds only the rows set in it: nothing from `[defaults]` or the shipped
+  values is copied in. The new table is checked as `presets check` checks a preset, and
+  an error refuses the save with nothing written. Every other byte of the file is kept,
+  an inline brief or instructions among them. Library: `presets.save`,
+  `presets.remove`, `presets.check_preset` and `presets.spelling`.
 - A launched session's identity lines are reordered so its system prompt caches across
   launches. The session id and the start posture, which change at each launch, moved out
   of the identity block into new closing lines, `--- THIS LAUNCH (new at each launch)
@@ -44,6 +57,36 @@
   `effort`.
 - Home's lines for a launch that is late or no longer watched link to its row in Home's
   Launches list, in place of the launcher's page.
+- The `lead_fleet` row (`--lead-fleet`, off by default, needs turns and fleet) stamps
+  `MOXI_FLEET_LEAD=1`, the variable fleet's API names, so fleet's start row makes the
+  session the fleet lead. A relaunch and a resume keep it; a fork drops it. A new extra,
+  `fleet`, installs moxi-fleet; without fleet the row is not offered. The page draws the
+  row under the seat's Role.
+- New `moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
+  [--json]`, the step an agent runs before it launches another agent. It prints the
+  name's comms state, whether a seat of that name is in `presets.toml` and whether any
+  launch has used it, an owner line (hand the work over when the owner runs and is not
+  NAME), the kind, the lines of the new setting `declare.rules`, and the mark,
+  `--declaration ID`. It refuses, recording nothing, a held, reserved or retired name and
+  an owner no one knows (exit 3), and a comms daemon that can't be asked (exit 75). Each
+  declaration is a row of the new `declarations` table, listed by `moxi launcher log
+  --table declarations`; `records.keep_days` prunes the ones no launch used.
+- New `moxi launcher run --declaration ID`. A launch given one checks it before its row is
+  written and refuses `declaration-unknown`, `declaration-used` or
+  `declaration-other-name` (exit 3, nothing written); a good one is used in the same write
+  as the launch's row, so one declaration makes one launch.
+- New setting `declare.new_name` (`note`, the default, or `approval`): what `declare`
+  does with a name no launch has used. `note` gives the mark with a `note:` line;
+  `approval` gives it only with `--approved POINTER` (`comms:<id>` or `<session>@<UTC
+  time>`) and refuses the name without one. The step checks only the pointer's shape and
+  keeps it on the declaration; it doesn't check that anyone agreed. A pointer of another
+  shape exits 2.
+- A second turns guard, `launcher.declare`: with the new setting `declare_guard.enabled`
+  (off by default), an agent's `moxi launcher run` or `launcher run` without
+  `--declaration` is refused, naming `moxi launcher declare`. Where comms isn't installed
+  it lets every call through.
+- The launch log moves to schema version 6: the `declarations` table, and a launch row's
+  `declaration`.
 - Home's box has two preset triggers in place of the one `Preset` menu: `Project preset`
   opens a palette of the project presets, sorted by project and then by name, and `Seat
   preset` a palette of the seats, each running seat marked with an `Open`. A palette
@@ -57,7 +100,6 @@
   longer reads `/api/catalog`.
 - `/api/running` gives each entry `seat`, the name of the seat preset the launch was made
   from, or null.
-
 - A relaunch goes past a subagent turns judged stale, with no flag: such an entry is
   listed `idle` with its last write, and holds nothing. The run records each one it went
   past as a `passed-stale` event (`id`, `description`, `last_write_at`, `why`), at a
@@ -95,6 +137,12 @@
   leaves a pid whose start time no longer matches. Two reads that start nothing come with
   it: `child_env`, the environment a launch's harness would get, and `settable_rows`,
   every row a request may type or leave out.
+- Home's button menu ends in `Preview`: it previews the launch the button would start and
+  shows the page's whole preview under the box, with `Launch` while the preview holds a
+  ticket and the request is unchanged. The page and Home draw the preview from one file,
+  `web/src/preview.ts`.
+- A brief your `[defaults]` or the applied preset writes inline is named on a line under
+  Home's box, with `Send it too`, which sends it with a launch from an empty box.
 - A handoff waits until its seat takes it. A seat's start no longer marks the handoff it
   points to as picked, so the pointer comes back at every start until the handoff is
   taken, given to a launch, or a newer one of the key is. The pointer now ends "then run:
