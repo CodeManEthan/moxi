@@ -872,9 +872,13 @@ answers from usage's own records on this machine:
   digits, `_` and `-`, is left out.
 
 A Claude window is read from Claude Code sessions, so use since its last reading, the
-chat's own included, isn't counted. The structured answer gives every time in UTC; the
-text gives them in this machine's time zone, 24-hour, and names the zone. The day is
-this machine's local day.
+chat's own included, isn't counted. The structured answer gives every time in UTC and
+names the time zone at its top level: `zone`, the IANA name of the zone every Moxi time
+is shown in (the core's `time.zone`, this machine's own by default), such as
+`America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. Where the machine
+names no zone, `zone` is the name the system gives its own (such as `CST`). The text
+gives the times in that zone, each at its own offset, 24-hour, and names it. The day is
+that zone's day.
 
 What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
 limits readings store (creating it on first use), copies in the readings the newest Codex
@@ -885,17 +889,18 @@ for a new reading and starts no harness, app-server or network request: the one 
 it starts is the pass's own child above, which reads this machine's files only, so it
 reaches nothing off the machine.
 
-What it sends: numbers, times, fixed words, a limit's id (1 to 32 lowercase letters,
-digits and underscores, else `other`), session ids, and the redacted session names and
-folders above. No reason text, exception, full path or model id from usage's records goes
-out, and the connector's own scrub still runs over the answer. The redaction is opened for
-each call: when secrets can't redact, the session rows are left out (`sessions_off` is
-`redaction-off`, and the text says so and that `moxi doctor secrets` says why) and the
-rest of the answer still goes out. The `connector` extra brings usage's `secrets` extra,
-which installs secrets with its `personal-data` set for this. When usage's config can't be
-read, the tool refuses and says to run `moxi doctor usage`. `moxi connector status` shows
-usage's two rows, `limits` (each harness's newest reading) and `index` (the last pass);
-neither writes a file. The connector's `docs/security.md` covers the door itself.
+What it sends: numbers, times, fixed words, the time zone's name, a limit's id (1 to 32
+lowercase letters, digits and underscores, else `other`), session ids, and the redacted
+session names and folders above. No reason text, exception, full path or model id from
+usage's records goes out, and the connector's own scrub still runs over the answer. The
+redaction is opened for each call: when secrets can't redact, the session rows are left
+out (`sessions_off` is `redaction-off`, and the text says so and that `moxi doctor
+secrets` says why) and the rest of the answer still goes out. The `connector` extra brings
+usage's `secrets` extra, which installs secrets with its `personal-data` set for this.
+When usage's config can't be read, the tool refuses and says to run `moxi doctor usage`.
+`moxi connector status` shows usage's two rows, `limits` (each harness's newest reading)
+and `index` (the last pass); neither writes a file. The connector's `docs/security.md`
+covers the door itself.
 
 ## Stores and the doctor
 

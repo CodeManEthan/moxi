@@ -7,6 +7,16 @@
   seat whose identity that name is, with its preset. Without
   launcher, and on the phone, where Home seats no box, the link is absent. `Message`
   stays.
+- The teller, comms' interface 4: `api.tell` sends a module's message under its
+  reserved send-only name once per key the caller gives (a tuple of whole segments), to
+  named names, live agents and policy directors, in one send or one per name. Each try is
+  recorded before its send and its outcome after, in `STATE/comms/told/<module>.jsonl`,
+  so a send goes at most once per try. `offline` and `cache-unread` are tried again until
+  `bound_s` (an hour by default) after the key's first line, `name-reserved` too when the
+  caller asks; `hold_s` keeps one call trying, and `api.retry_told` carries on what a
+  call left. `api.told_records` reads the record, a dry run checks each send through
+  comms' own check path and records nothing, and `moxi doctor` gains a `told: <module>`
+  row per module. No schema step, setting or verb.
 - `docs/adapters.md` says Moxi places no skills in `~/.agents/skills`, so the skills an
   OpenCode session finds there are the person's own.
 - `Keep warm` is gone from the agent rows: a waiting session nothing keeps warm is a
