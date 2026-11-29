@@ -2,6 +2,9 @@
 
 ## 0.2.9 (unreleased)
 
+- `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
+  draws a tick for each on the bar's scale, such as the marks a context passes on its way
+  to the window. One number draws one tick, as before.
 - A row component held open may report `bare: true`: Home then draws no line for it, and
   the component, shown at the row's full width, draws its own heading.
 - The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on

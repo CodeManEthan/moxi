@@ -177,6 +177,7 @@ import {
 } from "./compare-model.ts";
 import type { Pair, Side } from "./compare-model.ts";
 import { cacheState, clockOf, CLOCKS_PATH, CLOCKS_TOPIC, parseClocks } from "./cache-model.ts";
+import { endedWords } from "./marks-model.ts";
 import type { Clocks } from "./cache-model.ts";
 
 const TAG = "moxi-usage-page";
@@ -407,6 +408,11 @@ const STYLES = css`
   svg.ch .hit { fill: none; pointer-events: all; }
   svg.ch .ln { fill: none; stroke: var(--moxi-text); stroke-width: 1.5; stroke-linejoin: round; }
   svg.ch .dot { fill: var(--moxi-text); stroke: var(--moxi-bg); stroke-width: 2; }
+  svg.ch .mk { stroke: var(--moxi-text-faint); stroke-width: 1; stroke-dasharray: 2 3; }
+  svg.ch .mk.warn { stroke: var(--moxi-warn); }
+  svg.ch .cross { fill: var(--moxi-text-dim); stroke: var(--moxi-bg); stroke-width: 2; }
+  svg.ch .cross.warn { fill: var(--moxi-warn); }
+  svg.ch text.warn { fill: var(--moxi-warn); }
   svg.ch.ses-ch { max-width: 100%; height: auto; margin: 0; }
   svg.ch.map { max-width: 100%; height: auto; margin: 4px 0 6px; }
   svg.ch.map .cell { fill: var(--moxi-text); fill-opacity: 0.1; }
@@ -509,7 +515,7 @@ const STYLES = css`
   .snote b { font-weight: 400; color: var(--moxi-text); }
   .sline { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius);
            font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
-  .sline.cold { border-color: var(--moxi-warn); background: var(--moxi-warn-soft); color: var(--moxi-text); }
+  .sline.cold, .sline.warn { border-color: var(--moxi-warn); background: var(--moxi-warn-soft); color: var(--moxi-text); }
   .went svg { display: block; width: 100%; height: 12px; margin: 2px 0 8px; }
   .went .seg1 { fill: var(--moxi-series-1); } .went .seg2 { fill: var(--moxi-series-2); }
   .went .seg3 { fill: var(--moxi-series-3); } .went .seg4 { fill: var(--moxi-series-4); }
@@ -2221,7 +2227,9 @@ export class UsagePage extends LitElement {
     const widths = this.#tabWidths();
     const requests = opened.requests.value;
     const chart = requests === null ? null
-      : sessionChart(requests, heldState().measure, widths.chart, this.#textWidth, today, LOCAL, TAB_CHART);
+      : sessionChart(requests, heldState().measure, widths.chart, this.#textWidth, today, LOCAL, TAB_CHART, null,
+                     report.marks ?? []);
+    const ended = endedWords(report.marks ?? [], report.context?.tokens ?? null, report.context?.window ?? null);
     const point = opened.restart.value;
     const restart = point === null ? null : restartLine(point, report.context?.tokens ?? null);
     const now = this.#clocks?.now() ?? Date.now() / 1000;
@@ -2267,6 +2275,7 @@ export class UsagePage extends LitElement {
           ${model.notes.map((note) => html`<p class="snote" data-part="note">${note}</p>`)}
           ${restart === null ? nothing : html`<p class="snote" data-part="restart">${RESTART_LABEL} ${restart.map((one) =>
             one.dim ? one.text : html`<b>${one.text}</b>`)}</p>`}
+          ${ended === null ? nothing : html`<p class=${ended.past ? "sline warn" : "sline"} data-part="ended">${ended.text}</p>`}
         </div>
         <div>
           ${went === null ? (opened.terms.loading && opened.terms.value === null
@@ -2407,7 +2416,8 @@ export class UsagePage extends LitElement {
     const column = (side: Side, i: number) => {
       const read = reads[i];
       const chart = side.requests === null ? null
-        : sessionChart(side.requests, measure, widths.side, this.#textWidth, today, LOCAL, COMPARE_CHART, scale);
+        : sessionChart(side.requests, measure, widths.side, this.#textWidth, today, LOCAL, COMPARE_CHART, scale,
+                       side.session?.marks ?? []);
       const map = side.session === null ? null : tabMap(side.session, widths.side, 120);
       const agents = sideAgents(side.session);
       return html`<div data-side=${i === 0 ? "a" : "b"}>
@@ -2529,7 +2539,13 @@ export class UsagePage extends LitElement {
       <text x=${after} y=${S.barBase}>${BARS_NAME}</text>
       ${chart.window === null ? nothing : svg`<path class="dash" data-part="window" d=${chart.window.d}></path>
         <text x="0" y=${chart.window.y + 3.5}>${chart.window.words}</text><text x=${after} y=${chart.window.y + 3.5}>${WINDOW_NAME}</text>`}
+      ${chart.marks.map((mark) => svg`<g data-mark=${mark.mark}><line class=${mark.warn ? "mk warn" : "mk"} x1=${S.left}
+        x2=${chart.end} y1=${mark.y} y2=${mark.y}></line><text class=${mark.warn ? "warn" : nothing} x=${after}
+        y=${mark.labelY + 3.5}>${mark.words}</text></g>`)}
       <path class="ln" data-part="context" d=${chart.line}></path>
+      ${chart.crossing === null ? nothing : svg`<g data-part="crossing"><circle class=${chart.crossing.warn ? "cross warn" : "cross"}
+        cx=${chart.crossing.x} cy=${chart.crossing.y} r="4"></circle><text class=${chart.crossing.warn ? "warn" : nothing}
+        x=${chart.crossing.labelX} y=${chart.crossing.y - 8} text-anchor=${chart.crossing.anchor}>${chart.crossing.words}</text></g>`}
       ${chart.dot === null ? nothing : svg`<circle class="dot" cx=${chart.dot.x} cy=${chart.dot.y} r="3.5"></circle>
         <text class="v" data-part="last-context" x=${after} y=${chart.dot.y + 4}>${chart.dot.words}</text>`}
       <line class="ax" x1=${S.left} x2=${chart.end} y1=${S.contextBase + 0.5} y2=${S.contextBase + 0.5}></line>
