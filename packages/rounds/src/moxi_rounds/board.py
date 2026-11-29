@@ -1216,8 +1216,9 @@ def ruling_record(holder: str, ruling: states.Ruling, state: states.State,
 def card(part_: Part, items: Items, found: Mapping | None = None) -> dict:
     """A round's card: what it is for, its project, its lead, flow, when it opened, its
     standing, its stages counted, what the finishes of its builds left behind counted
-    (`kept`), its rulings counted and the three newest, its phrase and its events; for
-    a round that has ended, how and when, and how each stage ended."""
+    (`kept`), its rulings counted and the three newest, each with the operator's words
+    kept with it (`said`) and what it answers (`answering.of`), its phrase and its
+    events; for a round that has ended, how and when, and how each stage ended."""
     state = part_.state
     found = cells(part_, items) if found is None else found
     plan = stages.in_plan(state)
@@ -1235,7 +1236,9 @@ def card(part_: Part, items: Items, found: Mapping | None = None) -> dict:
                         for one in builds.builds(state)),
             "rulings": len(state.rulings),
             "newest_rulings": [{"id": one.id, "text": one.text or one.rules,
-                                "at": one.at} for one in list(state.rulings)[-3:][::-1]],
+                                "at": one.at, "said": one.said,
+                                "answers": answering.of(one, state)}
+                               for one in list(state.rulings)[-3:][::-1]],
             "phrase": phrase(part_, found, items),
             "events": events_of(part_, None, None), "ended": None, "ends": []}
     if state.ended is not None:

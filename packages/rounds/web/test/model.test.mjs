@@ -388,6 +388,25 @@ test("a round's card, open and closed", () => {
   assert.ok(facts(left).includes("left at finish 2 (moxi rounds show lists each)"));
 });
 
+test("a round's card prints each newest ruling with the operator's words and what it answers", () => {
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
+  const card = cardView({ name: "kestrel/a", project: "kestrel", rulings: 3, newest_rulings: [
+    { id: "C3", text: "Times follow the settings in prose.", at: "2026-11-21T09:00:00Z",
+      said: "prose yes,\nparsed rows no", answers: { id: "Q2", text: "Do times follow the settings?", chose: null, line: null } },
+    { id: "C2", text: "new", at: "2026-11-21T08:00:00Z", said: null,
+      answers: { id: "Q1", text: "Which name?", chose: "new", line: "the new name" } },
+    { id: "C1", text: "Exports keep a header row.", at: "2026-11-21T07:00:00Z", said: null, answers: null },
+  ] }, ctx);
+  const rulings = card.sections.find((one) => one.head === "Newest rulings");
+  assert.deepEqual(rulings.rows.map((row) => row.map((one) => one.text).join("")), [
+    "C3 Times follow the settings in prose. 09:00", "Said: prose yes,\nparsed rows no",
+    "Answers Q2: Do times follow the settings?",
+    "C2 new 08:00", "Answers Q1: Which name?", "Chose new: the new name",
+    "C1 Exports keep a header row. 07:00",
+  ]);
+  assert.deepEqual(rulings.rows[1], [{ text: "Said: prose yes,\nparsed rows no", tone: "dim", keepsBreaks: true }]);
+});
+
 test("a strip card: its words and the step it opens", () => {
   const entry = { round: "kestrel/a", project: "kestrel", stage: "B2", build: 7, closed: false, act_at: "2026-11-21T09:00:00Z",
                   act: "CI green", builder: "builder-1", branch: "b2", steps: ["commission", "build", "check", "verify-build", "finish"],

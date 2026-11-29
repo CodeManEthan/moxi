@@ -136,6 +136,7 @@ export class RoundsPage extends LitElement {
     .t-failed { color: var(--moxi-state-failed); font-weight: 600; }
     .t-dim { color: var(--moxi-text-dim); }
     .t-strong { font-weight: 600; }
+    .keeps { white-space: pre-line; }
     .lead { margin: 24px 0; font-size: 15px; }
     .stale { opacity: 0.55; }
 
@@ -1014,7 +1015,7 @@ export class RoundsPage extends LitElement {
   }
 
   #piece(piece: Piece): TemplateResult {
-    const classes = `${piece.mono ? "mono" : ""} ${piece.tone ? `t-${piece.tone}` : ""}`;
+    const classes = `${piece.mono ? "mono" : ""} ${piece.tone ? `t-${piece.tone}` : ""} ${piece.keepsBreaks ? "keeps" : ""}`;
     if (piece.open) {
       const to = piece.open;
       return html`<button type="button" class="linkish ${classes}" @click=${() => this.#open(to)}>${piece.text}</button> `;

@@ -310,7 +310,10 @@ export interface RecordValue {
   /** What the finishes of the round's builds left behind, counted. */
   kept?: number;
   rulings?: number;
-  newest_rulings?: { id: string; text: string | null; at: string | null }[];
+  /** The three newest rulings, each with the operator's words kept with it and what it
+   * answers. */
+  newest_rulings?: { id: string; text: string | null; at: string | null; said?: string | null;
+                     answers?: Answered | null }[];
   phrase?: PhrasePart[];
   ended?: { how: string | null; at: string | null } | null;
   ends?: { stage: string; how: string }[];

@@ -7,7 +7,8 @@ file; a build in a git repo, on the small flow, with its state and its check fai
 the tip; a build's verdict; a strip card and its stage's tabs, and the card staying
 open with its build when the strip moves; the folds of a many-stage round; a stage's
 name beside its line's rail, never on it; a current step's ▼ clear of the line
-above; a round's card and the key; an address that opens its popover; a ruling of a round with no
+above; a round's card and the key; a round card's newest rulings, each with the operator's
+words and what it answers; an address that opens its popover; a ruling of a round with no
 docket, under its line; a sent correction whose replacing ruling was read back already,
 recorded with who recorded it; a project's read-back showing a closed round's found ruling;
 a new question without a reload; the strip's way back to a line
@@ -354,6 +355,36 @@ def test_a_rounds_card_and_the_key_open(shell, ui_page):
     expect(pop.locator(".title")).to_have_text("Key")
     expect(pop).to_contain_text("Built in a round of its own.")
     expect(pop.locator("moxi-ui-mark")).to_have_count(8)
+
+
+def test_a_round_cards_newest_rulings_carry_the_operators_words_and_what_each_answers(
+        ui_shells, ui_shell_options, ui_contexts):
+    # A shell of its own, so the rulings it adds change no other test's counts.
+    own = ui_shells(**ui_shell_options)
+    words = 'Asked: "What is the file named after?"\nSaid: "the account"'
+    with page_kit.under(own):
+        page_kit.seed(page_kit.shell_home(own) / "notes")
+        ruling.rule(BUSY, item="Q1", chose="new", record=page_kit.PTR, by="lead",
+                    at="2026-01-03T00:00:00Z")
+        ruling.rule(BUSY, text="Exports name the file after the account.", said=words,
+                    record=page_kit.PTR, by="lead", at="2026-01-04T00:00:00Z")
+    page = ui_contexts(own).pages[0]
+    panel = open_panel(page)
+    panel.get_by_role("button", name="billing-export", exact=True).click()
+    rulings = popover(panel).locator(".sec").filter(
+        has=page.get_by_role("heading", name="Newest rulings"))
+    rows = rulings.locator(".row")
+    expect(rows).to_have_text([
+        re.compile(r"^C3 Exports name the file after the account\."),
+        'Said: Asked: "What is the file named after?" Said: "the account"',
+        re.compile(r"^C2 "),
+        "Answers Q1: Which name does the export keep?",
+        "Chose new: the new name",
+        re.compile(r"^C1 Exports keep a header row\."),
+        "Said: the operator's words",
+    ])
+    # The operator's words keep their line break.
+    expect(rows.nth(1)).to_have_js_property("innerText", f"Said: {words}")
 
 
 def test_an_address_opens_its_popover_and_one_gone_says_so(shell, ui_page):

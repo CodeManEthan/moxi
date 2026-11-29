@@ -584,11 +584,13 @@ export function itemMarker(item: Pick<Item, "kind" | "round">): { round: string;
 // --- popovers ------------------------------------------------------------------------------
 
 /** A piece of a popover's line: text, in mono for a command, path or commit; `tone`
- * for a done or failed word or a dim one; `open` an address it opens; `session` a Live
+ * for a done or failed word or a dim one; `keepsBreaks` for text whose line breaks are
+ * kept, such as the operator's words; `open` an address it opens; `session` a Live
  * sessions row it links to. */
 export interface Piece {
   text: string;
   mono?: boolean;
+  keepsBreaks?: boolean;
   tone?: "done" | "failed" | "dim" | "strong";
   open?: Address;
   session?: string;
@@ -862,9 +864,11 @@ export function cardView(record: RecordValue, ctx: Context): { title: string; su
       tone: one.weight === "bad" ? "failed" : one.weight === "yours" ? "strong" : undefined }))]));
   }
   if (record.newest_rulings?.length) {
-    made.push(section("Newest rulings", record.newest_rulings.map((one): Row => [
-      { text: `${one.id} `, tone: "strong" }, { text: one.text ?? "" },
-      { text: ` ${timeWord(one.at, ctx.today, ctx.clock)}`, tone: "dim" },
+    // Each ruling with the operator's words and the question it answers beneath it.
+    made.push(section("Newest rulings", record.newest_rulings.flatMap((one): Row[] => [
+      [{ text: `${one.id} `, tone: "strong" }, { text: one.text ?? "" },
+       { text: ` ${timeWord(one.at, ctx.today, ctx.clock)}`, tone: "dim" }],
+      ...rulingWords(one.said, one.answers).map((text): Row => [{ text, tone: "dim", keepsBreaks: true }]),
     ])));
   }
   const events = eventsSection(record.events ?? [], ctx);
