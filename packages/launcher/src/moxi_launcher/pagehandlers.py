@@ -194,8 +194,9 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import (api, catalog, first, identity, job, joiner, keepwarm, names, parks, presets,
-               recycle, relaunch, settings, slots, state, store, target, targets, waits)
+from . import (agent_names, api, catalog, first, identity, job, joiner, keepwarm, names,
+               parks, presets, recycle, relaunch, settings, slots, state, store, target,
+               targets, waits)
 from . import resume as resuming
 from .compose import common
 from .live import alive, live
@@ -387,6 +388,33 @@ def read_presets(call: Any) -> dict[str, Any]:
                        problems=[p.as_json() for p in problems])
         except Exception as exc:
             return _failed(exc, "reading the presets failed", presets=[], problems=[])
+
+
+def read_agent_names(call: Any) -> dict[str, Any]:
+    """`GET /api/agent-names`: each project preset's comms name sequence in order through
+    one free name past `next` (`running`, `taken`, `next`, `then`) and each seat preset's
+    held state (`running`, `taken`, `free`), from one comms read bounded at
+    `agent_names.COMMS_TIMEOUT_S`. Falls back to this launcher's own live launches with
+    `checked` false when comms does not answer; answers no names without comms."""
+    with call.busy("read"):
+        try:
+            avail = _available()
+            if not avail("comms"):
+                return _up(comms=False, checked=False, projects=[], seats=[])
+            try:
+                found = presets.read()
+            except ConfigError:
+                return _up(comms=True, checked=False, projects=[], seats=[])
+            snap = agent_names.snapshot(found, available=avail)
+            return _up(
+                comms=snap.comms,
+                checked=snap.checked,
+                projects=[seq.as_json(name) for name, seq in snap.projects],
+                seats=[seat.as_json() for seat in snap.seats],
+            )
+        except Exception as exc:
+            return _failed(exc, "reading the agent names failed",
+                           comms=False, checked=False, projects=[], seats=[])
 
 
 # -- /api/preset and /api/preset-remove ---------------------------------------------------
