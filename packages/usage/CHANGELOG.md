@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- The page is rebuilt as tabs: Overview, Windows, Sessions, Projects (Folders without
+  projects) and Prices, a tab for each session you open (`+ Open…` or `/`), and Compare
+  for two of them. The one-column page, its filter line, its chart and its sections that
+  opened in place are gone; each piece of it now sits on the tab of its subject. A meter
+  at the strip's end shows the leading window (the harness with the newest reading, its
+  week when fresh, else its 5-hour) on every tab but Overview; a band above the strip says
+  what went wrong with the index, with `Read again`, or which window fills before it
+  resets, with `See the pace`; and a status line at the foot says when the sessions were
+  read, with `Read new sessions`, the price note and the keys. Overview leads with the
+  plan limits: the leading window's percent left, reset and fill times, its burn-up curve
+  with a fan of paces you can pick from, a line for each other window, then this window's
+  cost and its trend, what needs a look, what the rest of the window buys, and the history
+  (the daily chart by kind, model or project, Token kinds, the last 13 windows as a
+  calendar, and the window's dearest sessions). With no fresh window it leads with cost.
+  Windows has a bar a window, the calendar, an inspector for the window picked and the
+  53-week map. Sessions lists this window's sessions, those running now, or a range, with
+  a harness switch, project and model selects, `Find a session`, a sort on each column,
+  `Load more`, and two checked rows to compare. Prices holds the rates, the Models table,
+  `Find a model`, `Check against a bill` and `Details`. A session's tab has its requests
+  and context, its restart point, where its cost went and its subagents. The old addresses
+  still open what they named: `models` opens Prices at the Models table, `kinds` opens
+  Overview with Token kinds open, and `limit/...` opens Overview with that window's
+  working.
+- An index with no request says `Usage hasn't read any sessions yet`, names the harnesses
+  usage reads, and offers `Read sessions now`; with no index, Overview alone gives `moxi
+  usage index` to copy.
+- The line that a total is not whole is on Sessions alone and reads `These sessions'
+  total is not whole: …`, from the list's own total, so it follows the chips and the find.
+- On a page narrower than 880 px the meter takes its own line under the strip, and the
+  tabs scroll inside it. At 720 px and narrower Overview stacks in its order, Sessions
+  leaves out Started, Active, Requests and Output so each row keeps the session and its
+  cost, and a session's tab stacks its head. Windows' bars and the 53-week map scroll in
+  their own box, opened at the newest end. Nothing scrolls the page sideways at 390 px.
+- The page draws only in the theme's colours, in both palettes by day and by night: the
+  accent only on what you can click, bad news in the theme's warning colours, cost classes
+  and models in its series colours, and fields, selects and check boxes in its colours
+  too.
 - New reads of a window for the page: `/api/readings` (the current period's readings, the
   newest percent, the recent, day and window paces and the percent an hour that would use
   the rest by the reset), `/api/per-percent` (what a point of the window cost on this
