@@ -1211,8 +1211,10 @@ def test_each_components_script_is_a_built_asset_that_defines_its_element():
         assert decl["script"] in assets
         text = (WEB / decl["script"]).read_text(encoding="utf-8")
         # Each imports only the shared client, by its absolute URL, and defines its
-        # element once.
-        assert re.findall(r'from"([^"]+)"', text) == ["/m/ui/client.js"]
+        # element once. Only an import's or an export's `from` is read: page text that
+        # ends in "from" is not one.
+        assert re.findall(r'\b(?:import|export)\b[^"`;]*?\bfrom\s*"([^"]+)"', text) == ["/m/ui/client.js"]
+        assert re.search(r'\bimport\s*"', text) is None
         assert re.search(r"\bimport\s*\(", text) is None
         assert f'"moxi-launcher-{name}"' in text and "customElements.get(" in text
         # Its own Lit, with Lit's licence kept at the end, in each that draws.

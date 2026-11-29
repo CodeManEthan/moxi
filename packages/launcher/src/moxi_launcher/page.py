@@ -6,7 +6,8 @@
     GET  /api/agent-names
                         each project preset's comms name sequence in order through one
                         past the next, and each seat preset's held state, from one comms
-                        read; empty without comms
+                        read; empty without comms. With `project` or `name`, the names of
+                        a project preset as the side sheet has it, saved or not
     GET  /api/form      the value of each row a launch takes from the shipped defaults,
                         `[defaults]` and at most one preset, for one harness: what the
                         launch form shows when a preset is chosen; and the command a
@@ -163,7 +164,8 @@ PRESETS = {**STANDING, "presets": Out("list", items=PRESET),
            "problems": Out("list", items=PROBLEM)}
 
 #: One name in a project preset's comms name sequence: its name, its state (`running`,
-#: `taken`, `next` or `then`) and its source (`lead`, `associated` or `pattern`).
+#: `taken`, `next` or `then`, and in `asked` `free` past `then`) and its source (`lead`,
+#: `associated` or `pattern`).
 AGENT_NAME = _table(name=_text(), state=_text(), source=_text())
 #: One project preset's name sequence, in order through one free name past `next`.
 PROJECT_NAMES = _table(preset=_text(), next=_text(), then=_text(),
@@ -171,12 +173,22 @@ PROJECT_NAMES = _table(preset=_text(), next=_text(), then=_text(),
 #: One seat preset that sets `identity`, and whether a live session holds it (`running`),
 #: comms refuses it otherwise (`taken`), or it is `free`.
 SEAT_NAME = _table(preset=_text(), identity=_text(), state=_text())
+#: The names of the project preset a query's `project` and `name` describe, saved or not:
+#: the project's own list (its first name and associated agents), the pattern's first
+#: name after it, and on through `then`. `project` is the key of the
+#: project the names come from, null when the preset names none or projects doesn't know
+#: it.
+ASKED_NAMES = _table(project=_text(nullable=True), next=_text(), then=_text(),
+                     names=Out("list", items=AGENT_NAME))
 #: The project presets' name sequences and the seat presets' held states, from one comms
 #: read. `comms` is false without comms, when `projects` and `seats` are empty. `checked`
 #: is true when comms answered, false when the launcher's own running launches stood in.
+#: `asked` answers a query naming `project` or `name`, when `projects` and `seats` are
+#: empty; it is null otherwise.
 AGENT_NAMES = {**STANDING, "comms": Out("bool"), "checked": Out("bool"),
                "projects": Out("list", items=PROJECT_NAMES),
-               "seats": Out("list", items=SEAT_NAME)}
+               "seats": Out("list", items=SEAT_NAME),
+               "asked": Out("table", items=ASKED_NAMES.items, nullable=True)}
 
 #: One row of the launch form as the layers fill it, spelled as a preset's value is:
 #: `source` is `shipped`, `defaults` or `preset`. A brief or standing instructions that
@@ -525,6 +537,8 @@ PAGE = lb.Page(
         lb.Route("/api/catalog", "read", _target("read_catalog"), returns=CATALOG),
         lb.Route("/api/presets", "read", _target("read_presets"), returns=PRESETS),
         lb.Route("/api/agent-names", "read", _target("read_agent_names"),
+                 query={"project": Field("string", required=False, max=QUERY_MAX),
+                        "name": Field("string", required=False, max=QUERY_MAX)},
                  returns=AGENT_NAMES),
         lb.Route("/api/form", "read", _target("read_form"),
                  query={"seat": Field("string", required=False, max=QUERY_MAX),

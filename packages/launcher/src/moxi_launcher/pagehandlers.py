@@ -395,26 +395,43 @@ def read_agent_names(call: Any) -> dict[str, Any]:
     one free name past `next` (`running`, `taken`, `next`, `then`) and each seat preset's
     held state (`running`, `taken`, `free`), from one comms read bounded at
     `agent_names.COMMS_TIMEOUT_S`. Falls back to this launcher's own live launches with
-    `checked` false when comms does not answer; answers no names without comms."""
+    `checked` false when comms does not answer; answers no names without comms.
+
+    With `project` or `name` in the query, it answers only `asked`: the names of a project
+    preset as the side sheet has it, saved or not (`agent_names.listed`), with `projects`
+    and `seats` empty. `asked` is null without that query, without comms, and for a preset
+    with no sequence."""
+    query = call.query
+    project, name = query.get("project"), query.get("name")
     with call.busy("read"):
         try:
             avail = _available()
             if not avail("comms"):
-                return _up(comms=False, checked=False, projects=[], seats=[])
+                return _up(comms=False, checked=False, projects=[], seats=[], asked=None)
             try:
                 found = presets.read()
             except ConfigError:
-                return _up(comms=True, checked=False, projects=[], seats=[])
+                found = None
+            if project is not None or name is not None:
+                listed = agent_names.listed(found, project=project, name=name,
+                                            available=avail)
+                return _up(comms=True,
+                           checked=listed is not None and listed.sequence.checked,
+                           projects=[], seats=[],
+                           asked=None if listed is None else listed.as_json())
+            if found is None:
+                return _up(comms=True, checked=False, projects=[], seats=[], asked=None)
             snap = agent_names.snapshot(found, available=avail)
             return _up(
                 comms=snap.comms,
                 checked=snap.checked,
                 projects=[seq.as_json(name) for name, seq in snap.projects],
                 seats=[seat.as_json() for seat in snap.seats],
+                asked=None,
             )
         except Exception as exc:
             return _failed(exc, "reading the agent names failed",
-                           comms=False, checked=False, projects=[], seats=[])
+                           comms=False, checked=False, projects=[], seats=[], asked=None)
 
 
 # -- /api/preset and /api/preset-remove ---------------------------------------------------

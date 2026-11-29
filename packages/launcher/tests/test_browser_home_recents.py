@@ -229,7 +229,7 @@ def test_a_recent_with_a_value_that_can_do_harm_shows_it_in_the_warning_colour_a
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
     shown = point(page, piece)
     word = shown.locator('[data-posture="off"] b')
-    expect(shown.locator('[data-posture="off"]')).to_have_text("Off your defaultsPermission mode bypassPermissions")
+    expect(shown.locator('[data-posture="off"]')).to_have_text("Off your defaults Permission mode bypassPermissions")
     kit.assert_colour(word, "danger")
     kit.assert_colour(shown.locator('[data-posture="off"] .k'), "text-dim")
     expect(shown.locator("[data-act]")).to_have_text("Click to run again in slot 2")

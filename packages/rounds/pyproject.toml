@@ -33,7 +33,7 @@ turns = ["moxi-turns>=0.2.8,<0.3"]
 # project's director.
 comms = ["moxi-comms>=0.3,<0.4"]
 # ui: with it, the rounds page shows in the browser UI shell.
-ui = ["moxi-ui>=0.2.4,<0.3"]
+ui = ["moxi-ui>=0.2.9,<0.3"]
 # repo: with it, a merge rounds rebuilds the generated files of (the lander's candidate,
 # moxi rounds merge-target) carries the Commit-Check line repo's api.rules gives for
 # its staged tree, in a repo where the commit-proof piece is registered.
