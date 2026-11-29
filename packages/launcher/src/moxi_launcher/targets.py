@@ -106,6 +106,7 @@ from moxi.paths import Layout
 from . import catalog, first, identity, seed, slots, startup, store
 from .compose import Composition
 from .compose.common import SETTINGS_SUFFIX
+from .compose.plain import BRIEF_SUFFIX
 
 log = logging.getLogger("moxi.launcher.targets")
 
@@ -120,7 +121,7 @@ CUT_LINE = "[the launcher cut {size} bytes from the front of this log]\n"
 #: for, which the launch job reads, and deletes when it ends.
 REQUEST_FILE = ".request.json"
 #: The suffixes of a launch's run files, after its request id.
-RUN_FILES = (".log", ".prompt.md", SETTINGS_SUFFIX, REQUEST_FILE)
+RUN_FILES = (".log", ".prompt.md", SETTINGS_SUFFIX, REQUEST_FILE, BRIEF_SUFFIX)
 #: Reasons a row ends `failed` with when a start fails outright (exit 1).
 SPAWN_FAILED = "spawn-failed"
 NO_DELIVERER = "no-deliverer"
@@ -191,6 +192,41 @@ class NoCommand(catalog.Refused):
         self.command = command
         super().__init__(None, f"{command} is not found on PATH; {what} can't be started",
                          f"install {command}, or put it on PATH")
+
+
+#: The endings of a Windows batch file, which `cmd.exe` runs: such a command can't take
+#: free text on its command line safely.
+BATCH_ENDINGS = (".cmd", ".bat")
+
+
+class BatchPrompt(catalog.Refused):
+    """A plain launch whose first turn goes on the command line of a command found as a
+    Windows batch file. Nothing is written."""
+
+    code = "batch-prompt"
+
+    def __init__(self, harness: str, command: str):
+        files_at = [name for name, mode in catalog.load(harness).modes.items()
+                    if mode.prompt == "file"]
+        targets = sorted({t for name in files_at
+                          for t in catalog.load(harness).modes[name].targets})
+        hint = (f"launch with --target {' or --target '.join(targets)}, which passes the "
+                "first turn in a file" if targets
+                else "launch it without a brief or a handoff")
+        super().__init__("target", f"on this system {harness} is the batch file "
+                                   f"{command}, which can't take free text on its command "
+                                   "line safely", hint)
+
+
+def command_of(composition: Composition, env: Mapping[str, str]) -> str:
+    """The command `composition` runs as the child's PATH finds it (`find`). Raises
+    `BatchPrompt` for a plain harness whose first turn rides the command line when what
+    is found is a batch file; a Claude or Codex launch is never refused for it."""
+    command = find(composition.argv[0], env)
+    if (composition.prompt is not None and catalog.plain(composition.harness)
+            and command.lower().endswith(BATCH_ENDINGS)):
+        raise BatchPrompt(composition.harness, command)
+    return command
 
 
 #: The hint every refusal of the slot target itself gives.
@@ -335,7 +371,7 @@ class Terminal(Target):
     name = "terminal"
 
     def prepare(self, composition: Composition, env: Mapping[str, str]) -> str:
-        command = find(composition.argv[0], env)
+        command = command_of(composition, env)
         if composition.first is not None or _wrapped(composition):
             try:
                 first.deliverer_argv("-", 0)
@@ -401,7 +437,7 @@ class Headless(Target):
     name = "headless"
 
     def prepare(self, composition: Composition, env: Mapping[str, str]) -> str:
-        command = find(composition.argv[0], env)
+        command = command_of(composition, env)
         if _wrapped(composition):
             try:
                 first.deliverer_argv("-", 0)
@@ -509,7 +545,7 @@ class Slot(Target):
     def prepare(self, composition: Composition, env: Mapping[str, str]) -> str:
         # slots' trampoline finds the command on the child's PATH; a harness that is not
         # there is refused now, before anything is written.
-        find(composition.argv[0], env)
+        command_of(composition, env)
         return composition.argv[0]
 
     def start(self, launch: Launch) -> Started:
@@ -1215,7 +1251,7 @@ __all__ = ["BIND_MARGIN_S", "BIND_POLL_S", "BIND_WAIT_S", "COMMS_FAILED",
            "TRY_AGAIN_REASONS", "WRAPPER_EXITS", "Headless", "Launch",
            "NoCommand", "NoSlots", "Slot", "SlotMissing", "SlotTaken", "SlotsBusy",
            "STARTED", "SlotsFailed", "SlotsUnsupported", "Started", "Swept", "Target",
-           "Terminal", "UNCONFIRMED",
-           "bind_wait", "ends_on_bind_timeout", "exit_of", "fail", "failed_exit", "find",
+           "Terminal", "UNCONFIRMED", "BATCH_ENDINGS", "BatchPrompt",
+           "bind_wait", "command_of", "ends_on_bind_timeout", "exit_of", "fail", "failed_exit", "find",
            "get", "named_slot",
            "request_file", "run_log", "runs_dir", "settle_bind", "sweep"]

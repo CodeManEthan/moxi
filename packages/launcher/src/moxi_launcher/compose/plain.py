@@ -1,0 +1,178 @@
+"""The general composer: a plain harness's launch from its catalog file alone.
+
+A plain harness (`composer = "plain"` in its `[catalog]` table) has no composer of its
+own. Its file says everything a launch needs: the program it runs (`command`), its modes
+and the targets each composes in, the words after the command (`args`), where the first
+turn goes (`prompt`), the Moxi modules its launches use (`links`), whether unknown flags
+pass on (`passthrough`) and the environment names taken out of the child's
+(`env_remove`). One launch, in order:
+
+1. **Mode.** The mode whose `targets` holds the launch's target; none is refused,
+   `no-mode`, naming the targets the harness takes.
+2. **Rows it can't carry.** `identity`, `scope`, `director`, `posture`, `instructions` and
+   `instructions_file`, when set, are refused (`not-carried`), never dropped with a
+   warning: a plain launch gets no comms name, no start posture line and no standing
+   instructions. The launcher rows that need a module outside `links` are not offered
+   for the harness (`catalog.Row.unoffered`), so the resolver has left them out.
+3. **First turn.** `common.first_turn`, its header line first, so the text never reads as
+   a flag. A mode with `prompt = "argv"` takes it as the first word after `args`; one
+   with `prompt = "file"` takes it in a run file, `<runs>/<request id>.brief.md`, whose
+   path follows the mode's `prompt_flag`. A mode with no `prompt` takes none: a launch
+   with a brief, a handoff or a relaunch's text is refused (`no-first-turn`). A headless
+   launch with no first turn is refused (`NoBrief`).
+4. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
+   then the flags passed on, which `catalog.refuse_passthrough` checks first.
+5. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
+   no turns). `Composition.unset_env` holds the file's `env_remove`, which
+   `common.child_env` drops after the scrub.
+6. **Sizes.** `common.check_sizes`, as every composer.
+
+    <command> [args] ["<first turn>"] [rows] [extra flags]                   prompt = argv
+    <command> [args] [<prompt_flag> <runs>/<id>.brief.md] [rows] [extra flags]  prompt = file
+
+Nothing is owed after the start: no first turn is delivered, no session id is minted or
+learned, and no turns host or comms wrapper runs. A resume or a fork of a plain launch is
+refused (`catalog.PlainHarness`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+
+from .. import catalog
+from . import common
+from .common import Composition, Context, NoBrief, PromptFile
+
+#: The suffix of a plain launch's first-turn run file, after its request id.
+BRIEF_SUFFIX = ".brief.md"
+#: The rows a plain launch can't carry, each with why, after "<harness> launches take".
+NOT_CARRIED = {
+    "identity": "no comms name: comms reaches Claude and Codex sessions only",
+    "scope": "no comms scope: comms reaches Claude and Codex sessions only",
+    "director": "no directors: comms reaches Claude and Codex sessions only",
+    "posture": "no start posture: the launcher has no way to give it to {harness}",
+    "instructions": "no standing instructions: the launcher has no way to give them to "
+                    "{harness}",
+    "instructions_file": "no standing instructions: the launcher has no way to give them "
+                         "to {harness}",
+}
+
+
+class NoMode(catalog.Refused):
+    """A launch target no mode of a plain harness composes in."""
+
+    code = "no-mode"
+
+
+class NotCarried(catalog.Refused):
+    """A row set for a plain launch that the harness can't carry."""
+
+    code = "not-carried"
+
+
+class NoFirstTurn(catalog.Refused):
+    """A first turn for a plain mode that takes none."""
+
+    code = "no-first-turn"
+
+
+def mode_of(harness: str, target: str) -> catalog.Mode:
+    """The mode of a plain `harness` that composes in `target`; `NoMode` when none
+    does."""
+    modes = catalog.load(harness).modes
+    for mode in modes.values():
+        if target in mode.targets:
+            return mode
+    taken = sorted({t for mode in modes.values() for t in mode.targets})
+    raise NoMode("target", f"{harness} launches take no target {target}",
+                 f"launch with --target {' or --target '.join(taken)}")
+
+
+def brief_path(runs_dir: str, request_id: str) -> str:
+    """Where a plain launch's first turn goes when its mode takes it in a file:
+    `<runs>/<request id>.brief.md`."""
+    return str(Path(runs_dir) / f"{request_id}{BRIEF_SUFFIX}")
+
+
+def refuse_not_carried(harness: str, values: Mapping[str, object]) -> None:
+    """Raise `NotCarried` for the first row of `NOT_CARRIED` that `values` set."""
+    for name, why in NOT_CARRIED.items():
+        if catalog.is_set(values.get(name)):
+            raise NotCarried(name, f"{harness} launches take "
+                                   + why.format(harness=harness),
+                             f"leave {name} out of a {harness} launch")
+
+
+def launch_values(harness: str, values: Mapping[str, object]) -> dict[str, object]:
+    """`values` over the shipped default of every row a `harness` launch takes: the
+    launcher's rows but those needing a module outside the harness's `links`, then the
+    harness's."""
+    links = catalog.linked(harness)
+    full = common.with_defaults(harness, values)
+    if links is None:
+        return full
+    outside = {row.name for row in catalog.launcher()
+               if any(module not in links for module in row.required)}
+    return {name: value for name, value in full.items() if name not in outside}
+
+
+def compose(values: Mapping[str, object], ctx: Context) -> Composition:
+    """Compose one launch of a plain harness. Pure: reads only `values`, `ctx` and the
+    harness's catalog."""
+    harness = str(values.get("harness"))
+    cat = catalog.load(harness)
+    values = launch_values(harness, values)
+    target = str(values.get("target") or "terminal")
+    mode = mode_of(harness, target)
+    if ctx.mode is not None and ctx.mode != mode.name:
+        raise ValueError(f"{harness} composes {target} launches in mode {mode.name}, "
+                         f"not {ctx.mode}")
+    refuse_not_carried(harness, values)
+    if ctx.resume:
+        raise catalog.PlainHarness(harness, "resume")
+    if ctx.fork_of:
+        raise catalog.PlainHarness(harness, "fork")
+
+    text = common.first_turn(ctx.actor, brief=ctx.brief,
+                             handoff=values.get("handoff") or None,
+                             handoff_text=ctx.handoff_text, relaunched=ctx.relaunched)
+    if text is not None and mode.prompt is None:
+        raise NoFirstTurn("brief", f"{mode.words} takes no first turn",
+                          "leave the brief and the handoff out, or launch another target")
+    if target == "headless" and text is None:
+        raise NoBrief("brief", "a headless launch needs a brief or a handoff to run",
+                      "give it --brief, --brief-file or --handoff")
+
+    cwd = common.cwd_of(values)
+    extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
+    catalog.refuse_passthrough(harness, extra, mode.name)
+    fit = catalog.fit(harness, mode.name, {**values, "cwd": cwd}, ctx.chosen)
+    flags: list[str] = []
+    for row in cat:
+        if row.name in fit.applied:
+            flags += row.tokens(mode.name, fit.applied[row.name], cwd=cwd)
+
+    prompt: str | None = None
+    brief_file: PromptFile | None = None
+    first_words: list[str] = []
+    if text is not None and mode.prompt == "argv":
+        prompt = text
+        first_words = [text]
+    elif text is not None:
+        brief_file = PromptFile(brief_path(ctx.runs_dir, ctx.request_id), text)
+        first_words = [str(mode.prompt_flag), brief_file.path]
+    argv = [str(cat.command), *mode.args, *first_words, *flags, *extra]
+
+    env = common.stamps(ctx.request_id, turns=False, options=ctx.options(values))
+    recorded = common.recorded(harness, values, mode.name, fit.not_applied)
+    common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
+                       is_windows=ctx.windows)
+    return Composition(harness=harness, mode=mode.name, target=target, argv=tuple(argv),
+                       env=env, values=recorded, prompt=prompt, brief=ctx.brief,
+                       brief_file=brief_file, not_applied=fit.not_applied,
+                       unset_env=cat.env_remove)
+
+
+__all__ = ["BRIEF_SUFFIX", "NOT_CARRIED", "NoFirstTurn", "NoMode", "NotCarried",
+           "brief_path", "compose", "launch_values", "mode_of", "refuse_not_carried"]

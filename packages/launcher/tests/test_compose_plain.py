@@ -1,0 +1,305 @@
+"""The general composer: a plain harness's launch from its catalog file alone, the
+environment names it takes out, its first-turn run file, the modes it takes, and the
+batch-file refusal."""
+
+from __future__ import annotations
+
+import dataclasses
+import stat
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import launcher_plain_kit as kit
+import pytest
+from moxi import exit as exits
+from moxi_dev.testing import wait_for
+
+import launcher_fake_turns as fake_turns
+from launcher_fake_harness import FAKE_HARNESS, Harness
+from moxi_launcher import api, catalog, cli, compose, presets, store, targets
+from moxi_launcher.api import LaunchRequest
+from moxi_launcher.compose import Composition, Context, common, plain
+
+POSIX = pytest.mark.skipif(sys.platform == "win32",
+                           reason="the fake harness is a script run by its #! line")
+
+
+@pytest.fixture(autouse=True)
+def toy(monkeypatch):
+    fake_turns.hide(monkeypatch)
+    return kit.install(monkeypatch, meta='env_remove = ["TOY_KEY"]\n')
+
+
+@pytest.fixture
+def work(tmp_path) -> Path:
+    path = tmp_path / "work"
+    path.mkdir()
+    return path
+
+
+def ctx(**fields) -> Context:
+    base = {"request_id": "r1", "actor": "ann", "runs_dir": "/state/runs"}
+    return Context(**{**base, **fields})
+
+
+def values(work: Path, **more) -> dict:
+    return {"harness": "toy", "cwd": str(work), **more}
+
+
+# -- the composer ---------------------------------------------------------------------
+
+
+def test_compose_picks_the_general_composer_for_a_plain_harness(work):
+    got = compose.compose(values(work, target="terminal"), ctx())
+    assert (got.harness, got.mode, got.target) == ("toy", "interactive", "terminal")
+    # The rows in file order.
+    assert list(got.argv) == ["toy", "--permission-mode", "default", "--cwd", str(work)]
+    assert got.first is None and got.prompt is None and got.brief_file is None
+    assert got.unset_env == ("TOY_KEY",)
+    assert got.env == {"MOXI_LAUNCHER_REQUEST": "r1"}
+
+
+def test_an_argv_first_turn_follows_the_command_and_its_args(work):
+    got = compose.compose(values(work, target="slot", model="m1"), ctx(brief="do it"))
+    text = common.first_turn("ann", brief="do it")
+    assert list(got.argv[:2]) == ["toy", text] and got.prompt == text
+    assert got.argv[2:] == ("-m", "m1", "--permission-mode", "default", "--cwd", str(work))
+    assert got.argv[1].startswith("Brief from launcher")
+
+
+def test_a_file_first_turn_goes_in_the_brief_run_file(work):
+    got = compose.compose(values(work, target="headless", output_format="json"),
+                          ctx(brief="do it"))
+    path = str(Path("/state/runs") / "r1.brief.md")
+    assert got.mode == "single" and got.prompt is None
+    assert list(got.argv[:4]) == ["toy", "--quiet", "--prompt-file", path]
+    assert got.argv[4:] == ("--permission-mode", "default", "--output-format", "json",
+                            "--cwd", str(work))
+    assert got.brief_file == common.PromptFile(path, common.first_turn("ann", brief="do it"))
+
+
+def test_a_headless_launch_without_a_first_turn_is_refused(work):
+    with pytest.raises(common.NoBrief):
+        compose.compose(values(work, target="headless"), ctx())
+
+
+def test_a_mode_with_no_prompt_refuses_a_first_turn(monkeypatch, work, toy):
+    modes = dict(toy.modes)
+    modes["interactive"] = catalog.Mode("interactive", "toy", targets=("terminal", "slot"))
+    patched = dataclasses.replace(toy, modes=modes)
+    real = catalog.load
+    monkeypatch.setattr(catalog, "load", lambda h: patched if h == "toy" else real(h))
+    with pytest.raises(plain.NoFirstTurn) as caught:
+        plain.compose(values(work, target="terminal"), ctx(brief="hi"))
+    assert caught.value.code == "no-first-turn"
+
+
+@pytest.mark.parametrize("row, value", [("identity", "ann"), ("posture", "planner"),
+                                        ("instructions", "be good"), ("scope", "x")])
+def test_rows_a_plain_launch_cant_carry_are_refused(work, row, value):
+    with pytest.raises(plain.NotCarried) as caught:
+        compose.compose(values(work, target="terminal", **{row: value}), ctx())
+    assert caught.value.code == "not-carried" and caught.value.row == row
+    assert caught.value.problem.startswith("toy launches take no ")
+
+
+def test_a_target_no_mode_takes_is_refused_naming_the_targets():
+    with pytest.raises(plain.NoMode) as caught:
+        plain.mode_of("toy", "acp")
+    assert caught.value.code == "no-mode"
+    assert "--target headless" in caught.value.hint and "--target slot" in caught.value.hint
+
+
+def test_a_resume_or_fork_replay_is_refused_as_a_plain_harness(work):
+    for fields, act in (({"resume": True}, "resume"), ({"fork_of": "s1"}, "fork")):
+        with pytest.raises(catalog.PlainHarness) as caught:
+            compose.compose(values(work, target="terminal"), ctx(**fields))
+        assert caught.value.code == "plain-harness"
+        assert caught.value.problem == f"the launcher doesn't {act} toy sessions"
+        assert "toy" in caught.value.hint
+
+
+def test_rows_needing_a_module_outside_links_are_left_out(work):
+    got = plain.launch_values("toy", {"harness": "toy", "warn_at": "1x"})
+    assert "warn_at" not in got and "director" not in got
+
+
+def test_passed_on_flags_follow_the_rows(work):
+    got = compose.compose(values(work, target="terminal",
+                                 extra_flags=["--verbose"]), ctx())
+    assert got.argv[-1] == "--verbose"
+
+
+# -- the mode, the context and the session id ------------------------------------------
+
+
+def test_mode_of_reads_a_plain_harness_first_without_turns():
+    assert presets.mode_of("toy", "headless", identity="ann") == ("single", False, [])
+    assert presets.mode_of("toy", "slot") == ("interactive", False, [])
+
+
+def test_the_context_cuts_modules_to_the_harness_links(work):
+    got = compose.context(values(work), request_id="r1",
+                          modules=frozenset({"turns", "comms", "slots", "projects"}))
+    assert got.modules == frozenset({"slots", "projects"})
+    assert got.additions is None and got.host is None
+
+
+def test_build_mints_no_session_id_for_a_plain_launch(work):
+    resolved = SimpleNamespace(values=values(work, target="terminal"), mode=None)
+    got = compose.build(SimpleNamespace(request_id="r1"), resolved,
+                        modules=frozenset({"turns"}))
+    assert got.harness == "toy" and "--session-id" not in got.argv
+
+
+# -- the environment ----------------------------------------------------------------------
+
+
+def test_child_env_takes_the_catalog_names_out_after_the_scrub():
+    comp = Composition("toy", "interactive", "terminal", ("toy",), {"A": "1"}, {},
+                       unset_env=("TOY_KEY",))
+    got = common.child_env({"TOY_KEY": "secret", "PATH": "/bin"}, comp, is_windows=False)
+    assert got == {"PATH": "/bin", "A": "1"}
+    # Case-blind on Windows, as the scrub compares; exact elsewhere.
+    assert "toy_key" not in common.child_env({"toy_key": "s"}, comp, is_windows=True)
+    assert "toy_key" in common.child_env({"toy_key": "s"}, comp, is_windows=False)
+
+
+def test_a_relaunch_pass_env_name_is_taken_out_too():
+    comp = Composition("toy", "interactive", "terminal", ("toy",), {}, {},
+                       unset_env=("TOY_KEY",))
+    base = common.replay_env({"PATH": "/bin"}, {"TOY_KEY": "s"}, ["TOY_KEY"])
+    assert base["TOY_KEY"] == "s"
+    assert "TOY_KEY" not in common.child_env(base, comp, is_windows=False)
+
+
+def test_preview_prints_a_removes_line(monkeypatch, capsys):
+    comp = Composition("toy", "interactive", "terminal", ("toy",), {}, {},
+                       unset_env=("TOY_KEY", "TOY_OTHER"))
+    monkeypatch.setattr(api, "preview", lambda request: comp)
+    assert cli.main(["preview", "--harness", "toy"]) == exits.OK
+    assert "removes: TOY_KEY, TOY_OTHER" in capsys.readouterr().out.splitlines()
+    assert cli.preview_json(comp)["removes"] == ["TOY_KEY", "TOY_OTHER"]
+
+
+def test_a_claude_preview_prints_no_removes_line():
+    comp = Composition("claude", "interactive", "terminal", ("claude",), {}, {})
+    assert cli.preview_json(comp)["removes"] == []
+
+
+# -- the run file -------------------------------------------------------------------------
+
+
+def test_the_brief_run_file_is_a_run_file_the_sweep_knows():
+    assert plain.BRIEF_SUFFIX in targets.RUN_FILES
+    assert targets._request_of("r1.brief.md") == "r1"
+
+
+@POSIX
+def test_make_files_writes_the_brief_file_private(tmp_path):
+    path = tmp_path / "runs" / "r1.brief.md"
+    comp = Composition("toy", "single", "headless", ("toy",), {}, {"cwd": str(tmp_path)},
+                       brief_file=common.PromptFile(str(path), "hello"))
+    api._make_files(comp)
+    assert path.read_text() == "hello"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+@POSIX
+def test_a_headless_plain_launch_end_to_end(tmp_path, work, monkeypatch):
+    rig = Harness.on_path(tmp_path, monkeypatch)
+    fake = rig.bin / "toy"
+    fake.write_text(FAKE_HARNESS.format(python=sys.executable))
+    fake.chmod(0o755)
+    monkeypatch.setenv("TOY_KEY", "secret")
+    req = LaunchRequest(typed={"harness": "toy", "target": "headless", "brief": "do it"},
+                        cwd=str(work), request_id="r1", actor="ann")
+    result = api.launch(req)
+    assert result.state == "started" and result.exit_code == exits.OK
+    run = rig.one()
+    brief = targets.runs_dir() / "r1.brief.md"
+    assert run["argv"][1:4] == ["--quiet", "--prompt-file", str(brief)]
+    assert brief.read_text().startswith("Brief from launcher")
+    assert stat.S_IMODE(brief.stat().st_mode) == 0o600
+    assert "TOY_KEY" not in run["env"] and run["env"]["MOXI_LAUNCHER_REQUEST"] == "r1"
+    conn = store.connect(create=False)
+    try:
+        got = store.get(conn, "r1")
+    finally:
+        conn.close()
+    assert got.harness == "toy" and got.session_id is None
+    log = targets.run_log("r1")
+    wait_for(lambda: log.exists() and "the fake harness ran" in log.read_text(), timeout=30)
+    assert str(log) in result.line
+
+
+# -- the batch-file refusal ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ending", [".cmd", ".BAT"])
+def test_an_argv_first_turn_to_a_batch_file_is_refused(monkeypatch, ending):
+    found = f"C:\\tools\\toy{ending}"
+    monkeypatch.setattr(targets.shutil, "which", lambda command, path=None: found)
+    comp = Composition("toy", "interactive", "terminal", ("toy", "hi"), {}, {},
+                       prompt="hi")
+    for target in ("terminal", "headless"):
+        with pytest.raises(targets.BatchPrompt) as caught:
+            targets.get(target).prepare(comp, {"PATH": ""})
+        assert caught.value.code == "batch-prompt"
+        assert "--target headless" in caught.value.hint
+
+
+def test_a_batch_file_without_an_argv_first_turn_is_taken(monkeypatch):
+    monkeypatch.setattr(targets.shutil, "which", lambda command, path=None: "C:\\t\\toy.cmd")
+    comp = Composition("toy", "single", "headless", ("toy", "--prompt-file", "f"), {}, {})
+    assert targets.get("headless").prepare(comp, {"PATH": ""}) == "C:\\t\\toy.cmd"
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_claude_and_codex_are_never_refused_for_a_batch_file(monkeypatch, harness):
+    monkeypatch.setattr(targets.shutil, "which",
+                        lambda command, path=None: f"C:\\npm\\{harness}.cmd")
+    comp = Composition(harness, "interactive", "terminal", (harness, "hi"), {}, {},
+                       prompt="hi")
+    assert targets.command_of(comp, {"PATH": ""}) == f"C:\\npm\\{harness}.cmd"
+
+
+# -- a row's unset value ----------------------------------------------------------------
+
+TURNS_ROW = """
+[max_turns]
+type = "int"
+default = 0
+unset = 0
+doc = "The most turns."
+fork = "copy"
+flag = "--max-turns"
+modes = ["interactive", "single"]
+"""
+
+
+def test_an_int_row_composes_nothing_at_the_value_its_file_names_unset(monkeypatch, work):
+    kit.install(monkeypatch, rows=TURNS_ROW)
+    row = catalog.load("toy")["max_turns"]
+    assert row.unset == 0 and catalog.unset(row) == 0
+    for chosen in ((), ("max_turns",)):
+        got = compose.compose(values(work, target="terminal", max_turns=0),
+                              ctx(chosen=frozenset(chosen)))
+        assert "--max-turns" not in got.argv
+    got = compose.compose(values(work, target="terminal", max_turns=5), ctx())
+    assert got.argv[-2:] == ("--max-turns", "5")
+
+
+@pytest.mark.parametrize("change, problem", [
+    ('type = "int"\ndefault = 0\nunset = 0', None),
+    ('type = "string"\ndefault = ""\nunset = 0', "only an int or a float row"),
+    ('type = "int"\ndefault = 0\nunset = "none"', "unset value that does not fit")])
+def test_the_unset_field_is_checked(change, problem):
+    rows = TURNS_ROW.replace('type = "int"\ndefault = 0\nunset = 0', change)
+    if problem is None:
+        assert kit.parse(rows=rows)["max_turns"].unset == 0
+        return
+    with pytest.raises(catalog.CatalogError, match=problem):
+        kit.parse(rows=rows)

@@ -237,7 +237,7 @@ TYPES = ("bool", "int", "float", "string", "enum", "path", "list")
 KEY_FIELDS = ("type", "default", "doc", "values", "env", "retired")
 OWN_FIELDS = ("flag", "aliases", "repeatable", "optional_value", "variadic", "modes",
               "items", "owned", "posture", "since", "hidden", "requires", "condition",
-              "when", "offered_with", "fork", "retired_values")
+              "when", "offered_with", "fork", "retired_values", "unset")
 #: What the browser's launch options read of a row: where it is drawn, what it is called,
 #: which of its values can hurt, and what it needs to be drawn or typed.
 PANEL_FIELDS = ("group", "sub", "label", "danger", "carry", "shown_with", "typed_with")
@@ -395,6 +395,28 @@ class NoPassthrough(Refused):
                          + ")")
 
 
+class PlainHarness(Refused):
+    """An act on a plain harness's launch (`plain`): the launcher knows no session of
+    one, so it can't resume, fork, relaunch, continue, exit, keep warm or recycle it.
+    `act` is the act's words, after "the launcher doesn't"."""
+
+    code = "plain-harness"
+
+    def __init__(self, harness: str, act: str):
+        self.harness, self.act = harness, act
+        command = load(harness).command or harness
+        super().__init__(None, f"the launcher doesn't {act} {harness} sessions",
+                         f"a {harness} session is {command}'s own: use {command} itself in "
+                         "a terminal")
+
+
+def refuse_plain(harness: object, act: str) -> None:
+    """Raise `PlainHarness` when `harness` is a plain harness; `act` is the refused act's
+    words ("resume", "keep warm")."""
+    if plain(harness):
+        raise PlainHarness(str(harness), act)
+
+
 def refuse_wrapper_flags(harness: str, identity: object, tokens: Sequence[str]) -> None:
     """Raise `WrapperFlags` when a Codex launch with a comms identity passes flags on."""
     tokens = [str(token) for token in tokens or ()]
@@ -512,7 +534,9 @@ class When:
 class Row:
     """One catalog row. `harness` is None for a launcher row. `requires` is one module's
     name, or a tuple of several, all needed (`required` is always the tuple). `shown_with`
-    is always a tuple, empty when the row names none."""
+    is always a tuple, empty when the row names none. `unset` is the value the row's file
+    says sets nothing (an int row's `0` where its harness reads 0 as no value), None
+    when it names none."""
 
     name: str
     harness: str | None
@@ -546,6 +570,7 @@ class Row:
     shown_with: tuple[str, ...] = ()
     typed_with: str | None = None
     fork: str = "own"
+    unset: object = None
 
     @property
     def required(self) -> tuple[str, ...]:
@@ -660,12 +685,17 @@ class Row:
             return list(value)
         return value
 
+    def sets(self, value: object) -> bool:
+        """Whether `value` sets the row: it is set (`is_set`) and is not the value the
+        row's file names as setting nothing (`unset`)."""
+        return is_set(value) and not (self.unset is not None and value == self.unset)
+
     def tokens(self, mode: str, value: object, *, cwd: str | os.PathLike | None = None
                ) -> list[str]:
         """The tokens mode `mode` spells `value` as; [] when the value does not set the
-        row. Raises `KeyError` when the mode does not take the row."""
+        row (`sets`). Raises `KeyError` when the mode does not take the row."""
         spelling = self.modes[mode]
-        if not is_set(value):
+        if not self.sets(value):
             return []
         if self.type == "bool":
             return [spelling.flag] + ([spelling.render(value, cwd)]
@@ -815,9 +845,12 @@ def row(harness: str, name: str) -> Row | None:
 
 
 def unset(row_: Row) -> object:
-    """The value that leaves `row_` unset: false for a bool, or a string row whose
-    default is false; [] for a list; "" for any other string or a path; the default for
-    the rest, an `enum` row's default being its value that sets nothing."""
+    """The value that leaves `row_` unset: the one its file names (`Row.unset`); else
+    false for a bool, or a string row whose default is false; [] for a list; "" for any
+    other string or a path; the default for the rest, an `enum` row's default being its
+    value that sets nothing."""
+    if row_.unset is not None:
+        return row_.unset
     if row_.type == "list":
         return []
     if row_.type == "bool" or (row_.type == "string" and row_.default is False):
@@ -1182,13 +1215,21 @@ def _row(name, spec, harness, source, mode_names: Sequence[str] = ()) -> Row:
         raise bad("is both owned and a posture row")
     fork = spec.get("fork")
     panel = _panel(spec, kind, values, bad)
+    unset_value = spec.get("unset")
+    if unset_value is not None and kind not in ("int", "float"):
+        raise bad("has unset, which only an int or a float row takes")
 
     built = Row(name=name, harness=None if harness == LAUNCHER else harness, type=kind,
                 default=default, doc=doc, values=values, env=env, retired=retired,
                 flag=flag, aliases=tuple(aliases), modes=modes, items=items,
                 since=since, requires=requires, condition=condition,
                 when=MappingProxyType(when), retired_values=retired_values,
-                offered_with=offered_with, fork=fork, **panel, **flags)
+                offered_with=offered_with, fork=fork, unset=unset_value, **panel, **flags)
+    if unset_value is not None:
+        try:
+            built.check(unset_value)
+        except BadValue as exc:
+            raise bad(f"has an unset value that does not fit: {exc.problem}") from None
     if retired is None:
         try:
             checked = (built.check(default) if not (kind == "path" and default == "")
@@ -1391,7 +1432,7 @@ def fit(harness: str, mode: str, values: Mapping[str, object],
     applied: dict[str, object] = {}
     not_applied: list[str] = []
     for row_ in catalog:
-        if row_.name not in values or not is_set(values[row_.name]):
+        if row_.name not in values or not row_.sets(values[row_.name]):
             continue
         if mode in row_.modes:
             applied[row_.name] = values[row_.name]

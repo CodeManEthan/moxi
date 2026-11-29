@@ -2074,7 +2074,13 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     turns' host, so it is `host` and refused where the host can't start or comms has no
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
-    for a harness comms' `HEADLESS` doesn't name (`comms_headless`)."""
+    for a harness comms' `HEADLESS` doesn't name (`comms_headless`). A plain harness
+    (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
+    `compose.plain.NoMode` when none does."""
+    if catalog.plain(harness):
+        from .compose import plain
+
+        return plain.mode_of(harness, target).name, False, []
     avail = _avail(available)
     turns = avail("turns")
     headless = target == "headless"

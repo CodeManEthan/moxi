@@ -1,7 +1,7 @@
 """The composers: one launch's resolved values in, its argv and environment out.
 
 `compose(values, ctx)` is pure. It picks the harness's composer (`compose.claude`,
-`compose.codex`), which works out the launch's mode, applies the modes rule, spells every
+`compose.codex`, or `compose.plain` for every plain harness, `catalog.plain`), which works out the launch's mode, applies the modes rule, spells every
 row the mode takes in its fixed order, places the opening prompt before every flag,
 stamps the environment and refuses what is past a size limit. `values` are the launch's
 resolved values by row name, launcher rows and harness rows together; `ctx` (a `Context`)
@@ -34,7 +34,7 @@ from moxi import paths
 from moxi.paths import Layout
 
 from .. import catalog, codex_trust, first, handoffs, presets, slots
-from . import claude, codex, common
+from . import claude, codex, common, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
                      identity_block, scrub, stamps, write_prompt)
@@ -51,8 +51,11 @@ COMPOSERS = {"claude": claude, "codex": codex}
 
 
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
-    """Compose one launch with its harness's composer."""
+    """Compose one launch with its harness's composer: the general one for a plain
+    harness."""
     harness = values.get("harness") or "claude"
+    if catalog.plain(harness):
+        return plain.compose(values, ctx)
     if harness not in COMPOSERS:
         raise ValueError(f"no composer for harness {harness!r}")
     return COMPOSERS[harness].compose(values, ctx)
@@ -98,11 +101,15 @@ def context(values: Mapping[str, object], *, request_id: str,
     `environ` is the caller's environment; `child_environ` the one the child's is built
     from, which turns' launch additions are asked with (default `environ`; a replay's
     differs). `replay` holds the `Context` fields a replay sets (`posture`, `resume`,
-    `fork_of`, `relaunched`, `extra_stamps`)."""
+    `fork_of`, `relaunched`, `extra_stamps`). A harness whose catalog names its `links`
+    sees only those of the installed modules."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
     links = installed() if modules is None else frozenset(modules)
     harness = values.get("harness") or "claude"
+    own = catalog.linked(harness)
+    if own is not None:
+        links = links & frozenset(own)
     who = by if by is not None else first.actor(env)
 
     brief = values.get("brief") or _read("brief_file", values.get("brief_file"))

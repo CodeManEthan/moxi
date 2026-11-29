@@ -229,7 +229,8 @@ def preview_json(composition) -> dict:
     """What `preview --json` prints for one composition."""
     return {"harness": composition.harness, "mode": composition.mode,
             "target": composition.target, "argv": list(composition.argv),
-            "env": dict(composition.env), "first_turn": composition.first,
+            "env": dict(composition.env), "removes": list(composition.unset_env),
+            "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values)}
 
@@ -250,6 +251,8 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
     print("env:")
     for name, value in composition.env.items():
         print(f"  {name}={shlex.quote(str(value))}")
+    if composition.unset_env:
+        print("removes: " + ", ".join(composition.unset_env))
     if composition.not_applied:
         print("not applied in this mode: " + ", ".join(composition.not_applied))
     trust = composition.values.get("trust")
