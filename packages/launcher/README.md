@@ -1078,6 +1078,51 @@ preset. `--preset` names one harness's preset, so it too takes a one-harness lis
 `--pre-merge REF` and the run limit (`--run-limit-s`, `--run-limit-calls`) are refused for
 now (`not-yet`). A refusal writes nothing.
 
+**The tick.** The launcher declares one timer, `queue`, whose command
+`moxi-launcher-queue` runs one tick every minute while the switch `queue.enabled` is on
+(`moxi config set launcher queue.enabled true`, refused from inside an agent's session; off
+is never refused). What a tick starts outlives it on every system (the timer's
+`stop = "process"`). A tick takes the queue's lock (`queue.lock` beside the launch log)
+without waiting, so a slow tick never runs twice, then:
+
+1. settles each run that ended and was not settled by its waiter, and launches again,
+   with the same request id, a job whose launch never got its row;
+2. sweeps ended jobs past `queue.keep_days` and sends the notices not yet sent;
+3. with the switch on, picks: `continuing` jobs first, then waiting ones in the order
+   added. A job waits, before the walk, on `after <id>`, `after-failed <id>`,
+   `after-unknown <id>`, `folder-busy <id>` (one unfinished job per repository, or per
+   folder with `--one-per folder`), `person-only <h>`, `harness-not-in-rotation <h>...`
+   (only when no harness of its list has a rotation entry in rotation) or
+   `no-entry-accepts <work>`. Then the walk: its harnesses in its order (every entry, for
+   `any`), each harness's entries in rotation order. A harness with no entry is skipped,
+   keeping `harness-not-in-rotation <h>` at its place; an entry whose harness can't carry
+   a row the job sets is passed over (`row-refused <entry>: <row>`); an entry is `full`
+   at its `max_running`, or has `no-room` by usage's answer. The job launches on the first
+   entry with a place and room, its request id stored on the job before the launch, its
+   declaration on its first run only;
+4. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
+   for each set of reasons (their codes and entries, never usage's words).
+
+A queued run's waiter settles its own job when the run ends (a slot run gets a waiter of
+its own too), under the lock. The outcomes, first match wins: off its branch, or its
+history rewritten, `failed` `off-branch`; ended by `queue remove --end`, `removed`; ended
+with no end written, `continuing` the first time and `failed` `lost` the second; status 0,
+`done`; non-zero while usage reads a window of its harness at its limit, `continuing` as a
+cut-off; any other non-zero, `failed` `exit <n>`. A slot run's end has no status, so it is
+`done`. Failures, cut-offs, lost runs, an `after` that can't be met, a chain's end and
+stalls are told under the launcher's name `console` to the job's notify name (and, for a
+failure, every chain held behind it), through comms' shared teller: each notice once,
+keyed by the queue event it tells, one send per name. The teller tries a send again only
+while comms can't be reached or after its `name-reserved` refusal; any other refusal is
+kept as a `notice-refused` event and the notice counts as told. Without comms, or with a
+comms that offers no teller, nothing is sent and the queue's events keep the text. The
+teller's held sends are tried at every tick, the switch on or off.
+
+`queue tick` runs one tick now (with the switch off it settles and tells, and launches
+nothing). `queue list` shows each rotation entry (running `n of max`, its last room
+answer), then the jobs running, waiting (with the reasons they wait, in walk order) and
+the last ended.
+
 `queue show JOB` shows a job's settings, state, why it waits, its runs and its events.
 `queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
 it go. `queue remove JOB` takes out a job with no run going; a running one is refused
@@ -1369,6 +1414,8 @@ nothing has used it for a while.
 | `moxi launcher keep-warm hold NAME`, `release NAME`, `holds [--json]` | this session's named holds |
 | `moxi launcher show [SESSION_ID] [--json]` | a launched session's state, and whether it needs a look |
 | `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
+| `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |
+| `moxi launcher queue list [--json]` | the rotation entries, then the jobs running, waiting and last ended |
 | `moxi launcher queue show JOB [--json]` | one queued job: settings, state, runs and events |
 | `moxi launcher queue hold JOB [--reason TEXT]`, `release JOB` | hold a waiting job by hand, and let it go |
 | `moxi launcher queue remove JOB [--end]` | take a job out; `--end` ends a running job's run first |

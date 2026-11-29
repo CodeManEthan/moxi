@@ -1,0 +1,1108 @@
+"""The run queue's tick: one pass that settles ended runs, sends what they owe, and
+launches the next queued jobs whose rotation entry has a place and room.
+
+The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the switch
+`queue.enabled`; `moxi launcher queue tick` runs one by hand. A tick, in order:
+
+1. takes the queue's lock (`queue.lock` beside the launch log) without waiting; a tick
+   that finds it held does nothing;
+2. reaps: a `launching` job whose launch row is missing launches again with the same
+   request id (the launcher starts nothing twice for one id); a run that has ended and was
+   not settled by its waiter is settled here (`settle`);
+3. sweeps ended jobs older than `queue.keep_days`, lets the teller try again the
+   queue's sends it still holds, and tells the notices not yet told; this runs at every
+   tick, the switch on or off, so a send held over the switch-off is tried on;
+4. stops here while the switch is off;
+5. picks: `continuing` jobs first, then waiting ones in the order added. A job is held,
+   before the walk, by `after <id>`, `after-failed <id>`, `after-unknown <id>`,
+   `folder-busy <id>`, `person-only <h>`, `harness-not-in-rotation <h>...` (only when no
+   harness of its list has an entry in rotation) and `no-entry-accepts <work>`. Otherwise
+   the walk: a list's harnesses in its order, each harness's entries in rotation order
+   (every entry, for `any`); a harness with no entry is skipped with its
+   `harness-not-in-rotation <h>`; an entry out of rotation, refused by its checks, or not
+   accepting the job's work is not walked; one whose harness can't carry a row the job
+   sets is passed over (`row-refused <entry>: <row>`); then `full <entry>` or
+   `no-room <entry>: <why>`. The job goes to the first entry with a place and room;
+6. launches it: the request id minted and stored on the job (`launching`) before the
+   launcher's `launch` is called, the declaration on the first run only. A refusal before
+   the launch row, or a launch row that fails, ends the job `failed`, told;
+7. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
+   per cause (the set of its reasons' codes and entries, never usage's words).
+
+A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
+lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
+The outcomes, first match wins: off its branch or with its history rewritten, `failed`
+`off-branch`; ended by `queue remove --end`, `removed`; ended with no end written, the
+first time `continuing` `lost`, the second `failed` `lost`; status 0, `done`; non-zero
+while usage reads a window of its harness at its limit, `continuing` as a cut-off; other
+non-zero, `failed` `exit <n>` (or `signal <n>`). A slot run's end has no status: it is
+`done`.
+
+Notices go through comms' shared teller under the launcher's send-only name `console`,
+each kept once as a queue event by its once key and told once, keyed by that event
+(`("queue", <event id>, <event time>)`), one send per name, tried again after
+`name-reserved` too. Each tick first lets the teller try again the queue's sends it still
+holds. A send the teller ends without a post is written as a `notice-refused` event and
+counts as told; a tell that raises before its key is written is told at the next tick.
+Without the teller (`TELLER_INTERFACE`, comms not installed, or comms loading without it)
+nothing is sent and each notice's `told` reads `not-sent`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from moxi import exit as codes
+from moxi import files
+from moxi import store as core_store
+from moxi.config import ConfigError
+
+from . import catalog, live, presets, queue, queue_store, room, rotation, store, waiter
+
+#: The queue's lock file and the file holding each entry's last room answer, beside the
+#: launch log.
+LOCK_NAME = "queue.lock"
+ROOM_NAME = "queue-room.json"
+#: How long a queued run's waiter waits for the lock before it leaves its end to a tick.
+SETTLE_WAIT_S = 60.0
+#: How often a slot run's waiter reads whether its session still runs, in seconds.
+SLOT_POLL_S = 5.0
+#: The bounds of `queue.stall_notice_minutes` and `queue.keep_days`.
+STALL_MINUTES = (10, 1440)
+KEEP_DAYS = (1, 365)
+#: How many ended jobs `queue list` shows.
+LIST_ENDED = 10
+GIT_WAIT_S = 10.0
+#: comms' interface that offers the shared teller (`tell`, `retry_told`): the number
+#: comms takes for it when the teller lands. None: no teller is named, so every notice is
+#: kept in the queue's events, `not-sent`.
+TELLER_INTERFACE: int | None = None
+#: The teller's record, the send-only name, the first segment of the queue's keys, and
+#: the send states that end without a post.
+MODULE, SENDER, KEY_SEGMENT = "launcher", "console", "queue"
+ENDED_WITHOUT_POST = ("refused", "error", "unknown", "unsent")
+
+#: The reasons that hold a job before the walk, by their code.
+HOLDS = ("held", "after", "after-failed", "after-unknown", "folder-busy", "person-only",
+         "harness-not-in-rotation", "no-entry-accepts")
+
+
+@dataclass(frozen=True)
+class Ticked:
+    """What a tick did: its lines, its data and its exit code."""
+
+    lines: tuple[str, ...]
+    data: Mapping[str, Any]
+    exit_code: int = codes.OK
+
+
+def state_dir(env: Mapping[str, str] | None = None) -> Path:
+    return store.path(env).parent
+
+
+def lock_path(env: Mapping[str, str] | None = None) -> Path:
+    return state_dir(env) / LOCK_NAME
+
+
+def _clamp(value: object, bounds: tuple[int, int], default: int) -> int:
+    try:
+        number = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return max(bounds[0], min(bounds[1], number))
+
+
+def _settings() -> Mapping[str, Any]:
+    from . import settings
+
+    try:
+        return settings.current()
+    except Exception:  # noqa: BLE001 -- unreadable settings: the shipped defaults
+        return {}
+
+
+def _get(found: Mapping[str, Any], key: str, default: Any = None) -> Any:
+    try:
+        value = found[key]
+    except (KeyError, TypeError):
+        return default
+    return default if value is None else value
+
+
+# -- the tick ----------------------------------------------------------------------------
+
+
+def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
+         teller: Any = ..., launch: Callable[..., Any] | None = None,
+         at: datetime | None = None) -> Ticked:
+    """Run one tick. `room_api` is usage's room interface, `teller` comms' teller (None:
+    none), `launch` the launcher's `api.launch`; each found as installed when
+    left out."""
+    try:
+        with files.lock(lock_path(env), timeout_s=0):
+            conn = store.connect(env=env)
+            try:
+                return _Tick(conn, env=env, room_api=room_api, teller=teller,
+                             launch=launch, at=at).run()
+            finally:
+                conn.close()
+    except files.LockTimeout:
+        return Ticked(("another tick holds the queue's lock: nothing done",),
+                      {"outcome": "busy"})
+
+
+class _Tick:
+    def __init__(self, conn, *, env, room_api, teller, launch, at) -> None:
+        self.conn, self.env = conn, env
+        self.room_api = room_api
+        self.teller = _teller(teller)
+        self.launch_call = launch
+        self.at = at or datetime.now(timezone.utc)
+        self.settings = _settings()
+        self.lines: list[str] = []
+        self.data: dict[str, Any] = {"settled": [], "launched": [], "waiting": [],
+                                     "told": 0}
+        self.answers: dict[str, room.Answer] = {}
+        self.shown: dict[str, room.Answer] = {}
+        self.found: presets.Presets | None = None
+        self.entries: list[rotation.Entry] = []
+        self.refused: dict[str, list[str]] = {}
+
+    # -- steps ---------------------------------------------------------------------------
+
+    def run(self) -> Ticked:
+        enabled = _get(self.settings, "queue.enabled", default=False) is True
+        self._read_rotation()
+        for job in queue_store.jobs(self.conn, ("launching", "running")):
+            self._reap(job)
+        keep = _clamp(_get(self.settings, "queue.keep_days", 90), KEEP_DAYS, 90)
+        gone = queue_store.sweep(self.conn, keep, at=store.stamp(self.at))
+        if gone.get("queue_jobs"):
+            self.lines.append(f"swept {gone['queue_jobs']} ended job(s)")
+        if not enabled:
+            self.data["told"] = tell_notices(self.conn, self.teller)
+            self.lines.append("the queue is off (queue.enabled): nothing launched")
+            self.data["enabled"] = False
+            return self._done()
+        self.data["enabled"] = True
+        self._pick()
+        self.data["told"] = tell_notices(self.conn, self.teller)
+        self._write_room()
+        return self._done()
+
+    def _done(self) -> Ticked:
+        if not self.lines:
+            self.lines.append("nothing to do")
+        self.data["outcome"] = "ticked"
+        return Ticked(tuple(self.lines), self.data)
+
+    def _read_rotation(self) -> None:
+        try:
+            self.found = presets.read(env=self.env)
+        except (ConfigError, OSError) as exc:
+            self.lines.append(f"presets.toml can't be read, so no entry has work: {exc}")
+            self.found, self.entries = None, []
+            return
+        self.entries = rotation.entries(self.found)
+        checker = room.rule_checker(self.room_api)
+        for item in self.entries:
+            problems = rotation.check_entry(item, self.found, check_rule=checker)
+            self.refused[item.name] = [p.problem for p in problems
+                                       if p.level == presets.ERROR]
+
+    def _usable(self) -> list[rotation.Entry]:
+        """The entries in rotation that their checks don't refuse, in rotation order."""
+        return [e for e in self.entries if e.in_rotation and not self.refused.get(e.name)]
+
+    # -- reap ----------------------------------------------------------------------------
+
+    def _reap(self, job: queue_store.Job) -> None:
+        run = job.last_run or {}
+        request_id = run.get("request_id") or job.request_id
+        row = store.get(self.conn, request_id) if request_id else None
+        if row is None:
+            if job.state == "launching" and request_id:
+                item = next((e for e in self.entries if e.name == run.get("entry")), None)
+                if item is None:
+                    self._fail(job, "entry-gone", f"its entry {run.get('entry')} is no "
+                               "longer in presets.toml", expect=("launching",))
+                    return
+                self.lines.append(f"{job.job_id}: launching again with its request id")
+                self._start(job, item, request_id=request_id)
+                return
+            new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api)
+            self._settled(new)
+            return
+        if row.state == "failed":
+            self._fail(job, row.reason or "failed", f"its launch failed: "
+                       f"{row.reason or 'failed'}", expect=("launching", "running"),
+                       request_id=request_id)
+            return
+        if job.state == "launching":
+            job = queue_store.update(self.conn, job.seq, expect=("launching",),
+                                     state="running") or job
+        end = end_of(self.conn, row)
+        if end is not None:
+            self._settled(settle(self.conn, job, row, end, room_api=self.room_api))
+
+    def _settled(self, job: queue_store.Job | None) -> None:
+        if job is None:
+            return
+        self.lines.append(f"{job.job_id}: {job.state}"
+                          + (f" ({job.reason})" if job.reason else ""))
+        self.data["settled"].append({"job": job.job_id, "state": job.state,
+                                     "reason": job.reason})
+
+    def _fail(self, job: queue_store.Job, code: str, words: str, *,
+              expect: Sequence[str], request_id: str | None = None) -> None:
+        text = (f"queue: {job.chain}: {job.job_id} failed ({code}: {words}). "
+                f"{_held_behind_words(self.conn, job)}"
+                + (f" Run log: {_run_log(request_id, self.env)}." if request_id else ""))
+        new = queue_store.update(
+            self.conn, job.seq, expect=expect, state="failed", reason=code,
+            events=[queue_store.NewEvent("ended", {"state": "failed", "cause": code,
+                                                   "words": words}),
+                    *notices(self.conn, job, text, f"failed:{job.seq}",
+                             behind=True)])
+        self._settled(new)
+
+    # -- pick ----------------------------------------------------------------------------
+
+    def _pick(self) -> None:
+        running: dict[str, int] = {}
+        held_places: dict[str, str] = {}
+        for job in queue_store.jobs(self.conn, queue_store.HOLDING):
+            if job.state in ("launching", "running") and job.entry:
+                running[job.entry] = running.get(job.entry, 0) + 1
+            if job.place:
+                held_places[job.place] = job.job_id
+        pickable = queue_store.jobs(self.conn, queue_store.PICKABLE)
+        order = ([j for j in pickable if j.state == "continuing"]
+                 + [j for j in pickable if j.state == "waiting"])
+        stalled: list[tuple[queue_store.Job, list[str]]] = []
+        for job in order:
+            holds = self._holds(job, held_places)
+            if holds:
+                job = self._waits(job, holds)
+                stalled.append((job, holds))
+                continue
+            reasons, item = self._walk(job, running)
+            if item is None:
+                job = self._waits(job, reasons)
+                stalled.append((job, reasons))
+                continue
+            started = self._start(job, item)
+            if started is not None and started.state in ("launching", "running"):
+                running[item.name] = running.get(item.name, 0) + 1
+                if started.place:
+                    held_places[started.place] = started.job_id
+                self.answers.pop(item.name, None)
+        for job in queue_store.jobs(self.conn, ("held",)):
+            stalled.append((job, ["held"]))
+        self._stalls(stalled)
+
+    def _holds(self, job: queue_store.Job, held_places: Mapping[str, str]) -> list[str]:
+        out: list[str] = []
+        out += self._after(job)
+        place = job.place or job_place(job, env=self.env)
+        for other_place, other in held_places.items():
+            if other != job.job_id and _overlap(place, other_place):
+                out.append(f"folder-busy {other}")
+                break
+        harnesses = job.harnesses
+        for name in harnesses or ():
+            if rotation.person_only(name):
+                out.append(f"person-only {name}")
+        usable = self._usable()
+        if harnesses and not any(e.harness in harnesses for e in usable):
+            out.append("harness-not-in-rotation " + " ".join(harnesses))
+        elif not any(e.takes(job.work) and (not harnesses or e.harness in harnesses)
+                     for e in usable):
+            out.append(f"no-entry-accepts {job.work}")
+        return out
+
+    def _after(self, job: queue_store.Job) -> list[str]:
+        out: list[str] = []
+        bindings = [dict(b) for b in job.settings.get("after") or []]
+        changed = False
+        for binding in bindings:
+            end = binding.get("end")
+            dep = queue_store.get(self.conn, binding["seq"]) if binding.get("seq") else None
+            if dep is None and binding.get("seq") is None and end is None:
+                dep = queue_store.find(self.conn, binding["id"])
+                if dep is not None:
+                    binding["seq"], changed = dep.seq, True
+            if dep is not None:
+                end = dep.state if dep.ended else None
+            if dep is None and end is None:
+                out.append(f"after-unknown {binding['id']}")
+                text = (f"queue: {job.chain}: {job.job_id} waits on {binding['id']}, "
+                        "which no job has.")
+                _add_notices(self.conn, job, text, f"after-unknown:{job.seq}:"
+                             f"{binding['id']}")
+            elif end is None:
+                out.append(f"after {binding['id']}")
+            elif end != "done":
+                out.append(f"after-failed {binding['id']}")
+                text = (f"queue: {job.chain}: {job.job_id} waits on {binding['id']}, "
+                        f"which ended {end}; it launches only after a job that ended done.")
+                _add_notices(self.conn, job, text, f"after-failed:{job.seq}:"
+                             f"{binding['id']}")
+        if changed:
+            queue_store.update(self.conn, job.seq,
+                               settings={**job.settings, "after": bindings})
+        return out
+
+    def _walk(self, job: queue_store.Job, running: Mapping[str, int]
+              ) -> tuple[list[str], rotation.Entry | None]:
+        reasons: list[str] = []
+        usable = self._usable()
+        for name in job.harnesses or [None]:
+            mine = [e for e in usable if name is None or e.harness == name]
+            if name is not None and not mine:
+                reasons.append(f"harness-not-in-rotation {name}")
+                continue
+            for item in mine:
+                if not item.takes(job.work):
+                    continue
+                refused_row = row_refused(job, item, self.found)
+                if refused_row:
+                    reasons.append(f"row-refused {item.name}: {refused_row}")
+                    continue
+                if running.get(item.name, 0) >= item.max_running:
+                    reasons.append(f"full {item.name}")
+                    continue
+                answer = self._room(item)
+                if not answer.has_room:
+                    why = answer.why or answer.reason or "no room"
+                    expected = (f" (room expected {answer.room_at})"
+                                if answer.room_at else "")
+                    reasons.append(f"no-room {item.name}: {why}{expected}")
+                    continue
+                return reasons, item
+        return reasons, None
+
+    def _room(self, item: rotation.Entry) -> room.Answer:
+        if item.name not in self.answers:
+            self.answers[item.name] = room.ask(item.harness, item.limit,
+                                               api=self.room_api)
+            self.shown[item.name] = self.answers[item.name]
+        return self.answers[item.name]
+
+    def _waits(self, job: queue_store.Job, reasons: list[str]) -> queue_store.Job:
+        """Keep why `job` waits: its reason, one event when the reasons' cause changed,
+        and since when it has waited without an entry."""
+        text = "; ".join(reasons)
+        self.data["waiting"].append({"job": job.job_id, "reasons": reasons})
+        settings = dict(job.settings)
+        changed = False
+        if not settings.get("waits_since"):
+            settings["waits_since"], changed = store.stamp(self.at), True
+        before = cause(job.reason.split("; ") if job.reason else [])
+        events = []
+        if cause(reasons) != before:
+            kind = "hold" if reasons and reasons[0].split(" ", 1)[0] in HOLDS else "waits"
+            events.append(queue_store.NewEvent(kind, {"reason": text}))
+        if text == (job.reason or "") and not changed and not events:
+            return job
+        new = queue_store.update(self.conn, job.seq, expect=(job.state,), reason=text,
+                                 settings=settings, events=events)
+        return new or job
+
+    def _stalls(self, stalled: list[tuple[queue_store.Job, list[str]]]) -> None:
+        minutes = _clamp(_get(self.settings, "queue.stall_notice_minutes", 60),
+                         STALL_MINUTES, 60)
+        for job, reasons in stalled:
+            since = job.settings.get("waits_since") or (
+                job.updated_at if job.state == "held" else None)
+            if not since or (self.at - store.parse_time(since)).total_seconds() < \
+                    minutes * 60:
+                continue
+            said = "; ".join(_stall_words(r) for r in reasons)
+            text = f"queue: {job.chain}: 1 job(s) wait on {said}."
+            key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
+            _add_notices(self.conn, job, text, key)
+
+    # -- launch --------------------------------------------------------------------------
+
+    def _start(self, job: queue_store.Job, item: rotation.Entry, *,
+               request_id: str | None = None) -> queue_store.Job | None:
+        from . import api
+
+        again = request_id is not None
+        request_id = request_id or str(uuid.uuid4())
+        runs = [dict(r) for r in job.runs]
+        first = not runs or (again and len(runs) == 1)
+        request = launch_request(job, item, request_id, first=first)
+        try:
+            resolved = presets.resolve(request, env=self.env)
+            cwd = str(resolved.values.get("cwd") or job.cwd)
+        except (catalog.Refused, ConfigError) as exc:
+            self._fail(job, getattr(exc, "code", "refused"), _words(exc),
+                       expect=(job.state,))
+            return None
+        if not again:
+            place = held_place(cwd, job.settings.get("one_per") or "repo")
+            runs.append({"n": len(runs) + 1, "request_id": request_id, "entry": item.name,
+                         "harness": item.harness, "cwd": cwd, **git_at(cwd)})
+            stored = queue_store.update(
+                self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
+                reason=None, request_id=request_id, entry=item.name, place=place,
+                runs=runs, settings={k: v for k, v in job.settings.items()
+                                     if k != "waits_since"},
+                events=[queue_store.NewEvent("launch", {
+                    "request_id": request_id, "entry": item.name,
+                    "harness": item.harness, "run": len(runs)})])
+            if stored is None:
+                return None
+            job = stored
+        launch_call = self.launch_call or api.launch
+        try:
+            result = launch_call(request, env=self.env)
+        except (catalog.Refused, core_store.StoreError, ConfigError) as exc:
+            self._fail(job, getattr(exc, "code", "refused"), _words(exc),
+                       expect=("launching",))
+            return None
+        if result.state == "failed":
+            self._fail(job, result.reason or "failed", "its launch failed: "
+                       f"{result.reason or 'failed'}", expect=("launching",),
+                       request_id=request_id)
+            return None
+        new = queue_store.update(self.conn, job.seq, expect=("launching",),
+                                 state="running")
+        self.lines.append(f"{job.job_id}: launched on {item.name} ({result.target}), "
+                          f"request {request_id}")
+        self.data["launched"].append({"job": job.job_id, "entry": item.name,
+                                      "request_id": request_id})
+        if result.target == "slot":
+            start_slot_waiter(request_id, env=self.env)
+        return new
+
+    def _write_room(self) -> None:
+        if not self.shown:
+            return
+        held = read_room(self.env)
+        for name, answer in self.shown.items():
+            held[name] = {**answer.as_json(), "at": store.stamp(self.at)}
+        try:
+            files.atomic_write(state_dir(self.env) / ROOM_NAME,
+                               json.dumps(held, sort_keys=True))
+        except OSError:
+            pass
+
+
+# -- the pieces a tick and a waiter share ------------------------------------------------
+
+
+def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, *,
+                   first: bool):
+    """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
+    entry's; the job's rows typed; its brief with posture `go`; off-posture only through
+    the entry's own preset; the declaration on the first run only."""
+    from . import api
+
+    found = job.settings
+    preset = found.get("preset") or item.preset
+    kind, _, name = (preset or "").partition(".")
+    typed: dict[str, object] = {"harness": item.harness, "brief": job.brief,
+                                "posture": "go",
+                                "target": found.get("target") or item.target}
+    for row in queue.TYPED_ROWS:
+        if found.get(row) is not None:
+            typed[row] = found[row]
+    if found.get("cwd"):
+        typed["cwd"] = found["cwd"]
+    return api.LaunchRequest(
+        seat=name if kind == "seat" else None,
+        project_preset=name if kind == "project" else None, typed=typed,
+        off_posture=bool(item.off_posture and preset == item.preset),
+        cwd=found.get("caller_cwd") or job.cwd, request_id=request_id, actor=job.actor,
+        declaration=found.get("declaration") if first else None)
+
+
+def row_refused(job: queue_store.Job, item: rotation.Entry,
+                found: presets.Presets | None) -> str | None:
+    """The first of `job`'s rows that `item`'s harness can't carry, or None."""
+    for name in queue.TYPED_ROWS:
+        value = job.settings.get(name)
+        if value is None:
+            continue
+        try:
+            queue.check_row([item.harness], name, value)
+        except catalog.Refused:
+            return name
+    preset = job.settings.get("preset")
+    if preset and found is not None and preset != item.preset:
+        kind, _, name = preset.partition(".")
+        held = found.table(kind).get(name) if kind in presets.KINDS else None
+        if held is None:
+            return "preset"
+        own = held.harness or found.defaults.get("harness") or item.harness
+        if own != item.harness or rotation.off_posture_rows(held, found.defaults,
+                                                            str(own)):
+            return "preset"
+    return None
+
+
+def job_place(job: queue_store.Job, *, env: Mapping[str, str] | None = None) -> str:
+    """The place a waiting job would hold: its `--cwd`, else the folder it was added in."""
+    work_dir = job.settings.get("cwd") or job.cwd
+    return held_place(str(work_dir), job.settings.get("one_per") or "repo")
+
+
+def held_place(work_dir: str, one_per: str) -> str:
+    """What a job in `work_dir` holds: its git repository's top level (`repo`), else, or
+    with `--one-per folder`, its real path."""
+    if one_per == queue.ONE_PER[1]:
+        return os.path.realpath(work_dir)
+    from . import seed
+
+    return str(seed.trust_root(work_dir))
+
+
+def _overlap(one: str, other: str) -> bool:
+    a, b = Path(one), Path(other)
+    return a == b or a in b.parents or b in a.parents
+
+
+def cause(reasons: Sequence[str]) -> list[str]:
+    """A reason list's cause: each reason's code and what it names (an entry, a harness,
+    a job), never usage's words or a time, so a moving number is no new cause."""
+    out = []
+    for reason in reasons:
+        head = reason.split(":", 1)[0].split(" (", 1)[0].strip()
+        out.append(head)
+    return out
+
+
+def _stall_words(reason: str) -> str:
+    code, _, rest = reason.partition(" ")
+    if code in ("no-room", "row-refused"):
+        name, _, why = rest.partition(": ")
+        return f"{name}: {why}" if code == "no-room" else f"{name}: row-refused: {why}"
+    if code == "full":
+        return f"{rest}: full"
+    if code == "harness-not-in-rotation":
+        return f"{rest}: harness-not-in-rotation"
+    return reason
+
+
+def git_at(work_dir: str) -> dict[str, str]:
+    """The branch and HEAD of `work_dir`'s git repository, or nothing outside one."""
+    branch = _git(work_dir, "rev-parse", "--abbrev-ref", "HEAD")
+    head = _git(work_dir, "rev-parse", "HEAD")
+    return {"branch": branch, "head": head} if branch and head else {}
+
+
+def _git(work_dir: str, *args: str) -> str | None:
+    try:
+        found = subprocess.run(["git", "-C", work_dir, *args], capture_output=True,
+                               text=True, timeout=GIT_WAIT_S, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def off_branch(run: Mapping[str, Any]) -> str | None:
+    """Why a run left its branch, or None: the folder's branch changed, or the HEAD it
+    started on is not an ancestor of its HEAD now."""
+    if not run.get("branch") or not run.get("head") or not run.get("cwd"):
+        return None
+    now = git_at(str(run["cwd"]))
+    if not now:
+        return "its folder is no longer in a git repository"
+    if now["branch"] != run["branch"]:
+        return f"its folder moved from {run['branch']} to {now['branch']}"
+    if now["head"] != run["head"] and _git(str(run["cwd"]), "merge-base", "--is-ancestor",
+                                           str(run["head"]), now["head"]) is None:
+        return f"{run['branch']}'s history was rewritten: {run['head'][:12]} is no " \
+               "longer an ancestor of its HEAD"
+    return None
+
+
+def end_of(conn, row: store.LaunchRow) -> dict[str, Any] | None:
+    """How a queued run's launch ended, or None while it runs: the waiter's `ended`
+    event; for a slot, its session gone (no status); `lost` when the harness and its
+    waiter are gone with no end written."""
+    event = waiter.ended_event(conn, row.request_id)
+    if event is not None:
+        return dict(event.detail)
+    if live.alive(row):
+        return None
+    if row.target == "slot":
+        return {"status": None, "signal": None, "slot": True}
+    if row.state == "spawning" and not row.pid:
+        return None
+    mine = waiter.waiter_of(row)
+    if mine and mine.get("pid"):
+        from moxi import proc
+
+        started = mine.get("started")
+        alive = (proc.alive(proc.ProcId(int(mine["pid"]), float(started))) if started
+                 else proc.identity(int(mine["pid"])) is not None)
+        if alive:
+            return None
+        event = waiter.ended_event(conn, row.request_id)
+        if event is not None:
+            return dict(event.detail)
+    return {"lost": True}
+
+
+def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
+           end: Mapping[str, Any], *, room_api: Any = ...,
+           env: Mapping[str, str] | None = None) -> queue_store.Job | None:
+    """Settle `job`'s ended run by the outcomes, once: None when the job is no longer
+    `launching` or `running` (another settled it)."""
+    runs = [dict(r) for r in job.runs]
+    run = runs[-1] if runs else {}
+    request_id = run.get("request_id") or job.request_id
+    harness = run.get("harness") or (row.harness if row else None)
+    status, signal = end.get("status"), end.get("signal")
+    lost_before = sum(1 for r in runs[:-1] if (r.get("end") or {}).get("outcome") == "lost")
+    log_words = f" Run log: {_run_log(request_id, env)}." if request_id else ""
+    tell, behind = None, False
+    moved = off_branch(run)
+    if moved:
+        state, reason, outcome = "failed", "off-branch", "off-branch"
+        tell, behind = f"failed (off-branch: {moved}).", True
+    elif run.get("ended_by_hand"):
+        state, reason, outcome = "removed", "removed by hand", "removed"
+    elif end.get("lost"):
+        outcome = "lost"
+        if lost_before:
+            state, reason = "failed", "lost"
+            tell, behind = "failed (lost: its run ended with no end written, twice).", True
+        else:
+            state, reason = "continuing", "lost"
+            tell = ("was lost: its run ended with no end written; it goes on once more, "
+                    "fresh.")
+    elif status == 0 or end.get("slot"):
+        state, reason, outcome = "done", None, "done"
+    elif harness and room.at_limit(harness, api=room_api):
+        state, reason, outcome = "continuing", "cut-off", "cut-off"
+        tell = (f"was cut off by {harness}'s limit; it continues when room returns.")
+    else:
+        word = (f"signal {signal}" if signal else
+                f"exit {status}" if status is not None else "exit unknown")
+        state, reason, outcome = "failed", word, word
+        tell, behind = f"failed ({word}).", True
+    if run:
+        run["end"] = {"outcome": outcome, "status": status, "signal": signal,
+                      "at": end.get("at") or store.now()}
+    events = [queue_store.NewEvent("ended", {"state": state, "cause": outcome,
+                                             "request_id": request_id})]
+    if tell:
+        text = f"queue: {job.chain}: {job.job_id} {tell}"
+        if behind:
+            text += f" {_held_behind_words(conn, job)}"
+        if state == "failed":
+            text += log_words
+        events += notices(conn, job, text, f"{outcome}:{job.seq}:{request_id}",
+                          behind=behind)
+    changes: dict[str, Any] = {"state": state, "reason": reason, "runs": runs}
+    if state == "continuing":
+        changes["settings"] = {k: v for k, v in job.settings.items()
+                               if k != "waits_since"}
+    new = queue_store.update(conn, job.seq, expect=("launching", "running"),
+                             events=events, **changes)
+    if new is not None and state == "done":
+        _chain_done(conn, new)
+    return new
+
+
+def _held_behind(conn, job: queue_store.Job) -> list[queue_store.Job]:
+    """The jobs not ended held behind `job` through any number of `after` links, in the
+    order added."""
+    waiting = [j for j in queue_store.jobs(conn) if not j.ended and j.seq != job.seq]
+    behind: list[queue_store.Job] = []
+    seqs = {job.seq}
+    grew = True
+    while grew:
+        grew = False
+        for other in waiting:
+            if other in behind:
+                continue
+            if any(b.get("seq") in seqs for b in other.settings.get("after") or []):
+                behind.append(other)
+                seqs.add(other.seq)
+                grew = True
+    return sorted(behind, key=lambda j: j.seq)
+
+
+def _held_behind_words(conn, job: queue_store.Job) -> str:
+    behind = _held_behind(conn, job)
+    if not behind:
+        return "Held behind it: 0 job(s)."
+    return f"Held behind it: {len(behind)} job(s), first {behind[0].job_id}."
+
+
+def notices(conn, job: queue_store.Job, text: str, key: str, *,
+            behind: bool = False) -> list[queue_store.NewEvent]:
+    """The notice event `text` makes, kept once by `key`: to `job`'s notify name and,
+    with `behind`, to the notify name of every chain with a job held behind it. With
+    nobody to tell, its names are empty and the event keeps the text."""
+    names: list[str] = []
+    if job.notify:
+        names.append(job.notify)
+    if behind:
+        for other in _held_behind(conn, job):
+            if other.notify and other.notify not in names:
+                names.append(other.notify)
+    return [queue_store.NewEvent("notice", {"to": names, "text": text}, once_key=key)]
+
+
+def _add_notices(conn, job: queue_store.Job, text: str, key: str) -> None:
+    for event in notices(conn, job, text, key):
+        queue_store.add_event(conn, job, event.kind, event.detail,
+                              once_key=event.once_key)
+
+
+def _chain_done(conn, job: queue_store.Job) -> None:
+    """Tell a chain's end once no job of it is unfinished and every end since its last
+    done notice was `done`."""
+    chain = [j for j in queue_store.jobs(conn) if j.chain == job.chain]
+    if any(not j.ended for j in chain):
+        return
+    last = queue_store.last_once(conn, f"chain-done:{job.chain}:")
+    ended = [j for j in chain if j.ended_at and (last is None or j.ended_at > last.at)]
+    if not ended or any(j.state != "done" for j in ended):
+        return
+    newest = max(ended, key=lambda j: j.ended_at or "")
+    text = (f"queue: {job.chain} done: {len(ended)} job(s), the last {newest.job_id} at "
+            f"{(newest.ended_at or '')[:16].replace('T', ' ')}Z.")
+    _add_notices(conn, newest, text, f"chain-done:{job.chain}:{newest.seq}")
+
+
+def teller_api() -> Any | None:
+    """comms' teller (`tell`, `retry_told`), or None: comms not installed, or loading
+    without the teller's interface."""
+    if TELLER_INTERFACE is None:
+        return None
+    from moxi import modules
+
+    if not modules.available("comms"):
+        return None
+    found = modules.load("comms", interface=TELLER_INTERFACE)
+    return found.api if found.ok else None
+
+
+def _teller(teller: Any) -> Any:
+    return teller_api() if teller is ... else teller
+
+
+def teller_key(event: queue_store.QueueEvent) -> tuple[str, str, str]:
+    """The teller's key for the notice `event`: `("queue", <id>, <at>)`, the
+    `queue_events` row's `id` and `at` columns (its time, UTC to the microsecond)."""
+    return (KEY_SEGMENT, str(event.id), event.at)
+
+
+def tell_notices(conn, teller: Any, *, retry: bool = True,
+                 seq: int | None = None) -> int:
+    """Tell every notice not yet told (only job `seq`'s when given) through comms'
+    teller, each once, keyed by its event; first, with `retry`, the teller's own tries
+    again of the queue's sends. Returns how many were told. A send the teller ends
+    without a post is written as a `notice-refused` event and counts as told; a tell that
+    raises before its key is written leaves the notice for the next tick. Without a
+    teller nothing is sent: each notice's `told` reads `not-sent`."""
+    if teller is not None and retry:
+        try:
+            for told in teller.retry_told(MODULE, prefix=(KEY_SEGMENT,)):
+                _record_told(conn, told)
+        except Exception:  # noqa: BLE001 -- the teller's record unreadable: next tick
+            pass
+        _read_trying(conn, teller)
+    count = 0
+    for event in queue_store.untold(conn, seq):
+        names = [str(n) for n in event.detail.get("to") or []]
+        text = str(event.detail.get("text") or "")
+        if teller is None:
+            queue_store.set_told(conn, event.id, {
+                "state": "not-sent", "why": "comms is not installed, or offers no teller"})
+            continue
+        if not names:
+            queue_store.set_told(conn, event.id, {"state": "not-sent",
+                                                  "why": "the job names nobody to tell"})
+            continue
+        key = teller_key(event)
+        try:
+            told = teller.tell(MODULE, SENDER, key, names, text, split=True,
+                               retry_reserved=True)
+        except ValueError as exc:
+            if len(names) == 1:
+                _refused(conn, event, names, "refused", None, str(exc))
+                queue_store.set_told(conn, event.id, {"key": list(key),
+                                                      "state": "refused", "why": str(exc)})
+                count += 1
+                continue
+            if _tell_each(conn, teller, event, names, text):
+                count += 1
+            continue
+        except Exception:  # noqa: BLE001 -- nothing written: told at the next tick
+            continue
+        _record_told(conn, told, event)
+        count += 1
+    return count
+
+
+def _tell_each(conn, teller: Any, event: queue_store.QueueEvent, names: Sequence[str],
+               text: str) -> bool:
+    """Tell `event` to each name on its own, under the event's key and the name, when
+    one tell to them all raised `ValueError`: a name comms would refuse is logged as
+    refused and the rest are told. False when a tell raised before its key was written,
+    so the event stays untold for the next tick."""
+    states: list[str] = []
+    for name in names:
+        key = (*teller_key(event), name)
+        try:
+            told = teller.tell(MODULE, SENDER, key, [name], text, split=True,
+                               retry_reserved=True)
+        except ValueError as exc:
+            _refused(conn, event, [name], "refused", None, str(exc))
+            states.append("refused")
+            continue
+        except Exception:  # noqa: BLE001 -- nothing written for this name
+            return False
+        states.append(str(getattr(told, "state", "") or ""))
+        for send in getattr(told, "sends", ()) or ():
+            if getattr(send, "state", None) in ENDED_WITHOUT_POST:
+                _refused(conn, event, list(getattr(send, "to", ()) or ()), send.state,
+                         getattr(send, "code", None), getattr(send, "why", None))
+    state = ("sent" if all(x == "sent" for x in states) else
+             "trying" if "trying" in states else "incomplete")
+    queue_store.set_told(conn, event.id, {"key": list(teller_key(event)), "state": state,
+                                          "each": True})
+    return True
+
+
+def _read_trying(conn, teller: Any) -> None:
+    """Read again, from the teller's records, each notice it last said was `trying`, so
+    a send it ended outside this process (a waiter's, or past its bound) is still kept
+    and, ended without a post, logged."""
+    reader = getattr(teller, "told_records", None)
+    if reader is None:
+        return
+    for event in queue_store.trying(conn):
+        key = tuple((event.told or {}).get("key") or teller_key(event))
+        try:
+            found = reader(MODULE, key=key) if not (event.told or {}).get("each") else \
+                reader(MODULE, prefix=key)
+        except Exception:  # noqa: BLE001 -- the record unreadable: read at the next tick
+            continue
+        if not (event.told or {}).get("each"):
+            for told in found:
+                _record_told(conn, told, event)
+            continue
+        states = [str(getattr(told, "state", "") or "") for told in found]
+        for told in found:
+            for send in getattr(told, "sends", ()) or ():
+                if getattr(send, "state", None) in ENDED_WITHOUT_POST:
+                    _refused(conn, event, list(getattr(send, "to", ()) or ()),
+                             send.state, getattr(send, "code", None),
+                             getattr(send, "why", None))
+        if states and "trying" not in states:
+            queue_store.set_told(conn, event.id, {
+                **dict(event.told or {}),
+                "state": "sent" if all(x == "sent" for x in states) else "incomplete"})
+
+
+def _record_told(conn, told: Any, event: queue_store.QueueEvent | None = None) -> None:
+    """Keep the teller's state on the notice it tells, and a `notice-refused` event for
+    each send it ended without a post."""
+    key = tuple(getattr(told, "key", ()) or ())
+    if event is None:
+        if len(key) < 2 or key[0] != KEY_SEGMENT or not str(key[1]).isdigit():
+            return
+        event = queue_store.get_event(conn, int(key[1]))
+        if event is None:
+            return
+    state = str(getattr(told, "state", "") or "")
+    queue_store.set_told(conn, event.id, {"key": list(key) or list(teller_key(event)),
+                                          "state": state})
+    for send in getattr(told, "sends", ()) or ():
+        send_state = getattr(send, "state", None)
+        if send_state in ENDED_WITHOUT_POST:
+            _refused(conn, event, list(getattr(send, "to", ()) or ()), send_state,
+                     getattr(send, "code", None), getattr(send, "why", None))
+
+
+def _refused(conn, event: queue_store.QueueEvent, names: Sequence[str], state: str,
+             code: str | None, why: str | None) -> None:
+    job = queue_store.get(conn, event.job_seq) if event.job_seq else None
+    queue_store.add_event(conn, job, "notice-refused", {
+        "event": event.id, "to": list(names), "state": state, "code": code,
+        "words": why}, once_key=f"notice-refused:{event.id}:{','.join(names)}")
+
+
+def _run_log(request_id: str | None, env: Mapping[str, str] | None) -> str:
+    from . import api
+
+    return str(api.run_log(request_id or "", env))
+
+
+def _words(exc: BaseException) -> str:
+    problem = getattr(exc, "problem", None)
+    return str(problem or exc or type(exc).__name__)
+
+
+# -- a queued run's waiter --------------------------------------------------------------
+
+
+def on_run_end(conn, request_id: str, detail: Mapping[str, Any], *, lock: Path,
+               room_api: Any = ..., teller: Any = ...,
+               wait_s: float = SETTLE_WAIT_S) -> queue_store.Job | None:
+    """A waiter's settling of its own job, once its run ended: under the queue's lock,
+    waiting up to `wait_s` for it, else left to the next tick. Nothing for a launch no
+    queued job made."""
+    job = queue_store.of_request(conn, request_id)
+    if job is None or job.request_id != request_id:
+        return None
+    try:
+        with files.lock(lock, timeout_s=wait_s):
+            job = queue_store.of_request(conn, request_id)
+            if job is None or job.state not in ("launching", "running") \
+                    or job.request_id != request_id:
+                return None
+            new = settle(conn, job, store.get(conn, request_id), detail,
+                         room_api=room_api)
+            tell_notices(conn, _teller(teller), retry=False, seq=job.seq)
+            return new
+    except files.LockTimeout:
+        return None
+
+
+def start_slot_waiter(request_id: str, *, env: Mapping[str, str] | None = None) -> None:
+    """Start a slot run's waiter, detached: it settles the job when the session ends."""
+    from moxi import paths
+
+    from . import targets
+
+    db = store.path(env)
+    argv = [str(paths.script("moxi")), "launcher", "wait", request_id, "--db", str(db),
+            "--slot"]
+    try:
+        targets._spawn(argv, detached=True, output=_run_log(request_id, env),
+                       env=dict(os.environ if env is None else env),
+                       cwd=str(db.parent))
+    except OSError:
+        pass  # the next tick settles the run when its session ends
+
+
+def follow_slot(request_id: str, *, db: str,
+                after: Callable[[Any, str, dict], Any] | None = None,
+                poll_s: float = SLOT_POLL_S) -> int:
+    """`moxi launcher wait REQUEST_ID --slot`: wait while the slot run's session runs,
+    then `after(conn, request_id, end)`. Writes no end: a slot's is the launcher's own."""
+    conn = store.connect(db)
+    try:
+        while True:
+            row = store.get(conn, request_id)
+            if row is None or row.state == "failed" or not live.alive(row):
+                break
+            time.sleep(poll_s)
+        if after is not None and row is not None:
+            after(conn, request_id, {"status": None, "signal": None, "slot": True,
+                                     "at": store.now()})
+        return codes.OK
+    finally:
+        conn.close()
+
+
+# -- queue list ----------------------------------------------------------------------------
+
+
+def read_room(env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    try:
+        held = json.loads((state_dir(env) / ROOM_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
+    """`queue list`: each rotation entry, then the jobs running, waiting in pick order
+    with their reasons, and the last ended. Writes nothing."""
+    lines: list[str] = ["entries:"]
+    entries_data: list[dict[str, Any]] = []
+    try:
+        found = presets.read(env=env)
+        items = rotation.entries(found)
+    except (ConfigError, OSError) as exc:
+        found, items = None, []
+        lines.append(f"  presets.toml can't be read: {exc}")
+    answers = read_room(env)
+    conn = store.connect(env=env)
+    try:
+        jobs = queue_store.jobs(conn)
+    finally:
+        conn.close()
+    for item in items:
+        problems = [p.problem for p in rotation.check_entry(item, found)
+                    if p.level == presets.ERROR] if found is not None else []
+        count = sum(1 for j in jobs if j.entry == item.name
+                    and j.state in ("launching", "running"))
+        answer = answers.get(item.name)
+        said = ("room" if answer and answer.get("has_room") else
+                f"no room: {answer.get('why') or answer.get('reason')}" if answer else
+                "unread")
+        if answer and answer.get("room_at"):
+            said += f", room expected {answer['room_at']}"
+        where = "in rotation" if item.in_rotation else "out of rotation"
+        line = (f"  {item.name}  {item.harness}, {where}, running {count} of "
+                f"{item.max_running}, {said}")
+        if problems:
+            line += "; refused: " + "; ".join(problems)
+        lines.append(line)
+        entries_data.append({**item.as_json(), "running": count, "answer": answer,
+                             "refused": problems})
+    if not items:
+        lines.append("  none: no job is launched until presets.toml has a rotation entry")
+    running = [j for j in jobs if j.state in ("launching", "running")]
+    waiting = ([j for j in jobs if j.state == "continuing"]
+               + [j for j in jobs if j.state in ("waiting", "held")])
+    ended = sorted((j for j in jobs if j.ended), key=lambda j: j.ended_at or "",
+                   reverse=True)[:LIST_ENDED]
+    lines.append("running:")
+    lines += [f"  {j.job_id}  on {j.entry}, folder {j.cwd}, since {j.updated_at[:19]}Z"
+              for j in running] or ["  none"]
+    lines.append("waiting:")
+    lines += [f"  {j.job_id}  {j.state}, work {j.work}, "
+              f"{queue._harness_words(j.harnesses)}"
+              + (f": {j.reason}" if j.reason else "") for j in waiting] or ["  none"]
+    lines.append("ended:")
+    lines += [f"  {j.job_id}  {j.state}" + (f" ({j.reason})" if j.reason else "")
+              + f" at {(j.ended_at or '')[:19]}Z" for j in ended] or ["  none"]
+    data = {"outcome": "listed", "entries": entries_data,
+            "running": [j.as_json() for j in running],
+            "waiting": [j.as_json() for j in waiting],
+            "ended": [j.as_json() for j in ended]}
+    return queue.Said(tuple(lines), data)
+
+
+# -- the timer's command -------------------------------------------------------------------
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`moxi-launcher-queue`: one tick, its lines printed."""
+    done = tick()
+    for line in done.lines:
+        print(line)
+    sys.stdout.flush()
+    return done.exit_code
+
+
+__all__ = ["ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME", "ROOM_NAME", "SETTLE_WAIT_S",
+           "SLOT_POLL_S", "TELLER_INTERFACE", "Ticked", "cause", "end_of", "follow_slot",
+           "git_at", "held_place", "job_place", "launch_request", "listing", "lock_path",
+           "main", "notices", "off_branch", "on_run_end", "read_room", "row_refused",
+           "settle", "start_slot_waiter", "state_dir", "tell_notices", "teller_api",
+           "teller_key", "tick"]

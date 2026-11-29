@@ -43,7 +43,7 @@ declaration is used by one launch at most.
 Schema version 7 adds the run queue's two tables (`queue_store`): `queue_jobs`, one row
 per queued job with its settings, brief, state and runs, at most one job not yet ended per
 `job_id`; and `queue_events`, what happened to a job, its notices among them, each notice
-kept once by its `once_key` and marked `sent_at` when comms took it.
+kept once by its `once_key`, with `told` recording how it was told.
 
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
@@ -380,7 +380,7 @@ CREATE TABLE queue_events (
   kind TEXT NOT NULL,
   detail_json TEXT NOT NULL,
   once_key TEXT UNIQUE,
-  sent_at TEXT
+  told TEXT
 );
 CREATE INDEX queue_events_job ON queue_events(job_seq, at);
 CREATE INDEX queue_events_at ON queue_events(at);

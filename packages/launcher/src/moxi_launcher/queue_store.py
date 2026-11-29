@@ -16,8 +16,10 @@ it ended.
 
 `queue_events` holds what happened to a job, newest last: an add, a hold reason the pick
 gave it, a launch, an end, a notice. A notice is an event of kind `notice` whose detail
-names who it is to and its text; it is kept once by its `once_key`, and `sent_at` is set
-when comms took it, so one comms refused is tried again and one never sent stays here.
+names who it is to (a list of names) and its text; it is kept once by its `once_key`.
+Its `told` holds, as JSON, how it was told: the teller's key and its state as last read
+(`trying`, `sent`, `incomplete`, `nobody`), or `not-sent` with why. A notice not yet told
+has none. A send the teller ended without a post is its own `notice-refused` event.
 
 Every write is one transaction. `sweep` deletes ended jobs and their events older than
 `queue.keep_days`; a job bound by another's `after` reads, once swept, as the end it was
@@ -129,12 +131,13 @@ class QueueEvent:
     kind: str
     detail: Mapping[str, Any] = field(default_factory=dict)
     once_key: str | None = None
-    sent_at: str | None = None
+    told: Mapping[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
         return {"id": self.id, "at": self.at, "job_seq": self.job_seq,
                 "job_id": self.job_id, "kind": self.kind, "detail": dict(self.detail),
-                "once_key": self.once_key, "sent_at": self.sent_at}
+                "once_key": self.once_key,
+                "told": dict(self.told) if self.told is not None else None}
 
 
 def _job(values: Sequence[Any] | None) -> Job | None:
@@ -147,11 +150,12 @@ def _job(values: Sequence[Any] | None) -> Job | None:
 
 
 def _event(values: Sequence[Any]) -> QueueEvent:
-    id_, at, seq, job_id, kind, detail, once_key, sent_at = values
-    return QueueEvent(id_, at, seq, job_id, kind, json.loads(detail), once_key, sent_at)
+    id_, at, seq, job_id, kind, detail, once_key, told = values
+    return QueueEvent(id_, at, seq, job_id, kind, json.loads(detail), once_key,
+                      json.loads(told) if told else None)
 
 
-_EVENT_SELECT = ("SELECT id, at, job_seq, job_id, kind, detail_json, once_key, sent_at "
+_EVENT_SELECT = ("SELECT id, at, job_seq, job_id, kind, detail_json, once_key, told "
                  "FROM queue_events")
 
 
@@ -211,15 +215,39 @@ def events_log(conn: sqlite3.Connection, *, limit: int | None = None,
     return [_event(v) for v in conn.execute(sql, params)]
 
 
-def unsent(conn: sqlite3.Connection) -> list[QueueEvent]:
-    """Notices comms has not taken yet, oldest first."""
+def untold(conn: sqlite3.Connection, seq: int | None = None) -> list[QueueEvent]:
+    """Notices not yet told, oldest first; only job `seq`'s when given."""
+    if seq is None:
+        return [_event(v) for v in conn.execute(
+            _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NULL ORDER BY at, id")]
     return [_event(v) for v in conn.execute(
-        _EVENT_SELECT + " WHERE kind = 'notice' AND sent_at IS NULL ORDER BY at, id")]
+        _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NULL AND job_seq = ? "
+        "ORDER BY at, id", (seq,))]
+
+
+def trying(conn: sqlite3.Connection) -> list[QueueEvent]:
+    """Notices whose send the teller last said it was still trying, oldest first."""
+    return [_event(v) for v in conn.execute(
+        _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NOT NULL "
+        "AND json_extract(told, '$.state') = 'trying' ORDER BY at, id")]
+
+
+def get_event(conn: sqlite3.Connection, event_id: int) -> QueueEvent | None:
+    values = conn.execute(_EVENT_SELECT + " WHERE id = ?", (event_id,)).fetchone()
+    return _event(values) if values else None
 
 
 def has_once(conn: sqlite3.Connection, once_key: str) -> bool:
     return conn.execute("SELECT 1 FROM queue_events WHERE once_key = ?",
                         (once_key,)).fetchone() is not None
+
+
+def last_once(conn: sqlite3.Connection, prefix: str) -> QueueEvent | None:
+    """The newest event whose once key starts with `prefix`."""
+    like = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    values = conn.execute(_EVENT_SELECT + " WHERE once_key LIKE ? ESCAPE '\\' "
+                          "ORDER BY at DESC, id DESC LIMIT 1", (like,)).fetchone()
+    return _event(values) if values else None
 
 
 def last_event(conn: sqlite3.Connection, seq: int, kind: str) -> QueueEvent | None:
@@ -326,10 +354,11 @@ def add_event(conn: sqlite3.Connection, job: Job | None, kind: str,
                           at or store.now())
 
 
-def mark_sent(conn: sqlite3.Connection, event_id: int, *, at: str | None = None) -> None:
+def set_told(conn: sqlite3.Connection, event_id: int, told: Mapping[str, Any]) -> None:
+    """Record how notice `event_id` was told."""
     with store._writing(conn):
-        conn.execute("UPDATE queue_events SET sent_at = ? WHERE id = ? AND sent_at IS NULL",
-                     (at or store.now(), event_id))
+        conn.execute("UPDATE queue_events SET told = ? WHERE id = ?",
+                     (_encode(dict(told)), event_id))
 
 
 def sweep(conn: sqlite3.Connection, keep_days: float, *, at: str | None = None,
@@ -376,11 +405,14 @@ def event_line(event: QueueEvent) -> str:
     job = event.job_id or "-"
     sent = ""
     if event.kind == "notice":
-        sent = f"  to {detail.get('to') or '-'}" + ("" if event.sent_at else ", not sent")
+        to = detail.get("to")
+        names = ", ".join(to) if isinstance(to, list) else (to or "-")
+        state = (event.told or {}).get("state") or "not yet told"
+        sent = f"  to {names or '-'}, {state}"
     return f"{event.at[:19]}Z  {job}  {event.kind}  {words}{sent}".rstrip()
 
 
 __all__ = ["ENDED", "HOLDING", "PICKABLE", "STATES", "IdInUse", "Job", "NewEvent",
            "QueueEvent", "add", "add_event", "event_line", "events", "events_log", "find",
-           "get", "has_once", "ids_like", "jobs", "last_event", "mark_sent", "of_request",
-           "sweep", "unsent", "update"]
+           "get", "get_event", "has_once", "ids_like", "jobs", "last_event", "last_once",
+           "of_request", "set_told", "sweep", "trying", "untold", "update"]

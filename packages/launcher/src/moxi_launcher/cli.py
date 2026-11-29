@@ -42,6 +42,8 @@ launched.
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
                       [--again JOB] [--declaration ID] [--json]
+    moxi launcher queue tick [--json]
+    moxi launcher queue list [--json]
     moxi launcher queue show JOB [--json]
     moxi launcher queue hold JOB [--reason TEXT] [--json]
     moxi launcher queue release JOB [--json]
@@ -740,8 +742,19 @@ def _picked(key: str) -> list[str]:
 
 
 def _wait(args: argparse.Namespace, prog: str) -> int:
-    from . import waiter
+    from . import tick, waiter
 
+    lock = Path(args.db).parent / tick.LOCK_NAME
+
+    def after(conn, request_id: str, detail: dict) -> None:
+        tick.on_run_end(conn, request_id, detail, lock=lock)
+
+    if args.slot:
+        return tick.follow_slot(args.request_id, db=args.db, after=after)
+    if not (args.log and args.cwd and args.argv):
+        print(f"{prog} wait: a headless waiter needs --log, --cwd and --argv",
+              file=sys.stderr)
+        return codes.USAGE
     try:
         command = json.loads(args.argv)
     except ValueError:
@@ -750,7 +763,7 @@ def _wait(args: argparse.Namespace, prog: str) -> int:
         print(f"{prog} wait: --argv is not a JSON list of strings", file=sys.stderr)
         return codes.USAGE
     return waiter.run(args.request_id, db=args.db, log=args.log, cwd=args.cwd,
-                      command=command)
+                      command=command, after=after)
 
 
 def _deliver(args: argparse.Namespace, prog: str) -> int:
@@ -914,6 +927,15 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             keep_open=True if args.keep_open else None, again=args.again,
             declaration=args.declaration, caller_cwd=os.getcwd())
         return _said(queue.add(asked), args)
+    if args.action == "tick":
+        from . import tick
+
+        done = tick.tick()
+        return _said(queue.Said(done.lines, done.data, done.exit_code), args)
+    if args.action == "list":
+        from . import tick
+
+        return _said(tick.listing(), args, shown=True)
     if args.action == "show":
         return _said(queue.show(args.job), args, shown=True)
     if args.action == "hold":
@@ -1115,13 +1137,18 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                          "write its end",
                             description="Internal: the waiter of a headless launch. Start "
                                         "the harness, record it on the launch's row, wait "
-                                        "for it to end and write that end.")
+                                        "for it to end and write that end; a queued run's "
+                                        "waiter then settles its job. With --slot, wait "
+                                        "on a queued slot run's session and settle its "
+                                        "job when it ends.")
     wait.add_argument("request_id", metavar="REQUEST_ID", help="the launch's request id")
     wait.add_argument("--db", required=True, metavar="FILE", help="the launch log")
-    wait.add_argument("--log", required=True, metavar="FILE", help="the launch's run log")
-    wait.add_argument("--cwd", required=True, metavar="DIR", help="the harness's folder")
-    wait.add_argument("--argv", required=True, metavar="JSON",
+    wait.add_argument("--log", metavar="FILE", help="the launch's run log")
+    wait.add_argument("--cwd", metavar="DIR", help="the harness's folder")
+    wait.add_argument("--argv", metavar="JSON",
                       help="the harness's command and its arguments, as a JSON list")
+    wait.add_argument("--slot", action="store_true",
+                      help="wait on a queued slot run's session instead")
     _act_parsers(verbs)
     return parser
 
@@ -1353,6 +1380,13 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--declaration", metavar="ID",
                      help="the mark moxi launcher declare gave; its first run uses it")
     add.add_argument("--json", action="store_true", help="print one JSON object")
+    for action, what in (("tick", "run one tick now: settle ended runs, tell what they "
+                                  "owe, and with the switch on launch what has room"),
+                         ("list", "the rotation entries, then the jobs running, waiting "
+                                  "and last ended")):
+        one = actions.add_parser(action, help=what, allow_abbrev=False,
+                                 description=what[0].upper() + what[1:] + ".")
+        one.add_argument("--json", action="store_true", help="print one JSON object")
     for action, what in (("show", "show one job: settings, state, runs and events"),
                          ("hold", "hold a waiting job by hand"),
                          ("release", "let a held job go"),

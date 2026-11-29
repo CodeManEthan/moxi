@@ -66,15 +66,17 @@ def test_an_update_guarded_by_state_changes_nothing_from_another_state(conn):
     assert [e.kind for e in queue_store.events(conn, job.seq)] == ["added", "launching"]
 
 
-def test_a_notice_is_kept_once_and_marked_sent(conn):
+def test_a_notice_is_kept_once_and_marked_told(conn):
     job = add(conn)
-    assert queue_store.add_event(conn, job, "notice", {"to": "lead", "text": "x"},
+    assert queue_store.add_event(conn, job, "notice", {"to": ["lead"], "text": "x"},
                                  once_key="k1")
-    assert not queue_store.add_event(conn, job, "notice", {"to": "lead", "text": "x"},
+    assert not queue_store.add_event(conn, job, "notice", {"to": ["lead"], "text": "x"},
                                      once_key="k1")
-    [notice] = queue_store.unsent(conn)
-    queue_store.mark_sent(conn, notice.id)
-    assert queue_store.unsent(conn) == []
+    [notice] = queue_store.untold(conn)
+    assert queue_store.untold(conn, job.seq) == [notice]
+    queue_store.set_told(conn, notice.id, {"key": ["queue", "1"], "state": "sent"})
+    assert queue_store.untold(conn) == []
+    assert queue_store.get_event(conn, notice.id).told["state"] == "sent"
     assert queue_store.has_once(conn, "k1")
 
 

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The run queue runs: the launcher's timer `queue` (`moxi-launcher-queue`, every minute,
+  behind `queue.enabled`, with `stop = "process"` so its runs outlive it; announcement
+  schema 3) runs one tick under the queue's lock. A tick settles ended runs, launches
+  again a job whose launch got no row, sweeps, sends notices, and with the switch on picks
+  jobs: the holds before the walk, then the walk over the job's harnesses in its order
+  and each harness's rotation entries, with every reason kept in the order met; the
+  launch with the stored request id; stalls told once per cause. A queued run's waiter
+  settles its own job by the outcomes (`off-branch`, `removed`, `lost`, `done`, a
+  cut-off, `exit <n>`); a slot run gets a waiter (`moxi launcher wait --slot`). Notices
+  go through comms' shared teller, each once, keyed by the queue event it tells; a send
+  the teller ends without a post is a `notice-refused` event; a queue event's `sent_at`
+  is now `told`. New: `moxi launcher queue tick` and `queue list`.
 - Every headless launch runs under a waiter, a detached launcher process (`moxi launcher
   wait`, internal) that starts the harness as its child, records the harness's pid and
   start time on the row as the headless target did (so every reader of the row's pid sees
