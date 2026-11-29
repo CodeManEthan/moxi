@@ -203,6 +203,14 @@ interface 3);
 [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/adapters.md#scoped-senders)
 says how, with the refusals and the read-back.
 
+A launch may be granted a sender formed the same way, for a word of its own
+(`builder-subconscious@acme` for the recipient `builder@acme` and the word
+`subconscious`). `moxi_comms.api.grant_sender` records the grant and returns its id.
+The name is refused `grant-conflict` when a live session holds it, it is a send-only
+name, a module declares the word for a scoped sender, or an unrevoked grant holds it,
+and the refusal names what holds it. While the grant stands, no session binds the name,
+no program registers it and nobody mails it. This is interface 4.
+
 Every new `moxi comms send` says what it wants back with `--posture`: `none` (no reply; a
 reply to it is refused), `optional` (a reply only if the recipient has something to add;
 nothing is owed), `once` (a single answer, through `moxi comms reply`) or `open` (a

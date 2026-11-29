@@ -5,7 +5,8 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 """
 
 #: Interface 3 is interface 2 plus scoped senders (`api.send_scoped` and its reads).
-INTERFACES = frozenset({2, 3})
+#: Interface 4 adds granted senders (`api.grant_sender`).
+INTERFACES = frozenset({2, 3, 4})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.

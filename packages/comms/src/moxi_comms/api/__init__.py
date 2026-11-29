@@ -1,6 +1,7 @@
-"""comms' interfaces 2 and 3: the module other code reaches (`moxi_comms.api`).
-Interface 3 is interface 2 plus scoped senders (below), so a module for which comms is
-optional loads comms with `interface=3` to tell an older comms without them.
+"""comms' interfaces 2, 3 and 4: the module other code reaches (`moxi_comms.api`).
+Interface 3 is interface 2 plus scoped senders (below). Interface 4 adds granted
+senders, so a module for which comms is optional loads comms with `interface=4` to tell
+an older comms without them.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -57,6 +58,21 @@ roster lists it.
   `can_send`, `reason`, one of `SCOPED_REASONS` when it can't, and `why` in words).
 * Both reads open comms' store read-only and never ask the daemon, so a listener can ask
   at each prompt.
+
+**Granted senders (interface 4).** A granted sender is a name comms forms for one launch,
+the way it forms a scoped sender's name, which sends to one recipient. It is not a
+scoped sender: no module declares its word, and it is not a send-only name in `reserved`.
+
+* `grant_sender(recipient, word, launch, *, unclaimed_s)` records the grant and returns
+  its id. For the recipient `builder@acme` and the word `subconscious` the name is
+  `builder-subconscious@acme`. `unclaimed_s` is how long, in seconds, the grant may stay
+  unclaimed. The id is not a credential. Raises `ValueError` for a recipient that is not
+  a comms name, a word that is not one, a launch that names nothing, or a bound that is
+  not a duration of zero or more. Raises `GrantConflict` (`grant-conflict`) when a live
+  session holds the name, the name is a send-only name, a module declares `word` as a
+  scoped word, or an unrevoked grant holds the name. `holders` names which, and the
+  message names them. Nothing is written on a refusal. While the grant is unrevoked, no
+  session binds the name, no program registers it and nobody mails it.
 * `delivered_messages(text)` reads a text a session was handed (a delivered digest, with
   whatever its harness put around it) back into the messages comms framed in it: one
   `DeliveredMessage` (`message_id`, and `start` and `end`, where it runs in the text,
@@ -125,6 +141,7 @@ from .. import kinds as _kinds
 from .. import machine_line as _machine_line
 from .. import paths as _paths
 from .. import reserved as _reserved_mod
+from .. import grants as _grants
 from .. import scoped as _scoped
 from .. import sending as _sending
 from .. import wire as _wire
@@ -141,8 +158,8 @@ from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 and 3).
-INTERFACE = 3
+#: The newest interface this module is (it offers 2, 3 and 4).
+INTERFACE = 4
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -380,6 +397,26 @@ def scoped_state(module: str, parent: str, *, word: str | None = None) -> Scoped
     for a word that is not one, and when `word` is None and `module` declares more than
     one word."""
     return _sending._scoped_state(str(module), str(parent), word, dict(os.environ))
+
+
+GrantError = _grants.GrantError
+GrantConflict = _grants.GrantConflict
+GRANT_CONFLICT = _grants.GRANT_CONFLICT
+
+
+def grant_sender(recipient: str, word: str, launch: str, *, unclaimed_s: float) -> str:
+    """Grant `recipient` a sender of `word` for the launch `launch`, and return the
+    grant's id.
+
+    The name is formed as a scoped sender's name is: `builder@acme` and `subconscious`
+    give `builder-subconscious@acme`. `unclaimed_s` is how long, in seconds, the grant
+    may stay unclaimed. The id is not a credential. Raises `ValueError` when
+    `recipient` is not a comms name, `word` is not a word, `launch` names nothing, or
+    `unclaimed_s` is not a duration of zero or more. Raises `GrantConflict` when a live
+    session holds the name, the name is a send-only name, a module declares `word` as a
+    scoped word, or an unrevoked grant holds the name.
+    """
+    return _grants.grant_sender(recipient, word, launch, unclaimed_s=unclaimed_s)
 
 
 def delete(sender: Sender, message_id, *, timeout_s: float = 30.0) -> DeleteResult:
@@ -904,7 +941,8 @@ def daemon_socket() -> Path:
 __all__ = [
     "INTERFACE", "send", "send_as", "send_under", "check", "delete", "DeleteResult", "Sender", "SendResult",
     "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-    "SCOPED_REASONS", "delivered_messages", "DeliveredMessage",
+    "SCOPED_REASONS", "grant_sender", "GrantError", "GrantConflict", "GRANT_CONFLICT",
+    "delivered_messages", "DeliveredMessage",
     "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",

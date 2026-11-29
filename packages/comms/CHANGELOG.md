@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Granted senders: `grant_sender` records a launch's sender name, formed as a scoped
+  sender's name is (`builder-subconscious@acme` for `builder@acme` and the word
+  `subconscious`), and returns the grant's id. A name a live session holds, a send-only
+  name, a word a module declares for a scoped sender, or a name an unrevoked grant
+  already holds is refused `grant-conflict`, and the reason names what holds it. While
+  the grant stands, no session binds the name, no program registers it and nobody mails
+  it. comms.db moves to schema step 7 at its next write; a comms older than this one
+  can't open it afterwards, so a downgrade needs the store's backup.
 - Session spans: the daemon keeps which session id each binding served and when, from
   the bind (or the moment the bound session id changed, as on a `/clear`) to the release
   or the next change, in a new table `spans` apart from the binding history. They are

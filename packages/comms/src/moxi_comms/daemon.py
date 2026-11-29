@@ -93,6 +93,7 @@ from .attribution import Author
 from .machine_line import COLD_AT_LIVE, POSTURE_ONCE, parse as parse_machine_line
 from .record import AUTHOR_IDENTITY, AUTHOR_OPERATOR, Message
 from . import kinds as kinds_mod
+from . import grants as grants_mod
 from . import reserved as reserved_mod
 from . import scoped as scoped_mod
 from .paths import comms_db, daemon_socket
@@ -1190,6 +1191,11 @@ class Daemon:
                 # held before or not: a holder that had it keeps it until it releases.
                 raise Refusal(scoped_mod.bind_refusal(scoped_form), code=wire.NAME_RESERVED,
                               name=q)
+            grant = grants_mod.lookup(db, q)
+            if grant is not None:
+                # An unrevoked grant holds the name for one launch. No session binds it.
+                raise Refusal(grants_mod.bind_refusal(grant), code=wire.NAME_RESERVED,
+                              name=q)
             if q in self.bindings:
                 held = self.bindings[q]
                 raise Refusal(
@@ -2156,6 +2162,10 @@ class Daemon:
             # bind it, and its scoped sender receives nothing.
             elif (r.resolvable and r.binding is None
                   and scoped_mod.unmailable(db, r.qualified)):
+                r.send_only = True
+            elif (r.resolvable and r.binding is None
+                  and grants_mod.unmailable(db, r.qualified)):
+                # An unrevoked grant's name receives nothing.
                 r.send_only = True
             return r
 

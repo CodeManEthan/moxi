@@ -1,4 +1,4 @@
-"""comms' interfaces 2 and 3 (`moxi_comms.api`): the announcement, the pins, and the library's
+"""comms' interfaces 2, 3 and 4 (`moxi_comms.api`): the announcement, the pins, and the library's
 send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
@@ -37,10 +37,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_and_3():
-    assert module.INTERFACES == frozenset({2, 3})
+def test_the_announcement_offers_interfaces_2_3_and_4():
+    assert module.INTERFACES == frozenset({2, 3, 4})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 3
+    assert api.INTERFACE == 4
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -106,9 +106,11 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     assert modules.load("comms", interface=3).api is api
     modules.reset()
+    assert modules.load("comms", interface=4).api is api
+    modules.reset()
     assert not modules.load("comms", interface=1).ok
     modules.reset()
-    assert not modules.load("comms", interface=4).ok
+    assert not modules.load("comms", interface=5).ok
 
 
 def test_interface_2_holds_its_names():
@@ -126,7 +128,8 @@ def test_interface_2_holds_its_names():
         "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
         "SHELL_REACH_ENV", "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
         "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-        "SCOPED_REASONS", "delivered_messages", "DeliveredMessage"}
+        "SCOPED_REASONS", "grant_sender", "GrantError", "GrantConflict", "GRANT_CONFLICT",
+        "delivered_messages", "DeliveredMessage"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer

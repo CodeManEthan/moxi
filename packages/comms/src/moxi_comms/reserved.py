@@ -520,6 +520,11 @@ def register(name: str, *, take: bool = False, chain=None, env=None, target=None
             raise Refused(f"{name} has the form of a scoped sender of the word "
                           f"{form.word}, which {' and '.join(scoped.declarers(form.row))} "
                           "declares: no program registers it")
+        from . import grants
+
+        held_grant = grants.lookup(conn, name)
+        if held_grant is not None:
+            raise Refused(grants.register_refusal(held_grant))
         why = _blocked(conn, name)
         if why:
             raise Refused(f"{name} can't be registered: {why}")
