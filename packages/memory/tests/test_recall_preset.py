@@ -6,10 +6,14 @@ from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
 
-from moxi_launcher.children import check_child, shipped
+import pytest
+
 from moxi_turns import report as turns_report
 
 from moxi_memory import index, recall_brief, references
+
+children = pytest.importorskip("moxi_launcher.children")
+check_child, shipped = children.check_child, children.shipped
 
 
 def test_the_pattern_finds_a_bracketed_session_id():
