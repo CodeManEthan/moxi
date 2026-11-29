@@ -116,7 +116,6 @@ def demo(site, tmp_path, monkeypatch):
     Returns the config file's path, which does not exist yet."""
     site.write("moxi_demo/settings.toml", SCHEMA)
     site.module("demo", SETTINGS="'settings.toml'")
-    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("MOXI_DEMO_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("MOXI_HOME", str(tmp_path / "core"))
     return tmp_path / "config" / "demo" / "config.toml"
