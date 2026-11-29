@@ -189,6 +189,11 @@ from the internet through the connector, behind its sign-in.
   passes it: the same boundary as your own lane and the reserved names above.
 - While the connector is down, any process of your user can bind that name, as with any
   name; the connector's status names whoever holds it.
+- The connector's `startup` tool, which a new chat calls first, carries one line from
+  comms: that name, how many messages wait for it, how old the oldest is and who sent
+  them. It holds no message text and no id, marks nothing read, and passes through
+  secrets' chat redaction first, which the `connector` extra brings; while that
+  redaction can't run, comms gives no line.
 
 The connector's own `docs/security.md` covers its sign-in, its tokens and its call log.
 
