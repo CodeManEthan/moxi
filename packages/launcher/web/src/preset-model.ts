@@ -61,6 +61,8 @@ export interface PaletteWords {
   heads: readonly [string, string, string];
   /** The key hints at the foot: each key and what it does. */
   keys: readonly (readonly [string, string])[];
+  /** The foot control that opens the sheet for a new preset of this kind. */
+  create: string;
 }
 
 export const PALETTES: Readonly<Record<Kind, PaletteWords>> = {
@@ -68,11 +70,13 @@ export const PALETTES: Readonly<Record<Kind, PaletteWords>> = {
     trigger: "Project preset", title: "Project presets", sub: "where to work, by project",
     find: "Find a project preset", none: "No project preset", heads: ["Preset", "Project", "Sets"],
     keys: [["↵", "pick"], ["shift ↵", "launch"], ["e", "edit"]],
+    create: "+ New project preset",
   },
   seat: {
     trigger: "Seat preset", title: "Seat presets", sub: "named agents, each with its project",
     find: "Find a seat or its project", none: "No seat preset", heads: ["Seat", "Project", "Sets"],
     keys: [["↵", "pick"], ["shift ↵", "launch or open"], ["e", "edit"]],
+    create: "+ New seat preset",
   },
 };
 

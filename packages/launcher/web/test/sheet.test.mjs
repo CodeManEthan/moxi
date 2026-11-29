@@ -3,9 +3,9 @@ import test from "node:test";
 
 import { parsePresets } from "../src/panel.ts";
 import {
-  adoptForms, applyAnswer, bannerText, canSave, clearRow, editField, editName, editsOnKey, fieldValue, isWithheld,
-  leadLines, openSheet, parseSaved, presentFields, presetSave, problemText, reopenSheet, replaceRow,
-  sheetBlocks, sheetMatches, sheetSource, sourceLine, SAVE_PRESET, EDIT,
+  adoptForms, applyAnswer, bannerText, canSave, clearRow, CREATE_PRESET, editField, editName, editsOnKey, fieldValue,
+  isWithheld, leadLines, openNew, openSheet, overlayOwn, parseSaved, presentFields, presetSave, problemText,
+  reopenSheet, replaceRow, setStart, sheetBlocks, sheetMatches, sheetSource, sheetTitle, sourceLine, SAVE_PRESET, EDIT,
 } from "../src/sheet-model.ts";
 import { PALETTES } from "../src/preset-model.ts";
 
@@ -286,4 +286,78 @@ test("a harness change clears a row the new harness does not offer", () => {
 test("an answer that is not a save is not one", () => {
   assert.equal(parseSaved(null), null);
   assert.equal(parseSaved({ state: "up" }), null);
+});
+
+test("a new preset copies another preset's own rows and writes only what the user sets", () => {
+  assert.equal(CREATE_PRESET, "Create preset");
+  assert.equal(PALETTES.project.create, "+ New project preset");
+  assert.equal(PALETTES.seat.create, "+ New seat preset");
+  let sheet = openNew("seat");
+  assert.equal(sheet.creating, true);
+  assert.equal(sheetTitle(sheet), "New seat preset");
+  assert.equal(canSave(sheet), false);
+  const base = form([
+    row("harness", "claude", "shipped"),
+    row("model", "sonnet", "defaults"),
+    row("effort", "low", "defaults"),
+    row("cwd", "/work", "shipped"),
+    row("brief", null, "shipped"),
+    row("handoff", null, "shipped"),
+  ]);
+  const source = preset("seat", "planner", {
+    harness: "claude", model: "opus", effort: "high", home: "proj-b", brief: null,
+  });
+  sheet = setStart(editName(sheet, "scout"), source);
+  assert.equal(sheet.name, "scout");
+  assert.equal(sheet.startFrom, "seat.planner");
+  assert.equal(sheet.form, null);
+  const overlaid = overlayOwn(base, sheet.held);
+  const brief = overlaid.rows.find((item) => item.name === "brief");
+  assert.equal(brief.source, "preset");
+  assert.equal(brief.withheld, true);
+  assert.equal(overlaid.rows.find((item) => item.name === "cwd").source, "shipped");
+  sheet = adoptForms(sheet, presentFields(FIELDS, overlaid, { kind: "seat", name: "" }), overlaid, base, false);
+  assert.equal(sourceLine(sheet, "model"), "set in this preset");
+  assert.equal(sourceLine(sheet, "effort"), "set in this preset");
+  assert.equal(fieldValue(sheet, sheet.fields.find((item) => item.name === "model")), "opus");
+  assert.equal(sourceLine(sheet, "home"), "set in this preset");
+  assert.equal(fieldValue(sheet, { name: "home", type: "string", label: "Home" }), "proj-b");
+  assert.equal(isWithheld(sheet, "brief"), true);
+  const copied = presetSave(sheet);
+  assert.equal(copied.start_from, "seat.planner");
+  assert.equal(copied.was, undefined);
+  assert.equal(copied.was_rows, undefined);
+  assert.equal(copied.old_name, undefined);
+  assert.deepEqual(copied.values, {});
+  assert.deepEqual(copied.cleared, []);
+  const model = sheet.fields.find((item) => item.name === "model");
+  let edited = editField(sheet, model, { name: "model", value: "haiku" });
+  assert.equal(presetSave(edited).values.model, "haiku");
+  assert.equal(presetSave(edited).values.effort, undefined);
+  edited = editField(edited, model, { name: "model", value: "opus" });
+  assert.equal(presetSave(edited).values.model, undefined);
+  assert.ok(presetSave(clearRow(sheet, "effort")).cleared.includes("effort"));
+  // Start from again drops those edits and keeps the typed name.
+  const again = setStart(edited, null);
+  assert.equal(again.name, "scout");
+  assert.equal(again.startFrom, "");
+  assert.equal(Object.keys(again.edited).length, 0);
+  let fresh = openNew("project");
+  assert.equal(sheetTitle(fresh), "New project preset");
+  fresh = editName(fresh, "fresh");
+  const plain = form([row("model", "sonnet", "defaults"), row("effort", "low", "defaults")]);
+  fresh = adoptForms(fresh, presentFields(FIELDS, plain, { kind: "project", name: "" }), plain, plain, false);
+  fresh = editField(fresh, fresh.fields.find((item) => item.name === "model"), { name: "model", value: "sonnet" });
+  const made = presetSave(fresh);
+  assert.equal(made.start_from, undefined);
+  assert.equal(made.was, undefined);
+  assert.deepEqual(made.values, { model: "sonnet" });
+  const exists = applyAnswer(fresh, parseSaved({
+    refused: { code: "preset-exists", row: null, problem: "a project preset named 'fresh' already exists",
+               hint: "pick another name" },
+    rows: [], changed: false, preset: null, problems: [],
+  }));
+  assert.equal(bannerText(exists), null);
+  assert.equal(problemText(exists, "name"), "a project preset named 'fresh' already exists pick another name");
+  assert.equal(problemText(exists, "model"), null);
 });

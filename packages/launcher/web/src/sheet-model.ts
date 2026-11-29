@@ -1,9 +1,11 @@
 // The side sheet for one preset, worked out with no DOM so the Node tests can drive it.
 // prompt.ts draws it with the Options panel's frame and the shell's form renderer.
 //
-// The sheet opens on a preset the palette names. A Preset group comes first: Name, Project
-// where this install shows that row or the preset already sets it, Home for a seat, and
-// Identity for a seat where it is shown or already set. Then every catalog row of the
+// The sheet opens on a preset the palette names, or on a new one of either kind. A Preset
+// group comes first: Name, Project where this install shows that row or the preset already
+// sets it, Home for a seat, and Identity for a seat where it is shown or already set. A
+// new preset also offers Start from, which copies another preset of the same kind, or
+// starts from the user's defaults with no rows set. Then every catalog row of the
 // preset's harness, in the catalog's groups, including the rows the Options panel leaves
 // out (the place, the first turn, the harness's own group). A group or a row the catalog
 // gains later arrives here with the others; nothing here is a fixed list of row names.
@@ -16,9 +18,11 @@
 // An inline brief or instructions stays off the page: the row reads "inline text, kept",
 // with Replace and Clear, and a save that does neither leaves the text as it is.
 //
-// Save sends the table the sheet opened on. A refusal names its row. A table that changed
-// on disk since the open is `preset-changed`, and Reopen reads it again. Rows of which a
-// launch takes one: setting one clears the others the preset holds.
+// Save sends the table the sheet opened on. Create sends no such table: the rows the user
+// set, the rows they cleared of the preset they started from, and `start_from` when they
+// started from one. A refusal names its row. A name already taken is that refusal under
+// Name. A table that changed on disk since the open is `preset-changed`, and Reopen reads
+// it again. Rows of which a launch takes one: setting one clears the others the preset holds.
 //
 // Every string here goes into the page as text.
 
@@ -36,8 +40,20 @@ import type { Kind } from "./preset-model.ts";
 /** The control on a palette's active preset row, and what `e` does there. */
 export const EDIT = "Edit";
 
-/** The sheet's save control. */
+/** The sheet's save control, for a preset that already exists. */
 export const SAVE_PRESET = "Save preset";
+
+/** The sheet's save control, for a preset that does not exist yet. */
+export const CREATE_PRESET = "Create preset";
+
+/** The row that copies another preset's own table into a new one. */
+export const START_FROM = "Start from";
+
+/** Start from the user's defaults: the new preset holds no row of its own. */
+export const YOUR_DEFAULTS = "Your defaults";
+
+/** What a new preset's own rows read as, before it has a saved name. */
+export const SET_HERE = "set in this preset";
 
 /** Reads the preset again after `preset-changed`. */
 export const REOPEN = "Reopen";
@@ -71,6 +87,9 @@ export const NAME = "name";
 
 /** A save whose table on disk differs from the one the sheet opened on. */
 export const CHANGED_CODE = "preset-changed";
+
+/** A new preset, or a rename, whose name that kind already holds. */
+export const EXISTS_CODE = "preset-exists";
 
 /** Catalog rows drawn in the Preset group, not again in their own group. */
 const LEAD_ROWS = ["project", "identity"] as const;
@@ -120,6 +139,10 @@ export interface Sheet {
   problems: readonly SheetProblem[];
   /** A save is in flight. */
   saving: boolean;
+  /** The sheet is making a preset, rather than editing one. */
+  creating: boolean;
+  /** `seat.NAME` or `project.NAME` to copy, or "" for the user's defaults. */
+  startFrom: string;
 }
 
 /** One row as the sheet draws it. */
@@ -177,8 +200,53 @@ export function openSheet(preset: Preset): Sheet {
   return {
     kind, named: preset.name, name: preset.name, fields: [], form: null, base: null, held: preset,
     edited: {}, cleared: [], replacing: [], query: "", opened: [PRESET_GROUP.toLowerCase()],
+    refusal: null, differ: [], problems: [], saving: false, creating: false, startFrom: "",
+  };
+}
+
+/** A sheet for a new preset of `kind`, started from the user's defaults. */
+export function openNew(kind: Kind): Sheet {
+  return {
+    kind, named: "", name: "", fields: [], form: null, base: null,
+    held: { kind, name: "", harness: null, values: [] },
+    edited: {}, cleared: [], replacing: [], query: "", opened: [PRESET_GROUP.toLowerCase()],
+    refusal: null, differ: [], problems: [], saving: false, creating: true, startFrom: "",
+  };
+}
+
+/**
+ * The new preset starts from `preset`, or from the user's defaults when `preset` is null
+ * or of another kind. Edits are dropped. The typed name, the find field and which groups
+ * are open stay. The form is unread, so the next read is not taken as a harness change.
+ */
+export function setStart(sheet: Sheet, preset: Preset | null): Sheet {
+  const same = preset !== null && preset.kind === sheet.kind && preset.name !== "" ? preset : null;
+  return {
+    ...sheet,
+    startFrom: same === null ? "" : `${same.kind}.${same.name}`,
+    held: same ?? { kind: sheet.kind, name: "", harness: null, values: [] },
+    fields: [], form: null, base: null, edited: {}, cleared: [], replacing: [],
     refusal: null, differ: [], problems: [], saving: false,
   };
+}
+
+/**
+ * `form` (read with no preset) with `held`'s own table keys laid on it. A copied row reads
+ * as this preset's, and an inline text stays withheld. Rows `held` does not set keep the
+ * layers under it, so the sheet does not show those as if the new preset set them.
+ */
+export function overlayOwn(form: Form, held: Preset): Form {
+  if (held.values.length === 0) return form;
+  const own = new Map(held.values.map((row) => [row.name, row]));
+  const rows = form.rows.map((row) => {
+    const mine = own.get(row.name);
+    if (mine === undefined) return row;
+    return {
+      ...row, value: mine.value, items: mine.items === null ? null : [...mine.items],
+      source: "preset", withheld: mine.value === null && mine.items === null,
+    };
+  });
+  return { ...form, rows };
 }
 
 /** Whether `e` edits the active preset: the find field is empty and no modifier is down.
@@ -263,6 +331,7 @@ export function sheetSource(sheet: Sheet, name: string): Source {
 export function sourceLine(sheet: Sheet, name: string): string | null {
   const source = sheetSource(sheet, name);
   if (source === "shipped" || name === NAME) return null;
+  if (sheet.creating && source === "preset") return SET_HERE;
   const choice: Choice = { kind: sheet.kind, name: sheet.name.trim() || sheet.named };
   return sourceNote(source, source === "preset" ? choice : { kind: "", name: "" });
 }
@@ -542,16 +611,19 @@ function wasOf(preset: Preset): { was: Record<string, string | string[]>; was_ro
 }
 
 /**
- * The body of `POST /api/preset` for an open preset, or null when Save cannot be pressed.
- * `values` holds each row whose source is the preset, as shown, and each row the user set.
- * A withheld text the user neither replaced nor cleared is absent, so its bytes stay. A
- * row the user cleared, or emptied, is named in `cleared` and not sent empty. `was` is the
- * table the sheet opened on.
+ * The body of `POST /api/preset`, or null when the control cannot be pressed. For a preset
+ * that exists, `values` holds each row whose source is the preset, as shown, and each row
+ * the user set, and `was` is the table the sheet opened on. For a new preset, `values`
+ * holds only rows the user set: rows copied from Start from stay out, so their bytes,
+ * an inline text among them, are copied. `start_from` names that preset when there is
+ * one. A withheld text the user neither replaced nor cleared is absent. A row the user
+ * cleared, or emptied, is named in `cleared` and not sent empty.
  */
 export function presetSave(sheet: Sheet): Record<string, unknown> | null {
   if (!canSave(sheet)) return null;
   const values: Record<string, string | string[]> = {};
   const cleared = new Set<string>();
+  const creating = sheet.creating;
   const consider = (name: string, field: PanelField | undefined): void => {
     if (name === NAME) return;
     const held = heldHas(sheet, name);
@@ -559,6 +631,7 @@ export function presetSave(sheet: Sheet): Record<string, unknown> | null {
       || sheet.replacing.includes(name);
     if (sheet.replacing.includes(name) && !Object.hasOwn(sheet.edited, name) && !sheet.cleared.includes(name)) return;
     if (isWithheld(sheet, name)) return;
+    if (creating && !touched) return;
     if (sheet.cleared.includes(name)) {
       if (held) cleared.add(name);
       return;
@@ -566,10 +639,10 @@ export function presetSave(sheet: Sheet): Record<string, unknown> | null {
     const current = field === undefined ? fieldValue(sheet, textField(name, name)) : fieldValue(sheet, field);
     const sent = sendValue(field, current);
     if (sent === null) {
-      if (held && (touched || sheetSource(sheet, name) === "preset")) cleared.add(name);
+      if (held && (touched || (!creating && sheetSource(sheet, name) === "preset"))) cleared.add(name);
       return;
     }
-    if (sheetSource(sheet, name) === "preset" || touched) values[name] = sent;
+    if (creating || sheetSource(sheet, name) === "preset" || touched) values[name] = sent;
   };
   for (const field of sheet.fields) {
     if (inSheet(field)) consider(field.name, field);
@@ -582,7 +655,12 @@ export function presetSave(sheet: Sheet): Record<string, unknown> | null {
     if (heldHas(sheet, name)) cleared.add(name);
   }
   const name = sheet.name.trim();
-  const body: Record<string, unknown> = { kind: sheet.kind, name, values, cleared: [...cleared], ...wasOf(sheet.held) };
+  const body: Record<string, unknown> = { kind: sheet.kind, name, values, cleared: [...cleared] };
+  if (creating) {
+    if (sheet.startFrom !== "") body.start_from = sheet.startFrom;
+    return body;
+  }
+  Object.assign(body, wasOf(sheet.held));
   if (name !== sheet.named) body.old_name = sheet.named;
   return body;
 }
@@ -631,7 +709,7 @@ export function applyAnswer(sheet: Sheet, saved: Saved): Sheet | null {
  * belongs under a row, or there is none. `preset-changed` is this line, with Reopen. */
 export function bannerText(sheet: Sheet): string | null {
   const refusal = sheet.refusal;
-  if (refusal === null) return null;
+  if (refusal === null || refusal.code === EXISTS_CODE) return null;
   if (refusal.code !== CHANGED_CODE && refusal.row) return null;
   if (refusal.code !== CHANGED_CODE && sheet.problems.some((problem) => problem.key && problem.level === "error")) {
     return null;
@@ -642,6 +720,11 @@ export function bannerText(sheet: Sheet): string | null {
 /** The words under the row `name`, from the save's problems or its refusal; null for none. */
 export function problemText(sheet: Sheet, name: string): string | null {
   if (sheet.refusal?.code === CHANGED_CODE) return null;
+  if (sheet.refusal?.code === EXISTS_CODE) {
+    if (name !== NAME) return null;
+    const hint = sheet.refusal.hint;
+    return hint === "" ? sheet.refusal.problem : `${sheet.refusal.problem} ${sheet.refusal.hint}`;
+  }
   const found = sheet.problems.find((problem) => problem.key === name && problem.level === "error");
   const refusal = found === undefined && sheet.refusal?.row === name ? sheet.refusal : null;
   const problem = found?.problem ?? refusal?.problem;
@@ -650,9 +733,10 @@ export function problemText(sheet: Sheet, name: string): string | null {
   return hint === "" ? problem : `${problem} ${hint}`;
 }
 
-/** The sheet's title: `Seat preset <name>` or `Project preset <name>`. */
+/** The sheet's title: `Seat preset <name>`, or `New seat preset` while creating. */
 export function sheetTitle(sheet: Sheet): string {
   const kind = sheet.kind === "seat" ? "Seat preset" : "Project preset";
+  if (sheet.creating) return `New ${kind.toLowerCase()}`;
   return `${kind} ${sheet.name.trim() || sheet.named}`;
 }
 

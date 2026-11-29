@@ -33,7 +33,7 @@
 // Arrow keys move, `Enter` picks, `Shift+Enter` launches and `e` edits the active preset
 // while the find field is empty (any other `e` is typed, so a search can contain e). A
 // row's `Launch` picks it and launches at once with an empty box, where the button points.
-// `Edit` on the active row opens the side sheet on that preset. A seat a launch running now
+// `Edit` on the active row, and `+ New` at the foot, open the side sheet. A seat a launch running now
 // holds (`/api/running`, read when a palette opens and on the topic `running`) says
 // `running` with `Open`, which goes where Home's Sessions row's `Open` goes for its newest
 // such launch, and `Shift+Enter` opens it. On a narrow page a palette fills the screen,
@@ -74,16 +74,19 @@
 // a brief file goes in its place when one is there; `Don't send it` takes the choice back.
 // The choice holds while the same preset is applied; applying another preset clears it.
 //
-// The side sheet is that same panel's frame and form renderer, opened for one preset. A
-// Preset group comes first: Name, Project where this install shows it or the preset sets
-// it, Home for a seat, and Identity for a seat where it is shown or already set. Then
-// every catalog row of the preset's harness, in the catalog's groups, including the rows
-// the Options panel leaves out. Each row says where its value came from, and a row the
-// preset sets offers Clear. Save preset writes through `/api/preset`. A refusal sits under
-// the row it names. A table that changed on disk since the sheet opened is answered with
-// Reopen, which reads the preset again. Opening the sheet closes Options, and opening
-// Options closes the sheet. The sheet tells Home the same width the Options panel does.
-// On a narrow page the sheet fills the screen.
+// The side sheet is that same panel's frame and form renderer, opened for one preset, or
+// for a new one of either kind. A Preset group comes first: Name, Project where this
+// install shows it or the preset sets it, Home for a seat, and Identity for a seat where
+// it is shown or already set. A new preset then offers Start from, which copies another
+// preset of the same kind, or the user's defaults with no rows set. Then every catalog
+// row of the harness, in the catalog's groups, including the rows the Options panel
+// leaves out. Each row says where its value came from, and a row the preset sets offers
+// Clear. A new preset's own rows read "set in this preset" until it is saved. Save preset
+// and Create preset write through `/api/preset`. A refusal sits under the row it names; a
+// name already taken sits under Name. A table that changed on disk since the sheet opened
+// is answered with Reopen, which reads the preset again. Opening the sheet closes
+// Options, and opening Options closes the sheet. The sheet tells Home the same width the
+// Options panel does. On a narrow page the sheet fills the screen.
 //
 // `Options`, beside the chip, opens a panel at the window's right edge, drawn here and
 // fixed to the window, with the box and the button still in use beside it. The piece tells
@@ -233,9 +236,10 @@ import { copyView, PREVIEW_STYLES, previewView } from "./preview.ts";
 import { inlineBrief, PREVIEW_STALE, previewEntry, PREVIEWING, sendForAt, sentRows } from "./preview-model.ts";
 import type { InlineBrief } from "./preview-model.ts";
 import {
-  adoptForms, applyAnswer, bannerText, canSave, CHANGED_CODE, clearRow, EDIT, editField, editsOnKey,
-  INLINE_KEPT, openSheet, parseSaved, presentFields, presetSave, problemText, reopenSheet, REPLACE,
-  replaceRow, REOPEN, SAVE_PRESET, setQuery, sheetBlocks, sheetMatches, sheetSub, sheetTitle, toggleOpen,
+  adoptForms, applyAnswer, bannerText, canSave, CHANGED_CODE, clearRow, CREATE_PRESET, EDIT, editField, editName,
+  editsOnKey, INLINE_KEPT, openNew, openSheet, overlayOwn, parseSaved, presentFields, presetSave, problemText,
+  reopenSheet, REPLACE, replaceRow, REOPEN, SAVE_PRESET, setQuery, setStart, sheetBlocks, sheetMatches, sheetSub,
+  sheetTitle, START_FROM, toggleOpen, YOUR_DEFAULTS,
 } from "./sheet-model.ts";
 import type { Saved, Sheet, SheetBlock, SheetLine, SheetSub } from "./sheet-model.ts";
 
@@ -322,6 +326,7 @@ const STYLES = css`
   .pr.act .tb, .tb:hover { color: var(--moxi-text); }
   .pfoot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 6px 18px;
            padding: 9px 14px 10px; border-top: 1px solid var(--moxi-border); font-size: 13px; }
+  .pfoot .anew { margin-right: auto; padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit; }
   .pfoot .fprob { flex: 1 1 100%; margin: 0; color: var(--moxi-warn); overflow-wrap: anywhere; }
   .pfoot .fprob .hint { display: inline; margin-left: 8px; padding: 0; color: var(--moxi-text-dim); }
   .keys { display: flex; gap: 14px; color: var(--moxi-text-dim); white-space: nowrap; }
@@ -440,7 +445,11 @@ const STYLES = css`
                               margin: 12px -20px 0; padding: 12px 20px; border-top: 1px solid var(--moxi-border); }
   .panel[data-sheet] .sfoot button { padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit; }
   .panel[data-sheet] .sfoot button:first-child { color: var(--moxi-text-dim); }
-  .panel[data-sheet] .sfoot button:disabled { cursor: default; opacity: 0.5; }
+  .panel[data-sheet] .sfoot button:disabled, .panel[data-sheet] .sfoot button.wait {
+    cursor: default; opacity: 0.5; }
+  .startfrom { display: flex; flex-direction: column; gap: 4px; }
+  .startfrom select { width: 100%; padding: 6px 8px; border: 1px solid var(--moxi-border); border-radius: 6px;
+                      background: var(--moxi-bg); color: var(--moxi-text); font: inherit; }
   .src { display: flex; justify-content: space-between; gap: 12px; margin-top: 2px; color: var(--moxi-text-dim);
          font-size: 13px; line-height: 18px; }
   .src button, .kept button { padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit; }
@@ -1436,7 +1445,8 @@ export class LauncherPrompt extends LitElement {
       <div class="list" id="pal-list" role="listbox" aria-label=${words.title}>${
         items.map((row, at) => this.#paletteRow(kind, row, at, at === active))}</div>
       <div class="pfoot">${fileProblems(this.problems).map((problem) => html`<p class="fprob" data-problem=${problem.code}>${
-        problem.problem}${problem.hint === "" ? nothing : html`<span class="hint">${problem.hint}</span>`}</p>`)}<span
+        problem.problem}${problem.hint === "" ? nothing : html`<span class="hint">${problem.hint}</span>`}</p>`)}<button
+        type="button" class="anew" data-act="new" @click=${() => this.#newPreset(kind)}>${words.create}</button><span
         class="keys">${words.keys.map(([key, does]) => html`<span><kbd>${key}</kbd>${does}</span>`)}</span></div>
     </div>`;
   }
@@ -1544,6 +1554,19 @@ export class LauncherPrompt extends LitElement {
     this.menu = "";
     face?.focus();
   };
+
+  /** Opens the side sheet for a new preset of `kind`, in place of Options and the palette. */
+  #newPreset(kind: Kind): void {
+    this.menu = "";
+    if (this.panel) {
+      this.panel = false;
+      this.query = "";
+      this.draft = null;
+      this.nameSaid = "";
+    }
+    this.sheet = openNew(kind);
+    void this.#loadSheet();
+  }
 
   /** Opens the side sheet on `choice`'s preset, in place of Options and the palette. */
   #editPreset(choice: Choice): void {
@@ -2033,34 +2056,48 @@ export class LauncherPrompt extends LitElement {
 
   // --- the side sheet --------------------------------------------------------------------------
 
-  /** Reads the preset's form, and the same harness with no preset, into the open sheet.
-   * `harnessAsked` reads that harness instead of the preset's own. A read the sheet has
-   * since closed, or that is for another preset, is dropped. */
-  async #loadSheet(harnessAsked = ""): Promise<void> {
+  /** Reads the form into the open sheet. An existing preset is read as itself, then the
+   * same harness with no preset for what Clear shows. A new preset is read with no
+   * preset, and Start from's own keys are laid on that. `harnessAsked` reads that
+   * harness instead. `focusName` puts the caret in Name once the form arrives. A read
+   * the sheet has since closed, or that is for another preset, is dropped. */
+  async #loadSheet(harnessAsked = "", focusName = true): Promise<void> {
     const sheet = this.sheet;
     if (sheet === null) return;
     const asked = (this.#sheetAsked += 1);
     const named = sheet.named;
     const kind = sheet.kind;
-    const choice: Choice = { kind, name: named };
-    const answer = await api("launcher", formPath(choice, harnessAsked));
+    const creating = sheet.creating;
+    const held = sheet.held;
+    const choice: Choice = creating ? NO_PRESET : { kind, name: named };
+    const harness = creating ? harnessAsked || (typeof held.harness === "string" ? held.harness : "") : harnessAsked;
+    const answer = await api("launcher", formPath(choice, harness));
     if (!this.#sheetStill(asked, kind, named)) return;
     const form = answer.status === 200 ? parseForm(answer.data) : null;
     if (form === null || form.state === "error") {
       this.#sheetSay("no-form", "the preset's form could not be read", "close the sheet and try again");
       return;
     }
-    const baseAnswer = await api("launcher", formPath(NO_PRESET, form.harness));
+    let shown = form;
+    let base: Form;
+    if (creating) {
+      shown = overlayOwn(form, held);
+      base = form;
+    } else {
+      const baseAnswer = await api("launcher", formPath(NO_PRESET, form.harness));
+      if (!this.#sheetStill(asked, kind, named) || this.sheet === null) return;
+      const baseRead = baseAnswer.status === 200 ? parseForm(baseAnswer.data) : null;
+      base = baseRead !== null && baseRead.state !== "error" ? baseRead
+        : { state: "up" as const, detail: null, harness: form.harness, rows: [], refused: null, modes: [] };
+    }
     if (!this.#sheetStill(asked, kind, named) || this.sheet === null) return;
-    const baseRead = baseAnswer.status === 200 ? parseForm(baseAnswer.data) : null;
-    const base = baseRead !== null && baseRead.state !== "error" ? baseRead
-      : { state: "up" as const, detail: null, harness: form.harness, rows: [], refused: null, modes: [] };
-    const fields = presentFields(fieldsFor(this.#catalog, form.harness) as PanelField[], form, choice);
+    const filledFor: Choice = creating ? { kind, name: "" } : choice;
+    const fields = presentFields(fieldsFor(this.#catalog, form.harness) as PanelField[], shown, filledFor);
     const previous = this.sheet.form;
     const harnessChanged = previous !== null && previous.harness !== "" && previous.harness !== form.harness;
-    const adopted = adoptForms(this.sheet, fields, form, base, harnessChanged);
+    const adopted = adoptForms(this.sheet, fields, shown, base, harnessChanged);
     this.sheet = adopted.saving ? { ...adopted, saving: false } : adopted;
-    if (previous === null) void this.updateComplete.then(() => this.#focusSheetName());
+    if (previous === null && focusName) void this.updateComplete.then(() => this.#focusSheetName());
   }
 
   /** Puts the caret in the sheet's name field, once its control is drawn. */
@@ -2108,12 +2145,29 @@ export class LauncherPrompt extends LitElement {
     this.sheet = replaceRow(this.sheet, name);
   }
 
+  /** The name field's text, read from its control so a press that leaves the field sees
+   * what was typed. Null when the control is not drawn. */
+  #typedName(): string | null {
+    const form = this.renderRoot.querySelector("[data-sheet] [data-row='name'] moxi-ui-form");
+    const input = form?.shadowRoot?.querySelector("input");
+    return input === null || input === undefined ? null : input.value;
+  }
+
   /** Writes the sheet through `/api/preset`. An accepted save closes it and reads the
    * presets again; the applied preset's form is read again too. A refusal stays, under
    * the row it names. */
   async #saveSheet(): Promise<void> {
-    const sheet = this.sheet;
-    if (sheet === null || !canSave(sheet)) return;
+    let sheet = this.sheet;
+    if (sheet === null) return;
+    const typed = this.#typedName();
+    if (typed !== null && typed !== sheet.name) {
+      sheet = editName(sheet, typed);
+      this.sheet = sheet;
+    }
+    if (!canSave(sheet)) {
+      if (sheet.form !== null && sheet.name.trim() === "") this.#focusSheetName();
+      return;
+    }
     const body = presetSave(sheet);
     if (body === null) return;
     const named = sheet.named;
@@ -2181,7 +2235,8 @@ export class LauncherPrompt extends LitElement {
         sheet.refusal?.code === CHANGED_CODE ? html`<button type="button" @click=${() => void this.#reopenSheet()}>${REOPEN}</button>` : nothing}</p>`}
       <div class="sheetbody">${finding ? this.#sheetFound(sheet) : blocks}</div>
       <div class="sfoot"><button type="button" @click=${() => this.#closeSheet()}>${CANCEL}</button><button type="button"
-        ?disabled=${!canSave(sheet)} @click=${() => void this.#saveSheet()}>${SAVE_PRESET}</button></div>
+        data-act="save" class=${canSave(sheet) ? "" : "wait"} ?disabled=${sheet.form === null || sheet.saving}
+        @click=${() => void this.#saveSheet()}>${sheet.creating ? CREATE_PRESET : SAVE_PRESET}</button></div>
     </aside>`;
   }
 
@@ -2202,9 +2257,42 @@ export class LauncherPrompt extends LitElement {
       ${open ? html`<div class="catbody" data-body=${block.key}>${block.subs.map((sub) => this.#sheetSub(block, sub))}</div>` : nothing}`;
   }
 
+  /** Start from, on a new preset: the user's defaults, or another preset of the same kind. */
+  #startFrom() {
+    const sheet = this.sheet;
+    if (sheet === null) return nothing;
+    const options = this.presets.filter((preset) => preset.kind === sheet.kind);
+    return html`<div class="prow" data-row="start_from"><label class="startfrom"><span>${START_FROM}</span> <select
+      aria-label=${START_FROM} .value=${sheet.startFrom}
+      @change=${(event: Event) => this.#pickStart((event.target as HTMLSelectElement).value)}><option value="">${
+      YOUR_DEFAULTS}</option>${options.map((preset) => html`<option value=${`${preset.kind}.${preset.name}`}>${
+      preset.name}</option>`)}</select></label></div>`;
+  }
+
+  /** A change of Start from drops the edits and reads that preset's own rows. */
+  #pickStart(value: string): void {
+    const sheet = this.sheet;
+    if (sheet === null || !sheet.creating) return;
+    const preset = this.presets.find((item) => item.kind === sheet.kind && `${item.kind}.${item.name}` === value) ?? null;
+    this.sheet = setStart(sheet, preset);
+    void this.#loadSheet("", false);
+  }
+
+  /** The rows of a sheet group that have no subgroup. A new preset's Preset group draws
+   * Start from after Name, Project, Home and Identity. */
+  #sheetLoose(block: SheetBlock, lines: readonly SheetLine[]) {
+    const lead = new Set(["name", "project", "home", "identity"]);
+    const split = this.sheet?.creating === true && block.key === "preset";
+    if (!split) return html`<div class="loose">${lines.map((line) => this.#sheetLine(line))}</div>`;
+    const heads = lines.filter((line) => lead.has(line.name));
+    const rest = lines.filter((line) => !lead.has(line.name));
+    return html`<div class="loose">${heads.map((line) => this.#sheetLine(line))}${this.#startFrom()}${
+      rest.map((line) => this.#sheetLine(line))}</div>`;
+  }
+
   /** A subgroup of the sheet. The rows with no subgroup are drawn under the group. */
   #sheetSub(block: SheetBlock, sub: SheetSub) {
-    if (sub.name === "") return html`<div class="loose">${sub.lines.map((line) => this.#sheetLine(line))}</div>`;
+    if (sub.name === "") return this.#sheetLoose(block, sub.lines);
     const sheet = this.sheet;
     if (sheet === null) return nothing;
     const key = `${block.key}/${sub.name}`;

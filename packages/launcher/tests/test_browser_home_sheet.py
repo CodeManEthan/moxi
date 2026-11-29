@@ -1,12 +1,14 @@
 """The side sheet for one preset on Home, through a real shell without comms.
 
 `Edit` on the active row of a palette, and `e` while its find field is empty, open
-the sheet on that preset. The sheet draws the preset's own rows and every catalog
-row of its harness, each with where the value came from and `Clear` where the preset
-sets it. `Save preset` writes the preset; `Cancel` leaves it; a refusal sits under
-the row it names; a table that changed on disk is answered with `Reopen`. Opening
-the sheet closes Options, and the reverse. On a narrow page the sheet fills the
-screen.
+the sheet on that preset. `+ New project preset` and `+ New seat preset` open it
+for a preset that does not exist yet. Start from copies another preset of the same
+kind, or starts from the user's defaults with no rows set. The sheet draws the
+preset's own rows and every catalog row of its harness, each with where the value
+came from and `Clear` where the preset sets it. `Save preset` and `Create preset`
+write the preset; `Cancel` leaves it; a refusal sits under the row it names; a
+table that changed on disk is answered with `Reopen`. Opening the sheet closes
+Options, and the reverse. On a narrow page the sheet fills the screen.
 """
 
 from __future__ import annotations
@@ -159,6 +161,18 @@ def open_group(sheet, key: str):
     expect(sheet.locator(f'[data-body="{key}"]')).to_be_visible()
 
 
+def open_new(piece, kind: str):
+    """The sheet for a new preset of `kind`, opened from the palette foot."""
+    menu = open_palette(piece, kind)
+    word = "+ New project preset" if kind == "project" else "+ New seat preset"
+    menu.get_by_role("button", name=word).click()
+    sheet = piece.locator("[data-sheet]")
+    expect(sheet).to_be_visible()
+    expect(sheet.locator('button[data-group="model"]')).to_be_visible()
+    expect(menu).to_have_count(0)
+    return sheet
+
+
 def test_edit_opens_the_sheet_and_save_writes_the_preset(page, shell, preset_file):
     piece = kit.open_home(page)
     piece.get_by_role("button", name="Options", exact=True).click()
@@ -299,9 +313,85 @@ def test_the_sheet_fills_a_narrow_page_and_sits_at_the_desk_edge(page, shell, ui
     assert abs(box["x"] + box["width"] - width) <= 2, box
     phone = ui_contexts(shell, viewport=PHONE).pages[0]
     piece = kit.open_home(phone)
+    menu = open_palette(piece, "seat")
+    expect(menu.get_by_role("button", name="+ New seat preset")).to_be_visible()
+    menu.locator("button.close").click()
+    expect(menu).to_have_count(0)
     sheet = open_sheet(piece, "seat", "planner")
     box = sheet.bounding_box()
     assert box["x"] < 1 and box["y"] < 1, box
     assert abs(box["width"] - PHONE["width"]) <= 1, box
     assert abs(box["height"] - PHONE["height"]) <= 1, box
     expect(sheet.locator(".ph b")).to_have_text("Seat preset planner")
+
+
+def test_new_project_preset_starts_from_defaults_and_writes_only_the_rows_set(page, preset_file):
+    piece = kit.open_home(page)
+    piece.get_by_role("button", name="Options", exact=True).click()
+    expect(piece.locator("[data-panel]")).to_be_visible()
+    sheet = open_new(piece, "project")
+    expect(piece.locator("[data-panel]")).to_have_count(0)
+    expect(sheet.locator(".ph b")).to_have_text("New project preset")
+    expect(sheet.locator(".ssub")).to_have_text("where to work, by project")
+    start = sheet.locator('[data-row="start_from"] select')
+    expect(start.locator('option[value=""]')).to_have_text("Your defaults")
+    expect(start.locator('option[value="project.proj-a"]')).to_have_text("proj-a")
+    expect(start.locator('option[value="project.anywhere"]')).to_have_text("anywhere")
+    expect(start.locator('option[value="seat.planner"]')).to_have_count(0)
+    create = sheet.get_by_role("button", name="Create preset")
+    expect(create).to_have_class(re.compile(r"\bwait\b"))
+    sheet.locator('[data-row="name"] input').fill("fresh")
+    open_group(sheet, "model")
+    sheet.locator('[data-control="model"]').fill("haiku")
+    create.click()
+    expect(sheet).to_have_count(0)
+    saved = tomllib.loads(preset_file.read_text())
+    fresh = saved["project"]["fresh"]
+    assert fresh.get("model") == "haiku", fresh
+    assert "effort" not in fresh, fresh
+    assert saved["seat"]["planner"]["brief"] == "plan the week"
+
+
+def test_new_seat_preset_copies_another_seat_and_a_taken_name_sits_under_name(page, preset_file):
+    piece = kit.open_home(page)
+    sheet = open_new(piece, "seat")
+    expect(sheet.locator(".ph b")).to_have_text("New seat preset")
+    expect(sheet.locator('[data-row="start_from"] select option[value="project.proj-a"]')).to_have_count(0)
+    sheet.locator('[data-row="start_from"] select').select_option("seat.planner")
+    expect(sheet.locator('[data-row="home"] input')).to_have_value("proj-b")
+    expect(sheet.locator('[data-source="home"]')).to_contain_text("set in this preset")
+    expect(sheet.locator('[data-row="brief"]')).to_contain_text("inline text, kept")
+    open_group(sheet, "model")
+    expect(sheet.locator('[data-control="model"]')).to_have_value("opus")
+    expect(sheet.locator('[data-source="model"]')).to_contain_text("set in this preset")
+    expect(sheet.locator('[data-control="effort"]')).to_have_value("high")
+    sheet.locator('[data-row="name"] input').fill("scout")
+    sheet.get_by_role("button", name="Create preset").click()
+    expect(sheet).to_have_count(0)
+    expect(piece.locator("textarea")).to_be_focused()
+    saved = tomllib.loads(preset_file.read_text())["seat"]["scout"]
+    assert saved["model"] == "opus", saved
+    assert saved["effort"] == "high", saved
+    assert saved["home"] == "proj-b", saved
+    assert saved["brief"] == "plan the week", saved
+    assert saved["harness"] == "claude", saved
+
+    sheet = open_new(piece, "seat")
+    sheet.locator('[data-row="start_from"] select').select_option("seat.planner")
+    open_group(sheet, "model")
+    expect(sheet.locator('[data-control="model"]')).to_have_value("opus")
+    sheet.locator('[data-control="model"]').fill("sonnet")
+    sheet.locator('[data-row="name"] input').fill("helper")
+    sheet.get_by_role("button", name="Create preset").click()
+    expect(sheet).to_have_count(0)
+    expect(piece.locator("textarea")).to_be_focused()
+    overlaid = tomllib.loads(preset_file.read_text())["seat"]["helper"]
+    assert overlaid["model"] == "sonnet", overlaid
+    assert overlaid["effort"] == "high" and overlaid["brief"] == "plan the week", overlaid
+
+    sheet = open_new(piece, "seat")
+    sheet.locator('[data-row="name"] input').fill("planner")
+    sheet.get_by_role("button", name="Create preset").click()
+    expect(sheet.locator('[data-problem="name"]')).to_contain_text("already exists")
+    expect(sheet.locator(".pbanner")).to_have_count(0)
+    assert tomllib.loads(preset_file.read_text())["seat"]["planner"]["brief"] == "plan the week"
