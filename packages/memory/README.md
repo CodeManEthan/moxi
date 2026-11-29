@@ -578,7 +578,7 @@ in conflict, which names the sender.
 so a recall never holds the prompt. The child:
 
 1. reads the prompt's keywords (common words left out) and runs a first search in
-   `subconscious.scope`, keeping the best `subconscious.prefetch_hits` hits, leaving out
+   `recall.scope`, keeping the best `recall.prefetch_hits` hits, leaving out
    this session, subagents and fork launches, plus up to three Markdown notes files that
    hold the most of the keywords (with notes installed), each shown line cut at 200
    characters. Under `project-first` the search has two parts, both run every time: the
@@ -590,7 +590,7 @@ so a recall never holds the prompt. The child:
 2. writes the fork's brief with those hits, the rules below and this session's id;
 3. forks the session with the brief, by its route. The fork answers as soon as it has
    one useful point (from the first search alone when that holds one), at most
-   `subconscious.max_points` points, or `NOTHING`;
+   `recall.max_points` points, or `NOTHING`;
 4. asks for further rounds, each a turn of the same fork, until an answer is `NOTHING`
    or ends `End of recall.`, `subconscious.max_rounds` rounds have run, the fork has made
    `subconscious.max_tools` tool calls over all its rounds, or `subconscious.limit_s` has
@@ -765,7 +765,7 @@ the fence probe's own launch ends it the same way.
 **What it can't do** that the terminal recall can. It has no shell, so it can't search
 past sessions again with other words or read around a hit (`moxi memory search`, `moxi
 sessions read`): past sessions reach it only through the first search, at most
-`subconscious.prefetch_hits` hits. It reads the notes folders that search names with
+`recall.prefetch_hits` hits. It reads the notes folders that search names with
 Read, Grep and Glob.
 
 **Its transcript stays out of the index.** Each recall's agent session id is minted and
@@ -829,18 +829,22 @@ effect at the next read.
 | `reminder.enabled` | `true` | send the reminder at each prompt |
 | `ingest.timer.enabled` | `false` | run a catch-up walk every hour, outside sessions |
 | `subconscious.trigger` | `user` | which prompts count as new work: `user`, the user's own; `user-and-comms`, those and comms deliveries. In automatic mode each starts a recall; in on-demand mode each resets the agent's count |
-| `subconscious.scope` | `project-first` | where a recall looks: `project`; `project-first`, every search covering the project and everything beyond it, the project's results first; or `everywhere`; a session with no project label (its folder unknown) searches everywhere under each |
 | `subconscious.limit_s` | `60` | how long a recall may run, all its rounds, in seconds, 1 to 3600; each round is also bounded at this plus 30 |
 | `subconscious.max_tools` | `8` | the most tool calls a recall's fork may make over all its rounds; at least 1 |
 | `subconscious.max_rounds` | `4` | how many rounds a recall may run, each answer delivered; at least 1 |
-| `subconscious.max_points` | `5` | the most points the brief allows in one answer; at least 1 |
-| `subconscious.prefetch_hits` | `8` | how many hits the first search puts in the brief from each of its parts (the project's, and under `project-first` the one beyond it); 0 runs none |
 | `subconscious.on_demand_per_prompt` | `2` | in on-demand mode, the most recalls between two counted prompts; 0 refuses every one |
+| `recall.scope` | `project-first` | where a recall looks: `project`; `project-first`, every search covering the project and everything beyond it, the project's results first; or `everywhere`; a session with no project label (its folder unknown) searches everywhere under each |
+| `recall.max_points` | `5` | the most points the brief allows in one answer; at least 1 |
+| `recall.prefetch_hits` | `8` | how many hits the first search puts in the brief from each of its parts (the project's, and under `project-first` the one beyond it); 0 runs none |
 | `subconscious.chat.enabled` | `false` | whether the connector's `recall` tool starts recalls for a chat in the Claude apps; each recall spends tokens |
 | `subconscious.chat.running_max` | `2` | the most chat recalls of one conversation running at once, 1 to 5; a new one hurries the oldest past it |
 | `subconscious.chat.drop_after_s` | `900` | how long a chat recall's piece waits to be handed over before it is dropped, in seconds, 60 to 86400 |
 | `subconscious.chat.model` | `""` | the model a chat recall's agent runs on; empty means Claude Code's default |
 | `subconscious.fork_commands` | `moxi memory search`, `moxi sessions read`, `grep`, `cat`, `head`, `tail`, `ls`, `wc`, `cut` | the shell commands a recall's fork may run; a program you add must not run another from its arguments |
+
+A config that still sets `subconscious.scope`, `subconscious.prefetch_hits` or
+`subconscious.max_points` is refused. Set `recall.scope`, `recall.prefetch_hits` and
+`recall.max_points`.
 
 A change to `index.include_subagents`, `index.tail_chars` or `redact.sets` applies to what is read
 after it; `moxi memory reindex` applies it to everything. To turn the start line and
@@ -859,6 +863,22 @@ every module's: the session table, the writer lock and the rebuild lock in its s
 folder (`~/.local/state/moxi/memory` by default), with the subconscious's log and
 records under `subconscious/` there, the index in the `index` folder of its
 cache folder (`~/.cache/moxi/memory/index`). `moxi paths memory` prints both.
+
+## The shipped child preset
+
+memory ships one child preset, `subconscious`. A launch turns it on for that launch
+with `--child subconscious`, or for a seat with `[seat.NAME.child.subconscious]`. It
+stays off until a launch turns it on.
+
+It is a fork of the session, in a slot, at each of your prompts. Its brief comes from
+`memory.recall`: the first search, where to look further, and an answer of at most
+`recall.max_points` points or the single word `NOTHING`. It may read and search, and
+it may run `moxi memory search` and `moxi sessions read`. It reports to its parent
+before the agent reads the prompt, and it ends once it has reported.
+
+A report's session reference is written `[session <id>]`, with any further note after
+a comma or a space. It is real when memory's index holds that id. A path reference is
+a backticked path, which turns checks.
 
 ## The optional links
 

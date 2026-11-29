@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- memory ships a child preset, `subconscious`: a fork of the session at each of your
+  prompts, briefed by `memory.recall`, limited to read, search, `moxi memory search` and
+  `moxi sessions read`. It reports to its parent. A session reference in that report is
+  written `[session <id>]` and passes when memory's index holds that id. The preset is
+  off until a launch turns it on.
+- A child preset can take its brief from `memory.recall`. The builder runs the recall's
+  first search and returns the brief, or declines when the prompt and the caller's text
+  are both empty. It reads `recall.scope`, `recall.prefetch_hits` and `recall.max_points`.
+- The brief's settings are `recall.scope`, `recall.prefetch_hits` and `recall.max_points`.
+  A config that still sets `subconscious.scope`, `subconscious.prefetch_hits` or
+  `subconscious.max_points` is refused and told the new name. A recall's child still
+  reads them from its snapshot under the last name.
 - `moxi memory search` looks for rows holding every word first. When fewer than the
   limit do, it fills the list with rows holding any of the words, in their own order,
   and prints `fewer than N hits had every word; the rest have any word` where those

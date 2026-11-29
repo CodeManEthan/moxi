@@ -239,10 +239,18 @@ def comms_why(session_id: str, env: Mapping[str, str] | None = None) -> str | No
 
 
 def subconscious_settings(settings) -> dict:
-    """Every `subconscious.*` value of `settings`, keyed by its last name."""
+    """Every live `subconscious.*` value of `settings`, keyed by its last name, and the
+    brief's `recall.scope`, `recall.prefetch_hits` and `recall.max_points` under those
+    same last names. A recall's child still reads `scope`, `prefetch_hits` and
+    `max_points` from the snapshot this returns."""
+    from .settings import schema
+
     prefix = "subconscious."
-    return {key[len(prefix):]: settings[key] for key in settings_keys()
-            if key.startswith(prefix)}
+    live = {key for key, spec in schema().keys.items() if spec.retired is None}
+    out = {key[len(prefix):]: settings[key] for key in live if key.startswith(prefix)}
+    for name in ("scope", "prefetch_hits", "max_points"):
+        out[name] = settings[f"recall.{name}"]
+    return out
 
 
 def settings_keys() -> list[str]:
@@ -253,12 +261,17 @@ def settings_keys() -> list[str]:
 
 
 def default_settings() -> dict:
-    """Every `subconscious.*` key's default, keyed by its last name."""
+    """Every live `subconscious.*` key's default, keyed by its last name, and the
+    brief's recall settings under those same last names (`subconscious_settings`)."""
     from .settings import schema
 
     prefix = "subconscious."
-    return {key[len(prefix):]: spec.default for key, spec in schema().keys.items()
-            if key.startswith(prefix)}
+    found = schema().keys
+    out = {key[len(prefix):]: spec.default for key, spec in found.items()
+           if spec.retired is None and key.startswith(prefix)}
+    for name in ("scope", "prefetch_hits", "max_points"):
+        out[name] = found[f"recall.{name}"].default
+    return out
 
 
 def new_id() -> str:

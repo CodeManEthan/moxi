@@ -256,7 +256,8 @@ def test_with_the_conversations_lock_held_elsewhere_a_call_answers_within_its_bu
 
 def chat_settings(**over):
     read = memory_settings.read()
-    out = {name: read[name] for name in memory_settings.schema().keys}
+    out = {name: read[name] for name, spec in memory_settings.schema().keys.items()
+           if spec.retired is None}
     out.update(over)
     return out
 
