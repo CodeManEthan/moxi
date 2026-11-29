@@ -130,13 +130,15 @@ Moxi ships these rows:
 | name | display_name | programs | own_dir_env | own_dir | tool_marks |
 |---|---|---|---|---|---|
 | `claude` | Claude Code | `claude` | `CLAUDE_CONFIG_DIR` | `~/.claude` | `CLAUDECODE` |
-| `codex` | Codex | `codex` | `CODEX_HOME` | `~/.codex` | |
-| `opencode` | OpenCode | `opencode` | `OPENCODE_CONFIG_DIR` | | |
-| `grok` | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | |
-| `muse` | Muse Code | `muse` | | | |
+| `codex` | Codex | `codex` | `CODEX_HOME` | `~/.codex` | `CODEX_CI`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID` |
+| `opencode` | OpenCode | `opencode` | `OPENCODE_CONFIG_DIR` | | `OPENCODE`, `OPENCODE_PID` |
+| `grok` | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | `GROK_AGENT`, `GROK_SESSION_ID` |
+| `muse` | Muse Code | `muse` | | | `MUSE_SESSION_ID`, `MUSE_THREAD_ID`, `MUSE_TOOL_USE_ID` |
 | `antigravity` | Antigravity | `agy` | | | |
 
-An empty cell is a fact not yet seen. The Antigravity row means the agy CLI.
+An empty folder cell means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
+files in the system's standard user folders with no variable to move them. Antigravity's row means the agy
+CLI; its folder and tool marks are not known, since no Moxi build runs it.
 
 The core setting `harnesses` (`moxi config moxi`, labelled Harnesses) holds rows of your
 own, beside each row's `skills` and `agents` folders. A row whose name Moxi ships may set
