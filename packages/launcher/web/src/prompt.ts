@@ -352,6 +352,7 @@ const STYLES = css`
   .face:disabled, .pre:disabled, .chip:disabled, .opt:disabled { cursor: default; opacity: 0.5; }
   .past { display: flex; flex: none; gap: 10px; margin: 0 0 8px; color: var(--moxi-text-dim); font-size: 13px;
           line-height: 18px; }
+  .past .k { flex: none; white-space: nowrap; }
   .past .f { min-width: 0; color: var(--moxi-text); overflow-wrap: anywhere; }
   .split { position: relative; display: inline-flex; flex: none; }
   .split .anchor { position: static; display: inline-flex; margin-left: 1px; }
