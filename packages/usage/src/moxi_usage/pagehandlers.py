@@ -10,7 +10,7 @@ one opened window from `moxi_usage.limits.window`, which writes nothing. The res
 point is worked out live from one reader's calls as the index holds them: one reader's
 for `/api/restart-point`, and each session's main reader's for the `marks` of the rows
 `/api/sessions` sends and of `/api/session` (`moxi_usage.reports.session_points`, one
-read per session).
+read of the files table for all of them and one read of each session's calls).
 
 **Names.** An answer that names sessions asks the sessions module what names them, once,
 for the sessions it sends (for every session of the range when `/api/sessions` finds by
@@ -447,8 +447,9 @@ def _points(keys: list[tuple[str, str]]) -> dict[tuple[str, str], Any]:
 
 def _put_marks(rows: list[dict[str, Any]]) -> None:
     """Sets each row's `marks` and `marks_reason` from its session's own restart point,
-    read in one index connection, one read per row with a session id; a row with none
-    has no marks and no reason."""
+    read in one index connection: one read of the files table for every row, and one read
+    of the calls of each row with a session id; a row with none has no marks and no
+    reason."""
     found = _points([(row["harness"], row["session_id"]) for row in rows
                      if row["session_id"] is not None])
     for row in rows:
@@ -494,7 +495,7 @@ def sessions(call: Any) -> dict[str, Any]:
     sessions module for all the rows sent at once; a row with no session id has no
     context and no marks and is named by its folder alone. `marks` are the 1x, 1.5x and
     2x marks of the session's own restart point, worked out live from its main reader's
-    calls as `/api/restart-point` works them out, one read per row sent; with none,
+    calls as `/api/restart-point` works them out, each row's calls read once; with none,
     `marks_reason` says why.
 
     `q` (2 to 200 characters) keeps the sessions whose typed name, folder or project key

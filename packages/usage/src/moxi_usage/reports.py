@@ -1102,19 +1102,49 @@ def reader_calls(harness: str, session_id: str, *, agent: str = "main",
 def _reader_calls(conn: sqlite3.Connection, harness: str, session_id: str,
                   agent: str) -> list | None:
     """`reader_calls` over an open index."""
+    files = _reader_files(conn, [(harness, session_id)], agent).get((harness, session_id))
+    return None if not files else _file_calls(conn, files, agent)
+
+
+#: Session ids `_reader_files` asks for in one query, well under SQLite's least bound on
+#: a statement's parameters.
+_FILES_CHUNK = 400
+
+
+def _reader_files(conn: sqlite3.Connection, keys: Iterable[tuple[str, str]],
+                  agent: str) -> dict[tuple[str, str], list[int]]:
+    """The ids of the files of `agent`'s reader in each `(harness, session id)` of
+    `keys`, in their first request's order; a key the index holds no such file of is
+    left out. The files table is read once for every key (in chunks of `_FILES_CHUNK`
+    session ids), not once a key: the session and agent are worked out per file, so a
+    read scans the whole table."""
+    wanted = set(keys)
+    ids = list(dict.fromkeys(session_id for _, session_id in wanted))
+    out: dict[tuple[str, str], list[int]] = {}
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    for start in range(0, len(ids), _FILES_CHUNK):
+        chunk = ids[start:start + _FILES_CHUNK]
+        marks = ", ".join("?" * len(chunk))
+        for file_id, session_id, harness in cursor.execute(
+                f"SELECT f.id, {_SESSION_SQL}, f.harness FROM files f"
+                f" WHERE {_AGENT_SQL} = ? AND {_SESSION_SQL} IN ({marks})"
+                " ORDER BY f.first_ts IS NULL, f.first_ts, f.id",
+                (agent, *chunk)).fetchall():
+            if (harness, session_id) in wanted:
+                out.setdefault((harness, session_id), []).append(file_id)
+    return out
+
+
+def _file_calls(conn: sqlite3.Connection, files: Iterable[int], agent: str) -> list:
+    """The calls of `files`, one reader's files in order, as `reader_calls` gives them."""
     from .thresholds import Call
 
     cursor = conn.cursor()
     cursor.row_factory = None
-    files = cursor.execute(
-        f"SELECT f.id FROM files f WHERE {_SESSION_SQL} = ? AND {_AGENT_SQL} = ?"
-        " AND f.harness = ? ORDER BY f.first_ts IS NULL, f.first_ts, f.id",
-        (session_id, agent, harness)).fetchall()
-    if not files:
-        return None
     calls = []
     seen: set[int] = set()
-    for (file_id,) in files:
+    for file_id in files:
         for key, context, read, written, one_hour, model, sidechain in cursor.execute(
                 "SELECT r.key, r.input, r.cache_read, r.cache_write, r.cache_write_1h,"
                 " COALESCE(NULLIF(r.model, ''), r.response_model), r.sidechain"
@@ -1137,11 +1167,12 @@ def session_points(keys: Iterable[tuple[str, str]], *,
                    ) -> dict[tuple[str, str], Any]:
     """Each `(harness, session id)` of `keys`'s main reader's live restart point
     (`moxi_usage.thresholds.point` over `reader_calls`' calls), from the index as it is:
-    one connection, one read per key, no pass, and nothing written. A key is None when
-    the index holds no main file of that session; every key is None when there is no
-    index or it is at another version. `table` is the model table the points are priced
-    with; left out, the table in effect, read once. Raises `moxi.store.StoreTooNew` for
-    an index a newer usage wrote."""
+    one connection, one read of the files table for every key, one read of each key's
+    calls, no pass, and nothing written. A key is None when the index holds no main
+    file of that session; every key is None when there is no index or it is at another
+    version. `table` is the model table the points are priced with; left out, the table
+    in effect, read once. Raises `moxi.store.StoreTooNew` for an index a newer usage
+    wrote."""
     from . import store, thresholds
 
     wanted = list(dict.fromkeys(keys))
@@ -1159,11 +1190,12 @@ def session_points(keys: Iterable[tuple[str, str]], *,
             table = None            # each point says why, as the route's does
     conn = store.connect(env=env, create=False)
     try:
-        for harness, session_id in wanted:
-            calls = _reader_calls(conn, harness, session_id, "main") if session_id else None
-            if calls is not None:
-                out[harness, session_id] = thresholds.point(thresholds.fold(calls),
-                                                            table=table, env=env)
+        held = _reader_files(conn, [key for key in wanted if key[1]], "main")
+        for key in wanted:
+            files = held.get(key)
+            if files:
+                out[key] = thresholds.point(thresholds.fold(_file_calls(conn, files, "main")),
+                                            table=table, env=env)
     finally:
         conn.close()
     return out

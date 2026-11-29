@@ -1356,20 +1356,37 @@ def test_a_session_whose_point_gives_no_marks_carries_none_and_why(priced_point)
 def test_one_marks_read_is_made_per_row_sent(priced_point, monkeypatch):
     parent_and_fork()
     asked = []
-    real = reports._reader_calls
+    real = reports._file_calls
 
-    def counted(conn, harness, session_id, agent):
-        asked.append((harness, session_id, agent))
-        return real(conn, harness, session_id, agent)
+    def counted(conn, files, agent):
+        asked.append((list(files), agent))
+        return real(conn, files, agent)
 
-    monkeypatch.setattr(reports, "_reader_calls", counted)
+    monkeypatch.setattr(reports, "_file_calls", counted)
     body = get("/api/sessions", utc="true", top="1", skip="1")
     assert len(body["rows"]) == 1 and body["count"] == 2
-    row = body["rows"][0]
-    assert asked == [("claude", row["session_id"], "main")]
+    assert len(asked) == 1 and asked[0][1] == "main"
     asked.clear()
     get("/api/sessions", utc="true", sort="context", top="1")
     assert len(asked) == 1, "the context sort reads every context but only the marks sent"
+
+
+def test_the_files_table_is_read_once_for_every_row_sents_marks(priced_point, monkeypatch):
+    # Finding a session's main file works its session and agent out per file, so each
+    # read scans the files table; a page of 500 rows reads it once, not 500 times.
+    parent_and_fork()
+    asked = []
+    real = reports._reader_files
+
+    def counted(conn, keys, agent):
+        keys = list(keys)
+        asked.append((sorted(keys), agent))
+        return real(conn, keys, agent)
+
+    monkeypatch.setattr(reports, "_reader_files", counted)
+    body = get("/api/sessions", utc="true")
+    assert len(body["rows"]) == 2 and all(row["marks"] for row in body["rows"])
+    assert asked == [(sorted(("claude", row["session_id"]) for row in body["rows"]), "main")]
 
 
 def test_the_restart_point_needs_a_harness_and_a_session():
