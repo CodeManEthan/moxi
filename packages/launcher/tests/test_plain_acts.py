@@ -1,7 +1,7 @@
 """A plain harness's launch met by the launcher's acts and readers: every act on a
 launched session refuses it (`plain-harness`), park leaves it alone, the readers that
-assume Claude say they know nothing of it, and the lists that assumed two harnesses
-leave it out."""
+assume Claude say they know nothing of it, the lists that assumed two harnesses leave it
+out, and both launch forms leave out the rows it can't carry."""
 
 from __future__ import annotations
 
@@ -217,6 +217,41 @@ def test_a_page_form_fills_no_default_identity_for_a_plain_harness():
     assert "toy" not in pagehandlers.default_harnesses()
     assert "claude" in pagehandlers.default_harnesses()
     assert "codex" not in pagehandlers.default_harnesses()
+
+
+NOT_CARRIED = ("identity", "scope", "posture", "instructions", "instructions_file")
+
+
+def everything(module: str) -> bool:
+    return True
+
+
+@pytest.mark.parametrize("harness", ["toy", "grok"])
+def test_both_launch_forms_leave_out_the_rows_a_plain_launch_cant_carry(harness):
+    # Each form reads `/api/catalog`'s fields: Home's options panel drops a row marked
+    # needs_absent, and the Launcher page draws it off with the note.
+    got = {f["name"]: f for f in pagehandlers.fields(harness, everything)}
+    for name in NOT_CARRIED:
+        assert got[name]["needs_absent"] is True, name
+        assert got[name]["shown"] is False, name
+        assert got[name]["note"].startswith(f"{harness} launches take no "), name
+    # director needs comms, outside the harness's links: that reason comes first.
+    assert got["director"]["needs_absent"] is True
+    assert got["director"]["note"] == f"director is not taken by {harness} launches"
+    assert got["model"]["needs_absent"] is False and got["model"]["note"] is None
+    assert catalog.describe(catalog.launcher()["posture"], everything,
+                            harness)["unoffered"] == got["posture"]["note"]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_claude_and_codex_forms_offer_every_row_their_modules_allow(harness):
+    got = pagehandlers.fields(harness, everything)
+    for name in (*NOT_CARRIED, "director"):
+        row = next(f for f in got if f["name"] == name)
+        assert row["needs_absent"] is False and row["note"] is None, name
+    for sent in got:
+        row = catalog.row(harness, sent["name"])
+        assert sent["needs_absent"] is (row.unoffered(everything, harness) is not None)
 
 
 def test_a_shared_row_line_names_the_harnesses_that_have_it():

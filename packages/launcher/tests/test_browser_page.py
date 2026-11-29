@@ -2,7 +2,7 @@
 launcher's real page server: the contract check on the panel and both components, a red
 session in the error colour, a session's state followed through a clear, the sessions
 block on the panel, the 360 px width check, the launch form filled from a preset and what
-an emptied field leaves out, a headless launch whose row arrives by push, a refusal met
+an emptied field leaves out, a plain harness's rows it can't carry drawn off, a headless launch whose row arrives by push, a refusal met
 before a launch's row, a past terminal session's command to resume, with the brief typed
 beside it, and a press just after a topic value, which waits for the past sessions to be
 read again.
@@ -325,6 +325,22 @@ def test_changing_the_harness_keeps_an_edit_to_a_launcher_row(ui_shell, ui_page,
     expect(shown.locator(".refused")).to_have_count(0)
     expect(shown.locator('[data-copy="preview"]')).to_contain_text(f"--cwd={other}")
     expect(shown.locator('[data-copy="preview"]')).to_contain_text("--harness=codex")
+
+
+def test_a_plain_harness_draws_the_rows_it_cant_carry_off_with_why(ui_shell, ui_page):
+    panel = kit.open_panel(ui_page)
+    form = panel.locator("moxi-ui-form")
+    kit.control(form, "harness").select_option("grok")
+    expect(form.locator('[data-control="subagents"]')).to_be_attached()
+    for name in ("identity", "scope", "posture", "instructions", "instructions_file"):
+        field = form.locator(f'.field[data-name="{name}"]')
+        expect(field).to_have_class(re.compile(r"\boff\b"))
+        expect(field.locator(".off-line")).to_have_text(re.compile("^grok launches take no "))
+    # Claude takes them: its instructions are open to type in.
+    kit.control(form, "harness").select_option("claude")
+    instructions = form.locator('.field[data-name="instructions"]')
+    expect(instructions).not_to_have_class(re.compile(r"\boff\b"))
+    expect(instructions.locator(".off-line")).to_have_count(0)
 
 
 def test_a_withheld_brief_shows_its_note_and_keep_box_and_unticked_is_left_out(
