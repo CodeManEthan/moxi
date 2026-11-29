@@ -516,7 +516,8 @@ def test_a_new_project_preset_shows_the_names_of_the_project_it_names(page):
     expect(sheet).to_have_count(0)
 
 
-def test_without_projects_a_project_preset_draws_no_names_line(ui_shells, ui_contexts, module_fake, on_path):
+def test_without_projects_a_project_preset_draws_no_names_line_at_desk_and_phone_width(
+        ui_shells, ui_contexts, module_fake, on_path):
     shell = ui_shells(leave_out=["comms", "projects"], **module_fake.options())
     write_presets(shell, PRESETS)
     page = ui_contexts(shell, viewport=DESK).pages[0]
@@ -525,6 +526,23 @@ def test_without_projects_a_project_preset_draws_no_names_line(ui_shells, ui_con
     sheet = open_sheet(piece, "project", "proj-a")
     expect(sheet.locator('[data-row="project"] [data-control="project"]')).to_have_value("proj-a")
     expect(sheet.locator('[data-row="names"]')).to_have_count(0)
+
+    # The same small install on a phone: the sheet fills the screen and draws no names.
+    phone = ui_contexts(shell, viewport=PHONE).pages[0]
+    phone.route(AGENT_NAMES, answer_names)
+    piece = kit.open_home(phone)
+    sheet = open_sheet(piece, "project", "proj-a")
+    box = sheet.bounding_box()
+    assert box["x"] < 1 and box["y"] < 1, box
+    assert abs(box["width"] - PHONE["width"]) <= 1, box
+    assert abs(box["height"] - PHONE["height"]) <= 1, box
+    expect(sheet.locator(".ph b")).to_have_text("Project preset proj-a")
+    expect(sheet.locator('[data-row="names"]')).to_have_count(0)
+    sheet.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_have_count(0)
+    sheet = open_new(piece, "seat")
+    expect(sheet.locator(".ph b")).to_have_text("New seat preset")
+    assert sheet.bounding_box()["width"] <= PHONE["width"] + 1
 
 
 def test_remove_asks_once_then_takes_the_preset_out(page, preset_file):
