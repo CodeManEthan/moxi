@@ -110,7 +110,9 @@ name the command starting the run sets for it and a plugin of the run reads: tha
 lists it in a module-level tuple, `RUN_INPUT_ENV`, which the kit reads from every plugin
 pytest has registered by then (`-p` plugins, `pytest11` entry points, the conftests'
 `pytest_plugins`). On Windows names match without case. Nothing else is cleared, and a
-variable a test or fixture sets later is left alone. The launcher's scrub is another rule:
+variable a test or fixture sets later is left alone. A run inside a run's loop
+(pytester's in-process run) leaves the homes the outer fence points
+(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), which no session set. The launcher's scrub is another rule:
 it keeps the user's Claude sign-in for the session it starts, and a test needs none.
 
 The run's name. The core's agent test (`moxi.terminal.agent`) also walks up the process
@@ -1527,9 +1529,12 @@ def cleared_names(env: Mapping[str, str], inputs: Iterable[str] = (), *,
 
 def clear_run_env(config: pytest.Config) -> list[str]:
     """Remove from this process's environment every name `cleared_names` gives, keeping
-    the inputs the plugins pytest has registered declare; the names removed."""
+    the inputs the plugins pytest has registered declare; the names removed. In a run
+    inside a run's loop (pytester's in-process run) a home the outer fence points is
+    the fence's, not a session's, and stays."""
     inputs = run_inputs(config.pluginmanager.get_plugins())
-    names = cleared_names(os.environ, inputs)
+    names = [name for name in cleared_names(os.environ, inputs)
+             if not (_RUN.depth and _moved(name))]
     for name in names:
         del os.environ[name]
     return names

@@ -49,7 +49,9 @@
   not uv's real cache, and `started_env()` gives the environment pytest started with.
   The run's environment keeps the `MOXI_` names the run-level clear keeps that are no
   home (the kit's own, the start mark, the run's tag, the core's descriptors and the
-  run's inputs); a home the clear keeps is the fence's to point.
+  run's inputs); a home the clear keeps is the fence's to point. A pytest run in-process
+  inside a run's loop (pytester's) no longer clears the harness homes the outer fence
+  points, so the outer run's environment is as it was when the inner run ends.
 - The contract check counts the core's `times` among the core modules another module
   may import, so a module shows its times through `moxi.times`.
 - Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root

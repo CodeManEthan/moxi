@@ -104,9 +104,13 @@ def test_the_pick_job_reads_the_base_from_the_branch_and_prints_the_pick():
 def test_a_pushed_branch_checks_with_the_dependents_and_the_full_check_takes_no_flag():
     linux = jobs("ci.yml")["linux"]
     assert "run: uv run --locked moxi-dev check --with-dependents --base origin/main" in linux
-    full = [line for line in text("ci.yml").splitlines() if "moxi-dev check --full" in line]
-    assert len(full) == 2
-    assert not any("--with-dependents" in line for line in full)
+    full = {name: [line for line in block.splitlines() if "moxi-dev check --full" in line]
+            for name, block in jobs("ci.yml").items()}
+    full = {name: lines for name, lines in full.items() if lines}
+    # Windows splits the full check over two jobs: rounds alone, and the rest.
+    assert {name: len(lines) for name, lines in full.items()} == {
+        "linux": 1, "other": 2, "rounds-windows": 1}
+    assert not any("--with-dependents" in line for lines in full.values() for line in lines)
 
 
 def test_the_browser_jobs_run_the_picked_packages_ci_runs_and_skip_when_none():
