@@ -86,9 +86,9 @@ def test_a_job_is_queued_with_its_brief_copied_and_an_id_from_the_brief(
 
 def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
     job = added(capsys, "--brief-file", str(brief), "--harness", "claude", "--model",
-                "opus", "--effort", "high", "--target", "slot", "--keep-open")
-    assert {k: job["settings"][k] for k in ("model", "effort", "target", "keep_open")} == {
-        "model": "opus", "effort": "high", "target": "slot", "keep_open": True}
+                "opus", "--effort", "high", "--target", "slot")
+    assert {k: job["settings"][k] for k in ("model", "effort", "target")} == {
+        "model": "opus", "effort": "high", "target": "slot"}
     refused(capsys, "add", "--brief-file", str(brief), "--model", "opus",
             code="needs-one-harness", exit_code=codes.USAGE)
     refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex", "--effort",
@@ -104,6 +104,9 @@ def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
     (["--pre-merge", "main"], "not-yet", codes.REFUSED),
     (["--run-limit-s", "60"], "not-yet", codes.REFUSED),
     (["--run-limit-calls", "9"], "not-yet", codes.REFUSED),
+    (["--keep-open"], "not-yet", codes.REFUSED),
+    (["--wall-clock-s", "59"], "bad-value", codes.USAGE),
+    (["--wall-clock-s", "86401"], "bad-value", codes.USAGE),
     (["--cwd", "no-such-folder-here"], "no-cwd", codes.REFUSED),
     (["--id", "has space"], "bad-value", codes.USAGE),
     (["--one-per", "machine"], "bad-value", codes.USAGE),
@@ -322,3 +325,56 @@ def test_again_copies_the_list_and_a_harness_given_replaces_it(brief, capsys):
         "codex,claude", ["codex", "claude"])
     job = added(capsys, "--again", "t-1", "--harness", "claude", "--effort", "high")
     assert (job["harness"], job["settings"]["harness"]) == ("claude", ["claude"])
+
+
+# -- the wall-clock bound -----------------------------------------------------------------
+
+
+def test_a_jobs_wall_clock_is_its_own_copied_by_again_and_shown(brief, capsys):
+    job = added(capsys, "--brief-file", str(brief), "--id", "w-1", "--wall-clock-s", "900")
+    assert job["settings"]["wall_clock_s"] == 900
+    assert run("show", "w-1") == codes.OK
+    assert "wall clock: 900 s, the job's own" in capsys.readouterr().out
+    assert run("remove", "w-1") == codes.OK
+    capsys.readouterr()
+    assert added(capsys, "--again", "w-1")["settings"]["wall_clock_s"] == 900
+    assert added(capsys, "--again", "w-1", "--wall-clock-s", "60"
+                 )["settings"]["wall_clock_s"] == 60
+    plain = added(capsys, "--brief-file", str(brief), "--id", "p")
+    assert "wall_clock_s" not in plain["settings"]
+    assert run("show", "p") == codes.OK
+    assert "wall clock: its entry's wall_clock_s" in capsys.readouterr().out
+
+
+def test_show_prints_each_runs_bound_its_source_and_ends_by(brief, capsys):
+    added(capsys, "--brief-file", str(brief), "--id", "j")
+    conn = store.connect()
+    try:
+        job = queue_store.find(conn, "j")
+        queue_store.update(conn, job.seq, state="continuing", runs=[
+            {"n": 1, "request_id": "r-1", "entry": "e", "bound_s": 600,
+             "bound_from": "entry", "ends_by": "2026-01-01T00:10:00.000000Z",
+             "end": {"outcome": "cut-off", "reason": "wall-clock"}}])
+    finally:
+        conn.close()
+    assert run("show", "j") == codes.OK
+    out = capsys.readouterr().out
+    assert ("wall clock 600 s from its entry, ends by 2026-01-01T00:10:00Z; "
+            "cut-off (wall-clock)") in out
+
+
+def test_a_run_limit_the_bound_would_cut_short_is_refused(tmp_path):
+    """The check behind `wall-clock-under-run-limit`, run directly: the run limit itself
+    is refused at add until it is built."""
+    write_presets(PRESETS + "\n[rotation.short]\nharness = \"codex\"\nwall_clock_s = 600\n"
+                  "\n[rotation.long]\nharness = \"claude\"\nwall_clock_s = 3600\n")
+    check = queue._bound_over_run_limit
+    with pytest.raises(queue.QueueRefused) as own:
+        check({"run_limit_s": 900, "wall_clock_s": 900}, ["claude"], "build", None)
+    assert own.value.code == "wall-clock-under-run-limit"
+    check({"run_limit_s": 900, "wall_clock_s": 901}, ["claude"], "build", None)
+    with pytest.raises(queue.QueueRefused) as entry:
+        check({"run_limit_s": 900}, None, "build", None)
+    assert "rotation entry short" in str(entry.value)
+    check({"run_limit_s": 900}, ["claude"], "build", None)
+    check({}, None, "build", None)

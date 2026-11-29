@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Every queued run has a wall-clock bound: a rotation entry's `wall_clock_s` (seconds, 60
+  to 86400, default 14400) or the job's `queue add --wall-clock-s`, copied by `--again`.
+  The tick passes it on the launch (`LaunchRequest.wall_clock_s`, kept in the row's values
+  and never in a replay's), and the headless and slot waiters end the harness's tree at
+  it with the tree ender and write the `ended` event with `cause = "wall-clock"`. A tick
+  ends a run past its bound whose waiter is gone. The run settles by its hand-off file's
+  first line (`state: done` is `done`), else as a cut-off, `continuing`, told; the new
+  setting `queue.wall_clock_cutoffs` (default 3) ends the job `failed`, `wall-clock-loop`,
+  at that many cut-offs in a row. A cut-off writes a `cut-off` event naming its reason
+  (`limit` or `wall-clock`). `queue show` prints each run's bound, its source and when it
+  ends by; `queue list` prints a running job's ends-by. An entry whose preset's
+  `run_limit_s` is at or over its bound is refused (`wall-clock-under-run-limit`). A slot
+  run whose session and waiter are gone with no end seen settles `lost`, not `done`.
+  `--keep-open` is refused `not-yet` for now. The tree ender takes `reap`.
+
 - The run queue runs: the launcher's timer `queue` (`moxi-launcher-queue`, every minute,
   behind `queue.enabled`, with `stop = "process"` so its runs outlive it; announcement
   schema 3) runs one tick under the queue's lock. A tick settles ended runs, launches

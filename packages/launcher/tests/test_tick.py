@@ -18,7 +18,7 @@ import pytest
 from moxi import exit as codes
 
 from moxi_launcher import (cli, module, presets, queue, queue_store, rotation, store,
-                           targets, tick)
+                           targets, tick, waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
 
@@ -134,6 +134,8 @@ def _flags(argv) -> dict:
             flag = "job_id"
         if flag == "after":
             out.setdefault("after", []).append(value)
+        elif flag == "wall_clock_s":
+            out[flag] = int(value)
         else:
             out[flag] = value
     return out
@@ -162,7 +164,9 @@ class Launcher:
                 store.insert(conn, request_id=request.request_id, by="queue",
                              harness=request.typed["harness"],
                              target=request.typed["target"], cwd=request.cwd,
-                             values={}, argv=["x"], env={}, posture="go",
+                             values={waiter.BOUND: request.wall_clock_s}
+                             if request.wall_clock_s else {},
+                             argv=["x"], env={}, posture="go",
                              session_id=str(uuid.uuid4())
                              if request.typed["harness"] == "claude" else None)
                 targets._on_started(conn, request.request_id, os.getpid())
@@ -870,3 +874,254 @@ def test_with_the_switch_off_held_sends_are_still_tried(usage, brief, tmp_path,
     teller = Teller()
     tick.tick(room_api=usage, teller=teller, launch=Launcher())
     assert teller.retried == [("launcher", ("queue",))]
+
+
+# -- the wall-clock bound -----------------------------------------------------------------
+
+
+def write_bounded(bound: int) -> None:
+    text = f"\n[rotation.a1]\nharness = \"{HARNESS_A}\"\nwall_clock_s = {bound}\n"
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+@pytest.mark.parametrize("own, bound, source", [
+    (None, 600, "entry"), ("120", 120, "job"), ("1200", 1200, "job")])
+def test_each_run_is_launched_under_the_jobs_bound_else_its_entrys(usage, brief, tmp_path,
+                                                                   own, bound, source):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j", *(("--wall-clock-s", own) if own else ()))
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert launcher.requests[0].wall_clock_s == bound
+    run = find("j").runs[0]
+    assert (run["bound_s"], run["bound_from"]) == (bound, source)
+    row = _row(run["request_id"])
+    assert run["ends_by"] == store.stamp(datetime.fromtimestamp(row.pid_started + bound,
+                                                                tz=timezone.utc))
+
+
+def end_at_wall_clock(request_id: str, by: str = "waiter") -> None:
+    conn = store.connect()
+    try:
+        store.add_event(conn, "ended", {"status": None, "signal": 15, "cause": "wall-clock",
+                                        "bound_s": 600, "by": by, "at": store.now()},
+                        request_id=request_id)
+    finally:
+        conn.close()
+
+
+def test_a_run_ended_at_its_bound_is_a_cut_off_told_and_continued(usage, brief, tmp_path):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    run_tick(usage)
+    job = find("j")
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    comms = Comms()
+    launcher = Launcher()
+    run_tick(usage, launcher, comms=comms)
+    job = find("j")
+    assert job.runs[0]["end"]["outcome"] == "cut-off"
+    assert job.runs[0]["end"]["reason"] == "wall-clock"
+    [cut] = [e for e in queue_store_events(job.seq) if e.kind == "cut-off"]
+    assert (cut.detail["reason"], cut.detail["bound_s"], cut.detail["from"],
+            cut.detail["by"]) == ("wall-clock", 600, "entry", "waiter")
+    assert ("queue: j: j was cut off at its wall-clock limit (600 s, from its entry) on a1; "
+            "it continues at the next tick with room.") in [t for _, _, t in comms.sent]
+    # the continuation: the same tick picked it again, fresh, under a new bound
+    assert (job.state, len(job.runs)) == ("running", 2)
+    assert launcher.requests[0].declaration is None
+
+
+def end_row_dead(request_id: str) -> None:
+    """The row's pid a process that has ended, so the run reads ended."""
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET pid = ?, pid_started = NULL WHERE request_id = ?",
+                     (dead.pid, request_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_a_run_at_its_bound_whose_hand_off_says_done_is_done(usage, brief, tmp_path):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j")
+    run_tick(usage)
+    job = find("j")
+    handoff = tick.handoff_path(job, job.runs[0])
+    handoff.parent.mkdir(parents=True)
+    handoff.write_text("state: done\nall of it\n")
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.runs[0]["end"]["reason"]) == ("done", "wall-clock")
+    handoff.write_text("state: left\n")
+    assert tick.handoff_state(job, job.runs[0]) == "left"
+
+
+def sleeper() -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                            start_new_session=os.name != "nt")
+
+
+def as_harness(request_id: str, process: subprocess.Popen, *, bound: int, waiter_of=None):
+    """Make `process` the run's harness, with the bound `bound` and the waiter
+    `waiter_of` (none: its waiter is gone). Returns the harness's identity."""
+    from moxi import proc
+
+    ident = proc.identity(process.pid)
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET pid = ?, pid_started = ? WHERE request_id = ?",
+                     (process.pid, ident.started, request_id))
+        conn.commit()
+        values = {waiter.BOUND: bound}
+        if waiter_of is not None:
+            values[waiter.WAITER] = waiter_of
+        store.add_values(conn, request_id, **values)
+    finally:
+        conn.close()
+    return ident
+
+
+def test_a_tick_ends_a_run_past_its_bound_only_when_its_waiter_is_gone(usage, brief,
+                                                                      tmp_path):
+    from moxi import proc
+    from moxi_dev.testing import wait_for
+
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    run_tick(usage)
+    job = find("j")
+    harness = sleeper()
+    try:
+        me = proc.identity(os.getpid())
+        ident = as_harness(job.request_id, harness, bound=1,
+                           waiter_of={"pid": os.getpid(), "started": me.started})
+        wait_for(lambda: waiter.past_bound(_row(job.request_id)), timeout=30)
+        tick_off = run_tick(usage)
+        assert find("j").state == "running" and proc.alive(ident)
+        as_harness(job.request_id, harness, bound=1,
+                   waiter_of={"pid": 0, "started": None})
+        run_tick(usage, Launcher())
+        wait_for(lambda: not proc.alive(ident), timeout=30)
+    finally:
+        if harness.poll() is None:
+            harness.kill()
+        harness.wait(timeout=30)
+    job = find("j")
+    assert (job.runs[0]["end"]["outcome"], job.runs[0]["end"]["by"]) == ("cut-off", "tick")
+    conn = store.connect()
+    try:
+        [ended] = [e for e in store.events(conn, job.runs[0]["request_id"])
+                   if e.kind == "ended"]
+    finally:
+        conn.close()
+    assert (ended.detail["cause"], ended.detail["by"]) == ("wall-clock", "tick")
+    assert tick_off.exit_code == codes.OK
+
+
+def _row(request_id: str):
+    conn = store.connect()
+    try:
+        return store.get(conn, request_id)
+    finally:
+        conn.close()
+
+
+def test_a_slot_runs_waiter_ends_it_at_its_bound(usage, brief, tmp_path, monkeypatch):
+    from moxi import proc
+
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, env=None: None)
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j", "--target", "slot")
+    run_tick(usage)
+    job = find("j")
+    harness = sleeper()
+    ends = []
+    try:
+        ident = as_harness(job.request_id, harness, bound=1)
+        code = tick.follow_slot(job.request_id, db=str(store.path()), poll_s=0.1,
+                                after=lambda conn, rid, end: ends.append(
+                                    tick.on_run_end(conn, rid, end, lock=tick.lock_path(),
+                                                    room_api=usage, teller=None)))
+        assert code == codes.OK and not proc.alive(ident)
+    finally:
+        if harness.poll() is None:
+            harness.kill()
+        harness.wait(timeout=30)
+    [new] = ends
+    assert (new.state, new.reason) == ("continuing", "cut-off (wall-clock)")
+    assert _row(job.request_id).values[waiter.WAITER]["pid"] == os.getpid()
+
+
+def test_an_entry_whose_bound_undercuts_the_jobs_run_limit_is_passed_over(usage, brief,
+                                                                          tmp_path):
+    write_bounded(600)
+    job = add(brief, tmp_path, "--id", "j")
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, settings={**job.settings, "run_limit_s": 600})
+    finally:
+        conn.close()
+    done = run_tick(usage)
+    assert find("j").state == "waiting"
+    assert "row-refused a1: run_limit_s" in json.dumps(done.data)
+
+
+def test_wall_clock_cut_offs_in_a_row_end_the_job_at_the_cap(usage, brief, tmp_path,
+                                                             monkeypatch):
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True,
+                                                    "queue.wall_clock_cutoffs": 2})
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    run_tick(usage)
+    comms = Comms()
+    for _ in range(2):
+        job = find("j")
+        end_at_wall_clock(job.request_id)
+        end_row_dead(job.request_id)
+        run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason, len(job.runs)) == ("failed", "wall-clock-loop", 2)
+    assert any("j failed (wall-clock-loop: 2 runs in a row cut off at 600 s)." in t
+               for _, _, t in comms.sent)
+
+
+def test_a_run_that_ended_another_way_breaks_the_row():
+    cut = {"end": {"outcome": "cut-off", "reason": "wall-clock"}}
+    other = {"end": {"outcome": "cut-off", "reason": "limit"}}
+    assert tick._wall_clock_row([cut, cut]) == 2
+    assert tick._wall_clock_row([cut, other, cut]) == 1
+    assert tick._wall_clock_row([cut, other]) == 0
+    assert tick.wall_clock_cutoffs() == 3
+
+
+@pytest.mark.parametrize("seen, state", [(False, "continuing"), (True, "done")])
+def test_a_slot_run_gone_with_its_waiter_unseen_is_lost(usage, brief, tmp_path,
+                                                         monkeypatch, seen, state):
+    """A machine restart takes the session and its waiter with no mark: lost. A waiter
+    that saw the session end marks it, so the end is the slot's own: done."""
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, env=None: None)
+    job = launched(usage, brief, tmp_path, "--target", "slot")
+    end_row(job.request_id, lost=True)
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    conn = store.connect()
+    try:
+        values = {waiter.WAITER: {"pid": dead.pid, "started": 1.0}}
+        if seen:
+            values[tick.SLOT_GONE] = store.now()
+        store.add_values(conn, job.request_id, **values)
+    finally:
+        conn.close()
+    run_tick(usage, Launcher())
+    job = find("j")
+    assert job.runs[0]["end"]["outcome"] == ("done" if seen else "lost")
+    assert job.state in ((state, "running") if not seen else (state,))

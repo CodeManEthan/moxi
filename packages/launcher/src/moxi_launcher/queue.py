@@ -22,7 +22,13 @@ every setting before it writes anything:
 - who is told: where comms is installed, `--notify` or `queue.notify_default`
   (`no-notify`);
 - the declaration: one the launcher's declaration check takes;
-- `--pre-merge` and the run limit are not built yet (`not-yet`).
+- the wall clock: `--wall-clock-s`, a whole number of seconds from 60 to 86400, how long
+  each of the job's runs may last before its waiter ends it; without it each run takes its
+  entry's `wall_clock_s`. A run limit the bound would cut short is refused
+  (`wall-clock-under-run-limit`): a `--wall-clock-s` at or under `--run-limit-s`, or, with
+  no `--wall-clock-s`, an entry the job may run on whose `wall_clock_s` is;
+- `--pre-merge`, the run limit and `--keep-open` are not built yet (`not-yet`). A slot
+  run stays open until someone ends it or its wall-clock bound does.
 
 `--after ID` binds at add to the job that holds that id then: the one not yet ended, else
 the newest ended one. An id no job holds is kept unbound and read again at each tick.
@@ -54,7 +60,7 @@ ONE_PER = ("repo", "folder")
 TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd")
 #: The settings not built yet, by their flag.
 NOT_YET = {"pre_merge": "--pre-merge", "run_limit_s": "--run-limit-s",
-           "run_limit_calls": "--run-limit-calls"}
+           "run_limit_calls": "--run-limit-calls", "keep_open": "--keep-open"}
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to.
 NOT_COPIED = ("after", "declaration", "again_of", "held_from")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -103,6 +109,7 @@ class Asked:
     run_limit_calls: int | None = None
     max_budget_usd: float | None = None
     keep_open: bool | None = None
+    wall_clock_s: int | None = None
     again: str | None = None
     declaration: str | None = None
     caller_cwd: str | None = None
@@ -117,7 +124,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
     """Check `asked` and add its job, waiting. Raises a refusal with nothing written."""
     for name, flag in NOT_YET.items():
         value = getattr(asked, name)
-        if value not in (None, (), []):
+        if value not in (None, (), [], False):
             raise QueueRefused("not-yet", f"{flag} is not built yet",
                                f"queue the job without {flag}")
     here = asked.caller_cwd or os.getcwd()
@@ -152,8 +159,9 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                 settings[name] = check_row(may_run_on, name, settings[name])
         target = asked.target if asked.target is not None else settings.get("target")
         settings["target"] = _target(target)
-        if asked.keep_open is not None:
-            settings["keep_open"] = bool(asked.keep_open)
+        if asked.wall_clock_s is not None:
+            settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
+        _bound_over_run_limit(settings, harnesses, work, env)
         one_per = asked.one_per or settings.get("one_per") or ONE_PER[0]
         if one_per not in ONE_PER:
             raise QueueRefused("bad-value", f"--one-per is {one_per!r}",
@@ -267,19 +275,59 @@ def _harness_words(harnesses: Sequence[str] | None) -> str:
     return "harness " + ", then ".join(harnesses)
 
 
-def _rotation_harnesses(work: str, env: Mapping[str, str] | None) -> list[str]:
-    """The harnesses an `any` job may run on: each with an entry in rotation that takes
-    `work`, in rotation order, once each."""
+def _wall_clock(value: object) -> int:
+    if not rotation.wall_clock_ok(value):
+        low, high = rotation.WALL_CLOCK_S
+        raise QueueRefused("bad-value", f"--wall-clock-s is {value!r}, not a whole number "
+                           f"of seconds from {low} to {high}",
+                           f"give --wall-clock-s {rotation.WALL_CLOCK_DEFAULT_S}",
+                           row="wall_clock_s", exit_code=codes.USAGE)
+    return int(value)  # type: ignore[arg-type]
+
+
+def _bound_over_run_limit(settings: Mapping[str, Any], harnesses: Sequence[str] | None,
+                          work: str, env: Mapping[str, str] | None) -> None:
+    """Refuse a run limit the run's wall-clock bound would cut short: the job's own
+    bound at or under its `run_limit_s`, or, with none of its own, an entry in rotation it
+    may run on whose `wall_clock_s` is."""
+    limit = settings.get("run_limit_s")
+    if limit is None:
+        return
+    own = settings.get("wall_clock_s")
+    if own is not None:
+        if own <= limit:
+            raise QueueRefused("wall-clock-under-run-limit", f"--wall-clock-s {own} would "
+                               f"end each run before its --run-limit-s {limit}",
+                               "give a --wall-clock-s above the run limit",
+                               row="wall_clock_s", exit_code=codes.USAGE)
+        return
+    for item in _rotation_entries(work, env):
+        if (harnesses is None or item.harness in harnesses) and item.wall_clock_s <= limit:
+            raise QueueRefused("wall-clock-under-run-limit", f"rotation entry {item.name}'s "
+                               f"wall_clock_s {item.wall_clock_s} would end each run before "
+                               f"its --run-limit-s {limit}",
+                               "give a --wall-clock-s above the run limit",
+                               row="wall_clock_s", exit_code=codes.USAGE)
+
+
+def _rotation_entries(work: str, env: Mapping[str, str] | None) -> list[rotation.Entry]:
+    """The entries in rotation that take `work`, in rotation order."""
     from . import presets
 
     try:
         found = presets.read(env=env)
     except Exception:  # noqa: BLE001 -- a presets file add can't read: no entry
         return []
+    return [item for item in rotation.entries(found)
+            if item.in_rotation and item.takes(work) and item.harness in catalog.HARNESSES]
+
+
+def _rotation_harnesses(work: str, env: Mapping[str, str] | None) -> list[str]:
+    """The harnesses an `any` job may run on: each with an entry in rotation that takes
+    `work`, in rotation order, once each."""
     out: list[str] = []
-    for item in rotation.entries(found):
-        if item.in_rotation and item.takes(work) and item.harness in catalog.HARNESSES \
-                and item.harness not in out:
+    for item in _rotation_entries(work, env):
+        if item.harness not in out:
             out.append(item.harness)
     return out
 
@@ -475,13 +523,19 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
              f"notify {job.notify or '-'}",
              f"  folder {job.cwd}, added {job.created_at[:19]}Z by {job.actor}"]
     shown = {k: v for k, v in job.settings.items()
-             if v not in (None, [], "") and k not in ("caller_cwd", "harness")}
+             if v not in (None, [], "") and k not in ("caller_cwd", "harness",
+                                                      "wall_clock_s")}
     if shown:
         lines.append("  settings: " + ", ".join(f"{k} {_word(v)}"
                                                 for k, v in sorted(shown.items())))
+    own = job.settings.get("wall_clock_s")
+    lines.append(f"  wall clock: {own} s, the job's own" if own is not None
+                 else "  wall clock: its entry's wall_clock_s")
     for run in job.runs:
         lines.append("  run " + ", ".join(f"{k} {_word(v)}" for k, v in run.items()
-                                          if v not in (None, "")))
+                                          if v not in (None, "") and k not in BOUND_KEYS))
+        if run.get("bound_s") is not None:
+            lines.append("    " + bound_words(run))
     lines.append("  events:")
     lines += ["    " + queue_store.event_line(event) for event in events]
     first_line = job.brief.strip().splitlines()[0] if job.brief.strip() else ""
@@ -489,6 +543,21 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
     data = {"outcome": "shown", "job": job.as_json(),
             "events": [event.as_json() for event in events]}
     return Said(tuple(lines), data)
+
+
+#: The keys of a run that hold its wall-clock bound: seconds, `job` or `entry`, and when
+#: it ends by.
+BOUND_KEYS = ("bound_s", "bound_from", "ends_by")
+
+
+def bound_words(run: Mapping[str, Any]) -> str:
+    """A run's wall-clock bound as `queue show` prints it."""
+    end = run.get("end") or {}
+    words = (f"wall clock {run['bound_s']} s from its {run.get('bound_from') or 'entry'}"
+             + (f", ends by {str(run['ends_by'])[:19]}Z" if run.get("ends_by") else ""))
+    if end.get("outcome") == "cut-off" and end.get("reason") == "wall-clock":
+        words += "; cut-off (wall-clock)"
+    return words
 
 
 def _word(value: object) -> str:
@@ -605,6 +674,6 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
     return ended.outcome + (f": {ended.error}" if ended.error else "")
 
 
-__all__ = ["NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked", "QueueRefused", "Said", "add",
-           "check_row", "end_run", "harness_column", "harness_list", "hold", "off_posture",
-           "release", "remove", "show"]
+__all__ = ["BOUND_KEYS", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked", "QueueRefused", "Said",
+           "add", "bound_words", "check_row", "end_run", "harness_column", "harness_list",
+           "hold", "off_posture", "release", "remove", "show"]

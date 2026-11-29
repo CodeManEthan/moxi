@@ -336,6 +336,14 @@ label = "Keep ended queued jobs for"
 group = "Queue"
 unit = "days"
 
+[queue.wall_clock_cutoffs]
+type = "int"
+default = 3
+doc = "How many wall-clock cut-offs in a row end a queued job: the run that reaches it ends the job failed, wall-clock-loop, told; 1 to 20, a value outside is read as the nearer end."
+read = "use"
+label = "End a job after wall-clock cut-offs in a row"
+group = "Queue"
+
 [queue.notify_default]
 type = "string"
 default = ""

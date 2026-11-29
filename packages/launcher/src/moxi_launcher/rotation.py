@@ -16,8 +16,10 @@ the seats, the project presets and `[defaults]`:
 The keys (`KEYS`): `harness` (default the entry's name), `in_rotation` (true), `preset`
 (`seat.NAME` or `project.NAME`), `off_posture` (false), `max_running` (1 to 20, default
 1), `accepts` (the work names it is given; every work when absent), `target` (`headless`
-or `slot`, default `headless`) and `limit` (the limit rule, passed to usage unchanged;
-none means always room). The entries' order is the file's: a job naming no harness goes
+or `slot`, default `headless`), `wall_clock_s` (how long one run on the entry may last
+from its harness's start before its waiter ends it, in seconds, 60 to 86400, default 14400;
+every queued run has a bound, and a job's `--wall-clock-s` replaces it) and `limit` (the
+limit rule, passed to usage unchanged; none means always room). The entries' order is the file's: a job naming no harness goes
 to the first that can take it. Moxi ships no entry.
 
 `check(presets)` checks every entry and `check_entry` one; each problem is a
@@ -47,12 +49,15 @@ from .presets import ERROR, WARNING, Problem
 WORKS = ("build", "check", "recheck", "draft", "bookkeeping", "trial")
 #: A rotation entry's keys.
 KEYS = ("harness", "in_rotation", "preset", "off_posture", "max_running", "accepts",
-        "target", "limit")
+        "target", "wall_clock_s", "limit")
 #: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
 LIMIT_KEYS = ("marks", "wrap_marks", "when_unknown")
 #: The targets a queued run may take.
 TARGETS = ("headless", "slot")
 MAX_RUNNING = (1, 20)
+#: The bounds of a queued run's wall clock, in seconds, and an entry's default.
+WALL_CLOCK_S = (60, 86400)
+WALL_CLOCK_DEFAULT_S = 14400
 #: A harness's `launched_by` that only a person may start.
 PERSON = "person"
 PERSON_ONLY = "person-only"
@@ -74,6 +79,7 @@ class Entry:
     target: str
     limit: Mapping[str, object] | None
     values: Mapping[str, object]
+    wall_clock_s: int = WALL_CLOCK_DEFAULT_S
 
     @property
     def where(self) -> str:
@@ -93,7 +99,7 @@ class Entry:
                 "preset": self.preset, "off_posture": self.off_posture,
                 "max_running": self.max_running,
                 "accepts": list(self.accepts) if self.accepts is not None else None,
-                "target": self.target,
+                "target": self.target, "wall_clock_s": self.wall_clock_s,
                 "limit": dict(self.limit) if self.limit is not None else None}
 
 
@@ -112,7 +118,15 @@ def entry(name: str, values: Mapping[str, object]) -> Entry:
                  accepts=tuple(accepts) if isinstance(accepts, list) else None,
                  target=get("target") if get("target") in TARGETS else "headless",
                  limit=MappingProxyType(dict(limit)) if isinstance(limit, Mapping) else None,
-                 values=values)
+                 values=values,
+                 wall_clock_s=get("wall_clock_s") if wall_clock_ok(get("wall_clock_s"))
+                 else WALL_CLOCK_DEFAULT_S)
+
+
+def wall_clock_ok(value: object) -> bool:
+    """Whether `value` is a wall-clock bound: a whole number of seconds in range."""
+    low, high = WALL_CLOCK_S
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
 
 
 def entries(found: presets.Presets) -> list[Entry]:
@@ -210,6 +224,11 @@ def check_entry(item: Entry, found: presets.Presets, *,
         if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
             bad("max_running", f"max_running is {value!r}, not a whole number from {low} "
                 f"to {high}", f"write max_running = {low}")
+    if "wall_clock_s" in values and not wall_clock_ok(values["wall_clock_s"]):
+        low, high = WALL_CLOCK_S
+        bad("wall_clock_s", f"wall_clock_s is {values['wall_clock_s']!r}, not a whole "
+            f"number of seconds from {low} to {high}",
+            f"write wall_clock_s = {WALL_CLOCK_DEFAULT_S}")
     if "accepts" in values:
         value = values["accepts"]
         if (not isinstance(value, list) or not value
@@ -222,6 +241,11 @@ def check_entry(item: Entry, found: presets.Presets, *,
             f"a queued run's target is {' or '.join(TARGETS)}")
     if "preset" in values:
         out += _preset_problems(item, found, harness)
+    limit_s = run_limit_of(item, found)
+    if limit_s is not None and item.wall_clock_s <= limit_s:
+        bad("wall_clock_s", f"wall_clock_s {item.wall_clock_s} would end each run before "
+            f"the run limit its preset sets, run_limit_s {limit_s}",
+            "write a wall_clock_s above the run limit", "wall-clock-under-run-limit")
     if "limit" in values:
         limit = values["limit"]
         if not isinstance(limit, Mapping):
@@ -249,6 +273,19 @@ def check_entry(item: Entry, found: presets.Presets, *,
                     bad("limit", problem, "correct the rule; usage reads each harness's "
                         "windows", "bad-rule")
     return out
+
+
+def run_limit_of(item: Entry, found: presets.Presets) -> int | None:
+    """The run limit, `run_limit_s`, a run on `item` gets from its own preset, else from
+    `[defaults]`; None when neither sets a whole number."""
+    value = found.defaults.get("run_limit_s")
+    kind, _, name = (item.preset or "").partition(".")
+    held = found.table(kind).get(name) if kind in presets.KINDS and name else None
+    if held is not None and "run_limit_s" in held.values:
+        value = held.values["run_limit_s"]
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
 
 
 def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
@@ -306,12 +343,13 @@ def parse_value(key: str, text: str) -> object:
         if word in ("false", "no", "0"):
             return False
         raise BadValue(key, f"{key} takes true or false, not {text!r}", f"give {key}=true")
-    if key == "max_running":
+    if key in ("max_running", "wall_clock_s"):
         try:
             return int(text)
         except ValueError:
-            raise BadValue(key, f"max_running takes a whole number, not {text!r}",
-                           "give max_running=1") from None
+            raise BadValue(key, f"{key} takes a whole number, not {text!r}",
+                           f"give {key}={1 if key == 'max_running' else WALL_CLOCK_DEFAULT_S}"
+                           ) from None
     if key == "accepts":
         if text.lstrip().startswith("["):
             return _toml(key, text)
@@ -462,10 +500,11 @@ def line(item: Entry, problems: Sequence[Problem] = ()) -> str:
     accepts = ",".join(item.accepts) if item.accepts is not None else "any work"
     rule = "rule" if item.has_rule else "no rule"
     return (f"{item.where:<28} {item.harness:<8} {state}; {item.target}, max "
-            f"{item.max_running}, {accepts}, {rule}, preset {item.preset or '-'}")
+            f"{item.max_running}, {accepts}, {rule}, wall clock {item.wall_clock_s} s, preset {item.preset or '-'}")
 
 
-__all__ = ["KEYS", "LIMIT_KEYS", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGETS", "WORKS",
-           "Entry", "NoEntry", "PersonOnly", "Saved", "WARNING", "check", "check_entry",
-           "entries", "entry", "launched_by", "line", "off_posture_rows", "parse_value",
-           "person_only", "remove", "save"]
+__all__ = ["KEYS", "LIMIT_KEYS", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGETS",
+           "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "Entry", "NoEntry", "PersonOnly",
+           "Saved", "WARNING", "check", "check_entry", "entries", "entry", "launched_by",
+           "line", "off_posture_rows", "parse_value", "person_only", "remove",
+           "run_limit_of", "save", "wall_clock_ok"]

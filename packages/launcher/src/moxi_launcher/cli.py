@@ -41,7 +41,7 @@ launched.
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
-                      [--again JOB] [--declaration ID] [--json]
+                      [--wall-clock-s N] [--again JOB] [--declaration ID] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue show JOB [--json]
@@ -924,7 +924,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             one_per=args.one_per, chain=args.chain, notify=args.notify,
             preset=args.preset, run_limit_s=args.run_limit_s,
             run_limit_calls=args.run_limit_calls, max_budget_usd=args.max_budget_usd,
-            keep_open=True if args.keep_open else None, again=args.again,
+            keep_open=True if args.keep_open else None,
+            wall_clock_s=args.wall_clock_s, again=args.again,
             declaration=args.declaration, caller_cwd=os.getcwd())
         return _said(queue.add(asked), args)
     if args.action == "tick":
@@ -1374,7 +1375,11 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--max-budget-usd", metavar="N", type=float,
                      help="Claude's own dollar stop for a headless run")
     add.add_argument("--keep-open", action="store_true",
-                     help="a slot run stays open after its first turn")
+                     help="a slot run stays open after its first turn; refused "
+                          "for now (not-yet)")
+    add.add_argument("--wall-clock-s", metavar="N", type=int,
+                     help="seconds each run may last, 60 to 86400, before its waiter ends "
+                          "it; default its rotation entry's wall_clock_s")
     add.add_argument("--again", metavar="JOB", help="copy an ended job's brief and "
                      "settings, then lay the flags given over them")
     add.add_argument("--declaration", metavar="ID",

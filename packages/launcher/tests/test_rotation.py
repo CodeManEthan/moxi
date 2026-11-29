@@ -81,12 +81,38 @@ def test_an_entry_fills_each_keys_default_and_keeps_the_files_order():
     ({"preset": "project.missing"}, "no-preset"),
     ({"preset": "codex-queue"}, "bad-value"),
     ({"limit": {"marks": [], "colour": 1}}, "unknown-key"),
+    ({"wall_clock_s": 59}, "bad-value"),
+    ({"wall_clock_s": 86401}, "bad-value"),
+    ({"wall_clock_s": "4h"}, "bad-value"),
+    ({"wall_clock_s": True}, "bad-value"),
 ])
 def test_each_bad_entry_is_refused_by_its_code(values, code):
     write(FILE)
     found = presets.read()
     problems = rotation.check_entry(rotation.entry("codex", values), found)
     assert code in [p.code for p in problems]
+
+
+def test_an_entrys_wall_clock_defaults_to_four_hours_and_takes_its_range():
+    assert rotation.entry("codex", {}).wall_clock_s == 14400
+    assert rotation.entry("codex", {"wall_clock_s": 60}).wall_clock_s == 60
+    assert rotation.entry("codex", {"wall_clock_s": 86400}).as_json()["wall_clock_s"] == 86400
+    assert rotation.parse_value("wall_clock_s", "900") == 900
+    with pytest.raises(rotation.BadValue):
+        rotation.parse_value("wall_clock_s", "4h")
+    write(FILE)
+    assert rotation.check_entry(rotation.entry("codex", {"wall_clock_s": 60}),
+                                presets.read()) == []
+
+
+def test_a_wall_clock_at_or_under_the_presets_run_limit_is_refused():
+    write(FILE + "run_limit_s = 600\n")
+    found = presets.read()
+    for bound, codes in ((600, ["wall-clock-under-run-limit"]), (601, [])):
+        item = rotation.entry("codex", {"preset": "project.codex-queue", "off_posture": True,
+                                        "wall_clock_s": bound})
+        assert [p.code for p in rotation.check_entry(item, found)] == codes
+    assert rotation.run_limit_of(rotation.entry("codex", {}), found) is None
 
 
 def test_a_preset_of_another_harness_or_off_posture_without_leave_is_refused():

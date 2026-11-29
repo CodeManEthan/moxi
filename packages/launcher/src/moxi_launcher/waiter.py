@@ -18,6 +18,14 @@ its tree, so it lives on, sees the exit and writes the end. A waiter that dies w
 nothing: while the row's pid lives the run is running, and once it is gone with no
 `ended` event the run was lost.
 
+A run with a wall-clock bound (the row's values hold `wall_clock_s`, `BOUND`, which the
+run queue sets on each launch it makes) is ended by its waiter once the harness has run
+that long from the start time on its row: the waiter reads the clock at each poll, ends
+the harness's whole tree with the tree ender (`headless.end_tree`, from the row's pid and
+start time, so a pid used again is never ended), reads the exit and writes the `ended`
+event with `cause = "wall-clock"`, the bound and who ended it, `waiter`. A launch with no
+bound is waited on for as long as it runs.
+
 A slot run has no waiter of this kind: its end is the launcher's own record.
 """
 
@@ -44,6 +52,10 @@ WAIT_POLL_S = 0.5
 ENDED = "ended"
 #: The key of the launch's values that holds the waiter's own process.
 WAITER = "waiter"
+#: The key of the launch's values that holds its wall-clock bound, in seconds.
+BOUND = "wall_clock_s"
+#: An `ended` event's `cause` for a run its wall-clock bound ended.
+WALL_CLOCK = "wall-clock"
 
 
 def argv(request_id: str, *, db: str | os.PathLike, log: str | os.PathLike,
@@ -107,11 +119,50 @@ def ended_detail(code: int) -> dict[str, object]:
     return {"status": code, "signal": None}
 
 
+def bound_of(row) -> int | None:
+    """The wall-clock bound launch `row` carries, in seconds, or None."""
+    value = (row.values or {}).get(BOUND) if row is not None else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return int(value)
+
+
+def past_bound(row, *, now: float | None = None) -> bool:
+    """Whether launch `row`'s harness has run past its wall-clock bound: False for a row
+    with no bound or no start time."""
+    bound = bound_of(row)
+    if bound is None or row.pid_started is None:
+        return False
+    return (time.time() if now is None else now) >= float(row.pid_started) + bound
+
+
+def end_at_bound(row, *, reap: bool = True) -> None:
+    """End launch `row`'s harness tree with the tree ender, from its pid and start time.
+    The waiter, the harness's parent, passes `reap` false and reads the exit itself."""
+    from . import headless
+
+    if row.pid and row.pid_started is not None:
+        headless.end_tree(proc.ProcId(int(row.pid), float(row.pid_started)), reap=reap)
+
+
+def bound_detail(row, by: str) -> dict[str, object]:
+    """The part of an `ended` event a wall-clock end adds: its cause, bound and ender."""
+    return {"cause": WALL_CLOCK, "bound_s": bound_of(row), "by": by}
+
+
 def follow(conn, request_id: str, pid: int, *,
-           status: Callable[[int], int | None] = proc.status) -> dict[str, object]:
+           status: Callable[[int], int | None] = proc.status,
+           clock: Callable[[], float] = time.time) -> dict[str, object]:
     """Wait for the harness `pid` this process started to end, and write its `ended`
-    event. Returns the event's detail."""
+    event; end its tree first when it runs past the row's wall-clock bound. Returns the
+    event's detail."""
+    row = store.get(conn, request_id)
+    bounded = row is not None and row.pid == pid and bound_of(row) is not None
+    cut: dict[str, object] = {}
     while True:
+        if bounded and not cut and past_bound(row, now=clock()):
+            end_at_bound(row, reap=False)
+            cut = bound_detail(row, WAITER)
         try:
             code = status(pid)
         except LookupError:
@@ -126,6 +177,7 @@ def follow(conn, request_id: str, pid: int, *,
             detail = ended_detail(code)
             break
         time.sleep(WAIT_POLL_S)
+    detail.update(cut)
     detail["at"] = store.now()
     store.add_event(conn, ENDED, detail, request_id=request_id)
     return detail
@@ -169,5 +221,6 @@ def ended_event(conn, request_id: str):
     return None
 
 
-__all__ = ["ENDED", "START_S", "WAITER", "argv", "begin", "ended_detail", "ended_event",
-           "follow", "run", "start", "waiter_of"]
+__all__ = ["BOUND", "ENDED", "START_S", "WAITER", "WALL_CLOCK", "argv", "begin",
+           "bound_detail", "bound_of", "end_at_bound", "ended_detail", "ended_event",
+           "follow", "past_bound", "run", "start", "waiter_of"]

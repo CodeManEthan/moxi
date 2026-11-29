@@ -33,10 +33,22 @@ A queued run's waiter settles its own job when its run ends (`on_run_end`), unde
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
 The outcomes, first match wins: off its branch or with its history rewritten, `failed`
 `off-branch`; ended by `queue remove --end`, `removed`; ended with no end written, the
-first time `continuing` `lost`, the second `failed` `lost`; status 0, `done`; non-zero
+first time `continuing` `lost`, the second `failed` `lost`; ended at its wall-clock bound,
+`done` when its hand-off file's first line is `state: done`, else `continuing` as a
+cut-off, reason `cut-off (wall-clock)`, and the cut-off that makes
+`queue.wall_clock_cutoffs` (default 3) in a row `failed` `wall-clock-loop`; status 0, `done`; non-zero
 while usage reads a window of its harness at its limit, `continuing` as a cut-off; other
 non-zero, `failed` `exit <n>` (or `signal <n>`). A slot run's end has no status: it is
-`done`.
+`done`; a slot run whose session and waiter are both gone with no mark from the waiter
+that it saw the session end (a machine restart) is `lost`. A cut-off writes a `cut-off` event naming its reason, `limit` or `wall-clock`
+(with the bound, where it came from, `job` or `entry`, and who ended the run).
+
+Each run is launched with its wall-clock bound (the job's `--wall-clock-s`, else its
+entry's `wall_clock_s`), which its waiter enforces. A running job whose waiter is gone and
+whose harness is past its bound is ended at the reap by the same tree ender, its `ended`
+event written by the tick, and settled as a wall-clock cut-off; while its waiter lives,
+only the waiter ends it. With the switch off no tick runs unless one is run by hand, so
+such a run goes on until then.
 
 Notices go through comms' shared teller under the launcher's send-only name `console`,
 each kept once as a queue event by its once key and told once, keyed by that event
@@ -80,6 +92,11 @@ SLOT_POLL_S = 5.0
 #: The bounds of `queue.stall_notice_minutes` and `queue.keep_days`.
 STALL_MINUTES = (10, 1440)
 KEEP_DAYS = (1, 365)
+#: The bounds and default of `queue.wall_clock_cutoffs`.
+WALL_CLOCK_CUTOFFS = (1, 20)
+WALL_CLOCK_CUTOFFS_DEFAULT = 3
+#: The row value a slot run's waiter writes once it saw the session gone.
+SLOT_GONE = "slot_gone"
 #: How many ended jobs `queue list` shows.
 LIST_ENDED = 10
 GIT_WAIT_S = 10.0
@@ -240,7 +257,8 @@ class _Tick:
                 self.lines.append(f"{job.job_id}: launching again with its request id")
                 self._start(job, item, request_id=request_id)
                 return
-            new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api)
+            new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
+                         env=self.env)
             self._settled(new)
             return
         if row.state == "failed":
@@ -252,8 +270,11 @@ class _Tick:
             job = queue_store.update(self.conn, job.seq, expect=("launching",),
                                      state="running") or job
         end = end_of(self.conn, row)
+        if end is None and waiter.past_bound(row) and not waiter_alive(row):
+            end = end_at_bound(self.conn, row)
         if end is not None:
-            self._settled(settle(self.conn, job, row, end, room_api=self.room_api))
+            self._settled(settle(self.conn, job, row, end, room_api=self.room_api,
+                                 env=self.env))
 
     def _settled(self, job: queue_store.Job | None) -> None:
         if job is None:
@@ -453,8 +474,10 @@ class _Tick:
             return None
         if not again:
             place = held_place(cwd, job.settings.get("one_per") or "repo")
+            bound_s, bound_from = bound_for(job, item)
             runs.append({"n": len(runs) + 1, "request_id": request_id, "entry": item.name,
-                         "harness": item.harness, "cwd": cwd, **git_at(cwd)})
+                         "harness": item.harness, "cwd": cwd, "bound_s": bound_s,
+                         "bound_from": bound_from, **git_at(cwd)})
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry=item.name, place=place,
@@ -479,7 +502,7 @@ class _Tick:
                        request_id=request_id)
             return None
         new = queue_store.update(self.conn, job.seq, expect=("launching",),
-                                 state="running")
+                                 state="running", **_ends_by(self.conn, job, request_id))
         self.lines.append(f"{job.job_id}: launched on {item.name} ({result.target}), "
                           f"request {request_id}")
         self.data["launched"].append({"job": job.job_id, "entry": item.name,
@@ -527,12 +550,40 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         project_preset=name if kind == "project" else None, typed=typed,
         off_posture=bool(item.off_posture and preset == item.preset),
         cwd=found.get("caller_cwd") or job.cwd, request_id=request_id, actor=job.actor,
-        declaration=found.get("declaration") if first else None)
+        declaration=found.get("declaration") if first else None,
+        wall_clock_s=bound_for(job, item)[0])
+
+
+def _ends_by(conn, job: queue_store.Job, request_id: str) -> dict[str, Any]:
+    """The job's runs with the last one's `ends_by` set from its harness's start time, as
+    an update's change; nothing when the row has no start time yet."""
+    row = store.get(conn, request_id)
+    runs = [dict(r) for r in job.runs]
+    if row is None or row.pid_started is None or not runs or not runs[-1].get("bound_s"):
+        return {}
+    runs[-1]["ends_by"] = store.stamp(datetime.fromtimestamp(
+        float(row.pid_started) + int(runs[-1]["bound_s"]), tz=timezone.utc))
+    return {"runs": runs}
+
+
+def bound_for(job: queue_store.Job, item: rotation.Entry) -> tuple[int, str]:
+    """The wall-clock bound a run of `job` on `item` runs under, in seconds, and where it
+    comes from: the job's own `--wall-clock-s`, else the entry's `wall_clock_s`."""
+    own = job.settings.get("wall_clock_s")
+    if rotation.wall_clock_ok(own):
+        return int(own), "job"
+    return item.wall_clock_s, "entry"
 
 
 def row_refused(job: queue_store.Job, item: rotation.Entry,
                 found: presets.Presets | None) -> str | None:
-    """The first of `job`'s rows that `item`'s harness can't carry, or None."""
+    """The first of `job`'s rows that `item`'s harness can't carry, or None. A run limit
+    the entry's wall-clock bound would cut short, for a job with no bound of its own, is
+    `run_limit_s`."""
+    limit = job.settings.get("run_limit_s")
+    if limit is not None and job.settings.get("wall_clock_s") is None \
+            and item.wall_clock_s <= limit:
+        return "run_limit_s"
     for name in queue.TYPED_ROWS:
         value = job.settings.get(name)
         if value is None:
@@ -640,22 +691,45 @@ def end_of(conn, row: store.LaunchRow) -> dict[str, Any] | None:
     if live.alive(row):
         return None
     if row.target == "slot":
+        # The session is gone. With its waiter recorded and gone too, and no mark that
+        # the waiter saw the session end, the machine went down under both: lost.
+        if waiter.waiter_of(row) and not waiter_alive(row) \
+                and not (row.values or {}).get(SLOT_GONE):
+            return {"lost": True}
         return {"status": None, "signal": None, "slot": True}
     if row.state == "spawning" and not row.pid:
         return None
-    mine = waiter.waiter_of(row)
-    if mine and mine.get("pid"):
-        from moxi import proc
-
-        started = mine.get("started")
-        alive = (proc.alive(proc.ProcId(int(mine["pid"]), float(started))) if started
-                 else proc.identity(int(mine["pid"])) is not None)
-        if alive:
-            return None
-        event = waiter.ended_event(conn, row.request_id)
-        if event is not None:
-            return dict(event.detail)
+    if waiter.waiter_of(row) and waiter_alive(row):
+        return None
+    event = waiter.ended_event(conn, row.request_id)
+    if event is not None:
+        return dict(event.detail)
     return {"lost": True}
+
+
+def waiter_alive(row: store.LaunchRow) -> bool:
+    """Whether the waiter launch `row` records still runs; False when it records none."""
+    from moxi import proc
+
+    mine = waiter.waiter_of(row)
+    if not mine or not mine.get("pid"):
+        return False
+    started = mine.get("started")
+    return (proc.alive(proc.ProcId(int(mine["pid"]), float(started))) if started
+            else proc.identity(int(mine["pid"])) is not None)
+
+
+def end_at_bound(conn, row: store.LaunchRow, *, by: str = "tick") -> dict[str, Any]:
+    """End launch `row`'s run at its wall-clock bound with the tree ender and write its
+    `ended` event, as a tick does for a run whose waiter is gone (and a slot run's waiter
+    for its own). Returns the event's detail."""
+    waiter.end_at_bound(row)
+    detail: dict[str, Any] = {"status": None, "signal": None,
+                              **waiter.bound_detail(row, by), "at": store.now()}
+    if row.target == "slot":
+        detail["slot"] = True
+    store.add_event(conn, waiter.ENDED, detail, request_id=row.request_id)
+    return detail
 
 
 def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
@@ -671,6 +745,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     lost_before = sum(1 for r in runs[:-1] if (r.get("end") or {}).get("outcome") == "lost")
     log_words = f" Run log: {_run_log(request_id, env)}." if request_id else ""
     tell, behind = None, False
+    cut: dict[str, Any] | None = None
     moved = off_branch(run)
     if moved:
         state, reason, outcome = "failed", "off-branch", "off-branch"
@@ -686,10 +761,29 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             state, reason = "continuing", "lost"
             tell = ("was lost: its run ended with no end written; it goes on once more, "
                     "fresh.")
+    elif end.get("cause") == waiter.WALL_CLOCK and handoff_state(job, run, env) == "done":
+        state, reason, outcome = "done", None, "done"
+    elif end.get("cause") == waiter.WALL_CLOCK:
+        outcome = "cut-off"
+        bound = end.get("bound_s") or run.get("bound_s")
+        source = run.get("bound_from") or "entry"
+        cut = {"reason": waiter.WALL_CLOCK, "bound_s": bound, "from": source,
+               "by": end.get("by") or "waiter"}
+        row_of = 1 + _wall_clock_row(runs[:-1])
+        if row_of >= wall_clock_cutoffs():
+            word = f"wall-clock-loop: {row_of} runs in a row cut off at {bound} s"
+            state, reason = "failed", "wall-clock-loop"
+            tell, behind = f"failed ({word}).", True
+        else:
+            state, reason = "continuing", "cut-off (wall-clock)"
+            tell = (f"was cut off at its wall-clock limit ({bound} s, from its {source}) on "
+                    f"{run.get('entry') or job.entry}; it continues at the next tick with "
+                    "room.")
     elif status == 0 or end.get("slot"):
         state, reason, outcome = "done", None, "done"
     elif harness and room.at_limit(harness, api=room_api):
         state, reason, outcome = "continuing", "cut-off", "cut-off"
+        cut = {"reason": "limit", "harness": harness}
         tell = (f"was cut off by {harness}'s limit; it continues when room returns.")
     else:
         word = (f"signal {signal}" if signal else
@@ -698,9 +792,15 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell, behind = f"failed ({word}).", True
     if run:
         run["end"] = {"outcome": outcome, "status": status, "signal": signal,
-                      "at": end.get("at") or store.now()}
+                      "at": end.get("at") or store.now(),
+                      **({"reason": cut["reason"]} if cut else {}),
+                      **({"by": cut["by"]} if cut and "by" in cut else {})}
+        if end.get("cause") == waiter.WALL_CLOCK and not cut:
+            run["end"].update(reason=waiter.WALL_CLOCK, by=end.get("by") or "waiter")
     events = [queue_store.NewEvent("ended", {"state": state, "cause": outcome,
                                              "request_id": request_id})]
+    if cut:
+        events.append(queue_store.NewEvent("cut-off", {**cut, "request_id": request_id}))
     if tell:
         text = f"queue: {job.chain}: {job.job_id} {tell}"
         if behind:
@@ -718,6 +818,44 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     if new is not None and state == "done":
         _chain_done(conn, new)
     return new
+
+
+def wall_clock_cutoffs() -> int:
+    """`queue.wall_clock_cutoffs`: how many wall-clock cut-offs in a row end a job."""
+    return _clamp(_get(_settings(), "queue.wall_clock_cutoffs", WALL_CLOCK_CUTOFFS_DEFAULT),
+                  WALL_CLOCK_CUTOFFS, WALL_CLOCK_CUTOFFS_DEFAULT)
+
+
+def _wall_clock_row(runs: Sequence[Mapping[str, Any]]) -> int:
+    """How many of `runs`, counted back from the last, ended as wall-clock cut-offs."""
+    count = 0
+    for one in reversed(runs):
+        end = one.get("end") or {}
+        if end.get("outcome") != "cut-off" or end.get("reason") != waiter.WALL_CLOCK:
+            break
+        count += 1
+    return count
+
+
+def handoff_path(job: queue_store.Job, run: Mapping[str, Any],
+                 env: Mapping[str, str] | None = None) -> Path:
+    """A run's own hand-off file: `queue/<job id>/<run n>.md` beside the launch log."""
+    return state_dir(env) / "queue" / job.job_id / f"{run.get('n') or 1}.md"
+
+
+def handoff_state(job: queue_store.Job, run: Mapping[str, Any],
+                  env: Mapping[str, str] | None = None) -> str | None:
+    """The state the first line of a run's hand-off file names (`state: done` gives
+    `done`), or None when the run wrote none."""
+    try:
+        with handoff_path(job, run, env).open(encoding="utf-8") as handoff_fh:
+            first = handoff_fh.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    word, colon, rest = first.partition(":")
+    if not colon or word.strip() != "state":
+        return None
+    return rest.strip().split(":", 1)[0].strip() or None
 
 
 def _held_behind(conn, job: queue_store.Job) -> list[queue_store.Job]:
@@ -1000,18 +1138,32 @@ def start_slot_waiter(request_id: str, *, env: Mapping[str, str] | None = None) 
 def follow_slot(request_id: str, *, db: str,
                 after: Callable[[Any, str, dict], Any] | None = None,
                 poll_s: float = SLOT_POLL_S) -> int:
-    """`moxi launcher wait REQUEST_ID --slot`: wait while the slot run's session runs,
-    then `after(conn, request_id, end)`. Writes no end: a slot's is the launcher's own."""
+    """`moxi launcher wait REQUEST_ID --slot`: record this waiter on the row, wait while
+    the slot run's session runs, then `after(conn, request_id, end)`. At the row's
+    wall-clock bound, read at each poll, it ends the harness's tree from the pid in the
+    slot (never by `exit-session`) and writes the `ended` event; else it writes no end, a
+    slot's being the launcher's own."""
+    from moxi import proc
+
     conn = store.connect(db)
     try:
+        me = proc.identity(os.getpid())
+        store.add_values(conn, request_id, **{waiter.WAITER: {
+            "pid": os.getpid(), "started": me.started if me is not None else None}})
+        end: dict[str, Any] = {}
         while True:
             row = store.get(conn, request_id)
             if row is None or row.state == "failed" or not live.alive(row):
+                if row is not None:
+                    store.add_values(conn, request_id, **{SLOT_GONE: store.now()})
+                break
+            if waiter.past_bound(row) and row.pid:
+                end = end_at_bound(conn, row, by=waiter.WAITER)
                 break
             time.sleep(poll_s)
         if after is not None and row is not None:
-            after(conn, request_id, {"status": None, "signal": None, "slot": True,
-                                     "at": store.now()})
+            after(conn, request_id, end or {"status": None, "signal": None, "slot": True,
+                                            "at": store.now()})
         return codes.OK
     finally:
         conn.close()
@@ -1073,6 +1225,8 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
                    reverse=True)[:LIST_ENDED]
     lines.append("running:")
     lines += [f"  {j.job_id}  on {j.entry}, folder {j.cwd}, since {j.updated_at[:19]}Z"
+              + (f", ends by {str(j.last_run['ends_by'])[:19]}Z"
+                 if (j.last_run or {}).get("ends_by") else "")
               for j in running] or ["  none"]
     lines.append("waiting:")
     lines += [f"  {j.job_id}  {j.state}, work {j.work}, "
@@ -1101,8 +1255,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = ["ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME", "ROOM_NAME", "SETTLE_WAIT_S",
-           "SLOT_POLL_S", "TELLER_INTERFACE", "Ticked", "cause", "end_of", "follow_slot",
-           "git_at", "held_place", "job_place", "launch_request", "listing", "lock_path",
-           "main", "notices", "off_branch", "on_run_end", "read_room", "row_refused",
-           "settle", "start_slot_waiter", "state_dir", "tell_notices", "teller_api",
-           "teller_key", "tick"]
+           "SLOT_GONE", "SLOT_POLL_S", "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE", "Ticked", "bound_for", "cause", "end_at_bound",
+           "end_of", "follow_slot", "git_at", "handoff_path", "handoff_state", "held_place",
+           "job_place", "launch_request", "listing", "lock_path", "main", "notices",
+           "off_branch", "on_run_end", "read_room", "row_refused", "settle",
+           "start_slot_waiter", "state_dir", "tell_notices", "teller_api", "teller_key",
+           "tick", "waiter_alive", "wall_clock_cutoffs"]

@@ -1062,7 +1062,8 @@ settings, each a flag of `queue add`:
 | `--notify NAME` | `queue.notify_default` | who is told of its failure, a cut-off and its chain's end; where comms is installed one is required (`no-notify`) |
 | `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; one whose posture rows differ from `[defaults]` only as an entry's own preset with `off_posture` (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
-| `--keep-open` | off | a slot run stays open after its first turn |
+| `--keep-open` | off | a slot run stays open after its first turn; refused for now (`not-yet`) |
+| `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list |
 | `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
 
@@ -1075,8 +1076,26 @@ preset. `--preset` names one harness's preset, so it too takes a one-harness lis
     moxi launcher queue add --brief-file flake-hunt.md --harness claude,codex
     queued flake-hunt-1 (work build, harness claude, then codex); 3 ahead of it
 
-`--pre-merge REF` and the run limit (`--run-limit-s`, `--run-limit-calls`) are refused for
-now (`not-yet`). A refusal writes nothing.
+`--pre-merge REF`, the run limit (`--run-limit-s`, `--run-limit-calls`) and `--keep-open`
+are refused for now (`not-yet`). A refusal writes nothing. A queued slot run stays open
+until someone ends it (the person or the agent in it, `moxi launcher exit-session`, or
+`queue remove --end`) or its wall-clock bound does; while it runs, its job holds its folder
+and a job `--after` it waits.
+
+**The wall-clock bound.** Every queued run, on every harness and either target, has one:
+the job's `--wall-clock-s`, else its rotation entry's `wall_clock_s` (seconds, 60 to
+86400, default 14400, four hours). Its waiter ends the run once the harness has run that
+long, with the same tree ender `queue remove --end` uses (on Linux and macOS TERM to the
+harness's process group and its tree, KILL to what is left; on Windows each process of
+the tree ended), then writes the run's end with the cause `wall-clock`. A waiter that died
+leaves the run to the next tick, which ends it the same way once it is past its bound. An
+entry whose own preset sets a run limit, `run_limit_s`, at or over its `wall_clock_s` is
+refused (`wall-clock-under-run-limit`). The run is settled by its hand-off file's first
+line like any end: `state: done` makes the job `done`; otherwise it is a cut-off,
+`continuing`, told, and runs again fresh at a later tick. The setting
+`queue.wall_clock_cutoffs` (1 to 20, default 3) caps the cut-offs in a row: the one that
+reaches it ends the job `failed`, `wall-clock-loop`, told. `queue show` prints each run's
+bound, where it came from (`job` or `entry`) and when it ends by.
 
 **The tick.** The launcher declares one timer, `queue`, whose command
 `moxi-launcher-queue` runs one tick every minute while the switch `queue.enabled` is on
@@ -1106,11 +1125,13 @@ without waiting, so a slow tick never runs twice, then:
 A queued run's waiter settles its own job when the run ends (a slot run gets a waiter of
 its own too), under the lock. The outcomes, first match wins: off its branch, or its
 history rewritten, `failed` `off-branch`; ended by `queue remove --end`, `removed`; ended
-with no end written, `continuing` the first time and `failed` `lost` the second; status 0,
-`done`; non-zero while usage reads a window of its harness at its limit, `continuing` as a
-cut-off; any other non-zero, `failed` `exit <n>`. A slot run's end has no status, so it is
-`done`. Failures, cut-offs, lost runs, an `after` that can't be met, a chain's end and
-stalls are told under the launcher's name `console` to the job's notify name (and, for a
+with no end written, `continuing` the first time and `failed` `lost` the second; ended at
+its wall-clock bound, by its hand-off as above; status 0, `done`; non-zero while usage
+reads a window of its harness at its limit, `continuing` as a cut-off; any other non-zero,
+`failed` `exit <n>`. A slot run's end has no status, so it is `done`, unless the session
+and its waiter went together with no end seen (a machine restart): then it is `lost`. A
+cut-off writes a `cut-off` event naming its reason, `limit` or `wall-clock`. Failures,
+cut-offs, lost runs, an `after` that can't be met, a chain's end and stalls are told under the launcher's name `console` to the job's notify name (and, for a
 failure, every chain held behind it), through comms' shared teller: each notice once,
 keyed by the queue event it tells, one send per name. The teller tries a send again only
 while comms can't be reached or after its `name-reserved` refusal; any other refusal is

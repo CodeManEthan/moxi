@@ -45,6 +45,7 @@ DEFAULTS = {
     "queue.on_switch_off": "wrap",
     "queue.stall_notice_minutes": 60,
     "queue.keep_days": 90,
+    "queue.wall_clock_cutoffs": 3,
     "queue.notify_default": "",
 }
 #: The list settings whose defaults are texts: checked for their count only.
@@ -106,7 +107,7 @@ GROUPS = {
                   "keep_warm.directing_texts"],
     "Declare": ["declare.rules", "declare.new_name", "declare_guard.enabled"],
     "Queue": ["queue.enabled", "queue.on_switch_off", "queue.stall_notice_minutes",
-              "queue.keep_days", "queue.notify_default"],
+              "queue.keep_days", "queue.wall_clock_cutoffs", "queue.notify_default"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}

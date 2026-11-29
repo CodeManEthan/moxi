@@ -188,3 +188,79 @@ def test_the_waiter_command_carries_the_harness_argv_as_one_word(tmp_path):
     assert words[1:4] == ["launcher", "wait", "r1"]
     assert words[-2:] == ["--argv", '["codex", "exec", "--", "a b"]']
     assert Path(words[0]).name.startswith("moxi")
+
+
+# -- the wall-clock bound -------------------------------------------------------------------
+
+
+def bounded_conn(tmp_path, bound):
+    db_conn = store.connect(tmp_path / "launcher.db")
+    store.insert(db_conn, request_id="r1", by="ann", harness="codex", target="headless",
+                 cwd=str(tmp_path), values={waiter.BOUND: bound} if bound else {},
+                 argv=["codex"], env={}, posture="")
+    return db_conn
+
+
+FAMILY = ("import subprocess, sys, time\n"
+          "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+          "open(sys.argv[1], 'w').write(str(kid.pid))\n"
+          "time.sleep(120)\n")
+
+
+def test_a_run_past_its_bound_is_ended_tree_and_all_and_its_end_written(tmp_path):
+    """The waiter ends the harness and the child it started at the bound, lives on, and
+    writes the end with its cause; on every system."""
+    conn = bounded_conn(tmp_path, 1)
+    kid_file = tmp_path / "kid.pid"
+    try:
+        code = waiter.run("r1", db=str(tmp_path / "launcher.db"), log=str(tmp_path / "r1.log"),
+                          cwd=str(tmp_path),
+                          command=[sys.executable, "-c", FAMILY, str(kid_file)])
+        assert code == exits.OK
+        [ended] = events(conn)
+        assert (ended.detail["cause"], ended.detail["bound_s"], ended.detail["by"]) == (
+            waiter.WALL_CLOCK, 1, waiter.WAITER)
+        if os.name != "nt":
+            assert ended.detail["signal"] == signal.SIGTERM
+        assert not live.alive(store.get(conn, "r1"))
+        kid = proc.identity(int(kid_file.read_text()))
+        wait_for(lambda: kid is None or not proc.alive(kid), timeout=30)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("bound", [60, None])
+def test_a_run_under_its_bound_and_a_launch_with_none_are_not_touched(tmp_path, bound):
+    conn = bounded_conn(tmp_path, bound)
+    try:
+        code = waiter.run("r1", db=str(tmp_path / "launcher.db"),
+                          log=str(tmp_path / "r1.log"), cwd=str(tmp_path),
+                          command=child("raise SystemExit(0)"))
+        assert code == exits.OK
+        [ended] = events(conn)
+        assert ended.detail["status"] == 0 and "cause" not in ended.detail
+    finally:
+        conn.close()
+
+
+def test_the_bound_goes_in_a_fresh_launchs_values_and_never_a_replays():
+    from types import SimpleNamespace
+
+    resolved = SimpleNamespace(sources={}, model_pin=None)
+    fresh = api._recorded(LaunchRequest(wall_clock_s=900), resolved, {"cwd": "x"})
+    assert fresh[waiter.BOUND] == 900
+    assert waiter.BOUND not in api._recorded(LaunchRequest(), resolved, {"cwd": "x"})
+    replay = SimpleNamespace(replay=True, stamps={}, fork_of=None)
+    assert waiter.BOUND not in api._recorded(replay, resolved,
+                                             {"cwd": "x", waiter.BOUND: 900})
+
+
+def test_past_bound_reads_the_harness_start_and_the_bound():
+    from types import SimpleNamespace
+
+    row = SimpleNamespace(values={waiter.BOUND: 60}, pid_started=1000.0)
+    assert not waiter.past_bound(row, now=1059.0)
+    assert waiter.past_bound(row, now=1060.0)
+    assert not waiter.past_bound(SimpleNamespace(values={}, pid_started=1000.0), now=9e9)
+    assert not waiter.past_bound(SimpleNamespace(values={waiter.BOUND: 60},
+                                                 pid_started=None), now=9e9)
