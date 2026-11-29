@@ -149,6 +149,41 @@ background of the theme, so a kind's label can be written in its colour. Give ea
 own shape or word as well, so the list still reads for someone who can't tell the colours
 apart. The page chooses which kind takes which colour.
 
+## Times on a page
+
+A page shows every time through `times`, from `/m/ui/client.js`, so it reads in the zone
+and clock the core's settings give (`moxi config set moxi time.zone America/Chicago`,
+`time.clock 12-hour`; `machine` for this computer's own), not in the browser's. The shell
+writes the two on its document's root each time it serves it, as `data-time-zone` and
+`data-clock`, and the gateway's document carries them too; `times` reads them at each
+call. The forms are those of the core's `moxi.times`:
+
+| call | 24-hour | 12-hour |
+|---|---|---|
+| `times.clock(at)` | `19:12` | `7:12 PM` |
+| `times.near(at)` | `19:12` today, `Fri Nov 13 09:00` in the next six days, `Nov 4 19:12` this year, `2025-11-04 19:12` | the same with `7:12 PM` |
+| `times.moment(at)` | `2026-11-08 19:12` | `2026-11-08 7:12 PM` |
+| `times.day(at)` | `2026-11-08` | the same |
+| `times.date(at)` | `Nov 5` this year, `2025-11-05` | the same |
+| `times.timeOfDay("17:30")` | `17:30` | `5:30 PM` |
+
+`at` is epoch seconds or ISO 8601 text with a zone; text that is neither comes back as
+given. `near` takes `{now, showSeconds, sayToday, words}` and `date` takes `{now, words}`:
+with `words`, a day within six days either side reads as `yesterday 21:34`, `tomorrow`,
+or `Wed`. `times.parseTimeOfDay("5:30 PM")` gives `17:30` and throws `RangeError` for
+text that is no time of day. `duration(lengthS)`, or `duration(null, {start, end})`, gives
+a length the same in every setting: `<1m`, `14m`, `3h 05m`, `13h`, `2d 4h`, `12d`. A zone
+the browser doesn't know is shown in the browser's own zone, and a document with neither
+attribute (a page before sign-in) in the browser's zone and clock.
+
+A page model takes its formatter as a parameter of the `Times` type (`import type` from
+`client.d.ts`), so its Node test passes `timesFor({zone: "Asia/Kolkata", clock:
+"12-hour"})` and reads the same words on any machine. When Settings saves a core `time.*`
+key, the tab that saved reads `GET /m/ui/api/times` and sets the two attributes, so its
+times follow at their next drawing; another tab, and the phone, follow when they next
+load. The phone's offline page carries the zone and clock of the last document the
+gateway's worker passed on.
+
 ## Confirmed acts in a page
 
 An act the user should confirm a second time, such as stopping a service, is a confirmed
@@ -389,6 +424,17 @@ function's text once, in a call the policy lets through, but a bare expression o
 poll, and the policy refuses each poll after the first: the wait passes only when its
 condition already holds at the first poll. ui's tests refuse a bare predicate anywhere in
 this repository.
+
+A test that checks a shown time takes `ui_times`, and runs twice: the shell's root at
+`Asia/Kolkata` and `12-hour` in a browser whose own zone is `America/St_Johns` and whose
+locale is `en-GB`, then the root at `24-hour` with the locale `en-US`.
+`ui_times.context(shell)` sets the shell's core time settings and opens a context in the
+browser's zone and locale (the test takes `ui_contexts` too), and `ui_times.check(page)`
+refuses a time in the page's text that `times` didn't write under the root's clock. A time
+a page formats itself then fails: in the wrong clock in one run, which `check` refuses, and
+in the browser's zone in both, which the test's exact text for one drawn time refuses.
+`Days(zone=ui_times.zone)` (`moxi_ui.testing.days`) cuts the days a test seeds in the same
+zone.
 
 A test of a module's phone face uses `moxi_ui.testing.phone`: `gateway_shell(home, site)`
 starts a shell in gateway mode with its tunnel address written, a `PhoneBridge` reaches its
