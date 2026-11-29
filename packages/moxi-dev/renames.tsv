@@ -7732,6 +7732,23 @@ rounds	packages/rounds/tests/test_page_name.py	assert {one["round"] for one in e
 rounds	packages/rounds/tests/test_page_name.py	assert [(one["round"], one["words"]) for one in early["events"]] == [	keep	round	round
 rounds	packages/rounds/tests/test_page_name.py	assert shelf["ended"]["how"] == "closed" and shelf["ended"]["at"]	keep	closed	closed
 rounds	packages/rounds/tests/test_page_name.py	assert {page.NAMED_ROUND.items[key].mark for key in ("round", "project")} == {None}	keep	round	round
+comms	packages/comms/tests/test_connector_mail.py	assert {str(i) for i in b.delivered - b.handled} >= set(ids)	keep	delivered	delivered
+comms	packages/comms/tests/test_connector_mail.py	on_refused=provider_api.Result.refused, wait_default_s=2,	keep	refused	refused
+notes	packages/notes/src/moxi_notes/connector/handoff.py	"Handoffs", "LISTS", "NAME", "OUTPUT", "TEXTS", "TIMEOUT", "TITLE", "body",	keep	NAME	NAME
+rounds	packages/rounds/src/moxi_rounds/api.py	"text", "at"}`: `round` is the round, `<project>/<slug>`, or None for a question on	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/api.py	return {"project": project, "round": holder if slug else None, "id": entry["id"],	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	if one["round"] is None:	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	return one["round"] if several else one["round"].partition("/")[2]	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	ITEM_KEYS = {"project", "round", "id", "text", "at"}	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	return {"project": project or (round_ or "").partition("/")[0], "round": round_,	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"waits": [{"round": A, "id": "B1.W1"}, {"round": C, "id": "B1.W2"}],	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"builds": [{"round": A}],	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"unreadable": ["one log", "another"], "no_folder": []}	keep	no_folder	no_folder
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1},	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2}]	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	assert sorted((one["round"], one["id"]) for one in got["open"] if one["round"]) == [	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	if one["round"] is None] == [("proj-a", "P1")]	keep	round	round
 launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_ACTIONS = ("list", "show", "check", "set", "remove")	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_ACTIONS = ("list", "show", "check", "set", "remove")	keep	show	show
 launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_WRITES = ("set", "remove")	keep	set	set
