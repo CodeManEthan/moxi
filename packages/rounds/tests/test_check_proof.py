@@ -148,8 +148,11 @@ def test_a_proof_problem_refuses_with_its_command(
 
 def test_the_real_repo_api_refuses_an_unproved_commit_before_the_check(
         build, declare, tmp_path):
-    from moxi_repo import api as repo_api
+    from moxi import modules
 
+    found = modules.load("repo", interface=2)
+    assert found.ok, found
+    repo_api = found.api
     path, tree, _made = build
     marker = _marker(declare, tmp_path)
     repo_api.add(tree.root, repo_api.COMMIT_PROOF)
