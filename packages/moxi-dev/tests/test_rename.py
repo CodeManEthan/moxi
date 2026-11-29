@@ -899,3 +899,45 @@ def test_a_dead_row_says_why_the_script_reads_no_file_there(tmp_path, capsys):
     assert f"row 3: {broken} name stray -> page_dir: the file does not read or parse" in out
     assert (f"row 4: {notes} keep stray -> stray: the script reads only Python files "
             "under packages/") in out
+
+
+MERGED = {"packages/p/src/p/x.py": "def call(flag, size):\n    return flag\n"
+                                   "old = 1\nshown = call(True, 2)\nseen = dict(False)\n"
+                                   "print(old)\n"}
+
+
+def merged_rows():
+    path = "packages/p/src/p/x.py"
+    return [row(path, "-", "name", "old", "fresh"),
+            row(path, "seen = dict(False)", "use", "False", "flag=False"),
+            row(path, "call", "kwonly", "size", "size"),
+            row(path, "print(fresh)", "keep", "print", "print")]
+
+
+def test_a_row_both_sides_of_a_merge_added_is_read_once(tmp_path, capsys):
+    # A union merge of the table keeps both copies of a row two branches added; a `use`
+    # row whose new text holds its old text would rename its line twice if read twice.
+    root = repo(tmp_path, MERGED)
+    rows = merged_rows()
+    renames = table(tmp_path, *rows, *rows)
+    assert [one.line for one in rename.read_table(renames)] == [2, 3, 4, 5]
+    assert rename.run(root, renames) == 0
+    assert (root / "packages/p/src/p/x.py").read_text() == (
+        "def call(flag, *, size):\n    return flag\nfresh = 1\n"
+        "shown = call(True, size=2)\nseen = dict(flag=False)\nprint(fresh)\n")
+    capsys.readouterr()
+    assert rename.run(root, renames, dry_run=True) == 0
+    assert "0 to apply, 4 applied, 0 not here, 0 dead" in capsys.readouterr().out
+
+
+def test_the_rows_read_the_same_in_any_order(tmp_path):
+    # A union merge leaves each side's rows where git puts them, not where they were
+    # appended.
+    texts = []
+    for name, rows in (("appended", merged_rows()), ("merged", merged_rows()[::-1])):
+        place = tmp_path / name
+        place.mkdir()
+        root = repo(place, MERGED)
+        assert rename.run(root, table(place, *rows)) == 0
+        texts.append((root / "packages/p/src/p/x.py").read_text())
+    assert texts[0] == texts[1]

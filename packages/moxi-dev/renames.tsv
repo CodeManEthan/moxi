@@ -7620,3 +7620,112 @@ usage	packages/usage/tests/test_connector.py	self.release.set()	keep	set	set
 usage	packages/usage/tests/test_connector.py	self.entered.set()	keep	set	set
 usage	packages/usage/tests/test_connector.py	fake_run.release.set()	keep	set	set
 usage	packages/usage/tests/test_connector.py	assert row["folder"] == "acme-secret"	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/cli.py	declare.add_argument("name", metavar="NAME",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/declare_guard.py	__all__ = ["CALLS", "DEADLINE_MS", "FLAG", "GUARD_ID", "MATCH", "NAME", "REFUSAL",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/store.py	`actor` is who declared (a comms name, else the OS user), `actor_request_id` the	keep	actor	actor
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": after})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": shim.session_id})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P})	keep	_client	_client
+comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": later})	keep	_client	_client
+sessions	packages/sessions/src/moxi_sessions/catalog.py	read. A list's `find` asks it for the name of every Claude Code session its id and	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/lists.py	names that folder) and `find` (the session's id starts with the text, or the last	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/lists.py	yet, once for the catalog's life. For its names, `find` also asks the catalog for the	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/lists.py	"""Whether `find`'s text, `needle`, finds the entry: its id starts with it, or the last	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/lists.py	name = cat.facts(entry).name	keep	draft	draft
+sessions	packages/sessions/src/moxi_sessions/lists.py	name = cat.facts(entry).name	keep	stale	stale
+sessions	packages/sessions/src/moxi_sessions/lists.py	name = cat.facts(entry).name	keep	turn_open	turn_open
+sessions	packages/sessions/src/moxi_sessions/lists.py	if f.find is not None and not _found(cat, entry, where, f.find):	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	but for the slashes at its end); `find`, text of 2 characters or more that a session's	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	it. `/api/folders` takes them all but `folder`. `folder`, `find` and `/api/folders` read	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	it. `/api/folders` takes them all but `folder`. `folder`, `find` and `/api/folders` read	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/page.py	`/api/projects`, and no other request. `find` also reads the last turn of each Claude	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/read.py	first = raw.find(b'"promptId"')	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/read.py	if raw.find(b'"promptId"', first + 10) < 0:	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/read.py	request, records, _ = mapped(raw, offset, prompt, unterminated=unterminated)	keep	unterminated	unterminated
+sessions	packages/sessions/src/moxi_sessions/read.py	name = typed_title(mapped(raw, offset, prompt, unterminated=unterminated)[1])	keep	unterminated	unterminated
+sessions	packages/sessions/tests/test_lists.py	found = group(find("export"), FOUND)	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert ids(group(find("LING EX"), FOUND)["rows"]) == [sid(1)]	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert ids(group(find("kestrel"), FOUND)["rows"]) == [sid(2)]	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("thing")["total"] == 0          # what was typed at the prompt is not a name	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert ids(group(find("renamed"), FOUND)["rows"]) == [sid(1)]	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("given at")["total"] == 0       # the row's name is the later one	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("made up")["total"] == 0        # a title the harness made up is no name	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("named nowhere")["total"] == 0	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert find("opencode title")["total"] == 0  # whose hand wrote it is not known	keep	find	find
+sessions	packages/sessions/tests/test_lists.py	assert list_work_dirs(cat, find="builder-3 pass")["folders"] == [	keep	folders	folders
+sessions	packages/sessions/tests/test_lists.py	{"folder": "/work/proj-1", "count": 1, "changed": NOW - 3 * HOUR}]	keep	changed	changed
+sessions	packages/sessions/tests/test_lists.py	{"folder": "/work/proj-1", "count": 1, "changed": NOW - 3 * HOUR}]	keep	folder	folder
+sessions	packages/sessions/tests/test_names.py	go_on.set()	keep	set	set
+sessions	packages/sessions/tests/test_names.py	names.append(cat.facts(entry).name)	keep	draft	draft
+sessions	packages/sessions/tests/test_names.py	names.append(cat.facts(entry).name)	keep	stale	stale
+sessions	packages/sessions/tests/test_names.py	names.append(cat.facts(entry).name)	keep	turn_open	turn_open
+sessions	packages/sessions/tests/test_names.py	reading.set()	keep	set	set
+sessions	packages/sessions/tests/test_names.py	waiting.set()	keep	set	set
+sessions	packages/sessions/tests/test_page_list.py	assert read("/api/folders", "find=" + quote("the tests"))["folders"] == [	keep	folders	folders
+sessions	packages/sessions/tests/test_page_list.py	{"folder": "/work/proj-a", "count": 1, "changed": rows(by_name)[sid(1)]["changed"]}]	keep	changed	changed
+sessions	packages/sessions/tests/test_page_list.py	{"folder": "/work/proj-a", "count": 1, "changed": rows(by_name)[sid(1)]["changed"]}]	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/claude.py	# | a tool result an error, opening           | the tool_result, and a hook `refused`    |	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/page.py	#:   plugin's label; null where it wrote none), `outcome` (`added` or `refused`), `text`	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/shape.py	REFUSED = "refused"	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/shape.py	the text. `outcome` is `added` or `refused`. `text` is what the hook added, or the	keep	refused	refused
+sessions	packages/sessions/src/moxi_sessions/view.py	did = "Hook refused" if row.get("outcome") == "refused" else "Hook added"	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	"hook", "Stop", "Stop", "refused", "answer the message before you stop")	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	"hook", "PermissionRequest", None, "refused", "")	keep	refused	refused
+sessions	packages/sessions/tests/test_claude_shape.py	is_error=True)	keep	is_error	is_error
+sessions	packages/sessions/tests/test_claude_shape.py	"PreToolUse", "PreToolUse:Bash", "refused", "Refused before it ran.")	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	("PreToolUse", "PreToolUse:Bash", "refused", None),	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	("Stop", "Stop", "refused", None)]	keep	refused	refused
+sessions	packages/sessions/tests/test_page.py	assert any(r["kind"] == "tool_result" and r["is_error"] for r in rows)	keep	any	any
+sessions	packages/sessions/src/moxi_sessions/catalog.py	if not any(mark in line for mark in _START_BYTES):	keep	any	any
+sessions	packages/sessions/src/moxi_sessions/catalog.py	if not any(mark in line for mark in marks):	keep	any	any
+sessions	packages/sessions/src/moxi_sessions/lists.py	the other filters, as `fold_projects` does. It reads every head, as `folder` does. A	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/lists.py	if by_work_dir is None and f.find is None and f.project is None:	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	`/api/folders` takes them all but `folder`. `project` is refused with the reason when	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/page.py	for `off`), and when projects can't answer (its `error` sentence). `folder`,	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/page.py	`find`, `project` and `/api/folders` read the head of every session not read yet, once for the	keep	find	find
+sessions	packages/sessions/src/moxi_sessions/page.py	"ended": lb.Out("table", nullable=True,	keep	nullable	nullable
+sessions	packages/sessions/src/moxi_sessions/page.py	"start_hooks": lb.Out("list", items=START_HOOK, nullable=True),	keep	nullable	nullable
+sessions	packages/sessions/src/moxi_sessions/page.py	"project": lb.Field("string", required=False, max=ID_MAX),	keep	required	required
+sessions	packages/sessions/tests/test_page_list.py	"find", "project"}	keep	find	find
+sessions	packages/sessions/tests/test_page_list.py	assert set(found["/api/folders"]["query"]) == {"harness", "since", "until", "find",	keep	find	find
+sessions	packages/sessions/tests/test_page_list.py	assert set(found["/api/folders"]["query"]) == {"harness", "since", "until", "find",	keep	set	set
+sessions	packages/sessions/tests/test_page_list.py	("not yet", "refused")]	keep	refused	refused
+sessions	packages/sessions/tests/test_page_projects.py	listed = read("/api/folders", "project=moxi")["folders"]	keep	folders	folders
+sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f in listed] == ["/work/moxi", "/work/moxi/packages/ui"]	keep	folder	folder
+rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	for one in value.get("closed", ()):	keep	closed	closed
+rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	"record", "name", "events"]	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/by_name.py	return {"round": name, "stage": stage if stage is not None else event.get("stage"),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/by_name.py	led: set[str] = set()	keep	set	set
+rounds	packages/rounds/src/moxi_rounds/by_name.py	"round": part_.name, "project": part_.found.project, "leads": leads_it,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/by_name.py	found_events.sort(key=lambda one: (when(one["at"]), one["round"], one["n"] or 0))	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/by_name.py	rounds.sort(key=lambda one: one["round"])	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/module.py	"round": {"script": "round.js", "title": "Round", "contract": 1, "place": "block",	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/module.py	"round": {"type": "string", "required": True,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "project": TEXT, "leads": BOOL, "stages": WORDS,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/page.py	"step": lb.Out("table", nullable=True, items={"step": _s("scrub"), "stage": _s(),	keep	nullable	nullable
+rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "stage": _s(), "step": _s(), "n": lb.Out("int", nullable=True),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/page.py	"round": TEXT, "stage": _s(), "step": _s(), "n": lb.Out("int", nullable=True),	keep	nullable	nullable
+rounds	packages/rounds/src/moxi_rounds/page.py	"until": lb.Field("string", required=False, max=QUERY_MAX)}	keep	required	required
+rounds	packages/rounds/tests/test_browser_round.py	return ui_component_check(ui_page, "rounds", "round", attrs, keep=True,	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	check = ui_component_check(ui_page, "rounds", "round", {"round": BUSY, "stage": "B1"},	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	assert any(url.endswith("/m/rounds/api/rounds") for url in check.requests), check.requests	keep	any	any
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": BUSY})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": BUSY, "stage": "B1"})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": SHUT})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	gone = placed(ui_page, ui_component_check, {"round": "kestrel/nowhere"})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	block = placed(ui_page, ui_component_check, {"round": page_kit.FRESH})	keep	round	round
+rounds	packages/rounds/tests/test_browser_round.py	timeout=30_000)	keep	timeout	timeout
+rounds	packages/rounds/tests/test_browser_round.py	ui_width_check(page, module="rounds", name="round", attrs={"round": BUSY, "stage": "B1"},	keep	round	round
+rounds	packages/rounds/tests/test_browser_answers.py	assert any(url.endswith("/m/rounds/api/rounds") for url in check.requests), check.requests	keep	any	any
+rounds	packages/rounds/tests/test_browser_answers.py	expect(asked_card).to_be_visible(timeout=30_000)	keep	timeout	timeout
+rounds	packages/rounds/tests/test_browser_answers.py	expect(mine).to_contain_text("Recorded by this page", timeout=30_000)	keep	timeout	timeout
+rounds	packages/rounds/tests/test_browser_answers.py	expect(mine.locator('[data-line="none"]')).to_have_text("No open questions.", timeout=30_000)	keep	timeout	timeout
+rounds	packages/rounds/tests/test_page_name.py	monkeypatch.setattr(ph, "_logged", set())	keep	set	set
+rounds	packages/rounds/tests/test_page_name.py	return next(one for one in value["rounds"] if one["round"] == name)	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert [one["round"] for one in value["rounds"]] == [BUSY]	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert all(one["round"] == BUSY for one in value["events"])	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert [(one["round"], one["stages"]) for one in small["rounds"]] == [(SMALL, ["B1"])]	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert {one["round"] for one in early["rounds"]} == {FRESH, "kestrel/older"}	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert [(one["round"], one["words"]) for one in early["events"]] == [	keep	round	round
+rounds	packages/rounds/tests/test_page_name.py	assert shelf["ended"]["how"] == "closed" and shelf["ended"]["at"]	keep	closed	closed
+rounds	packages/rounds/tests/test_page_name.py	assert {page.NAMED_ROUND.items[key].mark for key in ("round", "project")} == {None}	keep	round	round
