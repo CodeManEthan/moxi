@@ -7216,6 +7216,14 @@ usage	packages/usage/src/moxi_usage/thresholds.py	mark_exact	name	W	restart
 usage	packages/usage/src/moxi_usage/thresholds.py	optimum_calls	name	W	restart
 usage	packages/usage/src/moxi_usage/thresholds.py	restart_cost	name	P	p
 usage	packages/usage/src/moxi_usage/thresholds.py	restart_cost	name	S	s
+usage	packages/usage/tests/tab_shells.py	{"session": DEAREST, "folder": "proj-a", "model": SONNET, "requests": 6, "output": 4000,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": SECOND, "folder": "proj-a", "model": SONNET, "requests": 3, "output": 2000,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(3), "folder": "proj-b", "model": HAIKU, "requests": 3, "output": 1500,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(4), "folder": "proj-b", "model": UNPRICED, "requests": 2, "output": 1500,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(5), "folder": "proj-b", "model": SONNET, "requests": 2, "output": 1000,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(6), "folder": "scratch", "model": SONNET, "requests": 1, "output": 800,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(7), "folder": "proj-a", "model": SONNET, "requests": 1, "output": 800,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	for name in {spec["folder"] for spec in sessions} | set(projects):	keep	folder	folder
 usage	packages/usage/tests/test_allowlist.py	table	name	ALLOWED_FORMS	allowed_forms
 usage	packages/usage/tests/test_allowlist.py	table	name	CHANGE	change
 usage	packages/usage/tests/test_allowlist.py	table	name	CWD	current_dir
@@ -7271,9 +7279,8 @@ usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7
 usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7000-8000-0000000000b2", "folder": "proj-a", "model": SONNET, "requests": 3},	keep	folder	folder
 usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7000-8000-0000000000b3", "folder": "proj-b", "model": HAIKU, "requests": 3},	keep	folder	folder
 usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7000-8000-0000000000b4", "folder": "loose", "model": SONNET, "requests": 1},	keep	folder	folder
-usage	packages/usage/tests/test_browser_sessions.py	EARLIER = [{"session": session_id(20 + n), "folder": "proj-b", "hours_ago": 24 * days, "today": False,	keep	folder	folder
-usage	packages/usage/tests/test_browser_sessions.py	WEEK = [{"session": session_id(n), "folder": "proj-a" if n % 2 == 0 else "proj-b",	keep	folder	folder
 usage	packages/usage/tests/test_browser_sessions.py	t.assistant("Done.", usage=T.usage(input=200, output=1000),	use	input=	input_tokens=
+usage	packages/usage/tests/test_browser_sessions.py	BULK = [{"session": session_id(100 + n), "folder": "bulk", "model": SONNET, "requests": 1, "output": 10,	keep	folder	folder
 usage	packages/usage/tests/test_browser_whole.py	-	name	NOT_A_FOLDER	NOT_A_DIR
 usage	packages/usage/tests/test_browser_whole.py	-	name	test_without_projects_folders_and_the_folder_menu_fit_a_phone	test_without_projects_dirs_and_the_dir_menu_fit_a_phone
 usage	packages/usage/tests/test_browser_whole.py	test_without_projects_folders_and_the_folder_menu_fit_a_phone	name	folders	dirs_section
@@ -7827,6 +7834,8 @@ launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_ACTIONS = ("list", "s
 launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_WRITES = ("set", "remove")	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	if args.action == "set":	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/cli.py	"file": str(_presets_path()), "set": list(values), "unset": unset,	keep	set	set
+launcher	packages/launcher/src/moxi_launcher/cli.py	elif not saved.changed:	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/cli.py	"file": str(presets.path()), "set": list(values), "unset": unset,	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	if not saved.changed:	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/cli.py	print(f"{where}: {'made' if saved.is_new else 'changed'}"	keep	changed	changed
@@ -7947,6 +7956,8 @@ moxi	packages/moxi/tools/cldr.py	parser.add_argument("tag", help="a cldr-json re
 moxi	packages/moxi/tools/cldr.py	parser.add_argument("--from", dest="from_dir", type=Path,	keep	type	type
 moxi	packages/moxi/tools/cldr.py	help="read the three JSON files and backward from this folder")	keep	help	help
 launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+launcher	packages/launcher/src/moxi_launcher/cli.py	add.add_argument("--notify", metavar="NAME", help="the comms name told of its failure, "	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/queue.py	ONE_PER = ("repo", "folder")	keep	folder	folder
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": [], "changed": False, "preset": None,	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": ["model"], "changed": False, "preset": None, "problems": [],	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale

@@ -31,7 +31,7 @@ SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
 
 #: Where each settable row is drawn: group, then subgroup, then the rows in it.
 ASSIGNED = {
-    ("model", None): {"harness", "model", "effort"},
+    ("model", None): {"harness", "model", "effort", "max_budget_usd"},
     ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
@@ -61,6 +61,7 @@ NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "han
                "slot", "name"}
 LABELS = {
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
+    "max_budget_usd": "Budget (USD)",
     "cwd": "Folder", "project": "Project", "scratch": "Scratch folder", "inbox": "Inbox folder",
     "identity": "Comms identity", "scope": "Comms scope", "director": "Directors",
     "takes_policy_directors": "Takes policy directors",

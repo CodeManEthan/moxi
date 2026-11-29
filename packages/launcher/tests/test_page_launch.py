@@ -574,6 +574,8 @@ def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
         return [str(work), str(work / "b")], {}
     if row.type == "path":
         return str(work), {}
+    if row.type == "float":
+        return 2.5, {}
     return f"x-{row.name}", {}
 
 

@@ -1,14 +1,22 @@
-// The page's addresses: what follows `/m/usage/` names the one piece that is open, a
-// limit row or a section, and inside Sessions one session and one of its subagents.
-// `parseAddress` reads a route into that piece and `addressRoute` writes it back, so
-// that every address the page writes is read back as the piece it was written for. The
-// range, the filters and the measure are not in the address: they are held for the
-// document's life (`filter-model.ts`). One address sets a filter instead of opening a
-// piece: `project/<key>`, which other pages link to, sets the Project filter to that key
-// and opens nothing. No DOM here.
+// The page's addresses: what follows `/m/usage/` names the tab that is open and, inside it,
+// the one piece that is open: a plan window's working on Overview, one session (and one of
+// its subagents) in its own tab, two sessions side by side. `parseAddress` reads a route
+// into that and `addressRoute` writes it back, so that every address the page writes is
+// read back as what it was written for. The range, the filters, the measure, the open
+// session tabs and each tab's own state are not in the address: they are held for the
+// document's life. One address sets a filter as it opens Sessions: `project/<key>`, which
+// other pages link to. Main's older addresses still open what they named: `models` opens
+// Prices with its Models table in view, and `kinds` opens Overview with its Token kinds
+// line open. No DOM here.
 
 /** The sections that open under the filter line and take nothing after their name. */
-export type SectionName = "projects" | "folders" | "models" | "kinds" | "prices";
+export type SectionName = "windows" | "projects" | "folders" | "models" | "kinds" | "prices";
+
+/** One session by its harness and id. */
+export interface SessionKey {
+  harness: string;
+  session: string;
+}
 
 /** What is open. */
 export type Address =
@@ -26,12 +34,14 @@ export type Address =
   /** The page with the Project filter set to `key`, the range as it stands, nothing
    * opened. */
   | { piece: "project"; key: string }
+  /** Two sessions side by side. */
+  | { piece: "compare"; a: SessionKey; b: SessionKey }
   | { piece: SectionName };
 
 export const NOTHING_OPEN: Address = { piece: "none" };
 export const SESSIONS: Address = { piece: "sessions", harness: null, session: null, agent: null };
 
-const SECTIONS: readonly SectionName[] = ["projects", "folders", "models", "kinds", "prices"];
+const SECTIONS: readonly SectionName[] = ["windows", "projects", "folders", "models", "kinds", "prices"];
 const UNKNOWN: Address = { piece: "unknown" };
 /** A route that names nothing the page has. */
 export const UNKNOWN_ADDRESS: Address = UNKNOWN;
@@ -57,8 +67,9 @@ function segments(path: string): string[] | null {
  * - `limit/<harness>/<limit_id>/<minutes>`: that window's row; the minutes are a whole
  *   number of one or more, written without a leading zero.
  * - `sessions`, `sessions/<harness>/<id>`, `sessions/<harness>/<id>/<agent>`.
- * - `projects`, `folders`, `models`, `kinds`, `prices`.
- * - `project/<key>`: the Project filter set to that key, nothing opened.
+ * - `windows`, `projects`, `folders`, `models`, `kinds`, `prices`.
+ * - `project/<key>`: Sessions with the Project filter set to that key.
+ * - `compare/<harness>/<id>/<harness>/<id>`: two sessions side by side.
  *
  * Every other route is unknown, among them the views the page had before its sections:
  * `daily`, `terms` and `session/<id>`.
@@ -81,6 +92,10 @@ export function parseAddress(route: string): Address {
     return { piece: "sessions", harness: rest[0], session: rest[1], agent: rest[2] ?? null };
   }
   if (head === "project") return rest.length === 1 ? { piece: "project", key: rest[0] } : UNKNOWN;
+  if (head === "compare") {
+    if (rest.length !== 4) return UNKNOWN;
+    return { piece: "compare", a: { harness: rest[0], session: rest[1] }, b: { harness: rest[2], session: rest[3] } };
+  }
   if (rest.length === 0 && (SECTIONS as readonly string[]).includes(head)) return { piece: head as SectionName };
   return UNKNOWN;
 }
@@ -102,6 +117,9 @@ export function addressRoute(address: Address): string {
     }
     case "project":
       return `project/${encodeURIComponent(address.key)}`;
+    case "compare":
+      return ["compare", address.a.harness, address.a.session, address.b.harness, address.b.session]
+        .map(encodeURIComponent).join("/");
     default:
       return address.piece;
   }
@@ -139,30 +157,66 @@ export function limitAddress(harness: string, limit: string, minutes: number): A
   return { piece: "limit", harness, limit, minutes };
 }
 
-/** The view of the page an address stands in, as far as history goes: the page itself
- * (nothing open, a project's filter, a limit row, Models, Kinds, or an address it does not
- * have), Sessions,
- * one session, a session's subagents, Projects (or Folders), or Prices. Opening a limit
- * row or a subagent of the one open moves to no other view. */
-export function historyView(address: Address): string {
+/** The page's five fixed tabs, in their order. */
+export const FIXED_TABS = ["overview", "windows", "sessions", "projects", "prices"] as const;
+export type FixedTab = typeof FIXED_TABS[number];
+
+/** The tab an address shows: one of the five fixed tabs (Projects stands for Folders
+ * too), `session:<harness>/<id>` for one session's own tab, or `compare` for two side by
+ * side. Overview shows the page itself, a plan window's working, main's `kinds` and an
+ * address the page does not have; Prices shows main's `models`; Sessions shows a
+ * project's address. */
+export function tabOf(address: Address): string {
   switch (address.piece) {
     case "none":
     case "unknown":
     case "limit":
-    case "project":
-    case "models":
     case "kinds":
-      return "";
+      return "overview";
+    case "windows":
+      return "windows";
+    case "project":
+      return "sessions";
     case "sessions":
-      if (address.harness === null || address.session === null) return "sessions";
-      return ["sessions", address.harness, address.session, ...(address.agent === null ? [] : ["agents"])]
-        .map(encodeURIComponent).join("/");
+      return address.harness === null || address.session === null ? "sessions"
+        : sessionTabKey({ harness: address.harness, session: address.session });
     case "projects":
     case "folders":
       return "projects";
-    default:
-      return address.piece;
+    case "models":
+    case "prices":
+      return "prices";
+    case "compare":
+      return "compare";
   }
+}
+
+/** A session tab's key, as the tab strip and `tabOf` name it. */
+export function sessionTabKey(key: SessionKey): string {
+  return `session:${key.harness}/${key.session}`;
+}
+
+/** The address a fixed tab opens. */
+export function tabAddress(tab: FixedTab, folders: boolean): Address {
+  switch (tab) {
+    case "overview":
+      return NOTHING_OPEN;
+    case "sessions":
+      return SESSIONS;
+    case "projects":
+      return { piece: folders ? "folders" : "projects" };
+    default:
+      return { piece: tab };
+  }
+}
+
+/** The view of the page an address stands in, as far as history goes: its tab, and in a
+ * session's tab whether a subagent is open. Opening a plan window's working, the Token
+ * kinds line or the Models table moves to no other view, nor does opening a subagent of
+ * the one open. */
+export function historyView(address: Address): string {
+  const tab = tabOf(address);
+  return address.piece === "sessions" && address.agent !== null ? `${tab}/agents` : tab;
 }
 
 /** Whether moving from one address to another adds a history entry: only when it moves
@@ -177,4 +231,28 @@ export function addressWrite(address: Address, pathname: string): string | null 
   if (!/^\/m\/usage(\/|$)/.test(pathname)) return null;
   const path = addressPath(address);
   return path === pathname ? null : path;
+}
+
+// --- the open session tabs ---------------------------------------------------------------
+
+const same = (a: SessionKey, b: SessionKey): boolean => a.harness === b.harness && a.session === b.session;
+
+/** The open session tabs with `key` among them: added at the end when it is not open. */
+export function withTab(tabs: readonly SessionKey[], key: SessionKey): SessionKey[] {
+  return tabs.some((tab) => same(tab, key)) ? [...tabs] : [...tabs, { harness: key.harness, session: key.session }];
+}
+
+/** The open session tabs without `key`, and the tab that takes its place: the one after
+ * it, else the new last one, else none. */
+export function withoutTab(tabs: readonly SessionKey[], key: SessionKey): { tabs: SessionKey[]; next: SessionKey | null } {
+  const at = tabs.findIndex((tab) => same(tab, key));
+  if (at < 0) return { tabs: [...tabs], next: null };
+  const rest = tabs.filter((_, i) => i !== at);
+  return { tabs: rest, next: rest[Math.min(at, rest.length - 1)] ?? null };
+}
+
+/** A session tab's key read back into its session; null for any other key. */
+export function sessionOfTab(key: string): SessionKey | null {
+  const found = /^session:([^/]+)\/(.+)$/.exec(key);
+  return found === null ? null : { harness: found[1], session: found[2] };
 }
