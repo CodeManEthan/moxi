@@ -1334,6 +1334,15 @@ the job of the target's full run its failures are compared with
 (`stands_for = { scoped = "linux" }`; a job it leaves out is compared with the job of
 its own name). A build's check and the target's full run are read by the
 workflows not so marked, and at least one must not be. `local` is required: the command, or `"none"` written out where CI does all of it.
+`reach`, left out by default, is the command that names the packages a change reaches,
+so a green batch can land on a target that moved without a new CI run (see The merge
+queue). It is `{ command, timeout_s }`, shaped as `local` is: `command` is one string,
+split with no shell, and `{base}` in it is filled with an ancestor of the commit the
+command runs at; `timeout_s` bounds the run and defaults to 300 seconds. The command
+prints one JSON object whose `packages` is a list of strings. That list holds every
+unit whose own checks the change could alter, dependents included, and a change to a
+file every unit's checks read names every unit. A path no unit's checks read may name
+no unit. With no `reach`, a moved target ends the batch and it is built again.
 `remote`, when set, is where `check` pushes the tip before it reads, as a plain push to
 the build's own branch name; where `git ls-remote` shows the branch already at the tip
 at every push URL of the remote (`git remote get-url --push --all`), it pushes nothing,
@@ -1432,9 +1441,12 @@ and nothing in this version reads them. The `[sweep]` table is this machine's an
 (false: every sweep of leftover folders is a dry run), `at_start` (false) and
 `grace_hours` (2, at least 1). A project's `shared_paths` lists globs of paths every build of its repo shares,
 beside the common lockfiles: a change to one on the target owes a build a re-check.
+A carry reads the same globs, and also the path of every workflow the project's `ci`
+names, which counts as shared for the carry without being listed in `shared_paths`.
+`drift_ignore` does not apply to a carry, so a lockfile on that list still blocks one.
 A project's `drift_ignore` lists globs of paths the drift rule leaves out, such as a
 ledger every build appends to: `drift_ignore = ["docs/ledger.tsv"]`. A path on the
-list wins over the lockfiles and `shared_paths`. Each entry is relative to the repo's
+list wins over the lockfiles and `shared_paths` for the drift gate. Each entry is relative to the repo's
 root, written with `/`; one that is empty, holds a backslash, starts with `/` or `./`,
 or would match every path is refused.
 

@@ -2,6 +2,14 @@
 
 ## 0.1.6 (unreleased)
 
+- A project's `ci` takes `reach`, a table `{ command, timeout_s }`. The command is
+  one string, split with no shell, and names the packages a change reaches: every
+  unit whose own checks the change could alter, dependents included. It prints one
+  JSON object with `packages`, a list of strings. `{base}` in the command is an
+  ancestor of the commit the command runs at. `timeout_s` defaults to 300 seconds
+  and must be a number above 0. With no `reach`, a moved target ends a batch as
+  before. A carry also reads `shared_paths` and the path of every workflow `ci`
+  names, and does not read `drift_ignore`.
 - The lander no longer pushes the target's head for a full run after every landing. It
   pushes a head to the target's `ci` ref only when a red candidate, still red after its
   rerun, needs the target's own failures at its base, or when main is known red and the
