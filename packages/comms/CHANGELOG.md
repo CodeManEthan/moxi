@@ -5,6 +5,77 @@
 - `Keep warm` is gone from the agent rows: a waiting session nothing keeps warm is a
   plain warning with `Message` alone, and keep-warm is set at launch. The page no longer
   posts to launcher's `/api/keep-warm`.
+- With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
+  section: one line naming comms' name in the Claude apps, how many messages wait for
+  it, how old the oldest is and who sent them, with no message text or id. It reads the
+  mail the connector's binding already holds and marks nothing read. The line goes
+  through secrets' chat redaction: a new `secrets` extra brings secrets with its
+  personal-data set, and the `connector` extra brings that extra and python-stdnum, so
+  `moxi install comms --with connector` alone gives the section. While the redaction can't run the
+  section is off and `moxi connector status` says why. A connector that offers only its interface 1 gets comms'
+  tools as before, with no section.
+- Session spans: the daemon keeps which session id each binding served and when, from
+  the bind (or the moment the bound session id changed, as on a `/clear`) to the release
+  or the next change, in a new table `spans` apart from the binding history. They are
+  kept 90 days after they end, at most 10,000, whatever `retain_days` says. comms.db
+  moves to schema step 6 at its next write; a comms older than this one can't open it
+  afterwards, so a downgrade needs the store's backup.
+- The page serves `/api/name-of?session=`, the names comms bound to a session id, one per
+  span, newest first, and `/api/senders?name=&since=&until=`, who mailed an address over a
+  span with a count and newest time each, and how many messages it wrote then. Neither
+  carries a mark, and neither is the gateway's.
+- A `send` block any page can place with `to` (and `session`): the page's send box for
+  one address, desk only. The Comms page now draws its box with the same block.
+- `moxi comms status [--session ID] [--json]` shows one session's mail: the name it
+  holds and its state, how many messages are queued for the name and the oldest one's
+  time, each reply it owes and why, and the last refusal its adapter was given. With no
+  `--session` it is this process's own session; `--session ID` finds the session whose
+  claim file records that launch or harness session id. A gone adapter or a stopped
+  daemon reads unknown where it matters, and the verb still exits 0; it exits 3 when no
+  adapter is known for the session, an empty `--session` included. Only an adapter with
+  no `mail` method reads as older than this comms; one whose `mail` answer fails says so,
+  and one gone after `state` reads gone. `--json` carries `mail_known` and
+  `adapter_note`, so an unknown reads apart from an empty value. `claimhold.call` raises
+  `MethodUnknown`, a `ClaimUnreachable`, for a method the socket doesn't have.
+- A session's claim socket answers a new op, `mail`, to any local caller: the replies
+  the session owes (each message id, its author, when it was delivered and why it owes:
+  the operator's, a director's or a peer's ask) and the last refusal the daemon gave its
+  adapter, with its time. It carries ids, names and times, never a message body or the
+  token. Every adapter, the Claude shim, `moxi-comms-codex` and `moxi-comms-opencode`,
+  keeps its last refusal in its claim holder, and each answers its owed replies from its
+  ledger; a module's own binding keeps no ledger and answers `owed` null.
+- A digest whose turn had started when its Claude session's turns endpoint went away (a
+  plugin reload, a crash) is no longer settled `unhandled` at the loss, so it is not
+  handed to the session a second time. It stays open, a steered one too, and the new
+  endpoint's end of that turn settles it. When the first look after the loss finds no
+  turn open, or another one, it is settled `unhandled` there and goes again. A digest
+  handed in but not yet started is still settled `unhandled` at the loss.
+- The adapter's look after such a loss that finds the session idle sends a new activity
+  notification, `relook`: a release point for unflagged mail only, since a reload is not
+  a turn. The first look still sends `look`. A daemon older than `relook` drops it.
+- A warm send is pushed to its session at once even when a digest of that name was left
+  unhandled: it no longer waits behind the returned rows, which go at the next release
+  point. A newer message can now reach a session before an older one.
+- A new delivery, `unchecked`, for a recipient whose cache comms has no clock to read
+  (the cache module missing or not loading, an agent kind or harness with no clock, a
+  model with no lifetime row). Its mail goes at once as `live` mail does, and the send
+  says why its cache went unread, since it may wake a cold session. Before, these read
+  `live`. It is a new value of `sending.DELIVERIES` and of the `send`, `reply` and
+  connector tools' `delivery` enum, so a client that checks the enum strictly needs it.
+  The connector's `send_and_wait` waits on it as on `live`; `moxi comms help unchecked`
+  explains it. With `[cache] required = true` a send whose read finds the cache module
+  missing is refused `cache-unread` (exit 75) instead.
+- The `send` and `reply` tools' results, and the connector's, give each recipient a
+  `reason`: the text the verb prints for it, null where it prints none.
+- A `--held` send to a cold recipient prints its `held:` line too, and the recipient's
+  reason carries it after the `--held` NOTE.
+- A new extension group, `moxi.comms.hold_lines`: for each cold recipient comms calls
+  every entry as `hold_line(by, recipient, session, *, env)` (the sender's name, the cold
+  name, its session id) and prints any text answered under the `held:` line, in the
+  recipient's reason too. An entry that raises or answers anything but text or None is
+  logged and adds nothing. With launcher installed, a sender that directs the cold
+  session's launch reads how to relaunch it.
+- The `history` and `remove` tool descriptions are a little shorter.
 - With launcher, a warm `Cache` line on an opened agent ends in the session's next
   keep-alive where launcher gives one (`next_keep_alive_at`): `kept warm while 1 agent
   works, next keep-alive 19:49`, or `next keep-alive due` once that time has come. A null

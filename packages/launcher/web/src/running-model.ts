@@ -50,6 +50,8 @@ export interface RunningEntry {
   session_id: string | null;
   name: string;
   identity: string | null;
+  /** The seat preset the launch was made from; null for none. */
+  seat: string | null;
   where: Where;
   started_at: string;
   cache: Cache | null;
@@ -137,6 +139,7 @@ function parseEntry(value: unknown): RunningEntry | null {
     session_id: text(value.session_id),
     name: value.name,
     identity: text(value.identity),
+    seat: text(value.seat),
     where: { target: text(where.target) ?? "", slot: text(where.slot), project_key: text(where.project_key),
              folder: text(where.folder) ?? "" },
     started_at: text(value.started_at) ?? "",

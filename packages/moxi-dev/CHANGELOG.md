@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root
+  `.gitattributes`), so two branches that each append rows merge without a conflict.
+  `moxi-dev rename` and the check's renames step read the rows in whatever order the
+  merge leaves them, and a row that stands twice is read once, at its first line: a
+  `use` row read twice could rename its line twice.
+- The renames step looks for a row's leftovers only where a use could reach what it
+  renamed: its own package and the files that import its module, directly, by a dotted
+  import or through a package `__init__` that re-exports from it. In reach, a keyword is
+  a leftover only on a call by the row's function name, a builtin call the file never
+  binds is the builtin, and a row whose scope is gone reports nothing.
 - `moxi-dev check`, with or without `--base`, runs only the packages the change
   touches. A path under `packages/<p>/` touches `p` (one under `packages/moxi-dev/`
   touches `moxi-dev` alone), and a root path the packages whose tests read it: the root
@@ -37,7 +47,7 @@
   the run it names, so a run started in an agent's session answers as one in CI. A child
   whose environment a test builds from nothing lacks it and answers as outside a test.
 - `moxi-dev check` (any form but `--only`) runs its steps in a memory-capped
-  `systemd-run --user --scope` of its own: MemoryHigh 2496 MiB plus 512 MiB per worker,
+  `systemd-run --user --scope` of its own: MemoryHigh 4928 MiB plus 384 MiB per worker,
   MemoryMax 1536 MiB above it, no swap (`MOXI_TEST_MEMORY_HIGH_MIB` and
   `MOXI_TEST_MEMORY_MAX_MIB` replace them; `none` runs uncapped). A check that holds its
   unreclaimable memory at 95 % of MemoryHigh for 5 s at MemoryHigh is ended with exit 1
@@ -53,6 +63,11 @@
   line when it changed a memory choice; after the command, and once its unit is gone
   where it made one, the cap sweeps what test runs left, on every system.
 - `python -m moxi_dev` runs the `moxi-dev` command.
+- The test kit gains `time_settings(zone, clock)`, `far_zone()`, `far_clock()` and
+  `assert_no_raw_times(text, clock)`, for a test that checks a shown time under settings
+  opposite the machine's. moxi-dev requires `moxi>=0.1.12`.
+- The contract check counts the core's `catalogue` among the core modules another module
+  may import, so a module can read the catalogue's names (`catalogue.load()`).
 - `moxi-dev check` bounds each package's test run at 900 s of wall clock, or the
   seconds `MOXI_TEST_SUITE_BOUND_S` gives. A run past it is ended with every process
   under it (the process group on Linux and macOS, a job on Windows), and the check

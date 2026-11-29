@@ -2,10 +2,12 @@
 
 * `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`: search past
-  sessions. A `Result` holds `hits` (each a `Hit`), `rows` (how many rows were
-  searched), `filling` (a `Filling` while the first full read hasn't finished, else
-  None), `rebuilding` (the start time of a running rebuild, else None) and `unread` (the
-  archive folders no walk has listed whole yet, whose sessions are not in the results).
+  sessions. A `Result` holds `hits` (each a `Hit`; the hits holding every word come
+  first), `rows` (how many rows were searched), `filling` (a `Filling` while the first
+  full read hasn't finished, else None), `rebuilding` (the start time of a running
+  rebuild, else None), `unread` (the archive folders no walk has listed whole yet, whose
+  sessions are not in the results) and `widened` (whether hits holding only some of the
+  words were added to fill the list; each such hit's `every_word` is False).
 * `status() -> Status`: the index, its reads, a running rebuild, the session table, and
   each folder of each harness as the last run found it.
 * `IndexMissing` and `IndexUnreadable`: what `search` raises when there is no index to

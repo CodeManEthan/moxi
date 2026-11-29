@@ -53,10 +53,22 @@ reason.
 
 The words are cut into tokens the way the index cuts text: letters, digits and marks make
 a token, and spaces, punctuation and symbols only separate tokens. Each token is searched
-as written and stemmed (Porter's English rules: `running` finds `runs`), and a hit needs
-any one of them, not all. Hits are ranked by BM25; a tie goes to the newer row. Phrase,
-prefix and NEAR queries are not offered, and no character you type can break a search. A
-query keeps at most 64 tokens of at most 100 characters each.
+as written and stemmed (Porter's English rules: `running` finds `runs`). Phrase, prefix
+and NEAR queries are not offered, and no character you type can break a search. A query
+keeps at most 64 tokens of at most 100 characters each.
+
+Search looks first for rows that hold every word. When fewer than the limit do, it fills
+the list up to the limit with rows that hold any of the words, leaving out the ones
+already shown. The rows with every word come first. Each group is ranked by BM25, and a
+tie goes to the newer row. Where the rows with only some of the words begin, search prints
+one line, N being the limit:
+
+```text
+fewer than N hits had every word; the rest have any word
+```
+
+When no row holds every word, the list is just the rows with any word, and there is no
+line. A search for one word is a single search.
 
 - `--project P`: only sessions whose project label is P (below).
 - `--since TIME`: only rows at or after TIME: an age (`30m`, `12h`, `7d`, `2w`), ISO 8601
@@ -113,8 +125,10 @@ a rebuild doesn't repair it.
 `--json` prints one object: `tokens`, `rows`, `hits` (each with `harness`, `session_id`,
 `agent_id`, `time` in epoch seconds, `at` in UTC ISO 8601, `project`, `kind`, `writer`
 (the row's writer, `person`, `model`, `hook` and so on, or null for a result's end),
-`tier` (`1`, `2` or `"subagent"`), `failed`, `snippet`, `score` and `read_command`, the command that
-opens its session), `filling` (`{"sources_read", "listed"}` or null), `rebuild_started_at`
+`tier` (`1`, `2` or `"subagent"`), `failed`, `snippet`, `score`, `every_word` (whether the
+row holds every word; false on a row added to fill the list) and `read_command`, the
+command that opens its session), `widened` (true when rows with only some of the words
+were added), `filling` (`{"sources_read", "listed"}` or null), `rebuild_started_at`
 (the rebuild's start in epoch seconds, or null), `top_read_command` (the first hit's
 `read_command`) and `notes` (the incomplete-answer lines). With no
 index it prints `{"error": "missing" | "unreadable", "message": ...}` and exits 1.
@@ -737,6 +751,17 @@ next recall probes again. What no flag turns off: an organization's managed sett
 their policy hooks and mods, and the mods Claude Code builds in, which can let through a
 read the session would deny, still only a read.
 
+**When the launcher refuses.** Before a call starts a chat recall, it asks the launcher
+about the launch. A `claude` the launcher's PATH lookup can't find is `skipped:
+no-harness` (a connector run as a service may have a shorter PATH than your terminal);
+any other refusal, such as a launcher row it won't take or turns' additions failing, is
+`skipped: refused`, with the launcher's words in `notes`. The recall's child asks again
+about the very launch its first round runs, its own brief and notes folders included,
+before the probe. A refusal that depends on the brief, such as a brief past the launch
+log's 64 KiB cap, ends that recall `lost` with reason `denied` and the launcher's words,
+which `moxi memory subconscious list --session chat-<conversation>` prints. A refusal of
+the fence probe's own launch ends it the same way.
+
 **What it can't do** that the terminal recall can. It has no shell, so it can't search
 past sessions again with other words or read around a hit (`moxi memory search`, `moxi
 sessions read`): past sessions reach it only through the first search, at most
@@ -861,7 +886,7 @@ Two sessions share an identity only when comms' qualified names are the same, so
 | `sessions` | the session table's sessions, with an identity, settled, and by launch kind; or that no session has started or been read yet | `warn` when the table can't be opened or read |
 | `links` | whether comms, the launcher and notes load, and what memory does without each | `warn` when one is installed but fails to load |
 | `retention` | each harness's retention, from sessions | `warn` where sessions warns |
-| `subconscious` | how many live sessions have the subconscious on, and that a recall fork's permission asks are refused; or that none has it on | `warn` for a live session launched with it on where no route can run now, with the reason (fix: `moxi memory subconscious list`); while memory's config is in error, for the recalls it stopped since the config last read cleanly for a recall, with the newest error (fix: `moxi config memory`); for a recall line left at the late wait's last limit, with its fork and age, until the first taker after the fork's round ends settles it; for a recall line whose child and taker are gone, with its age, until the next recall child or session end takes it; for a recall still `sending`, with its wait and comms' last refusal (for one comms will never take: `moxi memory subconscious discard RECALL_ID`); for a slot fork memory did not exit that the launcher still runs (its exit held past the exit's wait or answered with anything but `exited`, or its owner gone before it asked for the exit), with its session, its slot where the launcher can say, how its exit came out and its age, which memory leaves running (`moxi launcher exit-session SESSION_ID` ends it once it is quiet); for recalls in the last day whose child could not start (reason `spawn`), with the newest error; for a recall on any route `starting` or `hurried` 30 seconds on with no fork and no log line naming its child (the child gone before it wrote its line, or with no identity of its own to write); and for one on the subagent route whose holder still runs past its wait for the fork's id, with its state and age. Last, the chat recall: off, or on with the fence's outcome for the `claude` the launcher would start (passed, or not probed yet); `warn` while it is on and none can start, with the reason (`no-launcher`, `no-harness`, or `fence` with the failed part, which stands until `claude` changes) |
+| `subconscious` | how many live sessions have the subconscious on, and that a recall fork's permission asks are refused; or that none has it on | `warn` for a live session launched with it on where no route can run now, with the reason (fix: `moxi memory subconscious list`); while memory's config is in error, for the recalls it stopped since the config last read cleanly for a recall, with the newest error (fix: `moxi config memory`); for a recall line left at the late wait's last limit, with its fork and age, until the first taker after the fork's round ends settles it; for a recall line whose child and taker are gone, with its age, until the next recall child or session end takes it; for a recall still `sending`, with its wait and comms' last refusal (for one comms will never take: `moxi memory subconscious discard RECALL_ID`); for a slot fork memory did not exit that the launcher still runs (its exit held past the exit's wait or answered with anything but `exited`, or its owner gone before it asked for the exit), with its session, its slot where the launcher can say, how its exit came out and its age, which memory leaves running (`moxi launcher exit-session SESSION_ID` ends it once it is quiet); for recalls in the last day whose child could not start (reason `spawn`), with the newest error; for a recall on any route `starting` or `hurried` 30 seconds on with no fork and no log line naming its child (the child gone before it wrote its line, or with no identity of its own to write); and for one on the subagent route whose holder still runs past its wait for the fork's id, with its state and age. Last, the chat recall: off, or on with the fence's outcome for the `claude` the launcher would start (passed, or not probed yet); `warn` while it is on and none can start, with the reason (`no-launcher`, `no-harness` when the launcher can't find `claude` on its PATH, `refused` with the launcher's refusal, or `fence` with the failed part, which stands until `claude` changes) |
 
 A `config` row fails when memory's config can't be read, and a `record ingest` row shows a
 failed ingest child.
@@ -917,11 +942,12 @@ or one of its chat sets can't run (python-stdnum removed, say), the tool refuses
 `forks` (each off by default, as the flags of `moxi memory search`), and `limit` (1 to 20, default 8).
 Each hit gives `session` (the main session's id, which `read_session` opens), `agent`
 (the subagent's id, or null), `harness`, `at` in UTC, `project`, `kind` (`user`,
-`assistant`, `tool` or `result`), `writer`, `failed` and `snippet`. Beside the hits,
+`assistant`, `tool` or `result`), `writer`, `failed`, `snippet` and `every_word` (whether
+it holds every word). Beside the hits,
 `rows` counts the rows the search looked through after its filters, whatever the words;
 `notes` holds memory's lines for an incomplete answer (the index still filling, a rebuild
-running, archive folders not read whole); and `cut` says the search stopped at its time
-limit.
+running, archive folders not read whole); `cut` says the search stopped at its time
+limit; and `widened` says any-word hits were added to fill the list.
 
 **Rows record their writer.** Each row memory stores names who wrote it, from sessions'
 `writer`: `person` (typed at the prompt), `model` (the model's own turn or tool call),
@@ -965,15 +991,19 @@ writer.
 
 **How it picks and ranks.** The tool doesn't take `moxi memory search`'s ranking, which
 is computed over the stored text and so over what the chat redaction hides. It reads the
-newest 500 rows holding every word and the newest 500 holding any word, newest first,
-and puts each through the chat redaction. A row from the first group stays only when
-every word still matches its redacted text, a row from the second when at least one
-does, and a row in both counts once. The rows that stay are ranked together by BM25 over
-their redacted text, a tie going to the newer, and the first `limit` are the hits. So a
-word that sits only inside a redacted value neither makes a hit nor moves one, and which
-hits come back, their order and the counts are the same whether a guessed value is in a
-hidden span or in no row. What it costs: an older row holding only some of the words,
-past the newest 500 that do, isn't found; `moxi memory search` at the machine finds it.
+newest 500 rows holding every word, newest first, and puts each through the chat
+redaction. A row stays only when every word still matches its redacted text. The rows
+that stay are ranked by BM25 over their redacted text, a tie going to the newer. When
+fewer than `limit` stay, the tool does the same with the newest 500 rows holding any
+word, ranks that window on its own, and fills the list without repeating a row. The
+every-word hits come first. Where the any-word hits begin, the text answer says `fewer
+than N hits had every word; the rest have any word`, with `N` as the limit. With no
+every-word hit, the list is the any-word one and the line is absent. A one-word query
+uses one window. So a word that sits only inside a redacted value neither makes a hit
+nor moves one, and which hits come back, their order and the counts are the same whether
+a guessed value is in a hidden span or in no row. What it costs: an older row holding
+only some of the words, past the newest 500 that do, isn't found; `moxi memory search`
+at the machine finds it.
 
 **Snippets.** Each row's text goes through three steps, in order. memory stored long
 texts cut, redacted only with its own `redact.sets`, so the text within 64 characters of
@@ -1039,7 +1069,7 @@ and `text`. A piece is `stale` when a later call of the conversation carried wor
 before the call that hands it: it answers something said before the user's last words,
 and the text part says "earlier:" before it. Beside the pieces: `started` (the new
 recall's id, or null), `skipped` (why none started: `no-words`, `no-keyword`, `off`,
-`busy`, `no-launcher`, `no-harness` or `fence`), `running` (the conversation's recalls
+`busy`, `no-launcher`, `no-harness`, `refused` or `fence`), `running` (the conversation's recalls
 still running) and `notes`. A recall the call starts has no piece in that answer; its
 pieces come at later calls.
 

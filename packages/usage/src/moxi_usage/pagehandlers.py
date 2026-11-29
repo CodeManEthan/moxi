@@ -5,7 +5,7 @@ and thin over `moxi_usage.api`: it calls `limits()` or `report()`, takes `as_dic
 cuts the answer to its route's declared shape. It runs no SQL of its own; a session's
 context comes from `moxi_usage.reports.session_contexts`, one read per session sent, and
 one opened window from `moxi_usage.limits.window`, which writes nothing. The restart
-point is `threshold()`'s first mark for a model's main sessions.
+point is worked out live from one reader's calls as the index holds them.
 
 **Names.** An answer that names sessions asks the sessions module what names them, once,
 for the sessions it sends: `session_facts` of sessions' interface 5, over the roots this
@@ -917,22 +917,43 @@ def window(call: Any) -> dict[str, Any]:
 # --- the restart point -----------------------------------------------------------------------
 
 def restart_point(call: Any) -> dict[str, Any]:
-    """`GET /api/restart-point?model=`: the context size, in tokens, past which carrying
-    on with a main session of `model` costs more than restarting it: the first mark of
-    the measure `moxi usage restart-point --measure` writes. `tokens` is null with the
-    `reason` when it cannot be worked out: there is no measure, the measure has no row
-    for the model, or the model table lacks a price it needs. `borrowed_from` names the
-    model whose measured row the mark was worked out from when the model borrows one,
-    else null. It reads the measure's file and the model table and writes nothing."""
-    asked = call.query["model"]
+    """`GET /api/restart-point?harness=&session=[&agent=]`: one reader's restart point,
+    worked out live (`moxi_usage.thresholds.point`) from its own calls as the index holds
+    them (`reports.reader_calls`): the session's main reader, or its agent `agent` (an
+    agent id the session answer gives; `main` or none is the main reader). `model` is
+    the reader's newest named model as it is priced, null when none is known; `marks`
+    lists the 1x, 1.5x and 2x marks, each `{mark, tokens, reason}` with exactly one of
+    `tokens` and `reason` null;
+    `reason` says why there is no restart point (no index, no such reader, or the
+    calls or the model table give none), else null. It reads the index and the model
+    table and writes nothing."""
+    from . import thresholds
+
+    harness, session_id = call.query["harness"], call.query["session"]
+    agent = call.query.get("agent") or "main"
     try:
-        found = api.threshold(asked, "1x", "main")
+        calls = reports.reader_calls(harness, session_id, agent=agent)
+        found = None if calls is None else thresholds.point(thresholds.fold(calls))
     except _OWN_WORDS as exc:
         raise lb.Refused(str(exc)) from None
-    tokens = _int(found.tokens)
-    reason = None if tokens is not None else _str(found.reason) or "no restart point"
-    return {"model": found.model or asked, "tokens": tokens,
-            "borrowed_from": _str(found.borrowed_from), "reason": reason}
+    if found is None:
+        reason: str | None = NO_READER
+        model, marks = None, {}
+    else:
+        reason, model, marks = found.reason, found.model, found.marks
+    out = []
+    for name in thresholds.MARKS:
+        each = marks.get(name)
+        tokens = None if each is None else _int(each.tokens)
+        why = (None if tokens is not None
+               else _str(getattr(each, "reason", None)) or reason or "no restart point")
+        out.append({"mark": name, "tokens": tokens, "reason": why})
+    return {"harness": harness, "session": session_id, "model": _str(model),
+            "marks": out, "reason": _str(reason)}
+
+
+#: Why `/api/restart-point` has no point for a reader the index does not hold.
+NO_READER = "the index holds no requests of this session"
 
 
 # --- the pass, the topics and the poller ---------------------------------------------------

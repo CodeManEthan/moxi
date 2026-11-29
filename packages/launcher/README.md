@@ -70,7 +70,13 @@ the slots module (Linux and WSL2; macOS untested). `--slot` names the slot; a la
 any other target that names one is refused, exit 2. A named slot whose tmux session is
 gone (`missing`) is made again first; one held by another holder, a park's reservation
 among them, is refused `held`. A slot launch that names no slot takes the lowest slot
-with no session running and no hold, making a missing one again, else a new slot.
+with no session running and no hold, making a missing one again, else a new slot. A launch
+that made a new slot says so on its line ("made slot N: no slot was free"), a launch that
+then fails included, records a
+`slot-made` event with the number, and carries `slot_made: true` in `resume --json` and
+`fork --json` and in the page's answer for that launch (`/api/launches?request=`). Where
+slots' `max_slots` cap is reached, slots refuses the new slot and the launch ends
+`failed`, `no-free-slot`, exit 3, with slots' words naming the setting.
 
 **How a slot launch starts.** Claude Code can open on a screen of its own before the
 session runs: the folder-trust screen, the development-channels screen, and in
@@ -123,9 +129,8 @@ sends the brief as its first turn, once. If turns cannot say whether it went in,
 launch log says the brief is unconfirmed; it is never sent twice.
 
 **The start posture.** The `posture` row tells the agent how its session begins. The
-launcher writes it as one line, `start posture: <value>`, in the identity block the
-session starts with (the few lines naming its session id, directory, project and comms
-name, which Claude Code gets with its system prompt), or, where a session gets no
+launcher writes it as one line, `start posture: <value>`, in the identity lines the
+session starts with (see "The identity block" below), or, where a session gets no
 identity block (a Codex launch without turns, or a headless one), as the second line of
 its opening prompt. Past one check on the brief, the launcher does nothing else with it:
 the word is for the agent, and your own instructions can say more about each. Unset, the
@@ -223,6 +228,32 @@ Every key is a catalog row of the preset's harness or one of the launcher's rows
 standing text is `instructions` or `instructions_file`, never both, and a preset names at
 most one place (`cwd`, `project`, `scratch`, or a seat's `home`).
 
+**The identity block.** A launched session gets a few lines that say who and where it is,
+then its seat's instructions, then the lines that are new at each launch:
+
+```text
+--- LAUNCH IDENTITY (stamped at launch) ---
+project cwd:   /home/you/work/site
+project key:   site
+identity:      planner@site
+handoff dir:   ...
+agent role:    reviewer
+keep warm:     on; ...
+
+<the seat's instructions>
+
+--- THIS LAUNCH (new at each launch) ---
+session id:    5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f
+start posture: go
+```
+
+A line shows only when it has a value. Claude Code gets all of it as an appended system
+prompt file (`<runs>/<request id>.prompt.md`). The session id and the start posture
+close the file because they change from one launch of a seat to the next: everything
+before them is the same each time, so Claude's prompt cache reuses it instead of writing
+it again. A Codex seat under turns gets the same lines in its start context, with the
+launch lines ahead of the instructions, since turns cuts a long answer from its end.
+
 **Policy directors.** comms' config names policy directors (`[policy] directors`) that
 direct every comms session on the box, on top of the directors its launch names. A seat
 or project preset opts its sessions out with `takes_policy_directors = false` (needs comms;
@@ -252,6 +283,53 @@ and keeps every other byte of the file, comments included: a new key goes straig
 the table's last own key, above any `[defaults.<x>]` sub-table. A change reaches launches
 made after it; a relaunch or resume keeps what its session launched with. `moxi launcher presets check` warns, at `defaults`, of
 what a launch with no preset and nothing typed meets from `[defaults]`.
+
+**Writing a seat or project preset.** `moxi launcher presets set seat|project NAME
+ROW=VALUE ... [--unset ROW ...]` writes the rows it is given to one preset, making it
+at the file's end when the file lacks it, and removes the rows `--unset` names, as `moxi
+config set` and `unset` do for `[defaults]`; `moxi launcher presets remove seat|project
+NAME` takes one out whole. Each value is read as its row's type (`true`, `5`, a list as
+one TOML list: `add_dir='["/a", "/b"]'`); an empty value is refused, since a row you
+want gone is unset. With `--json` each prints its outcome (`made`, `changed`,
+`unchanged` or `removed`), and `set` the rows set and unset, the values the preset now
+holds and its warnings.
+
+```console
+$ moxi launcher presets set seat planner model=opus effort=high --unset brief_file
+seat.planner: changed: set model, effort; unset brief_file
+$ moxi launcher presets remove project docs
+project.docs: removed
+```
+
+A preset holds only the rows set in it. A save writes the rows named and nothing from
+`[defaults]` or the shipped values, which stay in the layers under the preset; a value
+the same as those layers is written all the same, so it holds if `[defaults]` changes
+later. Every other key of the preset is kept as the file has it, an inline `brief` or
+`instructions` byte for byte. The new table is checked as `presets check` checks a preset
+before anything is written: an error refuses the save, naming its row, and the file is
+left as it was; warnings are printed with the saved preset. The write is one locked edit
+of `presets.toml` (its lock is `presets.toml.lock`) that keeps every other byte: a
+changed key keeps its place and trailing comment, a new key goes after the table's last
+key, an unset key goes with its line, and a removed table's comments under its last key
+stay above the next table's header. A preset written as dotted keys (`seat.NAME.model =
+...` at the top, or `NAME.model = ...` under `[seat]`) is edited as those keys, a new
+one written beside its first; renaming it, or unsetting its every row, is refused
+`dotted-preset`, since that can't be done in its place: write it as a `[seat.NAME]` table
+first.
+
+The page server writes a preset the same way: `POST /api/preset` takes the preset's
+`kind` and `name`, the rows set (`values`, spelled as a launch request spells them) and
+the rows taken out (`cleared`), and the table as the page read it from `/api/presets`
+(`was`, with `was_rows` naming every row it held). A table that differs in the file now
+is refused `preset-changed`, naming the rows that differ: reopen it to read it as it is
+now, and save again. A save with no `was` makes a new preset, refused `preset-exists`
+when the name is taken, starting from no rows or, with `start_from` (`seat.NAME` or
+`project.NAME`), from another preset's own rows, its inline text among them; `old_name`
+renames a preset in its place in the file, and the launch log keeps the old name on the
+launches made before. The answer is the preset as `/api/presets` spells it, its inline
+text never sent, with its warnings, or the refusal with every problem the check found.
+`POST /api/preset-remove` takes one out, with `was` as a save sends it. Both are desk
+only: the phone's gateway reaches neither.
 
 ## The launch log
 
@@ -479,16 +557,32 @@ of at most 64 KiB, not blank, written since that session began, and with notes i
 in that launch's `handoffs/` folder (`moxi launcher handoffs --key KEY` lists it). With
 neither, the call is refused (`handoff`), and with sessions installed it names `moxi
 sessions read SESSION_ID`, which shows how the session ended. A session that isn't
-quiet now is held (exit 75); a subagent at work is named with how long ago it last wrote
-and when it would read stale, and the words say that a message or ending its shells
-would wake the session, and whether keep-warm was on for it. A session whose turns
-endpoint started before turns could judge stale subagents, held only by subagents
-waiting, is refused (`old-endpoint`, exit 3) instead, since trying again won't help:
-wait for it to relaunch itself, or wake it with a message. A background shell never holds
-the call; the exit dialog stops it. The new session starts with the posture `relaunched`
-and the handoff as its first turn, as a self relaunch's does; the line after the header
-names the old session and whether it went cold or could not take a message, and, with
-sessions installed, the `moxi sessions read` command for it. The call follows the run for
+quiet now is held (exit 75): `held: <word>: <detail>; nothing was done. Next: <step>`,
+and `--json` carries the step as `next`. A subagent at work is named with how long ago it
+last wrote and when it would read stale, and the words say whether keep-warm was on for
+it; the step says not to message the session or end its shells, since either wakes it. A
+subagent turns judged stale holds nothing: the call goes past it with no flag, and the run
+records each one it went past as a `passed-stale` event (its id, description, last write
+and why), which `--status` lists with the run's other events; a self relaunch's job
+records the ones its wait went past the same way. A session held only by waiting subagents
+turns did not judge is refused instead (exit 3), since trying again won't help:
+`old-endpoint` when its turns endpoint started before turns could judge stale subagents,
+`unjudged` when the endpoint can judge but knows no transcript for the session. A list
+turns could not judge never gets the keep-warm line. A background shell never holds the
+call; the exit dialog stops it.
+
+Every refusal and every held call names a next step the caller can take, and none is to
+wake the session or ask anyone to. Where the caller can't fix it (an endpoint that can't
+judge, a session the launcher can't exit or didn't start, a platform with no slots, a
+read that keeps failing), the step is to send the words as printed, with the session or
+run id (and `moxi doctor`'s output where a read failed), to the launcher's owner: whoever
+runs the launcher on this machine. A caller that is not a director is told to ask one.
+`--status` adds the next step to a run that ended `held` or `not-exited`.
+
+The new session starts with the posture `relaunched` and the handoff as its first turn,
+as a self relaunch's does; the line after the header names the old session and whether
+it went cold or could not take a message, and, with sessions installed, the `moxi
+sessions read` command for it. The call follows the run for
 `relaunch.follow_s` and prints how it ended; past that it exits 75 and names the run.
 An agent making the call gives Bash a timeout of at least `relaunch.follow_s` plus 30 s,
 since Bash's own default is shorter. The job reads the session's cache again just before
@@ -505,6 +599,14 @@ as it was at the session's launch, and takes only the names provisioned as stand
 identities now (`moxi-comms-provision --standing NAME`); an unprovisioned name gets
 neither. A policy name is comms' own spelling, a bare one the global identity, never read
 in the launch's scope.
+
+A director learns it can make the call from its own send. When comms holds a message for
+a cold session, it asks the launcher (an entry point in comms' `moxi.comms.hold_lines`)
+whether the sender directs the live launch holding that session, by the same check as
+the call's, and if so prints one more line under the send's `held:` line: "To reach it
+now, relaunch it fresh from its handoff: moxi launcher relaunch <name>." A session no
+launch holds, a launch whose endpoint has ended, or a sender that directs nothing gets
+no line.
 
     moxi launcher relaunch --status RUN
     moxi launcher relaunch --stop RUN
@@ -536,9 +638,13 @@ with "Exit and stop tasks"; elsewhere the session is left at the dialog for a pe
 (`at-dialog`). A Codex session under turns' Codex host is exited by stopping its host:
 SIGTERM, then up to 15 seconds for the host to end (`not-exited` when it still runs); in
 a slot the pane ends with it. A Codex session without the host can't be exited
-(`no-exit`). Every exit tried writes a row to the exit log, `moxi launcher exits`:
-`exited`, `held` (with what held it), `at-dialog`,
-`not-exited` or `refused`.
+(`no-exit`). An exit held by subagents ends its line with the relaunch's next step for
+the same list, with the exit to run again (`--json`: `next`): for subagents still working,
+run the exit again once they finish; for a list read only in part, run it again in a
+moment and, if it repeats, send it to the launcher's owner; for a list turns couldn't
+judge, trying again won't help, so send it to the owner. Each step says once not to wake
+the session. Every exit tried writes a row to the exit log, `moxi launcher exits`:
+`exited`, `held` (with what held it), `at-dialog`, `not-exited` or `refused`.
 
 **Resume.** `moxi launcher sessions` lists past launches, newest first, each with whether
 it is live and whether it can be resumed, and why not: it is live (attach to its slot
@@ -871,6 +977,58 @@ on any system, and Codex's shell tool, which runs PowerShell on Windows, is read
 PowerShell. Each call let through this way is logged at info level, and nothing else
 says so.
 
+## Declaring a launch
+
+Before an agent launches another agent, it can run one step that says why:
+
+    moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
+
+`NAME` is the name the launch will take: its comms identity, `name` or `name@scope`, else
+its seat's name when it has no identity. `--owner` is who already owns the work: a live
+comms name, a seat, a name some launch has used, or `none`. `--kind` is `lead` (a session
+that leads lasting work) or `one-off` (a session for one task a subagent can't do).
+
+The step prints three facts of the name: its comms state, read the way the launch's own
+identity check reads it; whether a seat of that name is in `presets.toml`; and whether it
+is new, which means no launch has used it (`foo@a` is new even after `foo@b` launched).
+Then an owner line, which says to hand the work to the owner instead when the owner is
+running and is not NAME; the kind; your own rule lines (`declare.rules`, below) under
+`rules:`; and last the mark, `--declaration ID`. It records the answers in the launch log's
+`declarations` table, which `moxi launcher log --table declarations` lists. It gives no
+mark, and records nothing, for a name comms says is held, reserved or retired (exit 3), an
+owner that is none of the above (exit 3), or a comms daemon that can't be asked or gives
+no answer it can read (exit 75: try again). Without comms the name's comms state reads
+`absent`, and the owner is looked for among the seats and the launch log.
+
+A new name meets the setting `declare.new_name`. Under `note`, the default, it gets the
+mark and a `note:` line saying it has never launched. Under `approval` it gets the mark
+only with `--approved POINTER`, where the name was agreed, written `comms:<id>` or
+`<session>@<UTC time>` (`planner@2026-11-26T14:05Z`); without one it is refused with exit
+3. The step checks the pointer's shape and keeps it on the declaration. It doesn't open
+the message or session, so it can't tell whether anyone agreed: the pointer is a record
+for a reader, not a proof. A name some launch has used needs no pointer. A pointer of another shape is a bad
+argument (exit 2) whatever the setting.
+
+The launch carries the mark: `moxi launcher run --declaration ID`. The launch checks it
+before its row is written and refuses it, writing nothing, when no declaration has that
+id (`declaration-unknown`), when another launch used it (`declaration-used`), or when it
+is for another name than the launch takes (`declaration-other-name`). A good one is used
+in the same write as the launch's row, so one declaration makes one launch; a launch that
+fails used its declaration too, and its retry declares again. `relaunch`, `resume`,
+`fork`, `restore` and `unpark` start no new agent and take none.
+
+**The declare guard**, `launcher.declare`, is a turns guard that asks for the mark. Before
+an agent's shell call runs (Claude Code's `Bash` and `PowerShell` tools, Codex's `Bash`, in
+a main session or a subagent), it reads the call through turns' shell reader, as the wake
+guard does, and refuses a `moxi launcher run` (or `launcher run`, the shortcut) that has no
+`--declaration` with a value. The refusal names the step and the flag, so the agent can
+declare and run the launch again. `run --help` passes, and so does every other verb. Where
+comms isn't installed it lets every call through, since there a launch takes no name but a
+seat's. It judges only an agent's tool calls: a launch you type in a terminal, or make
+from the page, never meets it. It ships off; turn it on with
+`moxi config set launcher declare_guard.enabled true`, which takes effect from each
+session's next start, or name `launcher.declare` on turns' `guards.run`.
+
 ## The page
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher has a page
@@ -921,8 +1079,21 @@ the launcher makes: it opens on the place you last launched in (after a launch i
 `Scratch`, which is not kept as a place, on the place before it), and its menu takes a
 typed folder path, lists your recent places, offers `Scratch` and, with projects
 installed, every project. A launch names only the place the line shows. With any preset
-set up, `Preset` on the same line applies a seat or a project preset; a project picked
-there, or the one Home opens on, applies that project's own preset, and a preset that
+set up, two triggers on the same line apply one: `Project preset` beside the place lists
+the project presets, by project and then by name, case folded, those that name no project
+last; `Seat preset` at the line's right end lists the seats by name. A trigger shows while
+its kind has a preset, one of its kind is applied, or the presets file has a problem of its
+own. Each opens a palette: typing finds by a preset's name, its project and what it sets;
+the arrow keys move, Enter picks and Shift+Enter launches. A row's `Launch` picks the
+preset and launches at once with no first turn; the text in the box and a brief file stay
+for the next launch. A seat that a running launch holds, one launched from the seat or
+under the seat's identity, reads `running`, and its `Open` (and Shift+Enter) goes where the
+Sessions row's `Open` goes. A preset with a problem at level `error` reads `needs a fix`,
+and the presets file's own problems show at the palette's foot. On a phone a palette fills
+the screen, with `Close`. While a seat is applied a line under the box names it and says
+where it runs (`Seat ui-lead · running in slot 3 · Open`), or `not running`. A preset
+applies only when it is picked: picking a project on the line applies none and takes off
+a project preset picked before (a seat stays), and Home opens with none. A preset that
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
 harness, the model and the effort. The button names where the launch runs, and its caret
 opens the choices: each slot with its state, your terminal, or headless. A missing slot
@@ -935,7 +1106,13 @@ terminal, and the choice is not kept from one visit to the next. A launch from t
 whatever `[defaults]` or the preset sets for `target` and `slot`; every other row is
 filled from the preset and `[defaults]` as the page's form is. The first turn is what
 Home shows: the text in the box, and a handoff on its line under the box. A brief your
-`[defaults]` or the preset set does not go with a launch from the box; a handoff they
+`[defaults]` or the preset writes inline does not go with a launch from the box unless you
+ask: a dim line under the box names it (`Seat planner's brief is not sent`) with `Send it
+too`. Once chosen, a launch with an empty box sends that brief, and text in the box or a
+brief file goes in its place, since a launch sends one brief; `Don't send it` takes the
+choice back. The choice holds across launches while the same preset is applied, and
+applying another preset clears it. Standing instructions written
+inline always go. A handoff they
 name shows on that line, with `Clear`, and goes with the launch unless you clear it. A
 `Clear` covers the next launch only: once it starts or its command is copied, or you pick
 a preset, the handoff shows again and goes. A handoff from the `+` stays when you pick a
@@ -953,6 +1130,16 @@ slot or headless launch is
 previewed and handed to a detached job as on the page, and a line under the box says
 where it started, or why it failed or was refused. A terminal launch is not run: its
 command is copied for you to paste.
+
+`Preview`, the last entry of the button's menu, previews the launch the button would
+start where it points, without starting it, and shows the page's whole preview under the
+box: every reason it would be refused, the harness and where it runs, the command, the
+environment stamps, the first turn, the rows not applied or left out, the warnings, and
+for your terminal the command to copy. While nothing refuses it and it runs in a slot or
+headless, `Launch` under the preview starts it with the preview's ticket, as the page's
+does, and the line under the box follows it as after a press. Once the box, the place,
+the preset, an option or where it runs changes, the preview says so in place of `Launch`.
+A press of the button, or another preview, takes it away.
 
 `Options` beside the chip opens a panel with the form's other rows, in groups, with a
 find field. Each row you change there is named on a `Changed` line under the box, with
@@ -998,7 +1185,9 @@ where it runs and its cache, with no time, no message and no `Open`. The row rea
 phone's gateway reaches, and it sends no path: a launch's folder goes by its name alone.
 Each entry also carries `model` and `effort`, the values the launch was made with as the
 command line spells them, each null where the launch set none; neither is marked, so the
-phone gets them as the desk does. `next_keep_alive_at` says when keep-warm's next nudge
+phone gets them as the desk does. `seat` names the seat preset the launch was made from,
+null for any other launch; it is a name, as `identity` is, and not marked either. Home's
+Seat palette reads it, with `identity`, to say which seats run. `next_keep_alive_at` says when keep-warm's next nudge
 is due for a session it covers (`covered`): the moment its window opens, 900 seconds
 before `cache.until`, written as `until` is (`2026-11-26T14:32:07Z`). A time already
 past means the nudge goes at the timer's next ask, within about two minutes. It is null
@@ -1051,13 +1240,14 @@ shows:
 - in `Agents`, after its lead, where the lead runs (`running now in slot 4`), when a
   launch under the lead's name runs there. The launcher knows only its own launches, so it
   says nothing of an agent with none: that agent may still run somewhere else.
-- `Launch`: the project's own preset in Home's words, its harness, model and effort, each
-  value of it that can do harm, and where it launches (`preset claude · sonnet · medium,
-  in your terminal`), or `no preset`; when a launch there was last made (`last launched
-  today 18:45`); and how a launch there names its session, from the project's own
+- `Launch`: the project presets that name the project, by name, in the order Home's
+  Project palette lists them (`presets atlas-api, atlas-api-review`; `preset atlas-api`
+  for one), or `no preset`. None of them is what a launch there applies: a preset applies
+  only when it is picked on Home. Then when a launch there was last made (`last launched
+  today 18:45`), and how a launch there names its session, from the project's own
   template (`names sessions like atlas-api-own, its own template`) or the one for every
-  project. The row only shows them: the preset is set in the presets file and the
-  template on Home.
+  project. The row only shows them: presets are set in the presets file and the template
+  on Home.
 - `Sessions`: each launched session running there, newest first, with where it runs
   (`slot 3`, `headless`, `terminal`) and, with sessions installed, when it was last
   active. Remove's step says they keep running. Each of these lines says, as a typed
@@ -1067,12 +1257,11 @@ shows:
   projects' README, "Facts on the Projects page").
 
 The component reads only the launcher's own routes: `/api/running` when it is placed, on
-the launcher's `running` topic and every 30 seconds; `/api/presets` and `/api/catalog`
-when it is placed and every 30 seconds; and, for the opened project, `/api/last` and `/api/name` when it
+the launcher's `running` topic and every 30 seconds; `/api/presets` when it is placed
+and every 30 seconds; and, for the opened project, `/api/last` and `/api/name` when it
 opens and every 30 seconds. While the page is hidden it reads nothing. A read that fails
-drops only what it fed, until the next one works: the presets or the catalog failing
-drops the preset, since a preset shown without the values that can do harm would read
-safer than it is. A time that can't be read is left out, never guessed. The project's
+drops only what it fed, until the next one works: the presets failing drops the preset
+clause. A time that can't be read is left out, never guessed. The project's
 `last active` time comes from the sessions running there, so without sessions the
 launcher gives the row no time.
 
@@ -1080,6 +1269,43 @@ A launch from the page or from the box runs with the shell's environment, so its
 must be on the shell's `PATH`; the preview says which `PATH` it searched when it isn't.
 The page server starts when the page or the shell's home is first opened and stops once
 nothing has used it for a while.
+
+## In the Claude apps
+
+With its `connector` extra, the launcher gives the `work` section of `startup`, the
+connector's own tool that a new chat in the Claude apps calls first. It serves no tools
+of its own.
+
+```sh
+moxi install launcher --with connector
+```
+
+That installs `moxi-launcher[connector]`, which brings the connector, Moxi's public MCP
+host, and the launcher's own `secrets` extra: secrets, whose chat redaction every line of
+the section goes through. The connector's README, under "Using
+it from a Claude app", has the line to put in the app's memory.
+
+The section, titled `Agent sessions running`, reads the launches running now from the
+launch log and the process table, and shows:
+
+```text
+Agent sessions running
+8 sessions run now in 2 projects.
+webshop: planner, builder, reviewer, tester and 2 more.
+docs: tidy-up and proofread.
+```
+
+Each session is named by its comms identity, else by its launch name. Projects with the
+most sessions come first, up to four, each naming up to four sessions; launches with no
+project key are listed under `no project`, and one more line says how many projects
+were left out. With nothing running it says so in one line. A line too long for the chat
+names fewer sessions.
+
+While secrets is missing, or one of its chat sets can't run, the section is off: it
+shows nothing, and the `launcher redaction` row of `moxi connector status` and `moxi
+doctor connector` says why. A launch log that can't be read shows the section as one
+line saying it couldn't be read. A connector without its interface 2 gets no section,
+and the `launcher section` row says so.
 
 ## Commands
 
@@ -1089,8 +1315,12 @@ nothing has used it for a while.
 | `moxi launcher preview ... [--json]` | print the command and environment a launch would use |
 | `--leave-out ROW`, on `run` and `preview`, repeatable | leave a catalog row out of this launch, whatever `[defaults]` or the preset sets |
 | `moxi launcher log [--limit N] [--before TIME] [--json]` | the launch log, newest first; `--json` prints one row per line |
-| `moxi launcher log --table runs\|exits\|holds [...]` | the runs (with their events), the exit log, or every hold, newest first |
+| `moxi launcher log --table runs\|exits\|holds\|declarations [...]` | the runs (with their events), the exit log, every hold, or the declarations, newest first |
+| `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
+| `--declaration ID`, on `run` | the mark `declare` printed for this launch |
 | `moxi launcher presets [list \| show NAME \| check] [--json]` | list, show or check the presets |
+| `moxi launcher presets set seat\|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names |
+| `moxi launcher presets remove seat\|project NAME [--json]` | take one preset out of the file |
 | `moxi launcher presets --project KEY [--json]` | a project's agents, each beside the seat whose identity is its name (needs projects) |
 | `moxi launcher catalog [HARNESS] [--json]` | the flag rows this install offers |
 | `moxi launcher handoff dir [--json]` | this session's handoff folder |
@@ -1131,7 +1361,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | Module | With it | Without it |
 |---|---|---|
 | turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; every act on a launched session; what each running session waits on, on Home's Sessions row | the brief is the opening prompt; no readiness, no pointer; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
-| comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; a director waiting on its agents, on Home's Sessions row; a covered director kept warm while its agents work | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only, and only those can be covered |
+| comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, on Home's Sessions row; a covered director kept warm while its agents work | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only, and only those can be covered |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor row `keep-warm.timer` | neither row is offered; no session reads as kept warm |
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page | `cwd` paths and scratch launches only |
@@ -1140,6 +1370,9 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | ui | the launcher's page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched, and its links go to the launcher's page |
 | memory | the `subconscious` row: `--subconscious automatic` or `--subconscious on-demand` (needs turns too) stamps the mode under the variable memory names, `MOXI_MEMORY_SUBCONSCIOUS`, and memory's subconscious runs in that session; the `subconscious_route` row, `--subconscious-route subagent` (the default: a fork inside the session) or `slot` (a forked session in a slot you can watch; needs slots and comms, and refused where tmux slots don't run, but only with the subconscious on, so a route set in `[defaults]` or a preset doesn't refuse a launch with it off), stamped beside the mode as `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`; on Codex only `slot` runs a recall, so a Codex launch on `subagent` has the subconscious off at run time (memory's log and doctor say so); a fork drops both rows; a recall's slot fork, which memory launches through `fork` and ends with its recall, is left alone by park, restore and crash discovery (above) | the rows are not offered |
+| connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
+| secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
+| fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |
 
 An agent role a preset names is looked for in the harness's own agent folders, the user's
 and the project's.
@@ -1254,8 +1487,16 @@ Set with `moxi config set launcher <key> <value>`:
 - `keep_warm.directing_texts`: the nudges for a director while agents it directs are at
   work, in order, the last repeating; the agents at work are named after each, then the
   open holds.
-- `records.keep_days` (90): how long ended runs, their events, exits, released holds and
-  closed park entries are kept. Open park entries are never deleted by age.
+- `records.keep_days` (90): how long ended runs, their events, exits, released holds,
+  closed park entries and unused declarations are kept. A declaration a launch used stays
+  as long as its launch. Open park entries are never deleted by age.
+- `declare.rules` (empty): the lines `moxi launcher declare` prints under `rules:`, as
+  written: your own naming rule for the agents your agents launch. No code reads them.
+- `declare.new_name` (`note`): what `moxi launcher declare` does with a name no launch
+  has used: `note` gives the mark with a note, `approval` asks for `--approved` (see
+  "Declaring a launch").
+- `declare_guard.enabled` (off): whether the declare guard runs (see "Declaring a
+  launch").
 - `name.template` (`<date>-<time>-<project>-<agent>`) and `name.templates` (empty):
   the template a launch's session name is made from, and a project's own by project key
   (see "The session's name").

@@ -17,12 +17,12 @@ Standard library only at import.
 
 from .allow import Allowlist, AllowlistError
 from .chat import CHAT_SETS, chat_redact
-from .names import PrivateNames, private_names
+from .names import PrivateNames, names_fingerprint, private_names
 from .paths import is_secret_path, secret_path
 from .scan import (REDACT_VERSION, SETS, Hit, LineHit, SetInfo, SetUnavailable, describe,
                    redact, scan, scan_lines, seen_through)
 
 __all__ = ["CHAT_SETS", "REDACT_VERSION", "SETS", "Allowlist", "AllowlistError", "Hit",
            "LineHit", "PrivateNames", "SetInfo", "SetUnavailable", "chat_redact",
-           "describe", "is_secret_path", "private_names", "redact", "scan", "scan_lines",
-           "secret_path", "seen_through"]
+           "describe", "is_secret_path", "names_fingerprint", "private_names", "redact",
+           "scan", "scan_lines", "secret_path", "seen_through"]
