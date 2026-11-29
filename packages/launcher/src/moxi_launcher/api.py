@@ -405,7 +405,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         # Crashed slots become park entries with reservations before any slot is chosen,
         # so the target's check and slots' choice both see them held.
         parks.discover_before_launch(by=_actor(request, caller), env=env)
-    refusals = _check(resolved, caller)
+    refusals = _check(resolved, caller, filled_identity=_is_filled_identity(request, resolved))
     if refusals:
         raise refusals[0]
     declaration = getattr(request, "declaration", None)
@@ -505,7 +505,7 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
         resolved = _resolve(request, env)
     except Refusal as exc:
         return [exc]
-    return _check(resolved, caller)
+    return _check(resolved, caller, filled_identity=_is_filled_identity(request, resolved))
 
 
 def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
@@ -653,7 +653,12 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     filled = [str(name) for name in dict.fromkeys(getattr(request, "filled", None) or ())
               if sources.get(str(name)) == presets.TYPED]
     for name in filled:
-        sources[name] = LAST
+        if name == "identity" and getattr(request, "project_preset", None):
+            sources[name] = presets.FILLED
+        else:
+            sources[name] = LAST
+    if sources.get("identity") == presets.FILLED and "identity" not in filled:
+        filled.append("identity")
     kept = {headless.STAMPS: stamps} if stamps else {}
     return {**values, "sources": sources, "filled": filled, **kept}
 
@@ -900,7 +905,23 @@ def _known(request_id: str | None,
         conn.close()
 
 
-def _check(resolved, caller: Mapping[str, str]) -> list[Refusal]:
+#: The hint when a project preset's sequence-filled comms name was taken since preview.
+PREVIEW_AGAIN_HINT = "preview again for the next free name"
+
+
+def _is_filled_identity(request, resolved) -> bool:
+    """Whether `resolved.identity` came from a project preset's name sequence (filled by
+    `presets.resolve` now, or signed back by the page in `request.filled`)."""
+    if getattr(request, "replay", False):
+        return False
+    if resolved.sources.get("identity") == presets.FILLED:
+        return True
+    return bool(getattr(request, "project_preset", None)
+                and "identity" in (getattr(request, "filled", None) or ()))
+
+
+def _check(resolved, caller: Mapping[str, str], *,
+           filled_identity: bool = False) -> list[Refusal]:
     found: list[Refusal] = []
     if not resolved.scratch and resolved.cwd and not os.path.isdir(resolved.cwd):
         found.append(NoDirectory("cwd", f"the directory {resolved.cwd} does not exist",
@@ -925,6 +946,8 @@ def _check(resolved, caller: Mapping[str, str]) -> list[Refusal]:
         taken = _identity_taken(resolved.identity, resolved.scope,
                                 replacing=getattr(resolved, "replacing", None))
         if taken is not None:
+            if filled_identity and isinstance(taken, IdentityTaken):
+                taken.hint = PREVIEW_AGAIN_HINT
             found.append(taken)
     found += targets.get(resolved.target).check(resolved)
     return found
@@ -1031,7 +1054,7 @@ def _actor(request, caller: Mapping[str, str]) -> str:
 def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
                 handoff_key: str | None = None) -> None:
     """What a launch makes before its start: Claude's system prompt file and settings run
-    file, a scratch
+    file, a plain launch's first-turn run file, a scratch
     launch's directory (0700, never removed by the launcher), and the handoff folder its
     identity block names when it has a handoff key. The scratch folder's parent is made
     private first, which refuses one that is a link or another user's, in case one turned
@@ -1050,6 +1073,8 @@ def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
         common.write_prompt(composition.prompt_file)
     if composition.settings_file is not None:
         common.write_settings(composition.settings_file)
+    if composition.brief_file is not None:
+        common.write_prompt(composition.brief_file)
 
 
 def open_hold(request_id: str, name: str, *,

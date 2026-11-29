@@ -23,6 +23,9 @@ OPTIONAL = {
              "what became of their builds and of main, under the send-only name rounds. "
              "Without it, moxi rounds next and moxi rounds queue are the only places "
              "that news shows.",
+    "repo": "A merge rounds rebuilds the generated files of carries the Commit-Check "
+            "line moxi repo rules gives for its staged tree, in a repo where repo's "
+            "commit-proof piece is registered.",
     "connector": "What waits on your answer in the Claude apps: the questions section of "
                  "the connector's startup tool, the open questions and decisions, served "
                  "by the connector. It brings the secrets and sessions extras with it; "

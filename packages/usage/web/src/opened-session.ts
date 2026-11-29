@@ -365,6 +365,17 @@ export function placedRow(report: Report<AgentRow> | null, requests: RequestRow[
 export const SESSION_CHART = { height: 158, left: 46, right: 58, gap: 6, margin: 2, barTop: 8, barBase: 50,
                                contextTop: 78, contextBase: 136, labels: 152, barWidth: 3 };
 
+/** A chart's sizes, in px: `SESSION_CHART`'s, or a taller set a tab of its own draws. */
+export type ChartShape = typeof SESSION_CHART;
+
+/** The scales two charts share when they are drawn side by side: the seconds the time
+ * axis spans from each one's first request, the tallest bar's value and the most context. */
+export interface ChartScale {
+  seconds: number;
+  top: number;
+  context: number;
+}
+
 /** The band name under the bars' axis. */
 export const BARS_NAME = "a request";
 /** The band name at the window's level. */
@@ -374,6 +385,8 @@ export const WINDOW_NAME = "window";
 export type TextWidth = (text: string) => number;
 
 export interface SessionChart {
+  /** The sizes it is drawn at. */
+  shape: ChartShape;
   width: number;
   /** Where the plot ends; the band names sit `SESSION_CHART.gap` after it. */
   end: number;
@@ -386,6 +399,9 @@ export interface SessionChart {
   /** The window each request ran against, stepping where it changes; the last level and
    * its size at the left. Null when no request knows its window. */
   window: { d: string; y: number; words: string } | null;
+  /** The context band's top value at its left, where no window line stands for it: on a
+   * shared scale whose top is under the window. */
+  ceiling: { y: number; words: string } | null;
   line: string;
   /** The last request's context, its size at the right. */
   dot: { x: number; y: number; words: string } | null;
@@ -402,16 +418,23 @@ export interface SessionChart {
  * missing. Null with no request. `textWidth` measures the words placed after the plot,
  * so the plot ends where the widest of them still fits, and a compaction's word turns to
  * end at its line where it would pass the plot's end.
+ *
+ * With `scale` the chart is one of two on shared scales: its time axis is hours since its
+ * own first request, `0 h` to the scale's span; its bars are measured against the scale's
+ * top and its context against the scale's context, and the window line is drawn only
+ * where it is under that.
  */
 export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure: "cost" | "tokens", width: number,
-                             textWidth: TextWidth, today: string | null, clock: Clock = LOCAL): SessionChart | null {
+                             textWidth: TextWidth, today: string | null, clock: Clock = LOCAL,
+                             shape: ChartShape = SESSION_CHART, scale: ChartScale | null = null): SessionChart | null {
   const rows = report.rows;
   if (rows.length === 0) return null;
-  const S = SESSION_CHART;
+  const S = shape;
   const left = S.left;
   // The context band reaches the window, or the largest context when that is over it.
   const shown = rows.map((row) => (row.context !== null && !row.synthetic ? row.context : null));
-  const levels = rows.map((row) => (row.window !== null && row.window > 0 ? row.window : null));
+  const levels = rows.map((row) => (row.window !== null && row.window > 0
+    && (scale === null || row.window <= scale.context) ? row.window : null));
   const windows = levels.filter((w): w is number => w !== null);
   const windowSize = windows.length ? windows[windows.length - 1] : null;
   let lastShown = -1;
@@ -424,22 +447,24 @@ export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure:
   const times = rows.map((row) => row.ts);
   const t0 = Math.min(...times.map((ts) => ts ?? Infinity));
   const t1 = Math.max(...times.map((ts) => ts ?? -Infinity));
-  const timed = times.every((ts) => ts !== null) && t1 > t0;
-  const xs = rows.map((row, i) => (timed ? left + (((row.ts as number) - t0) / (t1 - t0)) * span
+  const timed = times.every((ts) => ts !== null) && (t1 > t0 || (scale !== null && scale.seconds > 0));
+  const across = scale === null ? t1 - t0 : Math.max(scale.seconds, t1 - t0);
+  const xs = rows.map((row, i) => (timed ? left + (((row.ts as number) - t0) / across) * span
     : left + (rows.length === 1 ? span / 2 : (i / (rows.length - 1)) * span)));
   const value = (row: RequestRow): number => (measure === "cost" ? Math.max(0, row.cost ?? 0)
     : REQUEST_CLASSES.reduce((sum, [key]) => sum + Math.max(0, row[key]), 0));
   const values = rows.map(value);
-  const top = Math.max(...values);
+  const own = Math.max(...values);
+  const top = scale === null ? own : Math.max(scale.top, own);
   const barWidth = Math.min(S.barWidth, Math.max(1, (span / rows.length) * 0.8));
-  const dearest = top > 0 ? values.indexOf(top) : -1;
+  const dearest = own > 0 ? values.indexOf(own) : -1;
   const bars = rows.map((row, i) => {
     const height = top > 0 ? (values[i] / top) * (S.barBase - S.barTop) : 0;
     return { n: row.n, x: xs[i] - barWidth / 2, y: S.barBase - height, height, width: barWidth, dearest: i === dearest };
   });
   const gap = rows.length > 1 ? Math.max(4, Math.min(24, span / rows.length)) : 24;
   const hits = rows.map((row, i) => ({ n: row.n, x: xs[i] - gap / 2, width: gap, title: readout(row) }));
-  const most = Math.max(...windows, ...shown.map((c) => c ?? 0));
+  const most = Math.max(...windows, ...shown.map((c) => c ?? 0), scale?.context ?? 0);
   const cy = (tokens: number): number => S.contextBase - (most > 0 ? (tokens / most) : 0) * (S.contextBase - S.contextTop);
   let windowLine = "";
   let level: number | null = null;
@@ -482,14 +507,28 @@ export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure:
              anchor: fits ? "start" as const : "end" as const, labelX: fits ? x + 3 : x - 3 };
   });
   return {
-    width, end, aria: measure === "cost" ? "Cost of each request, and the context each one sent, over the session"
+    shape, width, end, aria: measure === "cost" ? "Cost of each request, and the context each one sent, over the session"
       : "Tokens of each request, and the context each one sent, over the session",
     top: measure === "cost" ? fmtCost(top) : kWords(top),
     bars, hits,
     window: windowSize === null ? null : { d: windowLine, y: round(cy(windowSize)), words: kWords(windowSize) },
+    ceiling: scale === null || windowSize !== null || !(most > 0) ? null : { y: round(cy(most)), words: kWords(most) },
     line, dot, turns, compactions,
-    labels: timed ? timeLabels(t0, t1, left, end, today, clock) : [],
+    labels: !timed ? [] : scale === null ? timeLabels(t0, t1, left, end, today, clock) : hourLabels(across, left, end),
   };
+}
+
+/** A shared time axis' words: `0 h` at its start, then every hour, or every second hour
+ * past six, up to the span. */
+function hourLabels(seconds: number, left: number, end: number): SessionChart["labels"] {
+  const hours = Math.max(1, Math.ceil(seconds / 3600 - 1e-9));
+  const step = hours <= 6 ? 1 : hours <= 12 ? 2 : Math.ceil(hours / 6);
+  const out: SessionChart["labels"] = [];
+  for (let h = 0; h * 3600 <= seconds + 1e-9; h += step) {
+    out.push({ x: round(left + ((h * 3600) / seconds) * (end - left)), text: `${h} h`,
+               anchor: h === 0 ? "start" : "middle" });
+  }
+  return out;
 }
 
 /** The time axis' words: the first and last request's times at its ends, and whole hours

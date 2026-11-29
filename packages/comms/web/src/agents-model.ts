@@ -220,11 +220,10 @@ export interface AddressLine {
 }
 
 /** An act of an agent row: `Reply` writes to the asker's own address and answers its oldest
- * `owed` message; `Message` writes to the lead; `Keep warm` presses launcher's act. */
+ * `owed` message; `Message` writes to the lead. */
 export type Act =
   | { kind: "reply"; to: string; message_id: string }
-  | { kind: "message"; to: string }
-  | { kind: "keep-warm"; request_id: string; title: string };
+  | { kind: "message"; to: string };
 
 /** One agent row. */
 export interface AgentRow {
@@ -528,9 +527,6 @@ function actsOf(kind: Case | null, addresses: readonly Address[], lead: Address)
   if (kind === "owed") {
     const oldest = addresses.flatMap((address) => address.owed).sort((a, b) => a.at - b.at)[0];
     return [{ kind: "reply", to: oldest.author, message_id: oldest.message_id }, message];
-  }
-  if (kind === "uncovered" && lead.launched?.coverable) {
-    return [{ kind: "keep-warm", request_id: lead.launched.request_id, title: lead.launched.title ?? "" }, message];
   }
   return [message];
 }

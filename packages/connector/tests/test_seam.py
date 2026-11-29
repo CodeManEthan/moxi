@@ -180,7 +180,9 @@ def test_a_hang_up_cancels_a_tool_whose_handler_runs_outside_the_requests_task(
         await asyncio.wait({handler}, timeout=5)
         try:
             assert handler.done() and ended == [True]
-            assert handler.result().structured_content == {"refusal": "hung-up"}
+            assert handler.result().structured_content == {
+                "refusal": "hung-up",
+                "message": "The caller hung up before the answer; nothing more ran."}
         finally:
             handler.cancel()
         assert fake.written == [False]
@@ -238,6 +240,8 @@ def test_a_tool_that_raises_answers_the_error_result_and_writes_tool_error(front
         got = await request(f, "POST", "/mcp", call("boom"), headers=bearer())
         result = got.json()["result"]
         assert result["isError"] and result["content"][0]["text"] == TOOL_FAILED
+        assert result["structuredContent"] == {
+            "refusal": "tool-error", "message": TOOL_FAILED}
         assert b"secret" not in got.body
         errors = [(r, d) for r, d, _ in f.host.calllog.written if r["kind"] == "tool-error"]
         [(row, durable)] = errors
@@ -279,7 +283,9 @@ def test_a_tool_call_without_its_requests_context_is_refused_and_logged(make_hos
         host = await make_host()
         got = await Tools(host).call_tool(None, SimpleNamespace(name="echo",
                                                                 arguments={"say": "x"}))
-        assert got.is_error and got.structured_content == {"refusal": "no-context"}
+        assert got.is_error and got.structured_content == {
+            "refusal": "no-context",
+            "message": "The connector couldn't place this call; nothing ran."}
         assert fake.calls == []
         [(row, durable, collapse)] = host.calllog.written
         assert (row["kind"], row["tool"], row["provider"], row["error"]) == (
@@ -351,16 +357,18 @@ def test_arguments_that_do_not_fit_the_schema_never_reach_the_provider(front, fa
         result = got.json()["result"]
         assert result["isError"] and result["structuredContent"]["refusal"] == (
             "invalid-arguments")
+        assert result["structuredContent"]["message"] == result["content"][0]["text"]
         assert fake.calls == []
         await f.close()
     run(main())
 
 
-def test_a_refusal_carries_its_code():
+def test_a_refusal_carries_its_code_and_sentence():
     from moxi_connector.app import to_mcp
 
     out = to_mcp(Result.refused("name-held", "Someone holds it.", holder="x"))
-    assert out.is_error and out.structured_content == {"refusal": "name-held", "holder": "x"}
+    assert out.is_error and out.structured_content == {
+        "refusal": "name-held", "holder": "x", "message": "Someone holds it."}
 
 
 # -- loading the group ------------------------------------------------------------------
