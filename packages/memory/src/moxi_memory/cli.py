@@ -54,6 +54,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from moxi import exit as codes
+from moxi import times
 
 from . import search as searching
 from .clock import show
@@ -86,7 +87,8 @@ def parse_since(text: str, *, now: float | None = None) -> float:
         if value.replace(".", "", 1).isdigit():
             return float(value)
         moment = datetime.fromisoformat(value)
-        return (moment if moment.tzinfo else moment.astimezone()).timestamp()
+        return (moment.timestamp() if moment.tzinfo is not None
+                else times.read_local(value, now=now))
     except (ValueError, OverflowError, OSError):
         raise ValueError(f"{text!r} is not a time: give an age (7d, 12h), ISO 8601 "
                          "(2026-11-06 or 2026-11-06T14:03:22Z) or epoch seconds") from None
