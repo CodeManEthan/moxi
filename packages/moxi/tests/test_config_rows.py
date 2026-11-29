@@ -247,6 +247,59 @@ def test_remove_item_takes_the_row_with_its_own_comments(demo, gone, left):
     assert f'"{gone["id"]}"' not in demo.read_text()
 
 
+#: Two rows, the last with a comment of its own after its keys, then the text that leads
+#: the next header.
+NOTED = textwrap.dedent("""\
+    [[model]]
+    id = "a"
+    price = 1
+
+    [[model]]
+    id = "b"
+    price = 2  # per unit
+    # b's note
+
+    # above other
+    [other]
+    k = 1
+""")
+NEW_C = '[[model]]\nid = "c"\nprice = 3\n'
+
+
+def test_a_new_row_lands_after_the_last_rows_own_comment(demo):
+    made(demo, NOTED)
+    config.add_item("demo", "model", C, by="cli")
+    assert demo.read_text() == NOTED.replace("# b's note\n", "# b's note\n\n" + NEW_C)
+    assert read("model") == [A, B, C]
+
+
+def test_the_last_row_removed_takes_its_own_comment(demo):
+    made(demo, NOTED)
+    config.remove_item("demo", "model", B, by="cli")
+    assert demo.read_text() == textwrap.dedent("""\
+        [[model]]
+        id = "a"
+        price = 1
+
+        # above other
+        [other]
+        k = 1
+    """)
+    assert read("model") == [A]
+
+
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_a_comment_ending_the_file_stays_with_the_last_row(demo, end):
+    text = '[[model]]\nid = "a"\nprice = 1\n# a\'s note\n' + end
+    made(demo, text)
+    config.add_item("demo", "model", B, by="cli")
+    assert demo.read_text() == (text.removesuffix(end) + '\n[[model]]\nid = "b"\nprice = 2\n'
+                                + end)
+    config.remove_item("demo", "model", A, by="cli")     # b keeps the blank line above it
+    assert demo.read_text() == '\n[[model]]\nid = "b"\nprice = 2\n' + end
+    assert read("model") == [B]
+
+
 def test_the_first_row_goes_and_the_text_above_the_array_stays(demo):
     made(demo)
     config.remove_item("demo", "model", A, by="cli")

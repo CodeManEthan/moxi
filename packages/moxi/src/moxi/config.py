@@ -1389,7 +1389,7 @@ def _put(doc, target, entry, new, path) -> None:
         parts.append(entry)
     node = _container(doc, parts[:-1], path, create=True)
     if isinstance(new, list):
-        _put_list(node, parts[-1], new)
+        _put_list(doc, node, parts[-1], new)
     else:
         node[parts[-1]] = _item(new)
 
@@ -1605,7 +1605,7 @@ def _edit_list(doc, parts, target, op, item, path, module, key) -> None:
         if node is not None and leaf in node and not isinstance(node[leaf], AoT):
             node[leaf].append(_item(item, inline=True))
         else:
-            _put_list(node, leaf, current + [item])
+            _put_list(doc, node, leaf, current + [item])
         return
     if not held:
         raise ConfigError(path, key, f"holds no item {item!r}",
@@ -1617,7 +1617,7 @@ def _edit_list(doc, parts, target, op, item, path, module, key) -> None:
                 del array[i]
     else:
         node = _container(doc, parts[:-1], path, create=True)
-        _put_list(node, leaf, [v for v in current if not _same(v, item)])
+        _put_list(doc, node, leaf, [v for v in current if not _same(v, item)])
 
 
 # -- lists of tables ---------------------------------------------------------------------
@@ -1626,9 +1626,11 @@ def _edit_list(doc, parts, target, op, item, path, module, key) -> None:
 # table per row, when the file holds no value for the key yet; a key the file already
 # holds as `[[key]]` tables is changed row by row (`_merge_rows`); a key the user wrote
 # inline, `key = [ {...} ]`, stays inline. In the file, a row's own text is its `[[key]]`
-# line, the comment lines directly above it (for a row after the first) and its keys;
-# the text after the last row's keys (up to the next table) and the text above the first
-# row's header belong to what is around the array, and stay where they are.
+# line, the comment lines directly above it (for a row after the first), its keys and the
+# comments after them, up to the text that leads the next header: the last run of comment
+# lines before that header and the blank lines just above it. That leading text, the
+# blank lines at the end of the file and the text above the first row's header belong to
+# what is around the array, and stay where they are.
 
 def _is_rows(value) -> bool:
     """True when `value` is a list of tables: a list, not empty, holding tables only."""
@@ -1636,14 +1638,14 @@ def _is_rows(value) -> bool:
             and all(isinstance(v, dict) for v in value))
 
 
-def _put_list(node, leaf, value) -> None:
-    """Write list `value` as key `leaf` of the table `node` (a document, a table or a
-    super table), keeping the form the file holds it in."""
+def _put_list(doc, node, leaf, value) -> None:
+    """Write list `value` as key `leaf` of the table `node` (`doc` itself, or a table or
+    a super table in it), keeping the form the file holds it in."""
     from ._vendor.tomlkit.items import AoT
 
     held = node[leaf] if leaf in node else None
     if isinstance(held, AoT) and (value == [] or _is_rows(value)):
-        _merge_rows(node, held, value)
+        _merge_rows(doc, node, held, value)
     elif held is None and _is_rows(value):
         _add_rows(node, leaf, value)
     else:
@@ -1695,16 +1697,22 @@ def _tail_body(table) -> list:
     return body
 
 
-def _take_tail(body, *, lead_only) -> list:
+def _take_tail(body, *, lead_only, last=False) -> list:
     """Remove from `body` and return the comments and blank lines at its end; with
     `lead_only`, only the comment lines at the very end and the blank lines just above
-    them: the text that leads the header that follows."""
+    them: the text that leads the header that follows. With `last` (no header follows,
+    the end of the file does), only the blank lines at the very end."""
     from ._vendor.tomlkit.items import Comment
 
     start = len(body)
     while start and _is_trivia(body[start - 1][1]):
         start -= 1
-    if lead_only:
+    if last:
+        first = len(body)
+        while first > start and not isinstance(body[first - 1][1], Comment):
+            first -= 1
+        start = first
+    elif lead_only:
         first = len(body)
         while first > start and isinstance(body[first - 1][1], Comment):
             first -= 1
@@ -1716,18 +1724,36 @@ def _take_tail(body, *, lead_only) -> list:
     return taken
 
 
-def _merge_rows(node, aot, value) -> None:
-    """Make the `[[key]]` tables of `aot`, held in `node`, hold the rows `value`, changing
-    only the rows that change.
+def _ends_text(body, aot) -> bool:
+    """True when nothing but comments and blank lines follows `aot` in the text of
+    `body` (a document's), so the end of the file follows its last row."""
+    from ._vendor.tomlkit.items import AoT, Table
+
+    for _, item in reversed(body):
+        if _is_trivia(item):
+            continue
+        if item is aot:
+            return True
+        if isinstance(item, Table):
+            return _ends_text(item.value.body, aot)
+        if isinstance(item, AoT) and item.body:
+            return _ends_text(item.body[-1].value.body, aot)
+        return False
+    return False
+
+
+def _merge_rows(doc, node, aot, value) -> None:
+    """Make the `[[key]]` tables of `aot`, held in `node` of `doc`, hold the rows `value`,
+    changing only the rows that change.
 
     Each row of `value` takes the first table not yet taken whose value equals it (by
     value and type, all the way down), so equal rows are matched in their order and an
     equal table keeps its node: its comments, key order and layout. A row with no equal
     table is written as a new table. The tables are then put in `value`'s order, so a
     reordered list moves each table, its own comments with it. A table no row takes is
-    removed with its own comments. The text after the last row's keys moves to whichever
-    row is last; with no rows left the array is written `key = []`, and that text stays
-    where the array was.
+    removed with its own comments. The text that leads the next header (or the blank
+    lines that end the file) moves to whichever row is last; with no rows left the array
+    is written `key = []`, and that text stays where the array was.
     """
     old = list(aot.body)
     plain = [table.unwrap() for table in old]
@@ -1744,12 +1770,13 @@ def _merge_rows(node, aot, value) -> None:
     if len(rows) == len(old) and all(a is b for a, b in zip(rows, old)):
         return
     # Each row after the first carries the comments above its header in its own indent,
-    # so it moves and goes with them; the text after the last row is set aside.
+    # so it moves and goes with them; the text after the last row's own is set aside.
     for before, table in zip(old, old[1:]):
         lead = "".join(item.as_string()
                        for item in _take_tail(_tail_body(before), lead_only=True))
         table.trivia.indent = lead + table.trivia.indent
-    after = _take_tail(_tail_body(old[-1]), lead_only=False)
+    after = _take_tail(_tail_body(old[-1]), lead_only=True,
+                       last=_ends_text(doc.body, aot))
     del aot[:]
     for position, table in enumerate(rows):
         aot.append(table)
