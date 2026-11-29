@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -71,7 +72,7 @@ from .readings import CLAUDE, CODEX, FIVE_HOUR, SEVEN_DAY, Reading
 # The row states, labels and main limits live in `windows`, which the status line segment
 # loads alone; they are imported back here so callers find them where they always have.
 from .windows import (FRESH, LABELS, MAIN_LIMIT, NO_PERCENT, RESET, ROW_STATES,
-                      UNAVAILABLE, label, row_state)
+                      UNAVAILABLE, label, row_state, windows)
 
 if TYPE_CHECKING:
     import sqlite3
@@ -682,6 +683,214 @@ def iso(epoch: Any) -> Any:
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+# --- a limit rule ---------------------------------------------------------------------
+
+class RuleError(ValueError):
+    """A limit rule's shape is refused. The message names the key."""
+
+
+@dataclass(frozen=True, slots=True)
+class LimitMark:
+    """One mark: a window key and either a percent or a pace."""
+
+    window: str
+    percent: float | None = None
+    pace: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Rule:
+    """Room marks, wrap marks, and what to do when a window can't be told.
+
+    `when_unknown` is `wait` or `go`. A rule with no marks and no wrap marks is no rule.
+    """
+
+    marks: tuple[LimitMark, ...] = ()
+    wrap_marks: tuple[LimitMark, ...] = ()
+    when_unknown: str = "wait"
+
+
+_RULE_FIELDS = frozenset({"marks", "wrap_marks", "when_unknown"})
+_MARK_FIELDS = frozenset({"window", "percent", "pace"})
+_MAIN_WINDOWS = ("5h", "7d")
+_WINDOW_MINUTES = {"5h": FIVE_HOUR, "7d": SEVEN_DAY}
+_SCOPED_WINDOW = re.compile(r"(5h|7d|[1-9]\d*m) (\S+)\Z")
+_MINUTE_WINDOW = re.compile(r"([1-9]\d*)m\Z")
+
+
+def rule(mapping: Mapping[str, Any]) -> Rule:
+    """The limit rule `mapping` describes.
+
+    Raises `RuleError`, naming the key, when the shape is refused: a window key that
+    does not parse, a mark with neither or both of `percent` and `pace`, a percent
+    outside 0 to 100, a pace that is not a number above 0, a pace mark in `wrap_marks`,
+    an unknown field, or a `when_unknown` other than `wait` or `go`.
+    """
+    problems = _shape_problems(mapping)
+    if problems:
+        raise RuleError(problems[0])
+    return Rule(marks=_marks_of(mapping.get("marks", ())),
+                wrap_marks=_marks_of(mapping.get("wrap_marks", ())),
+                when_unknown=str(mapping.get("when_unknown", "wait")))
+
+
+def check_rule(harness: str, mapping: Mapping[str, Any]) -> list[str]:
+    """Every problem with `mapping` as a limit rule for `harness`.
+
+    The shape problems are those `rule` raises, all of them. A harness with no reader,
+    and a main window (`5h` or `7d`) its reader does not give, are named too. A window
+    such as `7d opus` or `60m` is not a main window: it passes here and reads unread
+    when the store has none. This reads no reading.
+    """
+    return _shape_problems(mapping) + _harness_problems(harness, mapping)
+
+
+def _shape_problems(mapping: Any) -> list[str]:
+    if not isinstance(mapping, Mapping):
+        return ["rule: a limit rule is a table"]
+    problems: list[str] = []
+    for key in sorted(set(mapping) - _RULE_FIELDS):
+        problems.append(f"{key}: unknown field")
+    if "when_unknown" in mapping and mapping["when_unknown"] not in ("wait", "go"):
+        problems.append(f"when_unknown: {mapping['when_unknown']!r} is not wait or go")
+    if "marks" in mapping:
+        problems.extend(_mark_problems("marks", mapping["marks"], pace_ok=True))
+    if "wrap_marks" in mapping:
+        problems.extend(_mark_problems("wrap_marks", mapping["wrap_marks"], pace_ok=False))
+    return problems
+
+
+def _mark_problems(name: str, marks: Any, *, pace_ok: bool) -> list[str]:
+    if isinstance(marks, (str, bytes)) or not isinstance(marks, (list, tuple)):
+        return [f"{name}: {name} is a list of marks"]
+    problems: list[str] = []
+    for index, mark in enumerate(marks):
+        where = f"{name}[{index}]"
+        if not isinstance(mark, Mapping):
+            problems.append(f"{where}: a mark is a table")
+            continue
+        for key in sorted(set(mark) - _MARK_FIELDS):
+            problems.append(f"{where}.{key}: unknown field")
+        if "window" not in mark:
+            problems.append(f"{where}.window: a mark needs a window")
+        elif _window_minutes(mark.get("window")) is None:
+            problems.append(f"{where}.window: {mark.get('window')!r} is not a window")
+        has_percent = "percent" in mark
+        has_pace = "pace" in mark
+        if pace_ok:
+            if has_percent and has_pace:
+                problems.append(f"{where}.percent: give percent or pace, not both")
+            elif not has_percent and not has_pace:
+                problems.append(f"{where}.percent: give percent or pace")
+            elif has_percent:
+                problems.extend(_percent_problem(f"{where}.percent", mark["percent"]))
+            else:
+                problems.extend(_pace_problem(f"{where}.pace", mark["pace"]))
+        else:
+            if has_pace:
+                problems.append(f"{where}.pace: a wrap mark takes a percent")
+            if not has_percent:
+                problems.append(f"{where}.percent: a wrap mark takes a percent")
+            else:
+                problems.extend(_percent_problem(f"{where}.percent", mark["percent"]))
+    return problems
+
+
+def _percent_problem(key: str, value: Any) -> list[str]:
+    number = _number(value)
+    if number is None or number < 0 or number > 100:
+        return [f"{key}: a percent is a number from 0 to 100"]
+    return []
+
+
+def _pace_problem(key: str, value: Any) -> list[str]:
+    number = _number(value)
+    if number is None or number <= 0:
+        return [f"{key}: a pace is a number above 0"]
+    return []
+
+
+def _marks_of(marks: Any) -> tuple[LimitMark, ...]:
+    if not marks:
+        return ()
+    return tuple(_mark_of(mark) for mark in marks)
+
+
+def _mark_of(mark: Mapping[str, Any]) -> LimitMark:
+    percent = mark.get("percent")
+    pace = mark.get("pace")
+    return LimitMark(window=mark["window"],
+                     percent=None if percent is None else float(percent),
+                     pace=None if pace is None else float(pace))
+
+
+def _harness_problems(harness: str, mapping: Any) -> list[str]:
+    if not isinstance(mapping, Mapping) or not _has_mark(mapping):
+        return []
+    given = windows(harness)
+    if not given:
+        return [f"{harness} has no reader, so a limit rule cannot be read"]
+    problems: list[str] = []
+    seen: set[str] = set()
+    for window in _mark_windows(mapping):
+        if window in _MAIN_WINDOWS and window not in given and window not in seen:
+            seen.add(window)
+            problems.append(f"{harness}'s reader does not give {window}")
+    return problems
+
+
+def _has_mark(mapping: Mapping[str, Any]) -> bool:
+    for name in ("marks", "wrap_marks"):
+        marks = mapping.get(name)
+        if isinstance(marks, (list, tuple)) and not isinstance(marks, (str, bytes)) and marks:
+            return True
+    return False
+
+
+def _mark_windows(mapping: Mapping[str, Any]) -> list[str]:
+    found: list[str] = []
+    for name in ("marks", "wrap_marks"):
+        marks = mapping.get(name)
+        if isinstance(marks, (str, bytes)) or not isinstance(marks, (list, tuple)):
+            continue
+        for mark in marks:
+            window = mark.get("window") if isinstance(mark, Mapping) else None
+            if isinstance(window, str):
+                found.append(window)
+    return found
+
+
+def _window_minutes(key: Any) -> int | None:
+    """The duration of a window key, in minutes, or None when it does not parse.
+
+    `5h`, `7d`, `<n>m` for n at least 1, and `<label> <limit id>` for a limit other
+    than a harness's main one (`plan`, `codex`).
+    """
+    if not isinstance(key, str):
+        return None
+    if key in _WINDOW_MINUTES:
+        return _WINDOW_MINUTES[key]
+    match = _MINUTE_WINDOW.fullmatch(key)
+    if match:
+        return int(match.group(1))
+    scoped = _SCOPED_WINDOW.fullmatch(key)
+    if scoped is None or scoped.group(2) in MAIN_LIMIT.values():
+        return None
+    head = scoped.group(1)
+    if head in _WINDOW_MINUTES:
+        return _WINDOW_MINUTES[head]
+    return int(head[:-1])
+
+
+def _number(value: Any) -> float | None:
+    """A finite number as a float, else None. A bool is not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
 __all__ = ["limits", "window", "Limits", "Window", "Row", "Pull", "pick", "row_state",
            "project", "period", "opened", "label", "dollars", "harness_rows", "window_row",
-           "FRESH", "RESET", "UNAVAILABLE"]
+           "FRESH", "RESET", "UNAVAILABLE", "Rule", "LimitMark", "RuleError", "rule",
+           "check_rule"]
