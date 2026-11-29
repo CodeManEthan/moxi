@@ -13,8 +13,9 @@
 // second) in the zone, read through `Intl.DateTimeFormat("en-US", {hourCycle: "h23"})`,
 // with English month and weekday names and ISO dates in both clocks. "Today", "the next
 // six days" and "this year" are judged in the zone. `at` is epoch seconds or ISO 8601
-// text with a zone; anything else comes back as given, so a caller keeps its own word
-// for no time.
+// text with a zone in the one shape `moxi.times` reads too; other text, and a moment
+// outside the years 0001 to 9999 in the zone, comes back as given, so a caller keeps its
+// own word for no time.
 //
 // The module touches no DOM when it loads, so a Node test imports it by its path.
 
@@ -96,13 +97,15 @@ function knownZone(zone: string | null | undefined): string {
   }
 }
 
-/** Epoch seconds' fields in `zone`, or null for a moment `Date` can't hold. */
+/** Epoch seconds' fields in `zone`, or null for a moment `Date` can't hold or one whose
+ * year there is not a `YYYY` one (`Intl` gives 1 BC as year 1, so the fields' wall time is
+ * held to within a day of the moment). */
 function fieldsIn(zone: string, seconds: number): Fields | null {
   const when = new Date(Math.floor(seconds * 1000));
   if (Number.isNaN(when.getTime())) return null;
   const parts: Record<string, string> = {};
   for (const part of formatFor(zone).formatToParts(when)) parts[part.type] = part.value;
-  return {
+  const f = {
     year: Number(parts.year),
     month: Number(parts.month),
     day: Number(parts.day),
@@ -111,34 +114,43 @@ function fieldsIn(zone: string, seconds: number): Fields | null {
     minute: Number(parts.minute),
     second: Number(parts.second),
   };
+  const wall = ordinal(f.year, f.month, f.day) * 86_400 + f.hour * 3600 + f.minute * 60 + f.second;
+  if (f.year < 1 || f.year > 9999 || Math.abs(wall - when.getTime() / 1000) >= 86_400) return null;
+  return f;
 }
 
 // --- reading `at` ----------------------------------------------------------------------
 
-const ISO = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d+))?)?(Z|[+-]\d{2}(?::?\d{2}(?::?\d{2}(?:\.\d+)?)?)?)$/i;
+/** The one shape `at` takes as text, in both formatters (`moxi.times` holds the same
+ * pattern): ISO 8601 with a zone, its date, `T` or a space, hours and minutes, seconds with
+ * a fraction if any, and `Z` or an offset. Any other text comes back as given. */
+const ISO = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d+))?)?(Z|[+-]\d{2}(?::?\d{2}(?::?\d{2}(?:\.\d+)?)?)?)$/;
 
 /** `at` as epoch seconds, or null when it is neither a finite number nor ISO 8601 text
- * with a zone. */
+ * with a zone in `ISO`'s shape, naming a real day of a year 0001 to 9999 and a real time of
+ * day (`00:00` to `23:59:59`), with an offset under a day. */
 function epoch(at: unknown): number | null {
   if (typeof at === "number") return Number.isFinite(at) ? at : null;
   if (typeof at !== "string") return null;
   const found = ISO.exec(at.trim());
   if (found === null) return null;
   const [, year, month, day, hour, minute, second, fraction, zone] = found;
-  if (!validDay(Number(year), Number(month), Number(day)) || Number(hour) > 23 || Number(minute) > 59
-      || Number(second ?? 0) > 59) {
+  if (Number(year) < 1 || !validDay(Number(year), Number(month), Number(day)) || Number(hour) > 23
+      || Number(minute) > 59 || Number(second ?? 0) > 59) {
     return null;
   }
   let offsetS = 0;
-  if (zone.toUpperCase() !== "Z") {
+  if (zone !== "Z") {
     const digits = zone.slice(1).replaceAll(":", "");
-    offsetS = Number(digits.slice(0, 2)) * 3600 + Number(digits.slice(2, 4) || 0) * 60
-      + Number(digits.slice(4) || 0);
+    const minutes = Number(digits.slice(2, 4) || 0);
+    const rest = Number(digits.slice(4) || 0);
+    if (minutes > 59 || rest >= 60) return null;
+    offsetS = Number(digits.slice(0, 2)) * 3600 + minutes * 60 + rest;
     if (offsetS >= 86_400) return null;
     if (zone[0] === "-") offsetS = -offsetS;
   }
-  const wall = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute),
-                        Number(second ?? 0)) / 1000;
+  const wall = ordinal(Number(year), Number(month), Number(day)) * 86_400 + Number(hour) * 3600
+    + Number(minute) * 60 + Number(second ?? 0);
   return wall + Number(`0.${fraction ?? "0"}`) - offsetS;
 }
 

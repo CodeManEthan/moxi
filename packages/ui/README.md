@@ -167,8 +167,9 @@ call. The forms are those of the core's `moxi.times`:
 | `times.date(at)` | `Nov 5` this year, `2025-11-05` | the same |
 | `times.timeOfDay("17:30")` | `17:30` | `5:30 PM` |
 
-`at` is epoch seconds or ISO 8601 text with a zone; text that is neither comes back as
-given. `near` takes `{now, showSeconds, sayToday, words}` and `date` takes `{now, words}`:
+`at` is epoch seconds or ISO 8601 text with a zone (`2026-11-08T14:03:09Z`, or a space for
+the `T`, with a fraction or an offset); other text, and a moment outside the years 0001 to
+9999 in the zone, comes back as given, the same as `moxi.times` does. `near` takes `{now, showSeconds, sayToday, words}` and `date` takes `{now, words}`:
 with `words`, a day within six days either side reads as `yesterday 21:34`, `tomorrow`,
 or `Wed`. `times.parseTimeOfDay("5:30 PM")` gives `17:30` and throws `RangeError` for
 text that is no time of day. `duration(lengthS)`, or `duration(null, {start, end})`, gives
