@@ -703,6 +703,8 @@ REPORT = {report!r}
 HOMES = {homes!r}
 #: The kept homes the run's fence points under its own roots, with the values given.
 MOVED = {moved!r}
+#: Module locators whose real values no run or test receives.
+LOCATORS = {locators!r}
 #: Every way a test builds a Python child's environment, with whether it copies this one.
 COPYING = {{"copied": True, "pythonpath": True, "isolated": True, "path": False,
            "path-and-name": False}}
@@ -761,6 +763,11 @@ def test_the_run_and_its_children_hold_no_session_variable_and_ask_as_in_ci(
             if copies:
                 assert kept <= names, (kind, sorted(kept - names))
             assert seen[kind]["agent"] == ("claude" if kind == "path" else None), kind
+
+
+def test_no_real_module_locator_reaches_a_session_fixture_or_test(run_env):
+    assert not set(run_env) & set(LOCATORS), sorted(set(run_env) & set(LOCATORS))
+    assert not set(os.environ) & set(LOCATORS), sorted(set(os.environ) & set(LOCATORS))
 """
 
 INPUT_PLUGIN = """\
@@ -802,7 +809,14 @@ def test_a_run_clears_the_session_for_every_scope_and_child_and_keeps_its_inputs
     kept = {"MOXI_TEST_WORKERS": "2", "MOXI_STARTED_BY": "moxi-dev",
             "MOXI_HOME": str(tmp_path / "m"), "MOXI_COMMS_HOME": str(tmp_path / "c"),
             "MOXI_X_INPUT": "given", "MOXI_RUN_TAG": "check-7"}
-    for name, value in {**SESSION_SOURCE, **kept}.items():
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    locators = {"MOXI_COMMS_STATE_HOME": str(real_dir / "state"),
+                "MOXI_COMMS_RUNTIME_DIR": str(real_dir / "run"),
+                "MOXI_FOO_BAR_HOME": str(real_dir / "foo-bar")}
+    for path in locators.values():
+        Path(path).mkdir()
+    for name, value in {**SESSION_SOURCE, **kept, **locators}.items():
         if name != "NoDefaultCurrentDirectoryInExePath" or not testing.WINDOWS:
             monkeypatch.setenv(name, value)
     monkeypatch.setenv(testing.RUN_PID_ENV, "1")         # inherited, and named over
@@ -812,9 +826,10 @@ def test_a_run_clears_the_session_for_every_scope_and_child_and_keeps_its_inputs
     pytester.makepyfile(test_probe=RUN_PROBE.format(
         cleared=cleared, kept=sorted(kept), report=CHILD_REPORT,
         homes=sorted(testing.HARNESS_HOMES),
-        moved={name: kept[name] for name in ("MOXI_HOME", "MOXI_COMMS_HOME")}))
+        moved={name: kept[name] for name in ("MOXI_HOME", "MOXI_COMMS_HOME")},
+        locators=sorted(locators)))
     done = under_claude(pytester.path, "-p", "xinput", "-s")
-    passed(done, 1)
+    passed(done, 2)
     assert "at collection: given None" in done.stdout
 
 

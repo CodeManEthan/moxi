@@ -1351,7 +1351,7 @@ def _run_kept(started: Mapping[str, str], inputs: Iterable[str]) -> dict[str, st
     cleared = set(cleared_names(started, inputs))
     return {key: value for key, value in started.items()
             if _name(key).startswith(MOXI_ENV_PREFIX) and key not in cleared
-            and not _moved(key)}
+            and not _moved(key) and KEPT_LOCATOR.fullmatch(_name(key)) is None}
 
 
 def _put_env(env: Mapping[str, str]) -> None:
