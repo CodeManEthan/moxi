@@ -90,9 +90,16 @@ adding lines at its end, which is neither.
   does not replace it. The same read counts the messages a person wrote, and the count
   is kept and read on with the prompt.
 * The start hooks of at most `OPENED_MAX` opened sessions (`Catalog.start_hooks`), by
-  path, least recently used dropped, each with the file's identity and the offset it
-  was read to. Once the first turn is reached they are settled, and a file that only
-  grew is not read again.
+  path, least recently used dropped, each with the file's identity, the offset it was
+  read to and the SHA-256 of the `WINDOW` bytes before that offset (every byte before
+  it, when the offset is smaller). A file that changed is the kept one grown when it is
+  the same device and inode, no smaller, and those bytes still have the kept digest;
+  anything else, such as a file written again in place or replaced, is read from the
+  start. As for the prompt, a change that touches only bytes before those is not seen.
+  Once the first turn is reached the hooks are settled, and a file that only grew is not
+  read again past that check. The subagents' ends a spawning transcript
+  tells (`read_ends`) are kept and read on the same way, for at most `OPENED_MAX`
+  transcripts.
 * Each file's head facts, by path, device and inode. A head is read again when the file
   has grown and the earlier read left a fact open: one that ended at the file's end,
   where later lines can still add a folder, a start, an entrypoint or a name, or a Codex
@@ -163,7 +170,9 @@ TAIL_MAX = 5000
 ACTIVITY_BYTES = 300
 
 #: How many bytes before a kept offset are hashed, to tell that the file up to the
-#: offset is still the one that was read. A kept offset smaller than this is not used.
+#: offset is still the one that was read. The prompt's read does not use a kept offset
+#: smaller than this; the reads of the start hooks and of the subagents' ends hash every
+#: byte before one.
 WINDOW = 4096
 
 #: The harnesses whose record carries a mark sessions reads as "a person typed this
@@ -492,6 +501,35 @@ def read_tail(listed: Listed, *, program: bool | None = None) -> Tail | None:
                 model=_model(records), activity=_activity(records, program=program))
 
 
+# --- the bytes before a kept offset ----------------------------------------------------------
+
+def _before(fh: Any, offset: int) -> bytes:
+    """The bytes of an open file just before `offset`: `WINDOW` of them, or every byte
+    before it when `offset` is smaller; fewer when the file ends sooner."""
+    size = min(offset, WINDOW)
+    fh.seek(offset - size)
+    return fh.read(size)
+
+
+def _behind(before: bytes, line: bytes) -> bytes:
+    """`before` moved on past `line`: the last `WINDOW` bytes of the two."""
+    return (line if len(line) >= WINDOW else before + line)[-WINDOW:]
+
+
+def _digest(before: bytes) -> bytes:
+    return hashlib.sha256(before).digest()
+
+
+def _still(fh: Any, offset: int, digest: bytes | None) -> bytes | None:
+    """The bytes before `offset` (`_before`) when they are all there and have `digest`,
+    the one kept of them: the file up to `offset` is still the one that was read. None
+    when it is not."""
+    held = _before(fh, offset)
+    if len(held) == min(offset, WINDOW) and _digest(held) == digest:
+        return held
+    return None
+
+
 # --- the prompt ------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -591,10 +629,8 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
             offset, prompt, prompts, before = 0, None, 0, b""
             if (kept is not None and kept.offset >= WINDOW and kept.offset <= end
                     and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)):
-                fh.seek(kept.offset - WINDOW)
-                held = fh.read(WINDOW)
-                if (len(held) == WINDOW
-                        and hashlib.sha256(held).digest() == kept.digest):
+                held = _still(fh, kept.offset, kept.digest)
+                if held is not None:
                     offset, prompt, before = kept.offset, kept.prompt, held
                     prompts = kept.prompts
             start = offset
@@ -608,7 +644,7 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
                 offset += len(line)
                 # `before` stays the last `WINDOW` bytes ahead of `offset`, from the
                 # bytes this read took, so the digest is of the same moment as the rest.
-                before = (line if len(line) >= WINDOW else before + line)[-WINDOW:]
+                before = _behind(before, line)
                 said, count = _typed(line, listed)
                 prompts += count
                 if said is not None:
@@ -616,7 +652,7 @@ def read_prompt(listed: Listed, kept: Kept | None = None) -> PromptRead:
     except OSError as exc:
         raise Unreadable(
             f"{source.path} cannot be read ({exc.strerror or exc})") from exc
-    digest = hashlib.sha256(before).digest() if offset >= WINDOW else None
+    digest = _digest(before) if offset >= WINDOW else None
     return PromptRead(Kept(st.st_dev, st.st_ino, end, st.st_mtime_ns, offset, digest,
                            prompt, prompts), start == 0, offset - start)
 
@@ -630,6 +666,8 @@ class Start:
 
     * `dev`, `ino`, `size`, `mtime_ns`: the file, from the handle the read opened.
     * `offset`: the byte just after the last line read.
+    * `digest`: the SHA-256 of the bytes before `offset` (`_before`): `WINDOW` of them,
+      or every byte before it when `offset` is smaller.
     * `settled`: the read reached the first line that writes a `promptId`, which opens
       the first turn; no later line can add a start hook.
     * `hooks`: each hook record before that line as a row (`START_HOOK_KEYS`, plus
@@ -641,6 +679,7 @@ class Start:
     size: int
     mtime_ns: int
     offset: int
+    digest: bytes
     settled: bool
     hooks: tuple[dict[str, Any], ...]
 
@@ -660,25 +699,29 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
     """The hook records of a Claude Code transcript before the first line that writes a
     `promptId`, among its complete lines.
 
-    With the `Start` of an earlier read of the same path: a file whose device, inode,
-    size and mtime are the kept ones is not read; one that is the same device and inode
-    and no smaller is not read when the kept read was settled, and is read on from the
-    kept offset when it was not. Claude Code writes a transcript by adding lines at its
-    end, so lines read once are taken to stay as they were read, as a head's are.
-    Anything else is read from the start. Raises Unreadable when the file cannot be
-    opened or read."""
+    With the `Start` of an earlier read of the same path, a file whose device, inode,
+    size and mtime are the kept ones is not read. One that is the same device and inode,
+    no smaller, and whose bytes before the kept offset still have the kept digest is the
+    kept file grown: it is not read further when the kept read was settled, and is read
+    on from the kept offset when it was not. Anything else is read from the start: a file
+    written again in place or replaced, so that those bytes differ. Raises Unreadable when
+    the file cannot be opened or read."""
     source = listed.source
     try:
         with open(source.path, "rb") as fh:
             st = os.fstat(fh.fileno())
             end = st.st_size
             stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
-            same = (kept is not None and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)
-                    and kept.size <= end)
-            if kept is not None and (kept.stamp == stamp or (same and kept.settled)):
-                return kept if kept.stamp == stamp else Start(
-                    *stamp, kept.offset, kept.settled, kept.hooks)
-            offset, hooks = (kept.offset, list(kept.hooks)) if same else (0, [])
+            if kept is not None and kept.stamp == stamp:
+                return kept
+            held = None
+            if (kept is not None and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)
+                    and kept.size <= end):
+                held = _still(fh, kept.offset, kept.digest)
+            if held is not None and kept.settled:
+                return Start(*stamp, kept.offset, kept.digest, kept.settled, kept.hooks)
+            offset, hooks, before = ((kept.offset, list(kept.hooks), held)
+                                     if held is not None else (0, [], b""))
             settled = False
             fh.seek(offset)
             while offset < end:
@@ -687,6 +730,7 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
                     break                        # the last line is still being written
                 position = offset
                 offset += len(line)
+                before = _behind(before, line)
                 if not any(mark in line for mark in _START_BYTES):
                     continue
                 _request, records, turn = claude.line_records(
@@ -699,7 +743,7 @@ def read_start(listed: Listed, kept: Start | None = None) -> Start:
     except OSError as exc:
         raise Unreadable(
             f"{source.path} cannot be read ({exc.strerror or exc})") from exc
-    return Start(*stamp, offset, settled, tuple(hooks))
+    return Start(*stamp, offset, _digest(before), settled, tuple(hooks))
 
 
 # --- a subagent's times ----------------------------------------------------------------------
@@ -740,7 +784,7 @@ Told = tuple[str, float | None, str | None, bool, int]
 class Ends:
     """What one forward read of a spawning transcript found of its subagents' ends.
 
-    * `dev`, `ino`, `size`, `mtime_ns`, `offset`: as `Start` has them.
+    * `dev`, `ino`, `size`, `mtime_ns`, `offset`, `digest`: as `Start` has them.
     * `found`: by the id a subagent is matched on, the newest line read that tells of
       its end, as `(how, at, status, interim, position)`. `how` is `note` for a task
       notification, `stop` for a stop, `resume` for a message that resumed the
@@ -760,6 +804,7 @@ class Ends:
     size: int
     mtime_ns: int
     offset: int
+    digest: bytes
     found: Mapping[str, Told]
     queued: tuple[str, ...] = ()
 
@@ -908,9 +953,10 @@ def read_ends(source: Any, kept: Ends | None = None) -> Ends:
     that tell of their ends, among its complete lines; only lines holding `_END_BYTES`
     are decoded. With the `Ends` of an earlier read of the same path, a file whose
     device, inode, size and mtime are the kept ones is not read, and one that is the
-    same device and inode and no smaller is read on from the kept offset (lines read
-    once are taken to stay as they were read, as `read_start` takes them); anything else
-    is read from the start. Raises Unreadable when the file cannot be opened or read."""
+    same device and inode, no smaller, and whose bytes before the kept offset still have
+    the kept digest is read on from the kept offset, as `read_start` reads on; anything
+    else is read from the start. Raises Unreadable when the file cannot be opened or
+    read."""
     marks = _END_BYTES[source.harness]
     try:
         with open(source.path, "rb") as fh:
@@ -919,10 +965,13 @@ def read_ends(source: Any, kept: Ends | None = None) -> Ends:
             stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
             if kept is not None and kept.stamp == stamp:
                 return kept
-            same = (kept is not None and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)
-                    and kept.size <= end)
-            offset, found, queued = ((kept.offset, dict(kept.found), list(kept.queued))
-                                     if same else (0, {}, []))
+            held = None
+            if (kept is not None and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)
+                    and kept.size <= end):
+                held = _still(fh, kept.offset, kept.digest)
+            offset, found, queued, before = (
+                (kept.offset, dict(kept.found), list(kept.queued), held)
+                if held is not None else (0, {}, [], b""))
             fh.seek(offset)
             while offset < end:
                 line = fh.readline(end - offset)
@@ -930,6 +979,7 @@ def read_ends(source: Any, kept: Ends | None = None) -> Ends:
                     break                        # the last line is still being written
                 position = offset
                 offset += len(line)
+                before = _behind(before, line)
                 if not any(mark in line for mark in marks):
                     continue
                 entry = claude.parse_line(line)
@@ -942,7 +992,7 @@ def read_ends(source: Any, kept: Ends | None = None) -> Ends:
     except OSError as exc:
         raise Unreadable(
             f"{source.path} cannot be read ({exc.strerror or exc})") from exc
-    return Ends(*stamp, offset, found, tuple(queued))
+    return Ends(*stamp, offset, _digest(before), found, tuple(queued))
 
 
 def _newest(*held: Told | None) -> Told | None:

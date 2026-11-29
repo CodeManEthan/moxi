@@ -307,6 +307,30 @@ export function trayKey(origin: string): string {
   return `moxi-rounds-tray:${origin}`;
 }
 
+/** Where a document keeps its one tray per key, the same for every script that reads it. */
+const SHARED = Symbol.for("moxi-rounds-tray");
+
+/** The document's one tray kept under `key`: made at the first call, the same object at
+ * every later call from any of rounds' scripts in the document (the page and each
+ * `answers` block), so a change made in one shows in the others at once. Another
+ * document's change arrives as a `storage` event, read back and told to every listener. */
+export function sharedTray(store: Store | null, key: string): Tray {
+  const scope = globalThis as unknown as { [SHARED]?: Map<string, Tray> };
+  const trays = scope[SHARED] ?? (scope[SHARED] = new Map());
+  let tray = trays.get(key);
+  if (tray === undefined) {
+    const made = new Tray(store, key);
+    trays.set(key, made);
+    globalThis.addEventListener?.("storage", (event: StorageEvent) => {
+      if (event.key !== null && event.key !== key) return;
+      made.load();
+      made.tell();
+    });
+    tray = made;
+  }
+  return tray;
+}
+
 const isDraft = (one: unknown): one is Draft => {
   const d = one as Partial<Draft> | null;
   return !!d && typeof d.act === "string" && ACT_ID.test(d.act) && typeof d.holder === "string"
@@ -349,6 +373,21 @@ export class Tray {
     } catch {
       // A browser that keeps nothing still has the tray until the page is left.
     }
+    this.tell();
+  }
+
+  #listeners = new Set<() => void>();
+
+  /** Calls `listener` after each change to the tray, and after each `tell`; the call
+   * that stops it. */
+  listen(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** Tells each listener the tray changed. */
+  tell(): void {
+    for (const one of [...this.#listeners]) one();
   }
 
   get drafts(): Draft[] {
