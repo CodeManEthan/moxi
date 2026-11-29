@@ -3,7 +3,9 @@
 
 # Guards: checks that run before a tool call and may refuse it. A guard runs only when its
 # id or its file is on guards.run, or its module's switch for it reads true. turns' own
-# three guards each have a switch here, asked once at install, all off by default.
+# three guards each have a switch here, asked once at install and off by default; the
+# install suggests the removal guard on, and the no-nested-agents guard and question mode
+# off.
 
 [guards.removal]
 type = "bool"
@@ -93,7 +95,7 @@ unit = "ms"
 [start.order]
 type = "list"
 items = "str"
-default = ["launcher", "comms", "notes", "memory"]
+default = ["launcher", "comms", "notes", "memory", "fleet"]
 doc = "What adds start context, in order: module names, file paths and run entries (run:<path>, a program whose output is added); setting it replaces the whole list."
 read = "start"
 label = "Start context, in order"
@@ -128,6 +130,25 @@ doc = "The endpoint command the Claude plugin spawns; empty means this environme
 read = "use"
 label = "The endpoint"
 line = "The command the Claude plugin spawns. Empty, it is this environment's moxi-turns-endpoint."
+
+[codex.program]
+type = "string"
+default = ""
+doc = "The Codex program turns' Codex host runs. Empty: codex on your PATH."
+read = "use"
+label = "The Codex program"
+line = "A name looked up on your PATH, or a full path. Empty, it is codex on your PATH."
+group = "Codex"
+
+[codex.ready_wait_s]
+type = "int"
+default = 180
+doc = "How long the Codex window waits for its thread to be ready, in seconds; at least 1."
+read = "use"
+label = "How long the Codex window waits"
+line = "For its thread to be ready. A value below 1 is read as 1."
+group = "Codex"
+unit = "seconds"
 
 [prompt.own_origins]
 type = "list"

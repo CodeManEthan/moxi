@@ -1,7 +1,8 @@
 """slots' config, read through `moxi.config` at each use.
 
 Keys: `tmux`, the tmux binary, which `SETUP` turns into the absolute path every slots
-process uses; `tmux_conf`, a config file for the server (None: the user's own).
+process uses; `tmux_conf`, a config file for the server (None: the user's own);
+`max_slots`, the most slots the registry may hold (`max_slots()`).
 
 No slots process looks tmux up on a PATH at run time. `tmux_path()` returns the recorded
 path only when it is absolute; anything else is a setup that has not run (or ran before
@@ -15,6 +16,7 @@ import os
 from moxi.config import ConfigError, Schema, Settings, load
 
 from .errors import TmuxError
+from .model import HIGHEST, LOWEST
 from .places import MODULE
 
 SCHEMA_RESOURCE = "settings.toml"
@@ -59,11 +61,28 @@ def tmux_path() -> str:
     return value
 
 
+#: The setting that caps how many slots there may be.
+MAX_SLOTS_KEY = "max_slots"
+
+
+def max_slots() -> tuple[int, int | None]:
+    """`max_slots` now: the cap used, and the value written when it lies outside 1 to 999
+    and was read as the nearest end (else None). A value below 1 is read as 1 and one
+    above 999 as 999, never as unset, so a mistyped value can't lift the cap. Raises
+    `NotSetUp` when the config file cannot be read, as `tmux_path` does."""
+    try:
+        written = int(current()[MAX_SLOTS_KEY])
+    except ConfigError as exc:
+        raise NotSetUp(f"slots' config cannot be read: {exc}") from None
+    used = min(max(written, LOWEST), HIGHEST)
+    return used, None if used == written else written
+
+
 def tmux_conf() -> str | None:
     """The server's config file, or None for the user's own usual config."""
     value = current()["tmux_conf"]
     return str(value) if value else None
 
 
-__all__ = ["SCHEMA_RESOURCE", "SETUP_BY", "REINSTALL", "NotSetUp", "schema", "current",
-           "tmux_path", "tmux_conf"]
+__all__ = ["SCHEMA_RESOURCE", "SETUP_BY", "REINSTALL", "MAX_SLOTS_KEY", "NotSetUp",
+           "schema", "current", "tmux_path", "max_slots", "tmux_conf"]

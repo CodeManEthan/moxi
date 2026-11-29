@@ -4,8 +4,9 @@ import test from "node:test";
 import { filledFields, NO_PRESET, parseForm, parsePresets } from "../src/panel.ts";
 import { changes, offRows, optionsWord } from "../src/options-model.ts";
 import {
-  afterPick, atLoad, homeIsPath, lastQuery, NO_PRESET_ROW, placeWords, presetFace, presetMenu, presetOff, presetPlace,
-  presetSets, projectPreset, sameChoice,
+  afterPick, fileProblems, found, homeIsPath, lastQuery, matches, moved, NOT_RUNNING, PALETTES, paletteCount, paletteOrder,
+  paletteRows, placeWords, presetErrors, presetFace, presetOff, presetPlace, presetSets, rowAct, sameChoice, seatHolders,
+  seatLine, STANDING,
 } from "../src/preset-model.ts";
 import { launchRequest } from "../src/prompt-model.ts";
 
@@ -49,27 +50,15 @@ const named = (kind, name) => PRESETS.find((preset) => preset.kind === kind && p
 const PROJECT_A = { kind: "project", key: "proj-a" };
 const FOLDER = { kind: "folder", path: "/srv/other" };
 
-test("a project applies the preset named like it, else the first by name whose place it is, else none", () => {
-  assert.equal(projectPreset(PRESETS, "proj-a").name, "proj-a");
-  assert.equal(projectPreset(PRESETS, "proj-b").name, "b-first");
-  assert.equal(projectPreset(PRESETS, "proj-c"), null);
-  // A seat whose home is the project is not a project preset.
-  assert.equal(projectPreset(listed(["seat", "proj-c", null, { project: "proj-c" }]), "proj-c"), null);
-});
-
-test("a project picked applies its preset; a folder leaves the preset; a seat stays whatever is picked", () => {
-  assert.deepEqual(afterPick(NO_PRESET, PROJECT_A, PRESETS), { kind: "project", name: "proj-a" });
-  assert.deepEqual(afterPick({ kind: "project", name: "proj-a" }, { kind: "project", key: "proj-b" }, PRESETS),
-                   { kind: "project", name: "b-first" });
-  assert.deepEqual(afterPick({ kind: "project", name: "proj-a" }, { kind: "project", key: "proj-c" }, PRESETS), NO_PRESET);
-  assert.deepEqual(afterPick({ kind: "project", name: "proj-a" }, FOLDER, PRESETS), { kind: "project", name: "proj-a" });
+test("a place picked applies no preset: a project takes a project preset off, a seat stays, a folder leaves it", () => {
+  // A project picked with no preset applied launches as a place, even where it has presets.
+  assert.deepEqual(afterPick(NO_PRESET, PROJECT_A), NO_PRESET);
+  assert.deepEqual(afterPick({ kind: "project", name: "proj-a" }, { kind: "project", key: "proj-b" }), NO_PRESET);
+  assert.deepEqual(afterPick({ kind: "project", name: "proj-a" }, PROJECT_A), NO_PRESET);
+  assert.deepEqual(afterPick({ kind: "project", name: "proj-a" }, FOLDER), { kind: "project", name: "proj-a" });
   const seat = { kind: "seat", name: "planner" };
-  assert.deepEqual(afterPick(seat, PROJECT_A, PRESETS), seat);
-  assert.deepEqual(afterPick(seat, FOLDER, PRESETS), seat);
-  // The place Home opens on applies its project's preset, and a folder applies none.
-  assert.deepEqual(atLoad(PROJECT_A, PRESETS), { kind: "project", name: "proj-a" });
-  assert.deepEqual(atLoad(FOLDER, PRESETS), NO_PRESET);
-  assert.deepEqual(atLoad({ kind: "choose" }, PRESETS), NO_PRESET);
+  assert.deepEqual(afterPick(seat, PROJECT_A), seat);
+  assert.deepEqual(afterPick(seat, FOLDER), seat);
 });
 
 test("a seat's home is a path when it has a slash or starts with ~ or a dot, else a project's key", () => {
@@ -95,57 +84,153 @@ test("a preset that sets scratch puts the line on Scratch, with projects or with
   assert.deepEqual(presetPlace(seat, false), { kind: "scratch" });
   assert.deepEqual(presetPlace(project, true), { kind: "scratch" });
   assert.deepEqual(presetPlace(off, true), { kind: "folder", path: "/srv/work" });
-  assert.equal(placeWords(presetPlace(seat, true), PROJECT_A, ""), "in a throwaway folder");
+  assert.equal(placeWords(presetPlace(seat, true), ""), "in a throwaway folder");
   // A picked scratch folder leaves the preset as it was, as a folder does.
-  assert.deepEqual(afterPick({ kind: "project", name: "proj-a" }, { kind: "scratch" }, PRESETS),
+  assert.deepEqual(afterPick({ kind: "project", name: "proj-a" }, { kind: "scratch" }),
                    { kind: "project", name: "proj-a" });
 });
+
+/** The facts a palette is worked out from, over `more`. */
+const facts = (more = {}) => ({ presets: PRESETS, problems: [], running: [], applied: NO_PRESET, projects: true,
+                                home: "/home/u", fieldsOf: () => CATALOG, ...more });
+/** A launch running now, as `/api/running` sends one. */
+const entry = (request_id, more = {}) => ({
+  request_id, harness: "claude", session_id: `s-${request_id}`, name: request_id, identity: null, seat: null,
+  where: { target: "slot", slot: "3", project_key: null, folder: "w" }, started_at: "2026-03-01T10:00:00Z",
+  cache: null, waits: null, covered: false, coverable: null, activity: null, ...more });
+const at = (target) => ({ target, slot: null, project_key: null, folder: "w" });
 
 test("without projects no project preset names a place, and a seat's project key is none", () => {
   for (const name of ["proj-a", "folder"]) assert.equal(presetPlace(named("project", name), false), null, name);
   assert.equal(presetPlace(named("seat", "planner"), false), null);
   assert.deepEqual(presetPlace(named("seat", "reviewer"), false), { kind: "folder", path: "~/review" });
-  const menu = presetMenu(PRESETS, NO_PRESET, FOLDER, false, "/home/u", () => CATALOG);
-  assert.deepEqual(menu[0].rows.map((row) => row.place), ["", "", "", "", ""]);
-  assert.deepEqual(menu[1].rows.map((row) => row.place), ["", "in ~/review", ""]);
+  const without = facts({ projects: false });
+  assert.deepEqual(paletteRows("project", without).map((row) => row.place), ["", "", "", "", ""]);
+  assert.deepEqual(paletteRows("seat", without).map((row) => row.place), ["", "in ~/review", ""]);
 });
 
-test("the menu lists the project presets, then the seats, each by name, with what each sets and its place", () => {
-  const menu = presetMenu(PRESETS, { kind: "seat", name: "planner" }, PROJECT_A, true, "/home/u", () => CATALOG);
-  assert.equal(NO_PRESET_ROW, "No preset");
-  assert.deepEqual(menu.map((section) => section.title), ["Project presets", "Agent presets"]);
-  assert.deepEqual(menu[0].rows.map((row) => row.name), ["alt-a", "b-first", "b-second", "folder", "proj-a"]);
-  assert.deepEqual(menu[1].rows.map((row) => row.name), ["planner", "reviewer", "scout"]);
+test("the Project palette sorts by project, then by name, case folded, with those that name none after", () => {
+  const presets = listed(
+    ["project", "zeta", null, { project: "kestrel" }], ["project", "Alpha", null, { project: "kestrel" }],
+    ["project", "beta", null, { project: "Atlas" }], ["project", "loose", null, { cwd: "/srv/x" }],
+    ["project", "Apart", null, {}], ["project", "gamma", null, { project: "Atlas" }],
+    ["project", "Delta", null, { project: "Atlas" }],
+    ["seat", "Zed", null, {}], ["seat", "amy", null, {}],
+  );
+  assert.deepEqual(paletteOrder(presets, "project", true).map((preset) => preset.name),
+                   ["beta", "Delta", "gamma", "Alpha", "zeta", "Apart", "loose"]);
+  // Without projects no preset names a project: they sort by name alone.
+  assert.deepEqual(paletteOrder(presets, "project", false).map((preset) => preset.name),
+                   ["Alpha", "Apart", "beta", "Delta", "gamma", "loose", "zeta"]);
+  assert.deepEqual(paletteOrder(presets, "seat", true).map((preset) => preset.name), ["amy", "Zed"]);
+});
+
+test("each palette lists its kind with its place, what it sets and the tick on the applied one", () => {
+  const projects = paletteRows("project", facts({ applied: { kind: "project", name: "proj-a" } }));
+  assert.deepEqual(projects.map((row) => row.name), ["alt-a", "proj-a", "b-first", "b-second", "folder"]);
   const said = (row) => row.sets.map((word) => word.text).join(" · ");
-  assert.deepEqual(menu[0].rows.map(said), ["claude · opus", "", "", "", "codex · gpt-5 · low"]);
-  assert.deepEqual(menu[1].rows.map(said), ["claude · opus · high", "claude · sonnet · bypassPermissions", "haiku"]);
-  assert.deepEqual(menu[0].rows.map((row) => row.place), ["this project", "in proj-b", "in proj-b", "in /srv/work",
-                                                          "this project"]);
-  assert.deepEqual(menu[1].rows.map((row) => row.place), ["in proj-b", "in ~/review", ""]);
-  assert.deepEqual([...menu[0].rows, ...menu[1].rows].filter((row) => row.current).map((row) => row.name), ["planner"]);
-  // A kind with no preset has no heading.
-  const seats = presetMenu(PRESETS.filter((preset) => preset.kind === "seat"), NO_PRESET, null, true, "", () => CATALOG);
-  assert.deepEqual(seats.map((section) => section.title), ["Agent presets"]);
-  assert.equal(seats[0].rows.some((row) => row.current), false);
+  assert.deepEqual(projects.map(said), ["claude · opus", "codex · gpt-5 · low", "", "", ""]);
+  assert.deepEqual(projects.map((row) => row.place), ["in proj-a", "in proj-a", "in proj-b", "in proj-b", "in /srv/work"]);
+  assert.deepEqual(projects.filter((row) => row.current).map((row) => row.name), ["proj-a"]);
+  const seats = paletteRows("seat", facts({ applied: { kind: "project", name: "proj-a" } }));
+  assert.deepEqual(seats.map((row) => row.name), ["planner", "reviewer", "scout"]);
+  assert.deepEqual(seats.map(said), ["claude · opus · high", "claude · sonnet · bypassPermissions", "haiku"]);
+  assert.deepEqual(seats.map((row) => row.place), ["in proj-b", "in ~/review", ""]);
+  assert.equal(seats.some((row) => row.current), false);
+  assert.deepEqual(seats.map(rowAct), ["Launch", "Launch", "Launch"]);
+  assert.equal(PALETTES.project.none, "No project preset");
+  assert.equal(PALETTES.seat.none, "No seat preset");
 });
 
-test("a value a preset sets that can do harm is marked in what its menu row says it sets", () => {
+test("find matches a name, a place or what a preset sets, case folded, and keeps the palette's order", () => {
+  const rows = paletteRows("project", facts());
+  assert.deepEqual(found(rows, "PROJ-B").map((row) => row.name), ["b-first", "b-second"]);
+  assert.deepEqual(found(rows, "opus").map((row) => row.name), ["alt-a"]);
+  assert.deepEqual(found(rows, " Srv ").map((row) => row.name), ["folder"]);
+  assert.deepEqual(found(rows, "-a").map((row) => row.name), ["alt-a", "proj-a"]);
+  assert.equal(found(rows, "").length, rows.length);
+  assert.equal(matches(rows[0], "nothing here"), false);
+  assert.equal(paletteCount("project", rows, 2, "b-"), "2 of 5");
+  assert.equal(paletteCount("project", rows, 5, ""), "5 presets");
+  assert.equal(paletteCount("project", rows.slice(0, 1), 1, ""), "1 preset");
+});
+
+test("a seat runs when a launch running now holds its identity or was made from it, newest first", () => {
+  const presets = listed(["seat", "planner", "claude", { identity: "plan-lead" }], ["seat", "scout", null, {}],
+                         ["seat", "idle", null, { identity: "idle-one" }]);
+  const running = [entry("new", { identity: "plan-lead" }), entry("mid", { seat: "planner", identity: "other" }),
+                   entry("scouting", { seat: "scout" }), entry("namesake", { identity: "scout" })];
+  const [planner, scout, idle] = presets;
+  assert.deepEqual(seatHolders(planner, running).map((one) => one.request_id), ["new", "mid"]);
+  // With no identity row only the launches made from the seat hold it.
+  assert.deepEqual(seatHolders(scout, running).map((one) => one.request_id), ["scouting"]);
+  assert.deepEqual(seatHolders(idle, running), []);
+  // A launch under the seat's name in a project's scope holds it, and a seat's own scope
+  // plays no part: names are compared without their scope.
+  const scoped = [entry("in-atlas", { identity: "plan-lead@atlas" }), entry("near", { identity: "plan-leader" })];
+  assert.deepEqual(seatHolders(planner, scoped).map((one) => one.request_id), ["in-atlas"]);
+  const [atlasPlanner] = listed(["seat", "planner", "claude", { identity: "plan-lead@atlas" }]);
+  assert.deepEqual(seatHolders(atlasPlanner, [entry("bare", { identity: "plan-lead" }), ...scoped])
+    .map((one) => one.request_id), ["bare", "in-atlas"]);
+  const rows = paletteRows("seat", facts({ presets, running }));
+  assert.deepEqual(rows.map((row) => [row.name, row.holder?.request_id ?? null, rowAct(row)]),
+                   [["idle", null, "Launch"], ["planner", "new", "Open"], ["scout", "scouting", "Open"]]);
+  assert.equal(paletteCount("seat", rows, 3, ""), "3 seats · 2 running");
+  assert.equal(paletteCount("seat", rows.slice(0, 1), 1, ""), "1 seat");
+  // A project preset never runs.
+  assert.equal(paletteRows("project", facts({ running })).some((row) => row.holder !== null), false);
+});
+
+test("the seat line says where its newest holder runs, else not running, and when it starts from instructions", () => {
+  const [seat, plain] = listed(["seat", "ui-lead", "claude", { identity: "ui-lead", instructions_file: "~/ui.md" }],
+                               ["seat", "plain", null, {}]);
+  assert.equal(seatLine(seat, [entry("r1", { identity: "ui-lead" })]).state, "running in slot 3");
+  assert.equal(seatLine(seat, [entry("r1", { identity: "ui-lead", where: at("terminal") })]).state,
+               "running in your terminal");
+  assert.equal(seatLine(seat, [entry("r1", { seat: "ui-lead", where: at("headless") })]).state, "running headless");
+  const idle = seatLine(seat, []);
+  assert.deepEqual([idle.name, idle.state, idle.tail, idle.holder], ["ui-lead", NOT_RUNNING, STANDING, null]);
+  assert.equal(seatLine(plain, []).tail, "");
+});
+
+test("a preset with an error is marked; a warning is not; the file's own problems are the foot's", () => {
+  const problems = [
+    { where: "seat.reviewer", key: "model", problem: "bad", hint: "", code: "bad-value", level: "error" },
+    { where: "seat.planner", key: "model", problem: "odd", hint: "", code: "x", level: "warning" },
+    { where: "file", key: null, problem: "not TOML", hint: "fix it", code: "bad-file", level: "error" },
+    { where: "defaults", key: "model", problem: "bad", hint: "", code: "bad-value", level: "error" },
+  ];
+  assert.deepEqual(presetErrors(named("seat", "reviewer"), problems).map((one) => one.problem), ["bad"]);
+  const rows = paletteRows("seat", facts({ problems }));
+  assert.deepEqual(rows.map((row) => [row.name, row.broken]), [["planner", false], ["reviewer", true], ["scout", false]]);
+  assert.deepEqual(fileProblems(problems).map((one) => one.problem), ["not TOML"]);
+});
+
+test("the keys move among the rows and stop at the ends", () => {
+  assert.equal(moved(0, 1, 3), 1);
+  assert.equal(moved(2, 1, 3), 2);
+  assert.equal(moved(0, -1, 3), 0);
+  assert.equal(moved(-1, 1, 3), 0);
+  assert.equal(moved(0, 1, 0), -1);
+});
+
+test("a value a preset sets that can do harm is marked in what its row says it sets", () => {
   assert.deepEqual(presetSets(named("seat", "reviewer"), CATALOG), [
     { text: "claude", danger: false }, { text: "sonnet", danger: false }, { text: "bypassPermissions", danger: true }]);
   // The harness's own rows say which values can do harm; another harness's know none.
   assert.deepEqual(presetSets(named("seat", "reviewer"), []).filter((word) => word.danger), []);
 });
 
-test("a menu row's place is this project only for the project on the line", () => {
-  assert.equal(placeWords(PROJECT_A, PROJECT_A, ""), "this project");
-  assert.equal(placeWords(PROJECT_A, FOLDER, ""), "in proj-a");
-  assert.equal(placeWords({ kind: "folder", path: "/home/u/work" }, FOLDER, "/home/u"), "in ~/work");
-  assert.equal(placeWords(null, PROJECT_A, ""), "");
+test("a row's place names its project or folder, wherever the line is", () => {
+  assert.equal(placeWords(PROJECT_A, ""), "in proj-a");
+  assert.equal(placeWords({ kind: "folder", path: "/home/u/work" }, "/home/u"), "in ~/work");
+  assert.equal(placeWords(null, ""), "");
 });
 
-test("the item reads none, dim, with no preset, else the applied preset's name", () => {
-  assert.deepEqual(presetFace(NO_PRESET), { name: "none", dim: true });
-  assert.deepEqual(presetFace({ kind: "seat", name: "planner" }), { name: "planner", dim: false });
+test("each trigger reads none, dim, unless a preset of its kind is applied", () => {
+  assert.deepEqual(presetFace(NO_PRESET, "project"), { name: "none", dim: true });
+  assert.deepEqual(presetFace({ kind: "seat", name: "planner" }, "seat"), { name: "planner", dim: false });
+  assert.deepEqual(presetFace({ kind: "seat", name: "planner" }, "project"), { name: "none", dim: true });
   assert.equal(sameChoice(NO_PRESET, { kind: "", name: "" }), true);
   assert.equal(sameChoice({ kind: "seat", name: "a" }, { kind: "project", name: "a" }), false);
 });

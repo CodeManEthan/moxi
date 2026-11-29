@@ -91,7 +91,7 @@ config`.
 
 A module's schema decides how its settings look on the page with page fields (`label`,
 `line`, `common`, `group`, `unit`, `choices`, `pick`, `hurts`, `terminal`, `elsewhere`;
-the core's README lists them). [docs/settings.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/settings.md)
+the core's README lists them). [docs/settings.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/settings.md)
 says what each does on the page, what a save does, and the page's routes. The page is not
 on the phone.
 
@@ -110,7 +110,7 @@ Home, at `/m/ui/`, shows one main piece and a row per module with something to r
 module takes a seat there by announcing a component with `home_as` (`"main"` or `"row"`)
 and an `order`; a row component reports its line with a `moxi-home-row` event and Home
 draws it. A main piece that opens a panel at the window's right edge sends
-`moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/home.md)
+`moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/home.md)
 has the fields, how rows are ordered and opened, the `needs` and `order` scales and the
 side panel's event.
 
@@ -122,7 +122,7 @@ what was last said and the row's acts;
 and an opened state for content under the row. `/m/ui/client.js` defines it, so a page
 places it with attributes and bundles nothing. It draws nothing for an attribute that is
 unset, and a row opens by its lines only when it carries `toggles`.
-[docs/row.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/row.md)
+[docs/row.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/row.md)
 has every attribute, the slots and the `moxi-row-toggle` event.
 
 ## The rail of steps
@@ -135,7 +135,7 @@ the rest stay ink and grey. `/m/ui/client.js` defines it, so a page places it wi
 attributes and bundles nothing. A marker is a button that sends `moxi-rail-mark` with the
 mark's `key`, and the page sets `open` on the mark while it shows that step. A small rail
 is a picture for a card, and a vertical one stacks the steps for a phone.
-[docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/rail.md)
+[docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/rail.md)
 has every attribute, the line's rule, the event, widths and looks.
 
 ## A list with a reading pane
@@ -193,11 +193,22 @@ attribute, a margin at the right lists the headings of levels 1 to 3, above what
 puts in the `margin` slot; at 720 px and under the margin moves above the document without
 the list. `reader.contents` gives those headings.
 
+## The kind colours
+
+A page that tells up to five kinds of item apart in one list, such as mail, hooks and
+background work in one feed, colours each kind's mark or label with one of the theme's five
+kind colours, `--moxi-kind-1` to `--moxi-kind-5`. They are muted colours in every colour
+set, light and dark, `plain` included, told apart from each other, from the state colours
+(`--moxi-state-*`) and from the text and accent colours, and each holds 4.5:1 on every
+background of the theme, so a kind's label can be written in its colour. Give each kind its
+own shape or word as well, so the list still reads for someone who can't tell the colours
+apart. The page chooses which kind takes which colour.
+
 ## Confirmed acts in a page
 
 An act the user should confirm a second time, such as stopping a service, is a confirmed
 act: it runs at most once, and only after the user says yes on a sheet the shell draws. The page declares it in its route table with `confirmed=True` and
-the status route it reports on; [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/loopback.md), "Confirmed acts",
+the status route it reports on; [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md), "Confirmed acts",
 has the route's whole shape. For example:
 
 ```python
@@ -333,7 +344,7 @@ marks `gateway=True`, with marked fields redacted, and every request is in an au
 A text that may name a path, such as a check's name, reaches the phone with each path
 that starts a word, or follows `:` or `=`, with `/` or `~` cut to its last folder name, up
 to the next space; a path in another form is sent as it is
-([docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/loopback.md)
+([docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md)
 has the rule).
 
 To set it up, outside Moxi: a Tailscale account, Tailscale on the computer and the phone,
@@ -410,7 +421,7 @@ too, and names the step: install or update moxi-ui.
 The shell starts each module's page server on the first request for its page, as
 `python -P -m moxi_ui.loopback.serve <module>`, and reads every module's route table with
 `python -P -m moxi_ui.loopback.export <module>...`. Both run on loopback, ui's
-page-server base: [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/loopback.md) has the request check, how a page
+page-server base: [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md) has the request check, how a page
 is declared, and the runner's rules.
 
 ## Testing a module's pages
@@ -422,6 +433,10 @@ beside it. Its `ui_*` fixtures start a real shell over the installed modules
 components. The browser fixtures need the `testing` extra and a browser:
 `pip install 'moxi-ui[testing]'`, then `playwright install chromium`. The plugin's
 docstring lists every fixture.
+
+A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
+places no module's component, so a test shell starts a module's page server only when a
+test opens something of that module; a test that reads Home opens `/m/ui/` itself.
 
 A test presses a control through `ui_press(locator)`. While reads that decide a page's
 layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with
@@ -462,4 +477,4 @@ and `psutil`, which the shell uses to watch its page servers.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/LICENSE).

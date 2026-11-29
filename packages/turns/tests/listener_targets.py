@@ -46,6 +46,11 @@ def after(event):
     return f"after {event.tool}"
 
 
+def deadline(event):
+    """An after-tool row that answers its event's `deadline`."""
+    return repr(event.deadline)
+
+
 def seen(event):
     CALLS.append((event.event, event.cwd, event.text, event.origin, event.usage,
                   event.received_at))
@@ -60,6 +65,20 @@ HOLD = __import__("threading").Event()
 def floor(event):
     CALLS.append(("floor", event.event))
     return FLOOR["value"]
+
+
+#: What `floor_held` answers per event name, and the gate each read waits at (open when
+#: set).
+FLOOR_BY = {}
+GATES = {}
+
+
+def floor_held(event):
+    CALLS.append(("floor", event.event, event.source))
+    gate = GATES.get(event.event)
+    if gate is not None:
+        gate.wait(5.0)
+    return FLOOR_BY.get(event.event, 0)
 
 
 def floor_raises(event):

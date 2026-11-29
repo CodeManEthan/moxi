@@ -31,6 +31,10 @@
     POST /api/launch    the launch a ticket was issued for, run as a detached job (202)
     POST /api/resume    a past session resumed: a slot one as a detached job (202), a
                         terminal one answered with the command to copy
+    POST /api/preset    one seat or project preset written: the rows set and cleared,
+                        refused when the table changed on disk since the page read it
+    POST /api/preset-remove
+                        one seat or project preset taken out of the presets file
     POST /api/keep-warm keep-warm cover for a running launch's session, set when a press
                         would make keep-warm's next ask nudge it; nothing is sent to it
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
@@ -211,24 +215,29 @@ FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
         "modes": Out("list", items=FORM_MODE),
         "refused": Out("table", items=REFUSAL.items, nullable=True)}
 
-#: One launch log row, cut to what the page shows: none of its recorded values, argv,
-#: environment or brief, and none of its process facts.
+#: One launch log row, cut to what the page shows: none of its argv, environment or brief,
+#: none of its process facts, and of its recorded values only three. `name` is what the
+#: launch is called wherever it is listed (`names.shown`); `model` and `effort` are the
+#: values it was launched with, as `/api/running` sends them, null where it set none.
 LAUNCH = _table(
     request_id=_text(), created_at=_text(), updated_at=_text(), actor=_text(),
     harness=_text(), target=_text(), state=_text(), reason=_text(nullable=True),
     posture=_text(), stale=Out("bool"),
     preset_kind=_text(nullable=True), preset_name=_text(nullable=True),
     slot=_text(nullable=True), cwd=_text(mark="path"), project_key=_text(nullable=True),
-    identity=_text(nullable=True), scope=_text(nullable=True),
+    identity=_text(nullable=True), scope=_text(nullable=True), name=_text(),
+    model=_text(nullable=True), effort=_text(nullable=True),
     session_id=_text(nullable=True), relaunch_of=_text(nullable=True),
     resume_of=_text(nullable=True),
 )
 #: With `request`, `launches` holds that launch's row once it is written, and `refused`
 #: the refusal of a page launch that was refused before its row was; `why` is the sentence
-#: recorded for that launch's failure, null for a row that did not fail or recorded none.
+#: recorded for that launch's failure, null for a row that did not fail or recorded none;
+#: `slot_made` is true when slots made a new slot for that launch because none was free
+#: (always false without `request`).
 LAUNCHES = {**STANDING, "launches": Out("list", items=LAUNCH),
             "refused": Out("table", items=REFUSAL.items, nullable=True),
-            "why": _text(nullable=True, mark="redact")}
+            "why": _text(nullable=True, mark="redact"), "slot_made": Out("bool")}
 
 #: One entry of the past-sessions list. `live` is null when it could not be read;
 #: `project_key` is null for a launch in a folder alone; `parked` is the slot an open
@@ -306,7 +315,8 @@ ACTIVITY = _table(nullable=True, at=_text(), by=_text(nullable=True),
 #: Null where it would not.
 COVERABLE = _table(nullable=True, cap=Out("int"))
 #: One launch running now. `started_at` is when its row was written; `model` and `effort`
-#: are the values it was launched with, null where it set none. `next_keep_alive_at` is
+#: are the values it was launched with, null where it set none; `seat` is the name of the
+#: seat preset it was made from, null for none. `next_keep_alive_at` is
 #: when keep-warm's next nudge is due, set only while `covered` is true: `cache.until`
 #: less `keepwarm.OPEN_S` (900 s), a UTC time in whole seconds with `Z`, the moment its
 #: window opens; a time already past means the next ask nudges. `cache`, `waits`,
@@ -314,7 +324,7 @@ COVERABLE = _table(nullable=True, cap=Out("int"))
 #: nothing was read of them.
 RUNNING_LAUNCH = _table(
     request_id=_text(), harness=_text(), session_id=_text(nullable=True), name=_text(),
-    identity=_text(nullable=True), where=WHERE, started_at=_text(),
+    identity=_text(nullable=True), seat=_text(nullable=True), where=WHERE, started_at=_text(),
     model=_text(nullable=True), effort=_text(nullable=True), cache=CACHE,
     waits=WAITS, covered=Out("bool"), coverable=COVERABLE, activity=ACTIVITY,
     next_keep_alive_at=_text(nullable=True),
@@ -398,6 +408,35 @@ REQUEST = {
                     items=Field("string", max=QUERY_MAX)),
 }
 
+#: The keys of a preset's table the page can send: every settable row, of the launcher
+#: and of each harness, and a seat's `home`, each spelled as a launch request's `values`
+#: spells it.
+PRESET_VALUES = {**VALUES, "home": Field("string", required=False, max=PATH_MAX)}
+#: The most row names a preset save's lists take.
+PRESET_ROWS_MAX = 256
+_ROW_NAMES = Field("list", required=False, max=PRESET_ROWS_MAX,
+                   items=Field("string", max=QUERY_MAX))
+
+#: A preset as the page saves it. `values` holds the rows set, `cleared` names the rows
+#: taken out; a row neither names is kept as the file has it. `was` is the table as the
+#: page read it from `/api/presets`, each row spelled as there and a row sent with no
+#: value or items (an inline brief) as "", with `was_rows` naming every row it held,
+#: those `was` can't carry among them; with no `was` the preset is new. `old_name`
+#: renames it; `start_from` (`seat.NAME` or `project.NAME`) starts a new one from
+#: another preset's own rows.
+PRESET_SAVE = {
+    "kind": Field("enum", values=("seat", "project")),
+    "name": Field("string", max=QUERY_MAX),
+    "values": Field("table", required=False, items=PRESET_VALUES),
+    "cleared": _ROW_NAMES,
+    "was": Field("table", required=False, items=PRESET_VALUES),
+    "was_rows": _ROW_NAMES,
+    "old_name": Field("string", required=False, max=QUERY_MAX),
+    "start_from": Field("string", required=False, max=QUERY_MAX),
+}
+#: A preset the page removes, with the table as it read it, as a save sends it.
+PRESET_REMOVE = {key: PRESET_SAVE[key] for key in ("kind", "name", "was", "was_rows")}
+
 #: What a launch would start. `refused` lists what stops it; `ticket` is issued only when
 #: nothing does and the target is not `terminal`, whose `command` the page shows to copy.
 #: `left_out` names the rows the launch leaves out that a layer set.
@@ -421,6 +460,16 @@ ACTED = {"refused": Out("table", items=REFUSAL.items, nullable=True)}
 #: A page launch's refusal; for a launch in a terminal, which the page never runs, the
 #: `moxi launcher run` command to copy too.
 LAUNCHED = {**ACTED, "command": _text(nullable=True, mark="redact")}
+#: A preset save's answer: `refused`, with `rows` naming the rows that differ when the
+#: table changed on disk since the page read it; `changed`, whether the file changed;
+#: `preset`, the preset as the file now holds it, spelled as `/api/presets` spells it
+#: (null when refused); `problems`, the warnings it meets, or, when the check refused
+#: it, every problem it meets.
+PRESET_SAVED = {**ACTED, "rows": _texts(), "changed": Out("bool"),
+                "preset": Out("table", items=PRESET.items, nullable=True),
+                "problems": Out("list", items=PROBLEM)}
+#: A preset removal's answer: `refused`, with `rows` as a save's.
+PRESET_REMOVED = {**ACTED, "rows": _texts()}
 
 #: Whose launches a read is about: a seat's, else a project's, else a folder's. The first
 #: of the three that is given decides.
@@ -489,6 +538,10 @@ PAGE = lb.Page(
                        "brief_file": Field("string", required=False, max=PATH_MAX),
                        "plain": Field("bool", required=False)},
                  returns={**ACTED, "command": _text(nullable=True)}),
+        lb.Route("/api/preset", "act", _target("save_preset"), body=PRESET_SAVE,
+                 returns=PRESET_SAVED),
+        lb.Route("/api/preset-remove", "act", _target("remove_preset"), body=PRESET_REMOVE,
+                 returns=PRESET_REMOVED),
         lb.Route("/api/keep-warm", "act", _target("keep_warm"),
                  body={"request_id": Field("string", max=QUERY_MAX)}, returns=ACTED),
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
@@ -505,7 +558,9 @@ PAGE = lb.Page(
 
 __all__ = ["ACTED", "ACTIVITY", "CACHE", "CATALOG", "COVERABLE", "FIELD", "FORM", "FORM_MODE",
            "FORM_ROW", "HANDED", "LAST", "LAUNCH", "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX",
-           "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS", "PREVIEW",
+           "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS",
+           "PRESET_REMOVE", "PRESET_REMOVED", "PRESET_ROWS_MAX", "PRESET_SAVE",
+           "PRESET_SAVED", "PRESET_VALUES", "PREVIEW",
            "PROBLEM", "RECENT", "RECENTS", "RECENT_LAUNCH", "RECENT_REQUEST", "RECENT_SHOWS",
            "REFUSAL", "REQUEST", "RUN", "RUNNING", "RUNNING_LAUNCH", "RUNS", "RUN_EVENT",
            "RUN_LINE", "SESSIONS", "SESSION_STATE", "SLOT", "STANDING", "STATE", "TARGETS",

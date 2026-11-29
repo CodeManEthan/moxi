@@ -15,7 +15,7 @@ one of these of a name:
 
 comms raises `ValueError` for what is not a name a launch can claim (refused with its
 words), and `DaemonError` for an answer it can't read as a state (a try-again refusal
-naming the comms daemon). A comms without `identity_state` is not asked.
+naming the comms daemon). A comms without `identity_state` is not asked (`asks`).
 """
 
 from __future__ import annotations
@@ -127,12 +127,19 @@ def ask(name: str, scope: str | None, comms: Any) -> Any:
     return None if call is None else call(name, scope=scope)
 
 
+def asks(comms: Any) -> bool:
+    """Whether `comms` (comms' API, or None) can be asked about a name: comms is there and
+    has `identity_state`. A launch's identity check, `moxi launcher declare` and the
+    declare guard each read comms as absent when it can't."""
+    return comms is not None and getattr(comms, "identity_state", None) is not None
+
+
 def check(name: str, scope: str | None, comms: Any, *,
           replacing: str | None = None) -> Refused | None:
     """The refusal a launch claiming `name` in `scope` meets, from `comms` (comms' API, or
     None), or None when the launch goes on. See the module's text. `replacing` is the
     session a relaunch takes over: the name held by it is not refused."""
-    if comms is None or getattr(comms, "identity_state", None) is None:
+    if not asks(comms):
         return None
     named = shown(name, scope)
     try:
@@ -141,6 +148,12 @@ def check(name: str, scope: str | None, comms: Any, *,
         return IdentityRefused(named, str(exc))
     except daemon_errors(comms) as exc:
         return CommsUnanswered(named, str(exc))
+    return judged(named, state, replacing=replacing)
+
+
+def judged(named: str, state: Any, *, replacing: str | None = None) -> Refused | None:
+    """The refusal comms' `state` of the name `named` gives a launch, or None when it goes
+    on: offline is a try-again, and held, reserved and retired refuse."""
     if state.state == "offline":
         return CommsOffline(getattr(state, "qualified", None) or named,
                             getattr(state, "reason", None))
@@ -171,4 +184,5 @@ def daemon_errors(comms: Any) -> tuple[type[BaseException], ...]:
 
 
 __all__ = ["NO_SESSION_YET", "TAKEN", "CommsOffline", "CommsUnanswered", "IdentityRefused",
-           "IdentityTaken", "ask", "check", "daemon_errors", "shown", "words"]
+           "IdentityTaken", "ask", "asks", "check", "daemon_errors", "judged", "shown",
+           "words"]

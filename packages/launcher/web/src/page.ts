@@ -10,7 +10,8 @@
 //   launched with the preview's ticket (`/api/launch`, 202); its row arrives by the
 //   stream's topic `launches`, and a refusal met before the row was written is read from
 //   the 202's status path. A launch in a terminal is never run by the page: the preview
-//   gives the `moxi launcher run` command to copy.
+//   gives the `moxi launcher run` command to copy. The preview is drawn by `preview.ts`,
+//   which Home's box draws its own preview with.
 // - Sessions: the launcher's `sessions` block, placed as any host places it: each running
 //   launched session's recycle and keep-warm state, and whether it needs a look.
 // - Launches: the launch log's newest rows from the topic `launches`, with a `state`
@@ -31,16 +32,22 @@ import type { FieldDescriptor, FormElement, FormSubmit, FormValue } from "/m/ui/
 
 import { Feed, parseLaunches, parseStates } from "./feed.ts";
 import type { Launches, Refusal, States } from "./feed.ts";
-import { when } from "./views.ts";
+import { copyView, PREVIEW_STYLES, previewView } from "./preview.ts";
 import {
-  choiceKey, choiceOf, dropsShown, chosenPreset, commandLine, emptyGroups, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS,
+  choiceKey, choiceOf, dropsShown, chosenPreset, emptyGroups, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS,
   followedOf, formPath, HARNESS, keepLabel, launchBody, launchesView, NO_PRESET, olderPath, outcomeOf,
   parseCatalog, parseForm, parsePasts, parsePresets, parsePreview, pastView, presetLines, presetProblems,
-  presetsOf, refusalLine, requestOf, resumeBody,
+  presetsOf, refusalLine, requestOf, resumeBody, slotMadeWords,
 } from "./panel.ts";
 import type {
   Catalog, Choice, Followed, Form, LaunchBody, LaunchItem, Outcome, Past, PastItem, Pasts, Presets, Preview,
 } from "./panel.ts";
+
+/** `; made slot 3: no slot was free` after a followed row's state, or nothing. */
+function madeLine(state: Followed): string {
+  const words = slotMadeWords(state);
+  return words === null ? "" : `; ${words}`;
+}
 
 const TAG = "moxi-launcher-page";
 /** How long after a topic moves the past sessions are read again, so a burst reads once. */
@@ -77,14 +84,7 @@ const STYLES = css`
            background: var(--moxi-bg-raised); cursor: pointer; }
   button:hover:not(:disabled) { background: var(--moxi-bg-hover); }
   button:disabled { cursor: not-allowed; opacity: 0.6; }
-  button.go { justify-self: start; padding: 4px 16px; background: var(--moxi-accent); border-color: var(--moxi-accent); color: var(--moxi-bg); }
   :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
-  .preview { display: grid; gap: var(--moxi-gap); min-width: 0; padding-top: var(--moxi-gap); border-top: 1px solid var(--moxi-border); }
-  .refused li { padding: 4px 8px; border-left: 3px solid var(--moxi-error); background: var(--moxi-error-soft);
-                color: var(--moxi-error); overflow-wrap: anywhere; }
-  .copy { display: grid; gap: 4px; min-width: 0; }
-  .copy .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--moxi-gap); }
-  .stamps li, .warnings li { overflow-wrap: anywhere; }
   details > summary { cursor: pointer; color: var(--moxi-text-dim); }
   .list > li { display: grid; gap: 2px; min-width: 0; padding: 6px 0; border-top: 1px solid var(--moxi-border); }
   .list > li.mine { border-left: 3px solid var(--moxi-accent); padding-left: 6px; }
@@ -128,7 +128,7 @@ interface Resumed {
 }
 
 export class LauncherPage extends LitElement {
-  static styles = STYLES;
+  static styles = [STYLES, PREVIEW_STYLES];
 
   static properties = {
     route: { type: String },
@@ -617,26 +617,11 @@ export class LauncherPage extends LitElement {
     if (this.#previewFailure !== null) parts.push(html`<p class="problem" data-line="preview-failed">The preview failed: ${this.#previewFailure}.</p>`);
     if (preview !== null && !this.#previewing) {
       const stale = this.#previewed !== null && JSON.stringify(this.#previewed) !== this.#current;
-      parts.push(html`<div class="preview" data-part="preview" data-target=${preview.target ?? nothing}>
-        <h3>Preview</h3>
-        ${preview.refused.length ? html`<p class="problem">This launch is refused:</p>
-          <ul class="refused">${preview.refused.map((found) => html`<li data-code=${found.code}>${refusalLine(found)}</li>`)}</ul>` : nothing}
-        ${preview.harness ? html`<p>${preview.harness}${preview.mode ? ` (${preview.mode})` : ""}${preview.target ? `, in ${preview.target === "slot" ? "a slot" : preview.target === "headless" ? "the background (headless)" : "a terminal"}` : ""}</p>` : nothing}
-        ${preview.argv.length ? html`<p class="dim">It runs:</p><code class="block" data-field="argv">${commandLine(preview.argv)}</code>` : nothing}
-        ${preview.stamps.length ? html`<p class="dim">With these in its environment:</p>
-          <ul class="stamps">${preview.stamps.map((stamp) => html`<li><code>${stamp.name}=${stamp.value}</code></li>`)}</ul>` : nothing}
-        ${preview.first_turn ? html`<details><summary>Its first turn</summary><code class="block">${preview.first_turn}</code></details>` : nothing}
-        ${preview.not_applied.length ? html`<p class="dim">Not applied: ${preview.not_applied.join(", ")}</p>` : nothing}
-        ${preview.left_out.length ? html`<p class="dim" data-line="left-out">Left out: ${preview.left_out.join(", ")}</p>` : nothing}
-        ${preview.warnings.length ? html`<ul class="warnings">${preview.warnings.map((line) => html`<li class="warn">${line}</li>`)}</ul>` : nothing}
-        ${preview.command ? html`<div class="copy" data-field="command">
-          <p>A launch in a terminal runs in a terminal of your own, not from this page. Copy the command and run it there:</p>
-          ${this.#copyable(preview.command, "preview")}
-        </div>` : nothing}
-        ${stale ? html`<p class="warn" data-line="stale">The form has changed since this preview. Preview again to launch it.</p>`
-          : preview.ticket ? html`<button class="go" data-action="launch" ?disabled=${this.#launching} @click=${() => void this.#launch()}>Launch</button>
-            ${preview.expires_at ? html`<p class="dim">This preview can be launched until ${when(preview.expires_at)}.</p>` : nothing}` : nothing}
-      </div>`);
+      parts.push(previewView(preview, {
+        stale: stale ? "The form has changed since this preview. Preview again to launch it." : null,
+        launching: this.#launching, onLaunch: () => void this.#launch(),
+        copy: (command) => this.#copyable(command, "preview"),
+      }));
     }
     if (this.#outcome !== null) parts.push(this.#outcomePart(this.#outcome));
     return parts;
@@ -667,7 +652,7 @@ export class LauncherPage extends LitElement {
     const state = follow.state;
     switch (state.kind) {
       case "row":
-        return html`<p data-follow="row">Its row is in the launches below: ${state.row.state}${state.row.reason ? ` (${state.row.reason})` : ""}.</p>`;
+        return html`<p data-follow="row">Its row is in the launches below: ${state.row.state}${state.row.reason ? ` (${state.row.reason})` : ""}${madeLine(state)}.</p>`;
       case "refused":
         return html`<p class="problem" data-follow="refused" data-code=${state.refusal.code}>It was refused before it started: ${refusalLine(state.refusal)}</p>`;
       case "waiting":
@@ -678,10 +663,7 @@ export class LauncherPage extends LitElement {
   }
 
   #copyable(command: string, key: string) {
-    const copied = this.#copied === key ? html`<span class="ok">Copied.</span>`
-      : this.#copied === `!${key}` ? html`<span class="warn">Select the command and copy it.</span>` : nothing;
-    return html`<div class="copy"><code class="block" data-copy=${key}>${command}</code>
-      <div class="row"><button data-action="copy" @click=${() => void this.#copy(command, key)}>Copy</button>${copied}</div></div>`;
+    return copyView(command, key, this.#copied, () => void this.#copy(command, key));
   }
 
   #launchesPart() {

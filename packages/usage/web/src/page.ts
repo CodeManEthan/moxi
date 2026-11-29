@@ -136,7 +136,7 @@ import type { Board, BoardOrder, BoardSort, SessionLine, SessionsClosed, Sparkba
 import { boardPath, sessionName, sessionsPath } from "./sessions-model.ts";
 import { openedLimit, openedRow, readingKey, windowPath } from "./window-model.ts";
 import {
-  BARS_NAME, COPY_ID, newestModel, OPEN_IN_SESSIONS, openedKeys, openedPaths, openedSession, placedRow, restartPath,
+  BARS_NAME, COPY_ID, OPEN_IN_SESSIONS, openedKeys, openedPaths, openedSession, placedRow, restartPath,
   SESSION_CHART, sessionChart, WINDOW_NAME,
 } from "./opened-session.ts";
 import type { Item, OpenedSession, Part, SessionChart } from "./opened-session.ts";
@@ -549,10 +549,10 @@ export class UsagePage extends LitElement {
   /** The session the address named as the page was placed: its row comes first in the
    * section, read over the session's whole life. */
   #placed: { harness: string; id: string } | null = null;
-  /** The opened session's reads, each with the query its row was read with, and the
-   * restart point for the model of its newest request. */
+  /** The opened session's reads, each with the query its row was read with, and its
+   * restart point. */
   #openedReads: { requests: Feed<Report<RequestRow, RequestsTotal>>; terms: Feed<Report<TermsRow, TermsTotal>>;
-             session: Feed<Report<AgentRow>>; restart: Feed<RestartPoint> | null; model: string | null } | null = null;
+             session: Feed<Report<AgentRow>>; restart: Feed<RestartPoint> } | null = null;
   #openedKey: string | null = null;
   /** The canvas the chart's words are measured on; null where the page has none. */
   #measuring: CanvasRenderingContext2D | null | undefined = undefined;
@@ -979,7 +979,7 @@ export class UsagePage extends LitElement {
   }
 
   /** The opened session's reads follow the address, the list it was opened from, the
-   * range and the filters; the restart point is asked once the requests name a model. */
+   * range and the filters; the restart point is asked with them. */
   #followOpened(state: PageState, today: string): void {
     const placed = this.#placed;
     const placedPath = placed === null ? null : openedPaths(placed.id, openedKeys(state, today, null, placed.harness)).session;
@@ -999,6 +999,7 @@ export class UsagePage extends LitElement {
     }
     const keys = openedKeys(state, today, null, at.harness);
     const paths = openedPaths(at.session, keys);
+    const restart = restartPath(at.harness, at.session);
     const key = JSON.stringify(paths);
     const update = () => this.requestUpdate();
     if (key !== this.#openedKey) {
@@ -1008,19 +1009,10 @@ export class UsagePage extends LitElement {
         requests: new Feed<Report<RequestRow, RequestsTotal>>(() => api("usage", paths.requests), parseReport, update),
         terms: new Feed<Report<TermsRow, TermsTotal>>(() => api("usage", paths.terms), parseReport, update),
         session: new Feed<Report<AgentRow>>(() => api("usage", paths.session), parseReport, update),
-        restart: null, model: null,
+        restart: new Feed<RestartPoint>(() => api("usage", restart), parseRestartPoint, update),
       };
-      for (const feed of [this.#openedReads.requests, this.#openedReads.terms, this.#openedReads.session]) void feed.refresh();
-    }
-    const opened = this.#openedReads;
-    const rows = opened?.requests.value?.rows ?? null;
-    const model = rows === null ? null : newestModel(rows);
-    if (opened !== null && model !== null && model !== opened.model) {
-      opened.restart?.close();
-      opened.model = model;
-      const path = restartPath(model);
-      opened.restart = new Feed<RestartPoint>(() => api("usage", path), parseRestartPoint, update);
-      void opened.restart.refresh();
+      for (const feed of [this.#openedReads.requests, this.#openedReads.terms, this.#openedReads.session,
+                          this.#openedReads.restart]) void feed.refresh();
     }
     // The opened subagent's requests, with the session's query.
     const agent = at.agent === null || at.agent === MAIN ? null : agentPath(at.session, at.agent, keys);
@@ -1048,7 +1040,7 @@ export class UsagePage extends LitElement {
 
   #closeOpened(): void {
     const opened = this.#openedReads;
-    if (opened !== null) for (const feed of [opened.requests, opened.terms, opened.session, opened.restart]) feed?.close();
+    if (opened !== null) for (const feed of [opened.requests, opened.terms, opened.session, opened.restart]) feed.close();
     this.#openedReads = null;
     this.#openedKey = null;
     this.#closeAgent();
