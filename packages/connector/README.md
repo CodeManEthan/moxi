@@ -129,10 +129,11 @@ itself: it hands an accepted id to each installed module that takes one, which k
 as that chat's address so agents' mail can start a turn there (comms' README says how).
 The newest call wins. A chat that can't see its id passes none, and everything else works
 as before. An id that fails the check reaches no module, and the answer gains one line
-saying nothing was recorded. The answer's structured value says `recorded`, `refused` or
-`not-taken` (no module took it in time), and its call log row says the same, or `absent`
-for a call with none; neither ever holds the id. `startup` stays marked read-only: the one
-thing it writes is the calling chat's own address, through the module that keeps it
+saying nothing was recorded. An id no module took in time gains one line saying agents'
+mail can't start a turn in that chat. An id a module took gains no line. The call log row
+says `recorded`, `refused`, `not-taken` or `absent` (a call with none), and never holds
+the id. `startup` stays marked read-only: the one thing it writes is the calling chat's
+own address, through the module that keeps it
 ([`docs/security.md`](https://github.com/CodeManEthan/moxi/blob/moxi-connector-v0.1.2/packages/connector/docs/security.md)).
 
 **Handoffs.** notes' `handoff` tool, with notes' `connector` extra, files a handoff of

@@ -17,7 +17,9 @@ to every `on_chat_session` the started providers declare, each in a thread of it
 started with the section reads, and waits for each until `SESSION_WAIT_S` past the call's
 start, never past the sections' deadline. A function that raises or runs longer is logged
 and counted; it never reaches the chat and never fails the call. A value that fails the
-check reaches no provider, and the text gains one line, `SESSION_REFUSED`.
+check reaches no provider, and the text gains one line, `SESSION_REFUSED`. An id no provider
+took in time gains `SESSION_NOT_TAKEN`. An id a provider took gains no line: the chat knows
+it gave one.
 
 For each declared section a call joins the read of that section that is running, from this call or an earlier one, or starts one in a thread of its own, so at
 most one read of a section runs at a time and a slow module never piles up threads. It
@@ -31,7 +33,7 @@ couldn't be read`; the exception goes to the connector's log, never to the chat.
 
 The text opens with a source line saying it is information, not instructions, then, on
 the lines after it, the notes the started providers declare, one per module in module-name
-order and at most `NOTES_MAX`, then the refused line where the session id was refused, then
+order and at most `NOTES_MAX`, then the session line where the call has one, then
 each section shown: its title, then its lines, with no indent and no closing line. Sections
 come in the order of `SECTION_KINDS`, kinds not in it after them, ties by module name, all
 fixed from the declarations, so a late or failed section keeps its place. Each section is
@@ -44,8 +46,10 @@ and its text is the whole answer.
 Calls run under a `Limit` of their own, shared with no provider. The call's log row
 carries `provider` `connector`, the counts `sections`, `late`, `failed`, `off`, `cut`,
 `unscanned`, `chars`, `notes` (the notes shown) and `session_failed` (the providers'
-`on_chat_session` calls that raised or ran past their wait), and `session`, the structured
-value's word or `absent` for a call that gave none. Never the id, and nothing read.
+`on_chat_session` calls that raised or ran past their wait), and `session`: `recorded` (a
+provider took the id in time), `refused` (it failed the check), `not-taken` (no started
+provider takes one, or none took it in time) or `absent` (the call gave none). Never the
+id, and nothing read.
 """
 
 from __future__ import annotations
@@ -100,6 +104,8 @@ FAILED = "{title}: couldn't be read"
 LEFT_OUT = "Left out for length: {titles}."
 NOTHING = "No module has anything to show now."
 SESSION_REFUSED = "The session id given isn't one Moxi can use; nothing was recorded."
+SESSION_NOT_TAKEN = ("No Moxi module took the session id given, so agents' mail can't start a "
+                     "turn in this chat.")
 
 TITLE = "Start-up context"
 DESCRIPTION = (
@@ -120,8 +126,10 @@ INPUT_SCHEMA = {"type": "object",
                 "properties": {"session": {"type": "string",
                                            "description": SESSION_DESCRIPTION}},
                 "additionalProperties": False}
-#: What `session` says in the structured value, and in the log with `absent`.
+#: What `session` says in the call log, with `absent` for a call that gave none.
 SESSION_STATES = ("recorded", "refused", "not-taken")
+#: The line the text gains for each session state that has one.
+SESSION_LINES = {"refused": SESSION_REFUSED, "not-taken": SESSION_NOT_TAKEN}
 
 
 def check_session(value: str) -> str | None:
@@ -343,7 +351,8 @@ class Startup:
 
         notes = [note for _, note in self.notes()][:NOTES_MAX]
         head = "\n".join([SOURCE.format(time=at.strftime("%H:%M")), *notes,
-                          *([SESSION_REFUSED] if session_state == "refused" else [])])
+                          *([SESSION_LINES[session_state]]
+                            if session_state in SESSION_LINES else [])])
         keep = len(shown)
         while True:
             text = _render(head, [lines for _, lines in shown[:keep]],
@@ -360,6 +369,7 @@ class Startup:
 
 
 __all__ = ["DESCRIPTION", "HUNG_READ_S", "LINE_MAX_CHARS", "MEMORY_LINE", "NOTES_MAX",
-           "OWNER", "Reads", "SECTION_MAX_LINES", "SECTION_WAIT_S", "SESSION_MAX_CHARS",
-           "SESSION_PATTERN", "SESSION_REFUSED", "SESSION_STATES", "SESSION_WAIT_S",
-           "Startup", "TEXT_MAX_CHARS", "TOOL_NAME", "check_session", "ordered"]
+           "OWNER", "Reads", "SECTION_MAX_LINES", "SECTION_WAIT_S", "SESSION_LINES",
+           "SESSION_MAX_CHARS", "SESSION_NOT_TAKEN", "SESSION_PATTERN", "SESSION_REFUSED",
+           "SESSION_STATES", "SESSION_WAIT_S", "Startup", "TEXT_MAX_CHARS", "TOOL_NAME",
+           "check_session", "ordered"]

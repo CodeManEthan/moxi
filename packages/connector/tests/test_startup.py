@@ -400,6 +400,11 @@ class Taker:
         self.ids.append(session)
 
 
+def session_lines(text):
+    """The session lines `text` holds, in order."""
+    return [line for line in text.splitlines() if line in startup.SESSION_LINES.values()]
+
+
 def taking(take, **kw):
     return Provider(section=Section("mail", "Mail for you", reading("m")),
                     on_chat_session=take, **kw)
@@ -434,8 +439,8 @@ def test_a_good_id_or_its_link_reaches_every_taker_checked(given, handed):
     ctx = Log()
     result = ask(reg, ctx, session=given)
     assert one.ids == [handed] and two.ids == [handed]
-    assert result.structured["session"] == "recorded"
-    assert startup.SESSION_REFUSED not in result.text
+    assert result.structured is None
+    assert not session_lines(result.text)
     assert ctx.fields["session"] == "recorded" and ctx.fields["session_failed"] == 0
     assert given not in str(ctx.fields) and handed not in str(ctx.fields)
 
@@ -453,9 +458,9 @@ def test_a_bad_form_or_a_value_past_200_characters_is_refused_and_reaches_no_one
     ctx = Log()
     result = ask(reg, ctx, session=given)
     assert take.ids == []
-    assert result.structured["session"] == "refused"
+    assert result.structured is None
     assert result.text.splitlines()[1] == startup.SESSION_REFUSED
-    assert result.text.count(startup.SESSION_REFUSED) == 1
+    assert session_lines(result.text) == [startup.SESSION_REFUSED]
     assert ctx.fields["session"] == "refused"
     assert "Mail for you\nm" in result.text
 
@@ -466,8 +471,11 @@ def test_the_two_hundred_character_bound_is_on_the_whole_value():
     link = f"https://claude.ai/code/{GOOD}?"
     exactly = link + "q" * (startup.SESSION_MAX_CHARS - len(link))
     assert len(exactly) == 200
-    assert ask(reg, session=exactly).structured["session"] == "recorded"
-    assert ask(reg, session=exactly + "q").structured["session"] == "refused"
+    kept, past = Log(), Log()
+    assert not session_lines(ask(reg, kept, session=exactly).text)
+    assert session_lines(ask(reg, past, session=exactly + "q").text) == [
+        startup.SESSION_REFUSED]
+    assert (kept.fields["session"], past.fields["session"]) == ("recorded", "refused")
     assert take.ids == [GOOD]
 
 
@@ -477,18 +485,22 @@ def test_no_session_hands_nothing_adds_nothing_and_logs_absent():
     ctx = Log()
     result = ask(reg, ctx)
     assert take.ids == []
-    assert "session" not in result.structured
-    assert startup.SESSION_REFUSED not in result.text
+    assert result.structured is None
+    assert not session_lines(result.text)
     assert ctx.fields["session"] == "absent" and ctx.fields["session_failed"] == 0
 
 
-def test_a_good_id_no_provider_takes_is_not_taken():
+def test_a_good_id_no_provider_takes_is_not_taken_and_the_text_says_mail_cant_ring():
     reg = registry({"comms": section("mail", "Mail for you", reading("m"))})
     ctx = Log()
     result = ask(reg, ctx, session=GOOD)
-    assert result.structured["session"] == "not-taken"
-    assert startup.SESSION_REFUSED not in result.text
+    assert result.structured is None
+    assert result.text.splitlines()[1] == startup.SESSION_NOT_TAKEN
+    assert session_lines(result.text) == [startup.SESSION_NOT_TAKEN]
+    assert startup.SESSION_NOT_TAKEN == ("No Moxi module took the session id given, so "
+                                         "agents' mail can't start a turn in this chat.")
     assert ctx.fields["session"] == "not-taken"
+    assert "Mail for you\nm" in result.text
 
 
 def test_a_taker_that_raises_or_runs_long_is_counted_never_shown_and_startup_answers():
@@ -509,8 +521,10 @@ def test_a_taker_that_raises_or_runs_long_is_counted_never_shown_and_startup_ans
     gate.set()
     assert took < 5
     assert not result.is_error
-    assert result.structured["session"] == "not-taken"
-    assert "detail-only" not in result.text and "detail-only" not in str(result.structured)
+    assert result.structured is None
+    assert session_lines(result.text) == [startup.SESSION_NOT_TAKEN]
+    assert ctx.fields["session"] == "not-taken"
+    assert "detail-only" not in result.text
     assert ctx.fields["session_failed"] == 2
     assert "Mail for you\nm" in result.text
 
@@ -523,7 +537,8 @@ def test_one_taker_in_time_records_while_another_fails():
 
     reg = registry({"a": taking(boom), "comms": taking(take)})
     ctx = Log()
-    assert ask(reg, ctx, session=CSE).structured["session"] == "recorded"
+    assert not session_lines(ask(reg, ctx, session=CSE).text)
+    assert ctx.fields["session"] == "recorded"
     assert ctx.fields["session_failed"] == 1 and take.ids == [CSE]
 
 
@@ -549,7 +564,9 @@ def test_an_uncallable_taker_is_refused_with_a_warn_row_and_the_rest_serves():
     assert list(reg.tools()) == ["startup", "echo"]
     rows = {r.name: r for r in reg.status_rows()}
     assert rows["comms session"].level == "warn"
-    assert ask(reg, session=GOOD).structured["session"] == "not-taken"
+    ctx = Log()
+    assert session_lines(ask(reg, ctx, session=GOOD).text) == [startup.SESSION_NOT_TAKEN]
+    assert ctx.fields["session"] == "not-taken"
 
 
 def test_a_session_call_through_the_door_logs_the_state_and_never_the_id():
@@ -571,9 +588,9 @@ def test_a_session_call_through_the_door_logs_the_state_and_never_the_id():
 
     got, bad, rows = asyncio.run(main())
     assert not got["isError"] and not bad["isError"]
-    assert got["structuredContent"]["session"] == "recorded"
-    assert bad["structuredContent"]["session"] == "refused"
-    assert startup.SESSION_REFUSED in bad["content"][0]["text"]
+    assert "structuredContent" not in got and "structuredContent" not in bad
+    assert not session_lines(got["content"][0]["text"])
+    assert session_lines(bad["content"][0]["text"]) == [startup.SESSION_REFUSED]
     assert take.ids == [GOOD]
     logged = [r for r in rows if r.get("tool") == "startup"]
     assert [r["session"] for r in logged] == ["recorded", "refused"]
@@ -612,9 +629,8 @@ def test_a_note_shows_after_the_source_line_before_the_last_handoff():
     lines = result.text.splitlines()
     assert lines[0].startswith("From Moxi at ")
     assert lines[1:3] == ["Alpha says this.", "Comms says this."]
-    assert result.text.split("\n\n")[1] == "Last handoff\nl"
-    assert "says this" not in str(result.structured)
-    assert [s["kind"] for s in result.structured["sections"]] == ["last-handoff", "mail"]
+    assert result.text.split("\n\n")[1:] == ["Last handoff\nl", "Mail\nm"]
+    assert result.structured is None
     assert ctx.fields["notes"] == 2
 
 
@@ -629,7 +645,11 @@ def test_at_most_three_notes_show_in_module_name_order():
     assert ctx.fields["notes"] == 3
 
 
-def test_notes_stay_when_sections_are_dropped_and_the_first_section_still_shows():
+@pytest.mark.parametrize(("given", "said"), [
+    ("bad", startup.SESSION_REFUSED),
+    (GOOD, startup.SESSION_NOT_TAKEN),
+])
+def test_notes_stay_when_sections_are_dropped_and_the_first_section_still_shows(given, said):
     long = [f"{i} " + "w" * 190 for i in range(6)]
     notes = {m: Provider(note=m[0] * NOTE_MAX_CHARS) for m in ("an", "bn", "cn")}
     reg = registry({**notes,
@@ -638,11 +658,11 @@ def test_notes_stay_when_sections_are_dropped_and_the_first_section_still_shows(
                     "launcher": section("work", "Agent sessions running", reading(*long)),
                     "notes": section("last-handoff", "Last handoff", reading(*long))})
     ctx = Log()
-    result = ask(reg, ctx, session="bad")
+    result = ask(reg, ctx, session=given)
     assert len(result.text) <= startup.TEXT_MAX_CHARS
     lines = result.text.splitlines()
     assert lines[1:4] == ["a" * NOTE_MAX_CHARS, "b" * NOTE_MAX_CHARS, "c" * NOTE_MAX_CHARS]
-    assert lines[4] == startup.SESSION_REFUSED
+    assert lines[4] == said
     assert result.text.split("\n\n")[1].startswith("Last handoff\n0 ")
     assert result.text.splitlines()[-1].startswith("Left out for length: ")
     assert "Last handoff" not in result.text.splitlines()[-1]

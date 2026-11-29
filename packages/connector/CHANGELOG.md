@@ -15,14 +15,14 @@
   claude.ai/code link of its session, at most 200 characters. The connector takes a link's
   prefix and query off, accepts only `session_` or `cse_` followed by 16 to 64 letters and
   digits, stores nothing, and hands an accepted id to every provider that takes one. Its
-  structured value gains `session` (`recorded`, `refused` or `not-taken`), and its text
-  gains one line only when the id is refused. A call with no input works as before. It
-  stays marked read-only and idempotent.
+  text gains one line when the id is refused, and one when no provider took it in time,
+  saying agents' mail can't start a turn in that chat; an id a provider took gains no
+  line. A call with no input works as before. It stays marked read-only and idempotent.
 - `startup` shows the providers' notes on the lines after its source line, before the
   sections: one per module in module-name order, at most three, counted in the 2,400
-  characters and never dropped. No section moves, and the structured value carries no
-  note.
-- `startup`'s call log row gains `session` (the structured value's word, or `absent`),
+  characters and never dropped. No section moves.
+- `startup`'s call log row gains `session` (`recorded`, `refused`, `not-taken`, or
+  `absent` for a call with none),
   `notes` (how many it showed) and `session_failed` (the `on_chat_session` calls that
   raised or ran past their wait). Never the id.
 - `startup`'s description asks a chat to pass its session id if it can see it, and the

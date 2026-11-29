@@ -190,8 +190,9 @@ def test_startup_hands_the_id_to_comms_and_records_it():
     logged = {}
     ctx = SimpleNamespace(log=logged.update)
     got = asyncio.run(handed.call({"session": f"https://claude.ai/code/{A}?x=1"}, ctx))
-    assert got.structured["session"] == logged["session"] == "recorded"
+    assert logged["session"] == "recorded" and got.structured is None
     assert connector.NOTE in got.text
+    assert not set(got.text.splitlines()) & set(startup_mod.SESSION_LINES.values())
     assert address.read()["session"] == A
 
 

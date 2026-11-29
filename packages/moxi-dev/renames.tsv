@@ -7761,16 +7761,10 @@ rounds	packages/rounds/tests/test_connector.py	assert sorted((one["round"], one[
 rounds	packages/rounds/tests/test_connector.py	if one["round"] is None] == [("proj-a", "P1")]	keep	round	round
 connector	packages/connector/src/moxi_connector/provider.py	or any(not ch.isprintable() for ch in note)):	keep	any	any
 connector	packages/connector/src/moxi_connector/startup.py	unscanned=counts["unscanned"], chars=len(text), notes=len(notes),	keep	notes	notes
-connector	packages/connector/src/moxi_connector/startup.py	*([SESSION_REFUSED] if session_state == "refused" else [])])	keep	refused	refused
 connector	packages/connector/src/moxi_connector/startup.py	SESSION_STATES = ("recorded", "refused", "not-taken")	keep	refused	refused
 connector	packages/connector/src/moxi_connector/startup.py	session_state = "refused"	keep	refused	refused
-connector	packages/connector/src/moxi_connector/startup.py	the call gave one: `recorded` (a provider took it in time), `refused` (it failed the check)	keep	refused	refused
-connector	packages/connector/tests/test_startup.py	result = ask(reg, ctx, session="bad")	keep	bad	bad
 connector	packages/connector/tests/test_startup.py	assert [r["session"] for r in logged] == ["recorded", "refused"]	keep	refused	refused
-connector	packages/connector/tests/test_startup.py	assert ask(reg, session=exactly + "q").structured["session"] == "refused"	keep	refused	refused
-connector	packages/connector/tests/test_startup.py	assert bad["structuredContent"]["session"] == "refused"	keep	refused	refused
 connector	packages/connector/tests/test_startup.py	assert ctx.fields["session"] == "refused"	keep	refused	refused
-connector	packages/connector/tests/test_startup.py	assert result.structured["session"] == "refused"	keep	refused	refused
 connector	packages/connector/tests/test_startup.py	gate.set()	keep	set	set
 comms	packages/comms/src/moxi_comms/chat_address.py	* `stale`, null, or `{"at": ..., "reason": ...}` once a ring found the session gone;	keep	stale	stale
 comms	packages/comms/src/moxi_comms/chat_address.py	given and clears `stale`; an id for another session also sets `changed_at`. When the file	keep	stale	stale

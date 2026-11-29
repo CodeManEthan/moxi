@@ -365,13 +365,14 @@ def test_startup_records_an_id_within_1_s_while_claude_sleeps_in_a_ring(rig, lin
                                        lambda: (tmp_path / "bin" / "call.json").exists())
         assert ring.view(address.read())["attempt"] is not None
         started = time.monotonic()
-        got = await handed.call({"session": B}, SimpleNamespace(log=lambda **k: None))
+        got = await handed.call({"session": B}, SimpleNamespace(log=logged.update))
         took = time.monotonic() - started
         await task
         return got, took
 
+    logged = {}
     got, took = run(go())
-    assert got.structured["session"] == "recorded" and took < 1.0
+    assert logged["session"] == "recorded" and took < 1.0
     doc = ring.view(address.read())
     assert doc["session"] == B and doc["attempt"] is None
     assert r.ringer.last.cls == "unknown"
