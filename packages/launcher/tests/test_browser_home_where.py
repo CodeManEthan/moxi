@@ -4,7 +4,7 @@ the line above the box that says where the session starts: the newest place when
 opens, the menu of places in tabs by kind (One-offs, Projects, Topics, Agents) with its
 keys, search and counts, a typed folder, Scratch and a new inbox folder as the launch's
 one place, a new inbox folder named from the brief and made by notes at launch, an agent
-home and a topic picked, a Home that never launched with no project, one and several, an
+home picked with a seat preset applied, which stays, and a topic picked, a Home that never launched with no project, one and several, an
 install with projects and no notes, where there is no Topics tab and no inbox folder, and
 an install without projects, notes or slots, where the menu has no tabs, every place is a
 folder and the button copies. The menu is looked at at desk width and at a phone's.
@@ -28,6 +28,7 @@ import pytest
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
+from moxi_launcher import presets
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
@@ -271,28 +272,43 @@ def test_a_project_picked_is_the_line_and_the_launch_names_it(page, shell):
     expect(menu.locator('.prow[data-current="true"] .nm')).to_have_text("proj-a")
 
 
-def test_an_agent_home_picked_reads_agent_and_launches_in_its_home(page, shell):
+@pytest.fixture
+def seat_pilot(shell):
+    """The seat preset `pilot`, which names no home, in the shell's presets file while the
+    test runs; the file is gone after, as the other tests here expect."""
+    file = presets.path(env=shell.env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('[seat.pilot]\nharness = "claude"\n')
+    yield
+    file.unlink()
+
+
+def test_an_agent_home_picked_reads_agent_and_launches_in_its_home(page, shell, seat_pilot):
     piece = kit.open_home(page)
-    seat = piece.locator('[data-item="seat-preset"]')
-    before = seat.inner_text() if seat.count() else None
+    seat = where(piece).locator('[data-item="seat-preset"] button.pre')
+    seat.click()
+    piece.locator('[data-menu="seats"] .pr[data-preset="seat:pilot"]').click()
+    expect(piece.locator('[data-menu="seats"]')).to_have_count(0)
+    expect(seat).to_have_text("pilot▾")
     menu = open_where(piece)
     to_tab(menu, "agent")
     menu.locator('.prow[data-place="key:desk-agent"]').click()
     expect(where(piece)).to_have_attribute("data-word", "Agent")
     expect(where(piece).locator(".k").first).to_have_text("Agent")
     expect(where(piece).locator(".face")).to_contain_text("desk-agent")
-    # A place sets no seat: the Seat preset trigger shows what it showed.
-    assert (seat.inner_text() if seat.count() else None) == before
+    # A place sets no seat: the seat applied before the pick stays applied.
+    expect(seat).to_have_text("pilot▾")
     # Its comms name is its own key; no comms daemon runs here, so it goes cleared.
     piece.get_by_role("button", name="Default Comms identity").click()
     named = piece.locator('[data-menu="fill"] [data-fill="identity"]')
     expect(named.locator(".d")).to_have_text("desk-agent")
     named.get_by_role("button", name="Clear Comms identity").click()
     body = previewed(page, piece)
-    assert body["values"]["project"] == "desk-agent", body
+    assert body["values"]["project"] == "desk-agent" and body["seat"] == "pilot", body
     expect(piece.locator('[data-line="started"]')).to_be_visible()
     row = kit.newest_launch(shell)
     assert (row.project_key, row.cwd) == ("desk-agent", str(root(shell, "desk-agent"))), row
+    assert (row.preset_kind, row.preset_name) == ("seat", "pilot"), row
 
 
 def test_a_topic_picked_reads_topic_and_launches_in_its_root(page, shell):
