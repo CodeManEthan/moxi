@@ -147,6 +147,9 @@ class Report:
 #: repo's own two pieces.
 COMMIT_RULES = "repo/commit-rules"
 COMMIT_PROOF = "repo/commit-proof"
+COMMIT_PROOF_REPLAY = "repo/commit-proof-replay"
+COMMIT_PROOF_RECORD = "repo/commit-proof-record"
+COMMIT_PROOF_SUPPORT = (COMMIT_PROOF_REPLAY, COMMIT_PROOF_RECORD)
 #: The config key that makes `add` and `refresh` register a piece in each repo they touch
 #: that lacks it: piece id -> key, in the order the pieces are registered.
 EVERYWHERE: dict[str, str] = {COMMIT_RULES: "commit_rules.everywhere",
@@ -570,6 +573,17 @@ def add(path: str | os.PathLike, *piece_ids: str | list[str] | tuple[str, ...],
         with _hooks_lock(repo):
             plan = _plan_add(repo, _state(repo), piece_ids, mode, sets, version, good, bad)
             report = _write(plan, expect)
+            starts_record = any(piece["new"] and piece["id"] in COMMIT_PROOF_SUPPORT
+                                for piece in plan.pieces)
+            if starts_record:
+                try:
+                    from moxi_repo.proof_record import start
+
+                    start(repo.root)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    raise Failure(f"could not start the commit proof record in {repo.root}: "
+                                  f"{exc}", partial=True) from None
+                report.lines.append(f"started the commit proof record in {repo.root}")
     else:
         # A plan that writes nothing in the repo takes no lock there.
         report = _write(plan, expect)
@@ -755,6 +769,11 @@ def _plan_add(repo: Repo, state: State, piece_ids: tuple, mode: str | None, sets
     except pieces.SetError as exc:
         raise Usage(str(exc)) from None
     named += implied
+    if any(piece.id == COMMIT_PROOF for piece in named):
+        present = {piece.id for piece in named}
+        for pid in COMMIT_PROOF_SUPPORT:
+            if pid in good and pid not in state.pieces and pid not in present:
+                named.append(good[pid])
     changes_of = {piece.id: _changes(piece, state, planned) for piece in named}
     mode_set = mode if mode is not None else state.mode_set
     effective = gitconf.pick_mode(mode_set, default_mode(), version)
@@ -861,6 +880,10 @@ def remove(path: str | os.PathLike, *piece_ids: str | list[str] | tuple[str, ...
     with none, everything repo wrote there. On a path that no longer exists, drop its
     index entry and its records."""
     piece_ids = tuple(_ids(piece_ids, piece))
+    support = set(COMMIT_PROOF_SUPPORT)
+    if support.intersection(piece_ids) and COMMIT_PROOF not in piece_ids:
+        raise Usage(f"a commit-proof support piece goes with {COMMIT_PROOF}; remove it with: "
+                    f"moxi repo git-hooks remove {_arg(path)} {COMMIT_PROOF}")
     report = Report()
     where = Path(path)
     if not where.exists():
@@ -896,6 +919,9 @@ def remove(path: str | os.PathLike, *piece_ids: str | list[str] | tuple[str, ...
         return report
     with _hooks_lock(repo):
         state = _state(repo)
+        if COMMIT_PROOF in piece_ids:
+            piece_ids = tuple(dict.fromkeys((*piece_ids, *(pid for pid in
+                COMMIT_PROOF_SUPPORT if pid in state.pieces))))
         for pid in piece_ids:
             if pid not in state.pieces:
                 raise Usage(f"{pid} is not registered in {repo.root}")

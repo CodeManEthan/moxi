@@ -231,7 +231,7 @@ def test_the_config_key_registers_it_in_each_repo_add_and_refresh_touch(demo, ca
     code, out, _ = run(capsys, "git-hooks", "add", str(outside))
     assert code == 0
     assert [line.split()[1] for line in out.splitlines() if line.startswith("added")] == [
-        "repo/commit-rules", PIECE]
+        "repo/commit-rules", PIECE, "repo/commit-proof-replay"]
 
 
 # -- through real commits -----------------------------------------------------------------

@@ -395,6 +395,10 @@ those commit something else: `git commit -a` over unstaged changes is refused as
 and so is a commit whose pre-commit hook staged more files. Stage first, run the command,
 then commit with plain `git commit`; after a hook restages, run the command again.
 
+The replay support piece keeps proof when amend or rebase preserves a commit's change. It
+stores the local record in the repo's common git folder, shared by linked work trees.
+Adding `repo/commit-proof` also adds this support piece and starts the record.
+
 One config key turns it on more widely: `commit_proof.everywhere` (default false) makes
 `git-hooks add` and `refresh` register the piece in each repo they touch that lacks it,
 as `commit_rules.everywhere` does for the commit-rules piece. To keep it off one of those

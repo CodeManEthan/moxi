@@ -4,6 +4,8 @@
 
 - During a replay, `repo/commit-proof` recognizes a matching line for the resolved tree;
   other replay messages continue to pass, and every line it reads is dropped.
+- The commit-proof replay piece keeps a local record when amend or rebase preserves
+  the proved change, shared by all linked work trees.
 
 - A `project-facts` component for the Projects page: `a git hook broke at <time>` on
   the row of a project whose repo has a broken hook, and the opened project's `Git
