@@ -95,14 +95,29 @@ def test_at_the_desk_the_pane_opens_beside_a_narrowed_list_and_closes_to_its_ope
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)
-def test_on_a_narrow_screen_the_pane_takes_the_screen_with_a_back_link(ui_contexts, ui_press, scheme):
+def test_on_a_narrow_screen_the_pane_takes_the_lists_place_under_the_top_line(ui_contexts, ui_press, scheme):
     page = _kit(ui_contexts, scheme, PHONE)
     ui_press(_item(page, "ledger"))
     pane = _pane(page)
-    box = _box(pane)
-    assert box["x"] == 0 and box["width"] == PHONE["width"]
+    box, top = _box(pane), _box(page.locator(".moxi-top"))
+    # The full width of the panel, under the shell's top line, which stays in view.
+    assert box["width"] >= PHONE["width"] - 32 and box["x"] + box["width"] <= PHONE["width"]
+    assert box["y"] >= top["y"] + top["height"]
+    expect(page.locator(".moxi-brand")).to_be_visible()
     back = _frame(page).get_by_role("button", name="‹ Fixture")
     expect(back).to_be_visible()
+    # The list under the pane is out of the tab order: Tab and Shift+Tab from the back
+    # link never land on an item.
+    expect(_item(page, "atlas")).to_be_hidden()
+    items = page.locator("moxi-fixture-page .item:focus")
+    back.focus()
+    page.keyboard.press("Shift+Tab")
+    expect(back).not_to_be_focused()
+    assert items.count() == 0
+    back.focus()
+    for _ in range(12):
+        page.keyboard.press("Tab")
+        assert items.count() == 0
     # No contents list on a narrow screen; the page's margin stands above the document.
     reader = page.locator("moxi-fixture-page moxi-ui-markdown")
     expect(reader.locator(".toc")).to_be_hidden()
@@ -112,6 +127,20 @@ def test_on_a_narrow_screen_the_pane_takes_the_screen_with_a_back_link(ui_contex
     expect(pane).to_be_hidden()
     expect(_item(page, "ledger")).to_be_focused()
     _no_side_scroll(page, PHONE["width"])
+
+
+def test_on_a_narrow_screen_the_pane_reads_from_the_top_and_the_list_keeps_its_scroll(ui_contexts, ui_press):
+    page = _kit(ui_contexts, "light", {"width": PHONE["width"], "height": 220})
+    page.evaluate("() => scrollTo(0, document.scrollingElement.scrollHeight)")
+    scrolled = page.evaluate("() => scrollY")
+    assert scrolled > 0
+    ui_press(_item(page, "lantern"))
+    expect(_pane(page)).to_be_visible()
+    page.wait_for_function("() => scrollY === 0")
+    _frame(page).get_by_role("button", name="‹ Fixture").click()
+    expect(_pane(page)).to_be_hidden()
+    page.wait_for_function("(expected) => scrollY === expected", arg=scrolled)
+    expect(_item(page, "lantern")).to_be_focused()
 
 
 def test_a_page_that_prevents_the_close_signal_keeps_the_pane(ui_contexts, ui_press):

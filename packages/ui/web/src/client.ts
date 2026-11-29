@@ -303,8 +303,10 @@ export interface RailMark {
  *   the list narrows to one column (432 px) and the pane takes the rest, at the right,
  *   holding to the window's top while the page scrolls and scrolling on its own. The host
  *   carries `open` while the pane is open, so the page can lay its list out for the column.
- * - At 720 px and under, the open pane takes the whole screen, with a back link first:
- *   `‹ ` and the `back` attribute's words (`Back` when unset).
+ * - At 720 px and under, the open pane takes the list's place at the full width, under
+ *   the shell's top line and the lines below it, which stay in view, with a back link
+ *   first: `‹ ` and the `back` attribute's words (`Back` when unset). The list leaves the
+ *   tab order until the pane closes, and its scroll comes back then.
  * - `requestClose()` is the close signal, for the back link, Escape and a page's own
  *   Close: it sends `moxi-pane-close` (bubbling, crossing shadow roots, cancelable, no
  *   detail), and the pane closes unless the page calls `preventDefault`. `hide()` closes

@@ -7,9 +7,14 @@
 // pane from any control, a list's selection or a button alike: the list narrows to one
 // column of `LIST_WIDTH_PX` at the left and the pane takes the rest, at the window's right
 // edge, holding to the top of the window while the page scrolls under it, and scrolling on
-// its own. At `NARROW_PX` and under, the open pane takes the whole screen over the list,
-// with a back link first, `‹ ` and the frame's `back` words. The host carries `open` while
-// the pane is open, so the page can lay its list out for the narrow column.
+// its own. At `NARROW_PX` and under, the open pane takes the list's place at the full
+// width, with a back link first, `‹ ` and the frame's `back` words. It stands under the
+// shell's top line and the lines under it (the phone's reads-only line, a notice), which
+// stay in view, and the window scrolls to the page's top; the list leaves the tab order
+// and the accessibility tree until the pane closes, and then its scroll comes back. The
+// host carries `open` while the pane is open, so the page can lay its list out for the
+// narrow column; a page that draws anything above the frame hides it on a narrow screen
+// while the pane is open.
 //
 // `requestClose()` is the close signal, for the back link, Escape and a page's own Close:
 // it sends `PANE_CLOSE`, and the pane closes unless the page prevents it. `hide()` closes
@@ -48,10 +53,9 @@ const CSS = `
 .back:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
 @media (max-width: ${NARROW_PX}px) {
   :host([open]) .frame { display: block; }
-  :host([open]) .list { padding-right: 0; }
+  :host([open]) .list { display: none; }
   :host([open]) .pane {
-    position: fixed; inset: 0; z-index: 5; max-height: none; padding: 16px 16px 40px;
-    border: 0; background: var(--moxi-bg);
+    position: static; max-height: none; overflow: visible; padding: 0 0 40px; border: 0; background: none;
   }
   :host([open]) .back { display: inline-block; }
 }
@@ -69,6 +73,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string): HTMLEle
   return node;
 }
 
+/** Whether the window is at the width where the open pane takes the list's place. */
+function narrow(): boolean {
+  return matchMedia(`(max-width: ${NARROW_PX}px)`).matches;
+}
+
 /** Defines `<moxi-ui-frame>` once. */
 export function defineFrame(): void {
   if (customElements.get(TAG)) return;
@@ -79,6 +88,7 @@ export function defineFrame(): void {
     #back: HTMLButtonElement | null = null;
     #pane: HTMLElement | null = null;
     #from: Element | null = null;
+    #listScroll: number | null = null;
 
     connectedCallback(): void {
       if (this.shadowRoot !== null) return;
@@ -128,8 +138,12 @@ export function defineFrame(): void {
     show(from: Element | null = null): void {
       if (from !== null) this.#from = from;
       if (this.hasAttribute("open")) return;
+      // On a narrow screen the pane takes the list's place, read from the top of the
+      // page; the list's scroll comes back when it closes.
+      this.#listScroll = narrow() && !this.hasAttribute("window") ? scrollY : null;
       this.toggleAttribute("open", true);
       this.#draw();
+      if (this.#listScroll !== null) scrollTo(scrollX, 0);
       // An explicit open takes the focus into the pane, so a narrow screen's reader starts
       // there; a pane already open is not moved.
       if (from !== null) this.#pane?.focus({ preventScroll: true });
@@ -149,6 +163,8 @@ export function defineFrame(): void {
       this.#from = null;
       this.toggleAttribute("open", false);
       this.#draw();
+      if (this.#listScroll !== null) scrollTo(scrollX, this.#listScroll);
+      this.#listScroll = null;
       if (back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
     }
   }

@@ -144,8 +144,10 @@ has every attribute, the line's rule, the event, widths and looks.
 it (the `pane` slot). At rest the list takes the full width. `frame.show(from)` opens the
 pane from any control, a row or a button alike: the list narrows to one 432 px column and
 the pane takes the rest, holding to the window's top and scrolling on its own. At 720 px
-and under the pane takes the whole screen, with a back link of `‹ ` and the frame's `back`
-words. The back link, Escape and the page's own Close call `frame.requestClose()`, which
+and under the pane takes the list's place at the full width, with a back link of `‹ ` and
+the frame's `back` words, under the shell's top line and the phone's reads-only line,
+which stay in view; the list leaves the tab order until the pane closes. A page that draws
+anything above the frame hides it on a narrow screen while the pane is open. The back link, Escape and the page's own Close call `frame.requestClose()`, which
 sends `moxi-pane-close`; the page calls `preventDefault()` to keep the pane open. On
 closing, the focus goes back to the control that opened it.
 
