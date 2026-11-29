@@ -178,8 +178,8 @@ the same for all its tools.
 
 The connector's own tool, `startup`, gathers a section from each module that gives one
 (notes' last handoff, rounds' questions, comms' mail, the launcher's running sessions)
-and answers a new chat with them. It takes no input, writes nothing, sends nothing and
-marks no mail read. What it reaches is what those modules hold: the newest handoff a
+and answers a new chat with them. It sends nothing and marks no mail read, and the one
+thing it writes is the calling chat's own address (below). What it reaches is what those modules hold: the newest handoff a
 chat filed (its time, title, path and up to four of its items), question and decision
 texts agents filed, the names of agents that mailed the chat's identity, and project keys
 and session names.
@@ -198,6 +198,16 @@ question text an agent filed, or an agent's name, is in front of the model at ev
 not only when the chat calls a read tool. What bounds it is that it is short, redacted and
 framed, and that `startup` itself can change nothing. To keep it out of every chat,
 withhold it with `tools.withheld`, or leave out the line in the app's memory.
+
+`startup` takes one optional input, the calling chat's own Claude Code session id. The
+connector checks its form (`session_` or `cse_` and 16 to 64 letters and digits, from at
+most 200 characters), stores nothing itself, and hands an id that passes to each module
+that takes one; comms keeps it as the chat's address, so agents' mail can start a turn
+there. The id never reaches the call log, the answer or any page. The tool stays marked
+read-only: a tool the app asks about before every call can't start a session that runs
+unattended, and the write is the caller's own address, the same id writing the same
+address. "What a chat can write, and what reaches later chats unasked" below names the write and what
+it sets off.
 
 ### handoff
 
@@ -219,7 +229,7 @@ is the chat's own word.
 
 ### What a chat can write, and what reaches later chats unasked
 
-Every write a chat can make through `handoff`, asked or not, with what stands before it
+Every write a chat can make, asked or not, with what stands before it
 and everything it sets off, and every way text from a chat or an agent reaches a later
 session without that session asking, each with what bounds it:
 
@@ -251,9 +261,34 @@ session without that session asking, each with what bounds it:
   unless you set a remote.
 - **Call-log rows.** `startup` and `handoff` each log a row per call with counts and the
   path, and no text read or filed, so no chat text crosses that way.
+- **The chat's address.** `startup` is marked read-only and records one thing, the calling
+  chat's own address (its session id), through comms, into one file in comms' state
+  folder. The newest call wins, and the id is never shown: the `comms chat address` row
+  of `moxi connector status` says only whether an address is recorded, when, when it last
+  changed and whether it is stale.
+- **A steered chat can move the address.** `startup` records whatever well-formed id a
+  chat passes. A chat steered by text it read could pass another session's id from the
+  same account, and rings would then go there as that session's user turns. Bounds: only
+  sessions the machine's claude.ai sign-in can reach, the same framed and capped text,
+  and the next `startup` with the right id takes the address back. `moxi connector
+  status` shows when the address last changed.
 
 *Text that reaches a later session unasked*
 
+- **A ring.** While comms has the chat's address, an agent's mail to the chat starts a
+  turn there: comms runs the machine's `claude` to put the mail into the chat as a user
+  turn. Where this was tested, the ring's line didn't show in the user's app, so a rung
+  turn may be one the user never sees. Bounds: only verified agents' mail rings; each
+  message in comms' frame, redacted, every body line indented, at most 1,500 characters a
+  message and 6,000 a ring; at most one ring a minute per chat. The frame is a hint a
+  model may not honour, which is why comms' `ring_text` setting exists: off, a ring
+  carries only Moxi's fixed notice and the chat reads the mail with `check_messages`. A
+  handoff filed in that turn, asked or not, carries that text to every later start: you
+  may ask for one, your own instructions to the app may file one, or the agent's words
+  may steer the chat to call `handoff` itself. Only the app's prompt stands before that
+  call, in a turn you may not see, and nothing where `handoff` is always allowed; the
+  handoff's own bounds below hold. `ring_chat` off, or a chat that passes no session id,
+  rings nothing.
 - **The last handoff at every start.** The newest handoff that checks out reaches
   every later `startup` for up to 7 days, until a newer one is filed. Bounds: its title
   cut to 120 characters, its path line shown only when it fits whole (at most 180
@@ -288,7 +323,8 @@ searching or reading the notes folder, bring a handoff's text only when that ses
 asks for it.
 
 To stop all of this, withhold `handoff` with `tools.withheld`, or leave it set to ask;
-to keep handoffs out of every start, withhold `startup` or leave out the memory line.
+to keep handoffs out of every start, withhold `startup` or leave out the memory line;
+to stop rings, set comms' `ring_chat` to false.
 
 ### memory's `recall`
 

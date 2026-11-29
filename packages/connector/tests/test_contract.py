@@ -11,15 +11,15 @@ def test_the_package_keeps_the_module_contract():
     assert [str(finding) for finding in check(ROOT)] == []
 
 
-def test_interfaces_one_and_two_are_the_provider_module():
+def test_interfaces_one_two_and_three_are_the_provider_module():
     from moxi import modules
 
     import moxi_connector.provider as provider
 
-    for interface in (1, 2):
+    for interface in (1, 2, 3):
         found = modules.load("connector", interface=interface)
         assert found.state == modules.PRESENT, found.reason
         assert found.api is provider
         for name in provider.__all__:
             assert hasattr(found.api, name), name
-    assert modules.load("connector", interface=3).state != modules.PRESENT
+    assert modules.load("connector", interface=4).state != modules.PRESENT

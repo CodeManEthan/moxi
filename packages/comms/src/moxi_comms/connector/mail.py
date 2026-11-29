@@ -7,7 +7,7 @@ returns the same mail. The line names the identity, how many messages wait, how 
 oldest is and who sent them. It holds no message text and no message id.
 
 Every line goes through secrets' `chat_redact` before it is returned, reached through
-`moxi.modules.load("secrets")`, since secrets comes with the `connector` extra and comms
+`chat_redaction.redaction`, since secrets comes with the `connector` extra and comms
 needs it nowhere else. When that can't run, the section is off with the interface's
 `why`, and a line that comes back unscanned is dropped and counted.
 """
@@ -18,44 +18,20 @@ import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from moxi import modules
-
 from ..adapters.claude_shim import parse_timestamp
+from ..chat_redaction import SECRETS_INTERFACE, UNSCANNED, redaction
 from ..daemon import WINDOW
 from ..sending import spoken_ago
 
 #: The section's kind and its fixed title.
 KIND = "mail"
 TITLE = "Mail for you"
-#: The secrets interface the section asks for.
-SECRETS_INTERFACE = 1
 #: An off section's why, as the connector's interface words it.
 OFF_WHY = "secrets can't be checked"
-#: What `chat_redact` returns for a text it couldn't scan.
-UNSCANNED = "[REDACTED:unscanned]"
 #: How many senders the line names before it counts the rest.
 NAMES_SHOWN = 4
 #: The line while the identity's binding isn't live.
 UNREACHABLE = "comms isn't reachable from the connector now."
-
-
-def redaction() -> tuple[Callable[[str], str] | None, str | None]:
-    """secrets' `chat_redact` and None, or None and why it can't run: secrets missing or
-    broken, no `chat_redact`, or a chat set that fails or can't scan an empty text."""
-    found = modules.load("secrets", interface=SECRETS_INTERFACE)
-    if not found.ok or found.api is None:
-        return None, (f"the secrets module is {found.state}"
-                      + (f" ({found.reason})" if found.reason else ""))
-    chat_redact = getattr(found.api, "chat_redact", None)
-    if not callable(chat_redact):
-        return None, "the secrets module offers no chat_redact"
-    try:
-        empty = chat_redact("")
-    except Exception as exc:  # noqa: BLE001 - any failure means no redaction
-        return None, f"the chat sets can't run: {exc}"
-    if empty != "":
-        return None, "the chat sets came back unscanned on an empty text"
-    return chat_redact, None
 
 
 def summary(link: Any, now: float) -> tuple[str, dict[str, int]]:
@@ -118,5 +94,5 @@ def _senders(pending: Sequence[dict]) -> str:
     return shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
 
 
-__all__ = ["KIND", "NAMES_SHOWN", "OFF_WHY", "TITLE", "UNREACHABLE", "read", "redaction",
-           "summary"]
+__all__ = ["KIND", "NAMES_SHOWN", "OFF_WHY", "SECRETS_INTERFACE", "TITLE", "UNREACHABLE",
+           "UNSCANNED", "read", "redaction", "summary"]
