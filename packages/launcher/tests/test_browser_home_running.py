@@ -164,6 +164,7 @@ def _opened(page):
 
 def test_with_nothing_running_there_is_no_row_and_a_launch_brings_it_with_its_count(
         ui_page, ui_shell, launches):
+    ui_page.goto("/m/ui/")
     expect(_line(ui_page, HEALTH)).to_be_visible()
     expect(_component(ui_page)).to_be_attached()
     expect(_entry(ui_page)).to_be_hidden()
