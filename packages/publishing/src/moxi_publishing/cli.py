@@ -152,8 +152,9 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                     "CHANGELOG's ## Unreleased section and open a new one above it, move "
                     "its README's links into the repository to the new release tag; then "
                     "run uv lock. The edits are left unstaged. Refuses, changing nothing, "
-                    "a CHANGELOG with no ## Unreleased heading, or a requirement another "
-                    "package places on one that the new version would not meet.")
+                    "a CHANGELOG with no ## Unreleased heading or with more than one, or "
+                    "a requirement another package places on one that the new version "
+                    "would not meet.")
     p.add_argument("packages", metavar="PACKAGE", nargs="+")
     p.add_argument("--part", choices=("patch", "minor", "major"), default="patch",
                    help="the part of the version to raise (default: patch)")

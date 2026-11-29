@@ -21,7 +21,11 @@ OPTIONAL = {
              "send reports it unchecked.",
     "ui": "The comms panel, its roster of agents and its row on Home, in the browser UI shell.",
     "connector": "comms' tools in the Claude apps, text chat and voice mode, through the "
-                 "public MCP host",
+                 "public MCP host, and the mail waiting for them in its startup tool; it "
+                 "brings the secrets extra with it, and while secrets can't redact that "
+                 "line is off",
+    "secrets": "The chat redaction of the mail line comms gives the connector's startup "
+               "tool; without it that line is off.",
     "services": "One list of every daemon and timer: with it, a doctor row whose cure is a "
                 "restart of comms' daemon names `moxi services restart comms/daemon`.",
 }

@@ -4,6 +4,15 @@
 
 - `docs/adapters.md` says Moxi places no skills in `~/.agents/skills`, so the skills an
   OpenCode session finds there are the person's own.
+- With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
+  section: one line naming comms' name in the Claude apps, how many messages wait for
+  it, how old the oldest is and who sent them, with no message text or id. It reads the
+  mail the connector's binding already holds and marks nothing read. The line goes
+  through secrets' chat redaction: a new `secrets` extra brings secrets with its
+  personal-data set, and the `connector` extra brings that extra and python-stdnum, so
+  `moxi install comms --with connector` alone gives the section. While the redaction can't run the
+  section is off and `moxi connector status` says why. A connector that offers only its interface 1 gets comms'
+  tools as before, with no section.
 - Session spans: the daemon keeps which session id each binding served and when, from
   the bind (or the moment the bound session id changed, as on a `/clear`) to the release
   or the next change, in a new table `spans` apart from the binding history. They are

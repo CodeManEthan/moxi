@@ -951,6 +951,57 @@ _AGENT_SQL = ("CASE WHEN f.kind = 'main' AND f.parent_session IS NULL THEN 'main
              " ELSE COALESCE(f.agent_id, f.session_id, 'file:' || f.id) END")
 
 
+def reader_calls(harness: str, session_id: str, *, agent: str = "main",
+                 env: Mapping[str, str] | None = None) -> list | None:
+    """One reader's calls as the index holds them, for the live restart point
+    (`moxi_usage.thresholds.fold`): a `thresholds.Call` for each request row of the
+    reader's files with a whole prompt above 0, claimed or not, synthetic ones left out
+    and, for `main`, sidechain ones too. The files are the ones the `requests` report
+    reads for that agent (`main` is the session's main file), in their first request's
+    order, and each file's rows in `seq` order; a request that two of them hold is read
+    from the first. A row's 5-minute write is its whole write less its 1-hour one where
+    both are known.
+
+    None when there is no index, it is at an older version, or it holds no file of that
+    reader. Raises `moxi.store.StoreTooNew` for an index a newer usage wrote. One read,
+    nothing written."""
+    from . import store
+    from .thresholds import Call
+
+    if not session_id or not readable(env):
+        return None
+    conn = store.connect(env=env, create=False)
+    try:
+        cursor = conn.cursor()
+        cursor.row_factory = None
+        files = cursor.execute(
+            f"SELECT f.id FROM files f WHERE {_SESSION_SQL} = ? AND {_AGENT_SQL} = ?"
+            " AND f.harness = ? ORDER BY f.first_ts IS NULL, f.first_ts, f.id",
+            (session_id, agent, harness)).fetchall()
+        if not files:
+            return None
+        calls = []
+        seen: set[int] = set()
+        for (file_id,) in files:
+            for key, context, read, written, one_hour, model, sidechain in cursor.execute(
+                    "SELECT r.key, r.input, r.cache_read, r.cache_write, r.cache_write_1h,"
+                    " COALESCE(NULLIF(r.model, ''), r.response_model), r.sidechain"
+                    " FROM requests r"
+                    " WHERE r.file_id = ? AND r.synthetic = 0 ORDER BY r.seq, r.key",
+                    (file_id,)).fetchall():
+                if key in seen or agent == "main" and sidechain:
+                    continue
+                seen.add(key)
+                if not context or context < 0:
+                    continue
+                five_minutes = (written - one_hour
+                                if written is not None and one_hour is not None else None)
+                calls.append(Call(context, read, five_minutes, one_hour, model or None))
+        return calls
+    finally:
+        conn.close()
+
+
 def session(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
             harness: str | None = None, project: Keys = None,
             model: str | None = None, tz: Any = None, table: Table | None = None,
