@@ -296,7 +296,10 @@ def test_a_poller_after_a_route_s_gather_gathers_nothing_and_publishes_it(kit):
     assert published == [value]
 
 
-def test_the_poller_publishes_only_a_value_that_changed(kit):
+def test_the_poller_publishes_only_a_value_that_changed(kit, monkeypatch):
+    # The value carries read_at to the second: two gathers either side of a second
+    # would differ for that alone.
+    monkeypatch.setattr(log, "stamp", lambda when_s=None: "2026-01-01T00:00:00Z")
     board_ = ph.Board(clock=Clock())
 
     async def run():

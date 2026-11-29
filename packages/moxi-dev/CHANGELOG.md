@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root
+  `.gitattributes`), so two branches that each append rows merge without a conflict.
+  `moxi-dev rename` and the check's renames step read the rows in whatever order the
+  merge leaves them, and a row that stands twice is read once, at its first line: a
+  `use` row read twice could rename its line twice.
 - The renames step looks for a row's leftovers only where a use could reach what it
   renamed: its own package and the files that import its module, directly, by a dotted
   import or through a package `__init__` that re-exports from it. In reach, a keyword is
@@ -58,6 +63,11 @@
   line when it changed a memory choice; after the command, and once its unit is gone
   where it made one, the cap sweeps what test runs left, on every system.
 - `python -m moxi_dev` runs the `moxi-dev` command.
+- The test kit gains `time_settings(zone, clock)`, `far_zone()`, `far_clock()` and
+  `assert_no_raw_times(text, clock)`, for a test that checks a shown time under settings
+  opposite the machine's. moxi-dev requires `moxi>=0.1.12`.
+- The contract check counts the core's `catalogue` among the core modules another module
+  may import, so a module can read the catalogue's names (`catalogue.load()`).
 - `moxi-dev check` bounds each package's test run at 900 s of wall clock, or the
   seconds `MOXI_TEST_SUITE_BOUND_S` gives. A run past it is ended with every process
   under it (the process group on Linux and macOS, a job on Windows), and the check

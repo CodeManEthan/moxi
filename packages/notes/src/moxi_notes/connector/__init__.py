@@ -1,21 +1,26 @@
-"""notes' provider for the connector, the public MCP host: notes' read tools in the Claude
-apps. Offered through one entry point:
+"""notes' provider for the connector, the public MCP host: notes' tools and its section of
+`startup` in the Claude apps. Offered through one entry point:
 
     [project.entry-points."moxi.connector.providers"]
     notes = "moxi_notes.connector:PROVIDER"
 
 Only the host loads this package, and nothing else in notes imports it. It uses nothing of
-the host but its interface 1, `moxi_connector.provider`. The host comes with the
-`connector` extra, so this package reaches it only through
-`moxi.modules.load("connector", interface=1)` (`_interface`), and no import statement in
-notes names the host's package. When that load fails, importing this package raises
-`ImportError` with the reason.
+the host but its provider interface, `moxi_connector.provider`. The host comes with the
+`connector` extra, so this package reaches it only through `moxi.modules.load("connector",
+interface=2)`, or interface 1 when the host offers no 2 (`_interface`), and no import
+statement in notes names the host's package. Over interface 1 it gives its tools and no
+section. When neither loads, importing this package raises `ImportError` with the reason.
 
-The tools read only the notes root, notes' own `root` setting, under the path rules of
-`pathrules`, and every text they return goes through `moxi_secrets.chat_redact` first.
+The tools reach only the notes root, notes' own `root` setting, under the path rules of
+`pathrules`, and every text they return or file goes through `moxi_secrets.chat_redact`
+first.
 
-* `list_notes`, `read_note` and `search_notes` (`tools`, `search`), run under the
-  host's `Limit`.
+* `list_notes`, `read_note` and `search_notes` (`tools`, `search`) only read;
+  `handoff` (module `handoff`) files a handoff of a chat into the `chat-handoffs`
+  folder. All four run under one `Limit` of the host's.
+* The `last-handoff` section (`lasthandoff`), titled `Last handoff`, over interface
+  2: the newest handoff of the last 7 days, its time, title, path and up to four open
+  items and follow-ups.
 * `start(env)` checks the root and the chat redaction, and never raises: a tool refuses
   per call, and the status rows say why.
 * `status()` gives two rows: `root`, the notes root or why it can't be read, and
@@ -30,21 +35,28 @@ from collections.abc import Mapping
 
 from moxi import modules
 
-from . import pathrules
+from . import handoff, lasthandoff, pathrules
 from . import tools as tools_mod
 
-#: The host's module name and the interface this provider is written against.
+#: The host's module name, the interface this provider is written against, and the one it
+#: falls back to, which gives no section.
 MODULE = "connector"
-INTERFACE = 1
+INTERFACE = 2
+FALLBACK_INTERFACE = 1
 
 
 def _interface():
-    """The host's provider interface, `moxi.modules.load("connector", interface=1).api`.
-    A host that is missing, broken or lacks interface 1 raises `ImportError`."""
+    """The host's provider interface, `moxi.modules.load("connector", interface=2).api`,
+    or interface 1's when the host offers no 2. A host that is missing, broken or offers
+    neither raises `ImportError`."""
     found = modules.load(MODULE, interface=INTERFACE)
     if not found.ok or found.api is None:
+        older = modules.load(MODULE, interface=FALLBACK_INTERFACE)
+        if older.ok and older.api is not None:
+            return older.api
         raise ImportError(f"notes' connector provider needs the connector module, "
-                          f"interface {INTERFACE}: {found.reason or found.state}")
+                          f"interface {INTERFACE} or {FALLBACK_INTERFACE}: "
+                          f"{found.reason or found.state}")
     return found.api
 
 
@@ -83,6 +95,8 @@ class Notes:
         self.limit = api.Limit()
         self.tools = tools_mod.Tools(result=api.Result,
                                      check_redaction=self.check_redaction)
+        self.handoffs = handoff.Handoffs(result=api.Result,
+                                         check_redaction=self.check_redaction)
 
     def check_redaction(self) -> str | None:
         """Run the chat redaction's check now and keep its verdict for `status`."""
@@ -138,16 +152,47 @@ class Notes:
         call.__name__ = name
         return call
 
+    def handoff(self):
+        """The coroutine the host calls for `handoff`: the filing under the limit, with
+        the sign-in's label for the header, then its call-log fields. A call the limit
+        ends answers `handoff.TIMEOUT`."""
+        async def call(args, ctx):
+            started, fields = time.monotonic(), {}
+            work = functools.partial(self.handoffs.handoff, dict(args), fields, started,
+                                     by=ctx.grant_label)
+            result = await self.limit.run(work)
+            if result.refusal in ("busy", "timeout"):
+                ctx.log(refusal=result.refusal)     # the work may still be filling fields
+                if result.refusal == "timeout":
+                    result = self.api.Result.refused("timeout", handoff.TIMEOUT)
+            else:
+                ctx.log(**fields, refusal=result.refusal)
+            return result
+
+        call.__name__ = handoff.NAME
+        return call
+
+    def read_section(self):
+        """The `last-handoff` section's reading (`lasthandoff.read`)."""
+        return lasthandoff.read(self.api.Reading, self.check_redaction)
+
     def provider(self):
         api = self.api
         schemas = tools_mod.inputs()
-        return api.Provider(
-            tools=tuple(api.Tool(name, tools_mod.DESCRIPTIONS[name], schemas[name],
-                                 self.tool(name), output_schema=tools_mod.OUTPUTS[name],
-                                 annotations=tools_mod.ANNOTATIONS[name],
-                                 title=tools_mod.TITLES[name])
-                        for name in tools_mod.NAMES),
-            start=self.start, stop=self.stop, status=self.status)
+        tools = tuple(api.Tool(name, tools_mod.DESCRIPTIONS[name], schemas[name],
+                               self.tool(name), output_schema=tools_mod.OUTPUTS[name],
+                               annotations=tools_mod.ANNOTATIONS[name],
+                               title=tools_mod.TITLES[name])
+                      for name in tools_mod.NAMES)
+        tools += (api.Tool(handoff.NAME, handoff.DESCRIPTION, handoff.input_schema(),
+                           self.handoff(), output_schema=handoff.OUTPUT,
+                           annotations=handoff.ANNOTATIONS, title=handoff.TITLE),)
+        kw = {}
+        if hasattr(api, "Section"):
+            kw["section"] = api.Section(lasthandoff.KIND, lasthandoff.TITLE,
+                                        self.read_section)
+        return api.Provider(tools=tools, start=self.start, stop=self.stop,
+                            status=self.status, **kw)
 
 
 def _root_shown() -> str:
@@ -164,5 +209,5 @@ def build(api=None):
 
 NOTES, PROVIDER = build()
 
-__all__ = ["INTERFACE", "MODULE", "NOTES", "Notes", "PROVIDER", "build",
-           "redaction_problem"]
+__all__ = ["FALLBACK_INTERFACE", "INTERFACE", "MODULE", "NOTES", "Notes", "PROVIDER",
+           "build", "redaction_problem"]

@@ -22,7 +22,7 @@ MINTED = "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
 CLEARED = "7e8f9a0b-1c2d-4e3f-9a5b-6c7d8e9f0a1b"
 COMPACTED = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
 V1_TABLES = ("launches", "session_ids", "events", "picks")
-V1_COLUMNS = store.COLUMNS[:-2]
+V1_COLUMNS = store.COLUMNS[:-3]
 T0 = datetime(2026, 10, 30, 12, 0, tzinfo=timezone.utc)
 
 
@@ -128,10 +128,10 @@ def test_a_version_3_log_moves_to_4_with_fork_of_and_keeps_its_park_entries(
         conn.close()
 
 
-def test_a_fresh_log_is_made_at_version_5_with_fork_of(conn):
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5 == len(store.STEPS)
+def test_a_fresh_log_is_made_at_version_6_with_fork_of_and_declaration(conn):
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 6 == len(store.STEPS)
     columns = [r[1] for r in conn.execute("PRAGMA table_info(launches)")]
-    assert columns[-1] == "fork_of"
+    assert columns[-2:] == ["fork_of", "declaration"]
     assert conn.execute("SELECT count(*) FROM park_entries").fetchone()[0] == 0
     launch(conn, "r1")
     launch(conn, "r2", fork_of="r1-0000-4000-8000-000000000000")
@@ -472,7 +472,8 @@ def test_prune_deletes_old_ended_runs_with_their_events_and_exits(conn):
                  (at(-20 * 86400), at(-10 * 86400)))
     counts = store.prune(conn, 90, at=at())
     assert counts == {"run_events": 2, "exits": 1, "runs": 1, "warm_holds": 1,
-                      "park_entries": 0, "pending_compacts": 0, "limit_runs_ended": 0}
+                      "park_entries": 0, "declarations": 0, "pending_compacts": 0,
+                      "limit_runs_ended": 0}
     assert store.get_run(conn, gone.run_id) is None
     assert store.get_run(conn, kept_recent.run_id) is not None
     assert store.get_run(conn, kept_open.run_id).state == "armed"
@@ -566,9 +567,9 @@ def test_no_launcher_code_reads_or_writes_pending_compacts_but_prune():
     assert text.count("FROM pending_compacts") == body.count("FROM pending_compacts") == 2
 
 
-def test_the_schema_stays_at_version_5(conn):
-    assert len(store.STEPS) == 5
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+def test_the_schema_stays_at_version_6(conn):
+    assert len(store.STEPS) == 6
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
 
 
 def test_a_version_4_log_moves_to_5_keeping_every_pick_and_allowing_taken(
@@ -589,7 +590,7 @@ def test_a_version_4_log_moves_to_5_keeping_every_pick_and_allowing_taken(
 
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(store.STEPS)
         assert snapshot(conn) == before
         assert conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' "
                             "AND name = 'picks_key_at'").fetchone() is not None
@@ -598,6 +599,26 @@ def test_a_version_4_log_moves_to_5_keeping_every_pick_and_allowing_taken(
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute("INSERT INTO picks (path, key, how, at) "
                          "VALUES ('/h/x.md', 'lead', 'seen', 'now')")
+    finally:
+        conn.close()
+
+
+def test_a_version_5_log_moves_to_6_keeping_every_row_with_no_declaration(
+        tmp_path, monkeypatch):
+    db = version_1(tmp_path / "launcher.db")
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:5])
+        conn = store.connect(db)
+        try:
+            before = snapshot(conn)
+        finally:
+            conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert snapshot(conn) == before
+        assert {r[0] for r in conn.execute("SELECT declaration FROM launches")} == {None}
+        assert conn.execute("SELECT count(*) FROM declarations").fetchone()[0] == 0
     finally:
         conn.close()
 

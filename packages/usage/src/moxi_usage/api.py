@@ -1,5 +1,4 @@
-"""usage's interfaces 1, 2, 3 and 5, the module other Moxi modules import
-(`moxi_usage.api`).
+"""usage's interfaces 1 to 5, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -7,10 +6,11 @@ limits row. The names are the same under both; a caller that reads one of the fo
 usage with `interface=2`, so an older usage refuses it and does not answer without them.
 Interface 3 is interface 2 plus the stop, marked below: the names of its two stamps,
 `cost_multiple`, and `threshold` at a multiple `<k>x`. A caller that stamps a stop loads
-usage with `interface=3`. Interface 5 is interface 3 plus the reads usage's page makes of
-a window and a session, marked below: `readings`, `per_percent`, `periods` and
-`session_resume`; usage offers no interface 4. A caller that reads one loads usage with
-`interface=5`.
+usage with `interface=3`. Interface 4 is interface 3 plus `session_restart_point` and
+its `SessionPoint`; a caller that reads them loads usage with `interface=4`. Interface 5
+is interface 4 plus the reads usage's page makes of a window and a session, marked below:
+`readings`, `per_percent`, `periods` and `session_resume`. A caller that reads one loads
+usage with `interface=5`.
 
 Model facts (`moxi_usage.models`):
 
@@ -80,21 +80,33 @@ Context (`moxi_usage.context`):
   not found, and `reason` names the harnesses. It reads through sessions alone, so it
   works without turns.
 
-The restart point (`moxi_usage.measure`, `moxi_usage.thresholds`):
+The restart point (`moxi_usage.thresholds`):
 
-* `restart_point()`: the measured parameters per model and population (`main`,
-  `subagent`) and each warn-at mark's threshold in tokens, as a `RestartPoint`. A mark
-  that cannot be worked out is unavailable with its reason, never guessed.
-* `threshold(model, mark, population="main")`: one mark's `Threshold`; `stamp()`, which
-  changes whenever the measure or the model table does. Under interface 3, `mark` may be
-  a multiple `<k>x` (k a decimal of at most two places, at least 1) besides the named
-  marks, and `cost_multiple(mark)` reads its k, None for anything that is not one.
+* `restart_point()`: the measured parameters per model and population, as a
+  `RestartPoint`. The measure of past sessions is retired, so `doc` is None, `rows` is
+  empty and `problem` says to ask `session_restart_point`.
+* `threshold(model, mark, population="main")`: one mark's `Threshold` from that measure,
+  unavailable with the same reason; `stamp()`, which changes whenever the model table
+  does. Under interface 3, `mark` may be a multiple `<k>x` (k a decimal of at most two
+  places, at least 1) besides the named marks, and `cost_multiple(mark)` reads its k,
+  None for anything that is not one.
+
+A session's own restart point (`moxi_usage.marks`), under interface 4:
+
+* `session_restart_point(session_id, *, agent_id=None, harness=None)`: the restart point
+  of a session, or of one of its agents, worked out live from its own calls as the
+  warn-at listener works it out, as a `SessionPoint`: the harness that held it, the file
+  read, and `point`, its inputs (S, P, g with the calls it counts, w, r, the restart
+  interval) and each named mark's `Threshold`, or unavailable with the reason. A session
+  in no harness asked or in more than one, or an agent not among its subagents, has
+  `found` false with the reason. `as_dict()` is what `moxi usage restart-point SESSION
+  --json` prints.
 
 The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
 
 * `mark(session_id, *, harness=None)`: the marks in force for the session's notice (a
   line to the model) and its crossing (a call of each `moxi.usage.crossings` handler
-  with a `Crossing`), each mark's threshold for the session's model, its current
+  with a `Crossing`), each mark's live threshold for the session, its current
   context and each purpose's state, `armed`, `fired` with when, or `off`, as a
   `MarkState`; its agents' fired notices in `agents`.
 * `WARN_AT_ENV` and `CROSSING_AT_ENV`: the names of the launcher's stamps for the notice
@@ -163,9 +175,10 @@ _HOMES: dict[str, str] = {
                     "reports"),
     **dict.fromkeys(("context", "Context"), "context"),
     **dict.fromkeys(("per_percent", "PerPercent", "periods", "Periods"), "spend"),
-    **dict.fromkeys(("restart_point", "RestartPoint"), "measure"),
-    **dict.fromkeys(("threshold", "Threshold", "stamp", "MARKS"), "thresholds"),
-    **dict.fromkeys(("mark", "MarkState", "PurposeState"), "marks"),
+    **dict.fromkeys(("restart_point", "RestartPoint", "threshold", "Threshold", "stamp",
+                     "MARKS"), "thresholds"),
+    **dict.fromkeys(("mark", "MarkState", "PurposeState", "session_restart_point",
+                     "SessionPoint"), "marks"),
     **dict.fromkeys(("WARN_AT_ENV", "CROSSING_AT_ENV", "STOP_AT_ENV", "STOP_HANDOFFS_ENV"),
                     "mark"),
     **dict.fromkeys(("cost_multiple",), "thresholds"),

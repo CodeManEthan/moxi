@@ -2,7 +2,7 @@
 // drive it: project-facts.ts gives it the shell's `api` and `subscribe` and a timer, and
 // starts and stops it as the element is connected and the document shown.
 //
-// While it runs it reads `/api/running`, `/api/presets` and `/api/catalog` when started and
+// While it runs it reads `/api/running` and `/api/presets` when started and
 // every 30 s, and follows the launcher's `running` topic, which carries `/api/running`'s
 // value. For the opened project it reads `/api/last` and `/api/name` when started, when
 // the opened project changes and with each 30 s read; an answer for a project no longer
@@ -17,8 +17,8 @@ import { nameUp, upOnly } from "./facts-model.ts";
 import type { Reads } from "./facts-model.ts";
 import type { Named } from "./name-model.ts";
 import { parseName } from "./name-model.ts";
-import type { Catalog, Presets } from "./panel.ts";
-import { parseCatalog, parsePresets } from "./panel.ts";
+import type { Presets } from "./panel.ts";
+import { parsePresets } from "./panel.ts";
 import type { Running } from "./running-model.ts";
 import { parseRunning } from "./running-model.ts";
 
@@ -73,7 +73,6 @@ export class FactsReads {
   #onChange: () => void;
   #running: Feed<Running>;
   #presets: Feed<Presets>;
-  #catalog: Feed<Catalog>;
   #opened: Opened | null = null;
   #stopTopic: (() => void) | null = null;
   #stopTimer: (() => void) | null = null;
@@ -86,7 +85,6 @@ export class FactsReads {
     };
     this.#running = new Feed<Running>(() => shell.read("api/running"), parseRunning, this.#onChange);
     this.#presets = new Feed<Presets>(() => shell.read("api/presets"), parsePresets, this.#onChange);
-    this.#catalog = new Feed<Catalog>(() => shell.read("api/catalog"), parseCatalog, this.#onChange);
   }
 
   /** Whether the reads are running: started and not paused or closed. */
@@ -96,7 +94,7 @@ export class FactsReads {
 
   /** Whether any read has finished since the reads were made. */
   get read(): boolean {
-    return !this.#running.loading || !this.#presets.loading || !this.#catalog.loading
+    return !this.#running.loading || !this.#presets.loading
       || (this.#opened !== null && (!this.#opened.last.loading || !this.#opened.name.loading));
   }
 
@@ -110,7 +108,6 @@ export class FactsReads {
     return {
       running: upOnly(good(this.#running)),
       presets: upOnly(good(this.#presets)),
-      catalog: upOnly(good(this.#catalog)),
       last: upOnly(good(this.#opened?.last ?? null)),
       name: nameUp(good(this.#opened?.name ?? null)),
     };
@@ -139,7 +136,6 @@ export class FactsReads {
     this.#closed = true;
     this.#running.close();
     this.#presets.close();
-    this.#catalog.close();
     this.#opened?.close();
     this.#opened = null;
   }
@@ -156,7 +152,6 @@ export class FactsReads {
   #readAll(): void {
     void this.#running.refresh();
     void this.#presets.refresh();
-    void this.#catalog.refresh();
     this.#opened?.refresh();
   }
 }

@@ -138,6 +138,17 @@ is a picture for a card, and a vertical one stacks the steps for a phone.
 [docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/rail.md)
 has every attribute, the line's rule, the event, widths and looks.
 
+## The kind colours
+
+A page that tells up to five kinds of item apart in one list, such as mail, hooks and
+background work in one feed, colours each kind's mark or label with one of the theme's five
+kind colours, `--moxi-kind-1` to `--moxi-kind-5`. They are muted colours in every colour
+set, light and dark, `plain` included, told apart from each other, from the state colours
+(`--moxi-state-*`) and from the text and accent colours, and each holds 4.5:1 on every
+background of the theme, so a kind's label can be written in its colour. Give each kind its
+own shape or word as well, so the list still reads for someone who can't tell the colours
+apart. The page chooses which kind takes which colour.
+
 ## Confirmed acts in a page
 
 An act the user should confirm a second time, such as stopping a service, is a confirmed
@@ -359,6 +370,10 @@ beside it. Its `ui_*` fixtures start a real shell over the installed modules
 components. The browser fixtures need the `testing` extra and a browser:
 `pip install 'moxi-ui[testing]'`, then `playwright install chromium`. The plugin's
 docstring lists every fixture.
+
+A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
+places no module's component, so a test shell starts a module's page server only when a
+test opens something of that module; a test that reads Home opens `/m/ui/` itself.
 
 A test presses a control through `ui_press(locator)`. While reads that decide a page's
 layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with

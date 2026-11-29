@@ -91,12 +91,19 @@ class Source:
 
 
 def read_table(path: Path) -> list[Row]:
+    """The table's rows. Git merges the table by keeping both sides' lines, so rows come
+    in no set order, and a row two branches both added can stand twice: it is read
+    once, at its first line."""
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as exc:
         raise RenameError(f"cannot read {path}: {exc}") from exc
     rows = []
+    seen: set[str] = set()
     for number, line in enumerate(lines, 1):
+        if line in seen:
+            continue
+        seen.add(line)
         if not line.strip() or line.startswith("#"):
             continue
         parts = line.split("\t")

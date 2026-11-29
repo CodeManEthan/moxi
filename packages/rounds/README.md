@@ -966,9 +966,13 @@ taking the lock. A lander is started in a transient user unit (`systemd-run --us
 Either way it runs the interpreter of its starter in the repo's root, with its starter's
 `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, the XDG
 roots and every `MOXI_` variable, and appends its output to `lander.log` beside the
-lock. It exits once nothing keeps it (no member waits, no message is still being
-tried, the target's head's full run read): it releases the lock, reads the queue again, and
-goes on if a member joined meanwhile and no other lander took the lock.
+lock. It exits once nothing keeps it (no member waits, no batch runs, no message is
+still being tried, no head it pushed for a full run still owed a read): it releases the
+lock, reads the queue again, and goes on if a member joined meanwhile and no other lander
+took the lock. A full run it did not push keeps it for nothing. A red batch waiting on a
+given-up base is a running batch, so the lander stays until a run there is read or the
+target moves; the director was told when the base was given up, so a lander that does
+not exit then is waiting on that, not stuck.
 
 **A batch.** Each minute the lander takes the members that wait (the urgent ones alone
 when there are any) and merges each one's joined tip, in turn and with `--no-ff`, onto
@@ -1001,7 +1005,8 @@ landing. A lander that dies after the fast-forward is finished by the next one f
 queue file and git.
 
 **A scoped candidate.** A repo can check its candidates with a workflow of their own
-that runs only what the members change, while the full run still follows each landing.
+that runs only what the members change; the target's full run is then pushed only when
+a red candidate needs it, or after a landing while main is red (**Main afterwards**).
 In moxi, `ci.yml` ignores the branches `ci/queue-*`, and `queue.yml` runs on them: its
 `pick` job reads the target's head from the 12 hex digits in the branch's name, prints
 the packages `moxi-dev check --pick --with-dependents` picks on a `picked:` line and those it hands the
@@ -1034,8 +1039,13 @@ own name. A test counts as the target's own only when that run fails the same te
 any job; a job of that run failing with no test named excuses no test. A job named alone
 (a whole-tree step, a setup step, a timeout) counts only when that run fails that job
 naming no test either, so a red target never excuses a candidate's whole-tree failure
-for a test it fails, nor a candidate's new test for a whole-tree failure of its own. Until the target's run is known the batch waits; if
-the target moves meanwhile, the batch is rebuilt on it. With no failure the target
+for a test it fails, nor a candidate's new test for a whole-tree failure of its own. A
+base whose full run was read already is taken from the queue file. Else, if the target
+moved off the base, the batch is rebuilt on it and nothing is pushed; otherwise the base
+is pushed to the target's `ci` ref for its full run, only now that the rerun stayed red,
+since a rerun that goes green would have spent a full run for nothing. Until the target's
+run is known the batch waits, and `queue` says on what; if the target moves meanwhile,
+the batch is rebuilt on it. With no failure the target
 lacks, the candidate lands, each member's `ci.read` and `queue.landed` naming the
 failures as `excused`. A new failure with one member ejects it with the failures. With
 two or more, the batch splits in two by join order, each half built on the target's
@@ -1043,30 +1053,44 @@ head and run side by side by the same rule; the earlier half lands first, and a 
 half whose target moved is rebuilt on it. Members that join meanwhile wait until the
 split is done.
 
-**Main afterwards.** The target's head always gets a full run, and the queue cancels
-none. Each pass the lander reads the full run at the head, by the workflows not marked
-`reads_candidates` alone, so a candidate's scoped run at the same commit never counts
-for it; a head whose candidate's run was a full run (no workflow marked) needs nothing
-more, and `queue` names that run as the candidate's. A head with no run is pushed, forced, to the
-target's own `ci` ref (`ci/main` for moxi), but not while a run pushed there earlier is
-still going: when that ends it is read, and then the newest head is pushed. A push that
-shows no run after ten minutes is made once more; after a second the head is given up,
-the director told, and `queue` says so. A repo with no `ci.ref` gives up a head that has
-shown no run for ten minutes, with the reason `no ref`. A red run's failed jobs are rerun once before
-main counts as red, and the lander records `red` or `green` at the head, with the
-landings since the run read before (`covers`), which a red candidate's comparison reads
-too. A red run after green (or after none) starts a red spell: main's owner is the lead
-of the earliest covered landing whose round has a lead, every covered lead is told, and
-a spell no landing with a lead covers goes to the director. Before each message to the
-owner the lander reads comms' `identity_state`: a name a live session holds gets it;
-any other state (or a read that raises) still gets it, kept by comms, and the director
-gets a notice of what happened, who owns it, and how to bring that lead back (`moxi
-launcher sessions`, `moxi launcher resume SESSION_ID --brief-file FILE`). Red after red
-keeps the owner and tells it only when the failures differ; a member that lands past
-main's own failures is told to the owner; green ends the spell and tells the owner. The
-lander does not exit while the head's full run has not ended and been read. `queue`,
-and `next` for each queued member, say the spell and its owner, or that neither the
-owner nor the director has a running session and the notice waits.
+**Main afterwards.** The target's full run is pushed only when something needs it: a red
+candidate needs the target's own failures at its base (**A red candidate**), or main is
+known red (the newest full run read on it is red) and the target's head is a landing never
+pushed, so the fix's landing gets a run whose green read ends the spell. A green landing
+pushes nothing, and nothing in rounds gives a full run after every landing: the queue
+never pushes the target, so a project that wants one pushes its target after each landing
+itself. A head is pushed, forced, to the target's own `ci` ref (`ci/main` for moxi), but
+not while a run pushed there earlier is still going (or red and awaiting its rerun),
+since a newer push cancels it; when several landings come while one runs, only the newest
+head is pushed after it. A push that shows no run after ten minutes is made once more
+while its run is still wanted (a red batch on that base, or main red with that head still
+the target's), else the head is given up quietly; after a second push with no run the
+head is given up, the director told, and `queue` says so. A repo with no `ci.ref` gives
+up a base a red batch needs once it has shown no run, or a cancelled one, for ten minutes,
+with the reason `no ref`. A head given up is still read, with no push: push it by hand and the lander reads
+that run, and a red batch waiting on it goes on.
+
+Each pass the lander also reads the full run at the target's head with no push, by the
+workflows not marked `reads_candidates` alone, so a candidate's scoped run at the same
+commit never counts for it; a head whose candidate's run was a full run (no workflow
+marked) has that run, and `queue` names it as the candidate's. A red run's failed jobs are
+rerun once before main counts as red, and the lander records `red` or `green` at the
+head, with the landings since the run read before (`covers`), which a red candidate's
+comparison reads too. With runs read only when needed a run can cover several landings.
+A red run after green (or after none) starts a red spell: main's owner is the lead of the
+earliest covered landing whose round has a lead, a likely owner rather than a proven one,
+so every covered lead is told and each message names every covered landing and its lead,
+for the owner to hand the fix on; a spell no landing with a lead covers goes to the
+director. Before each message to the owner the lander reads comms' `identity_state`: a
+name a live session holds gets it; any other state (or a read that raises) still gets
+it, kept by comms, and the director gets a notice of what happened, who owns it, and how
+to bring that lead back (`moxi launcher sessions`, `moxi launcher resume SESSION_ID
+--brief-file FILE`). Red after red keeps the owner and tells it only when the failures
+differ; a member that lands past main's own failures is told to the owner; green ends
+the spell and tells the owner. The lander does not exit while a head it pushed has not
+been read or given up. `queue`, and `next` for each queued member, say the spell, the
+commit it was last read at and how many landings came after it unread, and its owner,
+or that neither the owner nor the director has a running session and the notice waits.
 
 **Telling.** With comms installed, the lander sends its news under the send-only name
 `rounds`, which rounds reserves, and only to names something records: a member's end
@@ -1088,7 +1112,9 @@ said. Without comms nothing is sent, and `next` and `queue` are where the news s
 runs, a pause and its reason, each running batch and its CI reading (a run still
 running is named), the members still in the queue in the order they are taken, the
 target's last full run (with the ref of the candidate whose run it was, where it was
-one), the last landing with its candidate's run, and the messages no
+one; it is only as new as the last run something needed, and a red spell's line says how
+many landings came after it unread), the last landing with its candidate's run, and the
+messages no
 name received, each send named, with a fix for a name comms has never seen bound and for
 a refused credential. `--resume` lifts a pause.
 
@@ -1833,6 +1859,7 @@ command. Its routes, none open to the phone gateway:
 | `GET /api/rounds` | the whole board, with the server's clock |
 | `GET /api/record` | one marker's record, a waiting item's or a round's card; `{"gone": true}` for a round no longer open. A question answers in every state, with the ruling that put it there; a ruling (`what=ruling`) answers whether or not it was shown, with the newest ruling that replaces it |
 | `GET /api/events` | the stream, topic `rounds`: the board, published when it changes |
+| `GET /api/name` | `?name=&since=&until=`: the rounds one agent's name leads or builds in, with the step each is at, their events from `since` to `until` (left out: to now), and the operator's open questions asked in that span that the name asked or that its rounds hold (below) |
 | `GET /api/agents` | the agents comms knows, for the To picker, and whether the server sends through comms |
 | `GET /api/drop` | what dropping one open build would remove and keep, read now |
 | `POST /api/answers` | the tray sent: a receipt for each draft, and the messages sent |
@@ -1843,6 +1870,65 @@ round's log, its project's log, its `design.md` and the config file. Git can cha
 no file written, so once a minute it also reads git again for every round with an open
 build. A question's text, and every other free text, is cut to a fixed length before it
 is sent.
+
+### One agent's rounds
+
+`GET /api/name` answers for one agent's name, as comms qualifies it (`name@scope`, bare
+for a global name), over a span of time, `since` to `until`, each an ISO 8601 time, read
+as UTC when it names no zone, as rounds writes every time in UTC. The name is matched
+exactly against the leads and builders rounds stores, so a name recorded in another form
+doesn't match. A round is the name's when the name is its lead
+now (its own, else its project's), or the builder of one of its builds that was
+commissioned by the span's end and is open or was acted on in the span. The open rounds
+are read, and those that ended in or after the span, with how and when they ended.
+
+For each round it gives whether the name leads it, the stages it builds and the step the
+round is at; then the rounds' events in the span, each with its round, stage, step, time
+and what it did in words (all of a led round's events, and of a round it only builds in,
+those of its stages), the newest 500 oldest first with a count of any older; then the
+operator's open questions asked in the span: those the name asked, where rounds records
+who asked, and those of the rounds it leads. A session that held the name earlier
+doesn't see questions asked after its span. Rounds' words (an event's, a step's, a
+question's and its options) are marked `scrub`, as the board's are; names, rounds,
+stages and times carry no mark.
+
+### The round block
+
+Another module's page places one round as this page draws it, with
+`place(host, "rounds", "round", {round, stage})`: the round's lines (the round line and a
+line for each build in flight, each with its stage, its rail and its phrase, drawn by the
+page's own code), then the round's open questions, then the step opened, with its facts
+as the step's record gives them and its `Next` folded under them, and `Open on the
+Rounds page`. Placed with a `stage`, the block shows that stage's line and opens the step
+it is at. A marker opens its step under the lines and closes it again. At 720 px and
+under the lines are one vertical rail. The block follows the topic `rounds`, so it stays
+live, and only reads: answering is the answers block's, or this page's.
+
+### The answers block
+
+Another module's page places the operator's open questions with
+`place(host, "rounds", "answers", {name, since, until})`, or one question with
+`{question}`, named `<round>/<id>` (`<project>/<id>` for a project's question). Placed
+with a name, the block holds the open questions that name asked, or that a round it
+leads holds, asked from `since` to `until`, each left out for no bound; with a question,
+that question while it is open. The block reads `since` and `until` as `/api/name` does,
+an ISO 8601 time with no zone as UTC, never as the browser's own time, so one span bounds
+the block and the name read alike. Each question shows its words, the prepared answer's
+line, its options with the one recommended marked, and a box for the operator's own
+words.
+
+A pick, or a word typed, goes into this page's tray (`Your answers`) as it is made. A
+document has one tray, shared by this page and every answers block in it, so a pick in
+one block shows in every other block and in the page's tray at once; another tab sees it
+through the browser's storage. Under each question its row in the tray is drawn as the
+page draws it. `Send N answers` posts the drafts of the block's own questions to
+`POST /api/answers` once, with `to` set to the name (each round's lead for a question
+placed alone), and leaves every other draft in the tray. Each receipt shows under its
+question, and under `Sent` once the question is no longer open. Answers to a name go to
+whichever session holds that name when they are sent, and the block says so. With no
+comms installed the button records the page's kinds (`Record N answers`) and keeps own
+words, as the page does. The block follows the topic `rounds`, and is desk only: through
+the phone's gateway it draws nothing.
 
 ### Acting from the page
 
@@ -1929,11 +2015,43 @@ its command prints with `--json`:
 | `waiting()` | what waits on the operator: `moxi rounds list --waiting --json` |
 | `questions(name, view=None)` | the questions of a round or a project: `moxi rounds list NAME --questions --json` |
 | `builds(repo=None)` | the open builds of every project or of one repo, each with its state read from git now, whether it is idle, and the builds it shares commits with; no command prints it |
+| `operator_items()` | what waits on the operator's answer, read with no git: the open questions and the unruled major decisions as items, each with its project, round, id, text and time, and the open waiting items, rulings not yet shown and logs that can't be read as counts; no command prints it |
 
 A call never writes, the index included. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,
 its call raises as a `moxi_rounds.errors.RoundsError`, with `reason`, `fix` and
 `exit_code`.
+
+## In the Claude apps
+
+With the `connector` extra, which brings rounds' `secrets` and `sessions` extras with it,
+rounds gives the connector's `startup` tool its `questions` section: what waits on your answer, for a new chat in the Claude apps to
+read first. rounds serves no tool of its own there. The section is titled `Questions and
+decisions for you` and holds at most six lines:
+
+```text
+Questions and decisions for you
+5 questions and 2 decisions wait on you.
+Also 4 waits, which may include agents' own work, and 1 ruling not yet shown to you.
+Questions: search 3, page-filters 2.
+Decisions: search 2.
+search B1.M2, 2 hours ago: Keep the old flag for one release?
+page-filters Q2, 1 day ago: Should the page keep its filter after a reload?
+```
+
+It counts the open questions and the major decisions not yet ruled; in one more line,
+the open waiting items and the rulings not yet shown to you, saying the waits may be
+agents' own work filed as yours (the line is left out when there are neither). Then it
+names the rounds the questions and decisions are in, most first, says when a round log
+couldn't be read, and fills the rest with the newest items. A round is named by its
+slug, with its project when more than one project has items. It reads
+`operator_items()` with no git, so it answers in well under the connector's 1.5
+seconds. Parked questions and builds are not in it, and the waits and rulings are only
+counted.
+
+Every line passes secrets' chat redaction, and each local path in a question is cut to
+its last segment by sessions. While either can't run the section is off, and
+`moxi connector status` has a `rounds questions` row saying why.
 
 ## Doctor
 
@@ -1976,7 +2094,8 @@ moxi install rounds
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds rounds beside it, with the projects module it needs, offers its optional
-extras, `notes`, `turns`, `ui` and `comms`, and offers to place its skill. The repository's README, at
+extras, `notes`, `turns`, `ui`, `comms`, `connector`, `secrets` and `sessions`, and offers
+to place its skill. The repository's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
 lists the other modules.
 

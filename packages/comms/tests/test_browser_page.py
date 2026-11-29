@@ -602,9 +602,15 @@ def test_who_is_claude_app_the_connectors_name_says_what_it_is(
     _, root, _ = open_page(shell, ui_contexts)
     expect(agent(root, APP)).to_have_attribute("where", CONNECTOR_WORDS)
     expect(agent(root, APP)).to_contain_text(CONNECTOR_WORDS)
-    # Every other name keeps its own where: none here, without launcher's.
+    # Every other name keeps its own where. Launcher gives the planner none, so with sessions
+    # installed its where is sessions' read of its transcript, once that answers: when it
+    # started, in the browser's zone, and its harness. Without sessions it has none.
     expect(agent(root, P)).to_have_attribute("name", P)
-    assert agent(root, P).get_attribute("where") is None
+    if importlib.util.find_spec("moxi_sessions") is not None:
+        expect(agent(root, P)).to_have_attribute("where", re.compile(rf"^started .*{T} · claude$"))
+    else:
+        assert agent(root, P).get_attribute("where") is None
+    expect(agent(root, P)).not_to_contain_text(CONNECTOR_WORDS)
 
 
 @needs_connector
