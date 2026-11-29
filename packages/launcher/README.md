@@ -36,8 +36,8 @@ name that is no row of any harness, are refused. A row the harness doesn't offer
 sets a Codex row can still be launched under Claude.
 
 The flags are the catalog's rows: the launcher's own (`--harness`, `--cwd`, `--project`,
-`--scratch`, `--brief`, `--brief-file`, `--handoff`, `--handoff-to`, `--target`, `--slot`,
-`--instructions`, `--identity` and the rest) and the harness's (`--model`,
+`--scratch`, `--inbox`, `--brief`, `--brief-file`, `--handoff`, `--handoff-to`, `--target`,
+`--slot`, `--instructions`, `--identity` and the rest) and the harness's (`--model`,
 `--permission-mode`, `--sandbox`, `--add-dir` and so on). `moxi launcher catalog` lists
 every row this install offers, and marks the rows the launcher sets itself and the rows
 whose module is not installed. `moxi launcher catalog grok` (a plain harness, below) also
@@ -267,7 +267,7 @@ sandbox = "workspace-write"
 
 Every key is a catalog row of the preset's harness or one of the launcher's rows. A seat's
 standing text is `instructions` or `instructions_file`, never both, and a preset names at
-most one place (`cwd`, `project`, `scratch`, or a seat's `home`).
+most one place (`cwd`, `project`, `scratch`, `inbox`, or a seat's `home`).
 
 **The identity block.** A launched session gets a few lines that say who and where it is,
 then its seat's instructions, then the lines that are new at each launch:
@@ -435,6 +435,16 @@ Windows the parent is `scratch-<user name>` in your own temporary folder. It kee
 `[defaults]` is left out, and with notes installed a preview or launch whose scratch
 folder notes would keep notes for is refused too. With no notes folder it has no handoff
 folder either (see "Handoffs").
+
+With notes installed, `--inbox SLUG` starts the launch in a new one-off: notes' inbox
+folder for that slug, which notes makes at launch, after the launch's row is written, so
+a refused launch leaves none; a folder of that slug already there is used as it is. The
+launch names no project. A slug notes' rule refuses (a lower-case letter or digit, then up
+to 62 more lower-case letters, digits and `-`) is refused at preview in notes' own words
+(`bad-value`), and a notes that is installed but can't be read refuses the launch
+(`notes-unreadable`). The row records the folder as the launch's directory, so a relaunch,
+recycle or resume starts there and makes no new folder, and `Run again` names the folder.
+Without notes the row is not offered.
 
 Another module can ask the launch log how a session was launched. The launcher offers
 interface 1, `moxi.modules.load("launcher", interface=1).api`, whose
@@ -1332,7 +1342,34 @@ box says where the session starts, a project, a folder or `Scratch`, a throwaway
 the launcher makes: it opens on the place you last launched in (after a launch in
 `Scratch`, which is not kept as a place, on the place before it), and its menu takes a
 typed folder path, lists your recent places, offers `Scratch` and, with projects
-installed, every project. A launch names only the place the line shows. With any preset
+installed, every projects row. The menu sorts them into tabs by kind: `One-offs`
+(`Scratch`; with notes, `+ New inbox folder` and the kept inbox folders, each with when it
+last changed; the folders launched in that are no project's; a typed path starting with
+`~`, `/` or a drive letter), `Projects` (rows of every kind but `topic` and `agent`),
+`Topics` (rows of kind `topic`, with notes) and `Agents` (agent homes, rows of kind
+`agent`; a seat is a preset and stays in the Seat preset palette). Each tab lists the rows
+launched in first, newest first, then the rest by key. Without projects the menu is
+One-offs' list alone, with no tabs. It opens on the tab of the place on the line. Tab and
+Shift+Tab, or the left and right arrows on an empty search, change tabs; the up and down
+arrows move, Enter picks and Esc closes. Typing searches the open tab by key, folder or
+slug, case folded, each tab's label counts the rows that match, and a search with no match
+names the tabs that have one. An empty Projects, Topics or Agents tab names the `moxi
+projects add` command that adds one. On a phone the menu fills the screen, titled `Where this launch
+goes`, with `Close`. The line's word follows the kind: `Project kestrel`, `Topic <key>`,
+`Agent <key>`, `One-off inbox/<slug>`, `Folder <path>` or `Scratch`. A topic or an agent
+home is picked as a project is: the launch names its key and starts in its folder. Picking
+an agent home sets no seat. When a running launch holds an agent home's key as its name,
+its row reads `running` with `Open`, matched by name as the Seat palette matches a seat;
+picked, the button stays a launch and a line under the box says it runs, with `Open`.
+`+ New inbox folder` sets the `inbox` row to a slug made from the box: today's date, then
+the first three words typed, lower-cased, each run of other characters one `-`, cut to
+notes' slug rule (an empty box gives the date alone; a slug already kept takes `-2`, `-3`
+and on), and a line under the box, `Inbox · notes makes inbox/<slug> at launch`, follows
+it as you type. The menu reads `GET /api/places` each time it opens: the places launched
+in, and, with projects, `listed`, every projects row as `{key, kind, root}`; with notes,
+`inbox`, the kept inbox folders as `{slug, path, modified}`; and `unread`, null, or why
+either list could not be read, that list then empty. Each `root` and `path` is marked a
+path, as a place's `cwd` is. A launch names only the place the line shows. With any preset
 set up, two triggers on the same line apply one: `Project preset` beside the place lists
 the project presets, by project and then by name, case folded, those that name no project
 last; `Seat preset` at the line's right end lists the seats by name. A trigger shows while
@@ -1691,8 +1728,8 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, on Home's Sessions row; a covered director kept warm while its agents work | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only, and only those can be covered |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor row `keep-warm.timer` | neither row is offered; no session reads as kept warm |
-| projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page | `cwd` paths and scratch launches only |
-| notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none | the launcher's own handoff folder |
+| projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
+| notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
 | usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows | the rows are not offered |
 | ui | the launcher's page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched, and its links go to the launcher's page |

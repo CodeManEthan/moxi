@@ -30,8 +30,8 @@ CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed
                "resume", "max_budget_usd"}
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
               "cwd", "update_check", "skip_git_check", "trust_cwd"}
-LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "identity", "scope", "director",
-                 "takes_policy_directors",
+LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "identity", "scope",
+                 "director", "takes_policy_directors",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
                  "handoff_to",
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",

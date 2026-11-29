@@ -527,6 +527,46 @@ def test_on_the_phone_home_is_the_rows_with_no_spot_and_no_act_under_the_reads_o
     assert reads.bounding_box() == line
 
 
+def test_on_the_phone_the_kit_takes_no_key_pops_nothing_out_and_its_sheet_points_to_the_desk(gw, phones):
+    shell, bridge = gw
+    page = pair_page(phones(bridge), shell)
+    page.goto(ORIGIN + "/m/fixture/kit")
+    kit = page.locator("#moxi-panel > moxi-fixture-page")
+    frame = kit.locator("moxi-ui-frame")
+    expect(frame).to_be_attached()
+    # `listKeys` takes nothing here: no key line, and `j` reads nothing.
+    expect(kit.locator(".keys")).to_be_hidden()
+    page.keyboard.press("j")
+    expect(frame).not_to_have_attribute("open", "")
+    expect(page).to_have_url(ORIGIN + "/m/fixture/kit")
+
+    # The open pane stands under the reads-only line, which stays in view.
+    kit.locator(".item[data-name='kestrel']").click()
+    expect(frame).to_have_attribute("open", "")
+    reads, pane = page.locator("#moxi-reads"), frame.locator(".pane")
+    expect(reads).to_be_visible()
+    expect(pane).to_be_visible()
+    assert reads.bounding_box()["y"] + reads.bounding_box()["height"] <= pane.bounding_box()["y"]
+
+    # `popOut` opens no window and gives null.
+    popped = "() => document.querySelector('#moxi-panel > moxi-fixture-page').popped"
+    page.evaluate("() => { document.querySelector('#moxi-panel > moxi-fixture-page').popped = 'not yet'; }")
+    pages = len(page.context.pages)
+    kit.get_by_role("button", name="Pop out").click()
+    assert page.evaluate(popped) is None
+    assert len(page.context.pages) == pages
+    assert page.evaluate("async () => (await import('/m/ui/client.js')).popOut('fixture', 'kit')") is None
+
+    # `confirmRun` opens its sheet in the desk mode, and the page's act never runs.
+    kit.get_by_role("button", name="Replace…").click()
+    sheet = page.locator("moxi-ui-confirm")
+    expect(sheet.locator("p.desk")).to_have_text("Do this at the desk: the phone only reads here.")
+    expect(sheet.get_by_role("button", name="Replace the file")).to_have_count(0)
+    sheet.get_by_role("button", name="Close").click()
+    expect(sheet).not_to_be_attached()
+    assert page.evaluate("() => window.__kit.actions") == ["replace desk"]
+
+
 def test_on_the_phone_settings_is_hidden_and_its_address_says_where_settings_are_changed(gw, phones):
     shell, bridge = gw
     page = pair_page(phones(bridge), shell)

@@ -138,6 +138,67 @@ is a picture for a card, and a vertical one stacks the steps for a phone.
 [docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/rail.md)
 has every attribute, the line's rule, the event, widths and looks.
 
+## A list with a reading pane
+
+`<moxi-ui-frame>` holds a list (its default slot) and a pane that reads one thing beside
+it (the `pane` slot). At rest the list takes the full width. `frame.show(from)` opens the
+pane from any control, a row or a button alike: the list narrows to one 432 px column and
+the pane takes the rest, holding to the window's top and scrolling on its own. A page that
+sets the frame's `pane-width-px` (`540`) gives the pane that width and the list the rest;
+in a frame narrower than twice that width the two share it evenly. At 720 px
+and under the pane takes the list's place at the full width, with a back link of `‹ ` and
+the frame's `back` words, under the shell's top line and the phone's reads-only line,
+which stay in view; the list leaves the tab order until the pane closes. A page that draws
+anything above the frame hides it on a narrow screen while the pane is open. The back link, Escape and the page's own Close call `frame.requestClose()`, which
+sends `moxi-pane-close`; the page calls `preventDefault()` to keep the pane open. On
+closing, the focus goes back to the control that opened it.
+
+```js
+import { listKeys, popOut, toast } from "/m/ui/client.js";
+
+const keys = listKeys({ next, previous, read, popOut: () => popOut("atlas", `item/${name}`),
+                        find: () => findField.focus(), close: () => frame.requestClose() });
+keyLine.textContent = keys.line;  // "j k move, Enter read, o pop out, / find, Esc close"
+```
+
+- `listKeys(on)` takes `j`, `k`, Enter, `o`, `/` and Escape on the document, each calling
+  the page's handler; a key with no handler is not taken. The keys are quiet while a field
+  is typed in (Escape leaves the field), while the confirm sheet is open (Escape closes
+  the sheet alone), while the shell's band of pages is open (Escape closes the band
+  alone) and while a popover is open (Escape sends the popover's `moxi-popover-close`
+  alone; one that is `hidden` is not open). Call `keys.stop()` when the page leaves. On
+  the phone and in the window form no key is taken.
+- `popOut(module, route)` opens the route in its own window in the shell's window form,
+  at `/w/<module>/<route>`: the page alone, under one line naming the page and the item
+  the frame's `label` names, with `Back into the page`, which shows the route in the
+  window that opened it. A reload or a link opens the same form. `inWindow()` says a page
+  is in it; there the open frame is the pane alone, and `navigate` within the page and
+  `setAddress` keep the form. On the phone `popOut` opens nothing.
+
+## Toasts
+
+`toast(text, action?)` shows a short line at the window's bottom left, each run between
+backticks drawn as code, with at most one action whose words and handler the page gives:
+
+```js
+toast("Turned off `atlas`.", { label: "Undo", run: () => undo() });
+```
+
+Pressing the action runs it once and takes the toast away. Toasts stack upward to three, a
+fourth sending the oldest away; each leaves six seconds after it shows, and stays while
+the pointer is over it or the focus is in it. A page may raise one at any time. It gives
+a handle whose `close()` takes the toast away.
+
+## The Markdown reader
+
+`<moxi-ui-markdown>` reads a skill's or an agent's Markdown: set its `text`. It draws with
+DOM calls only, so raw HTML in the text stays text, a link opens only a web or mail
+address (in a new tab; any other target is its words alone), and an image is its alt text.
+Front matter is left out. Each heading gets an id from its words. With the `show-contents`
+attribute, a margin at the right lists the headings of levels 1 to 3, above what the page
+puts in the `margin` slot; at 720 px and under the margin moves above the document without
+the list. `reader.contents` gives those headings.
+
 ## The strip of tabs
 
 `<moxi-ui-tabs>` is a strip of tabs: fixed ones, closable ones after them, an action after
@@ -316,6 +377,14 @@ if (outcome.outcome === "accepted") {
     came with the gateway: a component that matches the outcomes exhaustively, such as a
     `switch` TypeScript checks for `never`, needs a branch for it.
 - The component shows the outcome itself; the sheet closes once the answer is in.
+- A sheet line may be a marked line of a change, `{text, mark}` with `mark` `added`,
+  `removed` or `same`; each run of marked lines is drawn as one block with its signs and
+  the theme's add and delete tints.
+- `confirmRun(sheet, run)` shows the same sheet before an act the page runs itself, such
+  as a page job's start: `{title, lines, label}`, `label` being the confirming button's
+  words. Confirm runs `run` once and resolves `{outcome: "done", value}`; Cancel or
+  Escape resolves `{outcome: "cancelled"}` without running it; a failing `run` closes the
+  sheet and rejects. On the phone it resolves `{outcome: "desk", text}`.
 - `api()` on a confirmed act's path throws a `TypeError`, so a component can't skip the
   sheet. `confirm()` on any other path throws one too. The shell reads which paths are
   confirmed from the page's export.
