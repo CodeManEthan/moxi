@@ -1591,7 +1591,7 @@ def test_the_zone_and_clock_saved_in_the_core_reach_the_root_a_page_the_gateway_
         view = _view(page)
         expect(view.locator("[data-part=pane][data-module=moxi] [data-part=foot]")).to_be_visible()
         view.locator("input[data-control='time.zone']").fill(ui_times.zone)
-        view.locator(f"[data-control='time.clock'] [role=radio][data-value='{ui_times.clock}']").click()
+        view.locator(f"[data-control='time.clock'] [role=radio][value='{ui_times.clock}']").click()
         _save(view, "^Saved")
         expect(html).to_have_attribute("data-time-zone", ui_times.zone)
         expect(html).to_have_attribute("data-clock", ui_times.clock)
