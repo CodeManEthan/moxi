@@ -1131,6 +1131,7 @@ settings, each a flag of `queue add`:
 | `--target headless\|slot` | the rotation entry's | `terminal` is refused (`no-terminal`): the tick that starts a job has none |
 | `--work W` | `build` | a label: `build`, `check`, `recheck`, `draft`, `bookkeeping`, `trial`, or a name of your own; a rotation entry takes only the work it accepts |
 | `--after ID` | none | launch only once that job ended `done` (repeatable); bound at add to the job holding the id then |
+| `--pre-merge REF` | none | merge these refs together in the job's folder before its first run; a conflict is left for the job to resolve |
 | `--one-per repo\|folder` | `repo` | what one unfinished job holds: its folder's git repository, or only its folder |
 | `--chain C` | the job's id | the chain its end notices count in |
 | `--notify NAME` | `queue.notify_default` | who is told of its failure, a cut-off and its chain's end; where comms is installed one is required (`no-notify`) |
@@ -1150,7 +1151,7 @@ preset. `--preset` names one harness's preset, so it too takes a one-harness lis
     moxi launcher queue add --brief-file flake-hunt.md --harness claude,codex
     queued flake-hunt-1 (work build, harness claude, then codex); 3 ahead of it
 
-`--pre-merge REF`, the run limit (`--run-limit-s`, `--run-limit-calls`) and `--keep-open`
+The run limit (`--run-limit-s`, `--run-limit-calls`) and `--keep-open`
 are refused for now (`not-yet`). A refusal writes nothing. A queued slot run stays open
 until someone ends it (the person or the agent in it, `moxi launcher exit-session`, or
 `queue remove --end`) or its wall-clock bound does; while it runs, its job holds its folder
@@ -1163,6 +1164,11 @@ row and says its first line is `state: left`, `state: blocked: <why>`, or `state
 unasked hand-offs in a row fail `hand-off-loop`. A continuation is a fresh launch with
 the original brief, the last run's hand-off when it wrote one, a new destination, and no
 declaration.
+
+Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
+`git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;
+another git failure ends the job `pre-merge-failed`, told, without launching. A
+continuation never merges again.
 
 **The wall-clock bound.** Every queued run, on every harness and either target, has one:
 the job's `--wall-clock-s`, else its rotation entry's `wall_clock_s` (seconds, 60 to

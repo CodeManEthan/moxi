@@ -495,6 +495,12 @@ class _Tick:
                 # Its place known only now, from the folder its preset resolved to.
                 self._waits(job, [f"folder-busy {busy}"])
                 return None
+            if not runs and (refs := job.settings.get("pre_merge")):
+                failed = pre_merge(cwd, [str(ref) for ref in refs])
+                if failed is not None:
+                    self._fail(job, "pre-merge-failed", failed,
+                               expect=queue_store.PICKABLE)
+                    return None
             bound_s, bound_from = bound_for(job, item)
             runs.append({"n": len(runs) + 1, "request_id": request_id, "entry": item.name,
                          "harness": item.harness, "cwd": cwd, "bound_s": bound_s,
@@ -698,6 +704,21 @@ def git_at(work_dir: str) -> dict[str, str]:
     branch = _git(work_dir, "rev-parse", "--abbrev-ref", "HEAD")
     head = _git(work_dir, "rev-parse", "HEAD")
     return {"branch": branch, "head": head} if branch and head else {}
+
+
+def pre_merge(work_dir: str, refs: Sequence[str]) -> str | None:
+    """Begin one no-commit merge of `refs` in `work_dir`. A conflict is left for the
+    queued run and counts as success; another git failure returns git's words."""
+    try:
+        found = subprocess.run(
+            ["git", "-C", work_dir, "merge", "--no-ff", "--no-commit", *refs],
+            capture_output=True, text=True, timeout=GIT_WAIT_S, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)
+    if found.returncode == 0 or _git(work_dir, "ls-files", "-u"):
+        return None
+    return (found.stderr.strip() or found.stdout.strip()
+            or f"git merge exited {found.returncode}")
 
 
 def _git(work_dir: str, *args: str) -> str | None:

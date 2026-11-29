@@ -518,6 +518,80 @@ def test_a_refused_launch_ends_the_job_failed_and_told(usage, brief, tmp_path):
     assert texts and "j failed (bad-value: no such model)" in texts[0]
 
 
+def test_pre_merge_runs_before_the_first_launch_only(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    (repo_dir / "base.txt").write_text("base\n")
+    git(repo_dir, "add", "base.txt")
+    git(repo_dir, "commit", "-q", "-m", "base")
+    git(repo_dir, "checkout", "-q", "-b", "topic")
+    (repo_dir / "topic.txt").write_text("topic\n")
+    git(repo_dir, "add", "topic.txt")
+    git(repo_dir, "commit", "-q", "-m", "topic")
+    git(repo_dir, "checkout", "-q", "main")
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(repo_dir), job_id="j",
+                          pre_merge=("topic",), caller_cwd=str(tmp_path)))
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert (repo_dir / "topic.txt").read_text() == "topic\n"
+    assert tick._git(str(repo_dir), "rev-parse", "MERGE_HEAD")
+    assert job.runs[0]["head"] == tick._git(str(repo_dir), "rev-parse", "HEAD")
+    tick.handoff_path(job, job.last_run).write_text("state: left\n")
+    end_row(job.request_id, 0)
+    run_tick(usage, launcher)
+    assert len(launcher.requests) == 2
+    assert tick._git(str(repo_dir), "rev-parse", "MERGE_HEAD")
+
+
+def test_a_pre_merge_failure_ends_the_job_without_launching(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    git(repo_dir, "commit", "-q", "--allow-empty", "-m", "base")
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(repo_dir), job_id="j", notify="lead",
+                          pre_merge=("missing-ref",), caller_cwd=str(tmp_path)))
+    launcher = Launcher()
+    comms = Comms()
+    run_tick(usage, launcher, comms=comms)
+    job = find("j")
+    assert launcher.requests == []
+    assert (job.state, job.reason) == ("failed", "pre-merge-failed")
+    assert any("pre-merge-failed" in text and "missing-ref" in text
+               for _, _, text in comms.sent)
+
+
+def test_a_pre_merge_conflict_is_left_for_the_run(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    (repo_dir / "same.txt").write_text("base\n")
+    git(repo_dir, "add", "same.txt")
+    git(repo_dir, "commit", "-q", "-m", "base")
+    git(repo_dir, "checkout", "-q", "-b", "topic")
+    (repo_dir / "same.txt").write_text("topic\n")
+    git(repo_dir, "commit", "-q", "-am", "topic")
+    git(repo_dir, "checkout", "-q", "main")
+    (repo_dir / "same.txt").write_text("main\n")
+    git(repo_dir, "commit", "-q", "-am", "main")
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(repo_dir), job_id="j",
+                          pre_merge=("topic",), caller_cwd=str(tmp_path)))
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("j").state == "running" and len(launcher.requests) == 1
+    assert tick._git(str(repo_dir), "ls-files", "-u")
+
+
 def test_a_launching_job_with_no_row_launches_again_with_its_request_id(
         usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))

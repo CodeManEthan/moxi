@@ -27,8 +27,9 @@ every setting before it writes anything:
   entry's `wall_clock_s`. A run limit the bound would cut short is refused
   (`wall-clock-under-run-limit`): a `--wall-clock-s` at or under `--run-limit-s`, or, with
   no `--wall-clock-s`, an entry the job may run on whose `wall_clock_s` is;
-- `--pre-merge`, the run limit and `--keep-open` are not built yet (`not-yet`). A slot
-  run stays open until someone ends it or its wall-clock bound does.
+- `--pre-merge` needs a folder in a git repository; the run limit and `--keep-open` are
+  not built yet (`not-yet`). A slot run stays open until someone ends it or its wall-clock
+  bound does.
 
 `--after ID` binds at add to the job that holds that id then: the one not yet ended, else
 the newest ended one. An id no job holds is kept unbound and read again at each tick.
@@ -47,6 +48,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -61,7 +63,7 @@ ONE_PER = ("repo", "folder")
 #: The typed rows a job may set, as the launch's rows.
 TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd")
 #: The settings not built yet, by their flag.
-NOT_YET = {"pre_merge": "--pre-merge", "run_limit_s": "--run-limit-s",
+NOT_YET = {"run_limit_s": "--run-limit-s",
            "run_limit_calls": "--run-limit-calls", "keep_open": "--keep-open"}
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to.
 NOT_COPIED = ("after", "declaration", "again_of", "held_from")
@@ -174,6 +176,12 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             settings["cwd"] = _cwd_dir(asked.cwd, here)
         elif settings.get("cwd"):
             settings["cwd"] = _cwd_dir(str(settings["cwd"]), here)
+        if asked.pre_merge:
+            settings["pre_merge"] = list(asked.pre_merge)
+        if settings.get("pre_merge") and not _in_git(str(settings.get("cwd") or here)):
+            raise QueueRefused("pre-merge-needs-git", "--pre-merge needs a folder in a "
+                               "git repository", "give --cwd in a git repository, or "
+                               "leave --pre-merge out", row="pre_merge")
         settings["caller_cwd"] = here
         if preset is not None:
             _preset_ok(preset, harnesses[0], env)
@@ -390,6 +398,17 @@ def _cwd_dir(path: str, here: str) -> str:
         raise QueueRefused("no-cwd", f"the folder {cwd_dir} does not exist",
                            "make it, or give another --cwd", row="cwd")
     return cwd_dir
+
+
+def _in_git(path: str) -> bool:
+    """Whether `path` is inside a git worktree."""
+    try:
+        found = subprocess.run(
+            ["git", "-C", path, "rev-parse", "--is-inside-work-tree"],
+            capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return found.returncode == 0 and found.stdout.strip() == "true"
 
 
 def _preset_ok(preset: str, harness: str | None, env: Mapping[str, str] | None) -> None:

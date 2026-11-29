@@ -5,6 +5,8 @@ nothing written on a refusal, the id taken from the brief, `--after` bound at ad
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 
 import pytest
 from moxi import exit as codes
@@ -101,7 +103,6 @@ def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
 
 @pytest.mark.parametrize("argv, code, exit_code", [
     (["--target", "terminal"], "no-terminal", codes.USAGE),
-    (["--pre-merge", "main"], "not-yet", codes.REFUSED),
     (["--run-limit-s", "60"], "not-yet", codes.REFUSED),
     (["--run-limit-calls", "9"], "not-yet", codes.REFUSED),
     (["--keep-open"], "not-yet", codes.REFUSED),
@@ -128,6 +129,18 @@ def test_a_missing_or_empty_brief_is_refused(tmp_path, capsys):
     empty = tmp_path / "empty.md"
     empty.write_text("  \n")
     refused(capsys, "add", "--brief-file", str(empty), code="no-brief")
+
+
+def test_pre_merge_needs_git_and_is_kept(brief, tmp_path, capsys):
+    refused(capsys, "add", "--brief-file", str(brief), "--cwd", str(tmp_path),
+            "--pre-merge", "topic", code="pre-merge-needs-git")
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    subprocess.run(["git", "-C", str(repo_dir), "init", "-q"], check=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t"})
+    job = added(capsys, "--brief-file", str(brief), "--cwd", str(repo_dir),
+                "--pre-merge", "one", "--pre-merge", "two")
+    assert job["settings"]["pre_merge"] == ["one", "two"]
 
 
 def test_an_id_held_by_a_job_not_yet_ended_is_refused(brief, capsys):

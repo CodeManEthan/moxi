@@ -9,6 +9,10 @@
 - A continuation is a fresh launch with the job's original brief, the last run's written
   hand-off, a new hand-off destination and no declaration. A continuation with no file
   carries no hand-off.
+- `queue add --pre-merge REF` is available. Before the first run, the launcher starts one
+  `git merge --no-ff --no-commit` with the refs in their given order. Conflicts are left
+  for the run; another failure ends the job `pre-merge-failed` and launches nothing.
+  Continuations do not merge again.
 
 - Every queued run has a wall-clock bound: a rotation entry's `wall_clock_s` (seconds, 60
   to 86400, default 14400) or the job's `queue add --wall-clock-s`, copied by `--again`.
@@ -76,8 +80,8 @@
   work) and refused naming the harness that lacks or refuses it; `--model` and `--preset`
   take a one-harness list (`needs-one-harness`). `--after` binds to the job holding the
   id then; `--again` copies an ended job under the flags given, its harness list
-  included. `--pre-merge` and the run limit
-  are refused for now (`not-yet`). `queue show`, `hold`, `release` and `remove` (with
+  included. The run limit is refused for now (`not-yet`). `queue show`, `hold`, `release`
+  and `remove` (with
   `--end` for a running job) act on one job.
 - The declare guard covers a queued launch too: an agent's `moxi launcher queue add` (or
   `launcher queue add`) with no `--declaration` is refused as a bare `launcher run` is.
