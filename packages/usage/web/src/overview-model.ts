@@ -17,7 +17,9 @@ import type {
 } from "./feed.ts";
 import { SPLIT_OFF, tilde } from "./filter-model.ts";
 import { leftOf, recentWords, windowWord } from "./frame-model.ts";
+import type { SessionKey } from "./address-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
+import { LAST_MARK, markName } from "./marks-model.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
 
 const HOUR = 3600;
@@ -527,11 +529,55 @@ export function costFigure(periods: Periods | null): CostFigure | null {
 
 // --- needs a look -----------------------------------------------------------------------
 
-/** A row that needs a look: its heavy start and the rest of its sentence. */
+/** A row that needs a look: its heavy start and the rest of its sentence, and the two
+ * sessions `Compare them` opens side by side where it has the act. */
 export interface Look {
   key: string;
   lead: string;
   rest: string;
+  compare?: [SessionKey, SessionKey] | null;
+}
+
+/** One running session past its 2× mark, as the needs-a-look row words it: its name, and
+ * with cache installed whether cache says it is cold and what a resume would pay (usage's
+ * figure, null with no price). */
+export interface PastSession {
+  key: SessionKey;
+  name: string;
+  /** Null without cache's word on it. */
+  cold: boolean | null;
+  resume: number | null;
+}
+
+export const COMPARE_THEM = "Compare them";
+
+/** `a`, `a and b`, `a, b and c`. */
+function listWords(items: readonly string[]): string {
+  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/**
+ * The row for the running sessions past their 2× mark, first among the rows since it asks
+ * for an act: their names, heavy, then `is running past its 2× restart mark` and, where
+ * cache says one is cold, that it went cold and what resuming it costs. With exactly two,
+ * `Compare them` opens them side by side. Null with none.
+ */
+export function pastLook(sessions: readonly PastSession[]): Look | null {
+  if (sessions.length === 0) return null;
+  const one = sessions.length === 1;
+  const mark = `${markName(LAST_MARK)} restart mark`;
+  let rest = one ? ` is running past its ${mark}` : ` are running past their ${mark}`;
+  const cold = sessions.filter((session) => session.cold === true);
+  const costs = cold.map((session) => session.resume).filter((dollars): dollars is number => dollars !== null)
+    .map((dollars) => fmtCost(dollars));
+  const resume = costs.length === 0 ? "" : ` Resuming ${cold.length === 1 ? "it" : "them"} costs ${listWords(costs)}.`;
+  if (cold.length === 0) rest += ".";
+  else if (cold.length === sessions.length) rest += ` and went cold.${resume}`;
+  else rest += `; ${listWords(cold.map((session) => session.name))} went cold.${resume}`;
+  return {
+    key: "past", lead: listWords(sessions.map((session) => session.name)), rest,
+    compare: sessions.length === 2 ? [{ ...sessions[0].key }, { ...sessions[1].key }] : null,
+  };
 }
 
 /** A row for each model of the last 30 days that has tokens and no price. */
