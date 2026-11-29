@@ -11,8 +11,8 @@ records: each goes out only through secrets' chat redaction, the name with each 
 in it cut to its last part and the folder cut to its last part, the cut run between the
 redaction's two passes, as sessions' `list_sessions` sends them. The zone's name is the
 zone the text's times are in, as `zone_name` gives it: an IANA key, or the name the zone
-gives itself. When the caller names no zone it is the core's (`machine_zone`), the zone
-every other Moxi time is shown in, by its IANA name; only where the core has no name for
+gives itself. When the caller names no zone it is the zone Moxi shows times in by default
+(none was handed in), the core's (`machine_zone`), by its IANA name; only where the core has no name for
 the machine's zone, just a fixed offset, is it the machine's own as the system names it.
 
 * `limits_part(env, now)` gives one row per plan window from `limits.limits(pull=False)`,
