@@ -5,8 +5,8 @@ import { parsePresets } from "../src/panel.ts";
 import {
   adoptForms, applyAnswer, askRemove, bannerText, canSave, clearRow, CREATE_PRESET, editField, editName, editsOnKey,
   fieldValue,
-  isWithheld, leadLines, openNew, openSheet, overlayOwn, ownStem, parseProjectNames, parseSaved, presentFields,
-  presetRemove, presetSave, projectKey, shownNames,
+  isWithheld, leadLines, openNew, openSheet, overlayOwn, parseSaved, presentFields,
+  presetRemove, presetSave, projectKey, sheetNames,
   problemText,
   reopenSheet, replaceRow, setStart, sheetBlocks, sheetMatches, sheetSource, sheetTitle, sourceLine, SAVE_PRESET, EDIT,
 } from "../src/sheet-model.ts";
@@ -380,30 +380,37 @@ test("remove asks once and sends the table the sheet opened on", () => {
   assert.equal(askRemove(openNew("seat")).asking, false);
 });
 
-test("a project preset's names are the project's, or its own name when it names none", () => {
-  const agent = { key: "scout", kind: "agent", lead: "other", associated: ["helper", "scout"] };
-  assert.deepEqual(shownNames(agent, "unused"), ["scout", "helper"]);
-  const led = { key: "proj-a", kind: "repo", lead: "lead-a", associated: ["helper", "lead-a", ""] };
-  assert.deepEqual(shownNames(led, "unused"), ["lead-a", "helper"]);
-  assert.deepEqual(shownNames({ key: "proj-a", kind: "", lead: null, associated: [] }, ""), ["proj-a-lead"]);
-  assert.deepEqual(shownNames(null, "anywhere"), ["anywhere"]);
-  assert.deepEqual(shownNames(null, ""), []);
-  assert.equal(parseProjectNames({ project: { key: "proj-a", kind: "repo", lead: "lead-a", associated: ["helper"] } }).lead, "lead-a");
-  assert.equal(parseProjectNames({ project: { key: "  " } }), null);
-  assert.equal(parseProjectNames(null), null);
-
-  const held = preset("project", "anywhere", { model: "haiku" });
-  let sheet = openSheet(held);
-  assert.equal(projectKey(sheet), "");
-  assert.equal(ownStem(sheet), "anywhere");
+test("a project preset's names are its sequence from /api/agent-names, for the preset as saved", () => {
+  const entry = (name, state, source) => ({ name, state, source });
+  const names = {
+    state: "up", detail: null, comms: true, checked: true, seats: [],
+    projects: [
+      { preset: "proj-a", next: "lead-a", then: "helper",
+        names: [entry("lead-a", "next", "lead"), entry("helper", "then", "associated")] },
+      { preset: "anywhere", next: "anywhere-lead", then: "anywhere-helper",
+        names: [entry("anywhere-lead", "next", "pattern"), entry("anywhere-helper", "then", "pattern")] },
+    ],
+  };
   const named = preset("project", "proj-a", { project: "proj-a", model: "sonnet" });
-  sheet = openSheet(named);
+  let sheet = openSheet(named);
   assert.equal(projectKey(sheet), "proj-a");
+  assert.deepEqual(sheetNames(sheet, names), ["lead-a", "helper"]);
+  assert.equal(sheetNames(sheet, null), null);
+  assert.equal(sheetNames(sheet, { ...names, projects: [] }), null);
+  assert.deepEqual(sheetNames(editName(sheet, "renamed"), names), ["lead-a", "helper"]);
   const project = field("project", { label: "Project" });
   sheet = editField({ ...sheet, fields: [project] }, project, { name: "project", value: "other" });
   assert.equal(projectKey(sheet), "other");
+  assert.equal(sheetNames(sheet, names), null);
   sheet = clearRow(sheet, "project");
   assert.equal(projectKey(sheet), "");
-  assert.equal(ownStem(editName(openNew("project"), "fresh")), "fresh");
-  assert.equal(ownStem(openNew("project")), "");
+  assert.equal(sheetNames(sheet, names), null);
+
+  const held = preset("project", "anywhere", { model: "haiku" });
+  sheet = openSheet(held);
+  assert.equal(projectKey(sheet), "");
+  assert.deepEqual(sheetNames(sheet, names), ["anywhere-lead", "anywhere-helper"]);
+  assert.equal(sheetNames(editName(sheet, "elsewhere"), names), null);
+  assert.equal(sheetNames(editName(openNew("project"), "proj-a"), names), null);
+  assert.equal(sheetNames(openSheet(preset("seat", "proj-a", {})), names), null);
 });

@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- A fresh launch of a project preset that sets no `identity` now picks its comms name from
+  the project's name sequence (`agent_names`): the project's first name (an `agent`
+  project's own key, else its `lead`, else `<project key>-lead`), then its associated
+  agents in projects' order or `<stem>-helper`, then `<stem>-worker-1`, `-worker-2` and on
+  indefinitely, where `<stem>` cuts a trailing `-lead`. A project preset with no project
+  uses its own name as the stem; one that sets `identity` has no sequence, and `moxi
+  launcher presets check` warns (`turns-off-sequence`) that it turns the sequence off.
+  Without comms installed there is no sequence and the session-name template names the
+  session as before.
+- `presets.resolve` fills the sequence's next free name into `identity` (recorded as
+  `filled`) after checking comms (`identity.check`) in the scope the launch binds it in
+  (the scope typed, else the preset's, else `[defaults]`'s, else global), falling back to
+  the launcher's own live launches when comms does not answer. When `mode_of` refuses a
+  launch under that name (such as Codex without turns' Codex host or a headless Claude
+  launch), no name is filled and the preview carries a warning saying why. Replays
+  (relaunch, recycle and resume) keep the name their row bound.
+- `POST /api/preview` now returns `identity` (the bare name the ticket signs), `scope` (the
+  comms scope it binds in, null for global) and `identity_filled`, signs a sequence-filled
+  identity into the launch ticket (sent back in `values` and `filled`), and appends
+  `--identity <name>` to copied terminal commands. A bind that meets a taken name since the
+  preview refuses with comms' words and the hint `preview again for the next free name`
+  without substituting another name. `moxi launcher preview` prints the resolved identity
+  (`name@scope` outside the global scope; `--json` gives `identity` and `scope` apart),
+  and `moxi launcher presets show` prints a project preset's names.
+- New `GET /api/agent-names` route returning each project preset's sequence in order
+  through one free name past the next (`running`, `taken`, `next`, `then`) with each
+  entry's source (`lead`, `associated`, `pattern`), and each seat preset's held state
+  (`running`, `taken`, `free`), each name read in the scope its launch binds it in (the
+  preset's, else `[defaults]`'s), from one comms read bounded at 2 s (falling back to the
+  launcher's own live launches with `checked: false` when comms does not answer, and
+  answering no names without comms).
+- Home's launch button labels itself from `/api/agent-names` when a project preset is
+  applied (`Launch <name>`), suppresses `/api/last` comms identity fill while a project
+  preset is applied, and stops without launching when `/api/preview` shifts to another
+  name, relabeling the button (`<was> was taken · Launch <now>`, or `Name changed from
+  <was> · Launch <now>` when the preview's name comes before the promised one) for a
+  second press. When the preview fills no name (a launch that can't run under one here),
+  the box stops the same way and the button names none, with the preview's warning under
+  it. A preset's names follow the preset, not a folder picked for one launch. The
+  shared preview renderer (`preview.ts`) draws the preview's resolved comms identity for
+  every page that uses it.
 - New `connector` extra: the launcher gives the `work` section of the connector's
   `startup` tool, which tells a new chat in the Claude apps which agent sessions run now,
   in which projects, each line through secrets' chat redaction. It serves no tools. The
@@ -31,8 +72,9 @@
   preset` and `Create preset` call `POST /api/preset` and show a refusal under the row
   it names; a table that changed in the file since the sheet opened is `preset-changed`,
   with `Reopen`. `Remove` asks once, then calls `POST /api/preset-remove`. Where
-  projects is installed, a project preset shows that project's agent names as a line,
-  `from the project`, and its own name when it names no project. Opening the sheet
+  projects is installed, a saved project preset shows its agent names as a line, the
+  sequence `/api/agent-names` gives it, with `from the project` when it names one.
+  Opening the sheet
   closes Options, and the reverse. On a narrow page the sheet fills the screen.
 - The lines under Home's box separate a label from the text after it with a space, so
   the two are not read as one word.
@@ -67,6 +109,17 @@
 - `moxi config set` and the launch defaults writer no longer crash on a valid
   `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
   written under `[defaults]`, and the file keeps its order and comments.
+- Home has a Launches row, last of its rows and always open under its own heading with
+  today's count and `All launches`: the newest launches, each with its time, name,
+  preset, harness, model, effort and state, a failed one's reason under it, and opened,
+  where it ran, its folder, its request id and its live state.
+  `All launches` reads older pages in place, and `#launch-<request id>` on Home opens one
+  launch. The phone's Home has no such row. The row is bare (Home draws no line for it),
+  so the `ui` extra asks for moxi-ui 0.2.9 or later, the first to read `bare`.
+- Each row of `GET /api/launches` and the topic `launches` carries `name`, `model` and
+  `effort`.
+- Home's lines for a launch that is late or no longer watched link to its row in Home's
+  Launches list, in place of the launcher's page.
 - The `lead_fleet` row (`--lead-fleet`, off by default, needs turns and fleet) stamps
   `MOXI_FLEET_LEAD=1`, the variable fleet's API names, so fleet's start row makes the
   session the fleet lead. A relaunch and a resume keep it; a fork drops it. A new extra,

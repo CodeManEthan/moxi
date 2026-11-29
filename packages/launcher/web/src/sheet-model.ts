@@ -25,9 +25,10 @@
 // it again. Rows of which a launch takes one: setting one clears the others the preset holds.
 //
 // A project preset's agent names are not a row it stores. `projectKey` is the
-// project the sheet names now. `shownNames` is that project's first name (an agent
-// project's own key, else its lead, else `<key>-lead`) and then its associated
-// agents. With no project, the names are the preset's own name.
+// project the sheet names now. `sheetNames` is the name sequence `/api/agent-names`
+// gives the preset as it is saved, the same names a launch of it takes. A new preset,
+// or one whose Project (or, naming no project, whose Name) differs from what is saved,
+// has none until it is saved.
 //
 // Every string here goes into the page as text.
 
@@ -41,6 +42,7 @@ import {
 } from "./panel.ts";
 import type { Choice, Form, FormRow, Preset, PresetValue } from "./panel.ts";
 import type { Kind } from "./preset-model.ts";
+import type { AgentNames } from "./prompt-model.ts";
 
 /** The control on a palette's active preset row, and what `e` does there. */
 export const EDIT = "Edit";
@@ -107,9 +109,6 @@ export const NAMES_LABEL = "Agent names";
 
 /** Where a project preset's names come from, when it names a project. */
 export const FROM_PROJECT = "from the project";
-
-/** The projects kind whose own key is its first agent name. */
-const AGENT_KIND = "agent";
 
 /** Catalog rows drawn in the Preset group, not again in their own group. */
 const LEAD_ROWS = ["project", "identity"] as const;
@@ -351,14 +350,6 @@ export function sheetSource(sheet: Sheet, name: string): Source {
   return source === "preset" || source === "defaults" ? source : "shipped";
 }
 
-/** One project, as projects' read of it gives the names line. */
-export interface ProjectNames {
-  key: string;
-  kind: string;
-  lead: string | null;
-  associated: readonly string[];
-}
-
 function namedKey(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -370,42 +361,21 @@ export function projectKey(sheet: Sheet): string {
   return namedKey(heldRow(sheet.held, "project")?.value);
 }
 
-/** The preset's own name: the Name field once it has text, else the name it opened on. */
-export function ownStem(sheet: Sheet): string {
-  return sheet.name.trim() || sheet.named;
-}
-
 /**
- * The names a project preset shows. With no project, that is `stem` alone, or nothing
- * when `stem` is empty. With a project, the first name is an agent project's own key,
- * else its lead, else `<key>-lead`, and the associated agents follow in the order given,
- * a name already listed left out.
+ * The names a project preset's sheet shows: the preset's sequence as `/api/agent-names`
+ * gives it, in order through the name after the next. Null for a seat, a new preset, a
+ * preset `names` has no sequence for (no comms, or one that sets `identity`), and while
+ * the sheet's Project, or the Name of a preset that names no project, differs from what
+ * is saved: the sequence is the saved preset's.
  */
-export function shownNames(project: ProjectNames | null, stem: string): string[] {
-  if (project === null) return stem === "" ? [] : [stem];
-  const first = project.kind === AGENT_KIND ? project.key
-    : (project.lead !== null && project.lead !== "" ? project.lead : `${project.key}-lead`);
-  const rest: string[] = [];
-  const seen = new Set<string>([first]);
-  for (const name of project.associated) {
-    if (name === "" || seen.has(name)) continue;
-    seen.add(name);
-    rest.push(name);
-  }
-  return [first, ...rest];
-}
-
-/** `GET /api/project`'s answer, or null when it names no project. */
-export function parseProjectNames(data: unknown): ProjectNames | null {
-  if (!isTable(data) || !isTable(data.project)) return null;
-  const project = data.project;
-  const key = namedKey(project.key);
-  if (key === "") return null;
-  const lead = namedKey(project.lead);
-  const associated = Array.isArray(project.associated)
-    ? project.associated.map(namedKey).filter((name) => name !== "")
-    : [];
-  return { key, kind: namedKey(project.kind), lead: lead === "" ? null : lead, associated };
+export function sheetNames(sheet: Sheet, names: AgentNames | null): string[] | null {
+  if (sheet.kind !== "project" || sheet.creating || names === null) return null;
+  const saved = namedKey(heldRow(sheet.held, "project")?.value);
+  if (projectKey(sheet) !== saved) return null;
+  if (saved === "" && sheet.name.trim() !== sheet.named) return null;
+  const found = names.projects.find((item) => item.preset === sheet.named);
+  if (found === undefined || found.names.length === 0) return null;
+  return found.names.map((row) => row.name);
 }
 
 /** The line under a row; null when the value is the shipped one. */

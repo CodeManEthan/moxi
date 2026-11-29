@@ -76,11 +76,14 @@
 //
 // The side sheet is that same panel's frame and form renderer, opened for one preset, or
 // for a new one of either kind. A Preset group comes first: Name, Project where this
-// install shows it or the preset sets it, and, where projects is installed, a project
-// preset's agent names as a line with no field. That line reads `from the project` when
-// the preset names one (its lead and associated agents, read from projects), and the
-// preset's own name when it names none. Home for a seat, and Identity for a seat where
-// it is shown or already set, sit in that group too. A new preset then offers Start from,
+// install shows it or the preset sets it, and, where projects is installed, a saved
+// project preset's agent names as a line with no field: the name sequence
+// `/api/agent-names` gives it, the names its launches take, read again as the sheet
+// opens. The line reads `from the project` when the preset names one. It is absent where
+// that read has no sequence for the preset (no comms, or a preset that sets `identity`),
+// for a new preset, and while the sheet's Project, or the Name of a preset that names no
+// project, differs from what is saved. Home for a seat, and Identity for a seat where it
+// is shown or already set, sit in that group too. A new preset then offers Start from,
 // which copies another preset of the same kind, or the user's defaults with no rows set.
 // Then every catalog row of the harness, in the catalog's groups, including the rows the
 // Options panel leaves out. Each row says where its value came from, and a row the
@@ -181,7 +184,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, components, installed, navigate, place, subscribe } from "/m/ui/client.js";
+import { api, components, installed, navigate, place, setAddress, subscribe } from "/m/ui/client.js";
 import type { ApiResult, FieldDescriptor, FormChange, FormValue } from "/m/ui/client.js";
 
 import {
@@ -196,13 +199,13 @@ import type {
 
 import {
   BY_DEFAULT, CLEAR, filledAt, filledNote, filledRefusal, fillFace, fillIn, fillNote, fillOf, fillRows, fills, FROM_LAST, fromLast,
-  HARNESS_ROW, harnessStep, keptFill, keptForPick, lastKey, lastWhen, parseLast, pickedHarnessFill, refusalNote,
-  withoutFill,
+  HARNESS_ROW, harnessStep, IDENTITY_ROWS, keptFill, keptForPick, lastFor, lastKey, lastWhen, parseLast, pickedHarnessFill,
+  refusalNote, withoutFill,
 } from "./fill-model.ts";
 import type { Last, LastKey } from "./fill-model.ts";
 import {
-  choiceKey, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS, formPath, NO_PRESET, parseCatalog, parseForm,
-  parsePasts, parsePresets, parsePreview, same,
+  choiceKey, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS, formPath, launchBodyForPreview, NO_PRESET, parseCatalog,
+  parseForm, parsePasts, parsePresets, parsePreview, same,
 } from "./panel.ts";
 import type { Catalog, Choice, Form, LaunchBody, Past, Preset, PresetProblem, Preview } from "./panel.ts";
 import {
@@ -213,18 +216,20 @@ import type { Kind, PaletteRow } from "./preset-model.ts";
 import { hrefOf, openPlace, parseRunning } from "./running-model.ts";
 import type { Place as SessionPlace, RunningEntry } from "./running-model.ts";
 import {
-  afterNoAnswer, aroundPage, buttonWords, chipFace, chipMenu, copied, dangerSentences, edited, followed, following, formUnread,
-  handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, hasEffort, IDLE,
-  inFlight, launched, notesOf,
-  LAUNCHER_PAGE, launchRequest, NO_PLACE, notLaunched, openWhere, parsePlaces, parseTargets, pickValues, placed, placeRows, PRESSED, previewed, runMenu,
+  afterNoAnswer, aroundLaunches, buttonWords, chipFace, chipMenu, copied, dangerSentences, edited, followed, following,
+  formUnread, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, hasEffort, IDLE,
+  inFlight, launched, nextAgentName, notesOf,
+  LAUNCHES_LIST, launchRequest, NO_PLACE, notLaunched, openWhere, parseAgentNames, parsePlaces, parseTargets, pickValues,
+  placed, placeRows, PRESSED, previewed, relabelOf, runMenu,
   placeTime, resumeSent, runOf, SCRATCH, SCRATCH_PICK, SCRATCH_SAYS, SLOTS_UNREAD, STARTING, stopped, takesScratch,
   TARGETS_FRESH_MS, tilde, typedFolder, valueOf, whereFace,
 } from "./prompt-model.ts";
+import { addressOf as launchAddress } from "./launches-model.ts";
 import {
   BRIEF_FILE_FIELD, BRIEF_FROM_FILE, CLEAR_FILE, CONTINUE_LAST, continueWords, HANDOFF_FILE_FIELD, HANDOFF_FROM_FILE,
   lastSession, NONE_TO_CONTINUE, noneToContinue, PLUS_LABEL, resumeBody, SESSIONS_READ, takesBriefFile, takesHandoff,
 } from "./plus-model.ts";
-import type { ChipItem, Flight, Line, Pick, Place, PlaceRow, Run, RunRow, Targets } from "./prompt-model.ts";
+import type { AgentNames, ChipItem, Flight, Line, Pick, Place, PlaceRow, Run, RunRow, NameRelabel, Targets } from "./prompt-model.ts";
 import {
   againRun, CARD_FRESH_MS, cardAct, leftOutWords, OFF_DEFAULTS, OWN_DEFAULTS, parseRecent, parseRecents, placeWords,
   postureWords, presetWords, ranWhere, recentBody, recentQuery, RUN_AGAIN, runsWith, sameDefault,
@@ -241,13 +246,13 @@ import { inlineBrief, PREVIEW_STALE, previewEntry, PREVIEWING, sendForAt, sentRo
 import type { InlineBrief } from "./preview-model.ts";
 import {
   adoptForms, applyAnswer, askRemove, bannerText, canSave, CHANGED_CODE, clearRow, CREATE_PRESET, EDIT, editField, editName,
-  editsOnKey, FROM_PROJECT, INLINE_KEPT, NAMES_LABEL, openNew, openSheet, overlayOwn, ownStem, parseProjectNames,
+  editsOnKey, FROM_PROJECT, INLINE_KEPT, NAMES_LABEL, openNew, openSheet, overlayOwn,
   parseSaved, presentFields, presetSave, problemText, projectKey,
   presetRemove, REMOVE, REMOVE_ASK, reopenSheet, REPLACE, replaceRow, REOPEN, SAVE_PRESET, setQuery, setStart,
-  sheetBlocks, sheetMatches, sheetSub, shownNames,
+  sheetBlocks, sheetMatches, sheetNames, sheetSub,
   sheetTitle, START_FROM, toggleOpen, YOUR_DEFAULTS,
 } from "./sheet-model.ts";
-import type { ProjectNames, Saved, Sheet, SheetBlock, SheetLine, SheetSub } from "./sheet-model.ts";
+import type { Saved, Sheet, SheetBlock, SheetLine, SheetSub } from "./sheet-model.ts";
 
 const TAG = "moxi-launcher-prompt";
 /** The id of the card under a recent, which names the recent it is for. */
@@ -641,6 +646,8 @@ export class LauncherPrompt extends LitElement {
     copiedShown: { state: true },
     sendFor: { state: true },
     sheet: { state: true },
+    agentNames: { state: true },
+    relabel: { state: true },
   };
 
   /** The box's text. */
@@ -735,8 +742,13 @@ export class LauncherPrompt extends LitElement {
   sendFor: string | null = null;
   /** The side sheet open on one preset; null while it is closed. */
   sheet: Sheet | null = null;
+  /** The project presets' name sequences and seat presets' held states from `/api/agent-names`. */
+  agentNames: AgentNames | null = null;
+  /** A taken-name relabel waiting for a second button press; null when none is active. */
+  relabel: NameRelabel | null = null;
   /** The press `previewSaid` belongs to. */
   #saidMine = 0;
+  #agentNamesAsked = 0;
   #pastsAsked = 0;
   /** Who the page server launches as, by `/api/places`; "" until it is read. */
   #actor = "";
@@ -805,12 +817,6 @@ export class LauncherPrompt extends LitElement {
   #opened = 0;
   /** Counts sheet reads and saves, so an answer for a sheet that has since closed is dropped. */
   #sheetAsked = 0;
-  /** Counts reads of the project a preset names, so a late answer is dropped. */
-  #namesAsked = 0;
-  /** The project `#namedProject` was read for, or is being read for. "" for none. */
-  #namesFor = "";
-  /** The project the names line was read for; null until that read answers. */
-  #namedProject: ProjectNames | null = null;
 
   #shown = (): void => {
     if (document.visibilityState !== "visible") return;
@@ -883,6 +889,7 @@ export class LauncherPrompt extends LitElement {
     this.#pastsAsked += 1;
     this.#runningAsked += 1;
     this.#sheetAsked += 1;
+    this.#agentNamesAsked += 1;
     this.#launchOnce = null;
     this.#nameKey = null;
     this.#pressed += 1;
@@ -1053,7 +1060,7 @@ export class LauncherPrompt extends LitElement {
       this.pending = null;
     }
     if (other && picked && this.last !== null && this.fields.length > 0) {
-      this.filled = pickedHarnessFill(this.last, this.fields as PanelField[], form, this.#held());
+      this.filled = pickedHarnessFill(lastFor(this.last, choice.kind), this.fields as PanelField[], form, this.#held());
     }
   }
 
@@ -1106,18 +1113,19 @@ export class LauncherPrompt extends LitElement {
     if (this.#formIn || form === null || this.fields.length === 0 || !sameChoice(this.#formChoice, this.preset)) return;
     const last = this.#waiting;
     if (last === null) {
-      const kept = keptFill(this.filled, this.fields as PanelField[], form);
+      const kept = keptFill(this.filled, this.fields as PanelField[], form, this.preset.kind);
       if (Object.keys(kept).length !== Object.keys(this.filled).length) this.filled = kept;
       return;
     }
-    const step = harnessStep(last, form);
+    const effective = lastFor(last, this.preset.kind);
+    const step = harnessStep(effective, form);
     if (step === "read" && this.#fillHarness !== last.harness) {
       this.#fillHarness = last.harness as string;
       void this.#readForm(this.#fillHarness, true);
       return;
     }
     // Off the launch's harness only the comms identity for the form's own harness fills.
-    const values = fillOf(last, this.fields as PanelField[], form, this.#held());
+    const values = fillOf(effective, this.fields as PanelField[], form, this.#held());
     if (step !== "same" && Object.keys(values).length === 0) {
       this.#filledNothing();
       return;
@@ -1179,11 +1187,23 @@ export class LauncherPrompt extends LitElement {
     if (asked === this.#runningAsked && answer.status === 200) this.#takeRunning(answer.data);
   }
 
+  /** Reads `/api/agent-names`; only the latest read's answer is taken. */
+  async #readAgentNames(): Promise<void> {
+    const asked = (this.#agentNamesAsked += 1);
+    const answer = await api("launcher", "api/agent-names");
+    if (asked !== this.#agentNamesAsked || answer.status !== 200) return;
+    const read = parseAgentNames(answer.data);
+    if (read !== null && read.state === "up") this.agentNames = read;
+  }
+
   /** Takes a value of `/api/running` or of the topic `running`. One that can't be read, or
    * that is not up, leaves what was read before. */
   #takeRunning(data: unknown): void {
     const value = parseRunning(data);
-    if (value !== null && value.state === "up") this.running = value.sessions;
+    if (value !== null && value.state === "up") {
+      this.running = value.sessions;
+      void this.#readAgentNames();
+    }
   }
 
   /** The listed preset `choice` names, if any. */
@@ -1196,10 +1216,18 @@ export class LauncherPrompt extends LitElement {
    * the defaults' shows; values set in the panel stay. */
   #apply(choice: Choice): void {
     if (sameChoice(choice, this.preset)) return;
+    const wasProject = this.preset.kind === "project";
     this.preset = choice;
+    this.relabel = null;
     this.chosen = {};
     this.handoff = handoffAtPreset(this.handoff);
     this.pending = null;
+    if (choice.kind === "project") {
+      this.filled = withoutFill(this.filled, ...IDENTITY_ROWS);
+      void this.#readAgentNames();
+    } else if (wasProject && this.#lastQuery) {
+      this.#readLast(this.#lastQuery);
+    }
     void this.#readForm(this.#presetOf(choice)?.harness ? "" : this.harness);
   }
 
@@ -1207,10 +1235,10 @@ export class LauncherPrompt extends LitElement {
   async #open(): Promise<void> {
     const mine = (this.#opened += 1);
     const picker = components("projects").some((item) => item.name === "picker");
-    const [where] = await Promise.all([openWhere(api, picker), this.#readPresets(), this.#readRunning()]);
+    const [where] = await Promise.all([openWhere(api, picker), this.#readPresets(), this.#readRunning(),
+                                       this.#readAgentNames()]);
     if (mine !== this.#opened) return;
     this.#withProjects = where.withProjects;
-    if (this.sheet !== null) this.#readNames();
     this.#home = where.home;
     this.#actor = where.actor;
     this.places = where.places;
@@ -1276,6 +1304,7 @@ export class LauncherPrompt extends LitElement {
    * the box. */
   #choose(pick: Pick): void {
     this.#launchOnce = null;
+    this.relabel = null;
     this.pick = pick;
     this.menu = "";
     this.#apply(afterPick(this.preset, pick));
@@ -1294,6 +1323,7 @@ export class LauncherPrompt extends LitElement {
     this.active = Math.max(0, this.#paletteRows(kind).findIndex((row) => row.current) + 1);
     void this.#readPresets();
     void this.#readRunning();
+    void this.#readAgentNames();
     void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLInputElement>(".pal .find")?.focus());
   }
 
@@ -1596,15 +1626,13 @@ export class LauncherPrompt extends LitElement {
     }
     this.sheet = openSheet(preset);
     void this.#loadSheet();
+    if (preset.kind === "project") void this.#readAgentNames();
   };
 
   /** Closes the side sheet. With `focus`, the caret goes back to the box. */
   #closeSheet(focus = true): void {
     if (this.sheet === null) return;
     this.#sheetAsked += 1;
-    this.#namesAsked += 1;
-    this.#namesFor = "";
-    this.#namedProject = null;
     this.sheet = null;
     if (focus) void this.updateComplete.then(() => this.#box()?.focus());
   }
@@ -2082,7 +2110,6 @@ export class LauncherPrompt extends LitElement {
   async #loadSheet(harnessAsked = "", focusName = true): Promise<void> {
     const sheet = this.sheet;
     if (sheet === null) return;
-    this.#readNames();
     const asked = (this.#sheetAsked += 1);
     const named = sheet.named;
     const kind = sheet.kind;
@@ -2149,7 +2176,6 @@ export class LauncherPrompt extends LitElement {
     if (sheet === null) return;
     const next = editField(sheet, field, event.detail);
     this.sheet = next;
-    this.#readNames();
     const harness = next.edited.harness;
     const loaded = next.form?.harness ?? "";
     if (typeof harness === "string" && harness !== "" && harness !== loaded) void this.#loadSheet(harness);
@@ -2158,38 +2184,6 @@ export class LauncherPrompt extends LitElement {
   #sheetClear(name: string): void {
     if (this.sheet === null) return;
     this.sheet = clearRow(this.sheet, name);
-    this.#readNames();
-  }
-
-  /** Reads the project the open project preset names, for the names line. A sheet that
-   * has since closed, or that names another project, drops the answer. An answer already
-   * held for this project is kept. */
-  #readNames(): void {
-    const sheet = this.sheet;
-    if (sheet === null || sheet.kind !== "project" || !this.#withProjects) {
-      this.#namesAsked += 1;
-      this.#namesFor = "";
-      this.#namedProject = null;
-      return;
-    }
-    const key = projectKey(sheet);
-    if (key === "") {
-      this.#namesAsked += 1;
-      this.#namesFor = "";
-      this.#namedProject = null;
-      return;
-    }
-    if (key === this.#namesFor) return;
-    const asked = (this.#namesAsked += 1);
-    this.#namesFor = key;
-    this.#namedProject = null;
-    void api("projects", `api/project?key=${encodeURIComponent(key)}`).then((answer) => {
-      if (asked !== this.#namesAsked || !this.isConnected || this.sheet === null) return;
-      if (this.sheet.kind !== "project" || projectKey(this.sheet) !== key) return;
-      this.#namedProject = answer.status === 200 ? parseProjectNames(answer.data) : null;
-      this.#namesFor = key;
-      this.requestUpdate();
-    });
   }
 
   #sheetReplace(name: string): void {
@@ -2368,16 +2362,11 @@ export class LauncherPrompt extends LitElement {
     void this.#loadSheet("", false);
   }
 
-  /** The names line of a project preset, where projects is installed: the project's
-   * agents, or the preset's own name when it names no project. */
-  #namesRow() {
-    const sheet = this.sheet;
-    if (sheet === null) return nothing;
-    const key = projectKey(sheet);
-    const record = key !== "" && this.#namesFor === key ? this.#namedProject : null;
-    const names = key === "" ? shownNames(null, ownStem(sheet)) : shownNames(record, "");
+  /** The names line of a saved project preset, where projects is installed: its name
+   * sequence from `/api/agent-names`, `from the project` when it names one. */
+  #namesRow(sheet: Sheet, names: readonly string[]) {
     return html`<div class="prow" data-row="names"><div class="kept"><span class="k">${NAMES_LABEL}</span> ${
-      names.join(", ")}</div>${key === "" ? nothing : html`<div class="src" data-source="names"><span>${
+      names.join(", ")}</div>${projectKey(sheet) === "" ? nothing : html`<div class="src" data-source="names"><span>${
       FROM_PROJECT}</span></div>`}</div>`;
   }
 
@@ -2387,11 +2376,13 @@ export class LauncherPrompt extends LitElement {
     const sheet = this.sheet;
     const lead = new Set(["name", "project", "home", "identity"]);
     const creating = sheet?.creating === true && block.key === "preset";
-    const names = sheet !== null && block.key === "preset" && sheet.kind === "project" && this.#withProjects;
-    if (!creating && !names) return html`<div class="loose">${lines.map((line) => this.#sheetLine(line))}</div>`;
+    const names = sheet !== null && block.key === "preset" && this.#withProjects
+      ? sheetNames(sheet, this.agentNames) : null;
+    if (!creating && names === null) return html`<div class="loose">${lines.map((line) => this.#sheetLine(line))}</div>`;
     const heads = lines.filter((line) => lead.has(line.name));
     const rest = lines.filter((line) => !lead.has(line.name));
-    return html`<div class="loose">${heads.map((line) => this.#sheetLine(line))}${names ? this.#namesRow() : nothing}${
+    return html`<div class="loose">${heads.map((line) => this.#sheetLine(line))}${
+      sheet !== null && names !== null ? this.#namesRow(sheet, names) : nothing}${
       creating ? this.#startFrom() : nothing}${rest.map((line) => this.#sheetLine(line))}</div>`;
   }
 
@@ -2784,6 +2775,23 @@ export class LauncherPrompt extends LitElement {
     this.flight = notLaunched(this.ready ? formUnread(this.unread) : NO_PLACE);
   }
 
+  /** The active name relabel for the current project preset, harness and place the button
+   * launches in, or null when none applies. */
+  get #activeRelabel(): NameRelabel | null {
+    const relabel = this.relabel;
+    if (relabel === null || this.preset.kind !== "project" || this.#identity !== "") return null;
+    const target = this.targets === null ? "" : runOf(this.targets, this.picked).target;
+    return relabel.preset === this.preset.name && relabel.harness === this.harness && relabel.target === target
+      ? relabel : null;
+  }
+
+  /** The comms name the button currently promises for an applied project preset, or null:
+   * none after a preview that filled none. */
+  get #buttonAgentName(): string | null {
+    const relabel = this.#activeRelabel;
+    return relabel !== null ? relabel.now : nextAgentName(this.agentNames, this.preset, this.#identity);
+  }
+
   /** The press: the preview, then the launch with its ticket or the command copied. With
    * `empty` the launch has an empty box: neither the box's text nor a brief file goes, and
    * both stay. */
@@ -2793,6 +2801,8 @@ export class LauncherPrompt extends LitElement {
     this.#stopFollow();
     // What the button says at the press is what is sent, whatever a later read says.
     const shown = runOf(this.targets, this.picked);
+    const expected = this.#buttonAgentName;
+    this.relabel = null;
     const set = this.set;
     if (empty) {
       delete set.brief_file;
@@ -2815,24 +2825,35 @@ export class LauncherPrompt extends LitElement {
       const now = runOf(this.targets, this.picked);
       if (shown.target === "slot" && !shown.named && now.target === "slot" && !now.named) said = now;
     }
-    await this.#send(mine, body, said);
+    await this.#send(mine, body, said, expected);
   }
 
   /** The preview of `body`, then the launch with its ticket, or its command copied; `said` is
-   * where the lines say it runs. */
-  async #send(mine: number, body: LaunchBody, said: Run): Promise<void> {
+   * where the lines say it runs. When a project preset launch promised `expected` and the
+   * preview resolved another name, or none, the box does not launch and relabels the
+   * button for a second press. */
+  async #send(mine: number, body: LaunchBody, said: Run, expected: string | null = null): Promise<void> {
     const answer = previewed(await api("launcher", "api/preview", body));
     if (mine !== this.#pressed) return;
     if (answer.next === "end") {
       this.flight = answer.flight;
       return;
     }
+    const shifted = relabelOf(expected, answer.preview, this.#formChoice, this.agentNames);
+    if (shifted !== null) {
+      this.relabel = shifted;
+      // With no name filled, the preview's warning says why.
+      this.flight = shifted.now === null ? { ...IDLE, notes: answer.notes } : IDLE;
+      void this.#readAgentNames();
+      return;
+    }
     if (answer.next === "copy") {
       await this.#copy(mine, answer.command, answer.notes);
       return;
     }
-    const sent = launched(await api("launcher", "api/launch", { ...body, ticket: answer.ticket }), said,
-                          answer.notes);
+    const sent = launched(
+      await api("launcher", "api/launch", { ...launchBodyForPreview(body, answer.preview), ticket: answer.ticket }),
+      said, answer.notes);
     if (mine !== this.#pressed) return;
     if (sent.copy !== null) {
       await this.#copy(mine, sent.copy, answer.notes);
@@ -2895,6 +2916,7 @@ export class LauncherPrompt extends LitElement {
     this.#sentHandoff = null;
     this.options = afterLaunch(this.options, this.#sentOn);
     this.#sentOn = {};
+    void this.#readAgentNames();
   }
 
   #stopFollow(): void {
@@ -2921,9 +2943,11 @@ export class LauncherPrompt extends LitElement {
     const busy = inFlight(this.flight);
     const run = this.targets === null ? null : runOf(this.targets, this.picked);
     const open = this.menu === "run" && this.targets !== null && run !== null;
+    const relabel = this.#activeRelabel;
+    const agentName = this.#buttonAgentName;
     return html`<span class="split"><button type="button" class="go" data-target=${run?.target ?? nothing}
         ?disabled=${busy || !this.#able} @click=${() => void this.#press()}>${
-        busy ? STARTING : run === null ? "Launch" : buttonWords(run)}</button><span
+        busy ? STARTING : run === null ? "Launch" : buttonWords(run, agentName, relabel?.was ?? null, relabel?.taken ?? true)}</button><span
       class=${open ? "anchor open" : "anchor"}><button type="button" class="more" aria-label="Where it runs"
         aria-haspopup="true" aria-expanded=${open ? "true" : "false"} ?disabled=${busy || this.targets === null}
         @click=${this.#toggleRun}><span aria-hidden="true">▾</span></button>${
@@ -2972,6 +2996,7 @@ export class LauncherPrompt extends LitElement {
     const mine = (this.#pressed += 1);
     this.#stopFollow();
     this.menu = "";
+    this.relabel = null;
     this.flight = IDLE;
     this.shown = null;
     this.previewSaid = PREVIEWING;
@@ -2998,7 +3023,9 @@ export class LauncherPrompt extends LitElement {
     this.#sentOn = turnedOn(this.fields as PanelField[], this.options);
     this.flight = PRESSED;
     const notes = notesOf(shown.preview);
-    const sent = launched(await api("launcher", "api/launch", { ...shown.body, ticket }), shown.run, notes);
+    const sent = launched(
+      await api("launcher", "api/launch", { ...launchBodyForPreview(shown.body, shown.preview), ticket }),
+      shown.run, notes);
     if (mine !== this.#pressed) return;
     if (sent.copy !== null) {
       await this.#copy(mine, sent.copy, notes);
@@ -3050,15 +3077,20 @@ export class LauncherPrompt extends LitElement {
       @click=${() => { this.sendFor = line.sending ? null : choiceKey(this.preset); }}>${line.act}</button></div>`;
   }
 
-  /** A line's text, with the launcher's page a link where the line names it. */
+  /** A line's text, with Home's Launches list a link to the launch's row where the line
+   * names it. A click writes the row's address in place of Home's own, which the shell
+   * takes as the same page, and tells the list with a `hashchange`, which a written
+   * address does not send. */
   #words(line: Line) {
-    const around = aroundPage(line);
-    if (around === null) return line.text;
-    return html`${around[0]}<a href="/m/launcher/" @click=${(event: MouseEvent) => {
+    const around = aroundLaunches(line);
+    if (around === null || !line.request) return line.text;
+    const address = launchAddress(line.request);
+    return html`${around[0]}<a href=${address} @click=${(event: MouseEvent) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      navigate("launcher");
-    }}>${LAUNCHER_PAGE}</a>${around[1]}`;
+      setAddress("ui", address);
+      dispatchEvent(new HashChangeEvent("hashchange"));
+    }}>${LAUNCHES_LIST}</a>${around[1]}`;
   }
 
   /** The lines under the box: the launch's, or why the launch form can't be read, then a

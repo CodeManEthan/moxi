@@ -128,12 +128,19 @@ def write_presets(shell, text: str) -> Path:
     return file
 
 
+def _without_comms(tmp_path_factory, module_fake) -> dict:
+    """Shell options with fake slots and comms neither listed nor importable."""
+    no_comms = kit.left_out(tmp_path_factory.mktemp("no-comms"), "comms")
+    opts = module_fake.options()
+    return {**opts, "site": [str(no_comms), *opts["site"]], "leave_out": ["comms"]}
+
+
 @pytest.fixture(scope="module")
-def shell(ui_shells, module_fake, on_path):
+def shell(ui_shells, module_fake, tmp_path_factory, on_path):
     """A shell without comms, with the projects `proj-a` and `proj-b`, the presets above,
     both projects places the line offers, and `proj-a` the newest."""
     module_fake.script(placed=2, slots=kit.free(2, 3))
-    shell = ui_shells(leave_out=["comms"], **module_fake.options())
+    shell = ui_shells(**_without_comms(tmp_path_factory, module_fake))
     root = add_project(shell, "proj-a")
     other = add_project(shell, "proj-b")
     write_presets(shell, PRESETS)
@@ -143,11 +150,11 @@ def shell(ui_shells, module_fake, on_path):
 
 
 @pytest.fixture(scope="module")
-def fresh(ui_shells, module_fake, on_path):
+def fresh(ui_shells, module_fake, tmp_path_factory, on_path):
     """A shell without comms, with the projects `proj-a` and `proj-b`, the presets above and
     no place yet, so the line opens on `Project choose`."""
     module_fake.script(placed=2, slots=kit.free(2, 3))
-    shell = ui_shells(leave_out=["comms"], **module_fake.options())
+    shell = ui_shells(**_without_comms(tmp_path_factory, module_fake))
     add_project(shell, "proj-a")
     add_project(shell, "proj-b")
     write_presets(shell, PRESETS)
