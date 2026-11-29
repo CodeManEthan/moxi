@@ -634,8 +634,10 @@ it. For a session a running launch holds, launcher's own `state` component stand
 beside the name. Under that line, one fact a line, each only where its module is
 installed and its read worked:
 
-- `Session`: the harness, the model, the effort a running launch runs at and when it
-  started, then usage's cost and context (`$4.13 · context 61,200 of 200,000 tokens`).
+- `Session`: the harness, the model, the effort a running launch runs at, when it started
+  and how many prompts a person typed in it (`7 prompts`, sessions' count; left out where
+  the harness marks no message as typed), then usage's cost and context (`$4.13 · context
+  61,200 of 200,000 tokens`).
 - `Now`: turns' words for the session (`working on turn 2 since 14:29`, `idle since 14:31
   · turn 2`), then its open questions from rounds, which never block it (`1 question open,
   not blocking`). Turns is read at the desk only.
@@ -847,32 +849,32 @@ sends.
   `projects_detail`, projects' own sentence when `projects` is null. Neither refuses the
   read.
 
-The page only reads. It sends no tool call's input and no tool's output, and sends at most
-64 KiB of any one message, saying when it cut one. It reads a session when it is shown and
+Sessions' page server only reads. A session's page also holds two other modules' blocks
+that act, comms' message box and rounds' answers, which send through their own modules;
+without them nothing on the page writes. It sends no tool call's input and no tool's
+output, and sends at most 64 KiB of any one message, saying when it cut one. It reads a session when it is shown and
 when you ask it to, and the list as said above; the page server runs nothing in the
 background. Without the extra, nothing of
 sessions changes.
 
-**Left out.** The page shows what sessions reads from the harnesses' own records and
-nothing else. A piece whose fact sessions does not read is not drawn: no empty place, no
-zero and no greyed control stands in for it. What is left out, and what each needs:
+**Left out.** The page shows what sessions reads from the harnesses' own records, and
+other modules' facts only where those modules are installed. A piece whose fact is not
+read is not drawn: no empty place, no zero and no greyed control stands in for it. What is left out, and what each needs:
 
 - A second line on Codex rows: sessions would need to read the rollout's `user.text` item
   kind as the mark of a typed message (see "Listing sessions"). A second line on OpenCode
   rows: OpenCode's record has no such mark to read.
-- Find over names and typed prompts: it needs an index of them in sessions, which is a
-  store with what was typed in it. Find takes an id or a folder's name.
-- The template a running session was started from, the effort on the `Session` line, and
-  `Resume` that starts the session from the page: they need more of launcher's read of
-  what it launched than `/api/running` gives.
+- Find over typed prompts: it needs an index of them in sessions, which is a store with
+  what was typed in it. Find takes an id, a folder's name or the name typed for the
+  session.
+- The template a running session was started from, and `Resume` that starts the session
+  from the page: they need more of launcher's read of what it launched than
+  `/api/running` gives.
 - A session that waits for an answer: it needs turns to say when a session asks you
   something.
-- Whether the cache of a session launcher doesn't run is warm or cold and until when,
-  with a way to keep it warm: it needs the cache module's state by session.
-- Cost, the number of prompts and the context's size, on a row or on a transcript: they
-  need the usage module's figures by session.
-- Mail counts, such as one message held for a session: they need comms' count of mail
-  held by name.
+- Cost, the number of prompts and the context's size on a row of the list (a session's
+  page has them): they need usage's figures read for every row, and the count of prompts
+  on `/api/list`'s rows.
 - A time zone and a clock of your choice for the page's times: it needs a setting in the
   core. Times are written as the shell writes them.
 - The phone: the shell's phone view does not offer this page. It needs sessions' reads
