@@ -228,8 +228,8 @@ const STYLES = css`
            line-height: 18px; color: var(--moxi-text-dim); white-space: nowrap; }
   .rider b { font-weight: 600; color: var(--moxi-text); }
   /* On a page too narrow for the meter beside the tabs, it takes a line under the strip. */
-  .under { display: flex; margin: -6px 0 12px; }
-  .under .rider { flex-wrap: wrap; row-gap: 2px; padding-left: 2px; }
+  .meterline { display: flex; margin: -6px 0 12px; }
+  .meterline .rider { flex-wrap: wrap; row-gap: 2px; padding-left: 2px; }
   .mark { margin-left: 4px; color: var(--moxi-warn); }
   .view { min-width: 0; }
   .old { max-width: 680px; }
@@ -1726,7 +1726,7 @@ export class UsagePage extends LitElement {
     return html`
       ${frame.band === null ? nothing : this.#band(frame.band)}
       ${this.#strip(frame.strip, meterBeside(this.width) ? frame.meter : null, tab)}
-      ${frame.meter === null || meterBeside(this.width) ? nothing : html`<div class="under">${this.#meter(frame.meter, "")}</div>`}
+      ${frame.meter === null || meterBeside(this.width) ? nothing : html`<div class="meterline">${this.#meter(frame.meter, "")}</div>`}
       ${frame.reading === null ? nothing : html`<p class="reading dim" data-part="reading">${frame.reading}</p>`}
       <div class="view" data-part="view" data-tab=${tab}>${this.#view(tab, frame, opened, state, today)}</div>
       ${frame.lines.length ? this.#lines(frame.lines) : nothing}
