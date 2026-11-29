@@ -46,8 +46,12 @@ def test_the_clis_harness_choices(argv, names, capsys):
     with pytest.raises(SystemExit) as exited:
         cli.main([*argv, "--harness", "grok"])
     assert exited.value.code == 2
-    choices = ", ".join(f"'{name}'" for name in names)
-    assert f"invalid choice: 'grok' (choose from {choices})" in capsys.readouterr().err
+    # Python 3.12 quotes each choice in the message and 3.14 does not.
+    err = capsys.readouterr().err
+    quoted = ", ".join(f"'{name}'" for name in names)
+    plain = ", ".join(names)
+    assert (f"invalid choice: 'grok' (choose from {quoted})" in err
+            or f"invalid choice: 'grok' (choose from {plain})" in err), err
 
 
 def test_the_latches_take_each_session_harness_and_no_other(tmp_path):
