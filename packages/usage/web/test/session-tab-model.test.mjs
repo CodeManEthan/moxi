@@ -122,11 +122,11 @@ test("the map sizes cells by cost, names each by its label, and words only what 
 test("cache's word: warm until its cold time, cold since it with the resume cost where priced", () => {
   const now = at("2026-11-19 12:00");
   assert.equal(cacheWord(null, null, null, now, TODAY, UTC), null);
-  assert.deepEqual(cacheWord({ cold: false, coldAt: now + 23 * 60 }, { tokens: 404_000 }, null, now, TODAY, UTC),
+  assert.deepEqual(cacheWord({ cold: false, at: now + 23 * 60 }, { tokens: 404_000 }, null, now, TODAY, UTC),
     { cold: false, text: "Warm, cold in 23 m. Resuming now costs nothing extra." });
-  assert.equal(cacheWord({ cold: true, coldAt: at("2026-11-19 06:12") }, { tokens: 404_000 }, { dollars: 3.23 }, now,
+  assert.equal(cacheWord({ cold: true, at: at("2026-11-19 06:12") }, { tokens: 404_000 }, { dollars: 3.23 }, now,
     TODAY, UTC).text, "Cold since 06:12. Resuming writes 404k tokens back to the cache, about $3.23.");
-  assert.equal(cacheWord({ cold: true, coldAt: at("2026-11-18 06:12") }, { tokens: 404_000 }, { dollars: null }, now,
+  assert.equal(cacheWord({ cold: true, at: at("2026-11-18 06:12") }, { tokens: 404_000 }, { dollars: null }, now,
     TODAY, UTC).text, "Cold since yesterday 06:12. Resuming writes 404k tokens back to the cache.");
 });
 

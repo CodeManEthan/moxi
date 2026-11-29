@@ -284,18 +284,19 @@ export interface CacheWord {
 }
 
 /** The session's cache in words, from its clock state (`cacheState`) and its context's
- * resume cost; null with no state. A resume with no price leaves its dollars out. */
-export function cacheWord(state: { cold: boolean; coldAt: number } | null, context: { tokens: number } | null,
+ * resume cost; null with no state or no cold time. A resume with no price leaves its
+ * dollars out. */
+export function cacheWord(state: { cold: boolean; at: number | null } | null, context: { tokens: number } | null,
                           resume: { dollars: number | null } | null, now: number, today: string | null,
                           clock: Clock = LOCAL): CacheWord | null {
-  if (state === null) return null;
+  if (state === null || state.at === null) return null;
   if (!state.cold) {
-    return { cold: false, text: `Warm, cold in ${spanShort(state.coldAt - now)}. Resuming now costs nothing extra.` };
+    return { cold: false, text: `Warm, cold in ${spanShort(state.at - now)}. Resuming now costs nothing extra.` };
   }
   const dollars = resume === null ? null : resume.dollars;
   const writes = context === null ? "" : ` Resuming writes ${fmtTokens(context.tokens)} tokens back to the cache${
     dollars === null ? "." : `, about ${fmtCost(dollars)}.`}`;
-  return { cold: true, text: `Cold since ${whenWord(state.coldAt, today, clock)}.${writes}` };
+  return { cold: true, text: `Cold since ${whenWord(state.at, today, clock)}.${writes}` };
 }
 
 // --- the Sessions page --------------------------------------------------------------------------

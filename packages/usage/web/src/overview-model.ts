@@ -19,6 +19,7 @@ import { leftOf, recentWords, windowWord } from "./frame-model.ts";
 import { heatStep, heatThresholds } from "./heat-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
+import { PERIODS_SHOWN } from "./windows-model.ts";
 
 const HOUR = 3600;
 const DAY = 86_400;
@@ -415,15 +416,6 @@ export function readingsPath(row: Pick<Window, "harness" | "limit_id" | "window_
 
 // --- the cost of this window ------------------------------------------------------------
 
-/** How many periods the cost's trend and the calendar read. */
-export const PERIODS = 13;
-
-/** The path of a window's last periods. */
-export function periodsPath(row: Pick<Window, "harness" | "limit_id" | "window_minutes">): string | null {
-  const path = readingsPath(row);
-  return path === null ? null : `${path.replace("api/readings", "api/periods")}&count=${PERIODS}`;
-}
-
 /** The cost of this window so far, under its caption, against the window before at the
  * same point. */
 export interface CostFigure {
@@ -737,7 +729,7 @@ export interface Calendar {
   aria: string;
 }
 
-export const CALENDAR_LABEL = `${PERIODS} windows, a column each`;
+export const CALENDAR_LABEL = `${PERIODS_SHOWN} windows, a column each`;
 
 /** The path of the calendar's days: every day since the oldest window opened. */
 export function calendarPath(periods: Periods, today: string, clock: Clock = LOCAL): string | null {

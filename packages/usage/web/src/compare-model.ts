@@ -4,16 +4,15 @@
 // the session tab's: `/api/session`'s sums, span and context, `/api/requests`' main-agent
 // requests, and the context's resume cost; Cost an hour is the cost over the active span,
 // two served figures divided. `To resume` is drawn only with cache installed, from its
-// clock record, since only cache says a session is cold.
-//
-// Cache's clock records are read here too (`/api/clocks`, topic `clocks`), with cache's
-// own rules for when a record is warm or cold, as the Sessions page has them.
+// clock record (cache-model.ts), since only cache says a session is cold.
 
 import type { Address, SessionKey } from "./address-model.ts";
+import { resumeOf } from "./cache-model.ts";
+import type { CacheState } from "./cache-model.ts";
 import { costWords, countWords, sumRows } from "./cost-model.ts";
 import { LOCAL, spanShort, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
-import type { AgentRow, Context, Report, RequestRow, RequestsTotal, Resume, SessionRef } from "./feed.ts";
+import type { AgentRow, Report, RequestRow, RequestsTotal, SessionRef } from "./feed.ts";
 import type { Launch } from "./launched-model.ts";
 import { SESSION_CHART } from "./opened-session.ts";
 import type { ChartScale, ChartShape } from "./opened-session.ts";
@@ -137,11 +136,6 @@ interface Figures {
   resumeWords: string;
 }
 
-/** The session's resume cost, as its context carries it. */
-export function resumeOf(context: Context | null | undefined): Resume | null {
-  return context?.resume ?? null;
-}
-
 function figures(side: Side, cache: boolean): Figures {
   const session = side.session;
   if (session === null) {
@@ -211,58 +205,4 @@ export function scaleRows(a: Side, b: Side, cache: boolean): ScaleRow[] {
 export function sideAgents(session: Report<AgentRow> | null): string | null {
   const count = new Set((session?.rows ?? []).filter((row) => row.agent !== "main").map((row) => row.agent)).size;
   return count === 0 ? null : countWords(count, "subagent");
-}
-
-// --- cache's clock records ----------------------------------------------------------------------
-
-/** The route cache's clock records are read from, and its topic. */
-export const CLOCKS_PATH = "api/clocks";
-export const CLOCKS_TOPIC = "clocks";
-
-/** One clock record, as cache's `/api/clocks` and its topic send it. */
-export interface ClockRecord {
-  session: string;
-  harness: string;
-  kind: string;
-  last_request: number | null;
-  ttl: number | null;
-  warn_before: number | null;
-  stale_after: number | null;
-}
-
-/** Cache's records by `<harness>/<session>`. */
-export type ClockRecords = ReadonlyMap<string, ClockRecord>;
-
-const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
-const isTable = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** The records of the route's or the topic's value; null for a value that is not one. A
- * value whose `state` is `error` holds none. */
-export function parseClocks(data: unknown): ClockRecords | null {
-  if (!isTable(data)) return null;
-  if (data.state === "error") return new Map();
-  if (data.state !== "up" || !Array.isArray(data.clocks)) return null;
-  const out = new Map<string, ClockRecord>();
-  for (const row of data.clocks) {
-    if (!isTable(row) || typeof row.session !== "string" || typeof row.harness !== "string") continue;
-    out.set(`${row.harness}/${row.session}`, row as unknown as ClockRecord);
-  }
-  return out;
-}
-
-/** A session's cache, by cache's rules: a record of kind `warm` or `cold` with every clock
- * figure is cold from `last_request + ttl` on the server's clock `now`; any other record,
- * and no record, says nothing. */
-export interface CacheState {
-  cold: boolean;
-  /** When it goes, or went, cold. */
-  coldAt: number;
-}
-
-export function cacheState(records: ClockRecords | null, key: SessionKey, now: number): CacheState | null {
-  const row = records?.get(`${key.harness}/${key.session}`) ?? null;
-  if (row === null || (row.kind !== "warm" && row.kind !== "cold") || !finite(row.last_request) || !finite(row.ttl)
-      || !finite(row.warn_before) || !finite(row.stale_after)) return null;
-  return { cold: Math.max(0, now - row.last_request) >= row.ttl, coldAt: row.last_request + row.ttl };
 }

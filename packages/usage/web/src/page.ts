@@ -28,11 +28,12 @@
 //   div[data-part=status]       when the sessions were last read and the files held, the
 //                               act that reads new ones, what the costs are, the keys
 //
-// The views as they stand: Overview holds the plan limits and Cost, the filter line, the
-// chart and Token kinds; Windows the heat map; Sessions the table; a session's tab that
-// session opened. Projects (or Folders) and Prices are drawn by `projects.ts` and
-// `prices.ts`, which say their own markup.
-// Inside them the pieces keep their own markup:
+// The views: Overview holds the leading window's head and, under it, what needs a look,
+// what the rest of the window buys and the history (`overview.ts`); Windows the window's
+// periods (`windows.ts`); Sessions the filters and the list (`sessions-tab.ts`); Projects
+// (or Folders) and Prices are drawn by `projects.ts` and `prices.ts`; a session's tab
+// holds that session, and Compare two side by side. Each of those files says its own
+// markup. The pieces this file draws keep their own:
 //
 //   section[data-group=limits]   one per harness with a window to draw, a row per window;
 //                                a row that opens is a link, and the opened one has its
@@ -40,23 +41,15 @@
 //   section[data-group=cost]     today, 7 days and 30 days, each with the period before
 //   div[data-part=nothing]      in place of every view but Overview's while nothing is
 //                               counted
-//   div[data-part=filters]      the filter line: Range, Project (or Folder), Harness,
-//                               Model, each a menu, and Cost / Tokens
-//   section[data-group=chart]    one bar a day or a month, stacked by token class by cost;
-//                                by tokens the cache reads and the billable work as two
-//                                charts; its sentence, and each chart's own table
-//   section[data-group=heat]     each day's cost over the 53 weeks to today, whatever the
-//                                range, under the place filter; a day is a button that
-//                                sets the range to it
-//   section[data-group=sessions] the range's sessions in a table, sorted by a column and
-//                                read a page at a time, a row opening its session in a
-//                                tab of its own; the session's tab holds its two-line row
-//                                (moxi-ui-row) opened (div[data-part=session]): its
-//                                lines, its chart and its acts; shown, its subagents
-//                                (div[data-part=agents]): a map and a row each, the
-//                                opened one with its requests under it
+//   section[data-group=chart]    Overview's daily chart: one bar a day, stacked by token
+//                                class, model or project, and its own table
+//   section[data-group=heat]     the Windows tab's heat map, a day a button
 //   section[data-group=kinds]    the input read from cache and the dearest classes, and
 //                                opened the four classes and what caching saved
+//   div[data-part=session-tab]   a session's tab: its head and acts, cache's word on it,
+//                                its chart, what the cost went to, its subagents' map and
+//                                rows, the opened one with its requests under it
+//   div[data-part=compare]       Compare: both sessions on one scale
 //
 // The leading window (`leading` in frame-model.ts) is the main plan window of the harness
 // read most recently: its 7-day window when it is fresh, else its 5-hour. The meter shows
@@ -96,12 +89,10 @@
 // say. `compare/...` opens both sessions' tabs, the first one open.
 
 import { css, html, LitElement, nothing, svg } from "lit";
-import { Directive, directive, PartType } from "lit/directive.js";
-import type { ElementPart, PartInfo } from "lit/directive.js";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
 import { api, gateway, gatewayActs, installed, navigate, readLater, subscribe } from "/m/ui/client.js";
-import type { PopoverClose, PopoverElement, TabEvent } from "/m/ui/client.js";
+import type { PopoverElement, TabEvent } from "/m/ui/client.js";
 
 import {
   addressPath, addressWrite, addsHistoryEntry, FIXED_TABS, limitAddress, NOTHING_OPEN, parseAddress, sameAddress,
@@ -122,7 +113,7 @@ import type {
   RestartPoint, SessionRow, Status, TermsRow, TermsTotal,
 } from "./feed.ts";
 import {
-  allTimePath, chartPath, chartTermsPath, customRange, figuresPath, filterLine, heatPath, heldState, holdState, modelsPath,
+  allTimePath, chartPath, chartTermsPath, customRange, figuresPath, filterLine, heldState, holdState, modelsPath,
   modelsSectionPath, placesPath, placesSectionPath, START, termsSectionPath, watchState,
 } from "./filter-model.ts";
 import type { FilterLine, Menu, MenuItem, PageState } from "./filter-model.ts";
@@ -138,34 +129,26 @@ import type { Band, Cost, FootLine, Nothing, OtherRead, StatusLine, Strip, Strip
 import type { LimitGroup, LimitRow } from "./limits-model.ts";
 import { fmtCost, layerLine, overrideLine, RATE_FIELDS, rateLine, reconcileLines, searchPath, TERM_CLASSES } from "./views.ts";
 import { CLOSE, TABLE as SECTION_TABLE } from "./sections-model.ts";
-import type { SectionKey } from "./sections-model.ts";
-import {
-  BILL, DETAILS, FIND, KINDS_LABEL, pricesFor, pricesLeft, kindsSection,
-} from "./terms-model.ts";
+import { BILL, DETAILS, FIND, KINDS_LABEL, pricesLeft, kindsSection } from "./terms-model.ts";
 import type { Kinds, PricesPart } from "./terms-model.ts";
-import {
-  BOARD_PAGE, BOARD_ROW, BOARD_START, boardWindow, LOAD_MORE, moveCursor, nextOrder, OPEN, SessionList, SPARKBAR_WIDTH, sessionLine, sessionsBoard, sessionsClosed, SESSIONS_LABEL, SHOW,
-} from "./sessions-section.ts";
-import type { Board, BoardOrder, BoardSort, SessionLine, SessionsClosed, Sparkbar } from "./sessions-section.ts";
-import { boardPath, sessionName, sessionsPath } from "./sessions-model.ts";
+import { OPEN, SHOW } from "./sessions-section.ts";
+import { sessionName, sessionsPath } from "./sessions-model.ts";
 import { addressRoute } from "./address-model.ts";
 import { SESSIONS_TAB_STYLES, SessionsTab } from "./sessions-tab.ts";
 import type { TabActs, TabFacts } from "./sessions-tab.ts";
 import { openedLimit, openedRow, readingKey, windowPath } from "./window-model.ts";
 import {
-  BARS_NAME, COPY_ID, OPEN_IN_SESSIONS, openedKeys, openedPaths, openedSession, placedRow, restartLine, restartPath,
+  BARS_NAME, COPY_ID, OPEN_IN_SESSIONS, openedKeys, openedPaths, openedSession, restartLine, restartPath,
   sessionChart, WINDOW_NAME,
 } from "./opened-session.ts";
-import type { Item, OpenedSession, Part, SessionChart } from "./opened-session.ts";
-import {
-  AGENTS_PAGE, agentMap, agentPath, HIDE, MAIN, MAP_HEIGHT, moreLine, openedAgent, shownCount, subagentLines,
-} from "./subagents.ts";
-import type { AgentLine, AgentMap } from "./subagents.ts";
+import type { Item, Part, SessionChart } from "./opened-session.ts";
+import { AGENTS_PAGE, agentPath, HIDE, MAIN, moreLine, openedAgent, shownCount, subagentLines } from "./subagents.ts";
+import type { AgentLine } from "./subagents.ts";
 import type { OpenedLimit } from "./window-model.ts";
 import { parsePeriods } from "./feed.ts";
 import type { Periods } from "./feed.ts";
 import {
-  basesOffered, basisShown, costFigure, curveDraw, headModel, otherLines, otherRows, paceWords, periodsPath, readingsPath,
+  basesOffered, basisShown, costFigure, curveDraw, headModel, otherLines, otherRows, paceWords, readingsPath,
 } from "./overview-model.ts";
 import { costFigureView, fillView, headView, OVERVIEW_STYLES, overviewState } from "./overview.ts";
 import type { OverviewActs } from "./overview.ts";
@@ -178,7 +161,7 @@ import {
 import { buysView, calendarView, dearestView, historyTop, looksView } from "./overview.ts";
 import { WINDOWS_STYLES, WindowsReads, windowsView } from "./windows.ts";
 import type { WindowsActs } from "./windows.ts";
-import { mapSentence, periodsWindow } from "./windows-model.ts";
+import { mapSentence, periodsPath, periodsWindow } from "./windows-model.ts";
 import { PROJECTS_STYLES, ProjectsTab } from "./projects.ts";
 import { PRICES_STYLES, PricesTab } from "./prices.ts";
 import {
@@ -187,10 +170,12 @@ import {
 } from "./session-tab-model.ts";
 import type { TabMap, WentTo } from "./session-tab-model.ts";
 import {
-  CLOCKS_PATH, CLOCKS_TOPIC, COMPARE_CHART, COMPARE_TAB, compareAddress, compareTab, cacheState, inPair, ONE_SCALE,
-  ONE_SCALE_NOTE, parseClocks, scaleRows, sharedScale, sideAgents, sideHead,
+  COMPARE_CHART, COMPARE_TAB, compareAddress, compareTab, inPair, ONE_SCALE, ONE_SCALE_NOTE, scaleRows, sharedScale,
+  sideAgents, sideHead,
 } from "./compare-model.ts";
-import type { ClockRecords, Pair, Side } from "./compare-model.ts";
+import type { Pair, Side } from "./compare-model.ts";
+import { cacheState, clockOf, CLOCKS_PATH, CLOCKS_TOPIC, parseClocks } from "./cache-model.ts";
+import type { Clocks } from "./cache-model.ts";
 
 const TAG = "moxi-usage-page";
 /** What each of Overview's reads under its head is, where one fails. */
@@ -420,17 +405,6 @@ const STYLES = css`
   .tbl th button.sort { color: inherit; }
   .tbl th[aria-sort=ascending] button.sort, .tbl th[aria-sort=descending] button.sort { color: var(--moxi-text); }
   .tbl tr[data-opens] { cursor: pointer; }
-  /* The Sessions table: its rows in a box of their own, a fixed height each, the head
-     kept in view. */
-  .scroll.board { max-height: 480px; overflow: auto; }
-  .scroll.board thead th { position: sticky; top: 0; z-index: 1; background: var(--moxi-bg); }
-  .scroll.board tbody tr { height: ${BOARD_ROW.height}px; white-space: nowrap; }
-  .scroll.board tbody tr.on:focus-visible { outline: 1px solid var(--moxi-border-strong); outline-offset: -1px; }
-  .sm { display: inline-block; width: 56px; height: 9px; vertical-align: middle; }
-  .sm .base { fill: var(--moxi-border-strong); }
-  .sm .fill { fill: var(--moxi-text); }
-  .sb { display: inline-block; width: ${SPARKBAR_WIDTH}px; height: 9px; vertical-align: middle; }
-  .sb .base { fill: var(--moxi-border-strong); }
   .badge { font-size: var(--moxi-font-size-sm); padding: 0 4px; border: 1px solid var(--moxi-border-strong); border-radius: 3px;
            color: var(--moxi-text-dim); }
   .tbl td a.go { color: var(--moxi-text); text-decoration: none; }
@@ -582,27 +556,6 @@ const STYLES = css`
   }
 `;
 
-/** An element's height in px, written to the element's own style. The shell's style
- * policy (style-src 'self') refuses a style attribute in markup, and Lit's
- * styleMap writes one on its first draw; a write to the element's style is allowed. */
-class HeightPx extends Directive {
-  constructor(info: PartInfo) {
-    super(info);
-    if (info.type !== PartType.ELEMENT) throw new Error("heightPx goes on an element");
-  }
-
-  render(_px: number) {
-    return nothing;
-  }
-
-  override update(part: ElementPart, [px]: [number]) {
-    (part.element as HTMLElement).style.height = `${px}px`;
-    return nothing;
-  }
-}
-
-const heightPx = directive(HeightPx);
-
 export class UsagePage extends LitElement {
   static styles = [STYLES, OVERVIEW_STYLES, WINDOWS_STYLES, SESSIONS_TAB_STYLES, PROJECTS_STYLES, PRICES_STYLES];
 
@@ -614,10 +567,6 @@ export class UsagePage extends LitElement {
     custom: { state: true },
     tabled: { state: true },
     heatTable: { state: true },
-    sectionTable: { state: true },
-    boardBy: { state: true },
-    boardTop: { state: true },
-    boardCursor: { state: true },
     pricesPart: { state: true },
     searchText: { state: true },
     sessionPart: { state: true },
@@ -644,15 +593,6 @@ export class UsagePage extends LitElement {
   tabled: ReadonlySet<string> = new Set();
   /** The heat map's table stands in its place. */
   heatTable = false;
-  /** The opened section whose table is shown under its rows. */
-  sectionTable: SectionKey | null = null;
-  /** The Sessions table's order. */
-  boardBy: BoardOrder = BOARD_START;
-  /** How far the Sessions table's box is scrolled, in px, and how tall it is. */
-  boardTop = 0;
-  #boardHeight = 0;
-  /** The table row the arrow keys move and Enter opens. */
-  boardCursor = 0;
   /** What is open under the price table. */
   pricesPart: PricesPart | null = null;
   /** What `Find a model` searches for. */
@@ -683,7 +623,7 @@ export class UsagePage extends LitElement {
   #compareKey: string | null = null;
   /** Cache's clock records, with cache installed, read once a session's tab or Compare
    * opens. */
-  #clocks: Feed<ClockRecords> | null = null;
+  #clocks: Feed<Clocks> | null = null;
 
   #limits: Feed<Limits> | null = null;
   #status: Feed<Status> | null = null;
@@ -694,31 +634,15 @@ export class UsagePage extends LitElement {
   #events = 0;
   /** What a pass the page asked for came to, when it did not start. */
   #pass: string | null = null;
-  /** The reads under the filter line, opened for the state they were asked with. */
+  /** The reads under the filter line, opened for the state they were asked with: the
+   * range's days, whose sum says whether the range's total is whole, and the menus' lists. */
   #chart: Feed<Report<DayRow>> | null = null;
-  /** The chart's cost terms by period, which stack its bars by class. */
-  #chartTerms: Feed<Report<TermsRow, TermsTotal>> | null = null;
-  /** The heat map's days: the 53 weeks to today under every filter but the range. */
-  #heat: Feed<Report<DayRow>> | null = null;
   /** The Windows tab's reads, while it shows. */
   #windowsReads: WindowsReads | null = null;
   #figures: Feed<Report<DayRow>> | null = null;
   #allTime: Feed<Report<DayRow>> | null = null;
   #places: Feed<Report<ProjectRow>> | null = null;
   #models: Feed<Report<ModelRow>> | null = null;
-  /** The sections' reads, under every filter: the menus' own reads when no filter of
-   * theirs is set. */
-  #placesSection: Feed<Report<ProjectRow>> | null = null;
-  #modelsSection: Feed<Report<ModelRow>> | null = null;
-  /** The Sessions section's closed row: the range's dearest session and the count. */
-  #sessionsTop: Feed<Report<SessionRow>> | null = null;
-  /** The Sessions table's read, every session of the range in `boardBy`'s order, with
-   * the path of its first page. */
-  #board: SessionList | null = null;
-  #boardKey: string | null = null;
-  /** The session the address named as the page was placed: its row comes first in the
-   * section, read over the session's whole life. */
-  #placed: { harness: string; id: string } | null = null;
   /** The opened session's reads, each with the query its row was read with, and its
    * restart point. */
   #openedReads: { requests: Feed<Report<RequestRow, RequestsTotal>>; terms: Feed<Report<TermsRow, TermsTotal>>;
@@ -729,9 +653,6 @@ export class UsagePage extends LitElement {
   /** The opened subagent's requests, read with the session's query. */
   #agentRead: Feed<Report<RequestRow, RequestsTotal>> | null = null;
   #agentPath: string | null = null;
-  /** The named session's own read, for its row, while the address keeps it first. */
-  #placedRead: Feed<Report<AgentRow>> | null = null;
-  #placedPath: string | null = null;
   /** Today's two dearest sessions under no filter, for the Cost row's `most to`. */
   #mostToday: Feed<Report<SessionRow>> | null = null;
   /** The Projects tab's reads and its own state. */
@@ -762,11 +683,6 @@ export class UsagePage extends LitElement {
   #finderPath: string | null = null;
   #cancelFinder = (): void => {};
   #mostPath: string | null = null;
-  /** Token kinds' and Prices' cost terms, under every filter, and the price table's rates
-   * of their models, read once the terms have answered. */
-  #terms: Feed<Report<TermsRow, TermsTotal>> | null = null;
-  #prices: Feed<Prices> | null = null;
-  #pricesPath: string | null = null;
   /** `Find a model`'s search, and the text it was asked with. */
   #search: Feed<Prices> | null = null;
   #searched = "";
@@ -785,10 +701,6 @@ export class UsagePage extends LitElement {
   #askedAllTime: string | null = null;
   /** The address and state the charts were last drawn for. */
   #drawnFor: string | null = null;
-  /** The range the chart's reads were last asked under, and the one before it, which a
-   * held chart is drawn under until its read answers. */
-  #chartRange: PageState["range"] | null = null;
-  #heldChartRange: PageState["range"] | null = null;
   #resize: ResizeObserver | null = null;
   #stops: (() => void)[] = [];
   #timer: ReturnType<typeof setInterval> | undefined;
@@ -871,9 +783,6 @@ export class UsagePage extends LitElement {
     this.#closeCompare();
     this.#clocks?.close();
     this.#clocks = null;
-    this.#placedRead?.close();
-    this.#placedRead = null;
-    this.#placedPath = null;
     this.#projectCheck?.close();
     this.#projectCheck = null;
     this.#closeWindow();
@@ -917,7 +826,6 @@ export class UsagePage extends LitElement {
     const next = settled(address, this.#folders());
     if (next.piece === "sessions" && next.harness !== null && next.session !== null) {
       openTabs = withTab(openTabs, { harness: next.harness, session: next.session });
-      this.#placed = { harness: next.harness, id: next.session };
     }
     if (next.piece === "compare") this.#holdPair({ a: next.a, b: next.b });
     this.finder = false;
@@ -925,7 +833,6 @@ export class UsagePage extends LitElement {
     this.#compareFrom = null;
     if (sameAddress(next, this.#at)) return;
     refusedWindow = null;
-    this.sectionTable = null;
     const was = this.#at;
     const sameSession = was.piece === "sessions" && next.piece === "sessions" && was.session !== null
       && was.harness === next.harness && was.session === next.session;
@@ -935,7 +842,6 @@ export class UsagePage extends LitElement {
       this.agentsShown = 0;
     }
     this.agentPart = null;
-    if (next.piece !== "sessions" || next.session === null) this.#placed = null;
     this.#closePart();
     this.#setAt(next, { push: addsHistoryEntry(was, next) });
     this.requestUpdate();
@@ -1133,19 +1039,15 @@ export class UsagePage extends LitElement {
 
   /** Every read under the filter line that is open, each once. */
   #belowFeeds(): { close(): void; refresh(): Promise<void> }[] {
-    return [...new Set([this.#chart, this.#chartTerms, this.#heat, this.#figures, this.#allTime, this.#places, this.#models, this.#placesSection,
-                        this.#modelsSection, this.#terms, this.#prices, this.#sessionsTop])].filter((feed) => feed !== null);
+    return [this.#chart, this.#figures, this.#allTime, this.#places, this.#models].filter((feed) => feed !== null);
   }
 
   #closeBelow(): void {
     for (const feed of this.#belowFeeds()) feed.close();
-    this.#chart = this.#chartTerms = this.#heat = this.#figures = this.#allTime = this.#places = this.#models = null;
-    this.#placesSection = this.#modelsSection = this.#terms = this.#prices = this.#sessionsTop = null;
-    this.#pricesPath = null;
+    this.#chart = this.#figures = this.#allTime = this.#places = this.#models = null;
     this.#closeBoard();
     this.#closePart();
     this.#asked = this.#askedFilters = this.#askedAllTime = null;
-    this.#chartRange = this.#heldChartRange = null;
   }
 
   /** The read that says whether usage holds anything under the key of a `project/<key>`
@@ -1209,9 +1111,9 @@ export class UsagePage extends LitElement {
       this.finder = false;
       this.comparePick = false;
       this.#compareFrom = null;
-      this.#placed = at.piece === "sessions" && at.session !== null && at.harness !== null
-        ? { harness: at.harness, id: at.session } : null;
-      if (this.#placed !== null) openTabs = withTab(openTabs, { harness: this.#placed.harness, session: this.#placed.id });
+      if (at.piece === "sessions" && at.session !== null && at.harness !== null) {
+        openTabs = withTab(openTabs, { harness: at.harness, session: at.session });
+      }
     }
     this.#followFrame();
     this.#followOverview();
@@ -1227,53 +1129,34 @@ export class UsagePage extends LitElement {
     const update = () => this.requestUpdate();
     const state = heldState();
     const today = this.#today();
-    const paths = { chart: chartPath(state, today), chartTerms: chartTermsPath(state, today), heat: heatPath(state, today), figures: figuresPath(state, today),
-                    places: placesPath(state, today, this.#folders()), models: modelsPath(state, today),
-                    placesSection: placesSectionPath(state, today, this.#folders()),
-                    modelsSection: modelsSectionPath(state, today), terms: termsSectionPath(state, today),
-                    sessions: sessionsPath(state, today, null, 1) };
+    const paths = { chart: chartPath(state, today), figures: figuresPath(state, today),
+                    places: placesPath(state, today, this.#folders()), models: modelsPath(state, today) };
     const asked = JSON.stringify(paths);
     if (asked !== this.#asked) {
       this.#asked = asked;
       // Under the same filters the paths change only with a new day. The menus' lists
       // then keep their last value until the new reads answer, so the filter line keeps
       // every filter, and a menu the person opened stays open, while the lists reload.
-      // Everything under the filter line keeps its last value, drawn faded, until its new
-      // read answers: a list a section shares with a menu keeps it under new filters too.
       const filters = JSON.stringify([state, this.#folders()]);
       const sameFilters = filters === this.#askedFilters;
       this.#askedFilters = filters;
       const last = <V>(feed: Feed<V> | null): V | null => feed?.value ?? null;
-      const heldPlaces = sameFilters ? last(this.#places)
-        : paths.placesSection === paths.places ? last(this.#placesSection) : null;
-      const heldModels = sameFilters ? last(this.#models)
-        : paths.modelsSection === paths.models ? last(this.#modelsSection) : null;
-      const held = { chart: last(this.#chart), chartTerms: last(this.#chartTerms), heat: last(this.#heat),
-                     placesSection: last(this.#placesSection), modelsSection: last(this.#modelsSection),
-                     terms: last(this.#terms), sessions: last(this.#sessionsTop) };
+      // A menu's list is its own filter's read: under new filters it keeps its last list
+      // while its own filter is unset, and its read is the same under every filter.
+      const heldPlaces = sameFilters || placesSectionPath(state, today, this.#folders()) === paths.places
+        ? last(this.#places) : null;
+      const heldModels = sameFilters || modelsSectionPath(state, today) === paths.models ? last(this.#models) : null;
+      const heldChart = last(this.#chart);
       const allTime = this.#allTime;
-      for (const feed of this.#belowFeeds()) if (feed !== allTime && feed !== this.#prices) feed.close();
-      this.#chart = new Feed<Report<DayRow>>(() => api("usage", paths.chart), parseReport, update).hold(held.chart);
-      this.#heldChartRange = this.#chartRange;
-      this.#chartRange = state.range;
-      this.#chartTerms = new Feed<Report<TermsRow, TermsTotal>>(() => api("usage", paths.chartTerms), parseReport, update)
-        .hold(held.chartTerms);
-      this.#heat = new Feed<Report<DayRow>>(() => api("usage", paths.heat), parseReport, update).hold(held.heat);
+      for (const feed of this.#belowFeeds()) if (feed !== allTime) feed.close();
+      this.#chart = new Feed<Report<DayRow>>(() => api("usage", paths.chart), parseReport, update).hold(heldChart);
       const figures = paths.figures;
       this.#figures = figures === null ? null : new Feed<Report<DayRow>>(() => api("usage", figures), parseReport, update);
       this.#places = new Feed<Report<ProjectRow>>(() => api("usage", paths.places), parseReport, update)
         .hold(heldPlaces);
       this.#models = new Feed<Report<ModelRow>>(() => api("usage", paths.models), parseReport, update)
         .hold(heldModels);
-      this.#placesSection = paths.placesSection === paths.places ? this.#places
-        : new Feed<Report<ProjectRow>>(() => api("usage", paths.placesSection), parseReport, update).hold(held.placesSection);
-      this.#modelsSection = paths.modelsSection === paths.models ? this.#models
-        : new Feed<Report<ModelRow>>(() => api("usage", paths.modelsSection), parseReport, update).hold(held.modelsSection);
-      this.#terms = new Feed<Report<TermsRow, TermsTotal>>(() => api("usage", paths.terms), parseReport, update)
-        .hold(held.terms);
-      this.#sessionsTop = new Feed<Report<SessionRow>>(() => api("usage", paths.sessions), parseReport, update)
-        .hold(held.sessions);
-      for (const feed of this.#belowFeeds()) if (feed !== allTime && feed !== this.#prices) void feed.refresh();
+      for (const feed of this.#belowFeeds()) if (feed !== allTime) void feed.refresh();
     }
     this.#followBoard(state, today);
     this.#followOpened(state, today);
@@ -1289,15 +1172,6 @@ export class UsagePage extends LitElement {
       this.#mostToday?.close();
       this.#mostToday = new Feed<Report<SessionRow>>(() => api("usage", mostPath), parseReport, update);
       void this.#mostToday.refresh();
-    }
-    // The price table is read for the models the terms answer holds, again when they change.
-    const terms = this.#terms?.value ?? null;
-    const pricesPath = terms === null ? null : pricesFor(terms);
-    if (pricesPath !== null && pricesPath !== this.#pricesPath) {
-      this.#pricesPath = pricesPath;
-      this.#prices?.close();
-      this.#prices = new Feed<Prices>(() => api("usage", pricesPath), parsePrices, update);
-      void this.#prices.refresh();
     }
     // All time's figure is asked when the Range menu first opens, and again under new filters.
     const allTime = allTimePath(state);
@@ -1586,7 +1460,7 @@ export class UsagePage extends LitElement {
       lead: limits === null || (limits.value === null && limits.loading) ? undefined : leading(limits.value).lead,
       launched: launched === null ? null : launched.loading ? undefined : this.#running(),
       projects: !this.#folders(),
-      home: this.#places?.value?.home ?? this.#placesSection?.value?.home ?? null,
+      home: this.#places?.value?.home ?? null,
     };
   }
 
@@ -1602,25 +1476,11 @@ export class UsagePage extends LitElement {
 
   #closeBoard(): void {
     this.#tab.close();
-    this.#board?.close();
-    this.#board = null;
-    this.#boardKey = null;
   }
 
   /** The opened session's reads follow the address, the list it was opened from, the
    * range and the filters; the restart point is asked with them. */
   #followOpened(state: PageState, today: string): void {
-    const placed = this.#placed;
-    const placedPath = placed === null ? null : openedPaths(placed.id, openedKeys(state, today, null, placed.harness)).session;
-    if (placedPath !== this.#placedPath) {
-      this.#placedRead?.close();
-      this.#placedRead = null;
-      this.#placedPath = placedPath;
-      if (placedPath !== null) {
-        this.#placedRead = new Feed<Report<AgentRow>>(() => api("usage", placedPath), parseReport, () => this.requestUpdate());
-        void this.#placedRead.refresh();
-      }
-    }
     const at = this.#at;
     if (at.piece !== "sessions" || at.session === null || at.harness === null) {
       this.#closeOpened();
@@ -1690,7 +1550,7 @@ export class UsagePage extends LitElement {
     if (this.#clocks !== null || !installed("cache")) return;
     const tab = tabOf(this.#at);
     if (tab !== COMPARE_TAB && sessionOfTab(tab) === null) return;
-    const clocks = new Feed<ClockRecords>(() => api("cache", CLOCKS_PATH), parseClocks, () => this.requestUpdate());
+    const clocks = new Feed<Clocks>(() => api("cache", CLOCKS_PATH), parseClocks, () => this.requestUpdate());
     this.#clocks = clocks;
     void clocks.refresh().then(() => {
       if (this.#clocks === clocks && !gateway()) {
@@ -1701,7 +1561,7 @@ export class UsagePage extends LitElement {
 
   /** Cache's records as the page draws them: null without cache, before its first answer
    * and while its last read failed. */
-  #records(): ClockRecords | null {
+  #records(): Clocks | null {
     const feed = this.#clocks;
     if (feed === null || feed.failure !== null || feed.refused !== null || feed.gone) return null;
     return feed.value;
@@ -1717,7 +1577,7 @@ export class UsagePage extends LitElement {
     const opened = this.#openedReads;
     return [...(opened === null ? [] : [opened.requests, opened.terms, opened.session, opened.restart]),
             ...(this.#compareReads ?? []).flatMap((side) => [side.requests, side.session]),
-            this.#placedRead, this.#agentRead].filter((feed) => feed !== null);
+            this.#agentRead].filter((feed) => feed !== null);
   }
 
   #closeOpened(): void {
@@ -1737,8 +1597,8 @@ export class UsagePage extends LitElement {
       this.#showCharts();
       void this.#status?.refresh();
       void this.#daily?.refresh();
-      for (const feed of [...this.#belowFeeds(), ...this.#projects.feeds(), ...this.#pricesTab.feeds(), this.#window, this.#mostToday, this.#board, this.#unpriced,
-                          ...this.#openedFeeds()]) void feed?.refresh();
+      for (const feed of [...this.#belowFeeds(), ...this.#projects.feeds(), ...this.#pricesTab.feeds(), this.#window, this.#mostToday,
+                          this.#unpriced, ...this.#openedFeeds()]) void feed?.refresh();
       void this.#periods?.refresh();
       for (const one of this.#ovReads.values()) void one.feed.refresh();
       this.#windowsReads?.refresh();
@@ -1802,23 +1662,14 @@ export class UsagePage extends LitElement {
       if (read !== null) others.push({ what, read, report: true });
     };
     other("The chart", chart);
-    other("The chart's token classes", this.#chartTerms);
-    other("The heat map", this.#heat);
     other("The range's figures", this.#figures);
     other(this.#folders() ? "The folders" : "The projects", this.#places);
     other("The models", this.#models);
-    if (this.#placesSection !== this.#places) {
-      other(this.#folders() ? "The Folders section" : "The Projects section", this.#placesSection);
-    }
-    if (this.#modelsSection !== this.#models) other("The Models section", this.#modelsSection);
-    other("Token kinds and Prices", this.#terms);
-    other("The Sessions section", this.#sessionsTop);
     other("The Sessions table", this.#tab.feed);
     other("Today's dearest sessions", this.#mostToday);
     other("The opened session's requests", this.#openedReads?.requests ?? null);
     other("The opened session's cost terms", this.#openedReads?.terms ?? null);
     other("The opened session's agents", this.#openedReads?.session ?? null);
-    other("The session the address names", this.#placedRead);
     other("The opened subagent's requests", this.#agentRead);
     others.push(...this.#projects.others(), ...this.#pricesTab.others());
     for (const side of this.#compareReads ?? []) {
@@ -1827,7 +1678,6 @@ export class UsagePage extends LitElement {
     }
     const restart = this.#openedReads?.restart ?? null;
     if (restart !== null) others.push({ what: "The restart point", read: restart, report: false });
-    if (this.#prices !== null) others.push({ what: "The price table", read: this.#prices, report: false });
     const windowRead = this.#window ?? refusedWindow;
     if (windowRead !== null) others.push({ what: "The opened limit", read: windowRead, report: false });
     const at = this.#at;
@@ -1862,7 +1712,7 @@ export class UsagePage extends LitElement {
       ${frame.band === null ? nothing : this.#band(frame.band)}
       ${this.#strip(frame.strip, frame.meter, tab)}
       ${frame.reading === null ? nothing : html`<p class="reading dim" data-part="reading">${frame.reading}</p>`}
-      <div class="view" data-part="view" data-tab=${tab}>${this.#view(tab, frame, opened, state, today, report, chart)}</div>
+      <div class="view" data-part="view" data-tab=${tab}>${this.#view(tab, frame, opened, state, today)}</div>
       ${frame.lines.length ? this.#lines(frame.lines) : nothing}
       ${frame.status === null ? nothing : this.#statusLine(frame.status)}
       ${this.finder ? this.#finder(today) : nothing}`;
@@ -1871,7 +1721,7 @@ export class UsagePage extends LitElement {
   /** The open tab's view. While nothing is counted the block that says so stands in for
    * every view, under Overview's limits. */
   #view(tab: string, frame: ReturnType<typeof frameModel>, opened: { key: string; model: OpenedLimit } | null,
-        state: PageState, today: string, report: Report<DayRow> | null, chart: Feed<Report<DayRow>> | null) {
+        state: PageState, today: string) {
     const groups = frame.limits.groups;
     const head = tab === "overview" && frame.nothing === null ? this.#overviewHead(frame, opened, today) : null;
     const limitsTop = head === null && tab === "overview" && (groups.length || frame.cost) ? html`<div class="grps" data-part="top">
@@ -1914,28 +1764,7 @@ export class UsagePage extends LitElement {
     if (tab === COMPARE_TAB) return this.#compareTab(today);
     // The Sessions tab draws its own filters and list, the page's whole width.
     if (tab === "sessions") return !frame.below ? nothing : this.#tab.render(this.#tabFacts(state, today), line, this.#tabActs(line));
-    // A held chart is drawn as it was, under the range it was read for.
-    const chartRange = chart?.loading === true && this.#heldChartRange !== null ? this.#heldChartRange : state.range;
-    const group = !frame.below || report === null || tab !== "overview" ? null
-      : chartGroup(report, chartRange, state.measure, today, this.tabled, this.#chartTerms?.value ?? null, state.split);
-    const empty = group?.nothing ?? false;
-    const sections = !frame.below ? [] : tab === "overview" ? [this.#kinds(kindsSection(this.#terms?.value ?? null))]
-      : tab === "sessions" ? [this.#sessions(sessionsClosed(this.#sessionsTop?.value ?? null, today, LOCAL, this.#running()), today)]
-          : [];
-    const shown = empty && tab === "overview" ? [] : sections.filter((drawn) => drawn !== nothing);
-    // The heat map is the range's neighbour, not its part: it is drawn whatever the range holds.
-    const heatReport = frame.below && tab === "windows" ? this.#heat?.value ?? null : null;
-    const heat = heatReport === null ? null : { model: heatModel(heatReport, today, state.range), report: heatReport };
-    // Everything under the filter line is drawn faded while a read of it is out over what
-    // it shows.
-    const stale = [this.#chart, this.#chartTerms, this.#heat, this.#placesSection, this.#modelsSection, this.#terms,
-                   this.#prices, this.#sessionsTop].some((feed) => feed?.stale === true);
-    return html`${head ?? nothing}<div class="old">
-      ${limitsTop}
-      ${line === null ? nothing : this.#filters(line)}
-      ${group === null && heat === null && shown.length === 0 ? nothing : html`<div class=${stale ? "grps below stale" : "grps below"} data-part="below">${
-        group === null ? nothing : this.#chartGroup(group)}${heat === null ? nothing : this.#heatGroup(heat.model, heat.report)}${shown}</div>`}
-    </div>`;
+    return nothing;
   }
 
   /** Names the open session tabs from what the page has read: the session a tab shows,
@@ -1948,7 +1777,7 @@ export class UsagePage extends LitElement {
       const named = sessionName(ref, today, LOCAL, launchOf(this.#running(), ref));
       tabNames.set(key, { label: named.name, title: named.where === null ? named.name : `${named.name} · ${named.where}` });
     };
-    for (const read of [this.#placedRead, this.#openedReads?.session ?? null,
+    for (const read of [this.#openedReads?.session ?? null,
                         ...(this.#compareReads ?? []).map((side) => side.session)]) {
       const ref = read?.value?.ref ?? null;
       if (ref !== null) name(ref);
@@ -2126,29 +1955,6 @@ export class UsagePage extends LitElement {
         </div>
       </div>
     </section>`;
-  }
-
-  /** The filter line. Each filter keeps its own elements while the line is drawn again,
-   * so a filter whose list arrives later is drawn closed beside the others and a menu the
-   * person opened stays open, its button keeping the focus. */
-  #filters(line: FilterLine) {
-    const menus = [line.range, line.place, line.harness, line.model].filter((menu): menu is Menu => menu !== null);
-    return html`<div class="filt" data-part="filters" @keydown=${(event: KeyboardEvent) => {
-      if (event.key !== "Escape" || this.menu === null) return;
-      const open = this.menu;
-      this.#closeMenu();
-      void this.updateComplete.then(() =>
-        this.renderRoot.querySelector<HTMLElement>(`[data-filter="${open}"] button.pick`)?.focus());
-    }}>
-      <span class="fl">${repeat(menus, (menu) => menu.key, (menu, i) => html`${i ? html`<span class="sep">·</span>` : nothing}${
-        this.#filter(menu, line)}`)}</span>
-      <span class="togs"><span class="tog" role="group" data-part="measure">${line.measures.map((measure) => html`<button type="button"
-        data-measure=${measure.key} aria-pressed=${String(measure.picked)}
-        @click=${() => { holdState({ measure: measure.key }); }}>${measure.label}</button>`)}</span>
-      <span class="tog" role="group" aria-label="Split" data-part="split">${line.splits.map((split) => html`<button
-        type="button" data-split=${split.key} aria-pressed=${String(split.picked)} ?disabled=${split.off !== null}
-        title=${split.off ?? nothing} @click=${() => { holdState({ split: split.key }); }}>${split.label}</button>`)}</span></span>
-    </div>`;
   }
 
   /** One filter: its name, the button that says what it is set to, and its menu. */
@@ -2352,188 +2158,6 @@ export class UsagePage extends LitElement {
     return mostTo(rows.map((row) => ({ name: sessionName(row, today, LOCAL, launchOf(launched, row)).name, cost: row.cost })));
   }
 
-  /** Sessions: the range's dearest session and how many there are; opened, the session
-   * the address named first, then the table of every session of the range. */
-  #sessions(model: SessionsClosed | null, today: string) {
-    const open = tabOf(this.#at) === "sessions";
-    if (model === null && open && this.#placed !== null && !(this.#sessionsTop?.loading ?? false)) {
-      // The range holds no session, and the address names one: its row stands alone.
-      return html`<section class="grp is-open" data-group="sessions">
-        <div class="gk">${SESSIONS_LABEL}</div>
-        <div class="gl">
-          <div class="one"><span data-part="closed"></span><a class="t" data-part="count" href=${addressPath(NOTHING_OPEN)}
-            aria-expanded="true" @click=${(event: MouseEvent) => this.#follow(event, NOTHING_OPEN)}>${CLOSE}</a></div>
-          ${this.#placedRow(today)}
-        </div>
-      </section>`;
-    }
-    if (model === null) {
-      const feed = this.#sessionsTop;
-      if (!open || feed === null || feed.value !== null || !feed.loading) return nothing;
-      return html`<section class="grp is-open" data-group="sessions">
-        <div class="gk">${SESSIONS_LABEL}</div>
-        <div class="gl"><p class="none" data-part="reading">${READING}</p></div>
-      </section>`;
-    }
-    const target = open ? NOTHING_OPEN : SESSIONS;
-    return html`<section class=${open ? "grp is-open" : "grp"} data-group="sessions">
-      <div class="gk">${SESSIONS_LABEL}</div>
-      <div class="gl">
-        <div class="one"><span data-part="closed">${model.closed ?? nothing}</span>${open ? nothing : html`<a class="t"
-          data-part="count" href=${addressPath(target)} aria-expanded="false"
-          @click=${(event: MouseEvent) => this.#follow(event, target)}>${model.count}</a>`}</div>
-        ${open ? this.#sessionsBody(today) : nothing}
-      </div>
-    </section>`;
-  }
-
-  /** The row of the session the address named, first in the section, with the
-   * session's whole figures; `Reading…` in its place while its read is out. */
-  #placedRow(today: string) {
-    const placed = this.#placed;
-    const session = this.#placedRead;
-    if (placed === null || session === null) return nothing;
-    if (session.value === null) return session.loading ? html`<p class="none" data-part="reading">${READING}</p>` : nothing;
-    // The models of its requests are known when it is the session opened from it.
-    const own = this.#at.piece === "sessions" && this.#at.session === placed.id;
-    const row = placedRow(session.value, own ? this.#openedReads?.requests.value?.rows ?? null : null);
-    if (row === null) return nothing;
-    return html`<div class="ses" data-list="placed">${
-      this.#sessionRow(sessionLine(row, today, !this.#folders(), LOCAL, this.#running()))}</div>`;
-  }
-
-  /** The opened section: the session the address named, then the table. */
-  #sessionsBody(today: string) {
-    const board = this.#board?.feed ?? null;
-    return html`
-      ${this.#placedRow(today)}
-      ${board === null ? nothing : board.value === null
-        ? (board.loading ? html`<p class="none" data-part="reading">${READING}</p>` : nothing)
-        : this.#boardTable(sessionsBoard(board.value, this.boardBy, today, !this.#folders(),
-                                         this.#places?.value?.home ?? this.#placesSection?.value?.home ?? null,
-                                         LOCAL, this.#running()))}`;
-  }
-
-  /** The Sessions table: a header button per column it sorts by, the rows read, and the
-   * line that counts them with `Load more` for the next page, which is read too once the
-   * rows drawn near the end. A next page that failed is read again only on a scroll that
-   * moves the drawn rows, or a press of `Load more`. The rows sit in a box of their own and only those in view
-   * are drawn. A row with a session opens it: a plain press anywhere on it, Enter or
-   * Space on the row, or its name, a link to the session's address. The arrow keys move
-   * the row cursor. */
-  #boardTable(board: Board) {
-    const sortBy = (sort: BoardSort) => {
-      this.boardBy = nextOrder(this.boardBy, sort);
-      this.boardCursor = 0;
-      this.boardTop = 0;
-    };
-    const plain = (event: MouseEvent): boolean => event.button === 0 && !event.metaKey && !event.ctrlKey
-      && !event.shiftKey && !event.altKey;
-    const count = board.rows.length;
-    const cursor = Math.min(this.boardCursor, Math.max(0, count - 1));
-    const win = boardWindow(count, this.boardTop, this.#boardHeight);
-    if (win.near && board.more) queueMicrotask(() => { void this.#board?.showNear(); });
-    const scrolled = (event: Event) => {
-      const box = event.currentTarget as HTMLElement;
-      this.#boardHeight = box.clientHeight;
-      this.boardTop = box.scrollTop;
-      const moved = boardWindow(count, box.scrollTop, box.clientHeight);
-      if (board.more && moved.near && (moved.start !== win.start || moved.end !== win.end)) {
-        void this.#board?.show();
-      }
-    };
-    const keyed = (event: KeyboardEvent) => {
-      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      event.preventDefault();
-      this.boardCursor = moveCursor(cursor, event.key, count);
-      void this.updateComplete.then(() => {
-        const row = this.renderRoot.querySelector<HTMLElement>(`tr[data-index="${this.boardCursor}"]`);
-        row?.scrollIntoView({ block: "nearest" });
-        row?.focus();
-      });
-    };
-    const pad = (px: number) => (px > 0 ? html`<tr class="pad" aria-hidden="true" ${heightPx(px)}></tr>` : nothing);
-    return html`<div class="scroll board" data-part="board" @scroll=${scrolled}><table class="tbl" data-part="table"
-      data-table="sessions" aria-rowcount=${count + 1}>
-      <thead><tr>${board.columns.map((column) => html`<th class=${column.num ? "n" : ""}
-        aria-sort=${column.aria ?? nothing} title=${column.title ?? nothing}>${column.sort === null ? column.label : html`<button type="button"
-          class="act sort" data-sort=${column.sort} @click=${() => sortBy(column.sort as BoardSort)}>${column.label}${
-          column.arrow === null ? nothing : html`<span aria-hidden="true"> ${column.arrow}</span>`}</button>`}</th>`)}</tr></thead>
-      <tbody @keydown=${keyed}>${pad(win.above)}${repeat(board.rows.slice(win.start, win.end), (row) => row.key, (row, at) => {
-        const index = win.start + at;
-        const session = row.session;
-        const go = (event: MouseEvent): void => {
-          this.boardCursor = index;
-          if (session === null || !plain(event)) return;
-          event.preventDefault();
-          this.#openFromTable(session);
-        };
-        const pressed = (event: KeyboardEvent): void => {
-          if (session === null || (event.key !== "Enter" && event.key !== " ") || event.target !== event.currentTarget) return;
-          event.preventDefault();
-          this.#openFromTable(session);
-        };
-        return html`<tr data-row=${row.key} data-index=${index} aria-rowindex=${index + 2}
-          tabindex=${index === cursor ? 0 : -1} class=${index === cursor ? "on" : ""}
-          data-opens=${session === null ? nothing : ""} @click=${go} @keydown=${pressed}>${row.cells.map((cell, i) =>
-          html`<td class=${board.columns[i]?.num ? "n" : ""}>${i === board.nameAt
-            ? html`${session === null ? cell : html`<a class="go" href=${addressPath(sessionAddress(session.harness, session.id))}
-                @click=${(event: MouseEvent) => { if (!plain(event)) event.stopPropagation(); }}>${cell}</a>`}${row.badge === null
-                ? nothing : html` <span class="badge" data-part="badge" title=${row.badge.title}>${row.badge.text}</span>`}`
-            : row.bars[i] ? html`${cell} ${this.#sparkbar(row.bars[i] as Sparkbar)}`
-            : board.columns[i]?.sort === "subagent_share" && row.share !== null
-              ? html`<svg class="sm" role="img" aria-label=${row.share.label} viewBox="0 0 56 9"><title>${row.share.label}</title>
-                  <rect class="base" x="0" y="4" width="56" height="1"></rect>
-                  <rect class="fill" x="0" y="3" width=${56 * Math.max(0, Math.min(1, row.share.value))} height="3"></rect></svg>`
-              : board.columns[i]?.sort === "cost" ? html`${cell}${this.#notWhole(row.why)}` : cell}</td>`)}</tr>`;
-      })}${pad(win.below)}</tbody>
-    </table></div>
-    <div class="more" data-part="more" data-more="table"><span>${board.line}</span>${board.more
-      ? html`<button type="button" class="act" data-act="show" @click=${() => { void this.#board?.show(); }}>${LOAD_MORE}</button>`
-      : nothing}</div>`;
-  }
-
-  /** A token class cell's bar: the class's shade over the share of the column's most. */
-  #sparkbar(bar: Sparkbar) {
-    return html`<svg class="sb" aria-hidden="true" viewBox="0 0 ${SPARKBAR_WIDTH} 9">
-      <rect class="base" x="0" y="4" width=${SPARKBAR_WIDTH} height="1"></rect>
-      <rect class="seg s${bar.shade} now" data-part="sparkbar" x="0" y="2" width=${SPARKBAR_WIDTH * bar.fraction}
-        height="5"></rect></svg>`;
-  }
-
-  /** A table row's session opens as its address opens it: first in the section, over
-   * the table, with its whole figures whatever the range, the section scrolled to. */
-  #openFromTable(session: { harness: string; id: string }): void {
-    this.open(sessionAddress(session.harness, session.id));
-    this.requestUpdate();
-  }
-
-  /** The session the address named as a two-line row. It opens the session under its
-   * lines and its act says so; a row with no session id has no act and does not open. */
-  #sessionRow(line: SessionLine) {
-    const at = this.#at;
-    const session = line.session;
-    const open = session !== null && at.piece === "sessions" && at.harness === session.harness
-      && at.session === session.id;
-    const target = session === null ? null : open ? SESSIONS : sessionAddress(session.harness, session.id);
-    const go = (): void => {
-      if (target === null) return;
-      this.open(target);
-      this.requestUpdate();
-    };
-    return html`<moxi-ui-row ?toggles=${target !== null} ?open=${open} data-key=${line.key} name=${line.name}
-        where=${line.where ?? ""} fact=${line.cost} lead=${line.requests} lead-more=${line.span ?? ""}
-        rest=${line.models ?? ""} tail=${line.context ?? ""} @moxi-row-toggle=${go}>
-      ${target === null ? nothing : html`<a slot="acts" class="do" data-action="open" href=${addressPath(target)}
-        aria-expanded=${String(open)} @click=${(event: MouseEvent) => {
-          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          event.preventDefault();
-          go();
-        }}>${open ? CLOSE : OPEN}</a>`}
-      ${open && session !== null ? this.#openedBody(session.harness, session.id) : nothing}
-    </moxi-ui-row>`;
-  }
-
   /** The width a session tab's or Compare's columns leave a chart and a map, by the
    * element's width: side by side over 960px, stacked under it. */
   #tabWidths(): { chart: number; map: number; side: number } {
@@ -2565,7 +2189,7 @@ export class UsagePage extends LitElement {
     const point = opened.restart.value;
     const restart = point === null ? null : restartLine(point, report.context?.tokens ?? null);
     const now = this.#clocks?.now() ?? Date.now() / 1000;
-    const cache = cacheWord(cacheState(this.#records(), key, now), report.context ?? null, report.context?.resume ?? null,
+    const cache = cacheWord(cacheState(clockOf(this.#records(), key.harness, key.session), null, now), report.context ?? null, report.context?.resume ?? null,
                             now, today);
     const went = opened.terms.value === null ? null : wentTo(opened.terms.value);
     const agents = agentsHead(report);
@@ -2737,7 +2361,7 @@ export class UsagePage extends LitElement {
     const keys = [pair.a, pair.b];
     const sides: Side[] = keys.map((key, i) => ({ harness: key.harness, id: key.session, session: reads[i].session.value,
                                                  requests: reads[i].requests.value,
-                                                 cache: cacheState(records, key, now) }));
+                                                 cache: cacheState(clockOf(records, key.harness, key.session), null, now) }));
     const measure = heldState().measure;
     const scale = sharedScale(sides[0].requests, sides[1].requests, measure);
     const widths = this.#tabWidths();
@@ -2776,67 +2400,12 @@ export class UsagePage extends LitElement {
     </div>`;
   }
 
-  /** The opened session under its row: its lines, its chart, the notes under the chart,
-   * and its acts, with the table or the bill opened under them. */
-  #openedBody(harness: string, id: string) {
-    const opened = this.#openedReads;
-    if (opened === null) return nothing;
-    const today = this.#today();
-    const effort = launchOf(this.#running(), { harness, session_id: id })?.effort ?? null;
-    const model: OpenedSession = openedSession({ harness, id, requests: opened.requests, terms: opened.terms,
-                                                 session: opened.session, restart: opened.restart, today, effort });
-    const requests = opened.requests.value;
-    const width = this.#detWidth();
-    const chart = requests === null ? null : sessionChart(requests, heldState().measure, width, this.#textWidth, today);
-    const part = this.sessionPart;
-    const agents = opened.session.value;
-    const lines = agents === null ? [] : subagentLines(agents, today);
-    const shown = shownCount(lines, this.agentsShown, this.#at.piece === "sessions" ? this.#at.agent : null);
-    const act = (key: "table" | "bill", label: string) => html`<button type="button" class="act d" data-act=${key}
-      aria-expanded=${String(part === key)} @click=${() => { this.sessionPart = part === key ? null : key; }}>${label}</button>`;
-    const sessions = model.sessions;
-    const route = sessions === null ? "" : `${encodeURIComponent(sessions.harness)}/${encodeURIComponent(sessions.id)}`;
-    const toggle = () => {
-      if (shown > 0) {
-        this.agentsShown = 0;
-        if (this.#at.piece === "sessions" && this.#at.agent !== null) this.open(sessionAddress(harness, id));
-      } else {
-        this.agentsShown = 1;
-      }
-    };
-    return html`<div class="det" data-part="session">
-      ${model.items.map((item) => item.kind === "line" && item.key === "subagents" && lines.length
-        ? html`${this.#line(item, html`<button type="button" class="x act" data-act="agents"
-            aria-expanded=${String(shown > 0)} @click=${toggle}>${shown > 0 ? HIDE : SHOW}</button>`)}${
-            shown > 0 && agents !== null ? this.#agents(harness, id, agents, lines, shown) : nothing}`
-        : this.#detItem(item, chart === null ? nothing : html`<div class="cw">${this.#sessionChart(chart)}</div>`, model.notes))}
-      <div class="foot" data-part="session-acts">
-        ${sessions === null ? nothing : html`<a class="act" href=${`/m/sessions/${route}`} @click=${(event: MouseEvent) => {
-          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          event.preventDefault();
-          navigate("sessions", route);
-        }}>${OPEN_IN_SESSIONS}</a>`}
-        ${model.table === null ? nothing : act("table", SECTION_TABLE)}
-        ${model.bill ? act("bill", BILL) : nothing}
-        <button type="button" class="act d" data-act="copy-id" @click=${() => { void this.#copyId(id); }}>${
-          this.copiedId ? COPIED : COPY_ID}</button>
-      </div>
-      ${part === "table" && model.table !== null ? html`<div class="under" data-part="session-table">${this.#table(model.table)}</div>`
-        : part === "bill" && opened.terms.value !== null ? this.#billOf(opened.terms.value) : nothing}
-    </div>`;
-  }
-
   /** The width the opened session's lines leave a chart; with `agent`, the width an
    * opened subagent's lines leave one. On a phone the subagents take the whole width. */
   #detWidth(agent = false): number {
     const wide = !window.matchMedia("(max-width: 720px)").matches;
     const left = wide ? 96 + 76 * (agent ? 2 : 1) : 76;
     return Math.max(200, this.width - left);
-  }
-
-  /** The width the subagents' map takes: their column, the whole width on a phone. */
-  #mapWidth(): number {
-    return window.matchMedia("(max-width: 720px)").matches ? Math.max(200, this.width) : this.#detWidth();
   }
 
   /** One item of an opened session's or subagent's lines: a line, `Reading…`, or the
@@ -2854,35 +2423,6 @@ export class UsagePage extends LitElement {
     return html`<div class="r" data-line=${item.key}><span class="k">${item.label}</span>
       <span class="f">${item.parts.map((one: Part) => one.dim ? html`<span class="d">${one.text}</span>` : one.text)}</span>${
       act}</div>`;
-  }
-
-  /** The opened session's subagents, shown: the session's agents as a map, then a row
-   * each, dearest first, as many as `Show` asked for, and what they leave out. */
-  #agents(harness: string, id: string, report: Report<AgentRow>, lines: AgentLine[], shown: number) {
-    const map = agentMap(report, this.#mapWidth());
-    const opened = this.#at.piece === "sessions" ? this.#at.agent : null;
-    const more = moreLine(lines, shown);
-    return html`<div class="r" data-part="agents"><span class="k"></span><span class="f">
-      ${map === null ? nothing : this.#agentMap(map, opened)}
-      <div class="ses" data-list="agents">${lines.slice(0, shown).map((line) =>
-        this.#agentRow(harness, id, line, line.agent === opened))}</div>
-      ${more === null ? nothing : html`<div class="more" data-part="more" data-more="agents"><span>${more}</span>
-        <button type="button" class="act" data-act="show" @click=${() => {
-          this.agentsShown = shown + AGENTS_PAGE;
-        }}>${SHOW}</button></div>`}
-    </span></div>`;
-  }
-
-  /** The agents as a map: a cell each, its area its cost, named where the words fit. */
-  #agentMap(map: AgentMap, opened: string | null) {
-    const width = this.#mapWidth();
-    return html`<svg class="ch map" data-part="agent-map" role="img" aria-label=${map.aria} width=${width}
-      height=${MAP_HEIGHT} viewBox="0 0 ${width} ${MAP_HEIGHT}">${map.cells.map((cell) => svg`<g data-agent=${cell.agent}>
-        <title>${cell.title}</title>
-        <rect class=${cell.agent === opened ? "cell on" : "cell"} x=${cell.x} y=${cell.y} width=${cell.width}
-          height=${cell.height}></rect>
-        ${cell.words.map((text, i) => svg`<text class=${i === 0 ? "v" : ""} x=${cell.x + 4} y=${cell.y + 13 + i * 14}>${text}</text>`)}
-      </g>`)}</svg>`;
   }
 
   /** One subagent as a two-line row; opened, its requests under it as a session's are.
@@ -2990,7 +2530,7 @@ export class UsagePage extends LitElement {
 
   /** Token kinds: the input read from cache and the dearest classes; opened, the four
    * classes with their tokens and cost, then what caching saved. */
-  #kinds(model: Kinds | null, feed: Feed<unknown> | null = this.#terms) {
+  #kinds(model: Kinds | null, feed: Feed<unknown> | null) {
     if (model === null) return this.#sectionReading("kinds", KINDS_LABEL, feed);
     const open = this.#at.piece === "kinds";
     const closed = html`${model.lead ?? nothing}${model.lead !== null && model.dearest !== null ? " " : nothing}${

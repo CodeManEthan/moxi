@@ -55,8 +55,9 @@ export function periodsWindow(limits: Parameters<typeof leading>[0]): Window | n
   return rows.find((row) => row.window_minutes === WEEK && seconds(row.opened ?? null) !== null) ?? null;
 }
 
-/** `/api/periods` for the window's last 13 periods. */
-export function periodsPath(row: Pick<Window, "harness" | "limit_id" | "window_minutes">): string {
+/** `/api/periods` for the window's last 13 periods; null for a window with no length. */
+export function periodsPath(row: Pick<Window, "harness" | "limit_id" | "window_minutes">): string | null {
+  if (row.window_minutes === null) return null;
   const query = new URLSearchParams([["harness", row.harness], ["limit_id", row.limit_id],
                                      ["minutes", String(row.window_minutes)], ["count", String(PERIODS_SHOWN)]]);
   return `api/periods?${query.toString()}`;

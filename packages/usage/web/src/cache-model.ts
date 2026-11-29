@@ -1,6 +1,7 @@
-// What cache's clock records say of the Sessions tab's rows, with no DOM so the Node tests
-// can drive it. With cache installed, at the desk, the tab reads cache's `/api/clocks` and
-// follows its topic `clocks`; a row takes the record of its own harness and session id.
+// What cache's clock records say of a session, with no DOM so the Node tests can drive it:
+// the Sessions tab's rows, a session's own tab and Compare all read them here. With cache
+// installed, at the desk, the page reads cache's `/api/clocks` and follows its topic
+// `clocks`; a session takes the record of its own harness and session id.
 //
 // A row with a timed record has a Cache cell, `warm for 56 m more` or `cold 9 h`, and a To
 // resume cell: what a cold resume would pay to write the context again (usage's own figure
@@ -15,6 +16,7 @@
 //
 // Every string here goes into the page as text.
 
+import type { Resume } from "./feed.ts";
 import type { LaunchCache } from "./launched-model.ts";
 import { fmtCost } from "./views.ts";
 
@@ -55,6 +57,11 @@ export function parseClocks(data: unknown): Clocks | null {
     rows.set(`${row.harness}/${row.session}`, row as unknown as ClockRow);
   }
   return rows;
+}
+
+/** A session's record, by its harness and session id; null with none. */
+export function clockOf(clocks: Clocks | null, harness: string, session: string): ClockRow | null {
+  return clocks?.get(`${harness}/${session}`) ?? null;
 }
 
 // --- cache's rules, as its page has them --------------------------------------------------
@@ -115,14 +122,6 @@ export function cacheWords(state: CacheState, now: number): string {
   if (state.at === null) return `${state.cold ? "cold" : "warm"}${est}`;
   return state.cold ? `cold ${lengthWords(now - state.at, false)}${est}`
     : `warm for ${lengthWords(state.at - now, true)} more${est}`;
-}
-
-/** What a cold resume would pay, as usage serves it on a session's context. */
-export interface Resume {
-  dollars: number | null;
-  write: string;
-  model: string | null;
-  reason: string | null;
 }
 
 /** The resume on a row's context; null where the context or its resume was not sent. */

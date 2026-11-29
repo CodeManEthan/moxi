@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 
 import {
-  cacheState, cacheWords, coldAt, isCold, lengthWords, NO_PRICE, parseClocks, resumeCell, resumeOf, timed, WARM_NO_COST,
+  cacheState, cacheWords, clockOf, coldAt, isCold, lengthWords, NO_PRICE, parseClocks, resumeCell, resumeOf, timed, WARM_NO_COST,
 } from "../src/cache-model.ts";
 
 const NOW = 1_800_000_000;
@@ -76,4 +76,16 @@ test("To resume: the resume's dollars once cold, no price with why, warm with no
   assert.equal(resumeCell(null, priced), null);
   assert.equal(resumeCell(cold, resumeOf({ tokens: 1, window: null })), null);
   assert.equal(resumeOf(null), null);
+});
+
+test("a session takes the record of its own harness and id, warm before its cold time and cold from it", () => {
+  const records = parseClocks({ state: "up", clocks: [
+    { session: "s1", harness: "claude", kind: "warm", last_request: 100, ttl: 3600, warn_before: 60, stale_after: 600 },
+    { session: "s2", harness: "claude", kind: "unknown", last_request: null, ttl: null, warn_before: null, stale_after: null },
+  ] });
+  assert.deepEqual(cacheState(clockOf(records, "claude", "s1"), null, 200), { cold: false, at: 3700, estimated: false });
+  assert.deepEqual(cacheState(clockOf(records, "claude", "s1"), null, 3700), { cold: true, at: 3700, estimated: false });
+  assert.equal(cacheState(clockOf(records, "claude", "s2"), null, 200), null);
+  assert.equal(clockOf(records, "codex", "s1"), null);
+  assert.equal(clockOf(null, "claude", "s1"), null);
 });

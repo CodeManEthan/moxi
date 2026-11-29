@@ -55,6 +55,7 @@ test("the tab cuts the leading harness's weekly window, else another harness's t
 
 test("the reads name the window and the period by its times", () => {
   assert.equal(periodsPath(ROW), "api/periods?harness=claude&limit_id=plan&minutes=10080&count=13");
+  assert.equal(periodsPath({ ...ROW, window_minutes: null }), null);
   const period = { opened: "2026-11-13T23:00:00Z", resets_at: "2026-11-20T23:00:00Z" };
   assert.equal(periodModelsPath(period), "api/models?since=2026-11-13T23%3A00%3A00Z&until=2026-11-20T23%3A00%3A00Z");
   assert.equal(periodSessionsPath(period, "codex"),

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { cacheState, compareAddress, parseClocks, scaleRows, sharedScale } from "../src/compare-model.ts";
+import { compareAddress, scaleRows, sharedScale } from "../src/compare-model.ts";
 import { sessionChart } from "../src/opened-session.ts";
 
 const sums = (extra = {}) => ({ requests: 1, input: 0, fresh_input: 0, cache_read: 0, cache_write: 0,
@@ -46,16 +46,7 @@ test("On one scale marks the larger figure, and To resume reads cache's word onl
   assert.equal(scaleRows(a, b, false).length, 7);
 });
 
-test("cache's records: warm before last_request + ttl, cold from then; a record without its clock says nothing", () => {
-  const records = parseClocks({ state: "up", clocks: [
-    { session: "s1", harness: "claude", kind: "warm", last_request: 100, ttl: 3600, warn_before: 60, stale_after: 600 },
-    { session: "s2", harness: "claude", kind: "unknown", last_request: null, ttl: null, warn_before: null, stale_after: null },
-  ] });
-  assert.deepEqual(cacheState(records, { harness: "claude", session: "s1" }, 200), { cold: false, coldAt: 3700 });
-  assert.deepEqual(cacheState(records, { harness: "claude", session: "s1" }, 3700), { cold: true, coldAt: 3700 });
-  assert.equal(cacheState(records, { harness: "claude", session: "s2" }, 200), null);
-  assert.equal(parseClocks({ state: "error" }).size, 0);
-  assert.equal(parseClocks(7), null);
+test("Compare's address holds its two sessions", () => {
   assert.deepEqual(compareAddress({ a: { harness: "h", session: "1" }, b: { harness: "h", session: "2" } }),
     { piece: "compare", a: { harness: "h", session: "1" }, b: { harness: "h", session: "2" } });
 });

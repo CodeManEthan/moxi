@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   basesOffered, basisLabel, basisShown, buysModel, calendarModel, calendarPath, chartKey, chartProjects, costFigure,
-  curveDraw, dearestModel, dearestPath, EVERYTHING_ELSE, headModel, historySwitches, otherLines, otherRows, paceWords, periodsPath, perPercentPath,
+  curveDraw, dearestModel, dearestPath, EVERYTHING_ELSE, headModel, historySwitches, otherLines, otherRows, paceWords, perPercentPath,
   projectReport, readingsPath, resetMarks, unpricedLooks,
 } from "../src/overview-model.ts";
 
@@ -110,9 +110,8 @@ test("other windows: the harness named once, left, reset and fill times, flat si
   assert.equal(lines[2].meter, null);
 });
 
-test("paths of a window's readings and periods", () => {
+test("the path of a window's readings", () => {
   assert.equal(readingsPath(window()), "api/readings?harness=claude&limit_id=plan&minutes=10080");
-  assert.equal(periodsPath(window()), "api/periods?harness=claude&limit_id=plan&minutes=10080&count=13");
   assert.equal(readingsPath(window({ window_minutes: null })), null);
 });
 
