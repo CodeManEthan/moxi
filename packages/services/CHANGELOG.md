@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - `moxi services enable` of a timer (a module's or yours) and a `moxi services add
   --enable` that makes a timer (`--timer`, or an adopted systemd `.timer`, which is a
   timer without the flag) refuse with exit 3, writing nothing, when an agent's session

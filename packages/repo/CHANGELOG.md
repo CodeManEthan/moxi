@@ -2,6 +2,7 @@
 
 ## 0.1.3 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A `project-facts` component for the Projects page: `a git hook broke at <time>` on
   the row of a project whose repo has a broken hook, and the opened project's `Git
   hooks` row, linking to the page at `project/<key>`. A refused commit is not counted

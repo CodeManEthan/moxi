@@ -2,6 +2,7 @@
 
 ## 0.1.1 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Interface 2, `moxi_connector.provider`: interface 1 plus `Section`, `Reading`,
   `Provider.section` and `SECTION_KINDS`. A provider may declare one section of the
   connector's own tool `startup`: a kind and a fixed title, known when it loads, and a

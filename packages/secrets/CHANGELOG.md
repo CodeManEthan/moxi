@@ -2,6 +2,7 @@
 
 ## 0.1.1 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - `names_fingerprint(names=None)`: a sha256 hex digest over the four private-names lists
   (words, anywhere, emails, allowed) and the author's name and email, which count among
   the allowed entries since they cut a match as one does; each entry normalised as the

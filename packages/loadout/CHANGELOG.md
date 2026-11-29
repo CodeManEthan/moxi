@@ -2,6 +2,7 @@
 
 ## 0.1.5 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - An agent can be a Codex agent's own file, `agents/<name>.toml` in the loadout folder
   (or an item's `source` ending in `.toml`). Codex gets it as it is, at user scope and in
   a project's `.codex/agents`; no other harness gets it, and its row for each reads `off`

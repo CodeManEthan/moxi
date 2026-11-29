@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata records why its operating-system support remains Linux-only.
 - With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
   section: one line naming comms' name in the Claude apps, how many messages wait for
   it, how old the oldest is and who sent them, with no message text or id. It reads the

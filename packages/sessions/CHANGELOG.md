@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A new record kind, `hook`, reads what Claude Code records of its hooks: text a hook
   added, a Stop hook's block, a denied permission request, and a tool call a hook
   refused, whose error result stays a `tool_result` too. `moxi sessions read` prints

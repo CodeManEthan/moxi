@@ -2,6 +2,7 @@
 
 ## 0.2.10 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - Every Codex run on the machine is guarded, one typed by hand and `codex exec`
   included: `moxi install turns` writes a `PreToolUse` hook running
   `moxi-turns-ping --guards-only --harness codex` into your Codex config folder

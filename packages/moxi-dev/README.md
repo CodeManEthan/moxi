@@ -305,10 +305,15 @@ publishing needs on every package, whatever the change touched:
 - every requirement one package places on another, in its dependencies or any extra,
   admits the other's version as it stands in the tree;
 - each package declares `readme`, `license`, `requires-python`, `keywords`,
-  `classifiers` and `[project.urls]`, has a `CHANGELOG.md` whose first version heading
-  is its version and which its source distribution's `only-include`, when it sets one,
-  lists, and its README links to nothing by a relative path (PyPI shows the README,
-  where such a link leads nowhere; a link to a heading of the same page is fine);
+  `classifiers` and `[project.urls]`. A package that does not support Linux, macOS and
+  Windows keeps only its supported operating-system classifiers and declares
+  `[tool.moxi-dev.operating-system-classifier-exception]` with a one-line `reason` and
+  a `pointer` to the URL, round or issue that ends the exception. `unowned` records a
+  pointer that still needs routing. The check prints every package with an exception.
+  Each package also has a `CHANGELOG.md` whose first version heading is its version and
+  which its source distribution's `only-include`, when it sets one, lists, and its
+  README links to nothing by a relative path (PyPI shows the README, where such a link
+  leads nowhere; a link to a heading of the same page is fine);
 - a README link to a file in the repository, `<Repository URL>/blob/<ref>/<path>`,
   names the package's own release tag at its current version as the ref
   (`moxi-comms-v0.3.0`), so the page the index shows for a version links to that

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - `handoff` in the Claude apps files a handoff of a chat into a new `chat-handoffs` folder
   under the base folder when the user asks for one. Its description tells the app to call
   it only when the user asks, in the chat or in the user's own instructions to the app,

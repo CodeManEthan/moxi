@@ -2,6 +2,7 @@
 
 ## 0.1.6 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The lander no longer pushes the target's head for a full run after every landing. It
   pushes a head to the target's `ci` ref only when a red candidate, still red after its
   rerun, needs the target's own failures at its base, or when main is known red and the

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The warn-at mark counts a line as said only once its answer is back in turns' hands in
   time. turns now hands the after-tool event its `deadline`; with less than 50 ms of it
   left, the listener answers nothing, keeps the notice armed and keeps the waiting lines,

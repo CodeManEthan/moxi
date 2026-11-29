@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - New `connector` extra: the launcher gives the `work` section of the connector's
   `startup` tool, which tells a new chat in the Claude apps which agent sessions run now,
   in which projects, each line through secrets' chat redaction. It serves no tools. The

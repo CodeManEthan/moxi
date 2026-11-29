@@ -2,6 +2,7 @@
 
 ## 0.1.12 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A module's announcement may name `QUESTIONS_YES`: the `QUESTIONS` keys whose install
   question suggests yes. `moxi install` asks those `[Y/n]`, where an empty answer, `y` or
   `yes` turns the key on and anything else turns it off with the line that turns it on.

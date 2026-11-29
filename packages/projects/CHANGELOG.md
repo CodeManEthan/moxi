@@ -2,6 +2,7 @@
 
 ## 0.1.5 (unreleased)
 
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
 - `moxi projects add` asks the questions other modules offer about the new project.
   With a terminal on stdin and stdout and without `--json`, it asks each one, its
   suggestion the default. Without a terminal, or with `--json`, it asks nothing, turns

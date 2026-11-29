@@ -207,6 +207,36 @@ def test_linux_only_operating_system_classifiers_fail(ws):
         ":: MacOS and Operating System :: Microsoft :: Windows"]
 
 
+def test_linux_only_operating_system_classifiers_with_exception_pass(ws):
+    edit(ws / "packages/alpha/pyproject.toml",
+         '    "Operating System :: MacOS",\n'
+         '    "Operating System :: Microsoft :: Windows",\n', "")
+    with (ws / "packages/alpha/pyproject.toml").open("a") as fh:
+        fh.write("\n[tool.moxi-dev.operating-system-classifier-exception]\n"
+                 'reason = "Linux is the only supported system."\n'
+                 'pointer = "issue-123"\n')
+    assert problems(ws) == []
+
+
+@pytest.mark.parametrize("missing", ["reason", "pointer"])
+def test_an_operating_system_classifier_exception_needs_reason_and_pointer(ws, missing):
+    edit(ws / "packages/alpha/pyproject.toml",
+         '    "Operating System :: MacOS",\n'
+         '    "Operating System :: Microsoft :: Windows",\n', "")
+    reason = '' if missing == "reason" else 'reason = "Linux only."\n'
+    pointer = '' if missing == "pointer" else 'pointer = "issue-123"\n'
+    with (ws / "packages/alpha/pyproject.toml").open("a") as fh:
+        fh.write("\n[tool.moxi-dev.operating-system-classifier-exception]\n"
+                 f"{reason}{pointer}")
+    assert problems(ws) == [
+        f"packages/alpha: tool.moxi-dev.operating-system-classifier-exception.{missing}: "
+        "missing or not a one-line string; " + (
+            "write a one-line reason for moxi-alpha's operating-system classifier exception"
+            if missing == "reason" else
+            "write the URL, round or issue name for work that ends moxi-alpha's "
+            "operating-system classifier exception")]
+
+
 def test_an_sdist_listing_its_changelog_passes(ws):
     with (ws / "packages/alpha/pyproject.toml").open("a") as fh:
         fh.write('\n[tool.hatch.build.targets.sdist]\n'
