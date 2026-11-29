@@ -7856,3 +7856,4 @@ moxi	packages/moxi/tests/test_times_machine.py	for name in ("HOME", "USERPROFILE
 moxi	packages/moxi/tools/cldr.py	parser.add_argument("tag", help="a cldr-json release tag, such as 49.0.0")	keep	help	help
 moxi	packages/moxi/tools/cldr.py	parser.add_argument("--from", dest="from_dir", type=Path,	keep	type	type
 moxi	packages/moxi/tools/cldr.py	help="read the three JSON files and backward from this folder")	keep	help	help
+launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
