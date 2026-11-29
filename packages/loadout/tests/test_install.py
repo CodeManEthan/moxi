@@ -75,7 +75,7 @@ def test_a_codex_toml_agent_goes_to_codex_alone_as_it_is(lo, tmp_path):
     source = kit.codex_agent(lo / "agents" / "coder.toml", "coder")
     root = project(tmp_path)
     kit.manifest(lo, '[user]\nagents = ["helper", "coder"]\n'
-                     f'[project."{root}"]\nagents = ["coder"]\n')
+                     f'[project.{toml_string(root)}]\nagents = ["coder"]\n')
     out = install.install()
     assert out.code == 0, out.text()
     for placed in (kit.codex_agents() / "coder.toml", root / ".codex" / "agents" / "coder.toml"):
@@ -125,7 +125,7 @@ def test_a_codex_toml_agent_takes_the_manifests_extra_codex_keys(lo, tmp_path):
     source.write_bytes(text.encode("utf-8"))
     root = project(tmp_path)
     kit.manifest(lo, '[user]\nagents = ["coder"]\n'
-                     f'[project."{root}"]\nagents = ["coder"]\n'
+                     f'[project.{toml_string(root)}]\nagents = ["coder"]\n'
                      '[agent.coder.codex]\nmodel = "o4"\nsandbox_mode = "read-only"\n'
                      'mcp_servers = { web = { url = "https://example.invalid/mcp" } }\n')
     out = install.install()
@@ -146,7 +146,7 @@ def test_a_projects_own_codex_toml_agent_is_held_where_it_is(lo, tmp_path):
     root = project(tmp_path)
     own = kit.codex_agent(root / ".codex" / "agents" / "coder.toml", "coder")
     text = own.read_bytes()
-    kit.manifest(lo, f'[project."{root}"]\nagents = ["coder"]\n'
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nagents = ["coder"]\n'
                      '[agent.coder.codex]\nmodel = "o4"\n')
     out = install.install()
     assert out.code == 0, out.text()
@@ -167,7 +167,7 @@ def test_a_projects_own_agent_in_both_forms_is_a_clash(lo, tmp_path):
     root = project(tmp_path)
     kit.agent(root / ".claude" / "agents" / "lead.md", "lead")
     kit.codex_agent(root / ".codex" / "agents" / "lead.toml", "lead")
-    kit.manifest(lo, f'[project."{root}"]\nagents = ["lead"]\n')
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nagents = ["lead"]\n')
     out = install.status()
     for harness in ("claude", "codex"):
         assert states(out)[("agent", "lead", harness, os.fspath(root))] == "bad-source"

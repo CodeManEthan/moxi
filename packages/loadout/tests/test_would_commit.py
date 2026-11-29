@@ -334,7 +334,7 @@ def test_moving_codex_skills_out_of_agents_moves_the_ignore_file_too(app):
     out = install.install()
     assert out.code == 0, out.text()
     new = app / ".codex" / "skills"
-    assert (new / "review").is_symlink()
+    assert kit.placed(new / "review")
     assert ignores.listed(new / ".gitignore") == {"review"}
     assert not os.path.lexists(old / "review")
     assert not os.path.lexists(old / ".gitignore")
