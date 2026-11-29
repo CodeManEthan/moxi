@@ -90,6 +90,13 @@ scoped sender: no module declares its word, and it is not a send-only name in `r
   answer came back, in which case it may have been posted. Raises `ValueError` when
   `claim` is not a `Claim`, or `invocation` or `text` is not a string, or
   `invocation` is empty.
+* `revoke_grant(grant_id)` revokes that grant and frees its name. An unknown id, an
+  empty string, and a grant already revoked do nothing; an empty string does not
+  open the store. Raises `ValueError` when `grant_id` is not a string. The daemon's
+  start, the reconcile of send-only names, and the doctor revoke a grant on their
+  own when its claiming process is gone, its launch has ended, or it stayed
+  unclaimed past the bound it was given. A launch the launcher does not list is
+  left as it is.
 * `delivered_messages(text)` reads a text a session was handed (a delivered digest, with
   whatever its harness put around it) back into the messages comms framed in it: one
   `DeliveredMessage` (`message_id`, and `start` and `end`, where it runs in the text,
@@ -461,6 +468,18 @@ def deliver(claim: Claim, invocation: str, text: str) -> Delivery:
     is not a string, or an empty `invocation`.
     """
     return _grants.deliver(claim, invocation, text)
+
+
+def revoke_grant(grant_id: str) -> None:
+    """Revoke the grant `grant_id` and free its name.
+
+    An unknown id, an empty string, and a grant already revoked do nothing. An empty
+    string does not open the store. Raises `ValueError` when `grant_id` is not a
+    string. The daemon's start, the reconcile of send-only names, and the doctor
+    revoke a grant whose claiming process is gone, whose launch has ended, or which
+    stayed unclaimed past the bound it was given.
+    """
+    return _grants.revoke_grant(grant_id)
 
 
 def delete(sender: Sender, message_id, *, timeout_s: float = 30.0) -> DeleteResult:
@@ -985,7 +1004,7 @@ def daemon_socket() -> Path:
 __all__ = [
     "INTERFACE", "send", "send_as", "send_under", "check", "delete", "DeleteResult", "Sender", "SendResult",
     "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-    "SCOPED_REASONS", "grant_sender", "claim", "deliver", "Claim", "Delivery",
+    "SCOPED_REASONS", "grant_sender", "claim", "deliver", "revoke_grant", "Claim", "Delivery",
     "GrantError", "GrantConflict",
     "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
     "delivered_messages", "DeliveredMessage",

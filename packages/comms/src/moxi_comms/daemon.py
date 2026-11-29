@@ -668,7 +668,8 @@ class Daemon:
             self.mcp_tokens.load()
         # boot: the reserved names, brought in line with what the installed modules
         # declare, which catches a module installed before comms and a store restored
-        # from a backup. A failure is logged; the names stay as they were.
+        # from a backup, and revokes a granted sender whose claim has ended. A failure
+        # is logged; the names stay as they were.
         self._reconcile_reserved()
         # boot: an older comms' record named in `[archive] record` keeps its own message
         # ids: the counter moves past them once, so an id there is the archive's

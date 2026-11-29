@@ -5,10 +5,13 @@ and the word, in the recipient's scope, the way a scoped sender's name is formed
 (`builder@acme` and `subconscious` give `builder-subconscious@acme`). `claim` answers
 the first claim only: it mints a credential, stores the hash, and hands the credential
 back once. `deliver` posts one message from that sender to its recipient, carrying the
-invocation id beside the message. A grant still unclaimed past the bound it was given
-is revoked. While the grant is unrevoked, no session binds the name, no program
-registers it and nobody mails it. A revoked grant's name is free. The grant id is not
-a credential, and the credential is never written down here except as its hash.
+invocation id beside the message. `revoke_grant` revokes a grant and frees its name.
+The reconcile of send-only names does the same for a grant still unclaimed past the
+bound it was given, one whose claiming process is gone, or one whose launch has ended.
+The daemon's start and the doctor both reconcile, so they revoke there too. While the
+grant is unrevoked, no session binds the name, no program registers it and nobody mails
+it. A revoked grant's name is free. The grant id is not a credential, and the credential
+is never written down here except as its hash.
 """
 
 from __future__ import annotations
@@ -28,7 +31,8 @@ from moxi.store import transaction
 from . import machine_line, scoped
 from .bindings import TIMESTAMP_FMT, stamp
 from .client import DaemonClient, DaemonError, DaemonNoAnswer, DaemonOffline
-from .membership import DEFAULT_PROC
+from .mcp.tokens import _pid_gone, root_ended
+from .membership import DEFAULT_PROC, TREE, Root
 from .paths import daemon_socket
 from .store import StoreRefused, open_read, open_write
 
@@ -43,6 +47,10 @@ GRANT_REFUSED = "grant-refused"
 POSTED, REFUSED, UNKNOWN = "posted", "refused", "unknown"
 #: The daemon capability a granted send needs.
 GRANTED_CAPABILITY = "granted-senders"
+#: Why a sweep revokes a grant. One grant can meet more than one, joined in this order.
+WHY_LAUNCH = "its launch has ended"
+WHY_PROCESS = "its claiming process is gone"
+WHY_UNCLAIMED = "it was unclaimed past its bound"
 
 
 class GrantError(Exception):
@@ -275,9 +283,11 @@ def _unclaimed_past(row, now: float) -> bool:
     return now > granted + float(row["unclaimed_s"])
 
 
-def _mark_revoked(conn, grant_id: str, at: str) -> None:
-    conn.execute("UPDATE grants SET revoked = 1, revoked_at = ? "
-                 "WHERE id = ? AND revoked = 0", (at, grant_id))
+def _mark_revoked(conn, grant_id: str, at: str) -> int:
+    """Revoke `grant_id` when it is not already, and return how many rows that wrote."""
+    cur = conn.execute("UPDATE grants SET revoked = 1, revoked_at = ? "
+                       "WHERE id = ? AND revoked = 0", (at, grant_id))
+    return cur.rowcount
 
 
 def _refuse_claim(row, now: float) -> None:
@@ -356,6 +366,143 @@ def claim(grant_id: str, *, target=None, env=None, clock=time.time,
         _refuse_claim(kept, now)
     log.info("claimed %s as %s", grant_id, name)
     return Claim(grant_id, credential, name, recipient)
+
+
+# --------------------------------------------------------------------------- revocation
+
+def revoke_grant(grant_id: str, *, target=None, env=None, clock=time.time) -> None:
+    """Revoke `grant_id` and free its name.
+
+    An unknown id, an empty string, and a grant already revoked do nothing. An empty
+    string does not open the store. Raises `ValueError` when `grant_id` is not a string.
+    """
+    if not isinstance(grant_id, str):
+        raise ValueError("grant_id is the id grant_sender returned")
+    if not grant_id:
+        return
+    conn = open_write(target, env=env)
+    conn.row_factory = sqlite3.Row
+    name = None
+    try:
+        with transaction(conn):
+            row = _by_id(conn, grant_id)
+            if row is not None and not row["revoked"]:
+                name = row["name"]
+                _mark_revoked(conn, grant_id, stamp(clock()))
+    finally:
+        conn.close()
+    if name is not None:
+        log.info("revoked %s (%s)", grant_id, name)
+
+
+def _process_gone(row, proc) -> bool:
+    """Is the claiming process proved gone?
+
+    An unclaimed grant has no process. A start time that was not stored is not a
+    changed start: a later read that succeeds does not revoke, and only a pid proved
+    gone does. A read that fails proves nothing.
+    """
+    if not row["claimed"]:
+        return False
+    pid = row["claim_pid"]
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    started = row["claim_started"]
+    if isinstance(started, str) and started:
+        return root_ended(Root(pid, started, TREE), proc)
+    try:
+        st = proc.stat(pid)
+    except Exception:                                            # noqa: BLE001
+        return False
+    if st is not None:
+        return False
+    return _pid_gone(proc, pid)
+
+
+def _sweep_why(row, now: float, proc, ended: set[str] | None) -> str | None:
+    """Why `row` is revoked now, or None when it still stands."""
+    reasons = []
+    if ended is not None and row["launch"] in ended:
+        reasons.append(WHY_LAUNCH)
+    if _process_gone(row, proc):
+        reasons.append(WHY_PROCESS)
+    if _unclaimed_past(row, now):
+        reasons.append(WHY_UNCLAIMED)
+    if not reasons:
+        return None
+    return "; ".join(reasons)
+
+
+def ended_launch_ids() -> set[str] | None:
+    """The launch ids the launcher lists with `live` false, or None when that list
+    can't be read.
+
+    None, and a launch that is not in the set, are not evidence the launch has ended.
+    The launcher's list leaves out a launch that failed before it had a process, and
+    it keeps only its newest launches, so a grant for one of those stays until
+    `revoke_grant`.
+    """
+    from moxi import modules
+
+    found = modules.load("launcher", interface=2)
+    if found.state != modules.PRESENT or found.api is None:
+        return None
+    try:
+        running = found.api.running(live_only=False)
+    except Exception:                                            # noqa: BLE001
+        log.debug("the list of ended launches could not be read")
+        return None
+    ended = set()
+    for row in running:
+        if getattr(row, "live", True) is False:
+            ident = getattr(row, "request_id", None)
+            if isinstance(ident, str) and ident:
+                ended.add(ident)
+    return ended
+
+
+def _ended_launches(reader) -> set[str] | None:
+    """What `reader` says has ended, or None when it cannot tell. None revokes nothing
+    for a launch having ended."""
+    if reader is None:
+        reader = ended_launch_ids
+    try:
+        found = reader()
+        if found is None:
+            return None
+        return {item for item in found if isinstance(item, str) and item}
+    except Exception:                                            # noqa: BLE001
+        log.debug("the list of ended launches could not be read")
+        return None
+
+
+def sweep(conn, *, clock=time.time, proc=None, launches=None) -> list[tuple[str, str, str]]:
+    """Revoke every unrevoked grant on `conn` whose claim has ended.
+
+    A grant goes when it is still unclaimed past its bound, when its claiming process
+    is proved gone, or when `launches` names its launch as ended. `launches` answers
+    those launch ids, or None when it cannot tell; None, the default, reads the
+    launcher. A launch it does not name is not treated as ended. Returns `(grant id,
+    name, why)` for each grant this call revoked.
+    """
+    proc = DEFAULT_PROC if proc is None else proc
+    ended = _ended_launches(launches)
+    now = clock()
+    at = stamp(now)
+    revoked = []
+    for row in _rows(conn, "SELECT * FROM grants WHERE revoked = 0 ORDER BY name, id"):
+        grant_id = str(row["id"])
+        marked = None
+        with transaction(conn):
+            current = _by_id(conn, grant_id)
+            if current is not None and not current["revoked"]:
+                why = _sweep_why(current, now, proc, ended)
+                if why is not None and _mark_revoked(conn, grant_id, at) == 1:
+                    marked = (grant_id, str(current["name"]), why)
+        if marked is not None:
+            revoked.append(marked)
+            log.info("revoked %s (%s): %s", *marked)
+    return revoked
 
 
 # --------------------------------------------------------------------------- the send

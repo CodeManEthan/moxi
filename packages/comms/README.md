@@ -215,7 +215,13 @@ bound it was given is revoked. A second claim, a revoked grant or an unknown one
 refused `grant-refused`. `deliver` posts one message from that sender to its
 recipient, with `[no reply]`, and hands the invocation id to the recipient with the
 message. The result says whether the daemon accepted it, why nothing was posted, or
-that the post left and no answer came back.
+that the post left and no answer came back. `revoke_grant` revokes one grant and frees
+its name; an unknown id does nothing. comms also revokes a grant when the daemon
+starts, when it reconciles send-only names, and in `moxi doctor`: one whose claiming
+process is gone, one whose launch has ended, or one still unclaimed past the bound it
+was given. A launch the launcher does not list is left alone. That list omits a launch
+that failed before it had a process, and it keeps only the newest launches, so those
+wait for `revoke_grant`.
 This is interface 4.
 
 Every new `moxi comms send` says what it wants back with `--posture`: `none` (no reply; a

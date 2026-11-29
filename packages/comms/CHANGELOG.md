@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `revoke_grant` revokes a granted sender and frees its name. An unknown id does
+  nothing. The daemon's start, the reconcile of send-only names, and `moxi doctor`
+  revoke a grant whose claiming process is gone, whose launch has ended, or which
+  stayed unclaimed past the bound it was given. A launch the launcher does not list
+  is left alone, including one that failed before it had a process.
 - `deliver` posts one message from a granted sender to its recipient, with
   `[no reply]`, and hands the invocation id to the recipient with the message. It
   answers once the daemon has accepted the post, with the reason nothing was posted,

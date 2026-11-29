@@ -38,8 +38,9 @@ Ask = Callable[[], Mapping | None]
 
 
 def doctor_rows(env=None) -> list:
-    """The move of comms 0.2's files and what it left, the reserved names, comms'
-    tools, then each session whose adapter is gone."""
+    """The move of comms 0.2's files and what it left, the reserved names (which also
+    revokes a granted sender whose claim has ended), comms' tools, then each session
+    whose adapter is gone."""
     from . import reserved
     from .store import upgrade_0_2
 
