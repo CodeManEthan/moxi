@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `refresh_usage` now renders its text from its structured value alone. The value gains
+  `history_days` and `is_machine_zone`, and usage publishes the tool's render for the
+  connector contract check.
 - The page is rebuilt as tabs: Overview, Windows, Sessions, Projects (Folders without
   projects) and Prices, a tab for each session you open (`+ Open…` or `/`), and Compare
   for two of them. The one-column page, its filter line, its chart and its sections that

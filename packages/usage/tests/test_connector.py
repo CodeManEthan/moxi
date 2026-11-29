@@ -27,7 +27,8 @@ import pytest
 import moxi.store
 from moxi import modules
 from moxi.config import ConfigError
-from moxi_dev.testing import pin_machine_time
+from moxi_dev.testing import (change_time_settings, move_wall_clock, pin_machine_time,
+                              time_settings)
 from moxi_sessions import api as sessions
 from moxi_usage import index, limits, models, readings, reports, store
 from moxi_usage import connector
@@ -37,6 +38,7 @@ from moxi_usage.readings import Reading
 from conftest import doc, write_config
 
 UTC = dt.UTC
+check_answer = pytest.importorskip("moxi_connector.testing").check_answer
 
 
 def at(text: str) -> float:
@@ -472,6 +474,7 @@ def test_the_example_answer_validates_and_reads_with_its_sessions_and_text(env):
     jsonschema.validate(found.structured, answer.OUTPUT)
     value = found.structured
     assert value["now"] == "2026-05-12T14:20:00Z" and value["limits_off"] is None
+    assert (value["history_days"], value["is_machine_zone"]) == (8, False)
     assert len(value["limits"]) == 4 and found.rows == 4
     assert (value["today"]["cost_usd"], value["today"]["requests"]) == (23.41, 1812)
     assert value["sessions_off"] is None and found.sessions == 3
@@ -502,6 +505,13 @@ def test_an_empty_home_gets_a_plain_answer(env):
         "days.",
         "Today, 12 May: usage has no token index yet, so there's no cost figure. moxi "
         "usage index builds it."]
+
+
+def test_the_history_days_in_the_value_gives_the_text_its_history(env):
+    write_config("[limits]\nhistory_days = 3\n")
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    assert found.structured["history_days"] == 3
+    assert "no 5-hour reading in the last 3 days" in found.text
 
 
 def test_without_turns_the_text_says_where_claudes_limits_come_from(env, turns):
@@ -582,6 +592,7 @@ def test_a_config_error_is_raised_before_anything_is_read(env, monkeypatch):
 
 
 def test_the_texts_times_follow_the_zone_handed_in_and_the_value_stays_utc(env):
+    time_settings("America/Chicago", "24-hour")
     example_readings()
     example_index()
     plus = answer.build(env, now=NOW, tz=PLUS_2)
@@ -591,6 +602,8 @@ def test_the_texts_times_follow_the_zone_handed_in_and_the_value_stays_utc(env):
     assert "resets 18:05" in plus.text and "resets 16:05" in utc.text
     assert "at 09:40" in plus.text and "at 07:40" in utc.text
     assert plus.structured["limits"] == utc.structured["limits"]
+    assert answer.text(json.loads(json.dumps(plus.structured))) == plus.text
+    assert answer.text(json.loads(json.dumps(utc.structured))) == utc.text
     for value in _strings(plus.structured):
         if re.fullmatch(r"\d{4}-.*T.*", value):
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)
@@ -758,6 +771,9 @@ def call(provider):
     (tool,) = provider.tools
     ctx = HOST.Ctx(None, None, "request-1")
     result = asyncio.run(tool.call({}, ctx))
+    check_answer(result, output_schema=answer.OUTPUT, render=connector.RENDERS[tool.name],
+                 settings=change_time_settings,
+                 clock=lambda: move_wall_clock((answer, connector)))
     return result, ctx._fields
 
 
@@ -832,6 +848,12 @@ def test_the_tool_is_one_read_only_tool_with_no_input():
     assert tool.input_schema == {"type": "object", "properties": {},
                                  "additionalProperties": False}
     assert tool.output_schema is answer.OUTPUT
+
+
+def test_every_schema_bearing_tool_has_one_render():
+    expected = {tool.name for tool in connector.PROVIDER.tools
+                if tool.output_schema is not None}
+    assert set(connector.RENDERS) == expected
 
 
 def test_a_call_before_start_refuses_not_started(env):

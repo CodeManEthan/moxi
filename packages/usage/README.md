@@ -990,10 +990,12 @@ A Claude window is read from Claude Code sessions, so use since its last reading
 chat's own included, isn't counted. The structured answer gives every time in UTC and
 names the time zone at its top level: `zone`, the IANA name of the zone every Moxi time
 is shown in (the core's `time.zone`, this machine's own by default), such as
-`America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. Where the machine
-names no zone, `zone` is the name the system gives its own (such as `CST`). The text
-gives the times in that zone, each at its own offset, 24-hour, and names it. The day is
-that zone's day.
+`America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. `is_machine_zone`
+says whether the caller used that default, and `history_days` carries the configured
+limits history. Where the machine names no zone, `zone` is the name the system gives its
+own (such as `CST`). The text is rendered from this structured answer alone: it reads no
+clock, setting or machine zone. It gives each time in the answer's zone at its own
+offset, in 24-hour form. The day is that zone's day.
 
 What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
 limits readings store (creating it on first use), copies in the readings the newest Codex
