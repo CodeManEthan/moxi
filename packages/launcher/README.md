@@ -1139,9 +1139,11 @@ installed, a project preset shows its agent names on a line with no field to edi
 names `/api/agent-names` gives the preset as the sheet has it, the ones its launches
 would take (see "Project preset agent names"). The line lists the project's lead and
 every associated agent and the pattern's next name, marks each `(running)`, `(taken)` or
-`(next)`, and ends with `…`, with `from the project` when it names a project. The line follows a Project or a name changed and not yet saved, and shows on a
-new preset once it has a name or a project. It is absent without comms and for a preset
-that sets `identity`.
+`(next)`, and ends with `…`. It reads `from the project` when the names come from a
+project projects knows; a project it doesn't know gives the preset's own pattern, without
+those words. The line follows a Project or a name changed and not yet saved, and shows
+on a new preset once it has a name or a project. It is absent without comms and for a
+preset that sets `identity`.
 `Save preset` and `Create preset` write the preset. A refusal
 sits under the row it names. When the preset has changed in the file since the sheet
 opened, the sheet says so and offers `Reopen`, which reads it again. `Remove`, on a

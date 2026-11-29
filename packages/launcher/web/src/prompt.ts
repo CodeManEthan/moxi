@@ -80,11 +80,11 @@
 // preset's agent names as a line with no field: the project's lead and associated agents
 // and the pattern's next name, each marked running, taken or next, then `…`, as
 // `/api/agent-names` gives them for the preset as the sheet has it, saved or not, read
-// again as the sheet opens and whenever its Project or Name changes. The line reads `from the project` when the
-// preset names one. It is absent where that read has no sequence for the preset (no
-// comms, or a preset that sets `identity`), and on a new preset until it has a name or
-// a project. Home for a seat, and Identity for a seat where it
-// is shown or already set, sit in that group too. A new preset then offers Start from,
+// again as the sheet opens and whenever its Project or Name changes. The line reads
+// `from the project` when the names come from a project projects knows. It is absent
+// where that read has no sequence for the preset (no comms, or a preset that sets
+// `identity`), and on a new preset until it has a name or a project. Home for a seat,
+// and Identity for a seat where it is shown or already set, sit in that group too. A new preset then offers Start from,
 // which copies another preset of the same kind, or the user's defaults with no rows set.
 // Then every catalog row of the harness, in the catalog's groups, including the rows the
 // Options panel leaves out. Each row says where its value came from, and a row the
@@ -248,7 +248,7 @@ import type { InlineBrief } from "./preview-model.ts";
 import {
   adoptForms, applyAnswer, askRemove, bannerText, canSave, CHANGED_CODE, clearRow, CREATE_PRESET, EDIT, editField, editName,
   editsOnKey, FROM_PROJECT, INLINE_KEPT, MORE_NAMES, nameMark, NAMES_LABEL, namesPath, openNew, openSheet, overlayOwn,
-  parseSaved, parseSheetNames, presentFields, presetSave, problemText, projectKey,
+  parseSaved, parseSheetNames, presentFields, presetSave, problemText,
   presetRemove, REMOVE, REMOVE_ASK, reopenSheet, REPLACE, replaceRow, REOPEN, SAVE_PRESET, setQuery, setStart,
   sheetBlocks, sheetMatches, sheetNames, sheetSub,
   sheetTitle, START_FROM, toggleOpen, YOUR_DEFAULTS,
@@ -2397,15 +2397,15 @@ export class LauncherPrompt extends LitElement {
   /** The names line of a project preset, saved or not, where projects is installed: the
    * project's lead and associated agents and the pattern's next name, from
    * `/api/agent-names`, each marked running, taken or next, then `…`; `from the project`
-   * when it names one. */
-  #namesRow(sheet: Sheet, names: SheetNames) {
+   * when the names come from a project projects knows. */
+  #namesRow(names: SheetNames) {
     const shown = names.names.map((entry) => {
       const mark = nameMark(entry);
       return html`<span class="nw" data-state=${entry.state}>${entry.state === "next" ? html`<b>${entry.name}</b>` : entry.name}${
         mark === null ? nothing : ` (${mark})`}</span>, `;
     });
     return html`<div class="prow" data-row="names"><div class="kept"><span class="k">${NAMES_LABEL}</span> <span
-      class="seq">${shown}${MORE_NAMES}</span></div>${projectKey(sheet) === "" ? nothing : html`<div class="src" data-source="names"><span>${
+      class="seq">${shown}${MORE_NAMES}</span></div>${names.project === null ? nothing : html`<div class="src" data-source="names"><span>${
       FROM_PROJECT}</span></div>`}</div>`;
   }
 
@@ -2421,7 +2421,7 @@ export class LauncherPrompt extends LitElement {
     const heads = lines.filter((line) => lead.has(line.name));
     const rest = lines.filter((line) => !lead.has(line.name));
     return html`<div class="loose">${heads.map((line) => this.#sheetLine(line))}${
-      sheet !== null && names !== null ? this.#namesRow(sheet, names) : nothing}${
+      sheet !== null && names !== null ? this.#namesRow(names) : nothing}${
       creating ? this.#startFrom() : nothing}${rest.map((line) => this.#sheetLine(line))}</div>`;
   }
 

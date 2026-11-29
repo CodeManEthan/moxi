@@ -80,7 +80,8 @@
   projects is installed, a project preset shows its agent names as a line, from
   `/api/agent-names` for the preset as the sheet has it, saved or not: the project's
   lead and every associated agent and the pattern's next name, each marked running,
-  taken or next, then `…`, with `from the project` when it names one.
+  taken or next, then `…`, with `from the project` when the names come from a project
+  projects knows.
   Opening the sheet
   closes Options, and the reverse. On a narrow page the sheet fills the screen.
 - The lines under Home's box separate a label from the text after it with a space, so

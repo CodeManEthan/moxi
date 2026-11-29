@@ -110,7 +110,7 @@ export const EXISTS_CODE = "preset-exists";
 /** The line that names a project preset's agents. It is not a field. */
 export const NAMES_LABEL = "Agent names";
 
-/** Where a project preset's names come from, when it names a project. */
+/** Where a project preset's names come from, when they come from a project projects knows. */
 export const FROM_PROJECT = "from the project";
 
 /** What ends the names line: the sequence goes on past the names it lists. */

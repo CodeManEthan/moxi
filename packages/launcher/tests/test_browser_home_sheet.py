@@ -501,6 +501,11 @@ def test_a_new_project_preset_shows_the_names_of_the_project_it_names(page):
     expect(rows.nth(2)).to_have_attribute("data-row", "names")
     expect(names).to_contain_text("proj-b-lead (next), proj-b-helper, …")
     expect(names).to_contain_text("from the project")
+    # A project projects doesn't know gives the preset's own pattern, not the project's.
+    project.fill("nowhere")
+    project.blur()
+    expect(names).to_contain_text("nowhere-lead (next), nowhere-helper, …")
+    expect(names).not_to_contain_text("from the project")
     project.fill("")
     project.blur()
     sheet.locator('[data-row="name"] input').fill("scratch")
