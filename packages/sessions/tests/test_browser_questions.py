@@ -412,7 +412,7 @@ def test_an_opened_row_says_which_session_it_was_and_where_it_stopped_without_th
 
         # Each opened row ends with the same two acts, and none offers more.
         for det in (first, second, thread, other):
-            expect(det.locator(".foot > *")).to_have_text(["Read the transcript", "Copy id"])
+            expect(det.locator(".foot > *")).to_have_text(["Open", "Copy id"])
             expect(det.get_by_role("button")).to_have_text(["Copy", "Copy id"])
         return [step_one, shown(page)]
 
@@ -570,7 +570,7 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
 
         # Or it is read in full first: the transcript, under the name the list gave it.
         det = opened(row(view, "claude", sid(TOOLTIPS)))
-        det.get_by_role("link", name="Read the transcript").click()
+        det.get_by_role("link", name="Open", exact=True).click()
         expect(page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(TOOLTIPS)}$"))
         panel = page.locator(PANEL)
         head = panel.locator('[data-part="head"]')

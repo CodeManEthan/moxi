@@ -510,8 +510,15 @@ the narrowed list holds; under the find field there is no group. With nothing ru
 there is no group, and a read that fails draws `Running` with `Moxi couldn't read the
 running sessions`. A waiting session nothing keeps warm is a warning with nothing to
 press: keep-warm is set when a session is launched. A launch whose session id launcher
-has not learned has nothing to open. Without launcher none of this is drawn and the list
-starts with `Active recently`.
+has not learned has nothing to open. Each running row shows launcher's own `state`
+component for its session, where launcher offers it, at the right of its second line.
+Without launcher none of this is drawn and the list starts with `Active recently`.
+
+**Held mail.** With comms installed, at the desk, the list reads comms' `/api/roster` with
+each read of the list and follows comms' topic `roster`. A row whose session comms' live
+binding holds ends its second line in the mail waiting for that name, `1 held`. A read
+that fails, and a session no live binding holds, draw nothing of it. Without comms, and
+through the phone gateway, comms is not read.
 
 **Live state.** With turns installed too, each running row says what turns says of its
 session, paired by session id as turns' Live sessions panel pairs them: `working` while a
@@ -555,8 +562,8 @@ said; the `Session` line (the harness, the model, from the start to the last cha
 `Cache` line, with cache's or launcher's fact (above); and `Resume`, the harness's own command for picking the session up again, with the folder to
 run it in where the harness needs one, and `Copy`, which puts the command on the
 clipboard. A folder under your home folder is written with `~`, here and in the Folder
-menu; any other folder is written whole. A piece the record does not give is not drawn. Under them `Read the
-transcript` goes to the session's address and `Copy id` copies its id. An opened row is
+menu; any other folder is written whole. A piece the record does not give is not drawn. Under them `Open` goes to
+the session's page and `Copy id` copies its id. An opened row is
 read again after a newer list only when that list shows the session changed.
 
 **The list's address.** The list keeps its state in the query of its own address,
@@ -592,6 +599,18 @@ On a machine with no session the page says so in place of the list.
 `claude/<session id>/<agent id>` for a Claude Code subagent. An OpenCode child session and
 a Codex subagent thread each open at their own id. A session the list holds opens its own
 page, one thread of what happened in it and around it.
+
+With launcher installed, the page lists the sessions launcher runs now beside it, in the
+running group's order: at 900 px and wider as a `Running` column at the left, narrower as
+a `Session` picker above the head. Each names the launch and where it runs (`builder-1
+slot 2 · atlas`) and opens that session's page; under it what turns says is busy
+(`working · 1 subagent busy`, or `idle since 14:31`, at the desk), the mail held for the
+name comms' live binding gives it (`1 held`), its open questions from rounds, which never
+block it (`1 question · not blocking`, read for that name since the session took it), and
+launcher's own `state` component. The session shown is marked; one no launch runs stays
+picked under its own name. A session started by hand has no row there; the list holds it.
+At the column's foot, with turns installed, turns' `Live sessions` links turns' page. With
+nothing running, a failed read of the launches, or without launcher, none of this is drawn.
 
 The first line has `Sessions`, which goes back to the list (as it was left, when the
 session was opened from it), the session's name, where it runs and `Refresh`. The name is

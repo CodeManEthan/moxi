@@ -65,6 +65,8 @@ import {
 import type { Launch, Sender, Senders, Span, UsageFacts } from "./thread.ts";
 import type { Row } from "./feed.ts";
 import { detailFields, headPath, headView, startedLine } from "./transcript.ts";
+import { pickWords, PICK_LABEL, RUNNING_LABEL, switchRows } from "./switcher.ts";
+import type { SwitchRow } from "./switcher.ts";
 import { SessionView } from "./view.ts";
 import { fmtBytes, headerFields, headingOf, parseRoute, routeOf, textView, windowView } from "./views.ts";
 import type { EntryView, Item, Pages, Target } from "./views.ts";
@@ -76,6 +78,24 @@ export const EVERY_MS = 30_000;
 
 const STYLES = [BASE, VIEW, css`
   :host { display: block; max-width: 780px; margin: 0 auto; padding: 4px 0 16px; font-size: 14px; line-height: 20px; }
+  :host([data-switch]) { max-width: 1050px; }
+  .frame[data-switch] { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 28px; }
+  .col { min-width: 0; max-width: 780px; }
+  .switch { position: sticky; top: 12px; align-self: start; min-width: 0; font-size: 13px; line-height: 18px; }
+  .switch h2 { margin: 0 0 6px; padding: 0 8px; font-size: 13px; font-weight: normal; color: var(--moxi-text-dim); }
+  .switch ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+  .switch li { display: grid; justify-items: start; gap: 2px; padding: 5px 8px; border-radius: var(--moxi-radius); }
+  .switch li[data-current] { background: var(--moxi-bg-sunken); }
+  .switch .go { display: grid; min-width: 0; width: 100%; color: var(--moxi-text); text-decoration: none; }
+  .switch .go:hover .nm { text-decoration: underline; }
+  .switch .nm { min-width: 0; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; }
+  .switch .sl { font-size: 13px; font-weight: normal; color: var(--moxi-text-dim); }
+  .switch .st, .switch .past { color: var(--moxi-text-dim); }
+  .switch .q { font-weight: 600; }
+  .switch .past { margin: 12px 0 0; padding: 0 8px; }
+  .switch .past a { color: var(--moxi-text); }
+  .pick { display: none; margin: 0 0 8px; padding: 0 2px; color: var(--moxi-text-dim); font-size: 13px; }
+  .pick select { max-width: calc(100% - 64px); margin-left: 6px; font: inherit; color: var(--moxi-text); }
   .crumb { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; padding: 0 2px;
            color: var(--moxi-text-dim); }
   .crumb .c { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
@@ -176,6 +196,11 @@ const STYLES = [BASE, VIEW, css`
   .bgstrip .chip .kind { color: var(--moxi-text-dim); }
   .bgstrip .chip .st { font-weight: 600; }
   @media (prefers-reduced-motion: reduce) { .strip button.bump { animation: none; } }
+  @media (max-width: 899px) {
+    .frame[data-switch] { display: block; }
+    .frame[data-switch] .switch { display: none; }
+    .frame[data-switch] .pick { display: block; }
+  }
   @media (max-width: 720px) {
     .card-head { grid-template-columns: minmax(0, 1fr) auto; }
     .card-head .k { grid-column: 1 / -1; }
@@ -270,6 +295,12 @@ export class SessionThread extends SessionView {
   #mailRead: Promise<void> = Promise.resolve();
   /** Whether the dock's answers are unfolded; null until first drawn. */
   #answersOpen: boolean | null = null;
+  /** turns' sessions as last read, for the switcher's rows. */
+  #liveAll: Kept<Live> = null;
+  /** Each running session's open questions, by session id, and the ids they were read for. */
+  #questions: Kept<Map<string, number>> = null;
+  #questionsFor = "";
+  #questionReads = 0;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -294,7 +325,12 @@ export class SessionThread extends SessionView {
     if (installed("comms")) {
       this.#stops.push(subscribe("comms", ROSTER_TOPIC, (data) => this.#takeRoster(data, true)));
     }
-    if (installed("rounds")) this.#stops.push(subscribe("rounds", "rounds", () => void this.#readRounds()));
+    if (installed("rounds")) {
+      this.#stops.push(subscribe("rounds", "rounds", () => {
+        void this.#readRounds();
+        void this.#readQuestions();
+      }));
+    }
     this.#timer = setInterval(() => {
       if (document.visibilityState === "visible") this.refreshSession();
     }, EVERY_MS);
@@ -366,7 +402,7 @@ export class SessionThread extends SessionView {
     if (installed("launcher")) {
       void api("launcher", RUNNING_PATH).then((answer) => {
         if (!still()) return;
-        this.#setRunning(launchesOf(answer));
+        this.#setRunning(launchesOf(answer), true);
       });
     }
     if (installed("cache")) {
@@ -405,6 +441,7 @@ export class SessionThread extends SessionView {
     if (target === null || target.agent !== null) return;
     const session = live !== null ? liveOf(live, target.session) : null;
     const mark = turnMark(session);
+    this.#liveAll = live;
     const moved = follow && this.#turn !== null && mark !== null && mark !== this.#turn;
     this.#live = session;
     this.#turn = mark;
@@ -540,8 +577,40 @@ export class SessionThread extends SessionView {
     return all;
   }
 
-  #setRunning(sessions: Launch[] | null): void {
+  /** Takes launcher's running launches; their questions are read again when `again`
+   * says so (every read of the page) or the sessions running changed. */
+  #setRunning(sessions: Launch[] | null, again = false): void {
     this.#running = sessions;
+    this.requestUpdate();
+    if (again || this.#idsOf(sessions) !== this.#questionsFor) void this.#readQuestions();
+  }
+
+  #idsOf(sessions: readonly Launch[] | null): string {
+    return (sessions ?? []).map((one) => one.session_id ?? "").join(" ");
+  }
+
+  /** Reads each running session's open questions: the name comms bound to it now, then
+   * rounds' read of that name since the session took it. A session whose name read or
+   * rounds' read fails says none. */
+  async #readQuestions(): Promise<void> {
+    const launches = this.#running;
+    const read = ++this.#questionReads;
+    this.#questionsFor = this.#idsOf(launches);
+    if (launches === null || !installed("comms") || !installed("rounds")) {
+      this.#questions = null;
+      return;
+    }
+    const ids = [...new Set(launches.flatMap((one) => (one.session_id !== null ? [one.session_id] : [])))];
+    const counts = await Promise.all(ids.map(async (id): Promise<[string, number]> => {
+      const names = await api("comms", nameOfPath(id));
+      const newest = names.status === 200 ? parseSpans(names.data)?.[0] ?? null : null;
+      if (newest === null || newest.until !== null) return [id, 0];
+      const answer = await api("rounds", namedPath(newest.qualified, newest.from, null));
+      const named = answer.status === 200 ? parseNamed(answer.data) : null;
+      return [id, named !== null ? named.questions.length : 0];
+    }));
+    if (!this.isConnected || this.#questionReads !== read) return;
+    this.#questions = new Map(counts);
     this.requestUpdate();
   }
 
@@ -572,6 +641,13 @@ export class SessionThread extends SessionView {
 
   protected updated(): void {
     this.#placeBlocks();
+    this.toggleAttribute("data-switch", this.renderRoot.querySelector('.frame[data-switch]') !== null);
+    if (components("launcher").some((one) => one.name === "state")) {
+      for (const host of this.renderRoot.querySelectorAll<HTMLElement>('[data-part="row-state"]:not([data-placed])')) {
+        host.dataset.placed = "true";
+        void place(host, "launcher", "state", { session: host.dataset.session ?? "" });
+      }
+    }
     const target = this.target;
     const host = this.renderRoot.querySelector('[data-part="state"]');
     const launch = target !== null ? this.#launch(target) : null;
@@ -929,7 +1005,13 @@ export class SessionThread extends SessionView {
     const turns = answer !== null ? this.renderTurns(target, answer, fields) : nothing;
     const counts = this.#counts as Record<Kind, number> | null;
     const working = this.#threading && name !== null ? workingWords(this.#live, name) : null;
-    return html`<div data-part="head">
+    const rows = target.agent === null ? switchRows({
+      launches: this.#running, harness: target.harness, session: target.session, live: this.#liveAll,
+      roster: this.#roster, questions: this.#questions,
+    }, (at) => LOCAL.clock(at)) : [];
+    const frame = (col: unknown) => (rows.length ? html`<div class="frame" data-switch>${this.#switcher(rows)}<div class="col">${
+      this.#picker(rows, name)}${col}</div></div>` : html`<div class="frame"><div class="col">${col}</div></div>`);
+    return frame(html`<div data-part="head">
         <div class="crumb" data-line="crumb"><span class="c"><a href=${`/m/sessions/${plain.back.route}${location.search}`}
           data-action="back" @click=${back}>${plain.back.text}</a>${name !== null
           ? html`<span class="sep" aria-hidden="true">›</span><span class="nm" data-line="name">${name}</span>${where !== null
@@ -948,7 +1030,54 @@ export class SessionThread extends SessionView {
         ${working !== null ? html`<p class="working" data-line="working" aria-live="polite">${working}</p>` : nothing}
       </section>
       ${this.renderSubagents()}
-      ${this.#threading ? this.#dock(this.#spans) : nothing}`;
+      ${this.#threading ? this.#dock(this.#spans) : nothing}`);
+  }
+
+  /** Goes to a running session's page, with the list's query kept. */
+  #go(event: MouseEvent, route: string): void {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate("sessions", route + location.search);
+  }
+
+  /** The `Running` column: launcher's running launches, each opening its page, with
+   * launcher's state of it; then turns' page, where the shell offers it at the desk. */
+  #switcher(rows: readonly SwitchRow[]) {
+    const turns = gateway() ? null : components("turns").find((one) => one.place === "page")?.title ?? null;
+    return html`<nav class="switch" data-part="switcher" aria-label="Running sessions">
+      <h2>${RUNNING_LABEL}</h2>
+      <ul>${repeat(rows, (row) => row.key, (row) => {
+        const body = html`<span class="nm">${row.name}${row.where !== null ? html` <span class="sl">${row.where}</span>` : nothing}</span>${
+          row.busy !== null || row.held !== null ? html`<span class="st" data-line="busy">${row.busy ?? ""}${
+            row.busy !== null && row.held !== null ? " · " : ""}${row.held !== null ? html`<span data-line="held">${row.held}</span>`
+            : nothing}</span>` : nothing}${row.questions !== null ? html`<span class="q" data-line="questions">${row.questions}</span>`
+          : nothing}`;
+        return html`<li data-key=${row.key} ?data-current=${row.current}>${row.route !== null
+          ? html`<a class="go" href=${`/m/sessions/${row.route}${location.search}`} data-action="switch"
+              aria-current=${row.current ? "page" : nothing} @click=${(event: MouseEvent) => this.#go(event, row.route as string)}>${body}</a>`
+          : html`<span class="go">${body}</span>`}${row.session !== null
+          ? keyed(row.session, html`<span data-part="row-state" data-session=${row.session}></span>`) : nothing}</li>`;
+      })}</ul>
+      ${turns !== null ? html`<p class="past"><a href="/m/turns/" data-action="turns" @click=${(event: MouseEvent) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        navigate("turns", "");
+      }}>${turns}</a></p>` : nothing}
+    </nav>`;
+  }
+
+  /** The `Session` picker, in the column's place on a narrow screen. A session no running
+   * launch holds stays picked under its own name. */
+  #picker(rows: readonly SwitchRow[], name: string | null) {
+    const current = rows.find((row) => row.current) ?? null;
+    return html`<label class="pick" data-part="picker">${PICK_LABEL}<select @change=${(event: Event) => {
+        const route = (event.target as HTMLSelectElement).value;
+        if (route !== "") navigate("sessions", route + location.search);
+      }}>
+      ${current === null ? html`<option value="" selected>${name ?? ""}</option>` : nothing}
+      ${rows.map((row) => html`<option value=${row.route ?? ""} ?disabled=${row.route === null} ?selected=${row.current}>${
+        pickWords(row)}</option>`)}
+    </select></label>`;
   }
 }
 

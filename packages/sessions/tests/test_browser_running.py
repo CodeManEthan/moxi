@@ -181,8 +181,9 @@ def test_a_loud_row_is_a_plain_warning_with_open_alone_and_posts_nothing(full_sh
     expect(row).to_have_attribute("fact-heavy", "")
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
     expect(row).not_to_have_attribute("note", re.compile(""))
-    # Its one act is `Open`; nothing on it keeps the session warm.
-    expect(row.locator('[slot="acts"]')).to_have_count(1)
+    # Its one act is `Open`, beside launcher's state; nothing on it keeps the session warm.
+    expect(row.locator('[slot="acts"]:not([data-part="state"])')).to_have_count(1)
+    expect(row.locator('[slot="acts"][data-part="state"] moxi-launcher-state')).to_have_count(1)
     expect(row.get_by_role("button", name="Keep warm")).to_have_count(0)
     expect(row.locator('[data-action="keep-warm"]')).to_have_count(0)
     row.get_by_role("button", name="Open").click()

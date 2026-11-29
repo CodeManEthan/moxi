@@ -15,6 +15,12 @@
   desk a dock holds rounds' answers, the busy agents and comms' message box while the
   session holds its name. Each module's pieces are read and drawn only where it is
   installed.
+- A session's page lists launcher's running sessions beside it, a `Running` column at a
+  desk's width and a `Session` picker on a narrow screen, each with where it runs, what
+  turns says is busy, its held mail, its open questions and launcher's state, opening its
+  page. The list's running rows show launcher's state too, a row whose session comms
+  binds shows the mail held for the name, and an opened row's `Read the transcript` is now
+  `Open`, to the session's page.
 - `Keep warm` is gone from the running group: a waiting session nothing keeps warm is a
   plain warning with `Open` alone, and keep-warm is set at launch. The page no longer
   posts to launcher's `/api/keep-warm`.

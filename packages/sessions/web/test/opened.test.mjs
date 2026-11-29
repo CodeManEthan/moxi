@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { GONE, rowView } from "../src/list.ts";
 import {
-  COPY, COPY_ID, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, READ_TRANSCRIPT, readAgain, saidText,
+  COPY, COPY_ID, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, OPEN_PAGE, readAgain, saidText,
   sessionLine, spanWords, subagentView,
 } from "../src/opened.ts";
 
@@ -61,7 +61,7 @@ test("an opened row shows the prompt, the reply, the subagents, the session line
     session: { label: "Session", lead: "claude · model-1", rest: "today 07:40 to 08:55" },
     cache: null,
     resume: { label: "Resume", command: `claude --resume ${ID}`, where: "run it in /work/proj-a", copy: COPY },
-    transcript: { text: READ_TRANSCRIPT, route: `claude/${ID}` },
+    transcript: { text: OPEN_PAGE, route: `claude/${ID}` },
     copyId: { text: COPY_ID, id: ID },
   });
 });
@@ -111,7 +111,7 @@ test("a row with one line when closed shows what its answer carries", () => {
   assert.equal(view.reply.label, "Reply");
   assert.equal(view.session.lead, "claude · model-1");
   assert.equal(view.resume.command, `claude --resume ${ID}`);
-  assert.deepEqual(view.transcript, { text: READ_TRANSCRIPT, route: `claude/${ID}` });
+  assert.deepEqual(view.transcript, { text: OPEN_PAGE, route: `claude/${ID}` });
 });
 
 // -- messages -----------------------------------------------------------------------------------
@@ -194,7 +194,7 @@ test("an opened row waits, fails and is refused in words, with its foot there th
   const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, zone: UTC });
   assert.deepEqual(waiting.status, { state: "waiting", line: OPENED_WAITING });
   assert.equal(waiting.session, null);
-  assert.deepEqual(waiting.transcript, { text: READ_TRANSCRIPT, route: `claude/${ID}` });
+  assert.deepEqual(waiting.transcript, { text: OPEN_PAGE, route: `claude/${ID}` });
   assert.deepEqual(waiting.copyId, { text: COPY_ID, id: ID });
   assert.deepEqual(openedView(row(), null, { today: TODAY }).status, { state: "waiting", line: OPENED_WAITING });
 

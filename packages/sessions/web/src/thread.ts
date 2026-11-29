@@ -76,21 +76,14 @@ export function nameOf(spans: readonly Span[] | null): { name: string; bound: bo
 
 // -- launcher, usage and cache ------------------------------------------------------------
 
-/** A running launch as the page reads it: launcher's entry, with the model and effort it
- * runs at where launcher says them. */
-export type Launch = RunningEntry & { model?: string | null; effort?: string | null };
+/** A running launch as the page reads it: launcher's entry. */
+export type Launch = RunningEntry;
 
-/** The running launches of launcher's `/api/running` answer or topic value, each with
- * its model and effort; null for an answer that gives none (a failed read, launcher gone). */
+/** The running launches of launcher's `/api/running` answer or topic value; null for an
+ * answer that gives none (a failed read, launcher gone). */
 export function launchesOf(answer: { status: number; data: unknown }): Launch[] | null {
   const read = runningRead(answer);
-  if (read === null || read.value === null) return null;
-  const raw = isRow(answer.data) && Array.isArray(answer.data.sessions) ? answer.data.sessions.filter(isRow) : [];
-  const word = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
-  return read.value.sessions.map((entry) => {
-    const own = raw.find((item) => item.request_id === entry.request_id);
-    return { ...entry, model: word(own?.model), effort: word(own?.effort) };
-  });
+  return read === null || read.value === null ? null : read.value.sessions;
 }
 
 /** The running launch that holds `session`, or null. */

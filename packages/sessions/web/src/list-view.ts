@@ -17,8 +17,8 @@
 // open. An opened row shows, in the row's default slot, what the opened row's model
 // (`opened.ts`) makes of `/api/session`: the route is read when the row is opened and not
 // before, and again after a newer list only when that list shows the session changed.
-// Several rows can be open at once. `Read the transcript` goes to the session's route,
-// and `Copy` puts the harness's resume command on the clipboard.
+// Several rows can be open at once. `Open` goes to the session's page, and `Copy` puts the
+// harness's resume command on the clipboard.
 //
 // At its own address, `/m/sessions/`, the list keeps its state in the query of that
 // address (`address.ts`): the filters, the find text as sent and how far each group was
@@ -33,7 +33,13 @@
 // With launcher installed the list also reads launcher's `/api/running` with each read of
 // the list, and at the desk follows launcher's topic `running`; the running group
 // (`running.ts`, `list.ts`) is drawn first. A running row opens in place as the list's rows
-// do.
+// do, and shows launcher's state of its session (launcher's own `state` component, placed
+// in the row's acts where launcher offers it).
+//
+// With comms installed, at the desk, the list also reads comms' `/api/roster` with each
+// read of the list and follows comms' topic `roster`. A row whose session comms' live
+// binding holds then ends line two in the mail waiting for that name, `1 held`
+// (`switcher.ts`). A read that fails draws nothing of it.
 //
 // With turns installed, at the desk, the list also reads turns' `/api/sessions` with each
 // read of the list and follows turns' topic `sessions`. Each running row then says what
@@ -54,9 +60,10 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
+import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, gateway, installed, navigate, readLater, subscribe } from "/m/ui/client.js";
+import { api, components, gateway, installed, navigate, place, readLater, subscribe } from "/m/ui/client.js";
 
 import { addressLine, LIST_PATH, memoryOf, readAddress, withMemory } from "./address.ts";
 import { Feed } from "./feed.ts";
@@ -81,6 +88,8 @@ import { CLOCKS_PATH, CLOCKS_TOPIC, clocksRead, clocksTopic, nextCold, serverNow
 import type { Clocks } from "./clocks.ts";
 
 import { COPIED, COPIED_MS, openedView, readAgain } from "./opened.ts";
+import { heldOf } from "./switcher.ts";
+import { ROSTER_PATH, ROSTER_TOPIC } from "./thread.ts";
 import type { SaidView } from "./opened.ts";
 
 const TAG = "moxi-sessions-list";
@@ -255,6 +264,12 @@ export class SessionsList extends LitElement {
    * after the running group above the list is drawn; settled from the start without
    * launcher. */
   #runningFirst: Promise<void> = Promise.resolve();
+  /** comms' roster as last read, one read at a time; and the topic's stop. Null where the
+   * list doesn't read it, before its first answer, and after a failed read. */
+  #roster: unknown = null;
+  #rosterOut = false;
+  #rosterAgain = false;
+  #stopRoster: (() => void) | null = null;
   #runningCame: (() => void) | null = null;
 
   #shown = (): void => {
@@ -312,10 +327,18 @@ export class SessionsList extends LitElement {
     }
     if (this.#readsTurns()) this.#stopTurns = subscribe("turns", LIVE_TOPIC, (data) => this.#takeTurns(data));
     if (this.#readsCache()) this.#stopClocks = subscribe("cache", CLOCKS_TOPIC, (data) => this.#takeClocks(data));
+    if (this.#readsComms()) {
+      this.#stopRoster = subscribe("comms", ROSTER_TOPIC, (data) => {
+        if (!this.isConnected) return;
+        this.#roster = data;
+        this.requestUpdate();
+      });
+    }
     this.#reader.place(address, memory.opened);
     void this.#readRunning();
     void this.#readTurns();
     void this.#readClocks();
+    void this.#readRoster();
   }
 
   disconnectedCallback(): void {
@@ -348,6 +371,9 @@ export class SessionsList extends LitElement {
     this.#stopClocks?.();
     this.#stopClocks = null;
     this.#clocks = null;
+    this.#stopRoster?.();
+    this.#stopRoster = null;
+    this.#roster = null;
     if (this.#coldTimer !== null) clearTimeout(this.#coldTimer);
     this.#coldTimer = null;
     this.#ranOnce();
@@ -361,6 +387,37 @@ export class SessionsList extends LitElement {
     this.#reader?.readList();
     void this.#readRunning();
     void this.#readTurns();
+    void this.#readRoster();
+  }
+
+  /** Whether the list reads comms' roster: with comms installed, at the desk. */
+  #readsComms(): boolean {
+    return installed("comms") && !gateway();
+  }
+
+  /** Reads comms' roster, where the list reads it; one read at a time, and one more after
+   * it when another was asked for meanwhile. A failed read leaves nothing. */
+  async #readRoster(): Promise<void> {
+    if (!this.#readsComms()) {
+      this.#roster = null;
+      return;
+    }
+    if (this.#rosterOut) {
+      this.#rosterAgain = true;
+      return;
+    }
+    this.#rosterOut = true;
+    try {
+      do {
+        this.#rosterAgain = false;
+        const answer = await api("comms", ROSTER_PATH);
+        if (!this.isConnected) return;
+        this.#roster = answer.status === 200 ? answer.data : null;
+        this.requestUpdate();
+      } while (this.#rosterAgain);
+    } finally {
+      this.#rosterOut = false;
+    }
   }
 
   /** Whether the list reads turns: with turns installed, at the desk. */
@@ -748,6 +805,12 @@ export class SessionsList extends LitElement {
   }
 
   protected updated(): void {
+    if (components("launcher").some((one) => one.name === "state")) {
+      for (const host of this.renderRoot.querySelectorAll<HTMLElement>('[data-part="state"]:not([data-placed])')) {
+        host.dataset.placed = "true";
+        void place(host, "launcher", "state", { session: host.dataset.session ?? "" });
+      }
+    }
     const filters = this.renderRoot.querySelector<HTMLElement>(".filt .fs");
     if (filters !== this.#watched) {
       this.#lines.disconnect();
@@ -948,12 +1011,15 @@ export class SessionsList extends LitElement {
   #row(row: RowView, running: RunningRowView | null = null) {
     const toggle = (): void => this.#toggleRow(row);
     const desk = !gateway();
+    const held = row.session !== "" ? heldOf(this.#roster, row.session) : null;
     return html`<moxi-ui-row ?toggles=${row.act !== null || row.lines === 1} data-key=${row.key}
         data-request=${ifDefined(running?.request)} name=${row.name} where=${ifDefined(row.where ?? undefined)}
         fact=${ifDefined(row.fact ?? undefined)} ?fact-heavy=${row.factHeavy} lead=${ifDefined(row.lead ?? undefined)}
         ?lead-heavy=${row.leadHeavy} lead-more=${ifDefined(running?.leadMore ?? undefined)} time=${ifDefined(row.time ?? undefined)} said-by=${ifDefined(row.saidBy ?? undefined)}
-        rest=${ifDefined(row.rest ?? undefined)} note=${ifDefined(running?.note ?? undefined)} ?open=${row.open}
+        rest=${ifDefined(row.rest ?? undefined)} tail=${ifDefined(held ?? undefined)} note=${ifDefined(running?.note ?? undefined)} ?open=${row.open}
         @moxi-row-toggle=${toggle}>
+      ${running !== null && row.session !== "" ? keyed(row.session, html`<span slot="acts" data-part="state"
+        data-session=${row.session}></span>`) : nothing}
       ${row.act !== null && desk ? html`<button type="button" slot="acts" class="do" data-action="open"
         aria-expanded=${row.open ? "true" : "false"} @click=${toggle}>${row.act}</button>` : nothing}
       ${row.open ? this.opened(row) : nothing}
