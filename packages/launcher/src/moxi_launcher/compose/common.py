@@ -40,6 +40,9 @@ from ..listeners import RELAUNCH_ENV, REQUEST_ENV
 
 #: The first line of the identity block.
 HEADER = "--- LAUNCH IDENTITY (stamped at launch) ---"
+#: The first line of the launch lines, the values new at each launch, which close the
+#: system prompt so the text before them is the same across launches of one seat.
+LAUNCH_HEADER = "--- THIS LAUNCH (new at each launch) ---"
 _WIDTH = len("start posture: ")
 
 #: The commands every launch with turns grants; `commands(values)` adds those its
@@ -263,7 +266,7 @@ class Context:
     the command line limit.
 
     A replay of a stored launch sets the rest. `posture` is the start posture the
-    identity block shows in place of the values' own (a relaunch's), which the values,
+    launch lines show in place of the values' own (a relaunch's), which the values,
     and so the new row's `values_json`, never carry; None keeps the values' posture.
     `resume` says the session id is one the launch resumes, not one minted for it.
     `fork_of` is the session id a fork launch forks: the harness starts the launch's
@@ -393,28 +396,44 @@ def cwd_of(values: Mapping[str, object]) -> str:
 
 # -- the identity block and the system prompt file --------------------------------------
 
-def identity_block(*, session_id: str | None, cwd: str, posture: str,
-                   project_key: str | None = None, identity: str | None = None,
-                   scope: str | None = None, handoff_dir: str | Path | None = None,
-                   agent_role: str | None = None, keep_warm: bool = False) -> str:
-    """The identity block a launched session starts with. A line appears only when it
-    carries a value; `keep warm:` only on a keep-warm launch."""
-    lines = [("session id:", session_id), ("project cwd:", cwd),
-             ("project key:", project_key),
+def identity_block(*, cwd: str, project_key: str | None = None,
+                   identity: str | None = None, scope: str | None = None,
+                   handoff_dir: str | Path | None = None, agent_role: str | None = None,
+                   keep_warm: bool = False) -> str:
+    """The identity block a launched session starts with: the lines the same at every
+    launch of one seat. A line appears only when it carries a value; `keep warm:` only on
+    a keep-warm launch. The values new at each launch are the launch lines
+    (`launch_lines`), which `seat_text` puts last."""
+    lines = [("project cwd:", cwd), ("project key:", project_key),
              ("identity:", f"{identity}@{scope}"
               if identity and scope and "@" not in identity else identity),
-             ("handoff dir:", handoff_dir), ("start posture:", posture),
-             ("agent role:", agent_role),
+             ("handoff dir:", handoff_dir), ("agent role:", agent_role),
              ("keep warm:", KEEP_WARM_LINE if keep_warm else None)]
-    return "\n".join([HEADER, *(f"{label:<{_WIDTH}}{value}" for label, value in lines
-                                if value)])
+    return "\n".join([HEADER, *_labelled(lines)])
 
 
-def seat_text(block: str, instructions: str | None) -> str:
-    """The identity block, then the seat's instructions when there are any."""
+def launch_lines(*, session_id: str | None, posture: str) -> str:
+    """The launch lines: the session id and the start posture, the values a launch of a
+    seat does not share with the seat's other launches, under `LAUNCH_HEADER`; empty when
+    neither has a value."""
+    lines = _labelled([("session id:", session_id), ("start posture:", posture)])
+    return "\n".join([LAUNCH_HEADER, *lines]) if lines else ""
+
+
+def _labelled(lines: Iterable[tuple[str, object]]) -> list[str]:
+    return [f"{label:<{_WIDTH}}{value}" for label, value in lines if value]
+
+
+def seat_text(block: str, instructions: str | None, launch: str = "") -> str:
+    """A launched session's system prompt text: the identity block, the seat's
+    instructions when there are any, then the launch lines. What changes from one launch
+    of a seat to the next comes last, so a harness's prompt cache can reuse the rest."""
+    parts = [block]
     if instructions and instructions.strip():
-        return f"{block}\n\n{instructions.strip()}"
-    return block
+        parts.append(instructions.strip())
+    if launch:
+        parts.append(launch)
+    return "\n\n".join(parts)
 
 
 def agent_role(role: str | None, *, found: bool | None) -> str | None:
@@ -951,6 +970,7 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
            "director_words", "encode",
            "env_class", "child_env", "first_turn", "headless_words", "identity_block",
+           "LAUNCH_HEADER", "launch_lines",
            "limit_mark", "locator", "no_credentials", "option_stamps",
            "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
            "replay_env", "scratch_dir", "scratch_name", "scratch_root",

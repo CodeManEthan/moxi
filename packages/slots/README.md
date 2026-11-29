@@ -71,6 +71,12 @@ holder releases it. A held slot takes a launch only from its holder, and a start
 holder ends the hold. A missing slot can be held too: the hold reserves the number, and
 stays when the slot is made again.
 
+**How many.** `max_slots` (default 999) is the most slots there may be. A launch that
+finds no slot free, `moxi slots create`, and `moxi slots attach` of a number that isn't a
+slot each refuse (`no-free-slot`) a slot that would pass it, naming the setting. A
+missing slot made again keeps its number, so the cap never stops it. Lowering the cap
+removes no slot: new slots are refused until there are fewer than it allows.
+
 A **job** is a command that outlives its caller. It runs in its own window of session
 `moxi-jobs`, and the window goes when the job ends.
 
@@ -104,6 +110,7 @@ isn't answering yet.
 |---|---|---|
 | `tmux` | `tmux` | the tmux binary. `moxi install slots` writes the absolute path it found here; an absolute path you set is kept |
 | `tmux_conf` | empty | a tmux config file for the slots server. Empty reads your usual one |
+| `max_slots` | 999 | the most slots there may be, from 1 to 999. A value below 1 is read as 1 and one above 999 as 999, and `moxi doctor slots` warns of it |
 
 ## The Python API
 
@@ -118,7 +125,8 @@ isn't answering yet.
 - `start(slot, argv, env=, cwd=, label=, ...)` and `respawn` place a launch in a slot,
   and `run_job(name, argv, env=, cwd=)` runs a detached one. The environment goes through
   a private file the pane's first command reads, never through tmux. Each returns once the
-  command has started or hasn't. `wait_ended` waits for a run pane to end. The slot's
+  command has started or hasn't. `Placed.made_new` is true when a `start` with
+  `create=True` made a new slot number for the launch. `wait_ended` waits for a run pane to end. The slot's
   `last` records each run's token, the tmux server it was placed under and, once its
   pane dies, how it ended (`ended`: when, and its exit status or signal), which `moxi
   slots show` prints. `status_trusted=False` records that a command's exit status
@@ -145,4 +153,4 @@ server of its own by setting `MOXI_HOME`.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-slots-v0.1.1/packages/slots/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-slots-v0.1.2/packages/slots/LICENSE).

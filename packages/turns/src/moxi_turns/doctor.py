@@ -65,6 +65,7 @@ def Row(name: str, *, ok: bool, detail: str, fix: str | None = None) -> moxi_doc
 def check() -> Iterator[moxi_doctor.Row]:
     settings, row = _config()
     yield row
+    yield from _ready_wait_rows(settings)
     # A config that does not read leaves the start list at its default.
     registry = listeners.load()
     yield from _start_list(registry)
@@ -101,6 +102,20 @@ def _config():
             "commands and grant nothing",
             "moxi config set turns commands.allow with only clear, exit and compact")
     return settings, Row("config", ok=True, detail=detail)
+
+
+def _ready_wait_rows(settings) -> Iterator[moxi_doctor.Row]:
+    """A warning when `codex.ready_wait_s` is written below its least, which is read as
+    that least."""
+    from .codex_window import READY_WAIT_KEY, READY_WAIT_LEAST_S
+
+    if settings is None or settings[READY_WAIT_KEY] >= READY_WAIT_LEAST_S:
+        return
+    yield moxi_doctor.Row(
+        MODULE, READY_WAIT_KEY, "warn",
+        f"{READY_WAIT_KEY} is written as {settings[READY_WAIT_KEY]} and read as "
+        f"{READY_WAIT_LEAST_S}", f"moxi config set turns {READY_WAIT_KEY} "
+                                 f"{READY_WAIT_LEAST_S}")
 
 
 def _start_list(registry: listeners.Registry) -> Iterator[moxi_doctor.Row]:

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi memory search` looks for rows holding every word first. When fewer than the
+  limit do, it fills the list with rows holding any of the words, in their own order,
+  and prints `fewer than N hits had every word; the rest have any word` where those
+  begin. With no row holding every word the list is the any-word one, with no line. A
+  one-word search is unchanged. `--json` adds `widened` and, on each hit, `every_word`;
+  the library's `Result` gains `widened` and `Hit` gains `every_word`. The chat's
+  `search_memory` now follows the same order and carries the same flags and line.
 - Delivered messages are indexed again: what a plugin (every comms message), a channel,
   a peer, a coordinator or a background task put into a session enters tier 1 with its
   writer (`hook`, `channel`, `peer`, `coordinator`, `task`), also when Claude Code

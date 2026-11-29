@@ -6,7 +6,7 @@ import {
   briefFileOf, buttonWords, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, copied, edited, FIRST_TURN, RESUMING, resumeSent, followed, following, HOME_REFUSALS, IDLE, inFlight, launched, LAUNCHED, launchRequest, notesOf, NO_TARGETS,
   afterNoAnswer, aroundPage, parseTargets, PRESSED, UNREAD_TARGETS, previewed, runMenu, runOf, slotWords, startedWords, stopped,
   chipFace, chipMenu, firstOpen, folderFace, formValues, harnessName, hasEffort, HOME, openWhere, parsePlaces, pickOf, pickValues, placed, placeRows,
-  placeTime, projectKeys, samePick, SCRATCH_PICK, takesScratch, tilde, typedFolder, valueOf, whereFace, withProjects,
+  formUnread, NO_PLACE, notLaunched, placeTime, projectKeys, samePick, SCRATCH_PICK, takesScratch, tilde, typedFolder, valueOf, whereFace, withProjects,
 } from "../src/prompt-model.ts";
 
 const place = (project_key, cwd, at = "2026-11-10T18:45:00Z") => ({ project_key, cwd, at });
@@ -754,6 +754,14 @@ test("a headless launch from an empty box is refused in Home's own words, others
   assert.deepEqual(texts(sent.flight), [HOME_REFUSALS["no-brief"]]);
 });
 
+test("a launch that never leaves the page ends with the line that says why", () => {
+  const flight = notLaunched(NO_PLACE);
+  assert.equal(inFlight(flight), false);
+  assert.deepEqual(flight.lines, [{ name: "refused", tone: "problem", text: NO_PLACE }]);
+  assert.equal(formUnread("no answer from the shell"), "The launch form can't be read: no answer from the shell.");
+  assert.equal(formUnread(""), "The launch form for this preset can't be read.");
+});
+
 test("a preview that can't be read ends the launch and says why", () => {
   assert.deepEqual(texts(previewed({ status: 0, data: null }).flight), ["The launch failed: no answer from the shell"]);
   assert.deepEqual(texts(previewed({ status: 503, data: { error: "busy" } }).flight),
@@ -816,6 +824,9 @@ test("a row that started ends the launch, says where and when, and empties the b
     const done = followed(flight, status(launch(state, { slot: "3" })), clock);
     assert.deepEqual([back(done), following(done), done.started, texts(done)], [true, false, true, ["Started in slot 3 · 20:42"]]);
   }
+  const made = followed(flight, ok({ state: "up", detail: null, launches: [launch("started", { slot: "3" })],
+                                     refused: null, slot_made: true }), clock);
+  assert.deepEqual(texts(made), ["Started in slot 3 · 20:42 · made slot 3: no slot was free"]);
   assert.equal(startedWords(launch("started", { target: "headless", slot: null }), clock), "Started headless · 20:42");
   assert.equal(startedWords(launch("started", { created_at: "" }), clock), "Started in slot 2");
 });

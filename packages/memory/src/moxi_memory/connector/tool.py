@@ -58,8 +58,8 @@ UNSCANNED_TEXT = ("The hits' lines couldn't be checked for secrets together, so 
 DESCRIPTION = (
     "Search past agent sessions on this machine (Claude Code, Codex, OpenCode) through "
     "memory's keyword index. Each hit gives the session, the subagent if any, harness, "
-    "time, project, kind, writer and a snippet; the newest messages holding every word "
-    "and the newest holding any word are ranked together. The writers it returns: "
+    "time, project, kind, writer and a snippet. Hits holding every word come first, then "
+    "hits holding any word fill the list. The writers it returns: "
     "person (typed at the prompt), model (the model's turn or tool call), unknown (a "
     "submitter the harness doesn't name), and, for a message something delivered into "
     "the session, hook (a plugin's, such as comms mail), channel, peer, coordinator or "
@@ -110,15 +110,17 @@ OUTPUT = {
                 "writer": _NULLABLE_STR,
                 "failed": {"type": ["boolean", "null"]},
                 "snippet": {"type": "string"},
+                "every_word": {"type": "boolean"},
             },
             "required": ["session", "agent", "harness", "at", "project", "kind", "writer",
-                         "failed", "snippet"],
+                         "failed", "snippet", "every_word"],
         }},
         "rows": {"type": "integer"},
         "notes": {"type": "array", "items": {"type": "string"}},
         "cut": {"type": "boolean"},
+        "widened": {"type": "boolean"},
     },
-    "required": ["hits", "rows", "notes", "cut"],
+    "required": ["hits", "rows", "notes", "cut", "widened"],
 }
 
 
@@ -232,6 +234,9 @@ class Searcher:
                       cut=walked.cut)
         lines = [SOURCE_LINE]
         for n, hit in enumerate(hits, 1):
+            if n > 1 and not hit["every_word"] and hits[n - 2]["every_word"]:
+                lines.append(f"fewer than {query.limit} hits had every word; the rest have "
+                             "any word")
             lines.append(f"{n}. {local(hit.pop('_time'))} {hit['project'] or '-'} "
                          f"{_what(hit)}: {hit['snippet']}")
         if not hits:
@@ -246,7 +251,7 @@ class Searcher:
             text = f"{SOURCE_LINE}\n{UNSCANNED_TEXT}"
         return self.result(text=text,
                            structured={"hits": hits, "rows": walked.rows, "notes": notes,
-                                       "cut": walked.cut}), logged
+                                       "cut": walked.cut, "widened": walked.widened}), logged
 
     @staticmethod
     def _hit(found: walk.Found, redact: Redactor, sessions: Any,
@@ -263,7 +268,8 @@ class Searcher:
                 "project": None if found.label is None else redact(found.label,
                                                                      between=path_cut),
                 "kind": found.kind, "writer": found.writer, "failed": found.failed,
-                "snippet": found.snippet, "_time": found.time}
+                "snippet": found.snippet, "every_word": found.every_word,
+                "_time": found.time}
 
 
 def _what(hit: Mapping[str, Any]) -> str:

@@ -86,11 +86,13 @@ costs that ask and not the endpoint's start.
 After-tool rows (`AfterTool`) are asked another way, since a tool call is frequent and
 calls run in parallel: each row runs on a lane of its own with at most `AFTER_WORKERS`
 threads, and the rows asked for one call are bounded together by `after_tool.wait_ms`
-from the ask's arrival. A call waits for a free thread inside that bound; a row is
-skipped for the call when the bound passes first, or at once when every busy thread of
-the row has passed its own call's bound (hung), since then none can free in time. A row
-that overruns, raises or answers something other than text adds nothing, and each kind
-of fault is logged once per endpoint. Texts are joined in module-name order.
+from the ask's arrival. The event each row gets carries that bound's end as `deadline`
+(`time.monotonic()` time), so a listener can tell whether its answer will still count.
+A call waits for a free thread inside that bound; a row is skipped for the call when the
+bound passes first, or at once when every busy thread of the row has passed its own
+call's bound (hung), since then none can free in time. A row that overruns, raises or
+answers something other than text adds nothing, and each kind of fault is logged once
+per endpoint. Texts are joined in module-name order.
 
 Floors (`Floors`): each after-tool row's floor function is read at each `ready` and after
 each call of its row's listener, on whatever event, bounded by `after_tool.wait_ms`. A
@@ -955,7 +957,8 @@ class AfterTool:
         job = next(self._jobs)
         lane.running[job] = deadline
         future: concurrent.futures.Future = concurrent.futures.Future()
-        lane.jobs.put((job, listener, replace(event, env=dict(event.env)), future))
+        lane.jobs.put((job, listener, replace(event, env=dict(event.env), deadline=deadline),
+                       future))
         if lane.idle == 0 and lane.threads < AFTER_WORKERS:
             lane.threads += 1
             lane.idle += 1

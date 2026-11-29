@@ -432,7 +432,10 @@ class Agents(_Value):
     (`Session.agents()`), read from the harness's own record at `at`.
 
     `complete` is False when the list could not be read whole; then `Facts.agents` is
-    None.
+    None. `judged` is False when the endpoint offers the stale judgment
+    (`stale-agents`) but could not run it on this list: it holds a `waiting` subagent and
+    the endpoint knows no transcript to judge it by, so each such entry keeps the
+    harness's status. True otherwise, on a harness with no judgment too.
     """
 
     KIND = "agents"
@@ -440,6 +443,7 @@ class Agents(_Value):
     entries: tuple[Agent, ...]
     complete: bool
     at: float
+    judged: bool = True
 
     def busy(self, *, include_shells: bool = True) -> int | None:
         """The count the busy checks read (`Facts.agents`): entries not final and pending,
@@ -592,7 +596,9 @@ class SessionEvent:
     - On `after-tool`: `agent_id` (None on the main loop), `tool`, `tool_use_id`,
       `is_error`, `point` (`after`, or `pre` where the harness has only a pre-tool point)
       and `record_path`, the file the harness writes this session's records to (None
-      where it has none).
+      where it has none); `deadline`, the `time.monotonic()` time by which the rows'
+      answers must be back in turns' hands (the ask's arrival plus
+      `after_tool.wait_ms`), past which an answer is dropped whole.
     - On `prompt`: `text`, the prompt as the harness gave it, except on the turn a
       steer the harness held opens, where it is the steer's text (the harness's prompt
       there only points at the text it holds); `origin`, its origin kind (`composer`,
@@ -633,6 +639,7 @@ class SessionEvent:
     delivery_by: str | None = None
     delivery_senders: tuple[str, ...] | None = None
     opens: bool | None = None
+    deadline: float | None = None
 
 
 _KINDS: dict[str, type[_Value]] = {

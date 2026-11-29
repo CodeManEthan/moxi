@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { ROOT_ARGV as ROOT, world } from './world'
 import type { World } from './world'
-import { NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseTable } from '../hooks/register'
+import { GUARDS_ONLY, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
 import TABLE from './guard-cases'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -740,7 +740,7 @@ describe('no table yet', () => {
     expect((await ask($)).deny).toBe("turns could not check this call with guard turns.question-mode (turns' endpoint is not running)")
   })
 
-  test('a headless session is not refused', async ($: E, on) => {
+  test('a headless session is not refused an AskUserQuestion call: question mode is off there', async ($: E, on) => {
     const w = world(on)
     await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: false })
     expect((await ask($)).deny).toBeUndefined()
@@ -777,11 +777,11 @@ describe('no table yet: the record of the last table', () => {
     expect(asks(w)).toEqual([])
   }
 
-  test('each reason names the table and says what to do', () => {
+  test('each reason names the table or the guard and says what to do', () => {
     for (const reason of [NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, NO_TABLE_ASK_DENY]) {
-      expect(reason).toMatch(/^turns' guard table didn't load, so /)
+      expect(reason).toMatch(/^turns' guard table, or [^,]+, didn't load, so /)
     }
-    expect(NO_TABLE_REMOVAL_DENY).toBe("turns' guard table didn't load, so the removal guard can't check this command; nothing ran. Remove files with literal paths once guards load, or ask the person.")
+    expect(NO_TABLE_REMOVAL_DENY).toBe("turns' guard table, or its removal guard, didn't load, so the removal guard can't check this command; nothing ran. Remove files with literal paths once guards load, or ask the person.")
   })
 
   test('with no record named, all three are refused, with no trip, and logged', async ($: E, on) => {
@@ -868,13 +868,11 @@ describe('no table yet: the record of the last table', () => {
     expect(ran(w)).toEqual(['Agent', 'Bash'])
   })
 
-  test('a headless session refuses none of them', async ($: E, on) => {
-    const w = world(on)
+  test('a headless session whose endpoint has no command refuses all three at once', async ($: E, on) => {
+    const w = world(on, { endpointJson: null })
     await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: false })
-    expect((await nested($)).deny).toBeUndefined()
-    expect((await bash($, 'rm -rf build')).deny).toBeUndefined()
-    expect((await permission($)).decision).toBeUndefined()
-    expect(ran(w)).toEqual(['Agent', 'Bash'])
+    await refusedAll($, w)
+    expect(w.clock.now()).toBe(1_000)
   })
 
   test('the rules the hooks and their catches share', () => {
@@ -887,7 +885,16 @@ describe('no table yet: the record of the last table', () => {
     expect(noTableDeny('Agent', null, {}, false, false, null)).toBeNull()
     expect(noTableDeny('Bash', null, { command: 'RM x' }, false, false, null)).toBe(NO_TABLE_REMOVAL_DENY)
     expect(noTableDeny('Bash', null, { command: 'rm x' }, true, false, null)).toBeNull()
-    expect(noTableDeny('Bash', null, { command: 'rm x' }, false, true, null)).toBeNull()
+    expect(noTableDeny('Bash', null, { command: 'rm x' }, false, true, null)).toBe(NO_TABLE_REMOVAL_DENY)
+    expect(noTableDeny('AskUserQuestion', null, {}, false, true, null)).toBeNull()
+    expect(noTableAskDeny({ permission_mode: 'bypassPermissions', tool_name: 'Write' }, false, true, null)).toBe(NO_TABLE_ASK_DENY)
+    expect(noTableAskDeny({ permission_mode: 'bypassPermissions', tool_name: 'Write' }, true, true, null)).toBeNull()
+    const none = parseStandIn(undefined)
+    expect(none).toEqual({ removal: false, noNestedAgents: false, askStep: false })
+    expect(parseStandIn(['removal', 'ask_step', 'other'])).toEqual({ removal: true, noNestedAgents: false, askStep: true })
+    expect(coverDeny('Bash', null, { command: 'rm x' }, none)).toBeNull()
+    expect(coverDeny('Task', 'a1', {}, parseStandIn(['no_nested_agents']))).toBe(NO_TABLE_NESTED_DENY)
+    expect(coverAskDeny({ permission_mode: 'bypassPermissions', tool_name: 'Write' }, parseStandIn(['ask_step']))).toBe(NO_TABLE_ASK_DENY)
     expect(noTableDeny('Bash', null, { command: 'rmx' }, false, false, null)).toBeNull()
     expect(noTableDeny('AskUserQuestion', null, {}, false, false, parseLastTable({ removal: false, no_nested_agents: false, ask_step: false }))).toBe(NO_TABLE_DENY)
     expect(noTableAskDeny({ permission_mode: 'bypassPermissions', tool_name: 'Write' }, false, false, null)).toBe(NO_TABLE_ASK_DENY)
@@ -895,4 +902,132 @@ describe('no table yet: the record of the last table', () => {
     expect(noTableAskDeny({ permission_mode: 'acceptEdits', tool_name: 'Write' }, false, false, null)).toBeNull()
     expect(noTableAskDeny({ permission_mode: 'bypassPermissions', tool_name: 'Write' }, false, false, { removal: true, noNestedAgents: true, askStep: false })).toBeNull()
   })
+})
+
+describe('a headless session', () => {
+  const RECORD = '/state/turns/guards-seen.json'
+  const record = (facts: Json) => JSON.stringify({ at: 1.5, removal: false, no_nested_agents: false, ask_step: false, ...facts })
+  const headless = ($: E) => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: false })
+  const bash = ($: E, command: string) => $.tool.call({ tool: 'Bash', tool_use_id: 'b1', command })
+  const REMOVAL = entry('turns.removal', { match: { command: 'rm' }, on_error: 'deny' })
+  const NESTED = entry('turns.no-nested-agents', { calls: ['Agent', 'Task'], who: 'agents', judge: false, deny: 'no subagents of subagents', on_error: 'deny' })
+  const QUESTION = entry('turns.question-mode', { calls: ['AskUserQuestion'], wants: ['prompts'], on_error: 'deny', deadline_ms: 3000 })
+
+  test('spawns the endpoint guards-only and reads the record', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_GUARDS_SEEN: RECORD }, files: { [RECORD]: record({}) } })
+    await headless($)
+    expect(GUARDS_ONLY).toBe('--guards-only')
+    expect(w.spawned).toEqual([[...ROOT, GUARDS_ONLY]])
+    expect(w.reads).toContain(RECORD)
+  })
+
+  test('a call a removal entry covers is judged, and a subagent\'s Agent call meets no-nested-agents', async ($: E, on) => {
+    const w = world(on)
+    await headless($)
+    await w.hello({ guards: [REMOVAL, NESTED] })
+    w.answers['/ask/guard'] = { ok: true, deny: 'not with a cd and a *', lines: [], broken: [] }
+    expect(await bash($, 'cd t && rm *')).toEqual({ deny: 'not with a cd and a *' })
+    expect(asks(w).map(b => b.guards)).toEqual([['turns.removal']])
+    expect(await $.tool.call({ tool: 'Agent', tool_use_id: 'g1', agentId: 'a1', prompt: 'go' })).toEqual({ deny: 'no subagents of subagents' })
+    expect(ran(w)).toEqual([])
+  })
+
+  test('question mode\'s entry from an older endpoint refuses no AskUserQuestion call', async ($: E, on) => {
+    const w = world(on)
+    await headless($)
+    await w.hello({ guards: [QUESTION] })
+    expect((await $.tool.call({ tool: 'AskUserQuestion', tool_use_id: 'q1', questions: [] })).deny).toBeUndefined()
+    expect(asks(w)).toEqual([])
+    expect(ran(w)).toEqual(['AskUserQuestion'])
+  })
+
+  test('an rm before the first line waits for it, and is judged when it comes within 2 s', async ($: E, on) => {
+    const w = world(on)
+    await headless($)
+    let r: E
+    const call = bash($, 'rm -rf build').then((x: E) => { r = x })
+    await w.clock.advance(1_999)
+    expect(r).toBeUndefined()
+    w.answers['/ask/guard'] = { ok: true, lines: [], broken: [] }
+    await w.hello({ guards: [REMOVAL] })
+    await call
+    expect(r.deny).toBeUndefined()
+    expect(asks(w).map(b => b.guards)).toEqual([['turns.removal']])
+    expect(ran(w)).toEqual(['Bash'])
+  })
+
+  test('with no line within 2 s the rm is refused with the table reason, and a call with no rm word passes at once', async ($: E, on) => {
+    const w = world(on)
+    await headless($)
+    let r: E
+    const call = bash($, 'rm -rf build').then((x: E) => { r = x })
+    await w.clock.advance(1_999)
+    expect(r).toBeUndefined()
+    await w.clock.advance(1)
+    await call
+    expect(r).toEqual({ deny: NO_TABLE_REMOVAL_DENY })
+    const t = w.clock.now()
+    expect((await bash($, 'ls')).deny).toBeUndefined()
+    expect(w.clock.now()).toBe(t)
+    expect(ran(w)).toEqual(['Bash'])
+  })
+
+  test('with a record of removal off, the rm passes at once with no wait', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_GUARDS_SEEN: RECORD }, files: { [RECORD]: record({}) } })
+    await headless($)
+    expect((await bash($, 'rm -rf build')).deny).toBeUndefined()
+    expect(w.clock.now()).toBe(1_000)
+  })
+
+  test('an endpoint that ends before its first line ends the wait: the rm is refused at once', async ($: E, on) => {
+    const w = world(on)
+    await headless($)
+    await w.end()
+    expect(await bash($, 'rm -rf build')).toEqual({ deny: NO_TABLE_REMOVAL_DENY })
+    expect(w.clock.now()).toBe(1_000)
+  })
+
+  test('after a good table, an rm whose trip fails is refused under on_error deny, and runs with the break line under allow', async ($: E, on) => {
+    const w = world(on)
+    await headless($)
+    await w.hello({ guards: [REMOVAL, entry('t.soft', { calls: ['Write'] })] })
+    w.answers['/ask/guard'] = 'fail'
+    expect((await bash($, 'rm -rf build')).deny).toMatch(/^turns could not check this call with guard turns\.removal \(the trip failed: .+\)$/)
+    const r = await $.tool.call({ tool: 'Write', tool_use_id: 'w1', file_path: '/a' })
+    expect(r.deny).toBeUndefined()
+    expect(r.context).toEqual([expect.stringMatching(/^\[turns\] guard t\.soft could not check this call \(the trip failed: .+\); it ran unchecked\.$/)])
+  })
+})
+
+describe('guards_ok and stand_in', () => {
+  const bash = ($: E, command: string) => $.tool.call({ tool: 'Bash', tool_use_id: 'b1', command })
+  const permission = ($: E) => $.classic.PermissionRequest({
+    session_id: 's1', transcript_path: '/t/s1.jsonl', cwd: '/work', permission_mode: 'bypassPermissions',
+    tool_name: 'Write', tool_input: { file_path: '/a' },
+  })
+  for (const [kind, isInteractive] of [['headless', false], ['interactive', true]] as const) {
+    test(`${kind}: a first line with guards_ok false refuses the rm at once by the record, and a later good line hands calls to its table`, async ($: E, on) => {
+      const w = world(on)
+      await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive })
+      await w.hello({ guards: [], guards_ok: false, stand_in: ['removal', 'no_nested_agents', 'ask_step'] })
+      expect(await bash($, 'rm -rf build')).toEqual({ deny: NO_TABLE_REMOVAL_DENY })
+      expect(w.clock.now()).toBe(1_000)
+      await w.line({ op: 'guards', table: [], guards_ok: true, stand_in: [] })
+      expect((await bash($, 'rm -rf build')).deny).toBeUndefined()
+      expect(ran(w)).toEqual(['Bash'])
+    })
+
+    test(`${kind}: a line whose stand_in names removal refuses an rm its table doesn't cover, and names ask_step refuses a bypass ask`, async ($: E, on) => {
+      const w = world(on)
+      await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive })
+      await w.hello({ guards: [entry('t.other', { calls: ['Write'] })], guards_ok: true, stand_in: ['removal'] })
+      expect(await bash($, 'rm -rf build')).toEqual({ deny: NO_TABLE_REMOVAL_DENY })
+      expect((await bash($, 'ls')).deny).toBeUndefined()
+      expect((await permission($)).decision).toBeUndefined()
+      await w.line({ op: 'guards', table: [], guards_ok: true, stand_in: ['ask_step'] })
+      expect((await permission($)).decision).toEqual({ behavior: 'deny', message: NO_TABLE_ASK_DENY })
+      expect((await bash($, 'rm -rf build')).deny).toBeUndefined()
+      expect(asks(w)).toEqual([])
+    })
+  }
 })
