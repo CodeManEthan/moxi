@@ -23,6 +23,7 @@ import json
 import os
 from importlib import metadata
 
+import jsonschema
 import moxi.config
 import pytest
 from conftest import ORIGIN
@@ -70,6 +71,9 @@ CANARY = "ghp_" + "Zq7Lm2Xc9Vb4Nn1Pk8Rt3Ws6Yd5Hf0Jg2UaX"
 CANARY_PARTS = (CANARY, CANARY[:20], CANARY[20:])
 assert len(CANARY) == 40
 SESSION = "0190b000-0000-7000-8000-00000000d00a"
+#: 2023-11-14T22:13:20Z, shown in the test's configured zone.
+PLANTED_AT = 1_700_000_000.0
+PLANTED_ISO = "2023-11-15T03:43:20+05:30"
 ZWSP = "\u200b"
 RLO = "\u202e"
 
@@ -100,24 +104,30 @@ def world(tmp_path):
     and a loopback address. Gives the home folder."""
     home = os.environ["HOME"]
     project = f"{home}/work/proj-a"
+    moxi.config.set_value("moxi", "time.zone", "Asia/Kolkata", by="test")
+    moxi.config.set_value("moxi", "time.clock", "24-hour", by="test")
     t = sessions_api.testing.ClaudeTranscript(sessions_api.root("claude"),
-                                              session_id=SESSION, cwd=project)
+                                              session_id=SESSION, cwd=project,
+                                              start=PLANTED_AT, step=0)
     t.user(f"deploy{ZWSP} the widget with {CANARY} {RLO}today", origin="human")
     req = t.request()
     req.tool_use("Read", {"file_path": f"{project}/src/widget.py"})
     t.assistant(f"The widget deploy is done; the key {CANARY} worked. Logged to "
                 f"{project}/docs/deploy-log.md, live at http://localhost:8080/status.")
-    t.write()
+    transcript = t.write()
+    os.utime(transcript, (PLANTED_AT, PLANTED_AT))
     report = ingest.run("walk", config=_memory_config(), launcher=links.Link(links.NONE),
                         then=lambda args: None)
     assert report is not None
 
     root = (tmp_path / "notes").resolve()
     (root / "plans").mkdir(parents=True)
-    (root / "plans" / "rollout.md").write_text(
+    note = root / "plans" / "rollout.md"
+    note.write_text(
         f"# Friday plan\n\nThe rollout key is {CANARY}.\n"
         f"Split: {CANARY[:20]}{ZWSP}{CANARY[20:]}\n"
         f"The {RLO}window opens Friday.\n", encoding="utf-8")
+    os.utime(note, (PLANTED_AT, PLANTED_AT))
     moxi.config.set_value("notes", "root", str(root), by="test")
     return home
 
@@ -180,12 +190,15 @@ def _calls(registry, asks):
             access = [("authorization", f"Bearer {tokens['access_token']}")]
             listed = (await request(d.front, "POST", "/mcp", rpc("tools/list", rid=2),
                                     headers=access)).json()["result"]["tools"]
+            schemas = {tool["name"]: tool.get("outputSchema") for tool in listed}
             got = {}
             for n, (name, args) in enumerate(asks, start=3):
                 answer = await request(d.front, "POST", "/mcp", call(name, args, rid=n),
                                        headers=access)
                 assert answer.status == 200, answer.body
                 got[name] = answer.json()["result"]
+                if schemas.get(name) is not None:
+                    jsonschema.validate(got[name]["structuredContent"], schemas[name])
             return listed, got, list(d.host.calllog.rows)
         finally:
             await d.close()
@@ -235,29 +248,42 @@ def test_each_read_tool_answers_through_the_door_redacted_and_unchanged_by_the_s
     # answer as the app gets it, invisible characters planted in both sources included.
     assert scrubbed == []
 
-    hits = got["search_memory"]["structuredContent"]["hits"]
+    memory_value = got["search_memory"]["structuredContent"]
+    hits = memory_value["hits"]
     assert hits and {h["session"] for h in hits} == {SESSION}
     assert {h["writer"] for h in hits} <= {"person", "model"}
+    assert {h["at"] for h in hits} == {PLANTED_ISO}
     # the planted path and loopback address come back cut, as read_session cuts them
-    found = _shown(got["search_memory"])
+    found = json.dumps(memory_value, ensure_ascii=False)
     assert "Logged to deploy-log.md, live at local" in found, found
     assert "Read(widget.py)" in found
     assert world not in found and "/docs/" not in found and "localhost" not in found
 
     sessions = got["list_sessions"]["structuredContent"]["sessions"]
     [mine] = [s for s in sessions if s["session"] == SESSION]
-    assert mine["folder"] == "proj-a"
+    assert (mine["folder"], mine["started"], mine["changed"]) == (
+        "proj-a", PLANTED_ISO, PLANTED_ISO)
 
     read = got["read_session"]
-    assert "Read(widget.py)" in _shown(read)
+    read_value = read["structuredContent"]
+    assert read_value["session"] == SESSION and read_value["turns"] == 1
+    assert {row["at"] for row in read_value["rows"]} == {PLANTED_ISO}
+    assert any(row.get("call") == "Read(widget.py)" for row in read_value["rows"])
     assert world not in _shown(read) and world not in _shown(got["list_sessions"])
 
-    assert [e["name"] for e in got["list_notes"]["structuredContent"]["entries"]] == [
-        "rollout.md"]
+    listed_notes = got["list_notes"]["structuredContent"]
+    [entry] = listed_notes["entries"]
+    assert (entry["name"], entry["modified"], listed_notes["skip"],
+            listed_notes["entries_total"]) == ("rollout.md", PLANTED_ISO, 0, 1)
     note = got["read_note"]["structuredContent"]
-    assert note["path"] == "plans/rollout.md" and note["redactions"] >= 2
-    [hit] = got["search_notes"]["structuredContent"]["hits"]
-    assert hit["path"] == "plans/rollout.md" and "[REDACTED:" in hit["line"]
+    assert (note["path"], note["modified"], note["from_line"], note["lines_total"]) == (
+        "plans/rollout.md", PLANTED_ISO, 1, 5)
+    assert note["redactions"] >= 2
+    search_value = got["search_notes"]["structuredContent"]
+    [hit] = search_value["hits"]
+    assert (hit["path"], hit["modified"], search_value["files_read"]) == (
+        "plans/rollout.md", PLANTED_ISO, 1)
+    assert "[REDACTED:" in hit["line"]
 
 
 def test_the_planted_canary_never_comes_back_through_any_tool_or_the_call_log(world):
@@ -300,7 +326,8 @@ def test_a_withheld_read_tool_is_absent_and_answers_as_no_tool(world):
                                                         if n != "search_notes")
     withheld = got["search_notes"]
     assert withheld["isError"]
-    assert withheld["structuredContent"] == {"refusal": "unknown-tool"}
+    assert withheld["structuredContent"] == {
+        "refusal": "unknown-tool", "message": "There is no tool named search_notes."}
     assert withheld["content"][0]["text"] == "There is no tool named search_notes."
     assert not got["read_note"]["isError"]
     [row] = [r for r in rows if r.get("rpc") == "tools/call"
@@ -387,5 +414,5 @@ def test_a_nested_subagent_s_hit_opens_through_read_session(world):
     read = got["read_session"]
     assert not read["isError"], read
     assert read["structuredContent"]["agent"] == grandchild.id
-    assert "The lighthouse beacon is lit." in _shown(read)
-
+    assert any(row.get("text") == "The lighthouse beacon is lit."
+               for row in read["structuredContent"]["rows"])

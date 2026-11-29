@@ -225,11 +225,31 @@ def command_line(argv: Sequence[str]) -> str:
     return shlex.join(argv)
 
 
+def _identity_of(composition) -> tuple[str | None, str | None]:
+    """The comms name a composition binds and its scope (None for the global scope), or
+    `(None, None)` when it binds none."""
+    ident = composition.values.get("identity")
+    if not ident:
+        return None, None
+    scope = str(composition.values.get("scope") or "")
+    return str(ident), (scope if scope not in ("", "global") else None)
+
+
+def _shown_identity(composition) -> str | None:
+    from . import identity
+
+    ident, scope = _identity_of(composition)
+    return None if ident is None else identity.shown(ident, scope)
+
+
 def preview_json(composition) -> dict:
     """What `preview --json` prints for one composition."""
+    ident, scope = _identity_of(composition)
     return {"harness": composition.harness, "mode": composition.mode,
-            "target": composition.target, "argv": list(composition.argv),
-            "env": dict(composition.env), "first_turn": composition.first,
+            "target": composition.target, "identity": ident, "scope": scope,
+            "argv": list(composition.argv),
+            "env": dict(composition.env), "removes": list(composition.unset_env),
+            "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values)}
 
@@ -245,11 +265,16 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         _warn(line)
     print(f"harness {composition.harness}, mode {composition.mode}, "
           f"target {composition.target}")
+    ident = _shown_identity(composition)
+    if ident is not None:
+        print(f"identity: {ident}")
     print("argv:")
     print(f"  {command_line(composition.argv)}")
     print("env:")
     for name, value in composition.env.items():
         print(f"  {name}={shlex.quote(str(value))}")
+    if composition.unset_env:
+        print("removes: " + ", ".join(composition.unset_env))
     if composition.not_applied:
         print("not applied in this mode: " + ", ".join(composition.not_applied))
     trust = composition.values.get("trust")
@@ -424,7 +449,7 @@ def _place(preset) -> str:
 
 
 def _presets_show(args: argparse.Namespace, found) -> int:
-    from . import catalog, presets
+    from . import agent_names, catalog, presets
 
     kind, _, name = args.name.partition(".")
     if kind in presets.KINDS and name:
@@ -433,8 +458,19 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         shown = [p for p in found.all() if p.name == args.name]
     if not shown:
         raise NoPreset(args.name)
+    sequences = {p.where: agent_names.for_preset(
+                     p, scope=agent_names.launch_scope(p, found.defaults))
+                 for p in shown if p.kind == "project"}
     if args.json:
-        print(_dump([_preset_json(p) for p in shown]))
+        out = []
+        for preset in shown:
+            item = _preset_json(preset)
+            seq = sequences.get(preset.where)
+            if seq is not None:
+                item["names"] = [entry.as_json() for entry in seq.entries]
+                item["names_checked"] = seq.checked
+            out.append(item)
+        print(_dump(out))
         return codes.OK
     for i, preset in enumerate(shown):
         if i:
@@ -442,6 +478,11 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         print(f"[{preset.where}]")
         for key, value in preset.values.items():
             print(f"{key} = {catalog.toml_literal(value)}")
+        seq = sequences.get(preset.where)
+        if seq is not None:
+            listed = ", ".join(f"{e.name} ({e.state})" for e in seq.entries)
+            note = "" if seq.checked else " (unchecked)"
+            print(f"names: {listed}{note}")
     return codes.OK
 
 
@@ -535,15 +576,19 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
               f"{', '.join(catalog.HARNESSES)}", file=sys.stderr)
         return codes.USAGE
     harnesses = catalog.HARNESSES if args.harness is None else (args.harness,)
-    groups = {catalog.LAUNCHER: catalog.launcher()}
-    groups.update((harness, catalog.load(harness)) for harness in harnesses)
-    described = {name: [catalog.describe(row) for row in rows]
-                 for name, rows in groups.items()}
+    described = {catalog.LAUNCHER: [catalog.describe(row, harness=args.harness)
+                                     for row in catalog.launcher()]}
+    described.update((harness, [catalog.describe(row) for row in catalog.load(harness)])
+                     for harness in harnesses)
     if args.json:
         print(json.dumps(described, indent=2))
         return codes.OK
     for name, rows in described.items():
         print(name)
+        if args.harness is None and catalog.plain(name):
+            print(f"  {name} launches leave out the launcher rows "
+                  f"{', '.join(_left_out(catalog, name))}; moxi launcher catalog {name} "
+                  "says why")
         for row in rows:
             if row["owned"]:
                 where = "set by the launcher"
@@ -556,6 +601,14 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
             modes = f" [{', '.join(row['modes'])}]" if row["modes"] else ""
             print(f"  {row['name']:<26} {where:<24} {row['doc']}{modes}")
     return codes.OK
+
+
+def _left_out(catalog, harness: str) -> list[str]:
+    """The launcher rows a launch of the plain `harness` doesn't take, where the launcher
+    group alone would list them as offered."""
+    return [row.name for row in catalog.launcher()
+            if catalog.describe(row)["offered"]
+            and not catalog.describe(row, harness=harness)["offered"]]
 
 
 # -- handoffs -----------------------------------------------------------------------------

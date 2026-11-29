@@ -143,6 +143,15 @@ modes = { interactive = { flag = "-c", value = "projects={{cwd_toml}={trust_leve
 harness = "codex"
 checked = "0.153.0"
 
+[catalog.modes.interactive]
+words = "codex"
+
+[catalog.modes.exec]
+words = "codex exec"
+
+[catalog.modes.host]
+words = "turns' Codex host"
+
 [catalog.help.codex]
 command = ["codex", "--help"]
 modes = ["interactive"]
