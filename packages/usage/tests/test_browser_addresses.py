@@ -18,7 +18,8 @@ import sys
 import pytest
 from playwright.sync_api import expect
 
-from test_browser_frame import MODEL, build_index, lines_of, open_page, run, seed_readings, tab
+from tab_shells import SONNET, build_index, run, seed_readings
+from test_browser_frame import READINGS, lines_of, open_page, tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -68,9 +69,9 @@ BETA = re.compile(r"^beta · started ")
 @pytest.fixture(scope="module")
 def seeded(ui_shells, ui_shell_options):
     shell = ui_shells(**ui_shell_options)
-    run(shell, sys.executable, "-c", SEED, json.dumps(SESSIONS), MODEL)
+    run(shell, sys.executable, "-c", SEED, json.dumps(SESSIONS), SONNET)
     build_index(shell)
-    seed_readings(shell)
+    seed_readings(shell, READINGS)
     return shell
 
 

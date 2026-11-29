@@ -106,7 +106,7 @@ def test_a_place_row_opens_sessions_filtered_to_it(page):
         ["proj-a", "proj-a"])
 
 
-def test_without_projects_the_tab_is_folders_and_names_each_under_the_home(small, ui_contexts):
+def test_without_projects_the_tab_is_folders_and_names_each_under_the_home(small, ui_contexts):  # noqa: MX3 -- the Folders tab's own name
     page = ui_contexts(small).pages[0]
     panel = open_tab(page, "folders")
     expect(panel.get_by_role("tab", name="Folders")).to_have_attribute("aria-selected", "true")

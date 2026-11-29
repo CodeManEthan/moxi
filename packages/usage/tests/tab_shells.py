@@ -1,6 +1,8 @@
-"""Shells for the browser tests of usage's tabs: a real shell that starts usage's real page
-server, its sessions written, its index built and its plan readings stored in the shell's
-own environment, so they sit under the shell's home where its page servers read them.
+"""Shells for usage's browser tests: a real shell that starts usage's real page server, its
+sessions written, its index built and its plan readings stored in the shell's own
+environment, so they sit under the shell's home where its page servers read them. `run`
+runs a command there; `seed_plain`, `build_index` and `seed_readings` are the three steps,
+which a test file with sessions or readings of its own takes one at a time.
 
 `seed_shell` writes the sessions it is given, each a Claude Code session in a folder under
 the shell's home, the folders it is told are projects added as projects first; it builds
@@ -118,11 +120,49 @@ finally:
 """
 
 
+#: Writes plain Claude transcripts under the harness root of the environment it runs in:
+#: each entry of the JSON list in argv[1] (`session`, `project`, `hours_ago`) is one session
+#: of three requests of the model in argv[2], in `/work/<project>`.
+PLAIN_SEED = """
+import json, sys, time
+from pathlib import Path
+from moxi_sessions import api as sessions
+T = sessions.testing
+now = time.time()
+for spec in json.loads(sys.argv[1]):
+    t = T.ClaudeTranscript(Path(sessions.root("claude")), session_id=spec["session"],
+                           project="-work-" + spec["project"],
+                           cwd="/work/" + spec["project"],
+                           start=now - spec["hours_ago"] * 3600)
+    for m in range(3):
+        t.user("Fix the failing test.")
+        t.assistant("Done.", usage=T.usage(input_tokens=200, output=1000 + m * 500),
+                    request_id=f"req_{spec['session'][-2:]}{m}", model=sys.argv[2])
+    t.write()
+"""
+
+
 def run(shell, *argv: str) -> str:
+    """Runs `argv` in `shell`'s environment; its output, or an AssertionError with both
+    streams when it fails."""
     done = subprocess.run(list(argv), env=shell.env, capture_output=True, text=True, timeout=120)
     if done.returncode != 0:
         raise AssertionError(f"{argv} failed ({done.returncode}):\n{done.stdout}{done.stderr}")
     return done.stdout
+
+
+def seed_plain(shell, *sessions: dict, model: str = SONNET) -> None:
+    """Writes `sessions` as `PLAIN_SEED` does, each of `model`."""
+    run(shell, sys.executable, "-c", PLAIN_SEED, json.dumps(list(sessions)), model)
+
+
+def build_index(shell) -> None:
+    run(shell, sys.executable, "-m", "moxi", "usage", "index")
+
+
+def seed_readings(shell, script: str) -> None:
+    """Runs `script`, one that stores plan readings, such as `READINGS`."""
+    run(shell, sys.executable, "-c", script)
 
 
 def seed_shell(ui_shells, sessions: list[dict], *, projects: tuple[str, ...] = PROJECTS,
@@ -130,16 +170,16 @@ def seed_shell(ui_shells, sessions: list[dict], *, projects: tuple[str, ...] = P
     """A shell of its own with `sessions` written and indexed, `projects` added first
     (none on a shell that leaves projects out) and, with `readings`, `READINGS` stored."""
     shell = ui_shells(**options)
-    work = Path(shell.env["HOME"]) / "work"
-    for folder in {spec["folder"] for spec in sessions} | set(projects):
-        (work / folder).mkdir(parents=True, exist_ok=True)
+    work_dir = Path(shell.env["HOME"]) / "work"
+    for name in {spec["folder"] for spec in sessions} | set(projects):
+        (work_dir / name).mkdir(parents=True, exist_ok=True)
     for key in projects:
-        done = shell.moxi("projects", "add", key, "--root", str(work / key))
+        done = shell.moxi("projects", "add", key, "--root", str(work_dir / key))
         assert done.returncode == 0, done.stdout + done.stderr
-    run(shell, sys.executable, "-c", SEED, json.dumps(sessions), str(work))
-    run(shell, sys.executable, "-m", "moxi", "usage", "index")
+    run(shell, sys.executable, "-c", SEED, json.dumps(sessions), str(work_dir))
+    build_index(shell)
     if readings:
-        run(shell, sys.executable, "-c", READINGS)
+        seed_readings(shell, READINGS)
     return shell
 
 

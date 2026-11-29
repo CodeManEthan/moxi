@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import sys
 
 import pytest
 from playwright.sync_api import expect
+
+from tab_shells import build_index, run
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -60,20 +61,9 @@ for n, spec in enumerate(json.loads(sys.argv[1])):
     t.write()
 """
 
-def run(shell, *argv: str) -> str:
-    done = subprocess.run(list(argv), env=shell.env, capture_output=True, text=True,
-                          timeout=120)
-    if done.returncode != 0:
-        raise AssertionError(f"{argv} failed ({done.returncode}):\n{done.stdout}{done.stderr}")
-    return done.stdout
-
 
 def seed(shell, *sessions: dict) -> None:
     run(shell, sys.executable, "-c", SEED, json.dumps(list(sessions)), MODEL)
-
-
-def build_index(shell) -> None:
-    run(shell, sys.executable, "-m", "moxi", "usage", "index")
 
 
 @pytest.fixture(scope="module")

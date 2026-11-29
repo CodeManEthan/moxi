@@ -23,8 +23,8 @@ import pytest
 from moxi import modules
 from playwright.sync_api import expect
 
-from test_browser_frame import (FIRST, SESSIONS, build_index, open_page, run, seed,
-                                seed_readings, tab)
+from tab_shells import build_index, seed_plain, seed_readings
+from test_browser_frame import FIRST, SESSIONS, open_page, tab
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -72,7 +72,7 @@ def put_clock(shell, session: str) -> None:
 
 def install(ui_shells, leave_out: list[str], readings: str | None):
     shell = ui_shells(leave_out=leave_out)
-    seed(shell, *SESSIONS)
+    seed_plain(shell, *SESSIONS)
     build_index(shell)
     if readings is not None:
         seed_readings(shell, readings)

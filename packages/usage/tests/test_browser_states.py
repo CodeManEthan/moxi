@@ -20,9 +20,9 @@ import time
 import pytest
 from playwright.sync_api import expect
 
-from test_browser_frame import (DAY, FIRST, HOLD, LATER, SESSIONS, TIME, WHAT_USAGE_DOES, band_of,
-                                build_index, open_page, run, seed, seed_readings, status_of,
-                                tab)
+from tab_shells import build_index, run, seed_plain, seed_readings
+from test_browser_frame import (DAY, FIRST, HOLD, LATER, READINGS, SESSIONS, TIME,
+                                WHAT_USAGE_DOES, band_of, open_page, status_of, tab)
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -71,10 +71,10 @@ def expect_overview_alone(panel) -> None:
 def test_with_no_index_this_usage_reads_overview_gives_the_command(own_shell, older):
     shell, page = own_shell
     if older:
-        seed(shell, SESSIONS[0])
+        seed_plain(shell, SESSIONS[0])
         build_index(shell)
         run(shell, sys.executable, "-c", OLDER)
-    seed_readings(shell)
+    seed_readings(shell, READINGS)
     panel = open_page(page)
     block = panel.locator("[data-part=nothing]")
     expect(block).to_have_attribute("data-state", "none")
@@ -101,7 +101,7 @@ def test_an_index_with_no_request_says_what_usage_reads_and_reads_sessions_now(o
         rf"It found no sessions when it last looked, {DAY}at {TIME}\.$"))
     expect(block.locator("code")).to_have_count(0)
     expect_overview_alone(panel)
-    seed(shell, SESSIONS[0])
+    seed_plain(shell, SESSIONS[0])
     block.get_by_role("button", name="Read sessions now").click()
     expect(block).to_have_count(0)
     expect(panel.get_by_role("tab")).to_have_count(5)
@@ -111,10 +111,10 @@ def test_an_index_with_no_request_says_what_usage_reads_and_reads_sessions_now(o
 
 def test_a_harness_the_pass_could_not_read_is_said_in_the_band_with_read_again(own_shell):
     shell, page = own_shell
-    seed(shell, *SESSIONS)
+    seed_plain(shell, *SESSIONS)
     run(shell, sys.executable, "-c", NOT_A_DIR)
     build_index(shell)
-    seed_readings(shell)
+    seed_readings(shell, READINGS)
     panel = open_page(page)
     band = band_of(panel)
     expect(band).to_have_attribute("data-kind", "index")
@@ -137,9 +137,9 @@ def test_a_harness_the_pass_could_not_read_is_said_in_the_band_with_read_again(o
 
 def test_while_a_pass_runs_the_status_line_says_so_in_the_acts_place(own_shell):
     shell, page = own_shell
-    seed(shell, SESSIONS[0])
+    seed_plain(shell, SESSIONS[0])
     build_index(shell)
-    seed(shell, {"session": LATER, "project": "proj-b", "hours_ago": 1})
+    seed_plain(shell, {"session": LATER, "project": "proj-b", "hours_ago": 1})
     panel = open_page(page)
     status = status_of(panel)
     expect(status).to_have_attribute("data-state", "up")
@@ -162,9 +162,9 @@ def test_while_a_pass_runs_the_status_line_says_so_in_the_acts_place(own_shell):
 
 def test_a_stale_index_is_read_as_it_stands_while_a_pass_holds_its_lock(own_shell):
     shell, page = own_shell
-    seed(shell, SESSIONS[0])
+    seed_plain(shell, SESSIONS[0])
     build_index(shell)
-    seed(shell, {"session": LATER, "project": "proj-b", "hours_ago": 1})
+    seed_plain(shell, {"session": LATER, "project": "proj-b", "hours_ago": 1})
     holder = subprocess.Popen([sys.executable, "-c", HOLD], env=shell.env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:

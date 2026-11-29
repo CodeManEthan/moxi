@@ -17,12 +17,12 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 
 import pytest
 from playwright.sync_api import expect
 
+from tab_shells import build_index, run
 from test_browser_installs import put_clock
 
 pytest.importorskip("moxi_launcher.api", reason="launcher is not installed")
@@ -88,19 +88,11 @@ conn.close()
 
 
 
-def run(shell, *argv: str) -> str:
-    done = subprocess.run(list(argv), env=shell.env, capture_output=True, text=True,
-                          timeout=120)
-    if done.returncode != 0:
-        raise AssertionError(f"{argv} failed ({done.returncode}):\n{done.stdout}{done.stderr}")
-    return done.stdout
-
-
 @pytest.fixture(scope="module")
 def shell(ui_shells, ui_shell_options):
     shell = ui_shells(**ui_shell_options)
     run(shell, sys.executable, "-c", SEED, json.dumps(SESSIONS), MODEL)
-    run(shell, sys.executable, "-m", "moxi", "usage", "index")
+    build_index(shell)
     run(shell, sys.executable, "-c", LAUNCH, json.dumps(LAUNCHES), str(os.getpid()))
     put_clock(shell, BY_HAND)
     return shell

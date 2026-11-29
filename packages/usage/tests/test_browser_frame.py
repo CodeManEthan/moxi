@@ -13,20 +13,19 @@ pass running) are in `test_browser_states.py`, which starts shells of its own.
 
 from __future__ import annotations
 
-import json
 import re
-import subprocess
 import sys
 
 import pytest
 from playwright.sync_api import expect
+
+from tab_shells import build_index, seed_plain, seed_readings
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
                                  reason="usage's page is checked in a browser on Linux; the "
                                         "Windows and macOS runs are owed")]
 
-MODEL = "claude-sonnet-4-5"
 FIRST = "0190b000-0000-7000-8000-0000000000f1"
 SECOND = "0190b000-0000-7000-8000-0000000000f2"
 LATER = "0190b000-0000-7000-8000-0000000000f3"
@@ -35,26 +34,6 @@ SESSIONS = [
     {"session": FIRST, "project": "proj-a", "hours_ago": 30},
     {"session": SECOND, "project": "proj-b", "hours_ago": 54},
 ]
-
-#: Writes Claude transcripts under the harness root of the environment it runs in: each
-#: entry of the JSON list in argv[1] is one session of three requests.
-SEED = """
-import json, sys, time
-from pathlib import Path
-from moxi_sessions import api as sessions
-T = sessions.testing
-now = time.time()
-for spec in json.loads(sys.argv[1]):
-    t = T.ClaudeTranscript(Path(sessions.root("claude")), session_id=spec["session"],
-                           project="-work-" + spec["project"],
-                           cwd="/work/" + spec["project"],
-                           start=now - spec["hours_ago"] * 3600)
-    for m in range(3):
-        t.user("Fix the failing test.")
-        t.assistant("Done.", usage=T.usage(input_tokens=200, output=1000 + m * 500),
-                    request_id=f"req_{spec['session'][-2:]}{m}", model=sys.argv[2])
-    t.write()
-"""
 
 #: Stores plan readings where the environment it runs in keeps them. Codex's 5-hour
 #: window resets in two hours and its three readings rise a percent a minute to 79%, so
@@ -120,33 +99,13 @@ WHAT_USAGE_DOES = ("Usage adds up what your sessions cost from the transcripts o
                    "machine, and shows your plan limits once a session has reported them.")
 
 
-def run(shell, *argv: str) -> str:
-    done = subprocess.run(list(argv), env=shell.env, capture_output=True, text=True,
-                          timeout=120)
-    if done.returncode != 0:
-        raise AssertionError(f"{argv} failed ({done.returncode}):\n{done.stdout}{done.stderr}")
-    return done.stdout
-
-
-def seed(shell, *sessions: dict) -> None:
-    run(shell, sys.executable, "-c", SEED, json.dumps(list(sessions)), MODEL)
-
-
-def seed_readings(shell, readings: str = READINGS) -> None:
-    run(shell, sys.executable, "-c", readings)
-
-
-def build_index(shell) -> None:
-    run(shell, sys.executable, "-m", "moxi", "usage", "index")
-
-
 @pytest.fixture(scope="module")
 def seeded(ui_shells, ui_shell_options):
     """A shell of the module's own: two sessions indexed, and the plan readings stored."""
     shell = ui_shells(**ui_shell_options)
-    seed(shell, *SESSIONS)
+    seed_plain(shell, *SESSIONS)
     build_index(shell)
-    seed_readings(shell)
+    seed_readings(shell, READINGS)
     return shell
 
 
@@ -202,7 +161,7 @@ OTHER_TABS = {"Windows": "windows", "Sessions": "sessions", "Projects": "project
 def claude_first(ui_shells, ui_shell_options):
     """A shell of the module's own over the same sessions, Claude's readings the newest."""
     shell = ui_shells(**ui_shell_options)
-    seed(shell, *SESSIONS)
+    seed_plain(shell, *SESSIONS)
     build_index(shell)
     seed_readings(shell, CLAUDE_FIRST)
     return shell
