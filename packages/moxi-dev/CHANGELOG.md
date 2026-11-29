@@ -9,6 +9,9 @@
   `moxi-dev rename` and the check's renames step read the rows in whatever order the
   merge leaves them, and a row that stands twice is read once, at its first line: a
   `use` row read twice could rename its line twice.
+- The test kit gains `pin_machine_time(monkeypatch, zone, clock, fell_back=...)`, which
+  has the core read a zone and clock as the machine's own for one test, so a module's
+  test pins them without reaching the core's private machine readers.
 - The renames step looks for a row's leftovers only where a use could reach what it
   renamed: its own package and the files that import its module, directly, by a dotted
   import or through a package `__init__` that re-exports from it. In reach, a keyword is

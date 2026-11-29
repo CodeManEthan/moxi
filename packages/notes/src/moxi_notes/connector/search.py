@@ -14,8 +14,8 @@ which keeps it fast, and stops `WALK_S` seconds after the call began, saying so 
 
 **Confirming.** In ranking order, each matching file whose path the chat redaction leaves
 as it is, is read again whole, put through the chat redaction, and kept only when every
-word still matches its path or its redacted text. A text secrets couldn't scan is
-skipped, and counted in the call log only. Confirming stops at `limit` hits, or
+word still matches its path or its redacted text. A path or text secrets couldn't scan is
+skipped and counted. Confirming stops at `limit` hits, or
 `CONFIRM_S` seconds after the call began (`cut`). Every hit is confirmed on the redacted
 text, and `files_read` counts what the walk read whatever the words, so neither a hit nor
 a count confirms a value the answer hides.
@@ -101,7 +101,11 @@ def search(root_dir: str, words: tuple[str, ...], limit: int, started: float) ->
         if monotonic() - started > CONFIRM_S:
             out.cut = True
             break
-        if pathrules.redaction_changes(rel):
+        redacted_path = pathrules.chat_redact(rel)
+        if redacted_path == pathrules.UNSCANNED:
+            out.unscanned += 1
+            continue
+        if redacted_path != rel:
             continue
         try:
             data = pathrules.read_judged(walked.path, walked.st, cap_bytes=SEARCH_CAP_BYTES)
