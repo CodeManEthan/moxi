@@ -233,6 +233,10 @@ test("what the rest buys: the window's rate with the range its climbs ran at, an
   const one = buysModel(perPercent({ climb_count: 1, climbs: [], low: rate(null, null), high: rate(null, null),
     buys: { typical: rate(30_000_000, 3000), low: rate(null, null), high: rate(null, null) } }), TODAY, UTC);
   assert.equal(one.rest, " 30.0M output, about $3,000 at API prices, at this window's rate, from one climb this window.");
+  // A figure holding unpriced tokens reads `at least` once, with no `about` before it.
+  const bound = buysModel(perPercent({ climb_count: 1, climbs: [], low: rate(null, null), high: rate(null, null),
+    buys: { typical: rate(27_400, 0.41, false), low: rate(null, null), high: rate(null, null) } }), TODAY, UTC);
+  assert.equal(bound.rest, " 27.4k output, at least $0.41 at API prices, at this window's rate, from one climb this window.");
   assert.equal(buysModel(perPercent({ climb_count: 0, climbs: [] }), TODAY, UTC), null, "no climb, no block");
   assert.equal(buysModel(perPercent({ buys: { typical: rate(null, null), low: rate(null, null), high: rate(null, null) } }),
                          TODAY, UTC), null, "no typical figure, no block");

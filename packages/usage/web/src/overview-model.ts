@@ -562,7 +562,9 @@ export function buysModel(answer: PerPercent | null, today: string | null, clock
     range = costs.length === 2 ? `; ${dollars(costs[0])} to ${dollars(costs[1])} at the rates its climbs ran at`
       : `; ${fmtTokens(Math.min(low.output, high.output))} to ${fmtTokens(Math.max(low.output, high.output))} output at the rates its climbs ran at`;
   } else if (answer.climb_count >= 2) return null;
-  const rest = ` ${fmtTokens(typical.output)} output${at === null ? "" : `, about ${at} at API prices`}, at this window's rate${range}.`;
+  // A figure holding unpriced tokens is already a bound, `at least $0.41`, so it takes no `about`.
+  const cost = at === null ? "" : `, ${typical.complete ? "about " : ""}${at} at API prices`;
+  const rest = ` ${fmtTokens(typical.output)} output${cost}, at this window's rate${range}.`;
   const working: string[] = [];
   const spent = answer.spent;
   if (spent !== null && answer.typical.output !== null) {
