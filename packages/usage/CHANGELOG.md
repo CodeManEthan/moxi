@@ -18,7 +18,7 @@
   `until` take a time with its offset as well as a date. The sessions module is asked for
   names in chunks of 200, so an answer of more than 200 rows is named too.
 - Interface 5 is interface 4 plus `readings`, `per_percent`, `periods` and
-  `session_resume`, each answering as its route does. usage offers interfaces 1 to 5.
+  `session_resume`, each answering as its route does.
 - `room()` says whether a harness has room under a limit rule, and `moxi usage room`
   prints that answer. It exits 0 when there is room, 1 when there is not, and 2 when the
   rule's shape is refused. A rule is marks (a window with a percent or a pace), wrap
