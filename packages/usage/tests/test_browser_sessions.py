@@ -4,12 +4,13 @@ counts and the sentence under them; the range menu, which stays open with its fo
 the project list arrives or the day turns over; the harness switch, the project and
 model selects and `Find a session`, each narrowing the list and named in the sentence; the
 table, dearest first, sorted by a column, a row opening its session's tab and two checked
-rows opening Compare; `Load more` past the first hundred rows; and the line that says the
-sessions' total is not whole.
+rows opening Compare; the list read 500 rows at a time, the next page as the rows drawn
+near the end, only the rows in view drawn; the row cursor on the arrow keys and `j` and
+`k`, Enter opening its row; and the line that says the sessions' total is not whole.
 
 The shell holds `tab_shells`' sessions and readings, and a hundred cheap sessions more in a
-folder of no project, all between five and twenty-five days old, so the last 30 days hold
-more than one read of the list. No test changes what it holds, so the tests hold under
+folder of no project, all between eight and twenty-eight days old, so the last 30 days hold
+more rows than the box draws. A test that needs a second page cuts the first read short. No test changes what it holds, so the tests hold under
 pytest-xdist in any order.
 """
 
@@ -80,7 +81,40 @@ def sessions(page):
 
 
 def rows_of(tab):
-    return tab.locator("table[data-table=sessions-tab] tbody tr")
+    """The session rows drawn, without the rows that keep the space of those not drawn."""
+    return tab.locator("table[data-table=sessions-tab] tbody tr[data-row]")
+
+
+def box_of(tab):
+    return tab.locator("[data-part=rows]")
+
+
+def table_of(tab):
+    return tab.locator("table[data-table=sessions-tab]")
+
+
+#: Twenty frames of the page, long enough for a read asked on every draw to go out many times.
+FRAMES = """new Promise((done) => {
+  let n = 0;
+  const step = () => (++n < 20 ? requestAnimationFrame(step) : done());
+  requestAnimationFrame(step);
+})"""
+
+
+def scroll_to_end(tab) -> None:
+    box_of(tab).evaluate("(box) => { box.scrollTop = box.scrollHeight; }")
+
+
+def first_page_of(rows: int):
+    """A route that cuts the list's first read (500 rows, no skip) to `rows`, so the
+    server's own answer says how many more wait; every other read goes through."""
+    def answer(route):
+        url = route.request.url
+        if "top=500" in url and "skip=" not in url:
+            route.fulfill(response=route.fetch(url=url.replace("top=500", f"top={rows}")))
+        else:
+            route.continue_()
+    return answer
 
 
 def names_of(tab) -> list[str]:
@@ -119,7 +153,7 @@ def test_running_now_says_none_run(page):
     expect(tab.locator("[data-part=none]")).to_have_text("No session here.")
 
 
-def test_last_30_days_reads_a_hundred_rows_and_load_more_reads_the_rest(page):
+def test_last_30_days_reads_500_rows_at_once_and_draws_only_those_in_view(page):
     # The shell's style policy holds on the page, and nothing the page writes breaks it:
     # a refused style would be a console error.
     errors: list[str] = []
@@ -128,25 +162,82 @@ def test_last_30_days_reads_a_hundred_rows_and_load_more_reads_the_rest(page):
     response = page.goto("/m/usage/sessions")
     assert "style-src 'self'" in response.headers["content-security-policy"]
     _panel, tab = sessions(page)
-    chip(tab, "Last 30 days").click()
+    with page.expect_request(lambda request: "/m/usage/api/sessions?" in request.url
+                             and "top=500" in request.url and "since=" in request.url) as sent:
+        chip(tab, "Last 30 days").click()
+    assert "skip=" not in sent.value.url, sent.value.url
     expect(tab.locator("[data-part=sentence]")).to_have_text(
         f"{IN_30_DAYS} sessions in the last 30 days, dearest first.")
-    expect(rows_of(tab)).to_have_count(100)
-    more = tab.get_by_role("button", name="Load more")
-    more.click()
-    expect(rows_of(tab)).to_have_count(IN_30_DAYS)
-    expect(more).to_have_count(0)
+    # Every row is read in one page, and no `Load more` is left; only those in view are drawn.
+    expect(table_of(tab)).to_have_attribute("aria-rowcount", str(IN_30_DAYS + 1))
+    expect(tab.get_by_role("button", name="Load more")).to_have_count(0)
+    drawn = rows_of(tab).count()
+    assert 10 <= drawn < IN_30_DAYS, drawn
+    # The box keeps the height of every row, so its bottom is the last of them.
+    scroll_to_end(tab)
+    last = table_of(tab).locator(f"tbody tr[data-index='{IN_30_DAYS - 1}']")
+    expect(last).to_be_visible()
+    expect(last).to_have_attribute("aria-rowindex", str(IN_30_DAYS + 1))
+    shown = box_of(tab).bounding_box()
+    row = last.bounding_box()
+    assert shown["y"] <= row["y"] and row["y"] + row["height"] <= shown["y"] + shown["height"] + 0.5, (shown, row)
     # The session of 45 days ago is not among them.
     assert session_id(7) not in "".join(
         tab.locator("tbody td[data-col=session] a").evaluate_all("nodes => nodes.map((node) => node.href)"))
-    # The last row, past the first read, opens its session's tab.
-    last = rows_of(tab).last
-    last.scroll_into_view_if_needed()
+    # The last row opens its session's tab.
     key = last.get_attribute("data-row")
     last.locator("td[data-col=requests]").click()
     expect(page).to_have_url(re.compile(r"/m/usage/sessions/claude/[0-9a-f-]+$"))
     assert page.evaluate("location.pathname").endswith(key.split("/")[-1]), key
     assert errors == []
+
+
+def test_the_next_page_is_read_as_the_rows_drawn_near_the_end(page):
+    page.route("**/m/usage/api/sessions?*", first_page_of(60))
+    _panel, tab = sessions(page)
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url) if "skip=" in request.url else None)
+    chip(tab, "Last 30 days").click()
+    expect(table_of(tab)).to_have_attribute("aria-rowcount", "61")
+    expect(tab.get_by_role("button", name="Load more")).to_be_visible()
+    # At the top of the box the end is far: nothing more is read.
+    page.evaluate(FRAMES)
+    assert asked == [], asked
+    with page.expect_request(lambda request: "skip=60" in request.url and "top=500" in request.url):
+        scroll_to_end(tab)
+    expect(table_of(tab)).to_have_attribute("aria-rowcount", str(IN_30_DAYS + 1))
+    expect(tab.get_by_role("button", name="Load more")).to_have_count(0)
+    scroll_to_end(tab)
+    expect(table_of(tab).locator(f"tbody tr[data-index='{IN_30_DAYS - 1}']")).to_be_visible()
+
+
+def test_a_next_page_that_failed_is_read_again_only_on_a_scroll_or_load_more(page):
+    failed: list[str] = []
+    first = first_page_of(60)
+
+    def answer(route):
+        if "skip=" in route.request.url:
+            failed.append(route.request.url)
+            route.fulfill(status=500, json={"error": "down"})
+        else:
+            first(route)
+
+    page.route("**/m/usage/api/sessions?*", answer)
+    _panel, tab = sessions(page)
+    chip(tab, "Last 30 days").click()
+    expect(table_of(tab)).to_have_attribute("aria-rowcount", "61")
+    with page.expect_response(lambda response: "skip=60" in response.url):
+        scroll_to_end(tab)
+    # The draws after the failure ask nothing again, and the rows read stay.
+    page.evaluate(FRAMES)
+    assert len(failed) == 1, failed
+    expect(table_of(tab)).to_have_attribute("aria-rowcount", "61")
+    # A press reads the page again.
+    page.unroute("**/m/usage/api/sessions?*")
+    page.route("**/m/usage/api/sessions?*", first_page_of(60))
+    with page.expect_request(lambda request: "skip=60" in request.url):
+        tab.get_by_role("button", name="Load more").click()
+    expect(table_of(tab)).to_have_attribute("aria-rowcount", str(IN_30_DAYS + 1))
 
 
 def test_a_range_from_the_menu_sets_the_list_and_lets_go_of_the_chip(page):
@@ -305,6 +396,56 @@ def test_a_row_opens_its_session_as_a_tab(page):
     expect(page).to_have_url(re.compile(rf"/m/usage/sessions/claude/{DEAREST}$"))
     expect(panel.get_by_role("tab", name="fix the tests")).to_have_attribute("aria-selected", "true")
     expect(view_of(panel).locator("[data-part=session-name]")).to_have_text("fix the tests")
+
+
+def test_the_arrow_keys_and_j_and_k_move_the_row_cursor_and_enter_opens_its_row(page):
+    panel, tab = sessions(page)
+    rows = rows_of(tab)
+    expect(rows).to_have_count(5)
+    # One row at a time takes the focus: the cursor starts on the first.
+    expect(tab.locator("tbody tr[tabindex='0']")).to_have_count(1)
+    expect(rows.first).to_have_class("on")
+    rows.first.focus()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowUp")
+    page.keyboard.press("ArrowDown")
+    third = rows.nth(2)
+    expect(third).to_be_focused()
+    expect(third).to_have_attribute("tabindex", "0")
+    expect(third).to_have_class("on")
+    page.keyboard.press("k")
+    expect(rows.nth(1)).to_be_focused()
+    page.keyboard.press("j")
+    expect(third).to_be_focused()
+    # The arrows stop at the last row.
+    for _ in range(6):
+        page.keyboard.press("ArrowDown")
+    expect(rows.last).to_be_focused()
+    page.keyboard.press("ArrowUp")
+    page.keyboard.press("ArrowUp")
+    expect(third).to_be_focused()
+    name = third.locator("td[data-col=session] a").inner_text()
+    page.keyboard.press("Enter")
+    expect(page).to_have_url(re.compile(r"/m/usage/sessions/(claude|codex)/[0-9a-f-]+$"))
+    expect(view_of(panel).locator("[data-part=session-name]")).to_have_text(name)
+
+
+def test_the_cursor_moves_past_the_rows_drawn_and_keeps_its_row_in_view(page):
+    _panel, tab = sessions(page)
+    chip(tab, "Last 30 days").click()
+    expect(table_of(tab)).to_have_attribute("aria-rowcount", str(IN_30_DAYS + 1))
+    rows_of(tab).first.focus()
+    for _ in range(60):
+        page.keyboard.press("ArrowDown")
+    row = table_of(tab).locator("tbody tr[data-index='60']")
+    expect(row).to_be_focused()
+    expect(row).to_have_class("on")
+    shown = box_of(tab).bounding_box()
+    drawn = row.bounding_box()
+    assert shown["y"] <= drawn["y"] and drawn["y"] + drawn["height"] <= shown["y"] + shown["height"] + 0.5, (shown, drawn)
+    # The first rows are no longer drawn: their space is kept above.
+    expect(table_of(tab).locator("tbody tr[data-index='0']")).to_have_count(0)
 
 
 def test_two_checked_rows_open_compare(page):

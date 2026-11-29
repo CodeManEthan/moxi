@@ -616,10 +616,11 @@ Folder, Started, Active, Requests, Output, Context (a bar, with how full it is o
 and Cost (a bar); Running now leaves out Active and Output. Where the cache module is
 installed, two more: Cache (`warm for 56 m more`, `cold 9 h`) and To resume, what a cold
 resume would pay to write the context to the cache again (`$3.25`, `warm, no cost` while
-it is warm). A header sorts by it, highest first, and again the other way. The first 100
-rows are read, and `Load more` reads the next. A row opens its session as a tab; check two
-rows and `Compare` opens them side by side. `j` and `k` move a row cursor, `x` checks its
-row and Enter opens it.
+it is warm). A header sorts by it, highest first, and again the other way. The rows sit in
+a box of their own that draws only those in view. They are read 500 at a time: the next
+500 are read as you scroll near the end of those read, or on `Load more`. A row opens its
+session as a tab; check two rows and `Compare` opens them side by side. `j` and `k`, or the
+arrow keys on a row, move a row cursor, `x` checks its row and Enter opens it.
 
 **Projects** (Folders without the projects module): `Projects, each day for 30 days`, a
 small chart for each, all on one scale, this window shaded, with what they cost in 30 days
@@ -737,7 +738,8 @@ Its addresses, after `/m/usage/`:
 | `project/<key>` | Sessions over the last 30 days, filtered to that project |
 
 The keys: 1 to 5 the fixed tabs, `/` opens `+ Open…`, `w` closes the session's tab that is
-shown, and `j`, `k`, `x` and Enter on Sessions. None works while a field has the focus.
+shown, and `j`, `k`, `x` and Enter on Sessions (the arrow keys move the cursor too from a
+row). None works while a field has the focus.
 
 A move to another tab, or into a session's subagents, adds a history entry at its address,
 so Back returns to where you were, and Forward goes on again. Opening a window's working,

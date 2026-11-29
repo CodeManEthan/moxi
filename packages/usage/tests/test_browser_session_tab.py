@@ -153,11 +153,16 @@ def test_on_one_scale_gives_each_figure_side_by_side_the_larger_in_bold(page):
                                     "Subagents"])
     requests = scale.locator('tr[data-row="requests"] td')
     expect(requests).to_have_text(["10", "3"])
-    expect(requests.nth(0)).to_have_class("more")
-    expect(requests.nth(1)).not_to_have_class("more")
+    expect(requests.nth(0)).to_have_class("larger")
+    expect(requests.nth(1)).not_to_have_class("larger")
     expect(scale.locator('tr[data-row="subagents"] td')).to_have_text([re.compile(rf"^2, {MONEY}$"), "none"])
-    weight = requests.nth(0).evaluate("el => Number(getComputedStyle(el).fontWeight)")
-    assert weight >= 600
+    style = ("el => { const s = getComputedStyle(el); return {weight: Number(s.fontWeight), color: s.color, "
+             "display: s.display, align: s.textAlign, top: el.getBoundingClientRect().top}; }")
+    larger, other = requests.nth(0).evaluate(style), requests.nth(1).evaluate(style)
+    assert larger["weight"] >= 600 > other["weight"]
+    # Bold and nothing else: the same colour as the other side's figure, on the same row.
+    assert (larger["color"], larger["display"], larger["align"], larger["top"]) == (
+        other["color"], other["display"], other["align"], other["top"])
 
 
 def test_a_sides_name_opens_its_own_tab(page):

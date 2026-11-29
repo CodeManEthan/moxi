@@ -12,7 +12,13 @@
 //   table[data-table=sessions-tab] the rows: a check, the name, the project or folder, the
 //                                 start, how long it was active, requests, output, context
 //                                 and cost with bars, and with cache's records Cache and To
-//                                 resume
+//                                 resume; in a box of their own, only those in view drawn
+//   div[data-part=more]           `Load more` while sessions are left to read
+//
+// The list reads 500 rows at a time: the next page is read as the rows drawn near the end
+// of those read, or on `Load more`. A page that failed is read again only on a scroll that
+// moves the rows drawn, or on `Load more`. The cursor is one row: `j`, `k` and the arrow
+// keys move it, `x` checks its row and Enter opens it.
 //
 // Reads: `/api/sessions` for the list (since the window opened, or over the range), one
 // row each for the two chips' counts, launcher's running launches (which the page reads)
@@ -21,6 +27,9 @@
 // only its own pieces away.
 
 import { css, html, nothing } from "lit";
+import { Directive, directive, PartType } from "lit/directive.js";
+import type { ElementPart, PartInfo } from "lit/directive.js";
+import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 
 import { api, gateway, installed, readLater, subscribe, WaitClock } from "/m/ui/client.js";
@@ -36,14 +45,12 @@ import type { FilterLine, Menu, PageState } from "./filter-model.ts";
 import type { Launched } from "./launched-model.ts";
 import { listSum, SessionList } from "./sessions-model.ts";
 import {
-  checkWords, chipsModel, COMPARE, countPath, findOf, findRunning, heldScope, holdScope, listPath, modelSelect,
-  nextTabOrder, placePick, placeSelect, runningReads, runningRow, scopedRange, scopeOf, sentence, sortRows, stepCursor,
-  tabTable, toggleChecked,
+  checkWords, chipsModel, COMPARE, countPath, findOf, findRunning, heldScope, holdScope, listPath,
+  modelSelect, nextTabOrder, placePick, placeSelect, rowWindow, runningReads, runningRow, scopedRange, scopeOf, sentence,
+  sortRows, stepCursor, TAB_PAGE, TAB_ROW, tabTable, toggleChecked,
 } from "./sessions-tab-model.ts";
 import type { Checked, ChipKey, Scope, Select, TabOrder, TabRow, TabSort, TabTable } from "./sessions-tab-model.ts";
 
-/** How many rows the list reads first, and each `Load more`. */
-export const TAB_PAGE = 100;
 /** How long typing pauses before a find is sent, in ms. */
 export const FIND_MS = 200;
 /** How long a read is out before `Reading…` shows beside the faded list, in ms. */
@@ -77,6 +84,27 @@ export interface TabActs {
   menu(menu: Menu): unknown;
 }
 
+/** An element's height in px, written to the element's own style. The shell's style
+ * policy (style-src 'self') refuses a style attribute in markup, and Lit's styleMap writes
+ * one on its first draw; a write to the element's style is allowed. */
+class HeightPx extends Directive {
+  constructor(info: PartInfo) {
+    super(info);
+    if (info.type !== PartType.ELEMENT) throw new Error("heightPx goes on an element");
+  }
+
+  render(_px: number) {
+    return nothing;
+  }
+
+  override update(part: ElementPart, [px]: [number]) {
+    (part.element as HTMLElement).style.height = `${px}px`;
+    return nothing;
+  }
+}
+
+const heightPx = directive(HeightPx);
+
 const openedOf = (lead: Window | null | undefined): string | null | undefined =>
   (lead === undefined ? undefined : typeof lead?.opened === "string" ? lead.opened : null);
 
@@ -87,6 +115,17 @@ export class SessionsTab {
   #sent: string | null = null;
   checked: Checked[] = [];
   cursor = 0;
+
+  /** The rows' box, how far it is scrolled and how tall it shows, and the height of a
+   * drawn row as last measured, at the box's width then. */
+  #box: HTMLElement | null = null;
+  #top = 0;
+  #viewport: number = TAB_ROW.box;
+  #rowHeight: number = TAB_ROW.height;
+  #measuredAt = -1;
+  /** The cursor's row is to be scrolled into view and focused once drawn; how many draws
+   * that has waited. */
+  #reveal = 0;
 
   #update: () => void;
   #list: SessionList | null = null;
@@ -269,8 +308,15 @@ export class SessionsTab {
 
   #sort(sort: TabSort): void {
     this.by = nextTabOrder(this.by, sort);
-    this.cursor = 0;
+    this.#toTop();
     this.#update();
+  }
+
+  /** The cursor on the first row, and the box scrolled to it. */
+  #toTop(): void {
+    this.cursor = 0;
+    this.#top = 0;
+    if (this.#box !== null) this.#box.scrollTop = 0;
   }
 
   #check(one: Checked): void {
@@ -284,19 +330,18 @@ export class SessionsTab {
       holdState({ range: { kind: "30d" } });
     } else {
       holdScope(key as Scope, state.range);
-      this.cursor = 0;
+      this.#toTop();
     }
     this.#update();
   }
 
   /** The tab's keys: `j` and `k` move the cursor, `x` checks its row, Enter opens it.
-   * True for a key the tab took. */
+   * True for a key the tab took. The arrow keys move it too, from a row of the table. */
   key(event: KeyboardEvent, facts: TabFacts, acts: TabActs): boolean {
     const target = event.composedPath()[0] as HTMLElement | undefined;
     const rows = this.#table(facts, this.scope(facts)).rows;
     if (event.key === "j" || event.key === "k") {
-      this.cursor = stepCursor(this.cursor, event.key, rows.length);
-      this.#update();
+      this.#step(event.key, rows.length);
       return true;
     }
     const row = rows[Math.min(this.cursor, rows.length - 1)];
@@ -311,6 +356,67 @@ export class SessionsTab {
       return true;
     }
     return false;
+  }
+
+  /** Holds the rows' box as it is drawn. A new box (the table drawn again after none) starts
+   * at its own scroll, not the one held from the last. */
+  #held = (box?: Element): void => {
+    const now = (box as HTMLElement | undefined) ?? null;
+    if (now === this.#box) return;
+    this.#box = now;
+    if (now !== null && now.scrollTop !== this.#top) {
+      this.#top = now.scrollTop;
+      this.#update();
+    }
+  };
+
+  /** Moves the cursor a row for `key`, and brings its row into view with the focus. */
+  #step(key: string, count: number): void {
+    this.cursor = stepCursor(Math.min(this.cursor, Math.max(0, count - 1)), key, count);
+    this.#reveal = 1;
+    this.#update();
+  }
+
+  /** After a draw: the box's height and a drawn row's, measured again when the box's width
+   * changed; and the cursor's row, if it is to be revealed, scrolled into view and focused.
+   * A row not drawn yet is scrolled to first and revealed on the next draw. */
+  #afterDraw(count: number): void {
+    const box = this.#box;
+    if (box === null || !box.isConnected) return;
+    let again = false;
+    const viewport = box.clientHeight;
+    if (viewport > 0 && Math.abs(viewport - this.#viewport) > 0.5) {
+      this.#viewport = viewport;
+      again = true;
+    }
+    if (box.clientWidth !== this.#measuredAt) {
+      const drawn = [...box.querySelectorAll<HTMLElement>("tbody tr[data-index]")];
+      const tall = drawn.reduce((sum, row) => sum + row.offsetHeight, 0) / (drawn.length || 1);
+      if (drawn.length > 0 && tall > 0) {
+        this.#measuredAt = box.clientWidth;
+        if (Math.abs(tall - this.#rowHeight) > 0.5) {
+          this.#rowHeight = tall;
+          again = true;
+        }
+      }
+    }
+    if (this.#reveal > 0 && count > 0) {
+      const at = Math.min(this.cursor, count - 1);
+      const row = box.querySelector<HTMLElement>(`tbody tr[data-index="${at}"]`);
+      if (row !== null) {
+        this.#reveal = 0;
+        row.scrollIntoView({ block: "nearest" });
+        row.focus({ preventScroll: true });
+      } else if (this.#reveal < 4) {
+        this.#reveal += 1;
+        box.scrollTop = Math.max(0, at * this.#rowHeight - this.#viewport / 2);
+        this.#top = box.scrollTop;
+        again = true;
+      } else {
+        this.#reveal = 0;
+      }
+    }
+    if (again) this.#update();
   }
 
   // --- the view -----------------------------------------------------------------------------
@@ -362,7 +468,7 @@ export class SessionsTab {
       ${table.rows.length === 0
         ? (list?.loading ? html`<p class="none" data-part="reading">${READING_WORDS}</p>`
           : said === null ? nothing : html`<p class="none" data-part="none">${NO_SESSIONS}</p>`)
-        : this.#rows(table, acts, stale)}
+        : this.#rows(table, acts, stale, scope !== "running" && (list?.value?.more ?? 0) > 0)}
       ${scope !== "running" && (list?.value?.more ?? 0) > 0 ? html`<div class="more" data-part="more"><span></span><button
         type="button" class="act" data-act="show" @click=${() => { void this.#list?.show(); }}>${MORE_WORDS}</button></div>` : nothing}
     </div>`;
@@ -376,17 +482,41 @@ export class SessionsTab {
         ?selected=${select.several === null && choice.key === select.value}>${choice.label}</option>`)}</select>`;
   }
 
-  #rows(table: TabTable, acts: TabActs, stale: boolean) {
-    const cursor = Math.min(this.cursor, table.rows.length - 1);
+  /** The table in its box. Only the rows in view are drawn, with the space of those above
+   * and below kept; as the rows drawn near the end of those read and `more` are left, the
+   * next page is read. */
+  #rows(table: TabTable, acts: TabActs, stale: boolean, more: boolean) {
+    const count = table.rows.length;
+    const cursor = Math.min(this.cursor, count - 1);
     const plain = (event: MouseEvent): boolean => event.button === 0 && !event.metaKey && !event.ctrlKey
       && !event.shiftKey && !event.altKey;
-    return html`<div class=${stale ? "scroll tabrows stale" : "scroll tabrows"}><table class="tbl" data-part="table"
-      data-table="sessions-tab">
+    const win = rowWindow(count, this.#top, this.#viewport, this.#rowHeight);
+    if (win.near && more) queueMicrotask(() => { void this.#list?.showNear(); });
+    queueMicrotask(() => this.#afterDraw(count));
+    const scrolled = (event: Event): void => {
+      const box = event.currentTarget as HTMLElement;
+      this.#top = box.scrollTop;
+      if (box.clientHeight > 0) this.#viewport = box.clientHeight;
+      const moved = rowWindow(count, this.#top, this.#viewport, this.#rowHeight);
+      if (moved.start === win.start && moved.end === win.end) return;
+      if (more && moved.near) void this.#list?.show();
+      this.#update();
+    };
+    const keyed = (event: KeyboardEvent): void => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      this.#step(event.key, count);
+    };
+    const pad = (px: number) => (px > 0 ? html`<tr class="pad" aria-hidden="true" ${heightPx(px)}></tr>` : nothing);
+    return html`<div class=${stale ? "scroll tabrows stale" : "scroll tabrows"} data-part="rows" ${ref(this.#held)}
+      @scroll=${scrolled}><table class="tbl" data-part="table" data-table="sessions-tab" aria-rowcount=${count + 1}>
       <thead><tr>${table.columns.map((column) => html`<th class=${column.num ? "n" : ""} data-col=${column.key}
         aria-sort=${column.aria ?? nothing}>${column.sort === null ? column.label : html`<button type="button"
           class="act sort" data-sort=${column.sort} @click=${() => this.#sort(column.sort as TabSort)}>${column.label}${
           column.arrow === null ? nothing : html`<span aria-hidden="true"> ${column.arrow}</span>`}</button>`}</th>`)}</tr></thead>
-      <tbody>${repeat(table.rows, (row) => row.key, (row, index) => {
+      <tbody @keydown=${keyed}>${pad(win.above)}${repeat(table.rows.slice(win.start, win.end), (row) => row.key, (row, at) => {
+        const index = win.start + at;
         const session = row.session;
         const go = (event: MouseEvent): void => {
           this.cursor = index;
@@ -394,10 +524,10 @@ export class SessionsTab {
           event.preventDefault();
           acts.open(session);
         };
-        return html`<tr data-row=${row.key} data-index=${index} tabindex=${index === cursor ? 0 : -1}
+        return html`<tr data-row=${row.key} data-index=${index} aria-rowindex=${index + 2} tabindex=${index === cursor ? 0 : -1}
           class=${index === cursor ? "on" : ""} data-opens=${session === null ? nothing : ""} @click=${go}>${
           table.columns.map((column) => html`<td class=${column.num ? "n" : ""} data-col=${column.key}>${this.#cell(column.key, row)}</td>`)}</tr>`;
-      })}</tbody>
+      })}${pad(win.below)}</tbody>
     </table></div>`;
   }
 
@@ -441,7 +571,7 @@ export const SESSIONS_TAB_STYLES = css`
   .stab .said p { margin: 0; }
   .stab .said .acts, .stab .dim { color: var(--moxi-text-dim); }
   .stab .act.compare { color: var(--moxi-accent); }
-  .stab .scroll.tabrows { max-height: 560px; overflow: auto; }
+  .stab .scroll.tabrows { max-height: ${TAB_ROW.box}px; overflow: auto; scroll-padding-top: 32px; }
   .stab .scroll.tabrows.stale { opacity: 0.6; }
   .stab .scroll.tabrows thead th { position: sticky; top: 0; z-index: 1; background: var(--moxi-bg); }
   .stab tbody tr { white-space: nowrap; }

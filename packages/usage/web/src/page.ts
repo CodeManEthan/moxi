@@ -537,7 +537,7 @@ const STYLES = css`
   .cmpt th:first-child, .cmpt td:first-child { padding-left: 0; text-align: left; }
   .cmpt thead th { border-top: 0; font-weight: 600; overflow-wrap: anywhere; }
   .cmpt tbody th { color: var(--moxi-text-dim); white-space: nowrap; }
-  .cmpt td.more { font-weight: 600; }
+  .cmpt td.larger { font-weight: 600; }
   .pick { display: block; padding: 12px 14px; font-size: 14px; line-height: 20px; }
   .pick h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
   .pick ul { margin: 0; padding: 0; list-style: none; }
@@ -2430,7 +2430,7 @@ export class UsagePage extends LitElement {
         <table class="cmpt">
           <thead><tr><th></th>${heads.map((head) => html`<th scope="col">${head.name}</th>`)}</tr></thead>
           <tbody>${rows.map((row) => html`<tr data-row=${row.key}><th scope="row">${row.label}</th>${row.cells.map((cell, i) =>
-            html`<td class=${row.larger === i ? "more" : ""}>${cell}</td>`)}</tr>`)}</tbody>
+            html`<td class=${row.larger === i ? "larger" : ""}>${cell}</td>`)}</tr>`)}</tbody>
         </table>
       </aside>
     </div>`;
