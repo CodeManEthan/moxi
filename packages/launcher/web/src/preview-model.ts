@@ -21,7 +21,7 @@
 import type { FieldDescriptor } from "/m/ui/client.js";
 
 import { choiceKey } from "./panel.ts";
-import type { Choice, Form } from "./panel.ts";
+import type { Choice, Form, Preview } from "./panel.ts";
 import type { Run } from "./prompt-model.ts";
 
 export const PREVIEW = "Preview";
@@ -43,6 +43,13 @@ export interface PreviewEntry {
  * preview. */
 export function previewEntry(_run: Run): PreviewEntry {
   return { lead: PREVIEW, words: PREVIEW_SAYS, able: true };
+}
+
+/** The comms name `preview` binds as it is shown, `name@scope` outside the global scope, or
+ * null when the launch binds none. */
+export function previewIdentity(preview: Preview): string | null {
+  if (preview.identity === null || preview.identity === "") return null;
+  return preview.scope !== null && preview.scope !== "" ? `${preview.identity}@${preview.scope}` : preview.identity;
 }
 
 // --- a brief the preset writes inline --------------------------------------------------------
