@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Error, expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -288,7 +288,14 @@ def test_a_pop_out_opens_the_window_form_and_goes_back_into_the_page(ui_contexts
     page.locator("moxi-fixture-page").get_by_role("button", name="Close").click()
     expect(page).to_have_url(re.compile(r"/m/fixture/kit$"))
     with popup.expect_event("close"):
-        popup.locator("#moxi-back-into").click()
+        try:
+            popup.locator("#moxi-back-into").click()
+        except Error as exc:
+            # The click closes its own window, at times before the click call returns, and
+            # the call then says the page is gone. Only that error passes: the close this
+            # block waits for is what shows the click landed.
+            if type(exc).__name__ != "TargetClosedError":
+                raise
     expect(page).to_have_url(re.compile(r"/m/fixture/kit/item/billing-export$"))
     expect(_frame(page)).to_have_attribute("open", "")
 
