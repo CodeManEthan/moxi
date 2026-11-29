@@ -21,7 +21,7 @@
 import type { FieldDescriptor } from "/m/ui/client.js";
 
 import { choiceKey } from "./panel.ts";
-import type { Choice, Form } from "./panel.ts";
+import type { Choice, Form, Preview } from "./panel.ts";
 import type { Run } from "./prompt-model.ts";
 
 export const PREVIEW = "Preview";
@@ -43,6 +43,11 @@ export interface PreviewEntry {
  * preview. */
 export function previewEntry(_run: Run): PreviewEntry {
   return { lead: PREVIEW, words: PREVIEW_SAYS, able: true };
+}
+
+/** The resolved comms identity `preview` names, or null when the launch binds none. */
+export function previewIdentity(preview: Preview): string | null {
+  return preview.identity !== null && preview.identity !== "" ? preview.identity : null;
 }
 
 // --- a brief the preset writes inline --------------------------------------------------------
