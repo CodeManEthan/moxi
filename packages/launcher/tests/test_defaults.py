@@ -174,7 +174,8 @@ def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
         "Claude and Codex launches both read it. Claude: Another directory the session's "
         "tools may reach; may be given more than once. Codex: Another directory the "
         "session may write to; may be given more than once.")
-    assert listed["model"]["line"].startswith(defaults.BOTH + " Claude: The model: ")
+    assert listed["model"]["line"].startswith(defaults.read_by(["claude", "codex"])
+                                              + " Claude: The model: ")
 
 
 def test_the_six_rows_with_no_group_sit_under_start(conditions):

@@ -9,8 +9,8 @@ and no `[defaults]` read), so it keeps the row's values and the stamps its reque
 (`STAMPS`, kept in its values), under a request id of its own, launched by `by` (the
 caller's identity when None, as a launch with no actor). A resume keeps the session
 id, so every round of a session continued this way names one transcript. It is refused,
-with nothing written, when no launch holds the id (`not-launched`), the launch was not
-headless (`not-headless`), or the session is still running or starting (`live`: the
+with nothing written, when no launch holds the id (`not-launched`), the launch is a
+plain harness's (`plain-harness`), the launch was not headless (`not-headless`), or the session is still running or starting (`live`: the
 store's check as the row is written).
 
 **Ending a headless launch** ends its process and every descendant, on every system. The
@@ -91,6 +91,7 @@ def continue_headless(session_id: str, text: str, *, request_id: str | None = No
         row = store.resolve(conn, session_id) if conn is not None else None
     if row is None:
         raise target.NotLaunched()
+    catalog.refuse_plain(row.harness, "continue")
     if row.target != "headless":
         raise NotHeadless("target", f"launch {row.request_id} ran in its {row.target}, and "
                                     "only a headless launch is continued headless",

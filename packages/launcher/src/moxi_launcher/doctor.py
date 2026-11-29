@@ -90,7 +90,9 @@ def catalog_row(diff: catalog.Diff) -> Row:
             said.append(f"{h.command} no longer lists {_flags(h.gone)}")
     if said:
         return Row(MODULE, name, "warn", "; ".join(said) + _version(diff),
-                   "nothing to do now: an unknown flag passes on after --")
+                   "nothing to do now: an unknown flag "
+                   + ("passes on after --" if catalog.passes_on(diff.harness)
+                      else "is refused"))
     helps = " and ".join(h.command for h in diff.helps)
     return Row(MODULE, name, "ok", f"the catalog matches {helps}{_version(diff)}")
 

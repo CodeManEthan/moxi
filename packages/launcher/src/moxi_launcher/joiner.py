@@ -221,12 +221,12 @@ def _epoch(iso: str) -> float:
 def cache_fact(harness: str, clock: Any, now: float,
                kept: float | None = None) -> dict[str, Any] | None:
     """The `cache` fact of a cache read made at `now` (epoch seconds), or None for a kind
-    but `warm` or `cold`. `until` is `now − age + lifetime` to the nearest second, or
+    but `warm` or `cold`, or a plain harness's session (`catalog.plain`). `until` is `now − age + lifetime` to the nearest second, or
     `kept` (the `until` last published, epoch seconds) when within `UNTIL_SAME_S` of it;
     None for a cold cache with no lifetime. `estimated`: a Claude lifetime from the
     setting, no request having named a tier, or a Codex lifetime measured, not
     documented."""
-    if clock is None or clock.kind not in CACHE_KINDS:
+    if clock is None or clock.kind not in CACHE_KINDS or catalog.plain(harness):
         return None
     until = None
     if clock.ttl_s is not None and clock.age_s is not None:
@@ -282,7 +282,10 @@ def transcripts_root(sessions: Any, row: store.LaunchRow,
                      env: Mapping[str, str]) -> Any | None:
     """The root a launch's transcripts are under, as cache reads it for the same row:
     for Claude, sessions' projects root over the row's recorded `CLAUDE_CONFIG_DIR` (None,
-    sessions' own root, when it recorded none); for Codex, its sessions directory."""
+    sessions' own root, when it recorded none); for Codex, its sessions directory; for a
+    plain harness (`catalog.plain`), None, whose transcripts the launcher doesn't read."""
+    if catalog.plain(row.harness):
+        return None
     if row.harness == "codex":
         return recycle.codex_sessions(row, env)
     return recycle.claude_projects(sessions, row)
@@ -452,9 +455,9 @@ def next_keep_alive(facts: Mapping[str, Any]) -> str | None:
 def work(each: Pass, launch: Launch) -> dict[str, Any]:
     """One launch's facts: every read of `READS`, in order, then `next_keep_alive_at` from
     what they read. Raises `Late` when a read asks for a call past the deadline. A launch
-    with no session id has no fact."""
+    with no session id, or a plain harness's (`catalog.plain`), has no fact."""
     facts: dict[str, Any] = {}
-    if launch.session_id is None:
+    if launch.session_id is None or catalog.plain(launch.row.harness):
         return facts
     for read in READS:
         try:

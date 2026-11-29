@@ -1047,8 +1047,9 @@ def _pane_pid(api: Any, slot: Any) -> int | None:
 def _ready(turns: Any, launch: Launch, row: store.LaunchRow | None,
            pid: int | None):
     """How the screens loop asks turns whether the session is ready, or None without
-    turns: by the minted session id for Claude, by the pane's pid for Codex's host."""
-    if turns is None:
+    turns: by the minted session id for Claude, by the pane's pid for Codex's host. None
+    for a plain harness (`catalog.plain`), which no turns host reads."""
+    if turns is None or catalog.plain(launch.composition.harness):
         return None
     if launch.composition.harness == "codex":
         if launch.composition.mode != "host" or not pid:
