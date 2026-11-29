@@ -2,6 +2,11 @@
 
 ## 0.1.12 (unreleased)
 
+- `moxi.names` holds the portable-name rule, the one a project's key and a machine's name
+  follow: letters, digits, `.`, `_` and `-` only, starting with a letter or a digit, not
+  ending with `.`, and not a Windows device name with or without an extension.
+  `portable_fault(word)` says which part a word breaks, or None; `DEVICE_NAMES` and
+  `PORTABLE_RULE` give the device names and the rule in words.
 - `moxi.files.toml_item` makes a value to set in `edit_toml`'s document, a table inside a
   list written inline, so a module writes an inline table without the core's vendored
   tomlkit. An array inside an inline table now stays on one line, as TOML requires.

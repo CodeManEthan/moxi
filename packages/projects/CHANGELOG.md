@@ -2,6 +2,9 @@
 
 ## 0.1.5 (unreleased)
 
+- A project's key is checked by the core's portable-name rule (`moxi.names.portable_fault`),
+  with the same refusals as before; `rules.DEVICE_NAMES` is the core's. projects needs
+  moxi 0.1.12, the first release that carries the rule.
 - `moxi projects add` asks the questions other modules offer about the new project.
   With a terminal on stdin and stdout and without `--json`, it asks each one, its
   suggestion the default. Without a terminal, or with `--json`, it asks nothing, turns
