@@ -607,7 +607,7 @@ def test_every_row_a_layer_sets_is_kept_as_filled_and_left_out_when_emptied(
     (work / "b").mkdir()
     value, beside = _sample(catalog.row(harness, name), work)
     rows = {name: value, **beside}
-    defaults = {} if {"cwd", "scratch"} & set(rows) else {"cwd": str(work)}
+    defaults = {} if set(presets.PLACE_ROWS) & set(rows) else {"cwd": str(work)}
     seat = {"harness": harness}
     (defaults if layer == "defaults" else seat).update(rows)
     write_presets("[defaults]\n" + "".join(f"{k} = {catalog.toml_literal(v)}\n" for k, v in defaults.items())
@@ -726,7 +726,7 @@ def test_the_presets_file_is_written_only_through_save_and_remove():
                "Layered", "ERROR", "DEFAULTS", "PRESET", "TWO_SPELLINGS", "mode_of",
                "off_posture_rows", "SHIPPED", "TYPED", "FILLED", "LEFT_OUT", "dir_place", "HOME",
                "projects_api", "INLINE_TEXT", "spelling", "UNSPELLED", "Unsaved",
-               "PresetChanged"}
+               "PresetChanged", "PLACE_ROWS"}
     writers = {"save", "remove"}
     for module in (page, pagehandlers):
         text = Path(module.__file__).read_text(encoding="utf-8")
