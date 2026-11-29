@@ -12,7 +12,7 @@ import pytest
 
 from moxi_launcher import (catalog, defaults, doctor, exits, first, fork, headless,
                            joiner, keepwarm, park, pagehandlers, recycle, relaunch, resume,
-                           store, target, targets, waits)
+                           state, store, target, targets, waits)
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 
@@ -113,6 +113,15 @@ def test_park_leaves_a_plain_slot_launch_alone_with_no_entry(conn):
 
 
 # -- the readers ----------------------------------------------------------------------------
+
+
+def test_show_reaches_a_plain_launch_by_its_request_id(conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    got = state.show("r1", conn=conn, slots_api=None, cache=None,
+                     turns=SimpleNamespace(find=lambda **kw: None))
+    assert got.exit_code == 0
+    assert got.lines[0].startswith("launch r1 (no session id): ")
 
 
 def test_waits_never_counts_a_plain_session_at_work():
