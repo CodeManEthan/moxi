@@ -103,6 +103,19 @@ def test_resolve_respects_typed_identity_preset_identity_and_leave_out(with_comm
     assert left.sources["identity"] == presets.LEFT_OUT
 
 
+def test_resolve_gives_a_preset_naming_no_project_its_own_names_in_a_projects_folder(
+        with_comms, work, monkeypatch):
+    kestrel = presets.projects_api().get("kestrel")
+    monkeypatch.setattr(presets, "projects_api", lambda what="this", avail=None: SimpleNamespace(
+        list_projects=lambda: [kestrel], get=lambda key: kestrel,
+        for_path=lambda path: kestrel))
+    write_presets(f'[project.folderish]\ncwd = "{work}"\nharness = "claude"\n')
+    resolved = presets.resolve(presets.Request(project_preset="folderish"))
+    assert resolved.project_key == "kestrel"
+    assert resolved.identity == "folderish-lead"
+    assert resolved.sources["identity"] == presets.FILLED
+
+
 def test_resolve_without_comms_fills_no_name(monkeypatch, work):
     monkeypatch.setattr(slots, "links", lambda name: False)
     write_presets(f'[project.kestrel]\ncwd = "{work}"\nharness = "claude"\n')

@@ -1,7 +1,7 @@
 """The comms name sequence of a project preset, and which names are free now.
 
-A project preset that sets no `identity` draws its comms names from the project it points
-to (when projects is installed and the preset names one, or its `cwd` lies in one):
+A project preset that sets no `identity` draws its comms names from the project it names
+(when projects is installed and its `project` row names one projects knows):
 
 - first name: an `agent` project's own key, else the project's `lead`, else
   `<project key>-lead`;
@@ -10,9 +10,9 @@ to (when projects is installed and the preset names one, or its `cwd` lies in on
   trailing `-lead` cut;
 - when the project lists no associated agents: `<stem>-helper`, then `<stem>-worker-1`,
   `<stem>-worker-2` and on;
-- when the preset names no project (a folder outside every project, a scratch launch, no
-  place, or projects not installed): `<stem>-lead`, `<stem>-helper`, `<stem>-worker-1` and
-  on, `<stem>` being the preset's own name with a trailing `-lead` cut.
+- when the preset names no project (a folder, even one inside a project, a scratch launch,
+  no place, or projects not installed): `<stem>-lead`, `<stem>-helper`, `<stem>-worker-1`
+  and on, `<stem>` being the preset's own name with a trailing `-lead` cut.
 
 The sequence never runs out. A project preset that sets `identity` has no sequence.
 Without comms installed there is no sequence: the session-name template names the session
@@ -32,7 +32,6 @@ to the launcher's own live launches and marks the answer `checked = False`.
 from __future__ import annotations
 
 import inspect
-import os
 import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -242,16 +241,16 @@ def _resolve_comms(comms: Any, avail: Callable[[str], bool]) -> Any | None:
 def _project_for_preset(preset: Any, avail: Callable[[str], bool],
                         projects_by_key: Mapping[str, Any] | None = None,
                         projects_api: Any = _UNSET) -> Any | None:
-    """The project a project preset points to, or None when it names none, projects is
-    absent, or the project can't be read."""
+    """The project a project preset names in its `project` row, or None when it names
+    none, projects is absent, or the project can't be read. A preset's `cwd` never gives
+    it a project's names, even inside a project's folder."""
     if not avail("projects"):
         return None
     values = getattr(preset, "values", {}) or {}
     key = values.get("project")
-    cwd = values.get("cwd")
-    if not key and not cwd:
+    if not key:
         return None
-    if key and projects_by_key is not None:
+    if projects_by_key is not None:
         return projects_by_key.get(str(key).casefold())
     if projects_api is _UNSET:
         from . import presets
@@ -263,13 +262,9 @@ def _project_for_preset(preset: Any, avail: Callable[[str], bool],
     if projects_api is None:
         return None
     try:
-        if key:
-            return projects_api.get(str(key))
-        if cwd:
-            return projects_api.for_path(os.path.expanduser(str(cwd)))
+        return projects_api.get(str(key))
     except Exception:  # noqa: BLE001  (unknown or unreadable project: fall back to stem)
         return None
-    return None
 
 
 def _comms_state(name: str, scope: str | None, comms: Any, *,

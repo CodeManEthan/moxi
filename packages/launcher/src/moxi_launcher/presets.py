@@ -1907,7 +1907,10 @@ def _settle_identity_and_mode(
     if (identity is None and preset is not None and agent_names.has_sequence(preset)
             and sources.get("identity") != LEFT_OUT and available("comms")):
         scope = str(values.get("scope") or "") or None
-        candidate, _ = agent_names.next_name(preset, project=project, env=env,
+        # A preset that names no project takes its own name's sequence, even where the
+        # launch's place lies in a project.
+        named = project if preset.values.get("project") else None
+        candidate, _ = agent_names.next_name(preset, project=named, env=env,
                                              available=available, scope=scope)
         if candidate is not None:
             try:

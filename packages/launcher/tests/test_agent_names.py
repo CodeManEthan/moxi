@@ -447,3 +447,28 @@ def test_snapshot_reads_project_names_in_the_scope_their_launch_binds_them_in(mo
     assert by_proj["kestrel"].next_name == "kestrel-lead"
     # `[defaults]` puts atlas's launches in the atlas scope, where its lead is held.
     assert by_proj["atlas"].next_name == "atlas-helper"
+
+
+# -- a preset that names no project ---------------------------------------------------------
+
+def test_a_preset_naming_no_project_keeps_its_own_names_inside_a_projects_folder(monkeypatch):
+    kestrel = _project("kestrel", lead="kestrel-lead", root="/work/kestrel")
+    monkeypatch.setattr(presets, "projects_api", lambda what="this", avail=None: SimpleNamespace(
+        list_projects=lambda: [kestrel], get=lambda key: kestrel,
+        for_path=lambda path: kestrel))
+    folder = _project_preset("folderish", cwd="/work/kestrel/sub")
+    comms = _comms_of({})
+    assert agent_names.next_name(folder, comms=comms,
+                                 available=lambda m: True) == ("folderish-lead", True)
+    seq = agent_names.for_preset(folder, comms=comms, available=lambda m: True)
+    assert seq is not None and seq.next_name == "folderish-lead"
+
+    def roster(*, timeout_s: float = 10.0):
+        return SimpleNamespace(bound=(), standing=(), waiting=())
+
+    found = presets.Presets(
+        path=presets.path(), defaults=MappingProxyType({}), seats=MappingProxyType({}),
+        projects=MappingProxyType({"folderish": folder}))
+    snap = agent_names.snapshot(found, available=lambda m: True,
+                                comms=SimpleNamespace(roster=roster))
+    assert dict(snap.projects)["folderish"].next_name == "folderish-lead"
