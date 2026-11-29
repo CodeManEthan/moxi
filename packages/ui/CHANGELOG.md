@@ -10,9 +10,10 @@
   on is judged the same inside an agent's session and in CI.
   ui now needs `moxi>=0.1.12`, the core that exports the name.
 - The kit gains the pieces a list page reads with, each from `/m/ui/client.js`:
-  `<moxi-ui-frame>`, a list with a pane beside it that any control opens, the pane taking
-  the list's place under the shell's lines, with a back link, at 720 px and under; `popOut(module, route)` and the
-  shell's window form at `/w/<module>/<route>`, the page alone under a line naming the
+  `<moxi-ui-frame>`, a list with a pane beside it that any control opens, at a width the
+  page may set (`pane-width-px`), the pane taking the list's place under the shell's
+  lines, with a back link, at 720 px and under; `popOut(module, route)` and the shell's
+  window form at `/w/<module>/<route>`, the page alone under a line naming the
   item, with `Back into the page`, and `inWindow()`; `listKeys(on)`, the list keys `j`,
   `k`, Enter, `o`, `/` and Escape; `toast(text, action?)`, toasts with at most one action
   the page names, stacking to three; and `<moxi-ui-markdown>`, a Markdown reader that

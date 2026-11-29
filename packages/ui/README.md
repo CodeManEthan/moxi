@@ -143,7 +143,9 @@ has every attribute, the line's rule, the event, widths and looks.
 `<moxi-ui-frame>` holds a list (its default slot) and a pane that reads one thing beside
 it (the `pane` slot). At rest the list takes the full width. `frame.show(from)` opens the
 pane from any control, a row or a button alike: the list narrows to one 432 px column and
-the pane takes the rest, holding to the window's top and scrolling on its own. At 720 px
+the pane takes the rest, holding to the window's top and scrolling on its own. A page that
+sets the frame's `pane-width-px` (`540`) gives the pane that width and the list the rest;
+in a frame narrower than twice that width the two share it evenly. At 720 px
 and under the pane takes the list's place at the full width, with a back link of `‹ ` and
 the frame's `back` words, under the shell's top line and the phone's reads-only line,
 which stay in view; the list leaves the tab order until the pane closes. A page that draws

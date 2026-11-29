@@ -5,9 +5,11 @@
 // The default slot holds the list; the `pane` slot holds what the pane reads. At rest the
 // list takes the frame's full width and the pane is not drawn. `show(from)` opens the
 // pane from any control, a list's selection or a button alike: the list narrows to one
-// column of `LIST_WIDTH_PX` at the left and the pane takes the rest, at the window's right
-// edge, holding to the top of the window while the page scrolls under it, and scrolling on
-// its own. At `NARROW_PX` and under, the open pane takes the list's place at the full
+// column of `LIST_WIDTH_PX` at the left and the pane takes the rest of the frame, at the
+// right of the shell's page column, holding to the top of the window while the page
+// scrolls under it, and scrolling on its own. A page that sets `pane-width-px` gives the
+// pane that width and the list the rest, while the list keeps at least as much as the
+// pane; in a frame narrower than twice that width the two share it evenly. At `NARROW_PX` and under, the open pane takes the list's place at the full
 // width, with a back link first, `‹ ` and the frame's `back` words. It stands under the
 // shell's top line and the lines under it (the phone's reads-only line, a notice), which
 // stay in view, and the window scrolls to the page's top; the list leaves the tab order
@@ -26,7 +28,7 @@
 // window form's line names.
 
 import type { FrameElement } from "./client.ts";
-import { backText, LIST_WIDTH_PX, NARROW_PX, PANE_CLOSE } from "./frame-model.ts";
+import { backText, LIST_WIDTH_PX, NARROW_PX, PANE_CLOSE, paneWidth } from "./frame-model.ts";
 import { setWindowItem } from "./shell.ts";
 import { where } from "./window-model.ts";
 
@@ -39,6 +41,7 @@ const CSS = `
 .list { min-width: 0; }
 .pane { display: none; }
 :host([open]) .frame { display: grid; grid-template-columns: ${LIST_WIDTH_PX}px minmax(0, 1fr); align-items: start; }
+:host([open]) .frame.sized { grid-template-columns: minmax(0, 1fr) min(var(--pane-width), 50%); }
 :host([open]) .list { padding-right: 20px; }
 :host([open]) .pane {
   display: block; position: sticky; top: 0; max-height: 100vh; min-width: 0; overflow: auto;
@@ -85,7 +88,8 @@ export function defineFrame(): void {
   let sheet: CSSStyleSheet | null = null;
 
   class MoxiFrame extends HTMLElement implements FrameElement {
-    static observedAttributes = ["back", "label"];
+    static observedAttributes = ["back", "label", "pane-width-px"];
+    #grid: HTMLElement | null = null;
     #back: HTMLButtonElement | null = null;
     #pane: HTMLElement | null = null;
     #from: Element | null = null;
@@ -113,6 +117,7 @@ export function defineFrame(): void {
       pane.append(back, slot);
       frame.append(list, pane);
       root.append(frame);
+      this.#grid = frame;
       this.#back = back;
       this.#pane = pane;
       this.toggleAttribute("windowed", where(location.pathname)?.windowed === true);
@@ -128,8 +133,12 @@ export function defineFrame(): void {
     }
 
     #draw(): void {
-      if (this.#back === null || this.#pane === null) return;
+      if (this.#grid === null || this.#back === null || this.#pane === null) return;
       this.#back.textContent = backText(this.getAttribute("back"));
+      const width = paneWidth(this.getAttribute("pane-width-px"));
+      this.#grid.classList.toggle("sized", width !== null);
+      if (width === null) this.#grid.style.removeProperty("--pane-width");
+      else this.#grid.style.setProperty("--pane-width", `${width}px`);
       const label = this.getAttribute("label");
       if (label) this.#pane.setAttribute("aria-label", label);
       else this.#pane.removeAttribute("aria-label");

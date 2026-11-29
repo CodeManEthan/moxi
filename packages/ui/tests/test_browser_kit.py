@@ -94,6 +94,28 @@ def test_at_the_desk_the_pane_opens_beside_a_narrowed_list_and_closes_to_its_ope
     expect(_item(page, "atlas")).to_be_focused()
 
 
+def test_a_page_sets_the_panes_width_and_the_list_takes_the_rest(ui_contexts):
+    page = _kit(ui_contexts, "light", DESK, "kit/item/kestrel")
+    frame = _frame(page)
+    expect(frame).to_have_attribute("open", "")
+    frame.evaluate("(el) => el.setAttribute('pane-width-px', '540')")
+    whole, pane = _box(frame), _pane(page)
+    expect(pane).to_have_js_property("offsetWidth", 540)
+    lst = _box(frame.locator(".list"))
+    assert lst["width"] == whole["width"] - 540
+    _no_side_scroll(page, DESK["width"])
+    # In a frame narrower than twice the width, the list and the pane share it evenly.
+    page.set_viewport_size({"width": 900, "height": 800})
+    whole = _box(frame)
+    expect(pane).to_have_js_property("offsetWidth", int(whole["width"] / 2))
+    assert abs(_box(frame.locator(".list"))["width"] - whole["width"] / 2) <= 1
+    _no_side_scroll(page, 900)
+    # A width that is no whole number leaves the list at its own column.
+    page.set_viewport_size(DESK)
+    frame.evaluate("(el) => el.setAttribute('pane-width-px', 'wide')")
+    expect(frame.locator(".list")).to_have_js_property("offsetWidth", 432)
+
+
 @pytest.mark.parametrize("scheme", SCHEMES)
 def test_on_a_narrow_screen_the_pane_takes_the_lists_place_under_the_top_line(ui_contexts, ui_press, scheme):
     page = _kit(ui_contexts, scheme, PHONE)

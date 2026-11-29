@@ -8,6 +8,15 @@ export const PANE_CLOSE = "moxi-pane-close";
 /** The list's width beside the open pane, in px. */
 export const LIST_WIDTH_PX = 432;
 
+/** The pane's width a page sets with the frame's `pane-width-px` attribute: a whole
+ * number of px over 0, or null for none (an attribute left out or not such a number). */
+export function paneWidth(value: string | null): number | null {
+  const text = (value ?? "").trim();
+  if (!/^\d{1,5}$/.test(text)) return null;
+  const width = Number.parseInt(text, 10);
+  return width > 0 ? width : null;
+}
+
 /** The window's width at and under which the open pane takes the whole screen, in px. */
 export const NARROW_PX = 720;
 

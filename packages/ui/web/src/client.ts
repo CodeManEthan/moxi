@@ -303,6 +303,9 @@ export interface RailMark {
  *   the list narrows to one column (432 px) and the pane takes the rest, at the right,
  *   holding to the window's top while the page scrolls and scrolling on its own. The host
  *   carries `open` while the pane is open, so the page can lay its list out for the column.
+ * - `pane-width-px` sets the pane's width instead (`540` draws a 540 px sheet beside the
+ *   list), and the list takes the rest; in a frame narrower than twice that width the
+ *   list and the pane share it evenly.
  * - At 720 px and under, the open pane takes the list's place at the full width, under
  *   the shell's top line and the lines below it, which stay in view, with a back link
  *   first: `‹ ` and the `back` attribute's words (`Back` when unset). The list leaves the
