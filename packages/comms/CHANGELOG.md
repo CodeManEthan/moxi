@@ -12,6 +12,8 @@
   call left. `api.told_records` reads the record, a dry run checks each send through
   comms' own check path and records nothing, and `moxi doctor` gains a `told: <module>`
   row per module. No schema step, setting or verb.
+- The connector's message tools answer a read comms refuses with the code `refused` again,
+  not `on_refused`, which a rename of callback names had put there by mistake.
 - With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
   section: one line naming comms' name in the Claude apps, how many messages wait for
   it, how old the oldest is and who sent them, with no message text or id. It reads the

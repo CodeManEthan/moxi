@@ -454,6 +454,26 @@ def test_a_failed_count_read_answers_an_error_and_reads_nothing(rig, tools, link
     assert [m["id"] for m in got.structured["messages"]] == ids
 
 
+def test_a_count_read_the_daemon_refuses_answers_the_code_refused(rig, tools, link):
+    ids = [post(rig, [ME], f"m{i}") for i in range(2)]
+    assert wait_until(lambda: len(link.pending()) == 2)
+    real = link.read
+
+    def refusing(method, params=None):
+        if method == "agents":
+            raise DaemonError("no", code=-32000, data={"reason": "the read was refused"})
+        return real(method, params)
+
+    link.read = refusing
+    try:
+        got, _ = call(tools, "check_messages")
+    finally:
+        link.read = real
+    assert got.is_error and got.refusal == "refused"
+    assert got.text == "comms refused the read: the read was refused"
+    assert unread(rig) == set(ids)
+
+
 def test_a_cancel_while_the_digest_opens_leaves_the_mail_unread(rig, tools, link):
     """The connector cancels a call whose caller hung up. A cancel that lands while the
     daemon opens the digest must not leave the messages in a digest nothing settles."""

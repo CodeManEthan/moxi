@@ -257,8 +257,11 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
     assert {path: (r["kind"], set(r["query"]), r["stream"]) for path, r in routes.items()} == {
         "/api/limits": ("read", set(), False),
         "/api/window": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/readings": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/per-percent": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/periods": ("read", {"harness", "limit_id", "minutes", "count"}, False),
         "/api/daily": ("read", {"by", *FILTERS}, False),
-        "/api/sessions": ("read", {"top", "skip", "sort", "order", *FILTERS}, False),
+        "/api/sessions": ("read", {"top", "skip", "sort", "order", "q", *FILTERS}, False),
         "/api/session": ("read", {"session", *FILTERS}, False),
         "/api/projects": ("read", {"by", *FILTERS}, False),
         "/api/models": ("read", FILTERS, False),
@@ -276,6 +279,8 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
     assert not any(route["confirmed"] for route in routes.values())
     assert routes["/api/session"]["query"]["session"]["required"]
     assert all(key["required"] for key in routes["/api/window"]["query"].values())
+    for path in ("/api/readings", "/api/per-percent"):
+        assert all(key["required"] for key in routes[path]["query"].values())
     assert routes["/api/requests"]["query"]["session"]["required"]
     assert routes["/api/restart-point"]["query"]["harness"]["required"]
     assert routes["/api/restart-point"]["query"]["session"]["required"]
@@ -358,15 +363,18 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_4_and_no_other():
+def test_usage_offers_interfaces_1_to_5_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4}
-    for interface in (1, 2, 3, 4):
+    assert module.INTERFACES == {1, 2, 3, 4, 5}
+    for interface in (1, 2, 3, 4, 5):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=5).ok
+    assert not modules.load("usage", interface=6).ok
+    # what interface 5 adds is there to call: the page's reads of a window and a session
+    assert callable(api.readings) and callable(api.per_percent) and callable(api.periods)
+    assert callable(api.session_resume) and "dollars" in api.Resume.__dataclass_fields__
     # what interface 4 adds is there to call: a session's own restart point
     assert callable(api.session_restart_point)
     # what interface 3 adds is there to call: the stop's stamps and the multiple form
@@ -661,9 +669,14 @@ def windows(monkeypatch):
         conn.close()
 
 
+def bare(context):
+    """A context without its resume cost, which the resume tests check."""
+    return None if context is None else {k: v for k, v in context.items() if k != "resume"}
+
+
 def test_a_sessions_context_is_its_main_files_newest_request_against_its_window(windows):
     body = get("/api/sessions", utc="true")
-    found = {row["session_id"]: row["context"] for row in body["rows"]}
+    found = {row["session_id"]: bare(row["context"]) for row in body["rows"]}
     assert found == {
         "th1": {"tokens": 51_680, "window": 258_400},     # the window the harness reported
         "s1": {"tokens": 40_000, "window": 200_000},      # the model table's; not the agent's
@@ -693,13 +706,14 @@ def test_one_context_read_is_made_per_row_sent(windows, monkeypatch):
 
 
 def test_one_session_carries_its_context_whatever_the_range(windows):
-    assert get("/api/session", session="s1", harness="claude")["context"] == {
+    assert bare(get("/api/session", session="s1", harness="claude")["context"]) == {
         "tokens": 40_000, "window": 200_000}
-    assert get("/api/session", session="th1")["context"] == {
+    assert bare(get("/api/session", session="th1")["context"]) == {
         "tokens": 51_680, "window": 258_400}
     before = get("/api/session", session="s1", until="2026-09-30")
-    assert before["rows"] == [] and before["context"] == {"tokens": 40_000,
-                                                          "window": 200_000}
+    assert before["rows"] == [] and bare(before["context"]) == {"tokens": 40_000,
+                                                                "window": 200_000}
+    assert before["context"] == get("/api/session", session="s1")["context"]
     assert get("/api/session", session="s1", harness="codex")["context"] is None
     assert get("/api/session", session="nobody")["context"] is None
     assert get("/api/session", session="s3")["context"] is None
