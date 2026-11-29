@@ -1782,8 +1782,7 @@ export class UsagePage extends LitElement {
       const act = (key: PricesPart, label: string) => html`<button type="button" class="act" data-act=${key}
         aria-expanded=${String(part === key)} @click=${() => this.#togglePart(key)}>${label}</button>`;
       return this.#pricesTab.view({
-        today, models: this.#unpriced?.value ?? null, modelsLoading: this.#unpriced?.loading ?? false,
-        daily: this.#daily?.value ?? null, modelsAsked: this.#at.piece === "models", table: (table) => this.#table(table),
+        today, modelsAsked: this.#at.piece === "models", table: (table) => this.#table(table),
         acts: html`${act("find", FIND)}${act("bill", BILL)}${act("details", DETAILS)}`,
         under: part === "find" ? this.#find() : part === "bill" ? (terms === null ? nothing : this.#billOf(terms))
           : part === "details" ? this.#details(this.#pricesTab.rates(), terms) : nothing,
