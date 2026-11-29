@@ -1102,9 +1102,19 @@ def _record_told(conn, told: Any, event: queue_store.QueueEvent | None = None) -
         event = queue_store.get_event(conn, int(key[1]))
         if event is None:
             return
+        if (event.told or {}).get("each"):
+            # One name's key of a notice told name by name: its refusals are logged here,
+            # and `_read_trying` reads the names together for the notice's own state.
+            _refused_sends(conn, event, told)
+            return
     state = str(getattr(told, "state", "") or "")
     queue_store.set_told(conn, event.id, {"key": list(key) or list(teller_key(event)),
                                           "state": state})
+    _refused_sends(conn, event, told)
+
+
+def _refused_sends(conn, event: queue_store.QueueEvent, told: Any) -> None:
+    """A `notice-refused` event for each send of `told` that ended without a post."""
     for send in getattr(told, "sends", ()) or ():
         send_state = getattr(send, "state", None)
         if send_state in ENDED_WITHOUT_POST:

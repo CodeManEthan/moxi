@@ -912,6 +912,49 @@ def test_one_bad_name_does_not_drop_the_notice_for_the_rest(usage, brief, tmp_pa
     assert teller.calls[0]["key"][-1] == "lead"
 
 
+def test_a_retried_name_of_a_notice_told_name_by_name_keeps_the_notice_whole(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    add(brief, tmp_path, "--id", "k", "--after", "j", "--notify", "other")
+    add(brief, tmp_path, "--id", "m", "--after", "j", "--notify", "bad name")
+    run_tick(usage)
+    end_row(find("j").request_id, 2)
+
+    class Picky(Teller):
+        def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+            if "bad name" in to:
+                raise ValueError("a name comms refuses")
+            told = super().tell(module_name, name, key, to, text, split=split,
+                                retry_reserved=retry_reserved)
+            if "lead" in to:
+                return SimpleNamespace(key=key, state="trying", sends=[
+                    SimpleNamespace(to=["lead"], state="trying", code="offline", why=None)])
+            return told
+
+    teller = Picky()
+    run_tick(usage, comms=teller)
+    [notice] = [e for e in queue_store_events(find("j").seq)
+                if e.kind == "notice" and "failed" in e.detail["text"]]
+    assert notice.told["each"] is True and notice.told["state"] == "trying"
+    whole = tuple(notice.told["key"])
+    assert len(whole) == 3
+
+    lead_key = (*whole, "lead")
+    ended = SimpleNamespace(key=lead_key, state="incomplete", sends=[
+        SimpleNamespace(to=["lead"], state="unsent", code="offline", why="past its bound")])
+    teller.retry_told = lambda module_name, *, prefix: (ended,)
+    teller.told_records = lambda module_name, *, key=None, prefix=None: (
+        ended, SimpleNamespace(key=(*whole, "other"), state="sent", sends=[]))
+    run_tick(usage, comms=teller)
+    events = queue_store_events(find("j").seq)
+    [notice] = [e for e in events if e.kind == "notice" and "failed" in e.detail["text"]]
+    assert notice.told["each"] is True and tuple(notice.told["key"]) == whole
+    assert notice.told["state"] == "incomplete"
+    assert {tuple(e.detail["to"]) for e in events if e.kind == "notice-refused"} >= {
+        ("bad name",), ("lead",)}
+
+
 def test_a_send_still_trying_is_read_again_from_the_teller(usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, 3)
