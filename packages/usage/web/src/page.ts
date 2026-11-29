@@ -29,8 +29,9 @@
 //                               act that reads new ones, what the costs are, the keys
 //
 // The views as they stand: Overview holds the plan limits and Cost, the filter line, the
-// chart and Token kinds; Windows the heat map; Sessions the table; Projects (or Folders)
-// its rows; Prices the Models rows and the prices; a session's tab that session opened.
+// chart and Token kinds; Windows the heat map; Sessions the table; a session's tab that
+// session opened. Projects (or Folders) and Prices are drawn by `projects.ts` and
+// `prices.ts`, which say their own markup.
 // Inside them the pieces keep their own markup:
 //
 //   section[data-group=limits]   one per harness with a window to draw, a row per window;
@@ -54,12 +55,8 @@
 //                                lines, its chart and its acts; shown, its subagents
 //                                (div[data-part=agents]): a map and a row each, the
 //                                opened one with its requests under it
-//   section[data-group=projects|folders]  each project (or folder) with its share and
-//                                cost, a row filtering Sessions
-//   section[data-group=models]   each model with its share and cost
 //   section[data-group=kinds]    the input read from cache and the dearest classes, and
 //                                opened the four classes and what caching saved
-//   section[data-group=prices]   the range's models' prices and the acts under them
 //
 // The leading window (`leading` in frame-model.ts) is the main plan window of the harness
 // read most recently: its 7-day window when it is fresh, else its 5-hour. The meter shows
@@ -140,12 +137,12 @@ import {
 import type { Band, Cost, FootLine, Nothing, OtherRead, StatusLine, Strip, StripMeter } from "./frame-model.ts";
 import type { LimitGroup, LimitRow } from "./limits-model.ts";
 import { fmtCost, layerLine, overrideLine, RATE_FIELDS, rateLine, reconcileLines, searchPath, TERM_CLASSES } from "./views.ts";
-import { CLOSE, HIDE_TABLE, modelsSection, placesSection, SECTION_LABELS, TABLE as SECTION_TABLE } from "./sections-model.ts";
-import type { Section, SectionKey, SentencePart } from "./sections-model.ts";
+import { CLOSE, TABLE as SECTION_TABLE } from "./sections-model.ts";
+import type { SectionKey } from "./sections-model.ts";
 import {
-  BILL, DETAILS, FIND, KINDS_LABEL, PRICE_HEADS, PRICES_LABEL, pricesFor, pricesLeft, pricesSection, kindsSection,
+  BILL, DETAILS, FIND, KINDS_LABEL, pricesFor, pricesLeft, kindsSection,
 } from "./terms-model.ts";
-import type { Kinds, PricesModel, PricesPart } from "./terms-model.ts";
+import type { Kinds, PricesPart } from "./terms-model.ts";
 import {
   BOARD_PAGE, BOARD_ROW, BOARD_START, boardWindow, LOAD_MORE, moveCursor, nextOrder, OPEN, SessionList, SPARKBAR_WIDTH, sessionLine, sessionsBoard, sessionsClosed, SESSIONS_LABEL, SHOW,
 } from "./sessions-section.ts";
@@ -182,6 +179,8 @@ import { buysView, calendarView, dearestView, historyTop, looksView } from "./ov
 import { WINDOWS_STYLES, WindowsReads, windowsView } from "./windows.ts";
 import type { WindowsActs } from "./windows.ts";
 import { mapSentence, periodsWindow } from "./windows-model.ts";
+import { PROJECTS_STYLES, ProjectsTab } from "./projects.ts";
+import { PRICES_STYLES, PricesTab } from "./prices.ts";
 
 const TAG = "moxi-usage-page";
 /** What each of Overview's reads under its head is, where one fails. */
@@ -533,7 +532,7 @@ class HeightPx extends Directive {
 const heightPx = directive(HeightPx);
 
 export class UsagePage extends LitElement {
-  static styles = [STYLES, OVERVIEW_STYLES, WINDOWS_STYLES, SESSIONS_TAB_STYLES];
+  static styles = [STYLES, OVERVIEW_STYLES, WINDOWS_STYLES, SESSIONS_TAB_STYLES, PROJECTS_STYLES, PRICES_STYLES];
 
   static properties = {
     route: { type: String },
@@ -650,6 +649,10 @@ export class UsagePage extends LitElement {
   #placedPath: string | null = null;
   /** Today's two dearest sessions under no filter, for the Cost row's `most to`. */
   #mostToday: Feed<Report<SessionRow>> | null = null;
+  /** The Projects tab's reads and its own state. */
+  #projects = new ProjectsTab((path) => api("usage", path), () => this.requestUpdate());
+  /** The Prices tab's reads. */
+  #pricesTab = new PricesTab((path) => api("usage", path), () => this.requestUpdate());
   /** Launcher's running launches, with launcher installed. */
   #launched: Feed<Launched> | null = null;
   /** The models with no price over the last 30 days, for `Prices ●`. */
@@ -789,6 +792,8 @@ export class UsagePage extends LitElement {
     this.#windowsReads = null;
     this.#closeBelow();
     this.#closeOverview();
+    this.#projects.close();
+    this.#pricesTab.close();
     for (const stop of this.#stops) stop();
     this.#stops = [];
     this.#resize?.disconnect();
@@ -1151,6 +1156,9 @@ export class UsagePage extends LitElement {
     }
     this.#followBoard(state, today);
     this.#followOpened(state, today);
+    this.#projects.follow(tabOf(this.#at) === "projects", leading(this.#limits?.value ?? null).lead?.opened ?? null, today,
+                          this.#folders());
+    this.#pricesTab.follow(tabOf(this.#at) === "prices", today);
     // Today's two dearest sessions, for the Cost row, under no filter.
     const mostPath = sessionsPath(START, today, { since: today, until: today }, 2);
     if (mostPath !== this.#mostPath) {
@@ -1553,7 +1561,7 @@ export class UsagePage extends LitElement {
       this.#showCharts();
       void this.#status?.refresh();
       void this.#daily?.refresh();
-      for (const feed of [...this.#belowFeeds(), this.#window, this.#mostToday, this.#board, this.#unpriced,
+      for (const feed of [...this.#belowFeeds(), ...this.#projects.feeds(), ...this.#pricesTab.feeds(), this.#window, this.#mostToday, this.#board, this.#unpriced,
                           ...this.#openedFeeds()]) void feed?.refresh();
       void this.#periods?.refresh();
       for (const one of this.#ovReads.values()) void one.feed.refresh();
@@ -1636,6 +1644,7 @@ export class UsagePage extends LitElement {
     other("The opened session's agents", this.#openedReads?.session ?? null);
     other("The session the address names", this.#placedRead);
     other("The opened subagent's requests", this.#agentRead);
+    others.push(...this.#projects.others(), ...this.#pricesTab.others());
     const restart = this.#openedReads?.restart ?? null;
     if (restart !== null) others.push({ what: "The restart point", read: restart, report: false });
     if (this.#prices !== null) others.push({ what: "The price table", read: this.#prices, report: false });
@@ -1699,6 +1708,25 @@ export class UsagePage extends LitElement {
       allTime: this.#allTime?.value ?? null, places: this.#places?.value ?? null, folders: this.#folders(),
       models: this.#models?.value ?? null, lanes: status?.value?.lanes ?? null,
     });
+    if (tab === "projects") {
+      return this.#projects.view(leading(this.#limits?.value ?? null).lead?.opened ?? null, today, this.#folders(), {
+        sessionsHref: addressPath(SESSIONS), open: (event, patch) => this.#filterTo(event, patch),
+        table: (table) => this.#table(table),
+      });
+    }
+    if (tab === "prices") {
+      const terms = this.#pricesTab.terms();
+      const part = this.pricesPart;
+      const act = (key: PricesPart, label: string) => html`<button type="button" class="act" data-act=${key}
+        aria-expanded=${String(part === key)} @click=${() => this.#togglePart(key)}>${label}</button>`;
+      return this.#pricesTab.view({
+        today, models: this.#unpriced?.value ?? null, modelsLoading: this.#unpriced?.loading ?? false,
+        daily: this.#daily?.value ?? null, modelsAsked: this.#at.piece === "models", table: (table) => this.#table(table),
+        acts: html`${act("find", FIND)}${act("bill", BILL)}${act("details", DETAILS)}`,
+        under: part === "find" ? this.#find() : part === "bill" ? (terms === null ? nothing : this.#billOf(terms))
+          : part === "details" ? this.#details(this.#pricesTab.rates(), terms) : nothing,
+      });
+    }
     const session = sessionOfTab(tab);
     if (session !== null) return html`<div class="old">${this.#placedRow(today)}</div>`;
     // The Sessions tab draws its own filters and list, the page's whole width.
@@ -1710,12 +1738,7 @@ export class UsagePage extends LitElement {
     const empty = group?.nothing ?? false;
     const sections = !frame.below ? [] : tab === "overview" ? [this.#kinds(kindsSection(this.#terms?.value ?? null))]
       : tab === "sessions" ? [this.#sessions(sessionsClosed(this.#sessionsTop?.value ?? null, today, LOCAL, this.#running()), today)]
-        : tab === "projects" ? [this.#section(this.#folders() ? "folders" : "projects", this.#placesSection,
-                                              placesSection(this.#placesSection?.value ?? null, this.#folders()))]
-          : tab === "prices" ? [
-            this.#section("models", this.#modelsSection, modelsSection(this.#modelsSection?.value ?? null)),
-            this.#pricesGroup(pricesSection(this.#terms?.value ?? null, this.#prices?.value ?? null, today))]
-            : [];
+          : [];
     const shown = empty && tab === "overview" ? [] : sections.filter((drawn) => drawn !== nothing);
     // The heat map is the range's neighbour, not its part: it is drawn whatever the range holds.
     const heatReport = frame.below && tab === "windows" ? this.#heat?.value ?? null : null;
@@ -2133,48 +2156,6 @@ export class UsagePage extends LitElement {
       class="vh">, not whole: ${why}</span></span>` : nothing;
   }
 
-  /** Whether the address opens this section. */
-  #isOpen(key: SectionKey): boolean {
-    return tabOf(this.#at) === (key === "models" ? "prices" : "projects");
-  }
-
-  /** A section: one row stating its answer, with its count as the link that opens it;
-   * opened, its rows, the sentence under them and its table. While its read is out an
-   * opened section says so; a closed one is absent until the read has answered. */
-  #section(key: SectionKey, feed: Feed<unknown> | null, model: Section | null) {
-    const open = this.#isOpen(key);
-    if (model === null) {
-      if (!open || feed === null || feed.value !== null || !feed.loading) return nothing;
-      return html`<section class="grp is-open" data-group=${key}>
-        <div class="gk">${SECTION_LABELS[key]}</div>
-        <div class="gl"><p class="none" data-part="reading">${READING}</p></div>
-      </section>`;
-    }
-    const target = open ? NOTHING_OPEN : { piece: key } as Address;
-    const shown = open && this.sectionTable === key;
-    return html`<section class=${open ? "grp is-open" : "grp"} data-group=${key}>
-      <div class="gk">${model.label}</div>
-      <div class="gl">
-        <div class="one"><span data-part="closed">${model.closed}</span>${open ? nothing : html`<a class="t" data-part="count"
-          href=${addressPath(target)} aria-expanded="false"
-          @click=${(event: MouseEvent) => this.#follow(event, target)}>${model.count}</a>`}</div>
-        ${open ? html`<div class="rows" data-part="rows">${model.rows.map((row) => {
-          const cells = html`<span class="nm">${row.name}</span><span class="n d">${row.share ?? nothing}</span>
-            <span class="n" title=${row.why ?? nothing}>${row.cost}</span>`;
-          const patch = row.patch;
-          return patch === null ? html`<div class="tr2" data-row=${row.key}>${cells}</div>`
-            : html`<a class="tr2" data-row=${row.key} href=${addressPath(SESSIONS)}
-                @click=${(event: MouseEvent) => this.#filterTo(event, patch)}>${cells}</a>`;
-        })}
-          ${model.sentence === null ? nothing : html`<p data-part="sentence">${model.sentence.map((part) => this.#part(part, key))}</p>`}
-          <p class="acts"><button type="button" class="act" data-part="table-toggle" aria-expanded=${String(shown)}
-            @click=${() => { this.sectionTable = shown ? null : key; }}>${shown ? HIDE_TABLE : SECTION_TABLE}</button></p>
-          ${shown ? this.#table(model.table) : nothing}
-        </div>` : nothing}
-      </div>
-    </section>`;
-  }
-
   /** `most to <session> $4.21, <session> $3.67`: today's two dearest sessions, named. */
   #most(today: string): string | null {
     const rows = this.#mostToday?.value?.rows ?? [];
@@ -2589,36 +2570,6 @@ export class UsagePage extends LitElement {
     </section>`;
   }
 
-  /** Prices: how many of the range's models are priced and the table's date; opened, their
-   * prices, the paragraph, and the three acts, each opening in place under the table. */
-  #pricesGroup(model: PricesModel | null) {
-    // The closed row waits for the table's date as well, unless that read has failed.
-    const prices = this.#prices;
-    if (model === null || (prices !== null && prices.value === null && prices.loading)) {
-      return this.#sectionReading("prices", PRICES_LABEL, model === null ? this.#terms : prices);
-    }
-    const open = tabOf(this.#at) === "prices";
-    const closed = html`${model.closed} <span class="d">· ${model.note}</span>`;
-    const part = this.pricesPart;
-    const act = (key: PricesPart, label: string) => html`<button type="button" class="act" data-act=${key}
-      aria-expanded=${String(part === key)} @click=${() => this.#togglePart(key)}>${label}</button>`;
-    return html`<section class=${open ? "grp is-open" : "grp"} data-group="prices">
-      ${this.#head("prices", model.label, closed, model.count, open)}
-      ${open ? html`<div class="rows" data-part="rows">
-        ${model.rows === null ? nothing : html`<div class="pt" role="table" aria-label="Prices per million tokens" data-part="price-table">
-          <div class="tr2 p5 th" role="row">${PRICE_HEADS.map((head, i) =>
-            html`<span role="columnheader" class=${i ? "n" : ""}>${head}</span>`)}</div>
-          ${model.rows.map((row) => html`<div class="tr2 p5" role="row" data-price=${row.key}>
-            <span class="nm" role="cell">${row.name}</span>${row.cells.map((cell) => html`<span class="n" role="cell">${cell}</span>`)}</div>`)}
-        </div>`}
-        ${model.unpriced === null ? nothing : html`<p data-part="unpriced">${model.unpriced}</p>`}
-        <p data-part="paragraph">${model.paragraph}</p>
-        <p class="acts">${act("find", FIND)}${act("bill", BILL)}${act("details", DETAILS)}</p>
-        ${part === "find" ? this.#find() : part === "bill" ? this.#bill() : part === "details" ? this.#details() : nothing}
-      </div>` : nothing}
-    </section>`;
-  }
-
   #togglePart(key: PricesPart): void {
     const next = this.pricesPart === key ? null : key;
     this.#closePart();
@@ -2670,13 +2621,6 @@ export class UsagePage extends LitElement {
     </div>`;
   }
 
-  /** `Check against a bill`: a line per price group with each class's dollars, a subtotal
-   * under a model of two or more, and the total. */
-  #bill() {
-    const report = this.#terms?.value ?? null;
-    return report === null ? nothing : this.#billOf(report);
-  }
-
   #billOf(report: Report<TermsRow, TermsTotal>) {
     const lines = reconcileLines(report);
     return html`<div class="under" data-part="bill">
@@ -2695,9 +2639,7 @@ export class UsagePage extends LitElement {
 
   /** `Details`: each listed model's prices with where they came from, its window, tiers
    * and period; your `[[model]]` rows, the table's layers and the rows it skipped. */
-  #details() {
-    const prices = this.#prices?.value ?? null;
-    const report = this.#terms?.value ?? null;
+  #details(prices: Prices | null, report: Report<TermsRow, TermsTotal> | null) {
     if (prices === null || report === null) return nothing;
     const left = pricesLeft(report);
     return html`<div class="under" data-part="details">
@@ -2730,16 +2672,6 @@ export class UsagePage extends LitElement {
           <td class="wrap">${line.from}</td>
         </tr>`)}</tbody>
     </table></div>`;
-  }
-
-  #part(part: SentencePart, key: SectionKey) {
-    if (part.table) {
-      return html`<button type="button" class="act" data-part="more-folders" aria-expanded=${String(this.sectionTable === key)}
-        @click=${() => { this.sectionTable = key; }}>${part.text}</button>`;
-    }
-    const patch = part.patch;
-    return patch === null ? part.text : html`<a href=${addressPath(SESSIONS)} data-folder=${patch.paths?.[0] ?? ""}
-      @click=${(event: MouseEvent) => this.#filterTo(event, patch)}>${part.text}</a>`;
   }
 
   /** A row or folder of a section: sets its filter and opens Sessions. */
