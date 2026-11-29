@@ -75,7 +75,10 @@ only when that table covers Codex, with a matcher built from its Codex patterns
 (``codex_hooks``), so the hook exists even when nothing loaded. At each ``PreToolUse``
 ping it matches the call against its table (``guards.run.decide``): a data-only guard or a
 stand-in refuses at once, judge guards are judged in this process, and the answer goes
-back in Codex's hook output form. The command also carries the cover rule of each entry
+back in Codex's hook output form. The host sets ``codex_hooks.HOST_ENV`` on its
+app-server, naming its hook socket, so the guards hook turns places in the user's Codex
+config asks it (``answers_for``) whether it holds the call's thread and its matcher names
+the call's tool, and leaves those calls to it. The command also carries the cover rule of each entry
 that refuses when the host doesn't answer (``codex_hooks``): with no window, the removal,
 no-nested-agents and ask-step entries (at ``on_error = "deny"`` there), the stand-ins and
 every guard that declared ``on_error = "deny"``; with a window, only the guards that
@@ -304,6 +307,8 @@ class CodexHarness(Harness):
         #: `guards.max_wait_ms` at the launch, once read: the `PreToolUse` ping waits this
         #: long (and a margin), so a later `ready` never raises a guard's bound past it.
         self._guard_wait_ms: int | None = None
+        #: The `PreToolUse` matcher built at attach; None when the launch has no such hook.
+        self.pre_matcher: str | None = None
         #: The thread's rollout, from the load answer; None until a load names one.
         self.record_path: str | None = None
         #: The main thread's last token reading, `(thread id, tokens)`.
@@ -408,6 +413,7 @@ class CodexHarness(Harness):
             p for e in self.guards.entries for p in e.calls)
         refuse = [e for e in self.guards.entries
                   if not self.guards.watched or not e.id.startswith(STAND_IN_PREFIX)]
+        self.pre_matcher = pre_matcher
         flags, self.hook_keys = codex_hooks.session_flags(
             list(ping), hook_socket, hold_wait_s=endpoint.stop_wait_s,
             listen_wait_s=endpoint.listen_wait_s, prompt_wait_s=endpoint.prompt_wait_s,
@@ -423,10 +429,25 @@ class CodexHarness(Harness):
             self.binary = program(self.env) or BINARY
         argv = listen_argv(self.app_socket, self.binary) + flags
         factory = self._app_server_factory or AppServer
+        # Every hook Codex runs for this session reads the app-server's environment, so
+        # the user-level guards hook finds this host's socket there.
+        app_env = {**self.env, codex_hooks.HOST_ENV: str(hook_socket)}
         self.app_server = factory(
-            self.app_socket, env=self.env, cwd=self.cwd, argv=argv,
+            self.app_socket, env=app_env, cwd=self.cwd, argv=argv,
         )
         self.hook_server = codex_hooks.HookServer(self, hook_socket)
+
+    def answers_for(self, session_id: str, tool: str) -> bool:
+        """Whether this host's own `PreToolUse` hook judges a call: it holds `session_id`
+        now (a load of it was accepted, after `hooks/list` listed every hook of the
+        host's as trusted, and its connection hasn't ended) and the matcher it built at
+        attach names `tool`."""
+        with self._lock:
+            generation = self.generation
+            held = (generation is not None and generation.ready.is_set()
+                    and not generation.ended.is_set()
+                    and generation.thread_id == session_id == self.session_id)
+        return held and codex_hooks.selects(self.pre_matcher, tool)
 
     def _guard_settings(self) -> tuple[list[str], int]:
         """`guards.run` and `guards.max_wait_ms` now, the wait held to the launch's value,
@@ -1837,9 +1858,12 @@ def launch_args(argv) -> dict:
 
 
 def rows() -> list[moxi_doctor.Row]:
-    """The Codex host's doctor rows. The host is optional: a missing extra or binary is
-    `off`; a missing hook command in an installed turns is a fault, and so is a
-    `codex.program` that names no program here."""
+    """The Codex rows. The host is optional: a missing extra or binary is `off`; a
+    missing hook command in an installed turns is a fault, and so is a `codex.program`
+    that names no program here. With Codex not installed (`codex_user.installed`) the hook
+    command row reads `off` in the words of the hook's row. Last, the guards hook in the
+    user's Codex config (`codex_user.row`), which asks Codex whether it trusts the
+    hook."""
     from .codex_host import EXTRA_IMPORT, codex_host_available
 
     installed = codex_host_available()
@@ -1857,12 +1881,20 @@ def rows() -> list[moxi_doctor.Row]:
     else:
         output.append(moxi_doctor.Row(MODULE, "Codex binary", "ok" if binary else "off",
                                       binary or "codex is not on PATH"))
-    try:
-        ping = script("moxi-turns-ping")
-    except FileNotFoundError as exc:
-        output.append(moxi_doctor.Row(MODULE, "Codex hook command", "fail", str(exc)))
+    from . import codex_user
+
+    if not codex_user.installed():
+        output.append(moxi_doctor.Row(MODULE, "Codex hook command", "off",
+                                      f"{codex_user.NOT_INSTALLED}, so turns places no "
+                                      "hook for it"))
     else:
-        output.append(moxi_doctor.Row(MODULE, "Codex hook command", "ok", str(ping)))
+        try:
+            ping = script("moxi-turns-ping")
+        except FileNotFoundError as exc:
+            output.append(moxi_doctor.Row(MODULE, "Codex hook command", "fail", str(exc)))
+        else:
+            output.append(moxi_doctor.Row(MODULE, "Codex hook command", "ok", str(ping)))
+    output.append(codex_user.row())
     return output
 
 
