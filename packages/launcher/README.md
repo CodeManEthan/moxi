@@ -723,7 +723,9 @@ be repaired too, once a person has answered the dialog and the session has exite
 exit-session SESSION_ID|REQUEST_ID`. Anyone with a shell may run it. Both `show` and
 `exit-session` take a launch's request id. A plain harness has no turns session, so
 exit-session ends its process tree at once, TERM then KILL after 2 seconds. A non-plain
-launch with no session id is refused `no-session-id`. A Claude Code session is exited
+launch with no session id is refused `no-session-id`. A plain exit with no recorded
+process is refused `no-process`, and one whose process is gone is refused `not-live`. A
+Claude Code session is exited
 through turns, and the consent is the launch's own, the commands it granted turns. A
 background shell or Monitor the session runs holds the exit (`held`, `shells`) until the
 session has been idle an hour, as cache reads its last request; with cache not installed

@@ -344,7 +344,7 @@ def test_a_plain_harness_draws_the_rows_it_cant_carry_off_with_why(ui_shell, ui_
     expect(instructions.locator(".off-line")).to_have_count(0)
 
 
-def test_the_preview_names_what_a_launch_takes_out_of_the_harnesss_environment(
+def test_the_preview_names_what_a_launch_takes_out_of_the_harness_env(
         ui_shell, ui_page, tmp_path):
     panel = kit.open_panel(ui_page)
     form = panel.locator("moxi-ui-form")

@@ -125,7 +125,7 @@ def exit_session(session_id: str, *, dry_run: bool = False,
         if row is None:
             raise target.NotLaunched()
         if catalog.plain(row.harness):
-            return end_plain(c, row, dry_run=dry_run)
+            return end_plain(c, row, dry_run=dry_run, sleep=sleep)
         name = row.newest_session_id if row.request_id == session_id else session_id
         try:
             if not name:
@@ -151,7 +151,7 @@ def exit_session(session_id: str, *, dry_run: bool = False,
 
 
 def end_plain(conn: sqlite3.Connection, row: store.LaunchRow, *,
-              dry_run: bool = False) -> Result:
+              dry_run: bool = False, sleep: Callable[[float], None] = time.sleep) -> Result:
     """End a plain harness's recorded process tree at once with `headless.end_tree`, on
     any target. A plain launch has no turns session, so nothing reads whether it is
     mid-turn."""
@@ -178,6 +178,7 @@ def end_plain(conn: sqlite3.Connection, row: store.LaunchRow, *,
             data={**data, "outcome": "dry-run"})
     try:
         headless.end_tree(root)
+        sleep(0.05)
     except Exception as exc:  # noqa: BLE001 - an end failure is the result
         error = str(exc)
     else:

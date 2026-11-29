@@ -120,6 +120,42 @@ def test_a_dry_run_of_a_plain_exit_ends_nothing(conn):
             child.kill()
 
 
+def test_a_plain_launch_without_a_process_is_refused_no_process(conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    with pytest.raises(exits.Refused) as caught:
+        exits.exit_session(
+            "r1", conn=conn, turns=SimpleNamespace(find=lambda **kw: None), slots_api=None,
+            settings={})
+    assert caught.value.code == "no-process"
+    [row] = store.exits_log(conn)
+    assert (row.verdict, row.word) == ("refused", "no-process")
+
+
+def test_a_plain_exit_reports_not_exited_when_its_ender_raises(monkeypatch, conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        ident = proc.identity(child.pid)
+        store.set_state(conn, "r1", "started", pid=child.pid, pid_started=ident.started)
+
+        def fail(_root):
+            raise RuntimeError("ender failed")
+
+        monkeypatch.setattr(headless, "end_tree", fail)
+        result = exits.exit_session(
+            "r1", conn=conn, turns=SimpleNamespace(find=lambda **kw: None), slots_api=None,
+            settings={})
+        assert result.exit_code == exits.EXIT_CODES["not-exited"]
+        assert result.data["outcome"] == "not-exited"
+        [row] = store.exits_log(conn)
+        assert (row.verdict, row.word) == ("not-exited", "failed")
+    finally:
+        if child.poll() is None:
+            child.kill()
+
+
 def test_a_plain_launch_whose_process_is_gone_is_refused_not_live(conn):
     store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
                  cwd="/work", values={}, argv=["toy"], env={}, posture="")
