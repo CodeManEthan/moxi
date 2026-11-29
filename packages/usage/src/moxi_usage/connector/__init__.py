@@ -12,7 +12,8 @@ usage names the host's package. When that load fails, importing this package rai
 
 * The answer is built in `answer` from usage's own functions. It sends numbers, times,
   fixed words, ids that match their patterns, the name of the zone its text's times are
-  in, and today's dearest sessions' names and folders, which go out only through secrets' chat redaction, opened for each call
+  in, and today's dearest sessions' names and folders, which go out only through
+  secrets' chat redaction, opened for each call
   (`answer.open_redaction`). When it can't open, the sessions are left out and the rest
   of the answer still goes out.
 * Before today's cost is read, a call brings usage's index up to date from this

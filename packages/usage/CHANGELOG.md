@@ -25,7 +25,8 @@
   `daily` report, after running the index pass when the last one is over 10 minutes
   old (in one child process of the connector's Python, never in the connector's own
   process, cut off 12 seconds after the call began and ended 2 seconds after that if it
-  still runs, `busy` without waiting when another pass runs). It names today's three dearest sessions from the `sessions` report, each name and folder
+  still runs, `busy` without waiting when another pass runs). It names today's three
+  dearest sessions from the `sessions` report, each name and folder
   through secrets' chat redaction with paths cut to their last part, which a new
   `secrets` extra installs (`moxi-secrets[personal-data]`) and the `connector` extra
   brings with it; without the redaction the sessions are left out and the rest still

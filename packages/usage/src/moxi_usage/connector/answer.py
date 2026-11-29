@@ -1,16 +1,17 @@
 """`refresh_usage`'s answer: where usage stands now on this machine, built from usage's own
 functions and nothing else.
 
-The structured value is for an agent to parse: every time in it is ISO 8601 UTC ending
-in `Z`, every duration whole seconds in a field whose name ends in _s, every amount US
+The structured value is for an agent to parse: every time in it is ISO 8601 UTC ending in
+`Z`, every duration whole seconds in a field whose name ends in _s, every amount US
 dollars in a field whose name ends in _usd. Every string in it is a fixed word of this
 module, a value it formats, or an id that matches its pattern (`LIMIT_ID`, `SESSION_ID`),
-but the zone's name and a session's name and folder; no text of usage's reasons or notes, no exception, path
-or model id reaches it. A session's name and folder are text from records: each goes out
-only through secrets' chat redaction, the name with each local path in it cut to its last
-part and the folder cut to its last part, the cut run between the redaction's two passes,
-as sessions' `list_sessions` sends them. The zone's name is the zone the text's times are
-in, as `zone_name` gives it: an IANA key, or the name the zone gives itself.
+but the zone's name and a session's name and folder; no text of usage's reasons or notes,
+no exception, path or model id reaches it. A session's name and folder are text from
+records: each goes out only through secrets' chat redaction, the name with each local path
+in it cut to its last part and the folder cut to its last part, the cut run between the
+redaction's two passes, as sessions' `list_sessions` sends them. The zone's name is the
+zone the text's times are in, as `zone_name` gives it: an IANA key, or the name the zone
+gives itself.
 
 * `limits_part(env, now)` gives one row per plan window from `limits.limits(pull=False)`,
   which never asks a harness for a new reading. A row's state is usage's own

@@ -233,8 +233,9 @@ other string of its answer is a fixed word of its own (a window's state, why it 
 fresh, the index's state), a number, time, date or offset it formats, the name of this
 machine's time zone as the system gives it, a limit's id of 1 to 32 lowercase letters,
 digits and underscores, sent as `other` when it is anything else, or a session id of 1 to
-64 letters, digits, `_` and `-`; a session with any other id is left out. No reason text, note, exception, model id or full path from usage's records reaches
-it. The connector's scrub still runs over its answer, as over every answer.
+64 letters, digits, `_` and `-`; a session with any other id is left out. No reason text,
+note, exception, model id or full path from usage's records reaches it. The connector's
+scrub still runs over its answer, as over every answer.
 
 Files are read from the notes root only, and never a dot name (`.git`, `.env`, `.ssh`), a
 path secrets names as a secret file (`credentials`, `auth.json`, a `.pem` key), a link
