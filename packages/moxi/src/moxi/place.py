@@ -36,7 +36,8 @@ empty folder is the built-in one, which only `claude` (`$CLAUDE_CONFIG_DIR/skill
 `/agents`, else `~/.claude/...`) and `codex` (`$CODEX_HOME/skills` and `/agents`, else
 `~/.codex/...`) have; another row with an empty folder has no folder of that kind.
 Codex also reads `~/.agents/skills`, but other harnesses read that folder too, so nothing
-is placed there by default. `~` is expanded. A row whose name is not a lower-case word (letters, digits, `-`,
+is placed there by default. `~` is expanded. A row whose name is not a lower-case word
+(letters, digits, `-`,
 `_`), that repeats an earlier row's name, or whose folder is not a string or not absolute
 once `~` is expanded, is skipped with one line (`harnesses()`), and the first row of a
 name wins.

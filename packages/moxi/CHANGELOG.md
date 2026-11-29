@@ -8,6 +8,9 @@
   module's Codex skills in the new folder and removes its own placements from
   `~/.agents/skills`; a file there that Moxi didn't place is left alone, and a `codex`
   row whose `skills` folder you set yourself keeps it.
+  A link the ledger held in place there, made before Moxi placed it (as in a project's
+  `.agents/skills`), is dropped from the ledger but stays on disk: remove it by hand if
+  Antigravity should not read it.
 - The placer takes over a link or junction at a target that no owner's ledger names, that
   git doesn't track, and that already points at the item's source: `plan` reads it `keep`
   (or `update` when its form or link text differs from the one resolved now) where it
