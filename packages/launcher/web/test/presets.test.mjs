@@ -4,11 +4,11 @@ import test from "node:test";
 import { filledFields, NO_PRESET, parseForm, parsePresets } from "../src/panel.ts";
 import { changes, offRows, optionsWord } from "../src/options-model.ts";
 import {
-  afterPick, fileProblems, found, homeIsPath, lastQuery, matches, moved, NOT_RUNNING, PALETTES, paletteCount, paletteOrder,
-  paletteRows, placeWords, presetErrors, presetFace, presetOff, presetPlace, presetSets, rowAct, sameChoice, seatHolders,
-  seatLine, STANDING,
+  afterPick, fileProblems, found, HELD_OUTSIDE, heldInComms, homeIsPath, lastQuery, matches, moved, NAMES_SUB, nameWords,
+  namesLine, NOT_RUNNING, PALETTES, paletteCount, paletteHeads, paletteOrder, paletteRows, paletteSub, placeWords,
+  presetErrors, presetFace, presetOff, presetPlace, presetSets, rowAct, sameChoice, seatHolders, seatLine, seatRun, STANDING,
 } from "../src/preset-model.ts";
-import { launchRequest } from "../src/prompt-model.ts";
+import { launchRequest, parseAgentNames } from "../src/prompt-model.ts";
 
 /** A catalog field as the page server sends one. */
 const field = (name, extra = {}) => ({
@@ -91,7 +91,7 @@ test("a preset that sets scratch puts the line on Scratch, with projects or with
 });
 
 /** The facts a palette is worked out from, over `more`. */
-const facts = (more = {}) => ({ presets: PRESETS, problems: [], running: [], applied: NO_PRESET, projects: true,
+const facts = (more = {}) => ({ presets: PRESETS, problems: [], running: [], names: null, applied: NO_PRESET, projects: true,
                                 home: "/home/u", fieldsOf: () => CATALOG, ...more });
 /** A launch running now, as `/api/running` sends one. */
 const entry = (request_id, more = {}) => ({
@@ -297,4 +297,88 @@ test("the last launch is keyed by the seat applied, else the project on the line
   assert.equal(lastQuery(NO_PRESET, { kind: "scratch" }), null);
   assert.equal(lastQuery(SEAT, { kind: "scratch" }), "seat=reviewer");
   assert.equal(lastQuery(NO_PRESET, null), null);
+});
+
+/** `/api/agent-names`' answer as Home parses it, over `more`: proj-a's names through the next
+ * and one past, and two seats' held states. */
+const agentNames = (more = {}) => parseAgentNames({
+  state: "up", detail: null, comms: true, checked: true,
+  projects: [
+    { preset: "proj-a", next: "proj-a-helper", then: "proj-a-worker-1", names: [
+      { name: "proj-a-lead", state: "running", source: "lead" },
+      { name: "proj-a-old", state: "taken", source: "associated" },
+      { name: "proj-a-helper", state: "next", source: "pattern" },
+      { name: "proj-a-worker-1", state: "then", source: "pattern" }] },
+    { preset: "b-first", next: "proj-b-lead", then: "proj-b-helper", names: [
+      { name: "proj-b-lead", state: "next", source: "lead" },
+      { name: "proj-b-helper", state: "then", source: "pattern" }] },
+  ],
+  seats: [
+    { preset: "planner", identity: "plan-lead", state: "running" },
+    { preset: "idle", identity: "idle-one", state: "free" },
+    { preset: "gone", identity: "gone-one", state: "taken" },
+  ],
+  ...more,
+});
+
+test("the Project palette names each preset's next free name while comms gives names, and none without", () => {
+  const names = agentNames();
+  const rows = paletteRows("project", facts({ names }));
+  assert.deepEqual(rows.map((row) => [row.name, row.next]),
+                   [["alt-a", null], ["proj-a", "proj-a-helper"], ["b-first", "proj-b-lead"], ["b-second", null],
+                    ["folder", null]]);
+  assert.deepEqual(paletteHeads("project", names), ["Preset", "Project", "Sets", "Next name"]);
+  assert.equal(paletteSub("project", names), NAMES_SUB);
+  // The Seat palette has no fourth column.
+  assert.deepEqual(paletteHeads("seat", names), ["Seat", "Project", "Sets"]);
+  assert.equal(paletteSub("seat", names), PALETTES.seat.sub);
+  // Without comms, an answer that is not up, or none read yet: no column, no names, the palette's own sub.
+  for (const without of [null, agentNames({ comms: false, projects: [], seats: [] }), { ...names, state: "error" }]) {
+    assert.deepEqual(paletteRows("project", facts({ names: without })).map((row) => row.next), [null, null, null, null, null]);
+    assert.deepEqual(paletteHeads("project", without), ["Preset", "Project", "Sets"]);
+    assert.equal(paletteSub("project", without), PALETTES.project.sub);
+  }
+});
+
+test("the Names line names the applied project preset's names in order, and nothing without them", () => {
+  const names = agentNames();
+  const line = namesLine(names, { kind: "project", name: "proj-a" });
+  assert.deepEqual(line.map((entry) => {
+    const words = nameWords(entry);
+    return [words.before, entry.name, words.after].filter((word) => word !== "").join(" ");
+  }), ["proj-a-lead running", "proj-a-old taken", "proj-a-helper next", "then proj-a-worker-1"]);
+  assert.equal(namesLine(names, { kind: "project", name: "b-second" }), null);
+  assert.equal(namesLine(names, { kind: "seat", name: "planner" }), null);
+  assert.equal(namesLine(names, NO_PRESET), null);
+  assert.equal(namesLine(agentNames({ comms: false, projects: [], seats: [] }), { kind: "project", name: "proj-a" }), null);
+  assert.equal(namesLine(null, { kind: "project", name: "proj-a" }), null);
+});
+
+test("a seat whose name only comms says is held runs with no Open and no Launch, and is counted", () => {
+  const presets = listed(["seat", "planner", "claude", { identity: "plan-lead" }],
+                         ["seat", "idle", null, { identity: "idle-one" }],
+                         ["seat", "gone", null, { identity: "gone-one" }]);
+  const [planner, idle, gone] = presets;
+  const names = agentNames();
+  assert.equal(heldInComms(planner, names), true);
+  assert.equal(heldInComms(idle, names), false);
+  // A name comms refuses otherwise is not a session running.
+  assert.equal(heldInComms(gone, names), false);
+  // The launcher's own launches standing in for comms know no session it did not start.
+  assert.equal(heldInComms(planner, { ...names, checked: false }), false);
+  assert.equal(heldInComms(planner, agentNames({ comms: false })), false);
+  assert.equal(heldInComms(planner, null), false);
+  assert.deepEqual(seatRun(planner, [], names), { holder: null, outside: true });
+  const rows = paletteRows("seat", facts({ presets, names }));
+  assert.deepEqual(rows.map((row) => [row.name, row.outside, rowAct(row)]),
+                   [["gone", false, "Launch"], ["idle", false, "Launch"], ["planner", true, null]]);
+  assert.equal(paletteCount("seat", rows, 3, ""), "3 seats · 1 running");
+  // A launch of the launcher holding the name wins: running, with Open to it.
+  const held = paletteRows("seat", facts({ presets, names, running: [entry("mine", { identity: "plan-lead" })] }));
+  assert.deepEqual(held.map((row) => [row.name, row.outside, rowAct(row)])[2], ["planner", false, "Open"]);
+  // The seat line: running, held by a session this launcher did not start, no holder.
+  const line = seatLine(planner, [], names);
+  assert.deepEqual([line.state, line.tail, line.holder], ["running", HELD_OUTSIDE, null]);
+  assert.equal(seatLine(planner, [entry("mine", { identity: "plan-lead" })], names).state, "running in slot 3");
+  assert.equal(seatLine(planner, [], null).state, NOT_RUNNING);
 });

@@ -34,14 +34,21 @@
 // launches at once with an empty box, where the button points. A seat a launch running now
 // holds (`/api/running`, read when a palette opens and on the topic `running`) says
 // `running` with `Open`, which goes where Home's Sessions row's `Open` goes for its newest
-// such launch, and `Shift+Enter` opens it. On a narrow page a palette fills the screen,
+// such launch, and `Shift+Enter` opens it. A seat whose name comms says a session holds
+// that no launch of the launcher holds (`/api/agent-names`, read when a palette opens, when
+// a project preset is applied and on the topic `running`) says `running` and that a session
+// this launcher did not start holds it, with no `Open` and no `Launch`. With comms the
+// Project palette's `Next name` column says `next <name>` on each row, and while a project
+// preset is applied and the button names the name its launch takes, the Names line under
+// the box names its names in order. On a narrow page a palette fills the screen,
 // with its title and `Close`. A preset picked moves the line to the place it names. A
 // place picked on the line applies no preset: a project picked takes a project preset off,
 // while a seat applied stays. The form is read for the applied preset, so its values are
 // what the panel and the Changed line count from, and read again with no preset for the
 // user's usual values: the permission rows the preset sets off those are named on a dim
 // line under the box. While a seat is applied, a line under the box names it and says
-// whether it runs, and where, with `Open`.
+// whether it runs, and where, with `Open`, or that a session this launcher did not start
+// holds its name.
 //
 // The button names the act and where it runs: `Launch in slot 2`, `Launch in a new slot`,
 // `Copy command`, `Launch headless`. Its caret opens the choices `/api/targets` gives. The
@@ -186,8 +193,9 @@ import {
 } from "./panel.ts";
 import type { Catalog, Choice, Form, LaunchBody, Past, Preset, PresetProblem, Preview } from "./panel.ts";
 import {
-  afterPick, CLOSE, fileProblems, found, lastQuery, moved, NEEDS_FIX, OPEN, PALETTES, paletteCount, paletteRows, presetFace,
-  presetOff, presetPlace, rowAct, RUNNING, sameChoice, SEAT, seatLine,
+  afterPick, CLOSE, fileProblems, found, HELD_OUTSIDE, lastQuery, moved, NAMES, nameWords, namesLine, NEEDS_FIX, NEXT, OPEN,
+  PALETTES, paletteCount, paletteHeads, paletteRows, paletteSub, presetFace, presetOff, presetPlace, rowAct, RUNNING,
+  sameChoice, SEAT, seatLine,
 } from "./preset-model.ts";
 import type { Kind, PaletteRow } from "./preset-model.ts";
 import { hrefOf, openPlace, parseRunning } from "./running-model.ts";
@@ -297,7 +305,10 @@ const STYLES = css`
   .pr .d .at { display: none; }
   .pr .r { color: var(--moxi-text-dim); white-space: nowrap; padding-right: 10px; }
   .pr .r .fix { color: var(--moxi-warn); }
-  .pr .r .fix + .run { margin-left: 10px; }
+  .pr .r .fix + .run, .pr .r .fix + .nx { margin-left: 10px; }
+  .pr .r .nx b { color: var(--moxi-text); font-weight: 400; }
+  .pr .held { grid-column: 2 / -1; padding-bottom: 6px; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }
+  .changed .nw { white-space: nowrap; }
   .pr .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
              background: var(--moxi-state-done); vertical-align: 1px; }
   .pr .acts { display: flex; justify-content: flex-end; }
@@ -522,6 +533,7 @@ const STYLES = css`
     .pr .d { grid-area: d; padding-right: 0; font-size: 13px; white-space: normal; }
     .pr .d .at { display: inline; }
     .pr .acts { grid-area: a; font-size: 14px; }
+    .pr .held { grid-column: 1 / -1; padding-bottom: 4px; }
     .pr .tb { color: var(--moxi-text); }
     .pfoot { padding: 12px 16px; }
     .fr { grid-template-columns: 1fr auto; }
@@ -1304,6 +1316,7 @@ export class LauncherPrompt extends LitElement {
           @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>
         <div class="boxrow"><div class="left">${this.#plus()}${this.#chip()}${this.#optionsWord()}</div>${this.#button()}</div>
       </div>
+      ${this.#namesLine()}
       ${this.#seatLine()}
       ${this.#fileLine()}
       ${this.#handoffLine()}
@@ -1388,8 +1401,9 @@ export class LauncherPrompt extends LitElement {
   /** The palette's rows for `kind`, in its order. */
   #paletteRows(kind: Kind): PaletteRow[] {
     const fieldsOf = (harness: string | null) => fieldsFor(this.#catalog, harness ?? this.harness) as PanelField[];
-    return paletteRows(kind, { presets: this.presets, problems: this.problems, running: this.running, applied: this.preset,
-                               projects: this.#withProjects, home: this.#home, fieldsOf });
+    return paletteRows(kind, { presets: this.presets, problems: this.problems, running: this.running,
+                               names: this.agentNames, applied: this.preset, projects: this.#withProjects, home: this.#home,
+                               fieldsOf });
   }
 
   /** The rows the open palette draws: its `No ... preset` row (null) while nothing is typed,
@@ -1405,9 +1419,10 @@ export class LauncherPrompt extends LitElement {
     const items = this.#paletteItems(rows);
     const active = Math.min(this.active, items.length - 1);
     const shown = items.filter((row) => row !== null).length;
+    const heads = paletteHeads(kind, this.agentNames);
     return html`<div class=${`menu pal ${kind}`} data-menu=${kind === "project" ? "projects" : "seats"} role="dialog"
         aria-label=${words.title}>
-      <div class="phd"><b>${words.title}</b><span class="psub">${words.sub}</span><button type="button" class="close"
+      <div class="phd"><b>${words.title}</b><span class="psub">${paletteSub(kind, this.agentNames)}</span><button type="button" class="close"
         @click=${this.#closePalette}>${CLOSE}</button></div>
       <div class="findrow"><input class="find" type="text" role="combobox" aria-expanded="true" aria-controls="pal-list"
           aria-activedescendant=${active < 0 ? nothing : `pal-${active}`} aria-label=${words.find} placeholder=${words.find}
@@ -1415,7 +1430,8 @@ export class LauncherPrompt extends LitElement {
           @input=${(event: Event) => { this.finding = (event.target as HTMLInputElement).value; this.active = 0; }}
           @keydown=${(event: KeyboardEvent) => this.#paletteKey(event, kind, items)}><span class="count" data-count>${
           paletteCount(kind, rows, shown, this.finding)}</span></div>
-      <div class="colh" aria-hidden="true"><span></span>${words.heads.map((head) => html`<span>${head}</span>`)}<span></span><span></span></div>
+      <div class="colh" aria-hidden="true"><span></span>${heads.map((head) => html`<span>${head}</span>`)}${
+        heads.length > 3 ? nothing : html`<span></span>`}<span></span></div>
       <div class="list" id="pal-list" role="listbox" aria-label=${words.title}>${
         items.map((row, at) => this.#paletteRow(kind, row, at, at === active))}</div>
       <div class="pfoot">${fileProblems(this.problems).map((problem) => html`<p class="fprob" data-problem=${problem.code}>${
@@ -1437,22 +1453,25 @@ export class LauncherPrompt extends LitElement {
         current ? "✓" : ""}</span><span class="nm">${PALETTES[kind].none}</span></div>`;
     }
     const holder = row.holder;
+    const act = rowAct(row);
     return html`<div class=${active ? "pr act" : "pr"} id=${`pal-${at}`} role="option"
         aria-selected=${row.current ? "true" : "false"} data-preset=${choiceKey(row.choice)}
-        data-current=${row.current ? "true" : "false"} data-running=${holder === null ? "false" : "true"}
+        data-current=${row.current ? "true" : "false"} data-running=${holder === null && !row.outside ? "false" : "true"}
         data-broken=${row.broken ? "true" : "false"} @pointermove=${point} @click=${() => this.#pickPreset(row.choice)}><span
         class="tick" aria-hidden="true">${row.current ? "✓" : ""}</span><span class="nm">${row.name}</span><span
         class="pj">${row.place}</span><span class="d"><span class="at">${row.place}${
         row.place !== "" && row.sets.length > 0 ? " · " : ""}</span>${row.sets.map((word, n) =>
         html`${n === 0 ? "" : " · "}<span class=${word.danger ? "dg" : ""}>${word.text}</span>`)}</span><span class="r">${
-        row.broken ? html`<span class="fix">${NEEDS_FIX}</span>` : nothing}${holder === null ? nothing
-        : html`<span class="run"><span class="dot" aria-hidden="true"></span>${RUNNING}</span>`}</span><span
-        class="acts">${holder === null
-          ? html`<button type="button" class="tb" data-act="launch" aria-label=${`Launch ${row.name}`}
-              @click=${(event: Event) => { event.stopPropagation(); this.#launchRow(row.choice); }}>${rowAct(row)}</button>`
-          : html`<a class="tb" data-act="open" href=${hrefOf(this.#openPlace(holder))} aria-label=${`Open ${row.name}`}
+        row.broken ? html`<span class="fix">${NEEDS_FIX}</span>` : nothing}${holder === null && !row.outside ? nothing
+        : html`<span class="run"><span class="dot" aria-hidden="true"></span>${RUNNING}</span>`}${row.next === null ? nothing
+        : html`<span class="nx" data-next=${row.next}>${NEXT} <b>${row.next}</b></span>`}</span><span
+        class="acts">${holder !== null
+          ? html`<a class="tb" data-act="open" href=${hrefOf(this.#openPlace(holder))} aria-label=${`Open ${row.name}`}
               @click=${(event: MouseEvent) => { event.stopPropagation(); this.#openHolder(event, holder); }}>${OPEN}</a>`
-        }</span></div>`;
+          : act === null ? nothing
+          : html`<button type="button" class="tb" data-act="launch" aria-label=${`Launch ${row.name}`}
+              @click=${(event: Event) => { event.stopPropagation(); this.#launchRow(row.choice); }}>${act}</button>`
+        }</span>${row.outside ? html`<span class="held" data-held>${HELD_OUTSIDE}</span>` : nothing}</div>`;
   }
 
   /** The keys in a palette's find field: the arrows move the active row, `Enter` picks it,
@@ -1474,7 +1493,7 @@ export class LauncherPrompt extends LitElement {
       this.#pickPreset(row.choice);
     } else if (row.holder !== null) {
       this.#openHolder(null, row.holder);
-    } else {
+    } else if (rowAct(row) !== null) {
       this.#launchRow(row.choice);
     }
   }
@@ -1523,12 +1542,27 @@ export class LauncherPrompt extends LitElement {
   #seatLine() {
     const seat = this.preset.kind === "seat" ? this.#presetOf(this.preset) : null;
     if (seat === null) return nothing;
-    const line = seatLine(seat, this.running);
+    const line = seatLine(seat, this.running, this.agentNames);
     const holder = line.holder;
     return html`<div class="changed" data-line="seat"><span><span class="k">${SEAT}</span><b>${line.name}</b> · ${
       line.state}${holder !== null ? html` · <a href=${hrefOf(this.#openPlace(holder))} data-act="open"
         @click=${(event: MouseEvent) => this.#openHolder(event, holder)}>${OPEN}</a>`
         : line.tail === "" ? nothing : ` · ${line.tail}`}</span></div>`;
+  }
+
+  /** The Names line under the box while a project preset is applied and the button names
+   * the name its launch takes: `Names kestrel-lead running · kestrel-helper next · then
+   * kestrel-worker-1`; nothing without names, and while the launch takes no sequence name
+   * (an identity set in the panel, or a preview that filled none). */
+  #namesLine() {
+    const names = this.#buttonAgentName === null ? null : namesLine(this.agentNames, this.preset);
+    if (names === null) return nothing;
+    return html`<div class="changed names" data-line="names"><span><span class="k">${NAMES}</span>${names.map((entry, n) => {
+      const words = nameWords(entry);
+      return html`${n === 0 ? "" : " · "}<span class="nw" data-name=${entry.name} data-state=${entry.state}>${
+        words.before === "" ? "" : `${words.before} `}${entry.state === "next" ? html`<b>${entry.name}</b>` : entry.name}${
+        words.after === "" ? "" : ` ${words.after}`}</span>`;
+    })}</span></div>`;
   }
 
   #folder(dim: string, name: string) {
