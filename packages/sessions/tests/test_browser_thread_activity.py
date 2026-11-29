@@ -4,7 +4,7 @@ calls between them folded; hooks, comms' mail and rounds' events and questions f
 name comms bound to it, and its subagents' starts, each set by time among the records
 and drawn at its kind's level, a card bordered all round in its kind's colour; a session
 comms never bound has no mail, rounds or questions; a read that fails drops only its own
-items; and a small install, with ui and sessions only, reads no other module. Each at
+items and its own chips; and a small install, with ui and sessions only, reads no other module. Each at
 desk width and at 390 px.
 
 comms' `name-of`, `thread` and `mail-state`, rounds' `name`, launcher's `running` and
@@ -80,8 +80,9 @@ def seed(env: dict[str, str]) -> None:
 class Activity(Stubs):
     """`Stubs`, with comms' `thread` and `mail-state` and rounds' `name`: `messages` what
     the thread lists, `operators` the operator's names, `named` rounds' answer;
-    `thread_status`, when set, the status the thread answers with instead. `asked` holds
-    each path asked of comms' thread and rounds' name."""
+    `thread_status` and `name_read_status`, when set, the status the thread and rounds'
+    name answer with instead. `asked` holds each path asked of comms' thread and rounds'
+    name."""
 
     def __init__(self, page: Any) -> None:
         super().__init__(page)
@@ -89,6 +90,7 @@ class Activity(Stubs):
         self.operators = ["operator", "you@desk"]
         self.named: dict = {"events": [], "questions": []}
         self.thread_status: int | None = None
+        self.name_read_status: int | None = None
         self.asked: list[str] = []
         page.route("**/m/comms/api/thread?*", self._thread)
         page.route("**/m/comms/api/mail-state", self._mail_state)
@@ -108,6 +110,9 @@ class Activity(Stubs):
 
     def _name(self, route: Any) -> None:
         self.asked.append(route.request.url)
+        if self.name_read_status is not None:
+            route.fulfill(status=self.name_read_status, content_type="text/plain", body="down")
+            return
         self._json(route, {"name": NAME, "since": "", "until": None, "state": "up", "detail": None,
                            "rounds": [], "older": 0, **self.named})
 
@@ -159,6 +164,11 @@ def open_thread(page: Any, width: dict = DESK):
     thread = panel.locator('ol.thread[data-part="records"]')
     expect(thread).to_be_visible()
     return thread
+
+
+def activity_chips(page: Any):
+    """The Activity line's chips."""
+    return page.locator(PANEL).locator('[data-part="activity"] .row1')
 
 
 def order(thread) -> list[str]:
@@ -245,7 +255,7 @@ def test_a_session_comms_never_bound_has_no_mail_rounds_or_questions(full_shell,
 
 
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
-def test_a_failed_mail_read_drops_only_the_mail(full_shell, ui_contexts):
+def test_a_failed_mail_read_drops_only_the_mail(full_shell, ui_contexts, ui_width_check):
     page = ui_contexts(full_shell).pages[0]
     stubs = Activity(page)
     bound(stubs)
@@ -255,6 +265,33 @@ def test_a_failed_mail_read_drops_only_the_mail(full_shell, ui_contexts):
     expect(thread.locator('li[data-kind="question"]')).to_have_count(1)
     for kind in ("mail", "foryou", "yours"):
         expect(thread.locator(f'li[data-kind="{kind}"]')).to_have_count(0)
+    # The mail was never read, so its chips are left out, not counted as none.
+    chips = activity_chips(page)
+    expect(chips.locator('[data-kind="round"] .c')).to_have_text("1")
+    for kind in ("mail", "foryou"):
+        expect(chips.locator(f'[data-kind="{kind}"]')).to_have_count(0)
+    expect(page.locator(PANEL).locator('[data-part="levels"] .lvrow[data-kind="mail"]')).to_have_count(0)
+    ui_width_check(page, width=PHONE)
+    expect(chips.locator('[data-kind="mail"]')).to_have_count(0)
+
+
+@pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
+def test_a_failed_rounds_read_drops_only_the_rounds(full_shell, ui_contexts, ui_width_check):
+    page = ui_contexts(full_shell).pages[0]
+    stubs = Activity(page)
+    bound(stubs)
+    stubs.name_read_status = 500
+    thread = open_thread(page)
+    expect(thread.locator('li[data-kind="foryou"]')).to_have_count(1)
+    for kind in ("round", "question"):
+        expect(thread.locator(f'li[data-kind="{kind}"]')).to_have_count(0)
+    # rounds was never read, so its chip is left out, not counted as none.
+    chips = activity_chips(page)
+    expect(chips.locator('[data-kind="foryou"] .c')).to_have_text("1")
+    expect(chips.locator('[data-kind="round"]')).to_have_count(0)
+    expect(page.locator(PANEL).locator('[data-part="levels"] .lvrow[data-kind="round"]')).to_have_count(0)
+    ui_width_check(page, width=PHONE)
+    expect(chips.locator('[data-kind="round"]')).to_have_count(0)
 
 
 def test_a_small_install_draws_the_sessions_own_thread_and_reads_no_other_module(small_shell, ui_contexts,

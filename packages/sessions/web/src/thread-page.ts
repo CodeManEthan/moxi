@@ -560,7 +560,8 @@ export class SessionThread extends SessionView {
   }
 
   /** Reads comms' mail for each span the session held its name in, back to the oldest
-   * record read. A session with no name has none. */
+   * record read. A session with no name has none; where every read fails, the mail is
+   * left out, never counted as none. */
   #readMail(): Promise<void> {
     this.#mailRead = this.#mailFor();
     return this.#mailRead;
@@ -593,16 +594,18 @@ export class SessionThread extends SessionView {
     if (!still()) return;
     const names = [...since.keys()];
     this.#operators = state.status === 200 ? parseOperators(state.data) : null;
-    this.#mail = this.#operators === null ? null : reads.flatMap(({ span }) => {
+    const kept = reads.flatMap(({ span }) => {
       const messages = found[names.indexOf(span.qualified)];
       return messages !== null ? [{ span, messages }] : [];
     });
+    // Mail no read brought back is not none: with every read failed it is left out.
+    this.#mail = this.#operators === null || (reads.length > 0 && kept.length === 0) ? null : kept;
     this.requestUpdate();
   }
 
   /** Reads rounds' events and open questions for each span the session held its name in,
    * the whole span: the thread draws those inside the records read, and `Now` and the dock
-   * count every open question. */
+   * count every open question. Where every span's read fails, rounds is left out. */
   async #readRounds(): Promise<void> {
     const spans = this.#spans;
     const read = ++this.#roundReads;
@@ -613,11 +616,13 @@ export class SessionThread extends SessionView {
     const still = this.#still();
     const answers = await Promise.all(spans.map((span) => api("rounds", namedPath(span.qualified, span.from, span.until))));
     if (!still() || this.#roundReads !== read) return;
-    this.#named = spans.flatMap((span, index) => {
+    const kept = spans.flatMap((span, index) => {
       const answer = answers[index];
       const named = answer.status === 200 ? parseNamed(answer.data) : null;
       return named !== null ? [{ span, named }] : [];
     });
+    // With every span's read failed, rounds said nothing, which is not no rounds.
+    this.#named = kept.length ? kept : null;
     this.requestUpdate();
   }
 
