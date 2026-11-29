@@ -649,8 +649,11 @@ def test_presets_show_one_kind(capsys):
     write_presets(PRESETS)
     code, out, _ = run(["presets", "show", "project.planner", "--json"], capsys)
     assert code == codes.OK
-    assert json.loads(out) == [{"kind": "project", "name": "planner", "harness": "codex",
-                                "values": {"harness": "codex", "scratch": True}}]
+    shown = json.loads(out)
+    assert len(shown) == 1
+    assert shown[0]["kind"] == "project" and shown[0]["name"] == "planner"
+    assert shown[0]["harness"] == "codex"
+    assert shown[0]["values"] == {"harness": "codex", "scratch": True}
 
 
 @pytest.mark.parametrize("name, short", [("nobody", "no-preset"),

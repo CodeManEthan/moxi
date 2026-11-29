@@ -97,6 +97,8 @@ POSTURES = ("operator", "go")
 WITH = "with:"
 
 SHIPPED, DEFAULTS, PRESET, TYPED = "shipped", "defaults", "preset", "typed"
+#: The source of a row filled by the launcher itself (a project preset's name sequence).
+FILLED = "filled"
 #: The source of a row the launch leaves out: it holds its shipped default.
 LEFT_OUT = "left-out"
 
@@ -677,6 +679,12 @@ def _check_preset(preset: Preset, base_harness: str, avail,
         problems.append(Problem(where, "identity", "identity is ignored without comms",
                                 "install moxi-comms, or leave identity out",
                                 "needs-module", WARNING))
+    elif preset.kind == "project" and values.get("identity") and avail("comms"):
+        problems.append(Problem(
+            where, "identity",
+            "identity turns off this project preset's agent name sequence",
+            "leave identity out to take the next free name, or use a seat preset",
+            "turns-off-sequence", WARNING))
     return values, problems
 
 
@@ -1856,25 +1864,33 @@ def resolve(request, *, presets: Presets | None = None,
         problem = _posture_problem("the launch", posture, avail)
         if problem is not None:
             raise BadPreset(problem)
-        binds = bool(values.get("identity")) and avail("comms")
-        _check_posture_brief(posture, values, binds=binds,
-                             tail=tuple(getattr(request, "tail", None) or ()))
 
     identity = values.get("identity") or None
     scope = values.get("scope") or None
+    target = str(values.get("target") or "terminal")
+    if identity and not avail("comms"):
+        warnings.append(f"identity {identity} is ignored: comms is not installed")
+        identity = scope = None
+        values["identity"], values["scope"] = "", ""
+
+    mode, turns, more = _settle_identity_and_mode(
+        harness, target, identity, preset=preset, project=project, values=values,
+        sources=sources, warnings=warnings, env=env, available=avail)
+    warnings += more
+    identity = values.get("identity") or None
+
+    if posture:
+        binds = bool(identity) and avail("comms")
+        _check_posture_brief(posture, values, binds=binds,
+                             tail=tuple(getattr(request, "tail", None) or ()))
+
     if identity is None:
         # Only comms' wrapper takes these, and it runs only for a launch with an identity.
         for name in ("director", "scope"):
             if name in chosen and catalog.is_set(values.get(name)):
                 warnings.append(f"{name} is ignored: the launch has no identity, and only "
                                 "comms' wrapper takes it")
-    if identity and not avail("comms"):
-        warnings.append(f"identity {identity} is ignored: comms is not installed")
-        identity = scope = None
-        values["identity"], values["scope"] = "", ""
-    target = str(values.get("target") or "terminal")
-    mode, turns, more = mode_of(harness, target, identity=identity, available=avail)
-    warnings += more
+
     _headless_rows(harness, target, identity, values, chosen, warnings)
     catalog.refuse_wrapper_flags(harness, identity, values.get(catalog.EXTRA) or ())
 
@@ -1892,6 +1908,45 @@ def resolve(request, *, presets: Presets | None = None,
         agents=tuple(project.agents) if project is not None else (),
         identity=identity, scope=scope, posture=str(posture), target=target,
         off_posture=off_posture, links=frozenset(links), warnings=tuple(warnings))
+
+
+def _settle_identity_and_mode(
+        harness: str, target: str, identity: str | None, *, preset: Preset | None,
+        project: object | None, values: dict, sources: dict, warnings: list[str],
+        env: Mapping[str, str] | None, available: Callable[[str], bool],
+) -> tuple[str, bool, list[str]]:
+    """Fill the next free comms name for a fresh project preset launch that sets none,
+    checked in the scope the launch binds it in, then compute `mode_of`. When `mode_of` refuses a launch under that sequence name
+    (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
+    headless wrapper doesn't take), no name is filled and a warning says why."""
+    from . import agent_names
+
+    if (identity is None and preset is not None and agent_names.has_sequence(preset)
+            and sources.get("identity") != LEFT_OUT and available("comms")):
+        scope = str(values.get("scope") or "") or None
+        # The names follow the preset, not the launch's place: the project its `project`
+        # row names (read again when the place is elsewhere), else its own name, so a
+        # folder picked for one launch names it as the preset's own place would.
+        key = str(preset.values.get("project") or "")
+        own = (project if project is not None
+               and str(getattr(project, "key", "")).casefold() == key.casefold() else None)
+        if key and own is None:
+            candidate, _ = agent_names.next_name(preset, env=env, available=available,
+                                                 scope=scope)
+        else:
+            candidate, _ = agent_names.next_name(preset, project=own, env=env,
+                                                 available=available, scope=scope)
+        if candidate is not None:
+            try:
+                mode, turns, more = mode_of(harness, target, identity=candidate,
+                                            available=available)
+            except NotYet as exc:
+                warnings.append(f"agent name {candidate} is not filled: {exc.problem}")
+                return mode_of(harness, target, identity=None, available=available)
+            values["identity"] = candidate
+            sources["identity"] = FILLED
+            return mode, turns, more
+    return mode_of(harness, target, identity=identity, available=available)
 
 
 def _settings_left_out() -> list[str]:
@@ -2326,7 +2381,7 @@ def _show(value: object) -> str:
 
 __all__ = [
     "Agent", "BadPreset", "CACHE_TIMER_ROWS", "CODEX_START_CEILING", "COLD_GAP",
-    "COMMS_INTERFACE", "ERROR", "HEADLESS_EXIT", "KINDS",
+    "COMMS_INTERFACE", "ERROR", "FILLED", "HEADLESS_EXIT", "KINDS",
     "LEFT_OUT", "PER_SEAT", "Layered", "NeedsProjects", "NotYet", "OffPosture",
     "PostureBrief",
     "Preset", "Presets",
