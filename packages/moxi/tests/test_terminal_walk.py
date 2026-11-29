@@ -370,6 +370,33 @@ def test_under_claude_codes_sandbox_a_typed_moxi_records_nothing(monkeypatch, pr
     assert not outcome.path.exists()
 
 
+def test_an_agent_s_words_name_it_by_the_table_s_display_name():
+    from moxi.terminal import _lines
+
+    for program, words in [("claude", "Claude Code"), ("codex", "Codex"),
+                           ("opencode", "OpenCode"), ("grok", "Grok Build"),
+                           ("muse", "Muse Code"), ("agy", "Antigravity")]:
+        what, step = _lines.found_words(found(ME, SHELL, p([program]), *PERSON[1:]))
+        assert what == (f"this command runs under {words} (pid {RUN + 2}), an agent, and "
+                        "nothing an agent runs records")
+        assert step == "type it in a terminal of your own"
+
+
+def test_the_words_for_a_row_of_yours_and_its_mark():
+    from moxi.terminal import _lines
+
+    moxi.config.add_item("moxi", "harnesses", {
+        "name": "copilot", "display_name": "Copilot CLI", "programs": ["copilot"],
+        "tool_marks": ["COPILOT_RUN"]}, by="test")
+    what, _ = _lines.found_words(found(ME, SHELL, p(["copilot"]), *PERSON[1:]))
+    assert what.startswith("this command runs under Copilot CLI (pid 102), an agent")
+    what, _ = _lines.found_words(Evidence("E2", RUN, "moxi", "COPILOT_RUN"))
+    assert what.startswith("this command runs in a Copilot CLI tool command (its "
+                           "environment carries COPILOT_RUN)")
+    what, _ = _lines.found_words(Evidence("E2", RUN, "moxi", "nobody"))
+    assert what.startswith("this command runs under nobody (pid 100)")
+
+
 def test_each_sign_has_its_own_line():
     from moxi.terminal import _lines
 
