@@ -7830,3 +7830,27 @@ launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["pro
 launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["hint"] == "clear model to leave it to the layers under the preset"	keep	refused	refused
 launcher	packages/launcher/tests/test_page_preset.py	assert said["refused"]["code"] == "dotted-preset"	keep	refused	refused
 launcher	packages/launcher/tests/test_preset_write.py	assert set(presets.read().seats) == {"reviewer"}	keep	set	set
+moxi	packages/moxi/tests/test_times.py	monkeypatch.setattr(times, "_loaded", [None, False])	keep	_loaded	_loaded
+moxi	packages/moxi/tests/test_times.py	assert {c["form"] for c in cases} == set(FORMS)	keep	set	set
+moxi	packages/moxi/tests/test_times.py	assert {c["clock"] for c in cases} == set(times.CLOCKS)	keep	set	set
+moxi	packages/moxi/tests/test_times.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+moxi	packages/moxi/tests/test_times.py	return set(out.stdout.split())	keep	set	set
+moxi	packages/moxi/tests/test_times.py	read(case["text"], now=case.get("now"))	keep	now	now
+moxi	packages/moxi/tests/test_times.py	assert read(case["text"], now=case.get("now")) == times._epoch(case["at"])	keep	now	now
+moxi	packages/moxi/tests/test_times.py	assert read(case["text"], now=case.get("now")) == case["day"]	keep	now	now
+moxi	packages/moxi/tests/test_times_config.py	monkeypatch.setattr(times, "_loaded", [None, False])	keep	_loaded	_loaded
+moxi	packages/moxi/tests/test_times_config.py	assert cli.main(["config", "set", "moxi", "time.zone", "America/Chicago"]) == 0	keep	set	set
+moxi	packages/moxi/tests/test_times_config.py	assert cli.main(["config", "set", "moxi", "time.clock", "12-hour"]) == 0	keep	set	set
+moxi	packages/moxi/tests/test_times_config.py	assert cli.main(["config", "set", "moxi", "time.zone", "Asia/Kolkata"]) == 0	keep	set	set
+moxi	packages/moxi/tests/test_times_config.py	assert cli.main(["config", "set", "moxi", "time.zone", "Mars/Base"]) != 0	keep	set	set
+moxi	packages/moxi/tests/test_times_config.py	assert cli.main(["config", "set", "moxi", "time.clock", "13-hour"]) != 0	keep	set	set
+moxi	packages/moxi/tests/test_times_config.py	_file().parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+moxi	packages/moxi/tests/test_times_machine.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+moxi	packages/moxi/tests/test_times_machine.py	self.opened = 0	keep	opened	opened
+moxi	packages/moxi/tests/test_times_machine.py	self.opened += 1	keep	opened	opened
+moxi	packages/moxi/tests/test_times_machine.py	assert registry.opened == 1  # the key stays open	keep	opened	opened
+moxi	packages/moxi/tests/test_times_machine.py	for name in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "XDG_RUNTIME_DIR",	keep	HOME	HOME
+moxi	packages/moxi/tools/cldr.py	parser.add_argument("tag", help="a cldr-json release tag, such as 49.0.0")	keep	help	help
+moxi	packages/moxi/tools/cldr.py	parser.add_argument("--from", dest="from_dir", type=Path,	keep	type	type
+moxi	packages/moxi/tools/cldr.py	help="read the three JSON files and backward from this folder")	keep	help	help
+launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
