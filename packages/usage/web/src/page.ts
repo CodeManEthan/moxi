@@ -162,6 +162,7 @@ import {
 } from "./subagents.ts";
 import type { AgentLine, AgentMap } from "./subagents.ts";
 import type { OpenedLimit } from "./window-model.ts";
+import { PROJECTS_STYLES, ProjectsTab } from "./projects.ts";
 
 const TAG = "moxi-usage-page";
 const TICK_MS = 15_000;
@@ -507,7 +508,7 @@ class HeightPx extends Directive {
 const heightPx = directive(HeightPx);
 
 export class UsagePage extends LitElement {
-  static styles = STYLES;
+  static styles = [STYLES, PROJECTS_STYLES];
 
   static properties = {
     route: { type: String },
@@ -622,6 +623,8 @@ export class UsagePage extends LitElement {
   #placedPath: string | null = null;
   /** Today's two dearest sessions under no filter, for the Cost row's `most to`. */
   #mostToday: Feed<Report<SessionRow>> | null = null;
+  /** The Projects tab's reads and its own state. */
+  #projects = new ProjectsTab((path) => api("usage", path), () => this.requestUpdate());
   /** Launcher's running launches, with launcher installed. */
   #launched: Feed<Launched> | null = null;
   /** The models with no price over the last 30 days, for `Prices ●`. */
@@ -748,6 +751,7 @@ export class UsagePage extends LitElement {
     this.#projectCheck = null;
     this.#closeWindow();
     this.#closeBelow();
+    this.#projects.close();
     for (const stop of this.#stops) stop();
     this.#stops = [];
     this.#resize?.disconnect();
@@ -1104,6 +1108,8 @@ export class UsagePage extends LitElement {
     }
     this.#followBoard(state, today);
     this.#followOpened(state, today);
+    this.#projects.follow(tabOf(this.#at) === "projects", leading(this.#limits?.value ?? null).lead?.opened ?? null, today,
+                          this.#folders());
     // Today's two dearest sessions, for the Cost row, under no filter.
     const mostPath = sessionsPath(START, today, { since: today, until: today }, 2);
     if (mostPath !== this.#mostPath) {
@@ -1263,7 +1269,7 @@ export class UsagePage extends LitElement {
       this.#showCharts();
       void this.#status?.refresh();
       void this.#daily?.refresh();
-      for (const feed of [...this.#belowFeeds(), this.#window, this.#mostToday, this.#board, this.#unpriced,
+      for (const feed of [...this.#belowFeeds(), ...this.#projects.feeds(), this.#window, this.#mostToday, this.#board, this.#unpriced,
                           ...this.#openedFeeds()]) void feed?.refresh();
     }
     this.requestUpdate();
@@ -1342,6 +1348,7 @@ export class UsagePage extends LitElement {
     other("The opened session's agents", this.#openedReads?.session ?? null);
     other("The session the address names", this.#placedRead);
     other("The opened subagent's requests", this.#agentRead);
+    others.push(...this.#projects.others());
     const restart = this.#openedReads?.restart ?? null;
     if (restart !== null) others.push({ what: "The restart point", read: restart, report: false });
     if (this.#prices !== null) others.push({ what: "The price table", read: this.#prices, report: false });
@@ -1392,6 +1399,12 @@ export class UsagePage extends LitElement {
       allTime: this.#allTime?.value ?? null, places: this.#places?.value ?? null, folders: this.#folders(),
       models: this.#models?.value ?? null, lanes: status?.value?.lanes ?? null,
     });
+    if (tab === "projects") {
+      return this.#projects.view(leading(this.#limits?.value ?? null).lead?.opened ?? null, today, this.#folders(), {
+        sessionsHref: addressPath(SESSIONS), open: (event, patch) => this.#filterTo(event, patch),
+        table: (table) => this.#table(table),
+      });
+    }
     const session = sessionOfTab(tab);
     if (session !== null) return html`<div class="old">${this.#placedRow(today)}</div>`;
     // A held chart is drawn as it was, under the range it was read for.
@@ -1401,9 +1414,7 @@ export class UsagePage extends LitElement {
     const empty = group?.nothing ?? false;
     const sections = !frame.below ? [] : tab === "overview" ? [this.#kinds(kindsSection(this.#terms?.value ?? null))]
       : tab === "sessions" ? [this.#sessions(sessionsClosed(this.#sessionsTop?.value ?? null, today, LOCAL, this.#running()), today)]
-        : tab === "projects" ? [this.#section(this.#folders() ? "folders" : "projects", this.#placesSection,
-                                              placesSection(this.#placesSection?.value ?? null, this.#folders()))]
-          : tab === "prices" ? [
+        : tab === "prices" ? [
             this.#section("models", this.#modelsSection, modelsSection(this.#modelsSection?.value ?? null)),
             this.#pricesGroup(pricesSection(this.#terms?.value ?? null, this.#prices?.value ?? null, today))]
             : [];
