@@ -18,7 +18,9 @@ The one shape (`moxi_sessions.shape`):
 * `SHAPE`, the shape version written at the top of every JSON document sessions writes.
 * The record kinds: `Record`, `Request`, `Message`, `ToolCall`, `ToolResult`, `Marker`
   (with `MARKERS`), `Limits` (with `LimitWindow`), `Malformed` and `Other`, by name in
-  `KINDS`; `UNKNOWN` and `known`; `to_json`, `from_json` and `document`.
+  `KINDS`, which also holds `hook` (`shape.Hook`: what a hook added or refused, read
+  from Claude Code's transcript only); `UNKNOWN` and `known`; `to_json`, `from_json` and
+  `document`.
 
 Finding sessions:
 

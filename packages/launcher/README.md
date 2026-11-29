@@ -930,6 +930,58 @@ on any system, and Codex's shell tool, which runs PowerShell on Windows, is read
 PowerShell. Each call let through this way is logged at info level, and nothing else
 says so.
 
+## Declaring a launch
+
+Before an agent launches another agent, it can run one step that says why:
+
+    moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
+
+`NAME` is the name the launch will take: its comms identity, `name` or `name@scope`, else
+its seat's name when it has no identity. `--owner` is who already owns the work: a live
+comms name, a seat, a name some launch has used, or `none`. `--kind` is `lead` (a session
+that leads lasting work) or `one-off` (a session for one task a subagent can't do).
+
+The step prints three facts of the name: its comms state, read the way the launch's own
+identity check reads it; whether a seat of that name is in `presets.toml`; and whether it
+is new, which means no launch has used it (`foo@a` is new even after `foo@b` launched).
+Then an owner line, which says to hand the work to the owner instead when the owner is
+running and is not NAME; the kind; your own rule lines (`declare.rules`, below) under
+`rules:`; and last the mark, `--declaration ID`. It records the answers in the launch log's
+`declarations` table, which `moxi launcher log --table declarations` lists. It gives no
+mark, and records nothing, for a name comms says is held, reserved or retired (exit 3), an
+owner that is none of the above (exit 3), or a comms daemon that can't be asked or gives
+no answer it can read (exit 75: try again). Without comms the name's comms state reads
+`absent`, and the owner is looked for among the seats and the launch log.
+
+A new name meets the setting `declare.new_name`. Under `note`, the default, it gets the
+mark and a `note:` line saying it has never launched. Under `approval` it gets the mark
+only with `--approved POINTER`, where the name was agreed, written `comms:<id>` or
+`<session>@<UTC time>` (`planner@2026-11-26T14:05Z`); without one it is refused with exit
+3. The step checks the pointer's shape and keeps it on the declaration. It doesn't open
+the message or session, so it can't tell whether anyone agreed: the pointer is a record
+for a reader, not a proof. A name some launch has used needs no pointer. A pointer of another shape is a bad
+argument (exit 2) whatever the setting.
+
+The launch carries the mark: `moxi launcher run --declaration ID`. The launch checks it
+before its row is written and refuses it, writing nothing, when no declaration has that
+id (`declaration-unknown`), when another launch used it (`declaration-used`), or when it
+is for another name than the launch takes (`declaration-other-name`). A good one is used
+in the same write as the launch's row, so one declaration makes one launch; a launch that
+fails used its declaration too, and its retry declares again. `relaunch`, `resume`,
+`fork`, `restore` and `unpark` start no new agent and take none.
+
+**The declare guard**, `launcher.declare`, is a turns guard that asks for the mark. Before
+an agent's shell call runs (Claude Code's `Bash` and `PowerShell` tools, Codex's `Bash`, in
+a main session or a subagent), it reads the call through turns' shell reader, as the wake
+guard does, and refuses a `moxi launcher run` (or `launcher run`, the shortcut) that has no
+`--declaration` with a value. The refusal names the step and the flag, so the agent can
+declare and run the launch again. `run --help` passes, and so does every other verb. Where
+comms isn't installed it lets every call through, since there a launch takes no name but a
+seat's. It judges only an agent's tool calls: a launch you type in a terminal, or make
+from the page, never meets it. It ships off; turn it on with
+`moxi config set launcher declare_guard.enabled true`, which takes effect from each
+session's next start, or name `launcher.declare` on turns' `guards.run`.
+
 ## The page
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher has a page
@@ -980,8 +1032,21 @@ the launcher makes: it opens on the place you last launched in (after a launch i
 `Scratch`, which is not kept as a place, on the place before it), and its menu takes a
 typed folder path, lists your recent places, offers `Scratch` and, with projects
 installed, every project. A launch names only the place the line shows. With any preset
-set up, `Preset` on the same line applies a seat or a project preset; a project picked
-there, or the one Home opens on, applies that project's own preset, and a preset that
+set up, two triggers on the same line apply one: `Project preset` beside the place lists
+the project presets, by project and then by name, case folded, those that name no project
+last; `Seat preset` at the line's right end lists the seats by name. A trigger shows while
+its kind has a preset, one of its kind is applied, or the presets file has a problem of its
+own. Each opens a palette: typing finds by a preset's name, its project and what it sets;
+the arrow keys move, Enter picks and Shift+Enter launches. A row's `Launch` picks the
+preset and launches at once with no first turn; the text in the box and a brief file stay
+for the next launch. A seat that a running launch holds, one launched from the seat or
+under the seat's identity, reads `running`, and its `Open` (and Shift+Enter) goes where the
+Sessions row's `Open` goes. A preset with a problem at level `error` reads `needs a fix`,
+and the presets file's own problems show at the palette's foot. On a phone a palette fills
+the screen, with `Close`. While a seat is applied a line under the box names it and says
+where it runs (`Seat ui-lead · running in slot 3 · Open`), or `not running`. A preset
+applies only when it is picked: picking a project on the line applies none and takes off
+a project preset picked before (a seat stays), and Home opens with none. A preset that
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
 harness, the model and the effort. The button names where the launch runs, and its caret
 opens the choices: each slot with its state, your terminal, or headless. A missing slot
@@ -1057,7 +1122,9 @@ where it runs and its cache, with no time, no message and no `Open`. The row rea
 phone's gateway reaches, and it sends no path: a launch's folder goes by its name alone.
 Each entry also carries `model` and `effort`, the values the launch was made with as the
 command line spells them, each null where the launch set none; neither is marked, so the
-phone gets them as the desk does. `next_keep_alive_at` says when keep-warm's next nudge
+phone gets them as the desk does. `seat` names the seat preset the launch was made from,
+null for any other launch; it is a name, as `identity` is, and not marked either. Home's
+Seat palette reads it, with `identity`, to say which seats run. `next_keep_alive_at` says when keep-warm's next nudge
 is due for a session it covers (`covered`): the moment its window opens, 900 seconds
 before `cache.until`, written as `until` is (`2026-11-26T14:32:07Z`). A time already
 past means the nudge goes at the timer's next ask, within about two minutes. It is null
@@ -1116,13 +1183,14 @@ shows:
 - in `Agents`, after its lead, where the lead runs (`running now in slot 4`), when a
   launch under the lead's name runs there. The launcher knows only its own launches, so it
   says nothing of an agent with none: that agent may still run somewhere else.
-- `Launch`: the project's own preset in Home's words, its harness, model and effort, each
-  value of it that can do harm, and where it launches (`preset claude · sonnet · medium,
-  in your terminal`), or `no preset`; when a launch there was last made (`last launched
-  today 18:45`); and how a launch there names its session, from the project's own
+- `Launch`: the project presets that name the project, by name, in the order Home's
+  Project palette lists them (`presets atlas-api, atlas-api-review`; `preset atlas-api`
+  for one), or `no preset`. None of them is what a launch there applies: a preset applies
+  only when it is picked on Home. Then when a launch there was last made (`last launched
+  today 18:45`), and how a launch there names its session, from the project's own
   template (`names sessions like atlas-api-own, its own template`) or the one for every
-  project. The row only shows them: the preset is set in the presets file and the
-  template on Home.
+  project. The row only shows them: presets are set in the presets file and the template
+  on Home.
 - `Sessions`: each launched session running there, newest first, with where it runs
   (`slot 3`, `headless`, `terminal`) and, with sessions installed, when it was last
   active. Remove's step says they keep running. Each of these lines says, as a typed
@@ -1132,12 +1200,11 @@ shows:
   projects' README, "Facts on the Projects page").
 
 The component reads only the launcher's own routes: `/api/running` when it is placed, on
-the launcher's `running` topic and every 30 seconds; `/api/presets` and `/api/catalog`
-when it is placed and every 30 seconds; and, for the opened project, `/api/last` and `/api/name` when it
+the launcher's `running` topic and every 30 seconds; `/api/presets` when it is placed
+and every 30 seconds; and, for the opened project, `/api/last` and `/api/name` when it
 opens and every 30 seconds. While the page is hidden it reads nothing. A read that fails
-drops only what it fed, until the next one works: the presets or the catalog failing
-drops the preset, since a preset shown without the values that can do harm would read
-safer than it is. A time that can't be read is left out, never guessed. The project's
+drops only what it fed, until the next one works: the presets failing drops the preset
+clause. A time that can't be read is left out, never guessed. The project's
 `last active` time comes from the sessions running there, so without sessions the
 launcher gives the row no time.
 
@@ -1154,7 +1221,9 @@ nothing has used it for a while.
 | `moxi launcher preview ... [--json]` | print the command and environment a launch would use |
 | `--leave-out ROW`, on `run` and `preview`, repeatable | leave a catalog row out of this launch, whatever `[defaults]` or the preset sets |
 | `moxi launcher log [--limit N] [--before TIME] [--json]` | the launch log, newest first; `--json` prints one row per line |
-| `moxi launcher log --table runs\|exits\|holds [...]` | the runs (with their events), the exit log, or every hold, newest first |
+| `moxi launcher log --table runs\|exits\|holds\|declarations [...]` | the runs (with their events), the exit log, every hold, or the declarations, newest first |
+| `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
+| `--declaration ID`, on `run` | the mark `declare` printed for this launch |
 | `moxi launcher presets [list \| show NAME \| check] [--json]` | list, show or check the presets |
 | `moxi launcher presets --project KEY [--json]` | a project's agents, each beside the seat whose identity is its name (needs projects) |
 | `moxi launcher catalog [HARNESS] [--json]` | the flag rows this install offers |
@@ -1319,8 +1388,16 @@ Set with `moxi config set launcher <key> <value>`:
 - `keep_warm.directing_texts`: the nudges for a director while agents it directs are at
   work, in order, the last repeating; the agents at work are named after each, then the
   open holds.
-- `records.keep_days` (90): how long ended runs, their events, exits, released holds and
-  closed park entries are kept. Open park entries are never deleted by age.
+- `records.keep_days` (90): how long ended runs, their events, exits, released holds,
+  closed park entries and unused declarations are kept. A declaration a launch used stays
+  as long as its launch. Open park entries are never deleted by age.
+- `declare.rules` (empty): the lines `moxi launcher declare` prints under `rules:`, as
+  written: your own naming rule for the agents your agents launch. No code reads them.
+- `declare.new_name` (`note`): what `moxi launcher declare` does with a name no launch
+  has used: `note` gives the mark with a note, `approval` asks for `--approved` (see
+  "Declaring a launch").
+- `declare_guard.enabled` (off): whether the declare guard runs (see "Declaring a
+  launch").
 - `name.template` (`<date>-<time>-<project>-<agent>`) and `name.templates` (empty):
   the template a launch's session name is made from, and a project's own by project key
   (see "The session's name").
