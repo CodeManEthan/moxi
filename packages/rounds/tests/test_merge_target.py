@@ -261,3 +261,26 @@ def test_the_command_finds_the_build_from_its_worktree_and_exits_by_outcome(
     assert said[0].startswith(f"merged main at {repo.rev('main')[:12]}, rebuilding the "
                               "generated files: ")
     assert said[-1] == "no Commit-Check line: the repo module is not installed"
+
+
+def test_a_merge_of_an_older_target_commit_names_it_and_says_the_target_moved_on(
+        repo, tree, monkeypatch, capsys):
+    monkeypatch.chdir(tree.root)
+    kit.edit(repo, "a.txt", "the target's a")
+    older = repo.rev("main")
+    assert main(["merge-target"]) == 1
+    (tree.root / "src" / "a.txt").write_text("both a's\n", encoding="utf-8")
+    tree.git("add", "src/a.txt")
+    repo.commit("README", "the target moved on")
+    newer = repo.rev("main")
+    capsys.readouterr()
+    assert main(["merge-target"]) == 1
+    said = capsys.readouterr().out.splitlines()
+    assert said[0].startswith(f"merged main at {older[:12]}, rebuilding the generated "
+                              "files: ")
+    assert said[-1] == (f"main has moved on to {newer[:12]} since that merge began; next: "
+                        "run moxi rounds merge-target again to merge it")
+    assert parents(tree, tree.rev())[1] == older
+    assert main(["merge-target"]) == 0
+    assert capsys.readouterr().out.startswith(f"merged main at {newer[:12]}: ")
+    assert parents(tree, tree.rev())[1] == newer

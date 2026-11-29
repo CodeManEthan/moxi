@@ -31,7 +31,10 @@ the branch already holds it, nothing is done. Otherwise it runs `git merge --no-
 
 **A continuing run** (the target's merge under way, the refusals passed) always runs the
 rebuild with the same message, whether or not a generated path is unmerged: the sources
-were resolved by hand, so the outputs git merged may not match them.
+were resolved by hand, so the outputs git merged may not match them. When the merge under
+way is of an older commit of the target (the target moved on after it began), that
+commit is what is merged: the result names it and the target's head, and does not count
+as the branch holding the target; the next run merges the rest.
 
 **A failed rebuild** commits nothing and changes nothing of the builder's: before the
 rebuild, what the merge left is saved (`rebuilding.snapshot`: every index entry, a
@@ -67,7 +70,9 @@ ALREADY, MERGED, REBUILT, CONFLICT, FAILED, STOPPED = (
 @dataclass(frozen=True)
 class Merged:
     """What `merge_target` did: `outcome`, one of the outcomes above; `worktree`;
-    `target` and its head `head`; `commit`, the branch's head after it; `rebuilt`, the
+    `target` and its head `head`; `merged_commit`, the target's commit this run merged or
+    tried to (`head`, or an older one a continuing run found under way); `commit`, the
+    branch's head after it; `rebuilt`, the
     paths a rebuild staged; `sources` and `generated`, the unmerged paths a conflict
     left; `failure` and `output`, why a rebuild or a merge failed and the failing step's
     output; `no_line`, why a rebuilt merge carries no `Commit-Check:` line."""
@@ -83,10 +88,16 @@ class Merged:
     failure: str | None = None
     output: str = ""
     no_line: str | None = None
+    merged_commit: str | None = None
+
+    @property
+    def target_moved(self) -> bool:
+        """Whether the target moved on past the commit this run merged."""
+        return self.merged_commit is not None and self.merged_commit != self.head
 
     @property
     def holds_target(self) -> bool:
-        return self.outcome in (ALREADY, MERGED, REBUILT)
+        return self.outcome in (ALREADY, MERGED, REBUILT) and not self.target_moved
 
 
 def _again(name: str, stage: str) -> str:
@@ -214,13 +225,14 @@ def merge_target(name: str, stage: str, *, settings=None) -> Merged:
     if merging is None:
         tip = git.branch(build.branch)
         if tip is not None and git.is_ancestor(head, tip):
-            return Merged(ALREADY, worktree, build.target, head, commit=tip)
+            return Merged(ALREADY, worktree, build.target, head, commit=tip,
+                          merged_commit=head)
         from .finishing import MergeGit
 
         code, output = MergeGit(worktree).merge(head, message)
         if code == 0:
             return Merged(MERGED, worktree, build.target, head,
-                          commit=git.branch(build.branch))
+                          commit=git.branch(build.branch), merged_commit=head)
         stopped = rebuilding.unmerged(git) if _merge_head(git) is not None else []
         if not stopped:
             # Stopped with nothing unmerged (a hook refused it): taken back whole, so
@@ -230,19 +242,22 @@ def merge_target(name: str, stage: str, *, settings=None) -> Merged:
             first = next((line.strip() for line in output.splitlines() if line.strip()),
                          f"git merge exited {code}")
             return Merged(STOPPED, worktree, build.target, head, failure=first,
-                          output=output)
+                          output=output, merged_commit=head)
         sources = tuple(one for one in stopped if not rebuilding.is_generated(one, globs))
         if sources:
             return Merged(CONFLICT, worktree, build.target, head, sources=sources,
-                          generated=tuple(one for one in stopped if one not in sources))
+                          generated=tuple(one for one in stopped if one not in sources),
+                          merged_commit=head)
+    took = head if merging is None else merging
     saved = rebuilding.snapshot(worktree)
     done = rebuilding.rebuild(worktree, generated, message)
     if done.ok:
         return Merged(REBUILT, worktree, build.target, head, commit=done.commit,
-                      rebuilt=done.staged, no_line=done.no_line)
+                      rebuilt=done.staged, no_line=done.no_line, merged_commit=took)
     rebuilding.restore(worktree, saved)
     return Merged(FAILED, worktree, build.target, head, generated=done.generated,
-                  failure=done.failure, output=done.output, no_line=done.no_line)
+                  failure=done.failure, output=done.output, no_line=done.no_line,
+                  merged_commit=took)
 
 
 __all__ = ["ALREADY", "MERGED", "REBUILT", "CONFLICT", "FAILED", "STOPPED", "Merged",

@@ -1520,7 +1520,8 @@ def _declare_merge_target(verbs) -> None:
             "rebuilds the generated files and commits the merge. A rebuild that fails "
             "commits nothing and puts the generated files back as git's merge left them. "
             "Records nothing; exits 0 when the branch holds the target, 1 when a conflict "
-            "or a failed rebuild is left, 3 when refused.")
+            "or a failed rebuild is left or the target moved on past the commit merged, "
+            "3 when refused.")
     parser = verbs.add_parser("merge-target", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>; left out in a build's "
@@ -1548,7 +1549,7 @@ def _merge_target(args, out) -> int:
                           "merge-target in the build's worktree")
     _actor(args)
     done = merging.merge_target(name, stage)
-    at = f"{done.target} at {done.head[:12]}"
+    at = f"{done.target} at {(done.merged_commit or done.head)[:12]}"
     if done.outcome == merging.ALREADY:
         print(f"the branch already holds {at}; nothing to merge", file=out)
     elif done.outcome == merging.MERGED:
@@ -1580,6 +1581,9 @@ def _merge_target(args, out) -> int:
             print(done.output, file=out)
         print(f"merging {at} stopped with nothing unmerged and was aborted: "
               f"{done.failure}", file=out)
+    if done.target_moved:
+        print(f"{done.target} has moved on to {done.head[:12]} since that merge began; "
+              "next: run moxi rounds merge-target again to merge it", file=out)
     return codes.OK if done.holds_target else codes.ERROR
 
 

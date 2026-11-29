@@ -1159,8 +1159,11 @@ not the build's or has another branch checked out, while a rebase, cherry-pick o
 is under way or a merge of anything but the target or a commit under it, with no merge
 under way when the worktree holds any change, with one under way when a source is still
 unmerged or a change outside `paths` is not staged, and when a process of an earlier
-rebuild there can't be ended. It records nothing; it exits 0 when the branch holds the
-target, 1 when it left a conflict or a failed rebuild, and 3 when refused.
+rebuild there can't be ended. A merge under way of an older commit of the target (the
+target moved on after it began) is finished as that commit's merge: it names the commit
+merged and the target's head, and running it again merges the rest. It records nothing;
+it exits 0 when the branch holds the target, 1 when it left a conflict or a failed
+rebuild or the target moved on past the commit it merged, and 3 when refused.
 
 What reads merge-target's merge before it lands is the build's own check at its tip,
 which finish requires: in a queue project the scoped check, then the candidate's CI; in a
