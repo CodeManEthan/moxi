@@ -15,6 +15,7 @@ moment the test runs.
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -222,8 +223,13 @@ def test_the_thread_sets_mail_rounds_hooks_and_background_among_the_records_by_t
     rounds = thread.locator('li[data-kind="round"] .card')
     expect(rounds.locator(".card-head")).to_contain_text("atlas/tooltips B1 · commissioned")
     expect(rounds.locator("moxi-rounds-round")).to_have_count(1)
-    # A question is rounds' answers block, placed for that question.
-    expect(thread.locator('li[data-kind="question"] moxi-rounds-answers')).to_have_count(1)
+    # A question is rounds' answers block, placed for that question and the name, so its
+    # answers go to the name, as the dock's do.
+    asked = thread.locator('li[data-kind="question"] moxi-rounds-answers')
+    expect(asked).to_have_count(1)
+    expect(asked).to_have_attribute("question", "atlas/tooltips/Q1")
+    expect(asked).to_have_attribute("name", NAME)
+    expect(asked.locator('[data-line="goes"]')).to_have_text(re.compile(rf"^Answers go to {re.escape(NAME)}\b"))
     # The subagent's start, as one line.
     expect(thread.locator('li[data-kind="bg"] .mini')).to_contain_text("Subagent started · Explore · Read the deploy logs")
     # The tool calls fold under the reply, and open to their lines.

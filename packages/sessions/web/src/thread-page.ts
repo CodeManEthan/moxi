@@ -1142,9 +1142,10 @@ export class SessionThread extends SessionView {
             event.stage !== null ? { round: event.round, stage: event.stage } : { round: event.round })}></div>`, item.newest);
       }
       case "question":
+        // Placed with the name too, so its answers go where the dock's do: to the name.
         return html`<li class="ask" data-kind="question" data-key=${item.key}>
           <div class="placed" data-place="rounds:answers"
-            data-attrs=${JSON.stringify({ question: `${item.question.holder}/${item.question.id}` })}></div></li>`;
+            data-attrs=${JSON.stringify({ question: `${item.question.holder}/${item.question.id}`, name: item.name })}></div></li>`;
       case "bg": {
         const agent = item.agent;
         return this.#kindItem(item, "bg", levels.bg, fresh, bgWords(agent, item.ended), item.at, () => html`

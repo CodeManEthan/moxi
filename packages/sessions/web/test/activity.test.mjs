@@ -137,6 +137,8 @@ test("rounds' events are one item each, the newest of each round marked, and que
   assert.deepEqual(thread.map((item) => item.type), ["record", "round", "round", "round", "question", "record"]);
   assert.equal(thread.filter((item) => item.type === "question").length, 1);
   assert.equal(kindOf(thread.find((item) => item.type === "question")), null);
+  // A question carries the name of the span it was asked in, where its answers go.
+  assert.equal(thread.find((item) => item.type === "question").name, "lead");
   assert.equal(roundWords(named.events[1]), "atlas/r1 B1 · check running");
   assert.equal(roundWords(named.events[2]), "atlas/r2 · round opened");
 });

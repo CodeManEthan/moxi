@@ -414,7 +414,7 @@ export type ThreadItem =
   | { type: "mail"; key: string; at: number; kind: "mail" | "foryou"; mail: Mail; name: string }
   | { type: "yours"; key: string; at: number; mail: Mail; name: string }
   | { type: "round"; key: string; at: number; kind: "round"; event: RoundEvent; newest: boolean }
-  | { type: "question"; key: string; at: number; question: Question }
+  | { type: "question"; key: string; at: number; question: Question; name: string }
   | { type: "bg"; key: string; at: number; kind: "bg"; agent: Entry; ended: boolean };
 
 /** An item that always has a time: one from another module's read, or a subagent's. */
@@ -526,7 +526,7 @@ function activityItems(facts: ThreadFacts, from: number): Timed[] {
       const key = `${question.holder}/${question.id}`;
       if (!inside(question.at, span) || seenQuestions.has(key)) continue;
       seenQuestions.add(key);
-      out.push({ type: "question", key: `question:${key}`, at: question.at, question });
+      out.push({ type: "question", key: `question:${key}`, at: question.at, question, name: span.qualified });
     }
   }
   events.sort((a, b) => a.at - b.at);
