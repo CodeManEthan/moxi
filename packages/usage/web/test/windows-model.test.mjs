@@ -25,7 +25,7 @@ const periods = (extra = {}, each = () => ({})) => ({
   now: OPENED + 3 * 86_400, harness: "claude", limit_id: "plan", window_minutes: 10_080, elapsed_s: 3 * 86_400,
   periods: Array.from({ length: PERIODS_SHOWN }, (_, k) => ({
     opened: iso(OPENED - k * WEEK_S), resets_at: iso(OPENED - (k - 1) * WEEK_S), open: k === 0,
-    by_harness: [sums("claude", 100 + k), sums("codex", 10)],
+    by_harness: [sums("claude", 100 + k), sums("codex", 10), sums("opencode", 0)],
     to_elapsed: [sums("claude", 50 + k), sums("codex", 5)],
     used_percent: k === 0 ? 62 : null, ...each(k),
   })),
@@ -125,6 +125,14 @@ test("the bars run oldest left, stacked by harness, the window's own first", () 
   assert.equal(model.projected, null);
   assert.equal(model.table.rows[0].cells[0], "Nov 14 to Nov 20");
   assert.deepEqual(model.table.columns.map((one) => one.label), ["Window", "Claude", "Codex", "Requests", "Plan"]);
+});
+
+test("a harness with no request in any period is left out of the bars and the inspector", () => {
+  const list = periods();
+  assert.ok(!windowBars(list, "cost", null, ROW, UTC).series.some((one) => one.key === "opencode"));
+  const model = inspectorModel({ periods: list, period: list.periods[0], row: ROW, today: "2026-11-16", models: null,
+                                 used: null, sessions: null, name }, UTC);
+  assert.ok(!model.lines.some((line) => line.key === "opencode"));
 });
 
 test("Output tokens stacks output, and a picked closed period carries its own percent", () => {

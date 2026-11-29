@@ -165,10 +165,13 @@ function sumsOf(list: PeriodSums[] | null, harness: string): PeriodSums | null {
   return list?.find((one) => one.harness === harness) ?? null;
 }
 
-/** The harnesses a periods answer names, the window's own first, then by name. */
+/** The harnesses a periods answer names, the window's own first, then by name; another
+ * harness only where it made a request in one of the periods. */
 export function periodHarnesses(periods: Periods): string[] {
   const names = new Set<string>();
-  for (const one of periods.periods) for (const sums of one.by_harness ?? []) names.add(sums.harness);
+  for (const one of periods.periods) {
+    for (const sums of one.by_harness ?? []) if (sums.requests > 0) names.add(sums.harness);
+  }
   names.delete(periods.harness);
   return [periods.harness, ...[...names].sort()];
 }
@@ -443,7 +446,7 @@ export function inspectorModel(facts: InspectorFacts, clock: DayClock = LOCAL_DA
     if (change !== null) lines.push({ key: "before", label: "against the window before", figure: change });
   }
   for (const sums of period.by_harness ?? []) {
-    if (sums.harness === harness) continue;
+    if (sums.harness === harness || sums.requests === 0) continue;
     lines.push({ key: sums.harness, label: harnessName(sums.harness),
                  figure: costWords({ cost: sums.cost, complete: sums.complete }) });
   }
