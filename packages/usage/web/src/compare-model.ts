@@ -177,7 +177,8 @@ function perHour(cost: number | null, hours: number | null): number | null {
 /**
  * `On one scale`: Cost, Cost an hour, Active, Requests, Output, Context at the end,
  * Subagents, and with cache installed To resume, each side's figure with the larger
- * marked. A side whose read hasn't answered has empty cells.
+ * marked. A side whose read hasn't answered has empty cells. To resume is left out while
+ * neither side has a clock record, so its label never stands alone.
  */
 export function scaleRows(a: Side, b: Side, cache: boolean): ScaleRow[] {
   const one = figures(a, cache);
@@ -197,7 +198,9 @@ export function scaleRows(a: Side, b: Side, cache: boolean): ScaleRow[] {
     row("context", "Context at the end", [tokens(one.context), tokens(two.context)], [one.context, two.context]),
     row("subagents", "Subagents", [one.subagentsWords, two.subagentsWords], [one.subagents, two.subagents]),
   ];
-  if (cache) rows.push(row("resume", "To resume", [one.resumeWords, two.resumeWords], [one.resume, two.resume]));
+  if (cache && (one.resumeWords !== "" || two.resumeWords !== "")) {
+    rows.push(row("resume", "To resume", [one.resumeWords, two.resumeWords], [one.resume, two.resume]));
+  }
   return rows;
 }
 

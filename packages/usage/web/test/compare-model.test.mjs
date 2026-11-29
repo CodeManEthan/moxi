@@ -44,6 +44,16 @@ test("On one scale marks the larger figure, and To resume reads cache's word onl
   assert.deepEqual(rows[6].cells, ["1, $1.00", "1, $1.00"]);
   assert.deepEqual(rows[7].cells, ["$3.23", "warm, no cost"]);
   assert.equal(scaleRows(a, b, false).length, 7);
+  const one = scaleRows(a, { ...b, cache: null }, true);
+  assert.deepEqual(one[7].cells, ["$3.23", ""]);
+});
+
+test("To resume is left out while neither side has a clock record", () => {
+  const side = (id) => ({ harness: "claude", id, requests: null, cache: null,
+    session: report([agent("main", 1, 0, 3600)], { cost: 1, requests: 10, output: 100 }) });
+  const rows = scaleRows(side("a"), side("b"), true);
+  assert.equal(rows.length, 7);
+  assert.ok(!rows.some((row) => row.key === "resume"));
 });
 
 test("Compare's address holds its two sessions", () => {
