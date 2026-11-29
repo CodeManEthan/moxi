@@ -624,8 +624,10 @@ LAST = "last"
 MODEL_PIN = "model-pin"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
-#: its own field, and a fresh launch's record of what its request gave.
-_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps")
+#: its own field, a fresh launch's record of what its request gave, and a new inbox
+#: one-off's slug, whose folder the row's directory already is.
+_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
+                 presets.INBOX)
 
 
 def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, object]:
@@ -902,7 +904,10 @@ def _known(request_id: str | None,
 
 def _check(resolved, caller: Mapping[str, str]) -> list[Refusal]:
     found: list[Refusal] = []
-    if not resolved.scratch and resolved.cwd and not os.path.isdir(resolved.cwd):
+    values = getattr(resolved, "values", {}) or {}
+    # A new inbox one-off's folder is made at launch, so it need not exist yet.
+    if (not resolved.scratch and not values.get(presets.INBOX) and resolved.cwd
+            and not os.path.isdir(resolved.cwd)):
         found.append(NoDirectory("cwd", f"the directory {resolved.cwd} does not exist",
                                  "make it, or launch from another directory"))
     if resolved.scratch:
@@ -1032,16 +1037,19 @@ def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
                 handoff_key: str | None = None) -> None:
     """What a launch makes before its start: Claude's system prompt file and settings run
     file, a scratch
-    launch's directory (0700, never removed by the launcher), and the handoff folder its
+    launch's directory (0700, never removed by the launcher), a new inbox one-off's
+    folder (made by notes, `make_inbox`), and the handoff folder its
     identity block names when it has a handoff key. The scratch folder's parent is made
     private first, which refuses one that is a link or another user's, in case one turned
-    up since the check. The launcher's own handoff folder is made only here, after the row,
-    so a refusal leaves it unmade."""
+    up since the check. The launcher's own handoff folder and an inbox folder are made
+    only here, after the row, so a refusal leaves them unmade."""
     values = composition.values
     if values.get("scratch"):
         where = Path(str(values["cwd"]))
         files.private_dir(common.scratch_root())
         files.private_dir(where)
+    if values.get(presets.INBOX):
+        presets.make_inbox(str(values[presets.INBOX]))
     if handoff_key and values.get("cwd"):
         with contextlib.suppress(handoffs.NoNotesDir):
             handoffs.handoff_dir(str(values["cwd"]), notes_dir=values.get("notes_dir") or None,

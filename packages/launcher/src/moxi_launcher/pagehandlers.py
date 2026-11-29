@@ -1390,7 +1390,7 @@ def tokens(values: Mapping[str, Any], harness: str,
 #: The rows that exclude each other: the place rows, and each text's two spellings. The
 #: resolver takes one place, and one spelling of a text, from the latest layer that names
 #: one.
-_GROUPS = (("cwd", "project", "scratch"), *presets.TWO_SPELLINGS)
+_GROUPS = (presets.PLACE_ROWS, *presets.TWO_SPELLINGS)
 
 
 def _both(name: str) -> catalog.BadValue:
@@ -1513,7 +1513,7 @@ GIVEN = (presets.TYPED, api.LAST)
 #: The rows that say where a launch runs, which a launch made again never takes from the
 #: earlier one.
 _WHERE_IT_RAN = ("target", "slot")
-_PLACE_ROWS = ("cwd", "project", "scratch")
+_PLACE_ROWS = presets.PLACE_ROWS
 _BRIEF_ROWS = ("brief", "brief_file")
 
 

@@ -28,9 +28,10 @@ Every key of a seat or project preset is a row of the preset's harness or a laun
 is a launcher row or a row of any harness, and applies to launches of the harnesses that
 have it; `takes_policy_directors` is refused there by name (`PER_SEAT`), since it is
 one seat's choice. A seat's standing text is `instructions` or `instructions_file`, never
-both. A preset names at most one place: `cwd`, `project`, `scratch` or (a seat's)
-`home`. A `home` holding `/` or `\\`, or starting with `~` or `.`, is a path; any other is
-a project key.
+both. A preset names at most one place: `cwd`, `project`, `scratch`, `inbox` or (a
+seat's) `home`. A `home` holding `/` or `\\`, or starting with `~` or `.`, is a path; any
+other is a project key. `inbox` is a new notes inbox one-off's slug: the launch starts in
+notes' folder for it, made at launch.
 
 Resolving one launch. Each row's value is, each later one winning: the catalog's shipped
 default; `[defaults]`; the one preset named, if any; the flags typed. A launch names at
@@ -75,7 +76,9 @@ CONFIG = "config"
 #: The texts a launch takes inline or from a file: the pairs of rows that spell each.
 TWO_SPELLINGS = (("brief", "brief_file"), ("instructions", "instructions_file"))
 #: The rows (and the seat's `home`) that name where a session starts; a layer names one.
-PLACE = ("cwd", "project", "scratch", HOME)
+PLACE = ("cwd", "project", "scratch", "inbox", HOME)
+#: The catalog rows of `PLACE`: every place but a seat's `home`.
+PLACE_ROWS = tuple(key for key in PLACE if key != HOME)
 #: The launcher's share of Codex's start context, in characters. A Codex seat whose
 #: identity block and instructions pass it is warned about at check. turns gives the
 #: modules that answer at a Codex session's start 9000 characters between them, an even
@@ -1573,8 +1576,8 @@ class Resolved:
     harness's, by name, at its resolved value (a row nothing set holds its shipped
     default). `values["cwd"]` and `values["project"]` hold the resolved directory and
     project key. `sources` says where each value came from: `shipped`, `defaults`,
-    `preset`, `typed` or `left-out`; the three place rows (`cwd`, `project`, `scratch`)
-    each carry the source of the place the launch starts in, when a layer names one.
+    `preset`, `typed` or `left-out`; the four place rows (`cwd`, `project`, `scratch`,
+    `inbox`) each carry the source of the place the launch starts in, when a layer names one.
     `chosen` names the rows the preset or the typed flags set, which `catalog.fit`
     refuses when the mode can't carry them.
 
@@ -1815,7 +1818,7 @@ def resolve(request, *, presets: Presets | None = None,
     cwd, scratch, project = _place(place, caller, avail,
                                    preset.where if preset is not None else "the launch")
     if place:
-        for name in ("cwd", "project", "scratch"):
+        for name in PLACE_ROWS:
             sources[name] = laid.place_source
     values["cwd"] = cwd or ""
     values["scratch"] = scratch
@@ -1864,7 +1867,7 @@ def resolve(request, *, presets: Presets | None = None,
     links = {name for name, on in (
         ("turns", turns), ("comms", identity is not None or posture.startswith(WITH)),
         ("projects", project is not None), ("slots", target == "slot"),
-        ("notes", catalog.is_set(values.get("notes_dir"))),
+        ("notes", catalog.is_set(values.get("notes_dir")) or catalog.is_set(values.get(INBOX))),
         ("usage", catalog.is_set(values.get(WARN_AT)))) if on}
     return Resolved(
         harness=harness, mode=mode, values=MappingProxyType(values),
@@ -2221,9 +2224,12 @@ def _scratch_notes_dir(values: dict, sources: dict) -> None:
 
 def _place(place: Mapping[str, object], caller: str, avail, what: str
            ) -> tuple[str | None, bool, object | None]:
-    """(cwd, scratch, project) from the one place named, else the caller's directory."""
+    """(cwd, scratch, project) from the one place named, else the caller's directory. A
+    new inbox one-off's folder is notes' for its slug, and no project's."""
     if place.get("scratch"):
         return None, True, None
+    if place.get(INBOX):
+        return inbox_dir(str(place[INBOX])), False, None
     key = _project_key_of(place)
     if key is not None:
         project = _get_project(key, what, avail)
@@ -2233,6 +2239,52 @@ def _place(place: Mapping[str, object], caller: str, avail, what: str
     else:
         place_dir = str(place.get("cwd") or os.path.abspath(caller))
     return place_dir, False, _project_for(place_dir, avail)
+
+
+#: The place row of a new notes inbox one-off, by its slug.
+INBOX = "inbox"
+
+
+class NotesUnreadable(Refused):
+    """notes is installed and can't be read, so an inbox launch has no folder."""
+
+    code = "notes-unreadable"
+
+
+def inbox_dir(slug: str) -> str:
+    """The folder notes keeps inbox one-off `slug` in, read through notes' API; it is made
+    at launch (`make_inbox`). A slug notes' rule refuses is the catalog's `BadValue` with
+    notes' own words; a notes that can't be read is `NotesUnreadable`."""
+    api_ = _notes_api()
+    try:
+        return str(api_.inbox_dir(slug))
+    except api_.BadSlug as exc:
+        raise BadValue(INBOX, exc.reason, exc.fix or "give another slug") from None
+    except (api_.NotesError, ConfigError, OSError) as exc:
+        raise NotesUnreadable(INBOX, f"notes can't be read: {exc}",
+                              "moxi doctor shows what is wrong") from None
+
+
+def make_inbox(slug: str) -> str:
+    """Make inbox one-off `slug`'s folder through notes' API, and return it; one there
+    already is used as it is. What stops notes making it is an `OSError` with notes'
+    words, as a launch's other files fail."""
+    try:
+        api_ = _notes_api()
+    except NotesUnreadable as exc:
+        raise OSError(exc.problem) from None
+    try:
+        return str(api_.make_inbox(slug))
+    except (api_.NotesError, ConfigError) as exc:
+        raise OSError(str(exc)) from None
+
+
+def _notes_api():
+    found = modules.load("notes", interface=1)
+    if found.state != modules.PRESENT or getattr(found.api, "inbox_dir", None) is None:
+        raise NotesUnreadable(INBOX, f"notes can't be read: {found.reason or 'it has no inbox'}",
+                              "moxi doctor shows what is wrong")
+    return found.api
 
 
 def _project_key_of(values: Mapping[str, object]) -> str | None:
@@ -2310,13 +2362,13 @@ def _show(value: object) -> str:
 __all__ = [
     "Agent", "BadPreset", "CACHE_TIMER_ROWS", "CODEX_START_CEILING", "COLD_GAP",
     "COMMS_INTERFACE", "ERROR", "HEADLESS_EXIT", "KINDS",
-    "LEFT_OUT", "PER_SEAT", "Layered", "NeedsProjects", "NotYet", "OffPosture",
-    "PostureBrief",
+    "INBOX", "LEFT_OUT", "PER_SEAT", "PLACE", "PLACE_ROWS", "Layered", "NeedsProjects",
+    "NotesUnreadable", "NotYet", "OffPosture", "PostureBrief",
     "Preset", "Presets",
     "PresetChanged", "PresetExists", "PresetsBusy", "INLINE_TEXT", "Saved", "UNSPELLED", "Unsaved",
     "Problem", "ProjectsBusy", "ProjectsUnreadable", "Request", "Resolved", "ScratchNotes",
     "UnknownPreset", "UnknownProject", "WARNING", "check", "check_preset",
-    "check_resume_brief", "comms_api",
+    "check_resume_brief", "comms_api", "inbox_dir", "make_inbox",
     "comms_bind_wait",
     "comms_codex", "comms_codex_resume", "comms_ends_on_bind_timeout", "comms_has_policy",
     "comms_headless", "defaults_problems", "harness_of",
