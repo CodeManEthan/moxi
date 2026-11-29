@@ -13,7 +13,8 @@
 // installed, and a fact whose read failed or that its module doesn't give is left out:
 //
 // - `Session`: the harness and model (sessions' row), the effort a running launch runs at
-//   (launcher), when it started (sessions), and its cost and context so far (usage).
+//   (launcher), when it started and how many prompts a person typed in it (sessions), and
+//   its cost and context so far (usage).
 // - `Cache`: a running launch's cache fact (launcher), else cache's clock for the session.
 // - beside `Resume`, while that fact says the cache is cold: what resuming costs, usage's
 //   own figure (`context.resume`), never worked out here.
@@ -197,7 +198,7 @@ export interface Head {
   bound: { now: boolean } | null;
   /** Dim, after the name: `slot 2 · moxi`, else the folder's last segment. */
   where: string | null;
-  /** `claude · claude-opus-5 · effort high · started today 07:40`. */
+  /** `claude · claude-opus-5 · effort high · started today 07:40 · 9 prompts`. */
   session: string | null;
   /** `$4.12 · context 61,200 of 200,000 tokens`. */
   usage: string | null;
@@ -226,6 +227,9 @@ export function headOf({ answer, spans, launch, usage }: HeadFacts, fallback: { 
   if (typeof launch?.effort === "string" && launch.effort !== "") parts.push(`effort ${launch.effort}`);
   if (typeof answer.started === "number") {
     parts.push(`started ${dayWords(zone.day(answer.started), answer.today)} ${zone.clock(answer.started)}`);
+  }
+  if (typeof answer.prompts === "number") {
+    parts.push(`${fmtCount(answer.prompts)} ${answer.prompts === 1 ? "prompt" : "prompts"}`);
   }
   return {
     name: named?.name ?? fallback.name,

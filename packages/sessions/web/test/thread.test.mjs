@@ -59,8 +59,17 @@ test("a session comms never bound heads with the list's name and where", () => {
   assert.equal(head.name, "fix-tooltips");
   assert.equal(head.where, "atlas");
   assert.equal(head.bound, null);
-  assert.equal(head.session, "claude · model-1 · started today 07:40");
+  assert.equal(head.session, "claude · model-1 · started today 07:40 · 3 prompts");
   assert.equal(head.usage, null);
+});
+
+test("the Session line counts the prompts a person typed, and leaves the count out where there is none", () => {
+  const line = (prompts) => headOf({ answer: answer({ prompts }), spans: [], launch: null, usage: null }, FALLBACK, UTC).session;
+  assert.equal(line(1), "claude · model-1 · started today 07:40 · 1 prompt");
+  assert.equal(line(0), "claude · model-1 · started today 07:40 · 0 prompts");
+  assert.equal(line(1200), "claude · model-1 · started today 07:40 · 1,200 prompts");
+  assert.equal(line(null), "claude · model-1 · started today 07:40");
+  assert.equal(line(undefined), "claude · model-1 · started today 07:40");
 });
 
 test("a bound session heads with comms' name, and a launch's where, model and effort", () => {
@@ -69,7 +78,7 @@ test("a bound session heads with comms' name, and a launch's where, model and ef
   assert.equal(head.name, "builder-1@atlas");
   assert.deepEqual(head.bound, { now: true });
   assert.equal(head.where, "slot 2 · atlas");
-  assert.equal(head.session, "claude · model-2 · effort high · started today 07:40");
+  assert.equal(head.session, "claude · model-2 · effort high · started today 07:40 · 3 prompts");
   assert.equal(head.usage, "$4.13 · context 61,200 of 200,000 tokens");
 });
 
@@ -78,7 +87,7 @@ test("a name held once, with no launch, is placed by the folder", () => {
                         launch: null, usage: null }, FALLBACK, UTC);
   assert.deepEqual(head.bound, { now: false });
   assert.equal(head.where, "atlas");
-  assert.equal(head.session, "claude");
+  assert.equal(head.session, "claude · 3 prompts");
 });
 
 test("usage's words leave out what usage does not say", () => {

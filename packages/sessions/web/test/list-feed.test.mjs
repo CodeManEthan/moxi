@@ -22,6 +22,7 @@ const SESSION = {
   shape: 1, ...ROW, reply: { at: 1000, text: "Done.", truncated: false },
   subagents: [{ description: "Read the logs", agent_type: "scout", started: 960, last_at: 990, last: "Found it." }],
   more: 0, resume: { command: "claude --resume s1", folder: "/work/proj-a" }, today: "2026-11-08", home: "/home/alice",
+  prompts: 7,
 };
 
 test("a list answer of shape 1 is read with its three kinds of group", () => {
@@ -98,6 +99,15 @@ test("an opened session is read, with its reply, subagents, count of the rest an
   }
   const { today: _today, ...undated } = SESSION;
   assert.equal(parseSession(undated), null);
+});
+
+test("an opened session keeps how many prompts a person typed, null where the harness marks none", () => {
+  assert.equal(parseSession(SESSION).prompts, 7);
+  assert.equal(parseSession({ ...SESSION, prompts: 0 }).prompts, 0);
+  assert.equal(parseSession({ ...SESSION, prompts: null }).prompts, null);
+  const { prompts: _, ...older } = SESSION;
+  assert.equal(parseSession(older).prompts, null);
+  assert.equal(parseSession({ ...SESSION, prompts: "7" }), null);
 });
 
 test("the folders are read with their counts and how many were left off, and the projects beside them", () => {

@@ -134,6 +134,9 @@ export interface SessionAnswer extends Omit<ListRow, "subagents"> {
   today: string;
   /** The home folder of the account the page server runs as; null when it has none. */
   home: string | null;
+  /** How many messages of the whole session a person wrote; null where the harness marks
+   * none, and from an older server. */
+  prompts: number | null;
 }
 
 /** One project the listed sessions ran in, as `/api/folders` gives it. */
@@ -221,7 +224,7 @@ export function parseSession(data: unknown): SessionAnswer | null {
   if (!orNull(data.subagents, (value) => isList(value) && value.every(isTable))) return null;
   if (!orNull(data.more, isNumber)) return null;
   if (!orNull(data.resume, (value) => isTable(value) && isText(value.command) && orNull(value.folder, isText))) return null;
-  if (!orNull(data.home, isText) || !isDay(data.today)) return null;
+  if (!orNull(data.home, isText) || !isDay(data.today) || !orNull(data.prompts, isNumber)) return null;
   return {
     ...(data as unknown as SessionAnswer),
     reply: (data.reply ?? null) as Message | null,
@@ -229,6 +232,7 @@ export function parseSession(data: unknown): SessionAnswer | null {
     more: (data.more ?? null) as number | null,
     resume: (data.resume ?? null) as SessionAnswer["resume"],
     home: (data.home ?? null) as string | null,
+    prompts: (data.prompts ?? null) as number | null,
   };
 }
 

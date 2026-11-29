@@ -605,7 +605,7 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
         expect(head.locator('[data-line="name"]')).to_have_text("fix-tooltips")
         expect(head.locator('[data-line="where"]')).to_have_text("proj-a")
         expect(head.locator('[data-line="session"]')).to_have_text(
-            re.compile(rf"^claude · [^·]+ · started {day_word(moment - 2400)} \d[^·]*$"))
+            re.compile(rf"^claude · [^·]+ · started {day_word(moment - 2400)} \d[^·]* · 1 prompt$"))
         window = panel.locator('[data-part="window"]')
         expect(window).to_contain_text(TOOLTIPS_PROMPT)
         expect(window).to_contain_text(TOOLTIPS_REPLY)

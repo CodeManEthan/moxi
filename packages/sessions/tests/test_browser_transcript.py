@@ -41,7 +41,7 @@ WINDOW_API = re.compile(r"/api/window\?")
 LIST_API = re.compile(r"/api/list\?")
 SESSION_API = re.compile(r"/api/session\?")
 #: The header's `Session` fact: the harness's id, the model, and when it started.
-FACTS = re.compile(r"^claude · claude-model-x · started (?:today|yesterday) \d[^·]*$")
+FACTS = re.compile(r"^claude · claude-model-x · started (?:today|yesterday) \d[^·]* · \d+ prompts?$")
 
 
 def named(root: Path, home: str, at: float, *, turns: int = TURNS) -> Path:

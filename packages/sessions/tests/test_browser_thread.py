@@ -1,7 +1,8 @@
 """One session's page, in a browser, through a real shell that starts sessions' real page
 server: the head names the session by the name comms bound to it, else by the list's
-name; it says where the session runs and what it runs on, with launcher's model, effort,
-where and cache fact for a running launch and launcher's own state beside the name;
+name; it says where the session runs, what it runs on and how many prompts a person typed
+in it (left out where sessions counts none), with launcher's model, effort, where and
+cache fact for a running launch and launcher's own state beside the name;
 usage's cost and context; `Resume` only for a session no launch runs; a read that fails
 leaves out only its own fact; and a small install, with ui and sessions only, reads no
 other module and draws none of their facts. Each at desk width and at 390 px.
@@ -147,7 +148,7 @@ def test_a_running_bound_session_heads_with_its_name_where_and_launch(full_shell
     expect(top.locator('[data-line="name"]')).to_have_text("builder-1@atlas")
     expect(top.locator('[data-line="where"]')).to_have_text("slot 2 · atlas")
     expect(top.locator('[data-line="session"]')).to_have_text(
-        re.compile(rf"^claude · claude-model-y · effort high · started (?:today|yesterday) {T}$"))
+        re.compile(rf"^claude · claude-model-y · effort high · started (?:today|yesterday) {T} · 7 prompts$"))
     if has("usage"):
         expect(top.locator('[data-line="usage"]')).to_have_text(" · $4.13 · context 61,200 of 200,000 tokens")
     expect(top.locator('[data-line="cache"]')).to_have_text(re.compile(rf"^warm until (?:today )?{T}$"))
@@ -157,6 +158,7 @@ def test_a_running_bound_session_heads_with_its_name_where_and_launch(full_shell
     expect(top.get_by_role("button", name="Copy id")).to_be_visible()
     at_phone(page, ui_width_check)
     expect(top.locator('[data-line="name"]')).to_have_text("builder-1@atlas")
+    expect(top.locator('[data-line="session"]')).to_contain_text(" · 7 prompts")
 
 
 @pytest.mark.skipif(not has("comms"), reason="comms is not installed")
@@ -168,12 +170,32 @@ def test_a_session_comms_never_bound_keeps_the_lists_name_and_offers_resume(full
     expect(top.locator('[data-line="name"]')).to_have_text("fix-tooltips")
     expect(top.locator('[data-line="where"]')).to_have_text("proj-a")
     expect(top.locator('[data-line="session"]')).to_have_text(
-        re.compile(rf"^claude · claude-model-x · started (?:today|yesterday) {T}$"))
+        re.compile(rf"^claude · claude-model-x · started (?:today|yesterday) {T} · 7 prompts$"))
     # usage's read failed, so its fact is left out, with no gap and no word.
     expect(top.locator('[data-line="usage"]')).to_have_count(0)
     expect(top.locator('[data-line="resume"]')).to_contain_text("claude --resume")
     expect(top.locator('[data-part="state"] > *')).to_have_count(0)
     at_phone(page, ui_width_check)
+    expect(top.locator('[data-line="session"]')).to_contain_text(" · 7 prompts")
+
+
+def test_a_session_with_no_count_of_prompts_leaves_the_count_out(full_shell, ui_contexts, ui_width_check):
+    page = ui_contexts(full_shell).pages[0]
+    Stubs(page)
+
+    def no_count(route: Any) -> None:
+        answer = route.fetch()
+        body = answer.json()
+        body["prompts"] = None
+        route.fulfill(response=answer, body=json.dumps(body))
+
+    page.route("**/m/sessions/api/session?*", no_count)
+    panel = open_page(page)
+    top = head(panel)
+    expect(top.locator('[data-line="session"]')).to_have_text(
+        re.compile(rf"^claude · claude-model-x · started (?:today|yesterday) {T}$"))
+    at_phone(page, ui_width_check)
+    expect(top.locator('[data-line="session"]')).not_to_contain_text("prompt")
 
 
 @pytest.mark.skipif(not has("comms"), reason="comms is not installed")
@@ -194,11 +216,13 @@ def test_a_small_install_reads_no_other_module_and_draws_none_of_their_facts(sma
     panel = open_page(page)
     top = head(panel)
     expect(top.locator('[data-line="name"]')).to_have_text("fix-tooltips")
-    expect(top.locator('[data-line="session"]')).to_be_visible()
+    expect(top.locator('[data-line="session"]')).to_have_text(
+        re.compile(rf"^claude · claude-model-x · started (?:today|yesterday) {T} · 7 prompts$"))
     expect(top.locator('[data-line="usage"]')).to_have_count(0)
     expect(top.locator('[data-line="cache"]')).to_have_count(0)
     expect(top.locator('[data-part="state"] > *')).to_have_count(0)
     expect(top.locator('[data-line="resume"]')).to_be_visible()
     expect(top.locator('[data-line="resume-cost"]')).to_have_count(0)
     at_phone(page, ui_width_check)
+    expect(top.locator('[data-line="session"]')).to_contain_text(" · 7 prompts")
     assert not [url for url in asked if any(f"/m/{name}/api/" in url for name in OTHERS)]
