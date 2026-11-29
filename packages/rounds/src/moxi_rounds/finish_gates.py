@@ -46,7 +46,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import builds, checking, findings, flows, private_files, report_block, skips
+from . import (builds, checking, findings, flows, private_files, rebuilding, report_block,
+               skips)
 from .settings import LAND_QUEUE
 from . import state as states
 from .errors import Unmet
@@ -157,8 +158,8 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
                  else report_block.RECHECK)
         add(DRIFT, f"the target moved under {stage} since the newest report of {step}: "
             f"{moved.why or 'a re-check is owed'}",
-            f"merge the target into the branch (git merge --no-ff {build.target} in the "
-            f"build's worktree), then a re-check with pass = \"{pass_}\""
+            f"merge the target into the branch "
+            f"({rebuilding.merge_way(build.target, generated=seen.generated)}), then a re-check with pass = \"{pass_}\""
             + (f", reading {reads}" if reads else "")
             + f": moxi rounds verdict {name} <your report>; or {_skip(name, step, stage)}")
 
@@ -176,8 +177,8 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
                 else f"as it stands at {_short(seen.target_before)}")
         add(TARGET, f"{stage}'s tip {_short(at)} does not hold the target "
             f"{build.target} {held}; {why}",
-            f"merge the target into the branch (git merge --no-ff {build.target} in the "
-            f"build's worktree), then moxi rounds check {name} {stage}")
+            f"merge the target into the branch "
+            f"({rebuilding.merge_way(build.target, generated=seen.generated)}), then moxi rounds check {name} {stage}")
 
     if seen.tree == CHANGED:
         add(WORKTREE, f"the worktree of {stage} holds a change not committed: a tracked "

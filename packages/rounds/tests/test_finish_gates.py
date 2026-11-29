@@ -194,6 +194,28 @@ def test_each_gate_unmet_alone_is_named_with_the_command_that_meets_it(
     assert set(step.gates) == {number}
 
 
+@pytest.mark.parametrize("act, number", [
+    (_target_moved_onto_the_build, finish_gates.DRIFT),
+    (_target_moved_apart, finish_gates.TARGET),
+], ids=["drift", "target"])
+def test_in_a_repo_with_generated_files_the_gates_send_the_builder_to_merge_target(
+        ready, repo, configure, act, number):
+    path, tree = ready
+    generated = 'generated_files = { paths = ["out/*"], commands = ["make out"] }'
+
+    def with_generated(extra: str = "", flows: str = "") -> None:
+        configure(f"{extra}\n{generated}", flows)
+
+    with_generated()
+    act(path, tree, repo, with_generated)
+
+    (found,) = [one for one in gates(path) if one.number == number]
+    assert found.unmet.fix.startswith(
+        "merge the target into the branch (moxi rounds merge-target in the build's "
+        "worktree), then")
+    assert "git merge" not in found.unmet.fix
+
+
 def test_the_check_gate_is_unmet_alone_by_a_pass_of_a_command_no_longer_declared(
         ready, write_config):
     path, _tree = ready
