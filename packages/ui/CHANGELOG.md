@@ -12,6 +12,12 @@
   list. They are told apart from each other, from the state colours and from the text and
   accent colours, and each holds 4.5:1 on every background, so a kind's label can be
   written in its colour. The two `plain` sets' descriptions name them.
+- For module authors, the signed-in page `moxi_ui.testing` gives (`ui_page`, and the
+  first page of a `ui_contexts` context) opens on the shell's document at the new
+  `LANDING_PATH`, `/m/ui/blank`, instead of on Home. That page places no module's
+  component, and the kit's own sign-in refuses every request for another module, so a
+  test shell starts a module's page server only when a test opens something of that
+  module. A test that read Home from the page it was given now opens `/m/ui/` first.
 - The Settings page draws a table a module keeps in a file of its own (the core's
   `CONFIG_TABLES`; the launcher's launch defaults) as one open block after the module's
   other settings and their `More` line: its title (`table_title`), its line
