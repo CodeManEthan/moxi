@@ -244,6 +244,25 @@ def test_the_list_keys_walk_read_find_and_close(ui_contexts):
     expect(frame).not_to_have_attribute("open", "")
 
 
+def test_with_the_band_of_pages_open_escape_closes_the_band_alone(ui_contexts):
+    page = _kit(ui_contexts, "light", DESK, "kit/item/kestrel")
+    frame = _frame(page)
+    expect(frame).to_have_attribute("open", "")
+    band, button = page.locator("#moxi-pages"), page.locator("#moxi-pages-button")
+    button.click()
+    expect(band).to_be_visible()
+    # The list behind the band takes no key.
+    page.keyboard.press("j")
+    expect(page).to_have_url(re.compile(r"/kit/item/kestrel$"))
+    page.keyboard.press("Escape")
+    expect(band).to_be_hidden()
+    expect(button).to_be_focused()
+    expect(frame).to_have_attribute("open", "")
+    # With the band closed, the next Escape is the pane's.
+    page.keyboard.press("Escape")
+    expect(frame).not_to_have_attribute("open", "")
+
+
 # --- the sheet before the page's own act -------------------------------------------------
 
 @pytest.mark.parametrize("size", [DESK, PHONE], ids=["desk", "narrow"])

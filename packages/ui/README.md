@@ -161,8 +161,9 @@ keyLine.textContent = keys.line;  // "j k move, Enter read, o pop out, / find, E
 
 - `listKeys(on)` takes `j`, `k`, Enter, `o`, `/` and Escape on the document, each calling
   the page's handler; a key with no handler is not taken. The keys are quiet while a field
-  is typed in (Escape leaves the field) and while the confirm sheet is open (Escape closes
-  the sheet alone). Call `keys.stop()` when the page leaves. On the phone and in the window
+  is typed in (Escape leaves the field), while the confirm sheet is open (Escape closes
+  the sheet alone) and while the shell's band of pages is open (Escape closes the band
+  alone). Call `keys.stop()` when the page leaves. On the phone and in the window
   form no key is taken.
 - `popOut(module, route)` opens the route in its own window in the shell's window form,
   at `/w/<module>/<route>`: the page alone, under one line naming the page and the item

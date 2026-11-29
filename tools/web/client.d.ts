@@ -452,8 +452,9 @@ export declare function inWindow(): boolean;
  * Takes the list keys on the document, each calling the page's handler in `on`: `j` and
  * `k` walk the list, Enter reads (unless the focus is on a button or link, which Enter
  * presses), `o` pops out, `/` goes to find and Escape closes. They are quiet while a field
- * is typed in, where Escape leaves the field, and while the kit's dialog is open, where
- * Escape closes the dialog alone; a key with Ctrl, Meta or Alt stays the browser's. On
+ * is typed in, where Escape leaves the field, while the kit's dialog is open, where
+ * Escape closes the dialog alone, and while the shell's band of pages is open, where
+ * Escape closes the band alone; a key with Ctrl, Meta or Alt stays the browser's. On
  * the phone, through the gateway, and in the window form no key is taken and the line is
  * empty. Call `stop()` in `disconnectedCallback`.
  */

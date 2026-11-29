@@ -53,6 +53,14 @@ export function where(pathname: string): { module: string; route: string; window
   return whereIn(pathname);
 }
 
+let bandShown = false;
+
+/** Whether the shell's band of pages is open over the page, which then takes no list
+ * key: Escape closes the band alone. */
+export function isBandOpen(): boolean {
+  return bandShown;
+}
+
 let windowItem: string | null = null;
 let windowDrawn: (() => void) | null = null;
 
@@ -331,6 +339,7 @@ export function boot(deps: ShellDeps): void {
   const isOpen = (): boolean => !band.hidden;
   const setOpen = (open: boolean): void => {
     band.hidden = !open;
+    bandShown = open;
     button.setAttribute("aria-expanded", String(open));
   };
 
@@ -390,6 +399,8 @@ export function boot(deps: ShellDeps): void {
   document.addEventListener("keydown", (event) => {
     if (!isOpen()) return;
     if (event.key === "Escape") {
+      // The band is the top-most thing open: this Escape closes it and nothing under it.
+      event.preventDefault();
       setOpen(false);
       button.focus();
       return;
