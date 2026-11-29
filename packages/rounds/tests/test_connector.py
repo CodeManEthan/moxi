@@ -31,7 +31,7 @@ B = "proj-a/b-round"
 C = "proj-b/c-round"
 T1, T2, T3, T4 = (f"2026-01-02T03:04:0{second}Z" for second in range(1, 5))
 NOW = "2026-01-05T03:04:01Z"
-ITEM_KEYS = {"project", "round", "id", "text", "at"}
+ITEM_KEYS = {"project", "round", "id", "text", "at", "since", "replied"}
 
 
 def plain(text: str, *, between=None) -> str:
@@ -74,12 +74,18 @@ class _Waiting:
 def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
     asked = []
     question = {"holder": A, "id": "Q1", "text": "Which way?", "from": "comms:1",
-                "blocks": "all", "state": "open", "by": "scout", "at": T1}
+                "blocks": "all", "state": "open", "by": "scout", "at": T1,
+                "since": {"count": 1, "newest": [{"holder": A, "id": "C1"}]},
+                "replied": {"record": "comms:8"}}
     listed = {
         "computed": NOW, "project": None,
         "open": [question, {**question, "holder": "proj-b", "id": "P1", "at": T2}],
+        "answered": [{**question, "id": "Q3", "answered": {"record": "comms:9"}}],
         "parked": [{**question, "id": "Q2", "state": "parked"}],
-        "waits": [{"round": A, "id": "B1.W1"}, {"round": C, "id": "B1.W2"}],
+        "waits": [{"round": A, "id": "B1.W1", "text": "Choose a name", "at": T2},
+                  {"round": C, "id": "B1.W2", "text": "Approve access", "at": T3},
+                  {"round": A, "id": "B1.M3", "text": "Fix the parser", "at": T4}],
+        "misfiled": [{"round": C, "id": "B2.W1", "text": "Fix the docs", "at": T4}],
         "decisions": [{**question, "id": "B1.M1", "weight": "major", "at": T3},
                       {**question, "id": "B1.M2", "weight": "minor"}],
         "not_shown": [{"project": "proj-a", "rows": [{"id": "C1"}, {"id": "C2"}]},
@@ -96,13 +102,22 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
     got = api.operator_items()
 
     assert asked == [((), {"refresh": False, "read_git": False})]
-    assert set(got) == {"open", "decisions", "waits", "not_shown", "unreadable"}
+    assert set(got) == {"open", "decisions", "waits", "not_shown", "unreadable",
+                        "jobs", "answered", "owed"}
     assert got["open"] == [
-        {"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1},
-        {"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2}]
+        {"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1,
+         "since": question["since"], "replied": {"record": "comms:8"}},
+        {"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2,
+         "since": question["since"], "replied": {"record": "comms:8"}}]
     assert got["decisions"] == [
         {"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]
-    assert (got["waits"], got["not_shown"], got["unreadable"]) == (2, 3, 2)
+    assert got["jobs"] == [
+        {"holder": A, "id": "B1.W1", "text": "Choose a name", "at": T2},
+        {"holder": C, "id": "B1.W2", "text": "Approve access", "at": T3},
+        {"holder": A, "id": "B1.M3", "text": "Fix the parser", "at": T4}]
+    assert got["answered"] == [
+        {"project": "proj-a", "round": A, "id": "Q3", "text": "Which way?", "at": T1}]
+    assert (got["waits"], got["not_shown"], got["unreadable"], got["owed"]) == (4, 3, 2, 2)
 
 
 @pytest.fixture
@@ -150,6 +165,7 @@ def test_operator_items_from_the_rounds_runs_no_process_and_writes_nothing(
     assert [(one["project"], one["id"]) for one in got["open"]
             if one["round"] is None] == [("proj-a", "P1")]
     assert got["decisions"] == []
+    assert got["jobs"] == [] and got["answered"] == [] and got["owed"] == 0
     assert (got["waits"], got["not_shown"], got["unreadable"]) == (0, 0, 0)
 
 

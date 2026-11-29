@@ -40,7 +40,7 @@ command exits with.
 
 from __future__ import annotations
 
-from . import export, listing, open_builds, report_block, showing
+from . import export, listing, open_builds, report_block, showing, waits
 from .errors import BadArgument
 
 #: The two listings of rounds, as `status` names them: the rounds that are open, and
@@ -169,12 +169,17 @@ def builds(repo: str | None = None) -> dict:
 def operator_items() -> dict:
     """What waits on the operator's answer across every project, read with git off: no
     git, no other process, and no build listed. `{"open", "decisions", "waits",
-    "not_shown", "unreadable"}`.
+    "not_shown", "unreadable", "jobs", "answered", "owed"}`.
 
     `open` holds every open question and `decisions` every major decision of an open
     round not yet ruled, as `waiting()` lists them, each as `{"project", "round", "id",
     "text", "at"}`: `round` is the round, `<project>/<slug>`, or None for a question on
-    the project's own list. `waits` is how many open waiting items open rounds hold,
+    the project's own list. Each open question also carries `since`, the rulings made
+    since it was asked, and `replied`, its newest unpaired reply or None. `jobs` holds
+    each open waiting item only the operator can do as `{"holder", "id", "text", "at"}`;
+    `answered` holds the open questions the operator answered and an agent owes. `owed`
+    counts those questions' other owed work: fixes for rejected decisions and waits
+    marked as agents' work. `waits` is how many open waiting items open rounds hold,
     `not_shown` how many rulings are not yet shown to the operator, and `unreadable` how
     many logs can't be read, whose items are therefore not here. Parked questions and
     builds are left out.
@@ -184,12 +189,16 @@ def operator_items() -> dict:
     module `moxi_connector.provider`."""
     found = listing.waiting(refresh=False, read_git=False).data()
     return {
-        "open": [_item(entry) for entry in found["open"]],
+        "open": [_open_item(entry) for entry in found["open"]],
         "decisions": [_item(entry) for entry in found["decisions"]
                       if entry.get("weight") == report_block.MAJOR],
-        "waits": len(found["waits"]),
+        "waits": len(found["waits"]) + len(found["misfiled"]),
         "not_shown": sum(len(back.get("rows") or ()) for back in found["not_shown"]),
         "unreadable": len(found["unreadable"]),
+        "jobs": [_wait_item(entry) for entry in found["waits"]],
+        "answered": [_item(entry) for entry in found["answered"]],
+        "owed": (sum(not waits.is_job(entry["id"]) for entry in found["waits"])
+                 + len(found["misfiled"])),
     }
 
 
@@ -199,6 +208,18 @@ def _item(entry: dict) -> dict:
     project, _, slug = holder.partition("/")
     return {"project": project, "round": holder if slug else None, "id": entry["id"],
             "text": entry.get("text"), "at": entry.get("at")}
+
+
+def _open_item(entry: dict) -> dict:
+    """An open question with what may have happened since it was asked."""
+    return {**_item(entry), "since": entry.get("since"),
+            "replied": entry.get("replied")}
+
+
+def _wait_item(entry: dict) -> dict:
+    """A waiting item only the operator can do."""
+    return {"holder": entry["round"], "id": entry["id"], "text": entry.get("text"),
+            "at": entry.get("at")}
 
 
 __all__ = ["rounds", "round_data", "waiting", "questions", "builds", "operator_items"]
