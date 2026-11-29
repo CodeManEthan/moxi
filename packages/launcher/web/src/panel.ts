@@ -13,7 +13,7 @@
 import type { ApiResult, FieldDescriptor, FormValue } from "/m/ui/client.js";
 
 import type { LaunchRow, Launches, Refusal, States } from "./feed.ts";
-import { launchLabel, when } from "./views.ts";
+import { launchLabel, launchWhere, when } from "./views.ts";
 import type { FeedState } from "./views.ts";
 
 type Fields = Record<string, unknown>;
@@ -512,6 +512,12 @@ export interface Preview {
   harness: string | null;
   mode: string | null;
   target: string | null;
+  /** The comms name the launch binds, as the ticket signs it, null when it binds none. */
+  identity: string | null;
+  /** The comms scope it binds `identity` in, null for the global scope. */
+  scope: string | null;
+  /** True when a project preset's name sequence filled `identity`. */
+  identity_filled: boolean;
   argv: string[];
   stamps: { name: string; value: string }[];
   first_turn: string | null;
@@ -534,10 +540,26 @@ export function parsePreview(data: unknown): Preview | null {
   return {
     refused: data.refused.filter(isRefusal).map(refusal),
     harness: text(data.harness), mode: text(data.mode), target: text(data.target),
+    identity: text(data.identity), scope: text(data.scope), identity_filled: data.identity_filled === true,
     argv: texts(data.argv), stamps, first_turn: text(data.first_turn),
     not_applied: texts(data.not_applied), warnings: texts(data.warnings), left_out: texts(data.left_out),
     command: text(data.command), request_id: text(data.request_id), ticket: text(data.ticket),
     expires_at: text(data.expires_at),
+  };
+}
+
+/** The launch body `/api/launch` expects for a ticket issued by `preview`: when a project
+ * preset's name sequence filled `identity`, the ticket signed `identity` in `values` and
+ * `"identity"` in `filled` (never in `leave_out`). */
+export function launchBodyForPreview(body: LaunchBody, preview: Preview): LaunchBody {
+  if (!preview.identity_filled || preview.identity === null) return body;
+  const filled = [...(body.filled ?? [])];
+  if (!filled.includes("identity")) filled.push("identity");
+  return {
+    ...body,
+    values: { ...body.values, identity: preview.identity },
+    leave_out: body.leave_out.filter((name) => name !== "identity"),
+    filled,
   };
 }
 
@@ -622,9 +644,10 @@ export function outcomeOf(result: ApiResult): Outcome {
 }
 
 /** Where a started launch or resume stands, read from its status path. `why` is the
- * sentence recorded for a failed row, null or absent where none was read. */
+ * sentence recorded for a failed row, null or absent where none was read; `slotMade` is
+ * true when slots made a new slot for the launch because none was free. */
 export type Followed =
-  | { kind: "row"; row: LaunchRow; why?: string | null }
+  | { kind: "row"; row: LaunchRow; why?: string | null; slotMade?: boolean }
   | { kind: "refused"; refusal: Refusal }
   | { kind: "waiting" }
   | { kind: "failed"; text: string };
@@ -636,7 +659,9 @@ export function followedOf(result: ApiResult): Followed {
   if (data.state === "error") return { kind: "failed", text: text(data.detail) ?? "the launcher's page server hit an error" };
   if (Array.isArray(data.launches)) {
     const row = data.launches.find((item) => isTable(item) && typeof item.request_id === "string");
-    if (row !== undefined) return { kind: "row", row: row as LaunchRow, why: text(data.why) };
+    if (row !== undefined) {
+      return { kind: "row", row: row as LaunchRow, why: text(data.why), slotMade: data.slot_made === true };
+    }
   }
   if (isRefusal(data.refused)) return { kind: "refused", refusal: refusal(data.refused) };
   return { kind: "waiting" };
@@ -646,14 +671,26 @@ export function followedOf(result: ApiResult): Followed {
 export const FOLLOW_MS = 2000;
 export const FOLLOW_FOR_MS = 11 * 60 * 1000;
 
+/** `made slot 3: no slot was free`, for a launch slots made a new slot for; null for
+ * one it didn't, or whose row names no slot. */
+export function slotMadeWords(followed: Followed): string | null {
+  if (followed.kind !== "row" || followed.slotMade !== true || !followed.row.slot) return null;
+  return `made slot ${followed.row.slot}: no slot was free`;
+}
+
 // --- the launch log ----------------------------------------------------------------------
 
-/** One launch as the panel's list draws it. */
+/** One launch as the panel's list and Home's Launches list draw it. */
 export interface LaunchItem {
   request: string;
   label: string;
+  /** The launch state, with `(stale)` beside a stale one. */
   state: string;
+  /** The session started: the state is past `spawning` and not `failed`. */
+  started: boolean;
   when: string;
+  /** When its row was written, as the log records it. */
+  at: string;
   cwd: string;
   preset: string | null;
   reason: string | null;
@@ -663,6 +700,13 @@ export interface LaunchItem {
   live: boolean;
   /** Started from this panel in this visit. */
   mine: boolean;
+  name: string;
+  harness: string;
+  model: string | null;
+  effort: string | null;
+  /** Where it ran (`slot 3`, `headless`, `terminal`) and its comms name. */
+  where: string;
+  identity: string | null;
 }
 
 export interface LaunchesView {
@@ -682,21 +726,33 @@ export function dropsShown(shown: Launches | null, next: Launches | null): boole
   return shown.launches.some((row) => !kept.has(row.request_id));
 }
 
-/** The launch log's newest rows, each live one marked so from the live launches' states. */
+/** The launch log's newest rows, then the `older` pages read after them, each launch once,
+ * each live one marked so from the live launches' states. */
 export function launchesView(launches: FeedState<Launches>, states: FeedState<States> | null,
-                             mine: ReadonlySet<string> = new Set()): LaunchesView {
+                             mine: ReadonlySet<string> = new Set(),
+                             older: readonly LaunchRow[] = []): LaunchesView {
   const live = new Set(states?.value?.state === "up" ? states.value.sessions.map((entry) => entry.request_id) : []);
-  const rows = (launches.value?.state === "up" ? launches.value.launches : []).map((row) => ({
+  const kept = launches.value?.state === "up" ? launches.value.launches : [];
+  const seen = new Set(kept.map((row) => row.request_id));
+  const rows = [...kept, ...older.filter((row) => !seen.has(row.request_id))].map((row) => ({
     request: row.request_id,
     label: launchLabel(row),
     state: row.stale ? `${row.state} (stale)` : row.state,
+    started: row.state !== "spawning" && row.state !== "failed",
     when: when(row.created_at),
+    at: row.created_at,
     cwd: row.cwd,
     preset: row.preset_kind && row.preset_name ? `${row.preset_kind} ${row.preset_name}` : null,
     reason: row.reason,
     session: row.session_id,
     live: live.has(row.request_id),
     mine: mine.has(row.request_id),
+    name: row.name,
+    harness: row.harness,
+    model: row.model,
+    effort: row.effort,
+    where: launchWhere(row),
+    identity: row.identity,
   }));
   if (launches.gone) return { state: "gone", rows: [], detail: null };
   if (launches.failure !== null) return { state: "failed", rows, detail: launches.failure.why };
@@ -705,6 +761,12 @@ export function launchesView(launches: FeedState<Launches>, states: FeedState<St
     return { state: "error", rows: [], detail: launches.value.detail ?? "the launcher's page server hit an error" };
   }
   return { state: rows.length ? "up" : "empty", rows, detail: null };
+}
+
+/** The `/api/launches` path for the page after the oldest row of `rows`. */
+export function olderLaunchesPath(rows: readonly LaunchRow[]): string | null {
+  const last = rows[rows.length - 1];
+  return last ? `api/launches?before=${encodeURIComponent(last.created_at)}` : null;
 }
 
 // --- the past sessions ---------------------------------------------------------------------

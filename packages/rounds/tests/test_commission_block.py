@@ -113,6 +113,23 @@ def test_the_block_says_the_build_its_dirs_commands_and_who_finishes_after_what(
     assert any(line.startswith("skipped by the operator: verify-design (C") for line in said)
 
 
+def test_a_repo_with_generated_files_gives_the_builder_merge_target_and_when(
+        round_dir, write_config, capsys):
+    write_config("""\
+        [projects.proj-a]
+        check = { command = "true", timeout_s = 60 }
+        generated_files = { paths = ["out/*"], commands = ["make out"] }
+        """)
+    ready(round_dir)
+
+    said = commission(capsys).splitlines()
+
+    at = said.index("you run four commands, from the worktree: moxi rounds next, "
+                    "moxi rounds check, moxi rounds merge-target, moxi rounds finish")
+    assert said[at + 1] == ("moxi rounds merge-target: to bring main into the branch; it "
+                            "rebuilds the generated files a merge leaves conflicted")
+
+
 def test_a_declared_check_and_the_repos_brief_lines_reach_the_block(
         round_dir, write_config, capsys):
     write_config("""\

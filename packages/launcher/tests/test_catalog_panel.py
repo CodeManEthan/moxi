@@ -32,17 +32,20 @@ SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
 #: Where each settable row is drawn: group, then subgroup, then the rows in it.
 ASSIGNED = {
     ("model", None): {"harness", "model", "effort"},
-    ("access", "Mode"): {"permission_mode", "sandbox", "approval"},
+    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
+    ("tools", None): {"subagents"},
     ("tools", "MCP"): {"mcp_config"},
     ("tools", "Web & browser"): {"search"},
-    ("seat", "Role"): {"agent"},
+    ("seat", "Role"): {"agent", "lead_fleet"},
     ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors", "posture"},
     ("seat", "Instructions"): {"instructions", "instructions_file"},
     ("seat", "Name & notes"): {"name", "native_name", "notes_dir"},
     ("seat", None): {"handoff"},
+    ("runs-in", None): {"output_format"},
     ("runs-in", "Remote"): {"remote_control"},
+    ("lifecycle", None): {"max_turns"},
     ("lifecycle", "Context"): {"warn_at", "recycle_at_limit", "stop_at"},
     ("lifecycle", "Cache"): {"keep_warm", "recycle_on_expiry"},
     ("lifecycle", "Headless"): {"headless_exit"},
@@ -69,14 +72,15 @@ LABELS = {
     "keep_warm": "Keep warm", "recycle_on_expiry": "Recycle on cache expiry",
     "recycle_at_limit": "Recycle at limit", "stop_at": "Stop mark",
     "headless_exit": "Headless exit", "subconscious": "Subconscious",
-    "subconscious_route": "Subconscious route",
+    "subconscious_route": "Subconscious route", "lead_fleet": "Fleet lead",
     "agent": "Agent role", "tools": "Built-in tool set", "allowed_tools": "Allowed tools",
     "disallowed_tools": "Disallowed tools", "permission_mode": "Permission mode",
     "add_dir": "Extra folders", "remote_control": "Remote Control",
     "native_name": "Native name", "mcp_config": "MCP servers for this launch",
     "sandbox": "Sandbox", "approval": "Approval", "profile": "Config profile",
     "search": "Web search", "config": "Config overrides key=value",
-    "trust_cwd": "Trust the launch folder",
+    "trust_cwd": "Trust the launch folder", "sandbox_profile": "Sandbox profile",
+    "subagents": "Subagents", "max_turns": "Max turns", "output_format": "Output format",
 }
 
 
@@ -188,14 +192,15 @@ def test_a_row_the_launcher_sets_itself_takes_none_of_the_fields():
 def test_every_settable_row_has_its_label():
     labels = {row.name: row.label for row in every_row() if row.settable}
     assert labels == LABELS
-    # A row both harnesses have is called the same by both.
+    # A row more than one harness has is called the same by each.
     for row in every_row():
         assert not row.settable or row.label == LABELS[row.name], (row.harness, row.name)
 
 
-def test_only_the_two_widest_grants_are_values_that_can_hurt():
+def test_only_the_widest_grants_are_values_that_can_hurt():
     assert {(row.harness, row.name): row.danger for row in every_row() if row.danger} == {
         ("claude", "permission_mode"): ("bypassPermissions",),
+        ("grok", "permission_mode"): ("bypassPermissions",),
         ("codex", "sandbox"): ("danger-full-access",)}
 
 

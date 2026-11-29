@@ -19,7 +19,9 @@ classifiers = [
 ]
 # The core declares no extras. psutil reads a process's start time, imported only inside
 # the function that needs it. The Windows folders come from the shell through ctypes.
-dependencies = ["psutil>=5.9"]
+# tzdata is the zone database on Windows, which has none of its own for Python; it is a
+# dependency, not vendored, so a new IANA release reaches a machine without a new core.
+dependencies = ["psutil>=5.9", "tzdata>=2024.1; sys_platform == 'win32'"]
 
 # Only the core declares this script, and no other: `uv tool install moxi` puts the
 # umbrella on PATH, and `moxi install <module>` adds modules beside it.

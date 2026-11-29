@@ -228,6 +228,34 @@ def test_a_step_report_does_not_verify_the_build(built):
     assert step_of(round_dir, "verify-build").state == steps.READY
 
 
+def test_a_merge_of_the_target_that_changes_only_an_ignored_path_counts_for_the_step(
+        built, git_repo, write_config):
+    from moxi_rounds import builds, drift, open_builds
+    from moxi_rounds.gitreads import Git
+
+    round_dir, tree = built
+    write_config(FLOW + '\n[projects.proj-a]\ndrift_ignore = ["docs/ledger.tsv"]\n')
+    tree.commit("docs/ledger.tsv", "a build row")
+    verify(round_dir, tree.rev())
+    git_repo.commit("docs/ledger.tsv", "a row on main")
+    tree.git("merge", "-q", "--no-ff", "--no-commit", "-X", "ours", "main")
+    (tree.root / "docs" / "ledger.tsv").write_text("a build row\na row on main\n",
+                                                   encoding="utf-8")
+    tree.git("add", "--", "docs/ledger.tsv")
+    tree.git("commit", "-q", "--no-edit")
+
+    found = folded(round_dir)
+    [build] = builds.builds(found)
+    now = open_builds.of_round(ROUND, ["proj-a"])["B1"]
+    read = drift.of_build(found, build, now.status, Git(git_repo.root),
+                          settings=own.load(), step=REVIEW)
+
+    assert (read.rule, read.owed, read.ignored) == (
+        drift.MERGED_IN, False, ("docs/ledger.tsv",))
+    assert set(read.covered) == {tree.rev(), git_repo.rev("main")}
+    assert step_of(round_dir).state == steps.DONE
+
+
 def test_a_fold_first_step_report_leaves_the_step_owing_a_re_check(built):
     round_dir, tree = built
 

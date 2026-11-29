@@ -38,6 +38,9 @@ DEFAULTS = {
     "page.launch_wait_s": 600,
     "park.wait_s": 300,
     "records.keep_days": 90,
+    "declare.rules": [],
+    "declare.new_name": "note",
+    "declare_guard.enabled": False,
 }
 #: The list settings whose defaults are texts: checked for their count only.
 TEXTS = {"keep_warm.subagent_texts": 3, "keep_warm.director_texts": 2,
@@ -96,6 +99,7 @@ GROUPS = {
     "Keep warm": ["keep_warm.subagent_cap", "keep_warm.director_cap",
                   "keep_warm.subagent_texts", "keep_warm.director_texts",
                   "keep_warm.directing_texts"],
+    "Declare": ["declare.rules", "declare.new_name", "declare_guard.enabled"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}
@@ -133,8 +137,13 @@ def test_show_json_gives_every_key_but_the_templates_a_label(capsys):
                                                  "headless log.")
     assert keys["ready.wait_s"]["label"] == "For a started session to be ready"
     assert keys["keep_warm.subagent_cap"]["label"] == "Nudges in a row, waiting on subagents"
-    for key in keys.values():
-        assert key["choices"] is None and key["pick"] is False and key["terminal"] is None
+    for name, key in keys.items():
+        assert key["pick"] is False and key["terminal"] is None
+        assert key["choices"] is None or name == "declare.new_name"
+    assert keys["declare.new_name"]["label"] == "A name never launched"
+    assert keys["declare.new_name"]["choices"] == [
+        {"value": "note", "words": "give the mark, with a note"},
+        {"value": "approval", "words": "ask for --approved"}]
 
 
 def test_show_json_marks_seven_keys_common_and_groups_the_rest(capsys):
@@ -160,12 +169,13 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] is None, name
 
 
-def test_show_json_marks_the_six_changes_that_can_hurt(capsys):
+def test_show_json_marks_the_seven_changes_that_can_hurt(capsys):
     keys = show_json(capsys)
     hurts = {name: key["hurts"] for name, key in keys.items() if key["hurts"]}
     assert set(hurts) == {"startup.trust_dialog", "startup.dev_channels_dialog",
                           "startup.bypass_warning", "relaunch.pass_env",
-                          "relaunch.director_pass_env", "wake_guard.enabled"}
+                          "relaunch.director_pass_env", "wake_guard.enabled",
+                          "declare_guard.enabled"}
     trust = hurts["startup.trust_dialog"]
     assert (trust["when"], trust["stays"]) == ("on", True)
     assert trust["says"] == "trusts the folder of every slot launch"
@@ -178,6 +188,8 @@ def test_show_json_marks_the_six_changes_that_can_hurt(capsys):
     assert hurts["relaunch.pass_env"]["when"] == "add"
     assert hurts["relaunch.director_pass_env"]["when"] == "add"
     assert hurts["wake_guard.enabled"]["when"] == "off"
+    assert hurts["declare_guard.enabled"]["when"] == "on"
+    assert "moxi launcher declare" in hurts["declare_guard.enabled"]["confirm"]
     assert all(hurt["confirm"] for hurt in hurts.values())
 
 

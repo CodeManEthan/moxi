@@ -2,11 +2,16 @@
 launched.
 
     moxi launcher run [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
-                      [catalog flags] [-- extra]
+                      [--declaration ID] [catalog flags] [-- extra]
     moxi launcher preview [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
                           [catalog flags] [--json]
-    moxi launcher log [--table runs|exits|holds] [--limit N] [--before TIME] [--json]
+    moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
+                          [--json]
+    moxi launcher log [--table runs|exits|holds|declarations] [--limit N] [--before TIME]
+                      [--json]
     moxi launcher presets [list | show NAME | check] [--project KEY] [--json]
+    moxi launcher presets set seat|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]
+    moxi launcher presets remove seat|project NAME [--json]
     moxi launcher catalog [HARNESS] [--json]
     moxi launcher handoff dir [--json]
     moxi launcher handoff take [FILE] [--key KEY] [--json]
@@ -32,13 +37,21 @@ launched.
     moxi launcher show [SESSION_ID] [--json]
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
-nothing. `log` lists launches, newest first, or with `--table` the runs, the exits or the
-holds. `presets` lists, shows or checks the seats and project presets, and with `--project
-KEY` lists a project's agents beside the seat of each. `catalog` lists the flag rows this
+nothing. `declare` is the step an agent runs before it launches another agent: it tests
+the name the launch takes, checks who owns the work, records the answers and prints the
+mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
+launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
+launches, newest first, or with `--table` the runs, the exits, the holds or the
+declarations. `presets` lists, shows or checks the seats and project presets, and with
+`--project KEY` lists a project's agents beside the seat of each. `presets set` writes the
+rows it is given to one seat or project preset, making it when the file lacks it, and
+removes the rows `--unset` names, keeping every other byte of the file; each value is read
+as its row's type. `presets remove` takes one out whole. `catalog` lists the flag rows this
 install offers. `handoff dir` prints the handoff folder for this session; `handoff take`
 records a handoff as picked, this session's waiting one when no FILE is named, so its seat's
 next start no longer points to it; `handoffs` lists a key's handoffs and which still wait
-for their seat, a `--key` in the folder of that key's newest launch. `deliver` is internal: the detached process that sends a terminal launch's
+for their seat, a `--key` in the folder of that key's newest launch. `deliver` is internal:
+the detached process that sends a terminal launch's
 first turn.
 
 The acts on a launched session: `relaunch` arms a relaunch of this session (`--self`), or
@@ -93,11 +106,13 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 
 #: The tables `log --table` lists besides the launches.
-TABLES = ("runs", "exits", "holds")
+TABLES = ("runs", "exits", "holds", "declarations")
 #: The verbs that take the catalog's flags. Their parser is the launcher's rows plus the
 #: chosen harness's catalog, read with `parse_known_args`, so an unknown flag passes on.
 LAUNCH_VERBS = ("run", "preview")
-PRESET_ACTIONS = ("list", "show", "check")
+PRESET_ACTIONS = ("list", "show", "check", "set", "remove")
+#: The actions that write the presets file, each naming a kind and a preset.
+PRESET_WRITES = ("set", "remove")
 
 #: The short code and the hint of each error that is not a catalog refusal, which
 #: carries its own.
@@ -106,6 +121,7 @@ _OTHER_ERRORS = {
     "Busy": ("busy", "try again in a moment"),
     "TooLarge": ("too-large", "shorten it"),
     "SessionTaken": ("session-taken", "launch without a session id, and one is minted"),
+    "DeclarationUsed": ("declaration-used", "run moxi launcher declare again"),
     "NoKey": ("no-key", "launch the session as a seat, or give it a comms name"),
     "HandoffUnreadable": ("unreadable", "check the handoff's path"),
     "RunOpen": ("run-open", "that run must end first; moxi launcher relaunch --status {run} "
@@ -187,7 +203,8 @@ def _request(args: argparse.Namespace):
                              typed=dict(parsed.values), extra=tuple(parsed.extra),
                              tail=parsed.tail,
                              off_posture=args.off_posture, left_out=left_out,
-                             cwd=os.getcwd())
+                             cwd=os.getcwd(),
+                             declaration=getattr(args, "declaration", None))
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
@@ -208,11 +225,31 @@ def command_line(argv: Sequence[str]) -> str:
     return shlex.join(argv)
 
 
+def _identity_of(composition) -> tuple[str | None, str | None]:
+    """The comms name a composition binds and its scope (None for the global scope), or
+    `(None, None)` when it binds none."""
+    ident = composition.values.get("identity")
+    if not ident:
+        return None, None
+    scope = str(composition.values.get("scope") or "")
+    return str(ident), (scope if scope not in ("", "global") else None)
+
+
+def _shown_identity(composition) -> str | None:
+    from . import identity
+
+    ident, scope = _identity_of(composition)
+    return None if ident is None else identity.shown(ident, scope)
+
+
 def preview_json(composition) -> dict:
     """What `preview --json` prints for one composition."""
+    ident, scope = _identity_of(composition)
     return {"harness": composition.harness, "mode": composition.mode,
-            "target": composition.target, "argv": list(composition.argv),
-            "env": dict(composition.env), "first_turn": composition.first,
+            "target": composition.target, "identity": ident, "scope": scope,
+            "argv": list(composition.argv),
+            "env": dict(composition.env), "removes": list(composition.unset_env),
+            "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values)}
 
@@ -228,11 +265,16 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         _warn(line)
     print(f"harness {composition.harness}, mode {composition.mode}, "
           f"target {composition.target}")
+    ident = _shown_identity(composition)
+    if ident is not None:
+        print(f"identity: {ident}")
     print("argv:")
     print(f"  {command_line(composition.argv)}")
     print("env:")
     for name, value in composition.env.items():
         print(f"  {name}={shlex.quote(str(value))}")
+    if composition.unset_env:
+        print("removes: " + ", ".join(composition.unset_env))
     if composition.not_applied:
         print("not applied in this mode: " + ", ".join(composition.not_applied))
     trust = composition.values.get("trust")
@@ -303,7 +345,7 @@ def _log_rows(limit: int | None, before: str | None) -> list:
 
 
 def _log_table(args: argparse.Namespace) -> int:
-    """`log --table runs|exits|holds`: that table's rows, newest first."""
+    """`log --table runs|exits|holds|declarations`: that table's rows, newest first."""
     from . import store
 
     if args.json:
@@ -331,9 +373,15 @@ def _log_table(args: argparse.Namespace) -> int:
 
 def table_line(table: str, row) -> str:
     """One row of `log --table` as it prints: a run with when it was made, an exit as
-    `exits` prints it, a hold with when it was opened and whether it is still open."""
+    `exits` prints it, a hold with when it was opened and whether it is still open, a
+    declaration with its name, kind, owner and the launch that used it."""
     from . import exits, relaunch
 
+    if table == "declarations":
+        used = f"used by {row.request_id}" if row.request_id else "unused"
+        new = ", new" if row.new else ""
+        return (f"{row.created_at[:19]}Z  {row.declaration_id}  {row.name} ({row.kind}"
+                f"{new})  owner {row.owner}  by {row.actor}  {used}")
     if table == "runs":
         return f"{row.created_at[:19]}Z  {relaunch.run_line(row)}"
     if table == "exits":
@@ -366,6 +414,10 @@ def _presets(args: argparse.Namespace, prog: str) -> int:
         return _project_agents(args, presets)
     if args.action == "check":
         return _presets_check(args, presets)
+    if args.action == "set":
+        return _presets_set(args, presets)
+    if args.action == "remove":
+        return _presets_remove(args, presets)
     found = presets.read()
     if args.action == "show":
         return _presets_show(args, found)
@@ -397,7 +449,7 @@ def _place(preset) -> str:
 
 
 def _presets_show(args: argparse.Namespace, found) -> int:
-    from . import catalog, presets
+    from . import agent_names, catalog, presets
 
     kind, _, name = args.name.partition(".")
     if kind in presets.KINDS and name:
@@ -406,8 +458,19 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         shown = [p for p in found.all() if p.name == args.name]
     if not shown:
         raise NoPreset(args.name)
+    sequences = {p.where: agent_names.for_preset(
+                     p, scope=agent_names.launch_scope(p, found.defaults))
+                 for p in shown if p.kind == "project"}
     if args.json:
-        print(_dump([_preset_json(p) for p in shown]))
+        out = []
+        for preset in shown:
+            item = _preset_json(preset)
+            seq = sequences.get(preset.where)
+            if seq is not None:
+                item["names"] = [entry.as_json() for entry in seq.entries]
+                item["names_checked"] = seq.checked
+            out.append(item)
+        print(_dump(out))
         return codes.OK
     for i, preset in enumerate(shown):
         if i:
@@ -415,6 +478,11 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         print(f"[{preset.where}]")
         for key, value in preset.values.items():
             print(f"{key} = {catalog.toml_literal(value)}")
+        seq = sequences.get(preset.where)
+        if seq is not None:
+            listed = ", ".join(f"{e.name} ({e.state})" for e in seq.entries)
+            note = "" if seq.checked else " (unchecked)"
+            print(f"names: {listed}{note}")
     return codes.OK
 
 
@@ -430,6 +498,57 @@ def _presets_check(args: argparse.Namespace, presets) -> int:
         if not problems:
             print(f"{presets.path()}: every preset is good")
     return errors[0].exit_code if errors else codes.OK
+
+
+def _presets_set(args: argparse.Namespace, presets) -> int:
+    values = dict(row.split("=", 1) for row in args.rows)
+    unset = list(dict.fromkeys(args.unset or ()))
+    _set_rows_ok(values, unset)
+    saved = presets.save(args.kind, args.name, values, unset)
+    where = saved.preset.where
+    outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"
+    if args.json:
+        print(_dump({"outcome": outcome, "kind": args.kind, "name": args.name,
+                     "file": str(presets.path()), "set": list(values), "unset": unset,
+                     "values": dict(saved.preset.values),
+                     "warnings": [p.as_json() for p in saved.warnings]}))
+    else:
+        done = [f"set {', '.join(values)}" if values else "",
+                f"unset {', '.join(unset)}" if unset else ""]
+        said = "; ".join(part for part in done if part)
+        if not saved.changed:
+            print(f"{where}: unchanged, already as given")
+        else:
+            print(f"{where}: {'made' if saved.is_new else 'changed'}"
+                  + (f": {said}" if said else ""))
+    for problem in saved.warnings:
+        print(f"{problem} [{problem.code}]", file=sys.stderr)
+    return codes.OK
+
+
+def _set_rows_ok(values: dict[str, str], unset: list[str]) -> None:
+    """Refuse, in the command's words, a row given both as ROW=VALUE and to `--unset`, and
+    a ROW= with no value. `presets.save` refuses both too, in the page's words."""
+    from .catalog import BadValue
+
+    for row in unset:
+        if row in values:
+            raise BadValue(row, f"{row} is both set and given to --unset",
+                           f"give {row}=VALUE or --unset {row}, not both")
+    for row, value in values.items():
+        if value == "":
+            raise BadValue(row, f"{row}= gives no value, and a preset holds no empty value",
+                           f"--unset {row} leaves it to the layers under the preset")
+
+
+def _presets_remove(args: argparse.Namespace, presets) -> int:
+    removed = presets.remove(args.kind, args.name)
+    if args.json:
+        print(_dump({"outcome": "removed", "file": str(presets.path()),
+                     **_preset_json(removed)}))
+    else:
+        print(f"{removed.where}: removed")
+    return codes.OK
 
 
 def _project_agents(args: argparse.Namespace, presets) -> int:
@@ -457,15 +576,19 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
               f"{', '.join(catalog.HARNESSES)}", file=sys.stderr)
         return codes.USAGE
     harnesses = catalog.HARNESSES if args.harness is None else (args.harness,)
-    groups = {catalog.LAUNCHER: catalog.launcher()}
-    groups.update((harness, catalog.load(harness)) for harness in harnesses)
-    described = {name: [catalog.describe(row) for row in rows]
-                 for name, rows in groups.items()}
+    described = {catalog.LAUNCHER: [catalog.describe(row, harness=args.harness)
+                                     for row in catalog.launcher()]}
+    described.update((harness, [catalog.describe(row) for row in catalog.load(harness)])
+                     for harness in harnesses)
     if args.json:
         print(json.dumps(described, indent=2))
         return codes.OK
     for name, rows in described.items():
         print(name)
+        if args.harness is None and catalog.plain(name):
+            print(f"  {name} launches leave out the launcher rows "
+                  f"{', '.join(_left_out(catalog, name))}; moxi launcher catalog {name} "
+                  "says why")
         for row in rows:
             if row["owned"]:
                 where = "set by the launcher"
@@ -478,6 +601,14 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
             modes = f" [{', '.join(row['modes'])}]" if row["modes"] else ""
             print(f"  {row['name']:<26} {where:<24} {row['doc']}{modes}")
     return codes.OK
+
+
+def _left_out(catalog, harness: str) -> list[str]:
+    """The launcher rows a launch of the plain `harness` doesn't take, where the launcher
+    group alone would list them as offered."""
+    return [row.name for row in catalog.launcher()
+            if catalog.describe(row)["offered"]
+            and not catalog.describe(row, harness=harness)["offered"]]
 
 
 # -- handoffs -----------------------------------------------------------------------------
@@ -701,6 +832,13 @@ def _keep_warm(args: argparse.Namespace, prog: str) -> int:
     return _said(keepwarm.holds(), args)
 
 
+def _declare(args: argparse.Namespace, prog: str) -> int:
+    from . import declare
+
+    return _said(declare.declare(args.name, owner=args.owner, kind=args.kind,
+                                 approved=args.approved), args)
+
+
 def _state(args: argparse.Namespace, prog: str) -> int:
     from . import state
 
@@ -710,6 +848,7 @@ def _state(args: argparse.Namespace, prog: str) -> int:
 VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "run": _run,
     "preview": _preview,
+    "declare": _declare,
     "log": _log,
     "presets": _presets,
     "catalog": _catalog,
@@ -775,6 +914,9 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                            description="Launch a session from at most one preset and the "
                                        "flags typed. Flags after -- go to the harness last.")
     _launch_flags(run)
+    run.add_argument("--declaration", metavar="ID",
+                     help="the id moxi launcher declare printed for this launch; a launch "
+                          "takes one declaration, for the name it takes")
 
     preview = verbs.add_parser("preview", help="print what a launch would run",
                                allow_abbrev=False, epilog=LAUNCH_EPILOG,
@@ -783,23 +925,60 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     _launch_flags(preview)
     preview.add_argument("--json", action="store_true", help="print one JSON object")
 
+    declare = verbs.add_parser(
+        "declare", help="declare a launch before an agent launches another agent",
+        description="Test the name a launch will take, check who owns the work, record "
+                    "the answers and print the mark: run the launch with --declaration "
+                    "ID.")
+    declare.add_argument("name", metavar="NAME",
+                         help="the name the launch takes: its comms identity (name or "
+                              "name@scope), else its seat's name")
+    declare.add_argument("--owner", required=True, metavar="OWNER",
+                         help="the agent that already owns the work: a live comms name, "
+                              "a seat or a name a launch has used; none when no one does")
+    declare.add_argument("--kind", required=True, choices=("lead", "one-off"),
+                         help="lead: a session that leads lasting work; one-off: a "
+                              "session for one task a subagent can't do")
+    declare.add_argument("--approved", metavar="POINTER",
+                         help="where the name was agreed: comms:<id> or <session>@<UTC "
+                              "time>; asked for a new name when declare.new_name is "
+                              "approval")
+    declare.add_argument("--json", action="store_true", help="print one JSON object")
+
     log = verbs.add_parser("log", help="list launches, newest first",
                            description="List launches from the launch log, newest first, or "
-                                       "with --table the runs, exits or holds.")
+                                       "with --table the runs, exits, holds or "
+                                       "declarations.")
     log.add_argument("--table", choices=("launches", *TABLES), default="launches",
-                     help="the table to list: launches (the default), runs, exits or holds")
+                     help="the table to list: launches (the default), runs, exits, holds "
+                          "or declarations")
     log.add_argument("--limit", type=int, metavar="N", help="list at most N launches")
     log.add_argument("--before", metavar="TIME",
                      help="list launches made before TIME (UTC ISO 8601)")
     log.add_argument("--json", action="store_true", help="print one JSON object per line")
 
-    presets = verbs.add_parser("presets", help="list, show or check the presets",
+    presets = verbs.add_parser("presets", help="list, show, check, set or remove the presets",
                                description="List, show or check the seats and project "
-                                           "presets in presets.toml.")
+                                           "presets in presets.toml, or set rows of one "
+                                           "or remove it.",
+                               epilog="set writes only the rows given, each value read as "
+                                      "its row's type (a list as one TOML list), and "
+                                      "makes the preset when the file lacks it; --unset "
+                                      "removes a row with its line. The rest of the file "
+                                      "is kept as it is. moxi launcher catalog lists the "
+                                      "rows.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
-                         help="list (the default), show NAME, or check")
+                         help="list (the default), show NAME, check, set seat|project NAME "
+                              "ROW=VALUE ..., or remove seat|project NAME")
     presets.add_argument("name", nargs="?", metavar="NAME",
-                         help="the preset to show: a name, or seat.NAME or project.NAME")
+                         help="the preset to show: a name, or seat.NAME or project.NAME; "
+                              "for set and remove, the kind: seat or project")
+    presets.add_argument("rows", nargs="*", metavar="ROW=VALUE",
+                         help="for set and remove, the preset's name; then, for set, each "
+                              "row to set")
+    presets.add_argument("--unset", action="append", metavar="ROW",
+                         help="with set, remove the row ROW from the preset; give it once "
+                              "per row")
     presets.add_argument("--project", metavar="KEY",
                          help="list the project's agents and the seat matching each")
     presets.add_argument("--json", action="store_true", help="print JSON")
@@ -1026,6 +1205,39 @@ def _check_relaunch(parser: argparse.ArgumentParser, args: argparse.Namespace) -
         parser.error("--dry-run goes with --self or a SESSION_ID or IDENTITY")
 
 
+def _check_presets(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Refuse (exit 2) a `presets` action given words it doesn't take. For `set` and
+    `remove`, move the kind to `kind`, the preset's name to `name` and the rows to
+    `rows`, each `ROW=VALUE` once."""
+    action = args.action
+    if action not in PRESET_WRITES:
+        if args.name is not None and action != "show":
+            parser.error(f"presets {action} takes no NAME")
+        if action == "show" and args.name is None:
+            parser.error("presets show needs a NAME")
+        if args.rows:
+            parser.error(f"unrecognized arguments: {' '.join(args.rows)}")
+        if args.unset:
+            parser.error("--unset goes with presets set")
+        return
+    kinds = ("seat", "project")
+    if args.name not in kinds or not args.rows:
+        parser.error(f"presets {action} needs seat or project, then the preset's NAME")
+    if args.project is not None:
+        parser.error(f"presets {action} takes no --project")
+    args.kind, args.name, args.rows = args.name, args.rows[0], args.rows[1:]
+    if action == "remove" and (args.rows or args.unset):
+        parser.error("presets remove takes the kind and the NAME only")
+    seen: set[str] = set()
+    for word in args.rows:
+        row, is_set, _ = word.partition("=")
+        if not is_set or not row:
+            parser.error(f"presets set takes ROW=VALUE, not {word!r}")
+        if row in seen:
+            parser.error(f"presets set is given {row} twice")
+        seen.add(row)
+
+
 def _check_keep_warm(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Refuse (exit 2) a keep-warm that mixes the ask's flags with a hold action, or a live
     ask that names no session."""
@@ -1045,10 +1257,8 @@ def parse(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher"
     args, rest = parser.parse_known_args(argv)
     if args.verb not in LAUNCH_VERBS and rest:
         parser.error(f"unrecognized arguments: {' '.join(rest)}")
-    if args.verb == "presets" and args.name is not None and args.action != "show":
-        parser.error(f"presets {args.action} takes no NAME")
-    if args.verb == "presets" and args.action == "show" and args.name is None:
-        parser.error("presets show needs a NAME")
+    if args.verb == "presets":
+        _check_presets(parser, args)
     if args.verb == "handoff" and args.what == "dir" and (args.file or args.key):
         parser.error("handoff dir takes no FILE or --key")
     if args.verb == "relaunch":
@@ -1067,6 +1277,6 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher") -> i
         return _refuse(prog, args.verb, exc)
 
 
-__all__ = ["LAUNCH_VERBS", "PRESET_ACTIONS", "TABLES", "VERBS", "NoPreset", "build_parser",
+__all__ = ["LAUNCH_VERBS", "PRESET_ACTIONS", "PRESET_WRITES", "TABLES", "VERBS", "NoPreset", "build_parser",
            "command_line", "log_line", "main", "parse", "preview_json", "refusal_lines",
            "table_line"]

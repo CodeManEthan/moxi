@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import math
 import os
 import random
 import shutil
@@ -36,7 +37,7 @@ from moxi_dev.check import cpu_count
 from moxi_dev.testing import timed_slack
 
 from moxi_sessions import api as sessions
-from moxi_usage import index, limits, reports, store
+from moxi_usage import index, limits, reports, store, thresholds
 
 pytestmark = pytest.mark.slow
 
@@ -817,18 +818,20 @@ def test_importing_the_guard_declarations_beside_turns_loader_takes_under_10_ms(
 #
 # Each is timed as turns calls it, one event or call at a time, over a long session as
 # the hook path meets it: a main transcript of about 35 MB with an agent's file beside it,
-# the measure and the model rows in the test's tmp. The time is the function's own work;
-# turns' round trip to the endpoint is not in it.
+# and the model rows in the test's tmp. The time is the function's own work; turns' round
+# trip to the endpoint is not in it.
+#
+# The listener works each reader's restart point out from its own calls. As in the mark
+# tests, the starting growth's weight is set so large that g stays the starting growth,
+# and each chain's first four calls sit at its first context with a warm read of half of
+# it, so S is that context, P half of it, and each mark's threshold is known exactly. A
+# reader's first reads only catch up; a timed call is one after the reader has caught
+# up, and reads the one request written since the call before, with its tool result.
 
 HOOK_SESSION = "0190b000-0000-7000-8000-0000000005c1"
 HOOK_AGENT = "a0190b00000005c1"
 HOOK_MODEL = "claude-opus-5-5"
-#: The measure's row for the model, and the price rows that give its `r` (0.05).
-HOOK_PARAMS = {"schema": 1, "measured_at": "2026-10-26T00:00:00+00:00",
-               "models": {HOOK_MODEL: {
-                   "main": {"n": 50, "S": 47058, "P": 23171, "g": 1476, "w": 2.0},
-                   "subagent": {"n": 50, "S": 47058, "P": 23171, "g": 1476, "w": 2.0,
-                                "fallback": "main"}}}}
+#: The price rows that give the model's `r` (0.05), with no write prices (`w` 1.0).
 HOOK_PRICES = f"""
 [[model]]
 id = "{HOOK_MODEL}"
@@ -836,8 +839,20 @@ input = 10.0
 output = 50.0
 cache_read = 0.5
 """
-#: The 1x and 1.5x thresholds those rows give.
-ONE_X, ONE_HALF_X = 100_808, 187_776
+#: The first context of the main chain and of the agent's: each one's S, and twice its P.
+MAIN_FIRST, AGENT_FIRST = 40_000, 20_000
+
+
+def _mark_at(first: int, mark_name: str) -> float:
+    return thresholds.mark_exact(first, first / 2, thresholds.STARTING_GROWTH_TOKENS, 1.0,
+                                 0.05, mark_name)
+
+
+#: The main chain's 1x threshold (about 75,500), its floor (halfway from S), and the
+#: agent's 1x threshold (about 45,100).
+ONE_X = math.ceil(_mark_at(MAIN_FIRST, "1x"))
+FLOOR_1X = math.floor(MAIN_FIRST + (_mark_at(MAIN_FIRST, "1x") - MAIN_FIRST) / 2)
+AGENT_ONE_X = math.ceil(_mark_at(AGENT_FIRST, "1x"))
 #: The long session: its requests, each with a tool result of about 11 KB.
 HOOK_REQUESTS = 1_200
 HOOK_RESULT = CODE * 13
@@ -877,14 +892,17 @@ def test_a_per_call_measure_is_the_median_batch_mean_or_the_fastest_on_request(m
 
 
 class LongSession:
-    """A Claude main transcript of `HOOK_REQUESTS` requests whose context climbs to
-    `last`, with one agent whose context climbs from `agent_base` to `agent_last`."""
+    """A Claude main transcript of `HOOK_REQUESTS` requests whose context climbs from
+    `MAIN_FIRST` to `last`, with one agent of `AGENT_REQUESTS` requests whose context
+    climbs from `agent_base` to `agent_last`. Each chain's first four calls sit at its
+    first context, the first of them reading half of it from cache."""
 
-    def __init__(self, *, last: int, agent_base: int = 20_000, agent_last: int = 60_000,
-                 tail: str = HOOK_RESULT):
+    def __init__(self, *, last: int, agent_base: int = AGENT_FIRST,
+                 agent_last: int = 40_000):
         self.t = ClaudeTranscript(Path(sessions.root("claude")), session_id=HOOK_SESSION,
                                   start=1793400000.0, step=5.0)
-        self._requests(self.t, HOOK_REQUESTS, 20_000, last, tail)
+        self.last, self.agent_last = last, agent_last
+        self._requests(self.t, HOOK_REQUESTS, MAIN_FIRST, last)
         self.child = self.t.subagent(HOOK_AGENT)
         self._requests(self.child, AGENT_REQUESTS, agent_base, agent_last)
         self.t.write()
@@ -892,17 +910,32 @@ class LongSession:
         self.agent_bytes = self.child.path.stat().st_size
 
     @staticmethod
-    def _requests(t: ClaudeTranscript, n: int, first: int, last: int,
-                  tail: str = HOOK_RESULT) -> None:
+    def _request(t: ClaudeTranscript, context: int, m: int, result: str, *,
+                 read: int | None = None) -> None:
+        if m % 4 == 0:
+            t.user("Look at the module and say what is left.")
+        read = context - 1_003 if read is None else read
+        req = t.request(model=HOOK_MODEL,
+                        usage_block=usage(input_tokens=3, cache_read=read,
+                                          cache_write=context - read - 3, output=400))
+        call = req.tool_use("Read", {"file_path": f"/work/project/src/m{m % 50}.py"})
+        t.tool_result(call, result)
+
+    @classmethod
+    def _requests(cls, t: ClaudeTranscript, n: int, first: int, last: int) -> None:
+        settle = thresholds.SETTLE_CALL
         for m in range(n):
-            if m % 4 == 0:
-                t.user("Look at the module and say what is left.")
-            context = first + (last - first) * m // max(1, n - 1)
-            req = t.request(model=HOOK_MODEL,
-                            usage_block=usage(input_tokens=3, cache_read=context - 1_003,
-                                              cache_write=1_000, output=400))
-            call = req.tool_use("Read", {"file_path": f"/work/project/src/m{m % 50}.py"})
-            t.tool_result(call, tail if m == n - 1 else HOOK_RESULT)
+            climb = max(0, m - settle + 1)
+            context = first + (last - first) * climb // max(1, n - settle)
+            cls._request(t, context, m, HOOK_RESULT, read=first // 2 if m == 0 else None)
+
+    def more(self, *, result: str = HOOK_RESULT) -> None:
+        """Append one more request to each chain, at its last context, with its tool
+        result: what a reader reads at its next call."""
+        self._request(self.t, self.last, HOOK_REQUESTS, result)
+        self.t.flush()
+        self._request(self.child, self.agent_last, AGENT_REQUESTS, HOOK_RESULT)
+        self.child.flush()
 
     def event(self, *, env: dict[str, str], agent_id: str | None = None):
         return types.SimpleNamespace(
@@ -917,11 +950,46 @@ class LongSession:
             record_path=str(self.t.path), env={}, prompts=())
 
 
+def reader_of(event):
+    """The listener's reader for `event`'s main session or agent."""
+    from moxi_usage import mark
+
+    return mark._session("claude", HOOK_SESSION).reader(event.agent_id)
+
+
+def caught_up(event) -> str | None:
+    """Call the listener with `event` until its reader has read the whole file and caught
+    up (a 35 MB file takes several reads, and a first read only catches up); the answer
+    of the call that did. Every call before it answers None."""
+    from moxi_usage import mark
+
+    for _ in range(64):
+        got = mark.on_tool(event)
+        if reader_of(event).caught_up:
+            return got
+        assert got is None
+    raise AssertionError("the reader never caught up")
+
+
+def again(event, cursor: str) -> Callable[[], str | None]:
+    """A listener call that reads what was written after `cursor`, as each call reads
+    the request written since the one before: the reader's cursor is put back first."""
+    from moxi_usage import mark
+
+    held = reader_of(event)
+
+    def run() -> str | None:
+        held.cursor = cursor
+        return mark.on_tool(event)
+
+    return run
+
+
 @pytest.fixture
 def hook(monkeypatch):
-    """The measure, the price rows and usage's config in the test's tmp; the listener's
-    and the judge's state empty; no crossing handlers."""
-    from moxi_usage import ceiling, mark, thresholds
+    """The price rows and usage's config in the test's tmp; g held at the starting
+    growth; the listener's and the judge's state empty; no crossing handlers."""
+    from moxi_usage import ceiling, mark
 
     from conftest import write_config
 
@@ -931,9 +999,7 @@ def hook(monkeypatch):
     mark.reset()
     ceiling.reset()
     config()
-    path = thresholds.params_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(HOOK_PARAMS), encoding="utf-8")
+    monkeypatch.setattr(thresholds, "STARTING_WEIGHT_CALLS", 10 ** 15)
     monkeypatch.setattr(mark, "handlers", lambda: [])
     yield config
     mark.reset()
@@ -942,36 +1008,49 @@ def hook(monkeypatch):
 
 @pytest.mark.timed
 def test_the_warn_at_listener_takes_under_1_ms_a_call_when_marked(hook, timed_reading):
-    from moxi_usage import mark, thresholds
+    from moxi_usage import mark
 
-    below = LongSession(last=90_000)
+    below = LongSession(last=70_000)
+    assert below.last < ONE_X and below.agent_last < AGENT_ONE_X
     marked = {mark.WARN_AT_ENV: "1x", mark.CROSSING_AT_ENV: "1.5x"}
     main, agent = below.event(env=marked), below.event(env=marked, agent_id=HOOK_AGENT)
-    assert mark.on_tool(main) is None and mark.on_tool(agent) is None
-    armed = per_call_ms(lambda: mark.on_tool(main))
-    agents = per_call_ms(lambda: mark.on_tool(agent))
+    assert caught_up(main) is None and caught_up(agent) is None
+    assert mark.floor(main) == FLOOR_1X
+    at, agent_at = reader_of(main).cursor, reader_of(agent).cursor
+    below.more()
+    call, agent_call = again(main, at), again(agent, agent_at)
+    assert call() is None and agent_call() is None
+    armed = per_call_ms(call)
+    agents = per_call_ms(agent_call)
     floor = per_call_ms(lambda: mark.floor(main))
-    assert mark.floor(main) == ONE_X
-    # Where a call's time goes: the newest request, the thresholds' stamp, the selection.
+    assert mark.floor(main) == FLOOR_1X
+    # Where a call's time goes: the read of the new request, the point its fold gives,
+    # the selection.
     source = sessions.Source("claude", str(below.t.path), HOOK_SESSION)
-    read = per_call_ms(lambda: sessions.last_request(source))
-    stamp = per_call_ms(thresholds.stamp)
+    most = int(mark.READ_MAX_MIB * 1024 * 1024)
+    read = per_call_ms(lambda: sessions.records_since(source, at, kinds=("request",),
+                                                      max_bytes=most))
+    state = reader_of(main).fold
+    point = per_call_ms(lambda: thresholds.point(state, marks=["1.5x", "1x"]))
     select = per_call_ms(lambda: mark.selected(marked))
 
     mark.reset()
     past = LongSession(last=160_000)
     main = past.event(env=marked)
-    assert mark.on_tool(main) == mark.notice_line(160_000, "1x", HOOK_MODEL)
-    assert mark.on_tool(main) is None                    # fired: said once per rise
-    fired = per_call_ms(lambda: mark.on_tool(main))
+    assert caught_up(main) == mark.notice_line(160_000, "1x", HOOK_MODEL)
+    at = reader_of(main).cursor
+    past.more()
+    call = again(main, at)
+    assert call() is None                                # fired: said once per rise
+    fired = per_call_ms(call)
     fired_floor = per_call_ms(lambda: mark.floor(main))
     assert mark.floor(main) == 0                         # its re-arm must be seen
     print(f"\nwarn-at listener over a {below.bytes / 1e6:.0f} MB transcript, both marks "
-          f"stamped: {armed:.3f} ms a call below the mark, {fired:.3f} ms past it "
-          f"(fired); an agent's call over its {below.agent_bytes / 1e6:.0f} MB file "
-          f"{agents:.3f} ms; floor {floor:.3f} ms below, {fired_floor:.4f} ms fired. "
-          f"Of a call: last_request {read:.3f} ms, the thresholds' stamp {stamp:.3f} ms, "
-          f"the selection {select:.4f} ms")
+          f"stamped, each call reading one new request: {armed:.3f} ms a call below the "
+          f"mark, {fired:.3f} ms past it (fired); an agent's call over its "
+          f"{below.agent_bytes / 1e6:.0f} MB file {agents:.3f} ms; floor {floor:.3f} ms "
+          f"below, {fired_floor:.4f} ms fired. Of a call: records_since {read:.3f} ms, "
+          f"the point {point:.3f} ms, the selection {select:.4f} ms")
     timed_reading(max(armed, fired, agents, floor, fired_floor), 1.0, "ms")
     assert max(armed, fired, agents, floor, fired_floor) < 1.0 * timed_slack()
 
@@ -986,14 +1065,20 @@ def test_the_warn_at_listener_takes_under_1_ms_a_call_after_a_large_tool_result(
     from moxi_usage import mark
 
     large = CODE * (LARGE_RESULT_KB * 1024 // len(CODE))
-    s = LongSession(last=90_000, tail=large)
+    s = LongSession(last=70_000)
     main = s.event(env={mark.WARN_AT_ENV: "1x"})
-    assert mark.on_tool(main) is None
-    taken = per_call_ms(lambda: mark.on_tool(main))
+    assert caught_up(main) is None
+    at = reader_of(main).cursor
+    s.more(result=large)                     # the next call reads both
+    call = again(main, at)
+    assert call() is None
+    taken = per_call_ms(call)
     source = sessions.Source("claude", str(s.t.path), HOOK_SESSION)
-    read = per_call_ms(lambda: sessions.last_request(source))
+    most = int(mark.READ_MAX_MIB * 1024 * 1024)
+    read = per_call_ms(lambda: sessions.records_since(source, at, kinds=("request",),
+                                                      max_bytes=most))
     print(f"\nwarn-at listener after a {len(large) // 1024} KB tool result: {taken:.3f} ms "
-          f"a call, of which last_request {read:.3f} ms")
+          f"a call, of which records_since {read:.3f} ms")
     timed_reading(taken, 1.0, "ms")
     assert taken < 1.0 * timed_slack()
 

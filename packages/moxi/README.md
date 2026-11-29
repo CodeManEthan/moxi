@@ -58,7 +58,12 @@ commands:
   runs an installed module's setup again and records the version it ran at, installing
   nothing and reaching no index, so it works for a module that isn't on PyPI or was
   installed by other means. It is the doctor's fix when a module's setup last ran at
-  another version.
+  another version. A module's install questions (its `QUESTIONS`, switches it asks about
+  once per machine) are asked `[y/N]`, or `[Y/n]` where the module's `QUESTIONS_YES`
+  suggests yes. With no one at the keyboard (no terminal on standard input, or a run
+  inside an agent's session) nothing is asked, written or recorded: each key keeps its
+  default, one line counts the choices left for the Settings page or `moxi config set`,
+  and a later install at a terminal asks them.
 - `moxi uninstall <module>` runs the module's teardown, then removes its daemons and
   timers, its skills and its package. Its config file is kept, and so are its stores
   unless `--purge` is given (`--yes` answers its questions).
@@ -115,7 +120,7 @@ behalf, and `moxi uninstall` removes what it wrote:
 
 - Skills and agent files a module ships, placed where each agent reads them: Claude Code's
   `~/.claude/skills` and `~/.claude/agents` (under `$CLAUDE_CONFIG_DIR` when that is
-  set), and Codex's `~/.agents/skills`, and `~/.codex/agents` (`$CODEX_HOME/agents` when
+  set), and Codex's `~/.codex/skills` and `~/.codex/agents` (under `$CODEX_HOME` when
   that is set). `moxi install` asks before it places a module's skills; `--skills` and
   `--no-skills` answer ahead. They are links to the installed package on Linux and macOS
   and copies on Windows (the core setting `skills.form`), and the core settings
@@ -123,8 +128,10 @@ behalf, and `moxi uninstall` removes what it wrote:
 - A module's daemons and timers, written as systemd user units in
   `~/.config/systemd/user` (launchd agents on macOS, Task Scheduler tasks on Windows).
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
-  `--replace` moves it aside. A skill or agent file in the way is first compared with the
-  module's: equal, it is replaced; different, `moxi install` asks at a terminal, refuses
+  `--replace` moves it aside. A link already pointing at the module's own skill (one you
+  moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file
+  in the way is first compared with the module's: equal, it is replaced; different,
+  `moxi install` asks at a terminal, refuses
   without one, and replaces it without asking with `--accept-diff`. A place that fails
   after the move puts the file back. `moxi.place.move_aside` moves a path no placement
   holds into the same `displaced/` folder the same way, for a module that clears one.
@@ -165,6 +172,20 @@ tool's environment, so run one by its path there, for example comms' daemon:
 
 On Windows a module's script is `Scripts\<script>.exe` in the same tool directory; in
 PowerShell, `& "$(uv tool dir)\moxi\Scripts\<script>.exe"`.
+
+## Times
+
+Moxi shows every time in one zone and one clock, set as two core settings:
+
+    moxi config set moxi time.zone America/Chicago   # an IANA name, or machine
+    moxi config set moxi time.clock 12-hour          # 12-hour, 24-hour, or machine
+
+Both start at `machine`: this computer's own zone and locale, read from its settings
+(`/etc/localtime` and the locale files on Linux, the system preferences on macOS, the
+registry on Windows), not from a shell's `TZ` or `LANG`, so a daemon and a terminal agree.
+`moxi config unset moxi time.zone` goes back to the machine's. `TZ=UTC moxi ...` shows one
+command's times in another zone. `moxi doctor moxi` names the zone and clock in use and
+where each came from. Stored times (files, `--json`, logs) stay in UTC.
 
 ## Troubleshooting
 
