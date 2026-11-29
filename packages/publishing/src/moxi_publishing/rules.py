@@ -6,7 +6,7 @@ public repo can't follow. Each rule applies to commit messages, to files, or to 
 
 | rule | applies to | shape |
 |---|---|---|
-| `session-link` | messages, files | a Claude Code session URL |
+| `session-link` | messages, files | a harness session URL (`SESSION_LINK`) |
 | `session-pointer` | messages, files | 8 or more hex digits, `@`, an ISO date |
 | `message-id` | messages | `comms:` and digits, `msg` and digits, or 12 or more digits |
 | `quoted-ruling` | messages | a ruling tag on a line that also holds a quoted passage |
@@ -62,13 +62,23 @@ ROUND_POINTER = (r"(?i:\bround [a-z-]+/[a-z0-9-]+)"
                  r"|\b[Rr]ound (?:[a-z0-9]+-[a-z0-9-]+/[a-z0-9-]+|[a-z0-9-]+/[a-z0-9]+-[a-z0-9-]+)"
                  r"|\bmem [a-z0-9]+-[a-z0-9-]+")
 
+#: The session-link rule's pattern source: a harness session or share URL. Claude Code's
+#: session (`claude.ai`, `/code/`, `session`), a Codex cloud task (`chatgpt.com`,
+#: `/codex/tasks/` and its id), a Grok share (`grok.com` or a host under it, such as
+#: Grok's web app at `code.grok.com`, then `/share/` and its id), and an OpenCode share
+#: (`opncd.ai`, `/s/` and its id). Muse keeps its sessions on the machine and has no
+#: such URL. A host's other pages (its front page, settings, docs) pass.
+SESSION_LINK = (r"claude\.ai/code/" r"session"
+                r"|chatgpt\.com/codex/" r"tasks/[\w-]"
+                r"|(?<![\w.-])(?:[a-z0-9-]+\.)*grok\.com/" r"share/[\w-]"
+                r"|(?<![\w.-])opncd\.ai/" r"s/[\w-]")
+
 #: A quoted passage: straight or curly double quotes around at least one word character.
 _QUOTED = "\"[^\"]*\\w[^\"]*\"|\u201c[^\u201d]*\\w[^\u201d]*\u201d"
 
 #: name -> (where it applies, pattern source, flags).
 _SHAPES: dict[str, tuple[frozenset[str], str, int]] = {
-    "session-link": (frozenset({MESSAGES, FILES}),
-                     r"claude\.ai/code/" r"session", re.IGNORECASE),
+    "session-link": (frozenset({MESSAGES, FILES}), SESSION_LINK, re.IGNORECASE),
     "session-pointer": (frozenset({MESSAGES, FILES}),
                         r"[0-9a-f]{8,}@\d{4}-\d{2}-\d{2}", re.IGNORECASE),
     "message-id": (frozenset({MESSAGES}),
