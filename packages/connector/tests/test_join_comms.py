@@ -30,6 +30,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
+import jsonschema
 import pytest
 from conftest import ORIGIN
 from kit import (CLAUDE, HTTPX, Running, call, hang_up, http, initialize, request, rpc,
@@ -89,6 +90,12 @@ SHELL_VARS = ("MOXI_COMMS_OPERATOR", "MOXI_COMMS_NAME", "MOXI_COMMS_CLAIM_SOCKET
 
 def kinds(rows, kind):
     return [r for r in rows if r.get("kind") == kind]
+
+
+def validate_result(got, schemas, name):
+    """`got`, one tool result, validated against the schema the door listed for `name`."""
+    jsonschema.validate(got["structuredContent"], schemas[name])
+    return got
 
 
 # -- the host over the providers installed ----------------------------------------------------
@@ -352,6 +359,21 @@ def sign_in_over(port: int) -> str:
     return json.loads(body)["access_token"]
 
 
+def schemas_over(port: int, access: str) -> dict:
+    """Each comms tool's schema from this door's `tools/list`."""
+    listed = mcp_over(port, access, rpc("tools/list"))["tools"]
+    return {tool["name"]: tool["outputSchema"] for tool in listed
+            if tool["name"] in NAMES}
+
+
+async def schemas_through(d, access) -> dict:
+    """Each comms tool's schema from an in-process door's `tools/list`."""
+    listed = (await request(d.front, "POST", "/mcp", rpc("tools/list"),
+                            headers=access)).json()["result"]["tools"]
+    return {tool["name"]: tool["outputSchema"] for tool in listed
+            if tool["name"] in NAMES}
+
+
 def test_the_full_sign_in_then_comms_tools_reach_the_daemon(running, walk, registry, rig):
     shim = rig.shim(name="planner", scope="proj-a", project="proj-a")
     bound(registry)
@@ -368,6 +390,7 @@ def test_the_full_sign_in_then_comms_tools_reach_the_daemon(running, walk, regis
         listed = [t for t in mcp_over(d.port, access, rpc("tools/list", rid=2))["tools"]
                   if t["name"] in NAMES]
         assert [t["name"] for t in listed] == NAMES
+        schemas = {tool["name"]: tool["outputSchema"] for tool in listed}
         hints = {t["name"]: t["annotations"] for t in listed}
         assert {n: h["readOnlyHint"] for n, h in hints.items()} == {
             "agents": True, "send": False, "check_messages": False, "send_and_wait": False}
@@ -376,14 +399,16 @@ def test_the_full_sign_in_then_comms_tools_reach_the_daemon(running, walk, regis
         assert all(t["title"] and t["inputSchema"]["type"] == "object" for t in listed)
 
         # agents: who can be messaged, as the rig's daemon knows them.
-        got = mcp_over(d.port, access, call("agents", rid=3))
+        got = validate_result(mcp_over(d.port, access, call("agents", rid=3)), schemas,
+                              "agents")
         assert not got["isError"], got
         names = {r["name"] for r in got["structuredContent"]["agents"]}
         assert {"planner@proj-a", ME} <= names
 
         # send: posted as the connector's identity and delivered to the planner now.
-        got = mcp_over(d.port, access, call("send", {
-            "to": "planner@proj-a", "text": "from the phone", "posture": "none"}, rid=4))
+        got = validate_result(mcp_over(d.port, access, call("send", {
+            "to": "planner@proj-a", "text": "from the phone", "posture": "none"}, rid=4)),
+                              schemas, "send")
         assert not got["isError"], got
         sent = got["structuredContent"]
         assert [(r["name"], r["delivery"]) for r in sent["recipients"]] == [
@@ -398,10 +423,12 @@ def test_the_full_sign_in_then_comms_tools_reach_the_daemon(running, walk, regis
         ids = [post(rig, f"m{i}") for i in range(2)]
         wait_for(lambda: pending() == ids)
         wait_for(lambda: unread(rig) == set(ids))
-        got = mcp_over(d.port, access, call("check_messages", rid=5))
+        got = validate_result(mcp_over(d.port, access, call("check_messages", rid=5)),
+                              schemas, "check_messages")
         assert [m["id"] for m in got["structuredContent"]["messages"]] == ids
         wait_for(lambda: not unread(rig))
-        got = mcp_over(d.port, access, call("check_messages", rid=6))
+        got = validate_result(mcp_over(d.port, access, call("check_messages", rid=6)),
+                              schemas, "check_messages")
         assert got["structuredContent"]["messages"] == []
         assert got["content"][0]["text"] == "No new messages."
     calls = [r for r in d.host.calllog.rows if r.get("kind") == "request"
@@ -419,6 +446,7 @@ def test_a_failed_write_leaves_comms_messages_unread(door, registry, rig):
         d = await door()
         _, tokens = await d.page_sign_in()
         access = [("authorization", f"Bearer {tokens['access_token']}")]
+        schemas = await schemas_through(d, access)
         # The client went away before the final body: comms' settle runs with False.
         await request(d.front, "POST", "/mcp", call("check_messages"), headers=access,
                       send_fails=True)
@@ -428,7 +456,7 @@ def test_a_failed_write_leaves_comms_messages_unread(door, registry, rig):
             assert time.monotonic() < deadline, pending()
             await asyncio.sleep(0.01)
         got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
-        result = got.json()["result"]
+        result = validate_result(got.json()["result"], schemas, "check_messages")
         assert [m["id"] for m in result["structuredContent"]["messages"]] == ids
         await d.close()
 
@@ -460,6 +488,7 @@ def test_a_caller_that_hangs_up_mid_wait_frees_the_slot_and_the_late_reply_stays
     tools = comms("connector").COMMS.tools
     with running as d:
         access = sign_in_over(d.port)
+        schemas = schemas_over(d.port, access)
         hang_up(d.port, call("send_and_wait", {"to": "planner@proj-a", "text": "ok?",
                                                "wait_s": 60}, rid=8),
                 token=access, until=lambda: tools.waiting == 1 and sent_by_me(rig))
@@ -470,7 +499,8 @@ def test_a_caller_that_hangs_up_mid_wait_frees_the_slot_and_the_late_reply_stays
         mid = sent_by_me(rig)
         late = str(rig.post_as("planner@proj-a", [ME], "the late reply", reply_to=mid).id)
         wait_for(lambda: late in pending())
-        got = mcp_over(d.port, access, call("check_messages", rid=9))
+        got = validate_result(mcp_over(d.port, access, call("check_messages", rid=9)),
+                              schemas, "check_messages")
         shown = [m["id"] for m in got["structuredContent"]["messages"]]
         assert late in shown
         wait_for(lambda: not unread(rig))
@@ -515,13 +545,15 @@ def test_a_caller_that_hangs_up_on_check_messages_leaves_its_messages_unread(
     walk("outside")
     with running as d:
         access = sign_in_over(d.port)
+        schemas = schemas_over(d.port, access)
         began = slow_link("read")
         ids = hang_up_on_check_messages(d, access, rig, began)
         [row] = tool_rows(d, "check_messages")
         assert row["dropped"] is True
         assert unread(rig) == set(ids)
         wait_for(lambda: pending() == ids)
-        got = mcp_over(d.port, access, call("check_messages", rid=9))
+        got = validate_result(mcp_over(d.port, access, call("check_messages", rid=9)),
+                              schemas, "check_messages")
         assert [m["id"] for m in got["structuredContent"]["messages"]] == ids
         wait_for(lambda: not unread(rig))
 
@@ -532,10 +564,12 @@ def test_a_caller_that_hangs_up_while_comms_opens_the_digest_leaves_its_messages
     walk("outside")
     with running as d:
         access = sign_in_over(d.port)
+        schemas = schemas_over(d.port, access)
         began = slow_link("open_digest")
         ids = hang_up_on_check_messages(d, access, rig, began)
         time.sleep(2)                                   # the digest's open has landed
-        got = mcp_over(d.port, access, call("check_messages", rid=9))
+        got = validate_result(mcp_over(d.port, access, call("check_messages", rid=9)),
+                              schemas, "check_messages")
         assert [m["id"] for m in got["structuredContent"]["messages"]] == ids
 
 
@@ -559,9 +593,10 @@ def test_an_error_answer_after_comms_opened_the_digest_leaves_its_messages_unrea
         d = await door()
         _, tokens = await d.page_sign_in()
         access = [("authorization", f"Bearer {tokens['access_token']}")]
+        schemas = await schemas_through(d, access)
         monkeypatch.setattr(link, "read", failing)
         got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
-        result = got.json()["result"]
+        result = validate_result(got.json()["result"], schemas, "check_messages")
         assert result["isError"] and "Nothing was sent or read." in \
             result["content"][0]["text"]
         monkeypatch.setattr(link, "read", real)
@@ -571,7 +606,8 @@ def test_an_error_answer_after_comms_opened_the_digest_leaves_its_messages_unrea
             assert time.monotonic() < deadline, pending()
             await asyncio.sleep(0.01)
         got = await request(d.front, "POST", "/mcp", call("check_messages"), headers=access)
-        assert [m["id"] for m in got.json()["result"]["structuredContent"]["messages"]] == ids
+        result = validate_result(got.json()["result"], schemas, "check_messages")
+        assert [m["id"] for m in result["structuredContent"]["messages"]] == ids
         await d.close()
 
     asyncio.run(main())
@@ -589,6 +625,10 @@ def test_arguments_outside_comms_schema_never_reach_comms(door, registry, rig):
         d = await door()
         _, tokens = await d.page_sign_in()
         access = [("authorization", f"Bearer {tokens['access_token']}")]
+        listed = (await request(d.front, "POST", "/mcp", rpc("tools/list"),
+                                headers=access)).json()["result"]["tools"]
+        schemas = {tool["name"]: tool["outputSchema"] for tool in listed
+                   if tool["name"] in NAMES}
         for name, args in (("check_messages", {"limit": 99}),
                            ("check_messages", {"limit": 0}),
                            ("check_messages", {"since": "yesterday"}),
@@ -599,6 +639,8 @@ def test_arguments_outside_comms_schema_never_reach_comms(door, registry, rig):
             result = got.json()["result"]
             assert result["isError"], (name, args)
             assert result["structuredContent"]["refusal"] == "invalid-arguments", (name, args)
+            assert result["structuredContent"]["message"] == result["content"][0]["text"]
+            jsonschema.validate(result["structuredContent"], schemas[name])
         await d.close()
         return d
 

@@ -12,6 +12,9 @@
   call left. `api.told_records` reads the record, a dry run checks each send through
   comms' own check path and records nothing, and `moxi doctor` gains a `told: <module>`
   row per module. No schema step, setting or verb.
+- The connector's `agents`, `send`, `check_messages` and `send_and_wait` text now renders
+  from their structured values. Agent rows carry their tier, wait answers carry `wait_s`,
+  and a reply that will arrive later is named in `notes`.
 - `docs/adapters.md` says Moxi places no skills in `~/.agents/skills`, so the skills an
   OpenCode session finds there are the person's own.
 - `Keep warm` is gone from the agent rows: a waiting session nothing keeps warm is a

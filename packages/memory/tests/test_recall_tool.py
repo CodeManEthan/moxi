@@ -11,6 +11,7 @@ import time
 import types
 
 import pytest
+from connector_kit import call as call_tool
 from moxi import modules
 
 from moxi_memory import (connector, doctor, links, recall_chat, recall_fence, recalls,
@@ -111,7 +112,7 @@ def tool(prov):
 def call(prov, args, *, written=None):
     """Call the tool; with `written` given, run its `after_answer` callbacks with it."""
     ctx = HOST.Ctx(grant_id=None, grant_label=None, request_id="r1")
-    result = asyncio.run(tool(prov).call(args, ctx))
+    result = call_tool(prov, "recall", args, ctx)
     if written is not None:
         async def settle():
             for fn in ctx._after:
@@ -213,6 +214,8 @@ def test_a_call_with_words_starts_one_recall_and_returns_at_once(spawned, can_st
     assert record["route"] == recalls.HEADLESS and record["text"] == "the kiosk approver"
     assert record["context"] == "talking about the kiosk" and record["call"] == 1
     assert result.structured["running"] == 1 and result.structured["pieces"] == []
+    assert result.structured["source"] == recall_tool.SOURCE_LINE
+    assert result.structured["unscanned"] == 0
     assert "Started a recall." in result.text and "No new pieces." in result.text
     assert logged["started"] is True and logged["skipped"] is None
     assert "kiosk" not in str(logged) and CONV not in str(logged)
@@ -242,6 +245,8 @@ def test_off_the_tool_is_still_listed_still_collects_and_answers_skipped_off(spa
     assert result.structured["skipped"] == "off" and spawned == []
     assert piece_ids(result) == ["a:1"]
     assert "subconscious.chat.enabled true" in result.text
+    assert any("subconscious.chat.enabled true" in note
+               for note in result.structured["notes"])
 
 
 def _no_launcher(monkeypatch):
@@ -317,7 +322,7 @@ def test_with_the_conversations_lock_held_the_call_answers_busy_within_its_budge
     assert result.structured["notes"] and spawned == []
 
 
-# -- pieces: the text part, the settle -------------------------------------------------------
+# -- pieces: the rendered text, the settle ---------------------------------------------------
 
 def test_a_piece_reads_aloud_and_a_stale_one_says_earlier(spawned):
     recall_chat.collect(CONV, has_words=True, drop_after_s=900)     # call 1's words
@@ -327,9 +332,28 @@ def test_a_piece_reads_aloud_and_a_stale_one_says_earlier(spawned):
     result, _ = call(prov, {"conversation": CONV})
     (piece,) = result.structured["pieces"]
     assert piece["stale"] is True and piece["for_words"] == "the kiosk approver"
+    assert piece["line"] in result.text
     assert "1 new piece." in result.text
     assert 'From the recall for "the kiosk approver",' in result.text
     assert "ago, earlier: the approver is Dana" in result.text
+
+
+def test_a_piece_s_joined_line_is_redacted_whole(spawned):
+    secret = "Qm7vXk2pLr9sTb4w"
+
+    class Joined(Secrets):
+        def chat_redact(self, text, *, between=None):
+            out = super().chat_redact(text, between=between)
+            if out.startswith('From the recall for "api_key",') and secret in out:
+                return out.replace(secret, "[REDACTED:joined]")
+            return out
+
+    a_piece("a", secret, head="api_key")
+    _memory, prov = build(spawned, secrets=Joined())
+    result, _ = call(prov, {"conversation": CONV})
+    (piece,) = result.structured["pieces"]
+    assert secret not in piece["line"] and "[REDACTED:joined]" in piece["line"]
+    assert piece["line"] in result.text
 
 
 def test_a_piece_is_handed_once_when_written_and_again_when_not(spawned):
@@ -367,6 +391,7 @@ def test_a_piece_the_redaction_cant_scan_is_held_back_with_a_note(spawned):
     assert "hidden-value" not in result.text and "unscannable" not in result.text
     assert any("1 piece couldn't be checked for secrets" in n
                for n in result.structured["notes"])
+    assert result.structured["unscanned"] == 1
     assert logged["held_back"] == 1 and logged["redactions"] >= 1
     assert "a:1" not in recall_chat.read_state(CONV)["pieces"]
     again, _ = call(prov, {"conversation": CONV})
