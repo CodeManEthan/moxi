@@ -60,6 +60,14 @@
   `near` or `clock` text, ISO 8601 (a zone-less one in the zone) and epoch seconds; a
   day as `2026-11-08`, `Nov 5` or `today`. A text with no year reads in the year that
   puts it nearest now across the year's end; a weekday with no date is refused.
+- `moxi.times.near` and `date` take `words`, for a line or a page that words a day:
+  `yesterday 21:34`, `tomorrow 00:10`, and `Wed 23:58` for another day within six days
+  either side of today; `date` gives `today`, `yesterday`, `tomorrow` or `Wed`. Further
+  off, each is the form as it is without `words`. A caller that starts a sentence with
+  one capitalises it. `read_local` reads `yesterday` and `tomorrow` with a time, and
+  `read_day` reads `yesterday` and `tomorrow`, in any case; a bare weekday is refused by
+  both, with the fix to give the date. `tests/time_cases.json` gains the cases, which
+  ui's page formatter is held to as well.
 - `moxi config set moxi time.zone` refuses a zone the zone database doesn't know and
   leaves the file as it was: the core has a `CONFIG_CHECK` of its own,
   `moxi.times.check_config`, which `moxi config moxi check` runs too (both take a

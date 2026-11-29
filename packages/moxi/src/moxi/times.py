@@ -23,6 +23,11 @@ second) in the zone, with English month and weekday names and ISO dates in both 
     day        2026-11-08
     date       Nov 5 this year; 2025-11-05 another year
 
+`near` and `date` take `words`, for a page or a line that words a day: `yesterday 21:34`,
+`tomorrow 00:10` and `Wed 23:58` for another day within six days either side (`today`,
+`yesterday`, `tomorrow` and `Wed` from `date`), else the form as it is. A caller that
+starts a sentence or a heading with one capitalises it itself.
+
 A length of time has its own form, `duration`, which reads no zone or clock: `0m`,
 `<1m`, `14m`, `3h 05m` (minutes kept below ten hours), `13h`, `2d 4h` (hours kept below
 ten days), `12d`, each cut down to the unit shown.
@@ -35,7 +40,8 @@ and `parse_time_of_day` reads one back as `HH:MM`.
 
 What these print, a command takes back: `read_local` reads a `moment`, `near` or `clock`
 text in either clock, ISO 8601 (a zone-less one in `zone()`) and epoch seconds;
-`read_day` reads what `day` and `date` print. A text with no year reads in now's year,
+`read_day` reads what `day` and `date` print. Both read `yesterday` and `tomorrow` as
+`words` prints them; a bare weekday names no one day and is refused. A text with no year reads in now's year,
 or the year before when now is in the year's first week and that names a nearer day; a
 text with a weekday reads in the year, of now's and the one on either side, where the
 date falls on that weekday within half a year of now. A wall time the zone skips reads
@@ -402,11 +408,29 @@ def clock(at, *, show_seconds=False) -> str:
     return str(at) if f is None else _clock_text(f, shown.clock, show_seconds=show_seconds)
 
 
-def _near_text(f, now_f, clock_name, *, show_seconds=False, say_today=False) -> str:
+#: The day words `words` gives a day one before or after today.
+_NEXT_DAYS = {-1: "yesterday", 1: "tomorrow"}
+
+
+def _day_word(ahead, weekday) -> str | None:
+    """`words`' word for a day `ahead` days after today (before it when negative), or
+    None beyond six days either side."""
+    if ahead in _NEXT_DAYS:
+        return _NEXT_DAYS[ahead]
+    if abs(ahead) <= WEEK_DAYS:
+        return WEEKDAYS[weekday]
+    return None
+
+
+def _near_text(f, now_f, clock_name, *, show_seconds=False, say_today=False,
+               words=False) -> str:
     text = _clock_text(f, clock_name, show_seconds=show_seconds)
     ahead = _ordinal(*f[:3]) - _ordinal(*now_f[:3])
     if ahead == 0:
         return f"today {text}" if say_today else text
+    word = _day_word(ahead, f[3]) if words else None
+    if word is not None:
+        return f"{word} {text}"
     if 1 <= ahead <= WEEK_DAYS:
         return f"{WEEKDAYS[f[3]]} {MONTHS[f[1] - 1]} {f[2]} {text}"
     if f[0] == now_f[0]:
@@ -414,16 +438,18 @@ def _near_text(f, now_f, clock_name, *, show_seconds=False, say_today=False) -> 
     return f"{_iso_day(f)} {text}"
 
 
-def near(at, *, now=None, show_seconds=False, say_today=False) -> str:
+def near(at, *, now=None, show_seconds=False, say_today=False, words=False) -> str:
     """`at` for a time that may be today or not: its time of day today (`today 19:12`
     with `say_today`), with its weekday and date in the next six days, with its date
-    another day this year, with its whole date in another year."""
+    another day this year, with its whole date in another year. With `words`, a day
+    before or after today is `yesterday 21:34` or `tomorrow 00:10`, and another day
+    within six days either side `Wed 23:58`."""
     shown = _resolve()
     f = _fields_at(shown, at)
     if f is None:
         return str(at)
     return _near_text(f, _now_fields(shown, now), shown.clock, show_seconds=show_seconds,
-                      say_today=say_today)
+                      say_today=say_today, words=words)
 
 
 def moment(at, *, show_seconds=False) -> str:
@@ -459,9 +485,10 @@ def _valid(year, month, day_of_month) -> bool:
     return day_of_month <= following - _ordinal(year, month, 1)
 
 
-def date(at, *, now=None) -> str:
+def date(at, *, now=None, words=False) -> str:
     """A day with no time: `Nov 5` this year, `2025-11-05` another. `at` is a moment or
-    a `YYYY-MM-DD` day."""
+    a `YYYY-MM-DD` day. With `words`, today is `today`, the days either side `yesterday`
+    and `tomorrow`, and another day within six days either side its weekday, `Wed`."""
     shown = _resolve()
     parts = _day_parts(at)
     if parts is None:
@@ -470,6 +497,12 @@ def date(at, *, now=None) -> str:
             return str(at)
         parts = f[:3]
     now_f = _now_fields(shown, now)
+    if words:
+        ordinal = _ordinal(*parts)
+        ahead = ordinal - _ordinal(*now_f[:3])
+        word = "today" if ahead == 0 else _day_word(ahead, (ordinal + 3) % 7)
+        if word is not None:
+            return word
     if parts[0] == now_f[0]:
         return f"{MONTHS[parts[1] - 1]} {parts[2]}"
     return f"{parts[0]:04d}-{parts[1]:02d}-{parts[2]:02d}"
@@ -656,17 +689,31 @@ def read_local(text, *, now=None) -> float:
         weekday = None if found["wd"] is None else _WEEKDAY[found["wd"].lower()]
         year = _year_of(_now_of(shown, now), month, day_of_month, weekday, text)
         return _wall_epoch(shown, year, month, day_of_month, *_seconds_of(found, text))
-    found = re.fullmatch(rf"(?:today )?{_CLOCK}", plain, flags)
+    found = re.fullmatch(rf"(?:(?P<rel>today|yesterday|tomorrow) )?{_CLOCK}", plain, flags)
     if found is not None:
-        now_f = _now_of(shown, now)
-        return _wall_epoch(shown, *now_f[:3], *_seconds_of(found, text))
+        day_of = _day_after(_now_of(shown, now), _AHEAD[(found["rel"] or "today").lower()])
+        return _wall_epoch(shown, *day_of, *_seconds_of(found, text))
     found = re.fullmatch(rf"(?P<wd>[a-z]{{3}}) {_CLOCK}", plain, flags)
     if found is not None and found["wd"].lower() in _WEEKDAY:
         raise ValueError(f"{text!r} names a weekday with no date; give the date, such as "
                          "2026-11-08 7:12 PM")
+    if plain.lower() in _AHEAD:
+        raise ValueError(f"{text!r} names a day with no time; {_EXAMPLE}")
     if re.fullmatch(r"\d+(?:\.\d+)?", plain):
         return float(plain)
     return _iso_epoch(shown, text.strip())
+
+
+#: The days `today`, `yesterday` and `tomorrow` name, as days after today.
+_AHEAD = {"today": 0, "yesterday": -1, "tomorrow": 1}
+
+
+def _day_after(now_f, ahead) -> tuple:
+    """The year, month and day `ahead` days after now's day in the zone."""
+    from datetime import date as civil_date
+
+    found = civil_date.fromordinal(civil_date(*now_f[:3]).toordinal() + ahead)
+    return found.year, found.month, found.day
 
 
 def _seconds_of(found, text) -> tuple:
@@ -689,14 +736,19 @@ def _iso_epoch(shown, text) -> float:
 
 def read_day(text, *, now=None) -> str:
     """A day typed back, as `YYYY-MM-DD`: what `day` and `date` print (`2026-11-08`,
-    `Nov 5` in a year near now, `2025-11-05`) and `today`. Raises `ValueError`."""
+    `Nov 5` in a year near now, `2025-11-05`), and `today`, `yesterday` and `tomorrow`
+    in any case. A weekday names no one day and is refused. Raises `ValueError`."""
     import re
 
     plain = " ".join(text.split()) if isinstance(text, str) else ""
     if _day_parts(plain) is not None:
         return plain
-    if plain.lower() == "today":
-        return _iso_day(_now_of(_resolve(), now))
+    if plain.lower() in _AHEAD:
+        found = _day_after(_now_of(_resolve(), now), _AHEAD[plain.lower()])
+        return f"{found[0]:04d}-{found[1]:02d}-{found[2]:02d}"
+    if plain.lower() in _WEEKDAY:
+        raise ValueError(f"{text!r} names a weekday with no date; give the date, such as "
+                         "2026-11-08 or Nov 5")
     found = re.fullmatch(r"(?P<mon>[a-z]{3}) (?P<dd>\d{1,2})", plain, re.IGNORECASE)
     if found is not None and found["mon"].lower() in _MONTH:
         month, day_of_month = _MONTH[found["mon"].lower()], int(found["dd"])
