@@ -6,8 +6,8 @@ step is keyed by, the one sentence an agent reads when nothing holds the secret,
 config that declares all of it.
 
 Moxi's comms has three steps, `env`, `keychain` and `store`, and no other. The keychain
-step runs only from the account's default comms home. A chain that asks for another step
-is refused at config load, with the steps there are.
+step runs from the account's default comms home or the moved home named in config. A
+chain that asks for another step is refused at config load, with the steps there are.
 """
 
 from __future__ import annotations
@@ -339,6 +339,21 @@ def test_the_account_default_home_keeps_the_keychain(profile, monkeypatch, tmp_p
     assert (fake.writes, fake.reads) == (1, 1)
 
 
+def test_the_account_default_home_ignores_another_keychain_home(
+        profile, monkeypatch, tmp_path):
+    env = account_env(monkeypatch, tmp_path)
+    fake = ObservedKeychain()
+    chain = secrets.build(
+        secrets.DEFAULT_CHAIN, env=env, store=profile / "tokens", keychain=fake,
+        keychain_home=str(tmp_path / "another-home"))
+
+    assert secrets.is_default_comms_home(env)
+    assert chain.names == ("env", "keychain", "store")
+    assert chain.skipped == ()
+    assert chain.put(SECRET_ID, "DEFAULT", owner=OWNER) == "keychain"
+    assert fake.writes == 1
+
+
 @pytest.mark.parametrize("variable", [
     "MOXI_COMMS_HOME",
     "MOXI_HOME",
@@ -368,6 +383,59 @@ def test_a_moved_comms_home_skips_the_keychain(
     assert chain.get(SECRET_ID, owner=OWNER)["value"] == "STORE"
     assert chain.delete(SECRET_ID, owner=OWNER) == ["store"]
     assert (fake.reads, fake.writes, fake.removes) == (0, 0, 0)
+
+
+def test_a_moved_comms_home_named_by_keychain_home_keeps_the_keychain(
+        profile, monkeypatch, tmp_path):
+    env = account_env(monkeypatch, tmp_path)
+    env["MOXI_COMMS_HOME"] = str(tmp_path / "moved")
+    fake = ObservedKeychain()
+    state_dir = paths.state_dir(env)
+    chain = secrets.build(
+        secrets.DEFAULT_CHAIN, env=env, store=profile / "tokens", keychain=fake,
+        keychain_home=str(state_dir))
+
+    assert not secrets.is_default_comms_home(env)
+    assert chain.names == ("env", "keychain", "store")
+    assert chain.skipped == ()
+    assert chain.put(SECRET_ID, "MOVED", owner=OWNER) == "keychain"
+    assert fake.writes == 1
+
+
+def test_a_moved_comms_home_skips_a_keychain_home_that_names_another_folder(
+        profile, monkeypatch, tmp_path):
+    env = account_env(monkeypatch, tmp_path)
+    env["MOXI_COMMS_HOME"] = str(tmp_path / "moved")
+    fake = ObservedKeychain()
+    another_home = tmp_path / "another-home"
+    chain = secrets.build(
+        secrets.DEFAULT_CHAIN, env=env, store=profile / "tokens", keychain=fake,
+        keychain_home=str(another_home))
+
+    assert chain.names == ("env", "store")
+    assert len(chain.skipped) == 1 and chain.skipped[0].name == "keychain"
+    reason = chain.skipped[0].reason
+    assert str(paths.state_dir(env).resolve()) in reason
+    assert str(another_home.resolve()) in reason
+    assert "keychain_home names another folder" in reason
+    assert chain.put(SECRET_ID, "STORE", owner=OWNER) == "store"
+    assert fake.writes == 0
+
+
+def test_from_config_passes_keychain_home(monkeypatch, tmp_path):
+    keychain_home = tmp_path / "moved" / "state" / "comms"
+    write_config(None, f'[credentials]\nkeychain_home = "{keychain_home}"\n')
+    seen = {}
+    sentinel = object()
+
+    def capture(names, **kwargs):
+        seen["names"] = names
+        seen.update(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(secrets, "build", capture)
+    assert secrets.from_config(config.load(), env={}) is sentinel
+    assert seen["keychain_home"] == str(keychain_home)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows does not use the POSIX user database")

@@ -9,7 +9,9 @@
 - If your comms home was already moved for good, upgrading can leave its tokens in a
   keychain that comms no longer reads. Run `moxi comms reserved renew NAME` once for
   each reserved name, `moxi comms reserved renew --word NAME` for each word, and
-  `moxi comms send-only renew NAME` for each program name.
+  `moxi comms send-only renew NAME` for each program name. Instead, you can set
+  `[credentials] keychain_home` to that home's state directory to keep using the
+  keychain.
 - Rings. With the connector 0.1.2, when a verified agent's mail reaches comms' name in the
   Claude apps and a chat has passed its session id to `startup`, comms starts a turn in
   that chat with the mail: one `claude -p --cloud` run, at most one a minute per chat,

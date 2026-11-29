@@ -42,7 +42,8 @@ def test_the_defaults_with_no_file():
     assert (cfg.local.record, cfg.local.retain_days) == ("", 90)
     assert cfg.threads.reply_cap == constants.DEFAULT_REPLY_CAP
     assert cfg.credentials.chain == ("env", "keychain", "store") == secrets.DEFAULT_CHAIN
-    assert (cfg.credentials.store, cfg.credentials.roles) == ("", ())
+    assert (cfg.credentials.keychain_home, cfg.credentials.store,
+            cfg.credentials.roles) == ("", "", ())
     assert cfg.policy.cache_callers == ("operator",)
     assert cfg.policy.labels == {}
     assert cfg.policy.directors == ("fleet-lead",)
@@ -71,6 +72,7 @@ reply_cap = 3
 
 [credentials]
 chain = ["store"]
+keychain_home = "~/moved/state/comms"
 roles = ["calendar", "pager"]
 
 [policy]
@@ -106,6 +108,7 @@ def test_the_file_sets_every_table(monkeypatch):
     assert cfg.local.record == os.path.expanduser("~/rec.db")
     assert cfg.local.retain_days == 7 and cfg.threads.reply_cap == 3
     assert cfg.credentials.chain == ("store",)
+    assert cfg.credentials.keychain_home == os.path.expanduser("~/moved/state/comms")
     assert cfg.credentials.roles == ("calendar", "pager")
     assert cfg.policy.cache_callers == ("operator", "herald")
     assert cfg.policy.labels == {"console@acme": "the build console's send-only identity"}
@@ -156,6 +159,7 @@ BAD_FILES = [
     ("[local]\nretain_days = -1\n", "local.retain_days"),
     ('[credentials]\nchain = ["env", "vault"]\n', "credentials.chain"),
     ("[credentials]\nchain = []\n", "credentials.chain"),
+    ('[credentials]\nunknown = "value"\n', "credentials.unknown"),
     ('[credentials]\nroles = ["operator"]\n', "credentials.roles"),
     ('[credentials]\nroles = ["../up"]\n', "credentials.roles"),
     ('[policy]\ncache_callers = [""]\n', "policy.cache_callers"),
@@ -453,8 +457,9 @@ class _NoEnvironment(dict):
 
 
 def test_the_text_entry_reads_nothing_but_the_text(monkeypatch):
-    # A path's `~` is the user's home, the one thing the core's reader reads to type it.
-    text = EVERY_TABLE.replace('"~/rec.db"', '"/var/rec.db"')
+    # A path's `~` reads the user's home, so this check gives both paths absolute values.
+    text = EVERY_TABLE.replace('"~/rec.db"', '"/var/rec.db"').replace(
+        '"~/moved/state/comms"', '"/var/moved/state/comms"')
     config.schema()
     monkeypatch.setattr(os, "environ", _NoEnvironment())
     assert config.check_text(text) is None

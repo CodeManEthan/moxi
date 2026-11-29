@@ -15,6 +15,7 @@ line of doc and, for a few, the one variable that overrides it for one process:
 
     [credentials]
     chain = ["env", "keychain", "store"]    # the credential chain, in order
+    keychain_home = ""                        # a moved home allowed to use keychain
     store = "~/.../tokens"                  # empty: STATE/comms/tokens
     roles = ["calendar"]                    # role holders this box adds
 
@@ -131,10 +132,11 @@ class ThreadsConfig:
 
 @dataclass
 class CredentialsConfig:
-    """`[credentials]`: WHICH steps the credential chain has, in what order, where the token store
-    is (empty: `paths.tokens_dir()`), and the role holders this box adds."""
+    """`[credentials]`: which steps the credential chain has, which moved home may use
+    the keychain, where the token store is, and the role holders this box adds."""
 
     chain: tuple = tuple(_default("credentials.chain"))
+    keychain_home: str = ""
     store: str = ""
     roles: tuple = ()
 
@@ -475,6 +477,7 @@ def _typed(settings, path: Path | None) -> CommsConfig:
                           retain_days=v["local.retain_days"]),
         threads=ThreadsConfig(reply_cap=v["threads.reply_cap"]),
         credentials=CredentialsConfig(chain=_chain(bad, v["credentials.chain"]),
+                              keychain_home=str(v["credentials.keychain_home"] or ""),
                               store=str(v["credentials.store"] or ""),
                               roles=_roles(bad, v["credentials.roles"])),
         policy=PolicyConfig(cache_callers=_names(bad, "policy.cache_callers",

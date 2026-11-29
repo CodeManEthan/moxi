@@ -417,11 +417,13 @@ def _not_found(secret_id, owner, tried, has_store) -> str:
 
 # --------------------------------------------------------------------------- building
 
-def build(names=None, *, env=None, store=None, keychain=None) -> Chain:
+def build(names=None, *, env=None, store=None, keychain=None, keychain_home="") -> Chain:
     """A chain from step NAMES. The one constructor; every backend gets its chain here.
 
-    `store` and `keychain` (a keyring backend) are the injection points a test uses. An unknown name raises `SecretError` --
-    `config.load` refuses it first, so this is the second fence.
+    `store` and `keychain` (a keyring backend) are the injection points a test uses.
+    `keychain_home` names the state directory of a moved home allowed to use that
+    backend. An unknown name raises `SecretError`; `config.load` refuses it first, so
+    this is the second fence.
     """
     names = tuple(names) if names is not None else default_chain()
     steps, skipped = [], []
@@ -429,14 +431,21 @@ def build(names=None, *, env=None, store=None, keychain=None) -> Chain:
         if name == STEP_ENV:
             steps.append(EnvResolver(env=env))
         elif name == STEP_KEYCHAIN:
-            if is_default_comms_home(env):
+            from . import paths
+
+            state_dir = paths.state_dir(env)
+            real_state_dir = os.path.realpath(state_dir)
+            named_home = os.path.realpath(os.path.expanduser(keychain_home)) \
+                if keychain_home else ""
+            if is_default_comms_home(env) or named_home == real_state_dir:
                 steps.append(KeychainResolver(keychain))
             else:
-                from . import paths
-
+                reason = ("this comms home is not the account's default: "
+                          f"{real_state_dir if named_home else state_dir}")
+                if named_home:
+                    reason += f"; keychain_home names another folder: {named_home}"
                 skipped.append(SkippedStep(
-                    name, "this comms home is not the account's default: "
-                    f"{paths.state_dir(env)}"))
+                    name, reason))
         elif name == STEP_STORE:
             steps.append(StoreResolver(store, env=env))
         else:
@@ -454,7 +463,8 @@ def from_config(cfg=None, *, env=None, store=None) -> Chain:
         cfg = config.load(env=env)
     if store is None and cfg.credentials.store:
         store = cfg.credentials.store
-    return build(cfg.credentials.chain, env=env, store=store)
+    return build(cfg.credentials.chain, env=env, store=store,
+                 keychain_home=cfg.credentials.keychain_home)
 
 
 __all__ = ["Resolver", "EnvResolver", "KeychainResolver", "StoreResolver", "Chain",
