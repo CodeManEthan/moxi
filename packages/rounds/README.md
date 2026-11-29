@@ -1116,12 +1116,14 @@ the net. The commands remake every output they make, not only the conflicted one
 stale output on the target, or bytes the local toolchain makes differently, land in the
 merge commit too, where the check and CI read them.
 
-**The rebuild.** In the merge's checkout, with the merge stopped: every process an
+**The rebuild.** In the merge's checkout, with the merge stopped: each conflicted path
+is written as git's merge left it (`git checkout -m`, conflict markers and all), so
+bytes a hand build or a killed rebuild left there count for nothing; every process an
 earlier rebuild there left running is ended (each command runs with a tag in its
 environment, and the tag's file in the checkout's git folder outlives a killed rounds
 process); `commands` run in order within `timeout_s`; every path they changed must match
 `paths` (one outside it is a source they wrote, and fails the rebuild) and every
-conflicted path must have been rewritten or removed; the changed paths are staged and the
+conflicted path must have been removed, or rewritten with no conflict markers left; the changed paths are staged and the
 merge committed with `git commit -m`, its message the clean merge's. That runs the
 repo's `pre-commit`, `prepare-commit-msg`, `commit-msg` and `post-commit` hooks, not a
 merge's `pre-merge-commit` and `post-merge`, and a hook that refuses fails the rebuild.

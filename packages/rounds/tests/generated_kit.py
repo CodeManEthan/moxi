@@ -4,7 +4,8 @@
 `out/stämp`, a digest of every source, as a web build writes its bundles and stamp. Two
 branches that change different sources merge those sources cleanly and conflict on the
 stamp alone. Its first argument picks what else it does: `source` also writes a source,
-`nothing` writes nothing, `fail` exits 3, `sleep` sleeps, and `fail-on-b` writes an
+`nothing` writes nothing, `append` adds a line to the stamp and writes nothing else,
+`fail` exits 3, `sleep` sleeps, and `fail-on-b` writes an
 untracked output and exits 4 while `src/b.txt` holds "round b". Run with
 `sys.executable`, so no tool of the machine's is assumed.
 """
@@ -26,6 +27,10 @@ if mode == "fail":
     sys.exit(3)
 if mode == "sleep":
     time.sleep(600)
+if mode == "append":
+    with open("out/stämp", "a", encoding="utf-8") as fh:
+        fh.write("appended\n")
+    sys.exit(0)
 out = pathlib.Path("out")
 out.mkdir(exist_ok=True)
 if mode == "fail-on-b" and "round b" in pathlib.Path("src/b.txt").read_text("utf-8"):

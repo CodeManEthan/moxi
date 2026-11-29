@@ -13,17 +13,22 @@ in a build's worktree (`merging`). No other merge rounds makes rebuilds.
 1. Read the unmerged paths (`git diff --name-only -z --diff-filter=U`). When one of them
    matches no glob of `paths` it is a source conflict: nothing runs and nothing changes
    (`SOURCE`).
-2. Note each unmerged path's working-tree bytes. End every live process carrying the tag
-   an earlier rebuild left in the checkout's git folder (`end_leftovers`), write a fresh
-   tag there, then run `commands` in order, in the checkout, each split into words as a
-   check's command is, its first word found on `PATH` as `shutil.which` finds it, with no
-   shell, output captured, the tag in its environment and its leftovers ended when it
-   ends (`moxi.proc.run`'s `tag` and `end_leftovers`), within `timeout_s` in all. Each
-   must exit 0. The tag file is removed once the commands are over.
+2. Write each unmerged path as git's merge left it (`restore_conflicts`: `git checkout
+   -m`, its conflict markers and all; a path one side removed, the other side's bytes),
+   so bytes a hand build or a killed rebuild left there count for nothing, and note
+   them. End every live process carrying the tag an earlier rebuild left in the
+   checkout's git folder (`end_leftovers`), write a fresh tag there, then run
+   `commands` in order, in the checkout, each split into words as a check's command is,
+   its first word found on `PATH` as `shutil.which` finds it, with no shell, output
+   captured, the tag in its environment and its leftovers ended when it ends
+   (`moxi.proc.run`'s `tag` and `end_leftovers`), within `timeout_s` in all. Each must
+   exit 0. The tag file is removed once the commands are over.
 3. Read what the commands changed against the index the merge left (`git diff
    --name-only -z`, and the untracked files git does not ignore). Every such path must
    match `paths`: one that doesn't means a command wrote a source.
-4. Every path that was unmerged must have been rewritten or removed.
+4. Every path that was unmerged must have been removed, or rewritten into what the
+   commands made: bytes other than git's merge left there, with no conflict markers
+   (`has_conflict_markers`).
 5. Stage the changed paths (`git add --all --pathspec-from-file=- --pathspec-file-nul`,
    each path given literally, on stdin). No unmerged path may be left.
 6. Take the commit line (`commit_line`) and commit with `git commit -m`, the message
@@ -53,11 +58,13 @@ nothing is done in that checkout.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -159,6 +166,42 @@ def stage(git: Git, paths: Sequence[str]) -> None:
     listed = "".join(f":(literal){one}\0" for one in paths)
     git._run("add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul",
              stdin_data=listed)
+
+
+_OPENS = re.compile(rb"^<{7,}(?:[ \t\r]|$)", re.MULTILINE)
+_CLOSES = re.compile(rb"^>{7,}(?:[ \t\r]|$)", re.MULTILINE)
+
+
+def has_conflict_markers(data: bytes) -> bool:
+    """Whether `data` holds a conflict as git writes one: a line opening it with seven or
+    more `<` and a later line closing it with as many `>`. A line of `=` alone, as a
+    heading's underline, is not one."""
+    opened = _OPENS.search(data)
+    return opened is not None and _CLOSES.search(data, opened.end()) is not None
+
+
+def restore_conflicts(git: Git, paths: Sequence[str]) -> None:
+    """Write each unmerged path of `paths` into the working tree as git's merge left it:
+    one with both sides by `git checkout -m` (its conflict with markers; a binary one
+    ours), one a side removed by the other side's stage. Its index entries stay as they
+    are, and no hook runs."""
+    wanted = set(paths)
+    stages: dict[str, set[str]] = {}
+    for line in _zlist(git._run("ls-files", "-u", "-z")[1]):
+        info, _tab, path = line.partition("\t")
+        if path in wanted:
+            stages.setdefault(path, set()).add(info.split()[2])
+    both = [one for one, held in stages.items() if {"2", "3"} <= held]
+    if both:
+        listed = "".join(f":(literal){one}\0" for one in both)
+        with tempfile.TemporaryDirectory() as no_hooks_dir:
+            git._run("-c", f"core.hooksPath={no_hooks_dir}", "checkout", "-m",
+                     "--pathspec-from-file=-", "--pathspec-file-nul", stdin_data=listed)
+    for side in ("2", "3"):
+        kept = [one for one, held in stages.items() if held & {"2", "3"} == {side}]
+        if kept:
+            git._run("checkout-index", "--force", f"--stage={side}", "-z", "--stdin",
+                     stdin_data="".join(one + "\0" for one in kept))
 
 
 def _read(place: Path, path: str) -> bytes | None:
@@ -343,6 +386,7 @@ def rebuild(place: str | os.PathLike, generated: Mapping, message: str) -> Rebui
         ours = tuple(one for one in stopped if is_generated(one, globs))
         if sources:
             return Rebuilt(SOURCE, sources=sources, generated=ours)
+        restore_conflicts(git, ours)
         before = {one: _read(place, one) for one in ours}
         why, output = run_commands(place, generated)
         if why is not None:
@@ -352,10 +396,16 @@ def rebuild(place: str | os.PathLike, generated: Mapping, message: str) -> Rebui
         if wrote:
             return _failed("a command wrote a path outside generated_files.paths: "
                            + ", ".join(wrote), generated=ours)
-        same = [one for one in ours if _read(place, one) == before[one]]
+        after = {one: _read(place, one) for one in ours}
+        same = [one for one in ours if after[one] == before[one]]
         if same:
-            return _failed("the commands left a conflicted path as it was: "
+            return _failed("the commands left a conflicted path as git's merge left it: "
                            + ", ".join(same), generated=ours)
+        marked = [one for one in ours
+                  if after[one] is not None and has_conflict_markers(after[one])]
+        if marked:
+            return _failed("the commands left conflict markers in a conflicted path: "
+                           + ", ".join(marked), generated=ours)
         stage(git, now)
         left = unmerged(git)
         if left:
@@ -457,5 +507,6 @@ def restore(place: str | os.PathLike, saved: Snapshot) -> None:
 
 __all__ = ["TAG_FILE", "MERGE_TARGET", "COMMITTED", "SOURCE", "FAILED", "CHECK_TRAILER",
            "LEFTOVER_GRACE_S", "Rebuilt", "Snapshot", "is_generated", "merge_way",
-           "unmerged", "changed", "stage", "git_dir", "end_leftovers", "leftovers_line",
+           "unmerged", "changed", "stage", "has_conflict_markers", "restore_conflicts",
+           "git_dir", "end_leftovers", "leftovers_line",
            "commit_line", "with_line", "run_commands", "rebuild", "snapshot", "restore"]

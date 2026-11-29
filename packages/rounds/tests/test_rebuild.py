@@ -105,7 +105,55 @@ def test_commands_that_leave_a_conflicted_path_as_it_was_fail_the_rebuild(git_re
     assert kit.merge(git_repo, side) != 0
     done = rebuilding.rebuild(git_repo.root, kit.generated("nothing"), kit.MESSAGE)
     assert done.state == rebuilding.FAILED
-    assert done.failure == f"the commands left a conflicted path as it was: {kit.STAMP}"
+    assert done.failure == ("the commands left a conflicted path as git's merge left it: "
+                            f"{kit.STAMP}")
+
+
+def test_a_conflicted_path_already_holding_the_rebuilt_bytes_is_rebuilt(git_repo,
+                                                                        no_repo):
+    side = kit.diverge(git_repo)
+    main = git_repo.rev()
+    assert kit.merge(git_repo, side) != 0
+    kit.build(git_repo)  # a hand build, or a rebuild killed before its commit
+    rebuilt = (git_repo.root / kit.STAMP).read_bytes()
+    assert rebuilding.unmerged(rebuilding.Git(git_repo.root)) == [kit.STAMP]
+    done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+    assert done.ok, done
+    assert parents(git_repo, done.commit) == [main, side]
+    assert git_repo.git("show", f"{done.commit}:{kit.STAMP}").encode() + b"\n" == rebuilt
+    assert kit.status(git_repo) == ""
+
+
+def test_bytes_left_in_a_conflicted_path_before_the_rebuild_count_for_nothing(git_repo,
+                                                                             no_repo):
+    side = kit.diverge(git_repo)
+    assert kit.merge(git_repo, side) != 0
+    kit.build(git_repo)
+    done = rebuilding.rebuild(git_repo.root, kit.generated("nothing"), kit.MESSAGE)
+    assert done.failure == ("the commands left a conflicted path as git's merge left it: "
+                            f"{kit.STAMP}")
+    assert rebuilding.has_conflict_markers((git_repo.root / kit.STAMP).read_bytes())
+
+
+def test_commands_that_leave_conflict_markers_fail_the_rebuild(git_repo, no_repo):
+    side = kit.diverge(git_repo)
+    assert kit.merge(git_repo, side) != 0
+    done = rebuilding.rebuild(git_repo.root, kit.generated("append"), kit.MESSAGE)
+    assert done.state == rebuilding.FAILED
+    assert done.failure == ("the commands left conflict markers in a conflicted path: "
+                            f"{kit.STAMP}")
+
+
+@pytest.mark.parametrize(("data", "marked"), [
+    (b"<<<<<<< HEAD\na\n=======\nb\n>>>>>>> side\n", True),
+    (b"x\r\n<<<<<<< ours\r\na\r\n>>>>>>> theirs\r\n", True),
+    (b"<<<<<<<<<< a\n>>>>>>>>>> b\n", True),
+    (b"Title\n=======\ntext\n", False),
+    (b">>>>>>> before\n<<<<<<< after\n", False),
+    (b"a <<<<<<< b\nc >>>>>>> d\n", False),
+])
+def test_conflict_markers_are_a_line_opening_and_a_later_line_closing(data, marked):
+    assert rebuilding.has_conflict_markers(data) is marked
 
 
 def test_a_command_that_fails_names_its_first_line_and_keeps_its_output(git_repo,

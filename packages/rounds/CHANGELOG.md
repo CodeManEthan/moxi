@@ -5,9 +5,10 @@
 - New project setting `generated_files = { paths, commands, timeout_s }`: the files a
   merge rebuilds instead of conflicting on them, the command lines that remake them (run
   in order with no shell, each found on `PATH`), and how long they may run in all, 300
-  seconds by default. A merge whose every unmerged path matches `paths` is rebuilt: the
-  commands run, every path they change must match `paths` and every conflicted one must
-  be rewritten, and the merge is committed with them. Two merges rebuild: the lander's
+  seconds by default. A merge whose every unmerged path matches `paths` is rebuilt: each
+  conflicted path is written as git's merge left it, the commands run, every path they
+  change must match `paths` and every conflicted one must be removed or rewritten with
+  no conflict markers, and the merge is committed with them. Two merges rebuild: the lander's
   candidate build, where a rebuild that fails ejects the member for the conflict as
   before, its reason naming the failure, after `git merge --abort` and `git clean -fdq`,
   and whose `queue.batch` event names the paths a rebuild staged as `rebuilt`; and the
