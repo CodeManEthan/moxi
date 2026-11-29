@@ -39,6 +39,12 @@ def landed(lander_pass, name: str = ROUND) -> None:
     assert queue().member(name, "B1").state == queue_file.LANDED
 
 
+def read_at(head: str, unread: int = 0) -> str:
+    """How the spell line names a spell since `head`, read last there."""
+    return (f"{head[:12]} (last read at {head[:12]}, {unread} landing"
+            f"{'' if unread == 1 else 's'} after it unread)")
+
+
 def main_pushes(fake) -> list[str]:
     return [commit for commit, ref in fake.pushes if ref == "ci/main"]
 
@@ -429,15 +435,18 @@ def test_a_red_run_starts_a_spell_its_earliest_landings_lead_owns(
     assert (red["event"], red["owner"], red["owning"], red["since"], red["starts"]) == (
         queue_file.RED, "lead-a", [ROUND, "B1"], head, True)
     assert [one["round"] for one in red["covers"]] == [ROUND]
-    assert "lead-a owns the fix" in comms.to("lead-a")[-1]
+    assert "lead-a likely owns the fix" in comms.to("lead-a")[-1]
+    assert f"The run covers: {ROUND} B1 at {head[:12]} (lead lead-a)." in comms.to(
+        "lead-a")[-1]
     assert "finish --urgent" in comms.to("lead-a")[-1]
     assert comms.to("dir-a") == []
-    assert queue_view.spell_line(queue()) == f"main red since {head[:12]}: lead-a owns the fix"
+    assert queue_view.spell_line(queue()) == (
+        f"main red since {read_at(head)}: lead-a owns the fix")
 
     # a build that adds no new failure lands past it, and the owner is told
     ready(OTHER, branch="other", file="other.txt")
     assert main(["next", OTHER]) == 0
-    assert f"main red since {head[:12]}: lead-a owns the fix" in capsys.readouterr().out
+    assert f"main red since {read_at(head)}: lead-a owns the fix" in capsys.readouterr().out
     fake.word, fake.failed = ci.RED, [ONE_FAILS]
     fake.landed_word = None
     fake.words[head] = ci.RED
@@ -467,7 +476,30 @@ def test_a_landing_with_no_lead_passes_ownership_to_the_next_with_one(
     lander_pass(batching.ABSENT_S)
     red = queue().mains[-1]
     assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]
+    # the likely owner hears every landing the run covers, with its lead
+    landings = [str(one["landing"])[:12] for one in red["covers"]]
+    assert (f"The run covers: {ROUND} B1 at {landings[0]} (lead none); {OTHER} B1 at "
+            f"{landings[1]} (lead lead-b).") in comms.to("lead-b")[-1]
     assert (red["owner"], red["owning"]) == ("lead-b", [OTHER, "B1"])
+
+
+def test_the_spell_line_names_the_commit_last_read_and_the_landings_after_it():
+    since, read, landing = "s" * 40, "r" * 40, "l" * 40
+
+    def landed(name: str) -> dict:
+        return {"event": queue_file.LANDED, "round": name, "stage": "B1",
+                "tip": "t" * 40, "landing": landing}
+
+    events = [landed(ROUND),
+              {"event": queue_file.RED, "head": read, "since": since, "owner": "lead-a",
+               "failures": [ONE_FAILS]},
+              landed(OTHER)]
+    assert queue_view.spell_line(queue_file.fold("proj-a", events)) == (
+        f"main red since {since[:12]} (last read at {read[:12]}, 1 landing after it "
+        "unread): lead-a owns the fix")
+    events.append(landed("proj-a/c-round"))
+    assert "2 landings after it unread" in queue_view.spell_line(
+        queue_file.fold("proj-a", events))
 
 
 def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_the_notice(
@@ -481,7 +513,7 @@ def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_th
     landed(lander_pass)
     head = repo.rev("main")
     lander_pass(batching.ABSENT_S)
-    assert "lead-a owns the fix" in comms.to("lead-a")[-1]
+    assert "lead-a likely owns the fix" in comms.to("lead-a")[-1]
     notice = comms.to("dir-a")[-1]
     for words in ("main is red at", f"{ROUND} B1 at", "comms reads no running session",
                   "moxi launcher resume SESSION_ID --brief-file FILE",
@@ -491,7 +523,7 @@ def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_th
     assert (record["owner_state"], record["director_state"], record["delivery"]) == (
         "standing", "free", "unbound")
     assert queue_view.spell_line(queue()) == (
-        f"main red since {head[:12]}; lead-a and dir-a have no running session; the "
+        f"main red since {read_at(head)}; lead-a and dir-a have no running session; the "
         "notice waits")
 
 
@@ -520,7 +552,7 @@ def test_an_owner_read_offline_is_read_again_at_each_try_and_the_director_told_o
         "standing", "free")
     assert told("red")[-1]["owner_state"] == "standing"
     assert queue_view.spell_line(queue()) == (
-        f"main red since {head[:12]}; lead-a and dir-a have no running session; the "
+        f"main red since {read_at(head)}; lead-a and dir-a have no running session; the "
         "notice waits")
 
 

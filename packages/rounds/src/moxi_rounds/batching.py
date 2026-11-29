@@ -898,8 +898,10 @@ class _Pass:
 
     def tell_main(self, event: dict, before: dict | None) -> None:
         """Tell what a full run on the target means: a spell's start to every covered
-        lead and its owner (or the director); a red run that differs from the one before
-        to the owner; a green one after red to the owner, the spell over."""
+        lead and its owner (or the director), naming every landing the run covers and
+        its lead, since with sparse reads the owner is only the likely one; a red run
+        that differs from the one before to the owner; a green one after red to the
+        owner, the spell over."""
         head = str(event["head"])
         if event["event"] == queue_file.GREEN:
             if before is not None and before.get("event") == queue_file.RED:
@@ -913,19 +915,22 @@ class _Pass:
                 f"{failures}.")
         owner = event.get("owner")
         if event.get("starts"):
-            owns = (f"{owner} owns the fix, as the lead of the earliest landing it "
-                    f"covers ({' '.join(event.get('owning') or [])})" if owner else
+            owns = (f"{owner} likely owns the fix, as the lead of the earliest landing "
+                    f"it covers ({' '.join(event.get('owning') or [])}); if another "
+                    "landing it covers broke main, hand the fix to its lead" if owner else
                     "no landing with a lead owns the fix, so the director gives it to a lead")
+            covered = self.covered(event)
             for one in event.get("covers") or []:
                 _builder, lead = self.people(str(one["round"]), str(one["stage"]))
                 if lead is not None and lead != owner:
                     self.teller.tell(lead, "red", f"red:{head}:{lead}",
                                      f"{said} It covers your landing of {one['round']} "
-                                     f"{one['stage']} at {str(one['landing'])[:12]}. {owns}.")
+                                     f"{one['stage']} at {str(one['landing'])[:12]}. "
+                                     f"{covered} {owns}.")
             self.reach_owner(event, "red", f"red:{head}",
-                             f"{said} {owns}. Land the fix with moxi rounds finish "
-                             "--urgent; the queue keeps landing builds that add no new "
-                             "failure meanwhile.")
+                             f"{said} {covered} {owns}. Land the fix with moxi rounds "
+                             "finish --urgent; the queue keeps landing builds that add no "
+                             "new failure meanwhile.")
             return
         if sorted(map(str, event.get("failures") or [])) != sorted(
                 map(str, (before or {}).get("failures") or [])):
@@ -992,18 +997,22 @@ class _Pass:
         except Exception:  # noqa: BLE001  (a read that raises reads as no session)
             return "error"
 
+    def covered(self, red: dict) -> str:
+        """The landings the full run `red` names covers, each with its round's lead, as
+        one sentence; or that it covers only commits made by hand."""
+        covers = red.get("covers") or []
+        if not covers:
+            return "The run covers no landing of the queue: only commits made by hand."
+        return "The run covers: " + "; ".join(
+            f"{one['round']} {one['stage']} at {str(one['landing'])[:12]} (lead "
+            f"{self.people(str(one['round']), str(one['stage']))[1] or 'none'})"
+            for one in covers) + "."
+
     def director_notice(self, red: dict, text: str, owner: str | None, state: str) -> str:
         """The director's notice about a red main whose owner has no running session."""
         lines = [f"For the director of {self.repo}: {text}"]
-        covers = red.get("covers") or []
-        if covers:
-            lines.append("The run covers: " + "; ".join(
-                f"{one['round']} {one['stage']} at {str(one['landing'])[:12]} (lead "
-                f"{self.people(str(one['round']), str(one['stage']))[1] or 'none'})"
-                for one in covers) + ".")
-        else:
-            lines.append("The run covers no landing of the queue: only commits made by "
-                         "hand.")
+        if not red.get("starts"):
+            lines.append(self.covered(red))
         if owner and state == telling.OFFLINE:
             lines.append(f"{owner} owns the fix, and comms could not be reached to read "
                          "whether that name has a running session.")

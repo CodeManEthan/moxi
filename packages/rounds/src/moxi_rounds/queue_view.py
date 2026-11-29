@@ -123,13 +123,17 @@ def _running(read: dict) -> str:
 
 
 def spell_line(queue: queue_file.Queue) -> str | None:
-    """The red spell main is in, as `queue` and `next` say it: since which head and who
-    owns the fix, and, when comms read no running session for the owner nor for the
+    """The red spell main is in, as `queue` and `next` say it: since which head, the
+    commit it was last read at and how many landings came after that read unread, and
+    who owns the fix; and, when comms read no running session for the owner nor for the
     director, that the notice waits. None when main's last full run read is not red."""
     red = queue.mains[-1] if queue.mains else None
     if red is None or red.get("event") != queue_file.RED:
         return None
-    since = str(red.get("since") or red.get("head"))[:12]
+    unread = _landed_after(queue, red)
+    since = (f"{str(red.get('since') or red.get('head'))[:12]} (last read at "
+             f"{str(red.get('head'))[:12]}, {unread} landing{'' if unread == 1 else 's'} "
+             "after it unread)")
     owner = red.get("owner")
     notice = next((one for one in reversed(queue.told)
                    if one.get("about") == "director"
@@ -143,6 +147,14 @@ def spell_line(queue: queue_file.Queue) -> str | None:
     if owner:
         return f"main red since {since}: {owner} owns the fix"
     return f"main red since {since}: no landing with a lead owns it; the director gives it"
+
+
+def _landed_after(queue: queue_file.Queue, read: dict) -> int:
+    """How many landings the queue file records after the full run read `read`."""
+    position = next((index for index, one in enumerate(queue.events) if one is read),
+                    len(queue.events))
+    return sum(1 for one in queue.events[position + 1:]
+               if one.get("event") == queue_file.LANDED and one.get("landing"))
 
 
 def told_lines(queue: queue_file.Queue) -> list[str]:
