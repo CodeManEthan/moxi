@@ -121,10 +121,11 @@ def ui_contexts(ui_contexts):
 @pytest.fixture(scope="module")
 def kept_shell(ui_shells, fixture_site, tmp_path_factory):
     """A shell over the fixture that kept a run with one failing check, one warning and
-    one that passes, and runs no doctor."""
+    one that passes, and runs no doctor. It leaves the other installed modules out too: a
+    main piece of theirs could take the focus as it arrives, after a test gave it to a row."""
     home = tmp_path_factory.mktemp("kept")
     _kept(home, {"at": _now(), "rows": [PASS, WARN, FAIL], "error": None})
-    return ui_shells(home=home, site=[fixture_site])
+    return ui_shells(home=home, site=[fixture_site], leave_out=_others())
 
 
 # --- the spot and the rows ---------------------------------------------------------------
