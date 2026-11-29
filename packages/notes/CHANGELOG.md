@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Connector tool values now carry their source framing, paging details, unscanned
+  counts and offset times. Shown note times follow the configured zone and clock, and
+  every tool's text is rendered from its structured value.
 - `handoff` in the Claude apps files a handoff of a chat into a new `chat-handoffs` folder
   under the base folder when the user asks for one. Its description tells the app to call
   it only when the user asks, in the chat or in the user's own instructions to the app,
