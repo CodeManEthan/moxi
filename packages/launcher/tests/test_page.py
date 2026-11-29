@@ -1232,6 +1232,7 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     # Home's Sessions row reads its one route and follows its topic.
     running = (WEB / "running.js").read_text(encoding="utf-8")
     assert '"api/running"' in running and '"launcher","running"' in running
+    assert "api/keep-warm" not in running and "Keep warm" not in running
     assert "fetch(" not in running and "WebSocket" not in running
     assert "EventSource" not in running
     # Home's Launches row reads the launch log and the live launches' states as the panel

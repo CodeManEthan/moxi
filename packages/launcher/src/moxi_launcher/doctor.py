@@ -13,9 +13,9 @@ shipped flag catalog (`moxi_launcher.catalog.diff`).
 * `ok`: every flag matches.
 
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
-launched sessions, which `Keep warm` on a running session's row needs. It reads cache's
-API (`asking` and `clock_records`) and the launch log, and takes the first of these that
-holds:
+launched sessions, without which a session launched with keep-warm is not kept warm. It
+reads cache's API (`asking` and `clock_records`) and the launch log, and takes the first of
+these that holds:
 
 * `warn`: the installed cache has no `asking`, so it is too old to say what its timer
   asks. A restart cures nothing; cache is upgraded first.
@@ -101,14 +101,14 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
     if asking is None:
         return Row(MODULE, KEEP_WARM, "warn",
                    "the installed moxi-cache is older than 0.1.6 and does not say what its "
-                   "timer asks, so Keep warm is not offered; upgrade moxi-cache, then "
-                   "restart its watcher")
+                   "timer asks, so whether a session launched with keep-warm is kept warm "
+                   "is not known; upgrade moxi-cache, then restart its watcher")
     expected = asking(LAUNCHED)
     if expected is None:
         return Row(MODULE, KEEP_WARM, "off",
                    "a process's environment can't be read on this system, so cache's "
-                   "timer never asks about a launched session and Keep warm is not "
-                   "offered")
+                   "timer never asks about a launched session and no session launched "
+                   "with keep-warm is kept warm")
     if cachetimers.KEEP_WARM not in expected:
         return Row(MODULE, KEEP_WARM, "warn",
                    "cache does not take the launcher's keep-warm subscription, so no "
@@ -118,8 +118,8 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
     fresh = [record for record in cache.clock_records() if _fresh(record, now)]
     if any("asks" not in record for record in fresh):
         return Row(MODULE, KEEP_WARM, "warn",
-                   "cache's watcher was started before cache was upgraded, so Keep warm "
-                   "is not offered; restart the watcher", RESTART)
+                   "cache's watcher was started before cache was upgraded, so a session "
+                   "launched with keep-warm is not kept warm; restart the watcher", RESTART)
     try:
         launched = _launched(fresh)
     except (StoreError, sqlite3.Error, OSError) as exc:
@@ -133,8 +133,8 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
         sessions = "session" if count == 1 else "sessions"
         return Row(MODULE, KEEP_WARM, "warn",
                    f"cache's watcher does not ask about {count} launched {sessions} that "
-                   "a watcher started now would ask about, so Keep warm is not offered "
-                   "for them; restart the watcher", RESTART)
+                   "a watcher started now would ask about, so none of them is kept warm "
+                   "if it was launched with keep-warm; restart the watcher", RESTART)
     if launched:
         return Row(MODULE, KEEP_WARM, "ok",
                    "cache's timer asks about every launched session it times")

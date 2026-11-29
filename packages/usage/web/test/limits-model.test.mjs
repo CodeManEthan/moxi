@@ -46,6 +46,12 @@ test("an ordinary moment: Claude then Codex, each row in words, no warning", () 
   assert.equal(found.groups[1].rows[1].meter.title, "41% used, 57% of the window gone");
 });
 
+test("a group's read time follows the last report", () => {
+  const found = model([row({ seen_at: "2026-11-08T19:09:40Z" }),
+                       claudeWeek({ observed_at: "2026-11-08T19:08:05Z" })]);
+  assert.equal(found.groups[0].read, "read 19:09");
+});
+
 test("labels: the two plan windows by length, a scoped limit by name, any other as answered", () => {
   assert.equal(limitLabel(row()), "5-hour");
   assert.equal(limitLabel(claudeWeek()), "Weekly");

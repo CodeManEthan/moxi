@@ -11,6 +11,7 @@ import pytest
 
 from moxi_loadout import harness_row, install, ledger, planner
 from moxi_loadout.planner import Resolution, Scope
+from moxi_loadout.settings import PROJECT_DIRS
 
 
 @pytest.fixture
@@ -198,7 +199,83 @@ def test_install_user_leaves_project_placements_as_they_are(lo, tmp_path):
     out = install.install(Scope(projects=(str(root),)))
     assert out.code == 0
     assert (root / ".claude" / "skills" / "deploy").is_symlink()
-    assert (root / ".agents" / "skills" / "deploy").is_symlink()
+    assert (root / ".codex" / "skills" / "deploy").is_symlink()
+
+
+def test_codex_skills_leave_the_old_agents_dirs_at_the_next_install(lo, tmp_path):
+    """loadout's Codex skills placed in `~/.agents/skills` and a project's `.agents/skills`
+    (the folders the defaults named before) move to the new ones at the next install; a
+    skill there that loadout didn't place is left alone."""
+    from moxi import config
+
+    home = Path(os.environ["HOME"])
+    root = project(tmp_path)
+    kit.skill(lo / "skills", "deploy")
+    kit.manifest(lo, f'[user]\nskills = ["review"]\n[project."{root}"]\nskills = ["deploy"]\n')
+    config.set_value("moxi", "harnesses", [
+        {"name": "claude", "skills": "", "agents": ""},
+        {"name": "codex", "skills": "~/.agents/skills", "agents": ""}], by="test")
+    config.set_value("loadout", PROJECT_DIRS,
+                     {"codex": {"skills": ".agents/skills"}}, by="test")
+    assert install.install().code == 0
+    old_user, old_project = home / ".agents" / "skills", root / ".agents" / "skills"
+    assert (old_user / "review").is_symlink() and (old_project / "deploy").is_symlink()
+    theirs = kit.skill(old_user, "theirs")
+    config.unset("moxi", "harnesses", by="test")
+    config.unset("loadout", PROJECT_DIRS, by="test")
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert os.readlink(kit.codex_skills() / "review") == str(lo / "skills" / "review")
+    assert (root / ".codex" / "skills" / "deploy").is_symlink()
+    assert not os.path.lexists(old_user / "review")
+    assert not os.path.lexists(old_project / "deploy")
+    assert (theirs / "SKILL.md").is_file()
+    targets = {Path(t) for t in kit.core_ledger()["loadout"]["placed"]}
+    assert not any(".agents" in t.parts for t in targets)
+    assert set(states(install.status()).values()) == {"ok"}
+
+
+def test_codex_skills_moved_by_hand_before_the_install_are_taken_over(lo):
+    """The links were moved by hand from `~/.agents/skills` to Codex's own folder while
+    both ledgers still name the old one: the next install takes each over where it is,
+    drops the old entries and leaves the old folder empty."""
+    from moxi import config
+
+    home = Path(os.environ["HOME"])
+    kit.skill(lo / "skills", "deploy")
+    kit.manifest(lo, '[user]\nskills = ["review", "deploy"]\n')
+    config.set_value("moxi", "harnesses", [
+        {"name": "claude", "skills": "", "agents": ""},
+        {"name": "codex", "skills": "~/.agents/skills", "agents": ""}], by="test")
+    assert install.install().code == 0
+    old = home / ".agents" / "skills"
+    kit.codex_skills().mkdir(parents=True)
+    for name in ("review", "deploy"):
+        os.rename(old / name, kit.codex_skills() / name)
+    config.unset("moxi", "harnesses", by="test")
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert sorted(os.listdir(old)) == []
+    for name in ("review", "deploy"):
+        assert os.readlink(kit.codex_skills() / name) == str(lo / "skills" / name)
+        assert kit.owner_of(kit.codex_skills() / name) == "loadout"
+    targets = {Path(t) for t in kit.core_ledger()["loadout"]["placed"]}
+    assert not any(".agents" in t.parts for t in targets)
+    assert {Path(t) for t in ledger.read()["placed"]} == targets
+    assert set(states(install.status()).values()) == {"ok"}
+
+
+def test_a_codex_project_dir_set_by_hand_is_kept(lo, tmp_path):
+    from moxi import config
+
+    root = project(tmp_path)
+    kit.manifest(lo, f'[project."{root}"]\nskills = ["review"]\n')
+    config.set_value("loadout", PROJECT_DIRS,
+                     {"codex": {"skills": ".agents/skills"}}, by="test")
+    assert install.install().code == 0
+    assert (root / ".agents" / "skills" / "review").is_symlink()
+    assert not os.path.lexists(root / ".codex")
+    assert set(states(install.status()).values()) == {"ok"}
 
 
 def test_one_items_scope_applies_only_its_steps(lo):
@@ -260,7 +337,7 @@ def test_a_bad_source_is_carried_with_its_placement_kept(lo, tmp_path, break_it)
     assert out.code == 1
     assert states(out)[broken] == "bad-source"
     assert os.path.lexists(kit.claude() / "review")
-    assert os.path.lexists(root / ".agents" / "skills" / "deploy")
+    assert os.path.lexists(root / ".codex" / "skills" / "deploy")
 
 
 def test_a_held_item_is_kept_in_place_and_linked_relatively(lo, tmp_path):
@@ -271,7 +348,7 @@ def test_a_held_item_is_kept_in_place_and_linked_relatively(lo, tmp_path):
     out = install.install()
     assert out.code == 0, out.text()
     assert held.is_dir() and not held.is_symlink()
-    link = root / ".agents" / "skills" / "own"
+    link = root / ".codex" / "skills" / "own"
     assert os.readlink(link) == os.path.join("..", "..", ".claude", "skills", "own")
     assert (root / ".codex" / "agents" / "lead.toml").is_symlink()
     assert set(states(install.status()).values()) == {"ok"}

@@ -38,7 +38,7 @@ unit = "backups"
 # `[project_folders.codex] agents = "..."` changes only that one folder.
 [project_folders]
 type = "table"
-default = { claude = { skills = ".claude/skills", agents = ".claude/agents" }, codex = { skills = ".agents/skills", agents = ".codex/agents" }, opencode = { skills = ".opencode/skills", agents = ".opencode/agents" } }
+default = { claude = { skills = ".claude/skills", agents = ".claude/agents" }, codex = { skills = ".codex/skills", agents = ".codex/agents" }, opencode = { skills = ".opencode/skills", agents = ".opencode/agents" } }
 doc = "Each harness's skills and agents folders inside a project, relative to its root."
 read = "use"
 label = "Project folders"
