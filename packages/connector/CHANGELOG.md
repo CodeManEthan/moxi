@@ -2,6 +2,12 @@
 
 ## 0.1.1 (unreleased)
 
+- Every refused tool answer carries its code as `refusal` and its sentence as `message`
+  in the structured value. The connector widens each listed output schema so the
+  provider's success value or that refusal shape validates.
+- `moxi_connector.testing.check_answer` checks that a provider's success value validates,
+  its JSON copy renders to the answer text, prose-only successes carry no structured
+  value, and refusals carry the code and sentence.
 - Interface 2, `moxi_connector.provider`: interface 1 plus `Section`, `Reading`,
   `Provider.section` and `SECTION_KINDS`. A provider may declare one section of the
   connector's own tool `startup`: a kind and a fixed title, known when it loads, and a

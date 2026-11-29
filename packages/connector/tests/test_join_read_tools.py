@@ -23,6 +23,7 @@ import json
 import os
 from importlib import metadata
 
+import jsonschema
 import moxi.config
 import pytest
 from conftest import ORIGIN
@@ -180,12 +181,15 @@ def _calls(registry, asks):
             access = [("authorization", f"Bearer {tokens['access_token']}")]
             listed = (await request(d.front, "POST", "/mcp", rpc("tools/list", rid=2),
                                     headers=access)).json()["result"]["tools"]
+            schemas = {tool["name"]: tool.get("outputSchema") for tool in listed}
             got = {}
             for n, (name, args) in enumerate(asks, start=3):
                 answer = await request(d.front, "POST", "/mcp", call(name, args, rid=n),
                                        headers=access)
                 assert answer.status == 200, answer.body
                 got[name] = answer.json()["result"]
+                if schemas.get(name) is not None:
+                    jsonschema.validate(got[name]["structuredContent"], schemas[name])
             return listed, got, list(d.host.calllog.rows)
         finally:
             await d.close()
@@ -300,7 +304,8 @@ def test_a_withheld_read_tool_is_absent_and_answers_as_no_tool(world):
                                                         if n != "search_notes")
     withheld = got["search_notes"]
     assert withheld["isError"]
-    assert withheld["structuredContent"] == {"refusal": "unknown-tool"}
+    assert withheld["structuredContent"] == {
+        "refusal": "unknown-tool", "message": "There is no tool named search_notes."}
     assert withheld["content"][0]["text"] == "There is no tool named search_notes."
     assert not got["read_note"]["isError"]
     [row] = [r for r in rows if r.get("rpc") == "tools/call"
@@ -388,4 +393,3 @@ def test_a_nested_subagent_s_hit_opens_through_read_session(world):
     assert not read["isError"], read
     assert read["structuredContent"]["agent"] == grandchild.id
     assert "The lighthouse beacon is lit." in _shown(read)
-

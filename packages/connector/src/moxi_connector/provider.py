@@ -28,8 +28,13 @@ A provider gives:
 
 - `tools`: each a `Tool` with a name, a description, an input schema, an optional output
   schema, MCP annotations passed to the app unchanged, and `call(args, ctx)`, an async
-  function that returns a `Result`. A refusal is a `Result` with `is_error` and a
-  `refusal` code, never an exception;
+  function that returns a `Result`. A tool with an output schema carries everything a
+  model needs in its structured value and renders its text from that value alone. The
+  provider keeps those render functions in a `RENDERS` mapping from tool name to
+  function. A refusal is a `Result` with `is_error`; its structured value carries its
+  code as `refusal` and its sentence as `message`, never an exception. The connector
+  widens the schema it lists to admit that refusal shape, while the provider declares
+  only the success shape. `moxi_connector.testing.check_answer` checks this contract;
 - `start(env)` and `stop()`, async, each run once by the connector's process. A provider
   whose start raises serves no tools and shows a `fail` status row; the others serve;
 - `status()`: rows of `(name, level, text)`, `level` one of `ok`, `warn` and `fail`, shown
@@ -57,8 +62,9 @@ text, already redacted: the provider puts each line through `moxi_secrets.chat_r
 before it returns. A provider whose redaction can't run returns `state="off"`,
 `why="secrets can't be checked"` and no lines. A line that comes back unscanned is
 dropped and counted in `unscanned`. The connector's scrub runs after, as for every
-answer. A line is one line of at most 200 characters, and a reading at most 6 lines: the
-connector cuts a longer line to 200 characters and drops lines past the sixth.
+answer. The connector shows neither `counts` nor `why`. A line is one line of at most
+200 characters, and a reading at most 6 lines: the connector cuts a longer line to 200
+characters and drops lines past the sixth.
 
 `SECTION_KINDS` is the order `startup` shows kinds in: `last-handoff` first, since it is
 where a new session picks up the conversation the user left, and it is never dropped for
@@ -173,7 +179,8 @@ HOST_FIELDS = frozenset({
 @dataclass(frozen=True)
 class Result:
     """What a tool answers: one text part, written to be read aloud, a structured value
-    under the tool's output schema, and, for a refusal, `is_error` with a `refusal` code.
+    under the tool's output schema, and, for a refusal, `is_error` with its code as
+    `refusal` and its sentence as `message` in that value.
     """
 
     text: str
@@ -183,9 +190,9 @@ class Result:
 
     @classmethod
     def refused(cls, refusal: str, text: str, **fields: Any) -> Result:
-        """A refusal: the reason as text, its code word as `refusal` in the structured
-        value too."""
-        return cls(text, {"refusal": refusal, **fields}, is_error=True, refusal=refusal)
+        """A refusal with its code and sentence in the structured value."""
+        return cls(text, {"refusal": refusal, **fields, "message": text}, is_error=True,
+                   refusal=refusal)
 
 
 @dataclass(frozen=True)
