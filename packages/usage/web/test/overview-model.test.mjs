@@ -85,6 +85,19 @@ test("the curve runs from the window's start to its reset, with a gap named and 
   assert.ok(draw.unused !== null, "the chosen pace leaves room to 100%");
   const [, day, win] = draw.fan;
   assert.ok(Math.abs(day.end.y - win.end.y) >= 11, "ends beside the reset are kept apart");
+  // Two paces that end at the same percent name it once, by the chosen one.
+  const same = readings({ paces: [pace("recent", { per_hour: 0.5, at_reset: 72.2 }),
+                                  pace("window", { since: "2026-11-13T23:00:00Z", at_reset: 71.8 })] });
+  assert.deepEqual(curveDraw(same, "window", 780, TODAY, UTC).fan.map((line) => [line.basis, line.end?.text ?? null]),
+                   [["recent", null], ["window", "72%"]]);
+  assert.deepEqual(curveDraw(same, "day", 780, TODAY, UTC).fan.map((line) => [line.basis, line.end?.text ?? null]),
+                   [["recent", "72%"], ["window", null]], "with neither chosen the first names it");
+  // Two that fill at the same minute name it once too.
+  const full = readings({ paces: [pace("recent", { per_hour: 5, at_reset: 100, full_at: "2026-11-20T13:36:00Z" }),
+                                  pace("day", { since: "2026-11-19T06:00:00Z", per_hour: 5, at_reset: 100,
+                                                full_at: "2026-11-20T13:36:00Z" })] });
+  assert.deepEqual(curveDraw(full, "day", 780, TODAY, UTC).fan.map((line) => line.end?.text ?? null),
+                   [null, "full 13:36"]);
   const old = curveDraw(readings({ now: at("2026-11-20T09:00:00Z") }), "day", 780, TODAY, UTC);
   assert.equal(old.newest.text, "62% used 06:00", "an old reading says when it was read");
   assert.equal(curveDraw(readings({ opened: null, window_minutes: 0 }), "day", 780, TODAY, UTC), null);

@@ -138,8 +138,9 @@ export interface FanLine {
   to: Point;
   /** The basis drawn: its line in the text colour and heavier. */
   chosen: boolean;
-  /** Where it ends in words, beside its end: `74%`, or `full 6:20 PM` over the 100% line. */
-  end: { x: number; y: number; text: string; anchor: "start" | "middle" };
+  /** Where it ends in words, beside its end: `74%`, or `full 6:20 PM` over the 100% line.
+   * Null where another pace ends at the same words, which names that end once. */
+  end: { x: number; y: number; text: string; anchor: "start" | "middle" } | null;
   /** A dot where it reaches 100% before the reset. */
   fills: boolean;
 }
@@ -268,10 +269,20 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
       unused = [point(start.t, 100), point(resets, 100), to, point(start.t, start.p)];
     }
   }
+  // Paces that end at the same words are named once there, by the chosen one if it is
+  // one of them, else by the first.
+  const worded = new Set<string>();
+  for (const line of [...fan].sort((a, b) => Number(b.chosen) - Number(a.chosen))) {
+    if (line.end === null) continue;
+    if (worded.has(line.end.text)) line.end = null;
+    else worded.add(line.end.text);
+  }
   // Ends beside the reset that would touch are moved apart, the lower one down.
-  const beside = fan.filter((line) => !line.fills).sort((a, b) => a.end.y - b.end.y);
+  const beside = fan.flatMap((line) => (line.fills || line.end === null ? [] : [{ line, end: line.end }]))
+    .sort((a, b) => a.end.y - b.end.y);
   for (let i = 1; i < beside.length; i += 1) {
-    if (beside[i].end.y - beside[i - 1].end.y < 11) beside[i].end = { ...beside[i].end, y: beside[i - 1].end.y + 11 };
+    const above = beside[i - 1].end.y;
+    if (beside[i].end.y - above < 11) beside[i].end = beside[i].line.end = { ...beside[i].end, y: above + 11 };
   }
   return {
     width: w, height: size.height,

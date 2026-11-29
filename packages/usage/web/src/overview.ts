@@ -198,8 +198,8 @@ export function curveView(draw: CurveDraw) {
         x2=${line.to.x} y2=${line.to.y}></line>
       ${line.fills ? svg`<circle class=${line.chosen ? "full chosen" : "full"} cx=${line.to.x} cy=${line.to.y}
         r=${line.chosen ? 4 : 3}></circle>` : nothing}
-      <text class=${line.chosen ? "end chosen" : "end"} x=${line.end.x} y=${line.end.y}
-        text-anchor=${line.end.anchor}>${line.end.text}</text></g>`)}
+      ${line.end === null ? nothing : svg`<text class=${line.chosen ? "end chosen" : "end"} x=${line.end.x}
+        y=${line.end.y} text-anchor=${line.end.anchor}>${line.end.text}</text>`}</g>`)}
     <circle class="dot" cx=${draw.newest.x} cy=${draw.newest.y} r="4"></circle>
     <text class="now" data-part="newest" x=${draw.newest.x - 8} y=${draw.newest.y - 10} text-anchor="end">${draw.newest.text}</text>
   `}</svg>`;
