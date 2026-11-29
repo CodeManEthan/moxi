@@ -2244,6 +2244,75 @@ def test_a_model_price_is_saved_and_read_back_from_model_facts():
     assert path.exists() and not any(root.exists() for root in outside)
 
 
+# The user's own config, laid out and commented by hand. The comment above `[prices]`
+# belongs to that table, so a new row goes in after the last row's sub-table and before it.
+HAND_ROWS = """\
+# my usage config
+[index]
+workers = 2  # two is enough
+
+# my own prices, kept by hand
+[[model]]
+id = "mine-1"   # the first
+input = 1.0
+output = 2.0
+# no cache prices yet
+
+[[model]]
+# a prefix row
+id = "mine-pre-2"
+match = "prefix"
+input = 3
+output = 4.0  # trailing note
+from = 2026-01-01
+note = "a dated price"
+
+[model.tiers.long]
+above_tokens = 200000
+input = 6.0
+output = 8.0
+
+"""
+HAND_TAIL = """\
+# the price file
+[prices]
+max_age_days = 60   # warn sooner
+"""
+NEW_ROW = """\
+[[model]]
+id = "new-model-1"
+input = 1.25
+output = 6.5
+cache_read = 0.125
+cache_write_5m = 1.5625
+cache_write_1h = 2.5
+"""
+
+
+def test_a_model_price_joins_the_users_own_rows_as_one_more_table():
+    path = write_config(HAND_ROWS + HAND_TAIL)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    assert path.read_text(encoding="utf-8") == HAND_ROWS + NEW_ROW + "\n" + HAND_TAIL
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+    assert facts.provenance.layer == "override"
+    assert usage_api.model_facts("mine-1").output == 2.0
+    assert usage_api.model_facts("mine-pre-2-turbo").input == 3.0
+
+
+def test_a_first_model_price_is_written_as_a_table():
+    path = write_config("# my usage config\n[index]\nworkers = 2  # two is enough\n")
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    assert path.read_text(encoding="utf-8") == (
+        "# my usage config\n[index]\nworkers = 2  # two is enough\n\n" + NEW_ROW)
+    assert usage_api.model_facts("new-model-1").output == 6.5
+
+
 def test_a_model_that_already_has_a_user_row_is_refused_without_a_write():
     path = write_config("""
         [[model]]
