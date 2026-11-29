@@ -3,8 +3,9 @@ real page server: its order (the limits, the warning, the cost figure, what need
 what the rest of the window buys, then the history) with no tokens headline; the leading
 window's head and each other window's line, a fill time on each exactly when its row has
 one; the cost figure; the unpriced model under `Needs a look`; the working of what the
-rest buys; the daily chart's switches; the calendar of the last windows, drawn as the
-Windows tab draws it; and the window's dearest sessions, each opening its own tab.
+rest buys; the daily chart's switches; Token kinds' line, its count at the line's end
+however long its figures; the calendar of the last windows, drawn as the Windows tab
+draws it; and the window's dearest sessions, each opening its own tab.
 
 The shell is `tab_shells`' (see there for what it holds). No test changes what it holds,
 so the tests hold under pytest-xdist in any order.
@@ -228,6 +229,32 @@ def test_the_daily_chart_switches_between_cost_and_tokens_and_its_splits(page):
     # The page's choices are held for the document's life: Cost again leaves the split.
     chart.get_by_role("radiogroup", name="Chart shows").get_by_role("radio", name="Cost").click()
     expect(split.get_by_role("radio", name="By model")).to_have_attribute("aria-checked", "true")
+
+
+def test_a_long_token_kinds_line_keeps_its_count_at_the_lines_end(shell, ui_contexts):
+    """Token kinds' one line under the chart, with figures in the billions and each `at
+    least`, its longest words: the count that opens it ends where the line ends, and the
+    words end before it."""
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+
+    def long_figures(route):
+        answer = route.fetch()
+        body = answer.json()
+        body["total"]["unknown_rows"] = 3
+        for item in body["total"]["split"]:
+            item["cost"] *= 1e7
+        route.fulfill(response=answer, json=body)
+
+    page.route(re.compile(r"/m/usage/api/terms\?(?!.*by=agent)"), long_figures)
+    kinds = view_of(overview(page)).locator("[data-group=kinds]")
+    expect(kinds.locator("[data-part=closed]")).to_contain_text("at least $")
+    count = kinds.locator("[data-part=count]")
+    expect(count).to_have_text(re.compile(r" tokens$"))
+    line = kinds.locator(".one").bounding_box()
+    link = count.bounding_box()
+    words = kinds.locator("[data-part=closed]").bounding_box()
+    assert abs((link["x"] + link["width"]) - (line["x"] + line["width"])) <= 0.5, (link, line)
+    assert words["x"] + words["width"] <= link["x"], (words, link)
 
 
 def test_the_dearest_session_over_the_chart_opens_its_tab(page):

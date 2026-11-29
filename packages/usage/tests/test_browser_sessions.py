@@ -1,10 +1,11 @@
 """The Sessions tab of usage's page in a browser, through a real shell that starts usage's
 real page server: the chips (`This window`, `Running now`, `Last 30 days`) with their
-counts and the sentence under them; the range menu; the harness switch, the project and
+counts and the sentence under them; the range menu, which stays open with its focus while
+the project list arrives or the day turns over; the harness switch, the project and
 model selects and `Find a session`, each narrowing the list and named in the sentence; the
 table, dearest first, sorted by a column, a row opening its session's tab and two checked
 rows opening Compare; `Load more` past the first hundred rows; and the line that says the
-range's total is not whole.
+sessions' total is not whole.
 
 The shell holds `tab_shells`' sessions and readings, and a hundred cheap sessions more in a
 folder of no project, all between five and twenty-five days old, so the last 30 days hold
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -161,6 +163,79 @@ def test_a_range_from_the_menu_sets_the_list_and_lets_go_of_the_chip(page):
     range_button.click()
     tab.get_by_role("menu", name="Range").get_by_role("menuitemradio", name=re.compile(r"^.?Today")).click()
     expect(tab.locator("[data-part=sentence]")).to_have_text("3 sessions today, dearest first.")
+
+
+def test_an_open_range_menu_keeps_its_element_and_focus_when_the_project_list_arrives(page):
+    """The project select's list is read after the menu opens: drawing it leaves the open
+    menu the same element, open, with the focus where it was."""
+    held = []
+    let_through = []
+    page.route(re.compile(r"/m/usage/api/projects\?"),
+               lambda route: route.continue_() if let_through else held.append(route))
+    panel = open_tab(page, "sessions")
+    tab = view_of(panel).locator("[data-part=sessions-tab]")
+    range_button = tab.locator("[data-filter=range] button.pick")
+    range_button.click()
+    menu = tab.get_by_role("menu", name="Range")
+    first = menu.get_by_role("menuitemradio").first
+    first.focus()
+    expect(first).to_be_focused()
+    menu.evaluate("el => { el.dataset.kept = 'yes'; }")
+    assert held, "the project list's read was not held"
+    expect(tab.locator("select[data-filter=place] option", has_text="proj-a")).to_have_count(0)
+    let_through.append(True)
+    for route in held:
+        route.continue_()
+    expect(tab.locator("select[data-filter=place] option")).to_contain_text(["Every project", "proj-a", "proj-b"])
+    expect(menu).to_have_attribute("data-kept", "yes")
+    expect(range_button).to_have_attribute("aria-expanded", "true")
+    expect(first).to_be_focused()
+
+
+def test_an_open_range_menu_keeps_its_element_and_focus_when_the_day_turns_over(page):
+    """A pass whose status gives the next day reads the lists again for it: the open menu
+    stays in the page, the same element, with the focus inside it, through every change."""
+    turning = []
+    tomorrow = []
+
+    def status(route):
+        answer = route.fetch()
+        body = answer.json()
+        if turning and isinstance(body.get("today"), str):
+            body["today"] = (date.fromisoformat(body["today"]) + timedelta(days=1)).isoformat()
+            tomorrow.append(body["today"])
+        route.fulfill(response=answer, json=body)
+
+    page.route(re.compile(r"/m/usage/api/status(\?|$)"), status)
+    panel, tab = sessions(page)
+    expect(tab.locator("select[data-filter=place] option", has_text="proj-a")).to_have_count(1)
+    range_button = tab.locator("[data-filter=range] button.pick")
+    range_button.click()
+    menu = tab.get_by_role("menu", name="Range")
+    first = menu.get_by_role("menuitemradio").first
+    first.focus()
+    expect(first).to_be_focused()
+    panel.evaluate("""el => {
+        const root = el.shadowRoot;
+        const menu = root.querySelector("[role=menu]");
+        window.lost = [];
+        new MutationObserver(() => {
+            if (!menu.isConnected) window.lost.push("the menu was taken out");
+            else if (!menu.contains(root.activeElement)) window.lost.push("the focus left the menu");
+        }).observe(root, { subtree: true, childList: true, attributes: true });
+    }""")
+    turning.append(True)
+
+    def new_day(answer) -> bool:
+        return "/m/usage/api/projects?" in answer.url and bool(tomorrow) and tomorrow[-1] in answer.url
+
+    with page.expect_response(new_day):
+        panel.locator("[data-part=status]").get_by_role("button", name="Read new sessions").evaluate(
+            "button => button.click()")
+    panel.evaluate("el => el.updateComplete")
+    expect(range_button).to_have_attribute("aria-expanded", "true")
+    assert page.evaluate("() => window.lost") == []
+    expect(first).to_be_focused()
 
 
 # --- the filters and find ----------------------------------------------------------------------
