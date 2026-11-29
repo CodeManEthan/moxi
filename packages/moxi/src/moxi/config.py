@@ -1625,9 +1625,10 @@ def _edit_list(doc, parts, target, op, item, path, module, key) -> None:
 #
 # A list whose items are all tables is written as an array of tables, one `[[key]]`
 # table per row, when the file holds no value for the key yet or holds it empty,
-# `key = []` (what removing the last row leaves); a key the file already
-# holds as `[[key]]` tables is changed row by row (`_merge_rows`); a key the user wrote
-# inline, `key = [ {...} ]`, stays inline. In the file, a row's own text is its `[[key]]`
+# `key = []` (what removing the last row leaves); a key the file already holds as
+# `[[key]]` tables is changed row by row (`_merge_rows`), a row changed in its place
+# keeping its table and comments; a key the user wrote inline, `key = [ {...} ]`,
+# stays inline. In the file, a row's own text is its `[[key]]`
 # line, the comment lines directly above it (for a row after the first), its keys and the
 # comments after them, up to the text that leads the next header: the last run of comment
 # lines before that header and the blank lines just above it. That leading text, the
@@ -1761,35 +1762,54 @@ def _merge_rows(doc, node, aot, value) -> None:
 
     Each row of `value` takes the first table not yet taken whose value equals it (by
     value and type, all the way down), so equal rows are matched in their order and an
-    equal table keeps its node: its comments, key order and layout. A row with no equal
-    table is written as a new table. The tables are then put in `value`'s order, so a
-    reordered list moves each table, its own comments with it. A table no row takes is
-    removed with its own comments. The text that leads the next header (or the blank
-    lines that end the file) moves to whichever row is last; with no rows left the array
-    is written `key = []`, and that text stays where the array was.
+    equal table keeps its node: its comments, key order and layout. A row changed in
+    place keeps its table too: where a row with no equal table stands alone between two
+    matched rows (or a matched row and the end of the list), and exactly one table no
+    row took stands between those rows' tables, that table is the row's, and its keys
+    are changed in place (`_set_keys`), so its comments and the comment lines above its
+    header stay. Any other row with no equal table is written as a new table. The
+    tables are then put in `value`'s order, so a reordered list moves each table, its
+    own comments with it. A table no row takes is removed with its own comments. The
+    text that leads the next header (or the blank lines that end the file) moves to
+    whichever row is last; with no rows left the array is written `key = []`, and that
+    text stays where the array was.
     """
     old = list(aot.body)
     plain = [table.unwrap() for table in old]
     taken = [False] * len(old)
-    rows = []
+    match = []
     for v in value:
-        for i, p in enumerate(plain):
-            if not taken[i] and _same(p, v):
-                taken[i] = True
-                rows.append(old[i])
-                break
-        else:
-            rows.append(_row(v))
-    if len(rows) == len(old) and all(a is b for a, b in zip(rows, old)):
+        i = next((i for i, p in enumerate(plain) if not taken[i] and _same(p, v)), None)
+        if i is not None:
+            taken[i] = True
+        match.append(i)
+    equal = list(match)
+    for j, v in enumerate(value):
+        alone = (equal[j] is None and (j == 0 or equal[j - 1] is not None)
+                 and (j + 1 == len(value) or equal[j + 1] is not None))
+        if not alone:
+            continue
+        low = equal[j - 1] if j else -1
+        high = equal[j + 1] if j + 1 < len(value) else len(old)
+        free = [i for i in range(low + 1, high) if not taken[i]]
+        if len(free) == 1:
+            taken[free[0]] = True
+            match[j] = free[0]
+    rows = [old[i] if i is not None else _row(v) for i, v in zip(match, value)]
+    if match == equal and len(rows) == len(old) and all(a is b for a, b in zip(rows, old)):
         return
     # Each row after the first carries the comments above its header in its own indent,
     # so it moves and goes with them; the text after the last row's own is set aside.
+    # Both are taken before a row's keys change, which may remove the table they end.
     for before, table in zip(old, old[1:]):
         lead = "".join(item.as_string()
                        for item in _take_tail(_tail_body(before), lead_only=True))
         table.trivia.indent = lead + table.trivia.indent
     after = _take_tail(_tail_body(old[-1]), lead_only=True,
                        last=_ends_text(doc.body, aot))
+    for i, j, v in zip(match, equal, value):
+        if i is not None and j is None:
+            _set_keys(old[i], plain[i], v)
     del aot[:]
     for position, table in enumerate(rows):
         aot.append(table)
@@ -1799,6 +1819,35 @@ def _merge_rows(doc, node, aot, value) -> None:
         _tail_body(rows[-1]).extend((None, item) for item in after)
         return
     _put_after(node, aot, after)
+
+
+def _set_keys(table, held, value) -> None:
+    """Make `table`, whose value is `held`, hold the row `value` in place: a key no longer
+    in the row goes, a changed value is set where it stands (a table in the row is
+    changed the same way, key by key), a new key is written after the table's last key.
+    The comments in the table stay, but for those on a line that goes."""
+    from ._vendor.tomlkit.items import AoT, Table
+
+    for k in [k for k in held if k not in value]:
+        del table[k]
+    for k, v in value.items():
+        if k in held:
+            if _same(held[k], v):
+                continue
+            if isinstance(table[k], Table) and isinstance(v, dict):
+                _set_keys(table[k], held[k], v)
+                continue
+            if not isinstance(table[k], (Table, AoT)):
+                table[k] = _item(v, inline=True)
+                continue
+            del table[k]
+        body = table.value.body
+        at = max((i + 1 for i, (key, item) in enumerate(body)
+                  if key is not None and not isinstance(item, (Table, AoT))), default=0)
+        if at < len(body):
+            table.value._insert_at(at, k, _item(v, inline=True))
+        else:
+            table.append(k, _item(v, inline=True))
 
 
 def _put_after(node, aot, items) -> None:

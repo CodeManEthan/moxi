@@ -307,13 +307,87 @@ def test_the_first_row_goes_and_the_text_above_the_array_stays(demo):
     assert read("model") == [B, C]
 
 
-def test_a_changed_row_is_written_anew_and_the_rest_keep_their_text(demo):
+def test_a_changed_row_keeps_its_table_and_comments(demo):
     made(demo)
     b2 = {"id": "b", "price": 20}
     config.set_many("demo", [("model", [A, b2, C])], by="cli")
-    new_b = '[[model]]\nid = "b"\nprice = 20\n'
-    assert demo.read_text() == rows_file(ROW_A, new_b, ROW_C)
+    assert demo.read_text() == rows_file(ROW_A, ROW_B.replace("price = 2", "price = 20"),
+                                         ROW_C)
     assert read("model") == [A, b2, C]
+
+
+def test_a_changed_row_gains_and_loses_keys_in_place(demo):
+    made(demo, NOTED)
+    b2 = {"id": "b", "price": 2, "unit": "M"}
+    config.set_many("demo", [("model", [A, b2])], by="cli")
+    assert demo.read_text() == NOTED.replace("# per unit\n", '# per unit\nunit = "M"\n')
+    a2 = {"id": "a"}
+    config.set_many("demo", [("model", [a2, b2])], by="cli")
+    assert demo.read_text() == NOTED.replace("# per unit\n", '# per unit\nunit = "M"\n').replace(
+        "price = 1\n", "")
+    assert read("model") == [a2, b2]
+
+
+@pytest.mark.parametrize("value", [[A, {"id": "b", "price": 20}, {"id": "c", "price": 30}],
+                                   [A, {"id": "b", "price": 20}, D, C]])
+def test_a_row_not_alone_in_its_place_is_written_anew(demo, value):
+    """Two changed rows side by side, or a changed row beside a new one, can't be told
+    apart from a row removed and another added: they are written as new tables."""
+    made(demo)
+    config.set_many("demo", [("model", value)], by="cli")
+    text = demo.read_text()
+    assert "# inside b" not in text and "# above b" not in text
+    assert text.startswith(HEAD + ROW_A) and text.endswith(TAIL)
+    assert read("model") == value
+
+
+def test_a_changed_row_with_a_table_of_its_own_is_changed_key_by_key(demo):
+    made(demo, textwrap.dedent("""\
+        [[model]]
+        id = "a"
+
+        [model.limits]
+        tokens = 5  # per day
+        burst = 1
+    """))
+    a2 = {"id": "a", "limits": {"tokens": 6, "burst": 1}}
+    config.set_many("demo", [("model", [a2])], by="cli")
+    assert demo.read_text() == textwrap.dedent("""\
+        [[model]]
+        id = "a"
+
+        [model.limits]
+        tokens = 6  # per day
+        burst = 1
+    """)
+    assert read("model") == [a2]
+
+
+def test_a_changed_list_in_a_row_leaves_the_next_rows_comments(demo):
+    made(demo, textwrap.dedent("""\
+        [[model]]
+        id = "a"
+        [[model.tiers]]
+        p = 1
+
+        # above b
+        [[model]]
+        id = "b"
+    """))
+    a2 = {"id": "a", "tiers": [{"p": 2}]}
+    config.set_many("demo", [("model", [a2, {"id": "b"}])], by="cli")
+    assert demo.read_text() == textwrap.dedent("""\
+        [[model]]
+        id = "a"
+        tiers = [
+            {p = 2},
+        ]
+
+        # above b
+        [[model]]
+        id = "b"
+    """)
+    assert read("model") == [a2, {"id": "b"}]
 
 
 def test_a_reordered_list_moves_each_table_with_its_comments(demo):
@@ -329,10 +403,10 @@ def test_equal_rows_are_matched_in_order(demo):
     assert demo.read_text() == '[[model]]\nid = "a"  # first\n'
 
 
-def test_a_row_equal_but_for_a_type_is_a_new_row(demo):
+def test_a_value_of_another_type_is_set_in_place(demo):
     made(demo, '[[model]]\nid = "a"\nprice = 1  # an int\n')
     config.set_many("demo", [("model", [{"id": "a", "price": 1.0}])], by="cli")
-    assert demo.read_text() == '[[model]]\nid = "a"\nprice = 1.0\n'
+    assert demo.read_text() == '[[model]]\nid = "a"\nprice = 1.0  # an int\n'
 
 
 def test_the_last_row_removed_leaves_an_empty_list_and_the_text_around(demo):
