@@ -205,6 +205,9 @@
   reindex kept without reading gets its rows' writers. A rebuild with a folder that
   didn't answer lists and reads that harness once more before it decides. The doctor's
   `index` row and the connector's `search` row count the sessions waiting.
+- After the upgrade that adds the `waiting` table, an older moxi-memory on the same
+  machine refuses the state store as newer than it knows. Installing the newer memory
+  again is the way back.
 - The rows with no writer are told apart in the doctor's `index` row and the `search`
   row: those a `moxi memory reindex` writes again, which alone get that advice, and those
   of compressed Codex rollouts, which sessions can't read, so no reindex gives them a
