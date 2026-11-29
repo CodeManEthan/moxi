@@ -12,7 +12,8 @@ import pytest
 from moxi.store import transaction
 
 from conftest import CHECKS_MODE_BITS
-from moxi_comms import bindings, directory, module, paths, provision, store
+from moxi_comms import bindings, directory, module, paths, provision, ring, store
+from moxi_comms import chat_address as address_mod
 from moxi_comms.local_record import LocalRecord
 from moxi_comms.store import schema
 
@@ -42,6 +43,7 @@ COLUMNS = {
                    "created_at", "revoked_at", "revoked_why"],
     "scoped": ["word", "module", "declared_by", "description", "token_hash", "state",
                "declared_at", "freed_at", "note"],
+    "spans": ["id", "session_id", "qualified", "binding_id", "from_at", "until_at"],
 }
 
 
@@ -76,7 +78,7 @@ def test_a_new_store_has_every_table_at_the_current_version():
         assert tables == set(COLUMNS) == set(schema.TABLES)
         for table, columns in COLUMNS.items():
             assert [r[1] for r in conn.execute(f"PRAGMA table_info({table})")] == columns
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(schema.STEPS) == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(schema.STEPS) == 6
         assert conn.execute("SELECT value FROM meta WHERE key = 'next_id'"
                             ).fetchone()[0] == str(2 ** 62)
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
@@ -106,7 +108,7 @@ def test_a_version_one_store_renames_the_operators_kind_at_its_next_open():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
         assert conn.execute("SELECT id, author_kind FROM messages ORDER BY id").fetchall() \
             == [(1, "operator"), (2, "identity"), (3, "webhook")]
     finally:
@@ -130,7 +132,7 @@ def test_a_version_two_store_gains_the_tool_tokens_table_at_its_next_open():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
         assert [r[1] for r in conn.execute("PRAGMA table_info(mcp_tokens)")] \
             == COLUMNS["mcp_tokens"]
         assert conn.execute("SELECT COUNT(*) FROM mcp_tokens").fetchone()[0] == 0
@@ -160,7 +162,7 @@ def test_a_version_three_store_says_who_holds_each_reserved_name_at_its_next_ope
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
         assert conn.execute("SELECT name, module, state, holder FROM reserved "
                             "ORDER BY name").fetchall() == [
             ("console", "launcher", "active", "module"),
@@ -272,9 +274,18 @@ def test_comms_declares_its_stores():
     assert module.STORES["comms"] == {
         "root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
         "retention": "keep", "rebuildable": False}
-    assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode"}
-    for name in ("cards", "tokens", "codex", "opencode"):
+    assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",
+                                  "chat-address", "chat-address-lock", "ring"}
+    for name in ("cards", "tokens", "codex", "opencode", "ring"):
         assert module.STORES[name]["kind"] == "dir" and module.STORES[name]["lazy"]
+    address = module.STORES["chat-address"]
+    assert (address["path"], address["kind"], address["private"], address["lazy"]) == (
+        "chat-address.json", "file", True, True)
+    lock = module.STORES["chat-address-lock"]
+    assert (lock["path"], lock["kind"], lock["private"], lock["lazy"]) == (
+        "chat-address.json.lock", "file", True, True)
+    assert module.STORES["ring"]["path"] == ring.RING_DIR
+    assert lock["path"] == address_mod.address_path().name + ".lock"
 
 
 # --------------------------------------------------------------------------- the gate

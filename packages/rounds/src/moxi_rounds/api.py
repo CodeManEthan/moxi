@@ -9,7 +9,7 @@ first and `load()` only on yes:
         ...  # the feature is off
     listing = found.api.rounds()
 
-Five calls. The first four each give the data its command prints with `--json`,
+Six calls. The first four each give the data its command prints with `--json`,
 computed by the same functions:
 
 - `rounds(project=None, status="open")`: the rounds of every project, or of one, as
@@ -20,10 +20,12 @@ computed by the same functions:
 - `questions(name, view=None)`: the questions of one round or one project written
   out, as `moxi rounds list ROUND|PROJECT --questions --json` gives them.
 
-and the fifth has no command of its own:
+and the last two have no command of their own:
 
 - `builds(repo=None)`: the open builds of every project, or of one repo, each with its
   state read from git now.
+- `operator_items()`: what waits on the operator's answer, short, with no git read: the
+  open questions and the unruled major decisions as items, the rest as counts.
 
 A read never writes: no log, no generated file, and not the index either. Where the
 index is behind a log, or there is none, the read works the answer out from the log
@@ -38,7 +40,7 @@ command exits with.
 
 from __future__ import annotations
 
-from . import export, listing, open_builds, showing
+from . import export, listing, open_builds, report_block, showing
 from .errors import BadArgument
 
 #: The two listings of rounds, as `status` names them: the rounds that are open, and
@@ -164,4 +166,39 @@ def builds(repo: str | None = None) -> dict:
     return open_builds.read(repo).data()
 
 
-__all__ = ["rounds", "round_data", "waiting", "questions", "builds"]
+def operator_items() -> dict:
+    """What waits on the operator's answer across every project, read with git off: no
+    git, no other process, and no build listed. `{"open", "decisions", "waits",
+    "not_shown", "unreadable"}`.
+
+    `open` holds every open question and `decisions` every major decision of an open
+    round not yet ruled, as `waiting()` lists them, each as `{"project", "round", "id",
+    "text", "at"}`: `round` is the round, `<project>/<slug>`, or None for a question on
+    the project's own list. `waits` is how many open waiting items open rounds hold,
+    `not_shown` how many rulings are not yet shown to the operator, and `unreadable` how
+    many logs can't be read, whose items are therefore not here. Parked questions and
+    builds are left out.
+
+    The `questions` section of the connector's `startup` tool is built from this alone;
+    the shape of that section is written in the connector's provider interface, in its
+    module `moxi_connector.provider`."""
+    found = listing.waiting(refresh=False, read_git=False).data()
+    return {
+        "open": [_item(entry) for entry in found["open"]],
+        "decisions": [_item(entry) for entry in found["decisions"]
+                      if entry.get("weight") == report_block.MAJOR],
+        "waits": len(found["waits"]),
+        "not_shown": sum(len(back.get("rows") or ()) for back in found["not_shown"]),
+        "unreadable": len(found["unreadable"]),
+    }
+
+
+def _item(entry: dict) -> dict:
+    """A question or decision of `waiting()` as `operator_items()` gives it."""
+    holder = entry["holder"]
+    project, _, slug = holder.partition("/")
+    return {"project": project, "round": holder if slug else None, "id": entry["id"],
+            "text": entry.get("text"), "at": entry.get("at")}
+
+
+__all__ = ["rounds", "round_data", "waiting", "questions", "builds", "operator_items"]

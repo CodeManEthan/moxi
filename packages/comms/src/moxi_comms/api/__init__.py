@@ -1,6 +1,7 @@
-"""comms' interfaces 2 and 3: the module other code reaches (`moxi_comms.api`).
-Interface 3 is interface 2 plus scoped senders (below), so a module for which comms is
-optional loads comms with `interface=3` to tell an older comms without them.
+"""comms' interfaces 2, 3 and 4: the module other code reaches (`moxi_comms.api`).
+Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
+plus the teller (all below), so a module for which comms is optional loads comms with
+`interface=3` or `interface=4` to tell an older comms without them.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -64,6 +65,66 @@ roster lists it.
   frame line to closing line) per message, in order. It reads the text alone, never the
   store or the daemon, and a body's text names no message.
 
+**Ringing the chat.** The connector's `startup` tool records the session id a chat in
+the Claude apps gives it as the connector identity's chat address, and comms rings that
+chat with a verified agent's mail (one `claude -p --cloud` run that starts a turn there).
+
+* `ring_chat(*, by, what, identity=None)` rings that chat with one line of the calling
+  module's own fixed words: `[comms] notice from Moxi's <by> module, not typed by the
+  user: <what>`. `by` is the module's name; `what` is at most 120 characters on one line,
+  with no data in it, and anything longer or holding a line break raises `ValueError`.
+  It shares the address, `[connector] ring_chat`, the gap of one ring a minute and the
+  backoff with the link's rings, and changes no message's state. It runs `claude` in
+  the caller's process and waits for it (about a second, at most 30 s), so a caller runs
+  it off its hot path. `identity` is the connector identity whose chat to ring, by
+  default `[connector] identity`. It never imports the connector, and raises only for
+  a bad `by` or `what`.
+* `Ringing`, what it answers: `state` (one of `RINGING_STATES`) is `rung`; `too-soon`,
+  with `wait_s`, the seconds until the gap or the backoff allows a ring or an open ring
+  comes of age; `off`, with `why` (ringing is off, or no address is recorded, or it is
+  stale); or `failed`, with `why` (no `claude` command, one that couldn't start, a ring
+  refused or of unknown outcome, its reason redacted, or left out while secrets can't
+  redact it; a ring found closed just before `claude` would run, so it never ran; or
+  comms' config or the ring state that couldn't be read or written).
+
+**Telling (interface 4).** The teller sends a module's message under the send-only name
+reserved for that module, from that module's own code outside every session, once per key
+the caller gives. Each try is recorded before its send and its outcome after, in one
+JSON-lines file per module in comms' state directory (`STATE/comms/told/<module>.jsonl`),
+so a send goes at most once per try. A send comms couldn't take because it couldn't be
+reached (`offline`, `cache-unread`: `RETRIED`) is tried again until `bound_s` after the
+key's first line; every other refusal, an error and comms' `unknown` end the send.
+
+* `tell(module, name, key, to, text, *, to_live_agents, to_directors, split, expires,
+  interrupt, bound_s, hold_s, retry_reserved, keep_days, fields, why_nobody, dry_run)`
+  tells `key` once and returns its `Told`; a key already recorded (and kept) sends
+  nothing and returns its record with `already_told`. `key` is a tuple of one or more
+  non-empty strings (a bare string is one segment), at most 512 characters together. The
+  recipients are `to`, then every live agent holding a session (`to_live_agents`), then
+  `policy_directors()` (`to_directors`), each once as comms qualifies a name, read at the
+  first try that can read them and kept; `split` sends to each alone. `hold_s` keeps the
+  call trying (waits of 2 s, doubling, up to 60 s), and a hold equal to `bound_s` ends
+  what is left before it returns. `retry_reserved` also tries again after
+  `name-reserved`. `keep_days` is how long the key is remembered after its last line.
+  `fields` is the caller's JSON object, kept on the record. `dry_run` takes no lock and
+  writes nothing to the record: it resolves the recipients and runs comms' own check of
+  each send (as `moxi comms send --check`), in state `would-send`. Raises `ValueError`
+  for an argument it refuses and, before anything is written, `OSError` when the record
+  can't be written and `moxi.files.LockTimeout` when another process holds it past 10
+  s; once the key is recorded it raises nothing, and what comms said is in the record.
+* `retry_told(module, *, prefix, recheck, hold_s)` tries again every send of `module`
+  still owed a try, and ends those past their bound; `prefix`, a tuple of whole
+  segments, selects the keys whose leading segments equal it. `recheck(told, fields)`
+  runs before a key's try with the record's lock free (it may call `tell`): it returns
+  why the message is no longer owed (the send ends `unsent`) or None, and may change
+  `fields`, which the try records. Returns the `Told` of each key it wrote to.
+* `told_records(module, *, key, prefix)` reads the record, newest key last; it writes
+  nothing and asks no daemon.
+* `Told`, `Send`, `Try`: the record (`state` one of `TOLD_STATES`, a send's one of
+  `SEND_STATES`; `Told.lines()` is its words). `TELL_BOUND_S`, `TELL_KEEP_DAYS`,
+  `SENDING_S` (how long a try with no outcome reads `sending` before `unknown`).
+* `moxi doctor` shows one `told: <module>` row per module with a record.
+
 **The other surfaces.**
 
 * `ClaimServer`, for a binding held by a module's own process.
@@ -125,9 +186,11 @@ from .. import directory as _directory
 from .. import kinds as _kinds
 from .. import machine_line as _machine_line
 from .. import paths as _paths
+from .. import ring as _ring
 from .. import reserved as _reserved_mod
 from .. import scoped as _scoped
 from .. import sending as _sending
+from .. import teller as _teller
 from .. import wire as _wire
 from ..adapters import codex_wrapper as _codex_wrapper
 from ..adapters import session as _claude_wrapper
@@ -139,11 +202,12 @@ from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_E
                          POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
+from ..ring import RINGING_STATES, Ringing
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 and 3).
-INTERFACE = 3
+#: The newest interface this module is (it offers 2, 3 and 4).
+INTERFACE = 4
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -291,10 +355,12 @@ def send_under(name: str, to, text: str, *, expires=None, interrupt: bool = Fals
 
 
 def _send_only(verb: str, module, name, to, text, *, expires, interrupt: bool,
-               timeout_s: float) -> SendResult:
+               timeout_s: float, check: bool = False) -> SendResult:
     """`send_as` (with `module`) and `send_under` (without): one send under a send-only
-    name, with no reply."""
+    name, with no reply. With `check`, every check and no post (`moxi comms send
+    --check`), as the teller's dry run runs it."""
     args, tags = _no_reply(verb, to, text, expires=expires, interrupt=interrupt)
+    args.check = bool(check)
     ctx = _sending.Context(env=dict(os.environ), deadline=timeout_s)
     try:
         return _sending.run_reserved(ctx, args, module=module, name=str(name), tags=tags)
@@ -315,6 +381,75 @@ def _no_reply(verb: str, to, text, *, expires, interrupt: bool):
                            standing=False, new_name=False, interrupt=bool(interrupt),
                            expires=expires, check=False, reply_to=None, message_id=None)
     return args, tags
+
+
+# --------------------------------------------------------------------------- telling
+
+#: How long after a key's first line a send comms couldn't take is tried again, seconds.
+TELL_BOUND_S = _teller.TELL_BOUND_S
+#: How long a key is remembered after its last line, in days.
+TELL_KEEP_DAYS = _teller.TELL_KEEP_DAYS
+#: How long a try with no outcome reads `sending` before it reads `unknown`, seconds.
+SENDING_S = _teller.SENDING_S
+#: What a told key came to (`Told.state`).
+TOLD_STATES = _teller.TOLD_STATES
+#: What one send came to (`Send.state`).
+SEND_STATES = _teller.SEND_STATES
+#: comms' outcomes the teller tries again after: nothing was posted.
+RETRIED = _teller.RETRIED
+
+Told = _teller.Told
+Send = _teller.Send
+Try = _teller.Try
+
+
+def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = False,
+         to_directors: bool = False, split: bool = False, expires=None,
+         interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
+         retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
+         why_nobody: str = "", dry_run: bool = False) -> Told:
+    """Send `text` under `name`, the send-only name reserved for `module`, once per
+    `key`, as that module's own code outside every session (`send_as`), and return the
+    key's record.
+
+    `to` is a name, a comma-separated string or a sequence of names (may be empty with
+    `to_live_agents` or `to_directors`). `split` gives each name its own send.
+    `expires` and `interrupt` go to every try. `offline` and `cache-unread` are tried
+    again until `bound_s` after the key's first line, `name-reserved` too with
+    `retry_reserved`; `hold_s` (at most `bound_s`) is how long this call keeps trying.
+    `keep_days` (at least 1, and at least `bound_s`) is how long the key is remembered
+    after its last line. `fields` is a JSON object kept on the record; `why_nobody` the
+    words recorded when no recipient resolves. `dry_run` writes nothing to the record
+    and sends nothing: comms' check of each send, in state `would-send`.
+
+    Raises `ValueError` for an argument it refuses, and, before the key is recorded,
+    `OSError` when the record can't be written or `moxi.files.LockTimeout` when another
+    process holds it; nothing is then written or sent. Once the key is recorded it
+    raises nothing: what comms said is in the returned record."""
+    return _teller.tell(module, name, key, to, text, to_live_agents=to_live_agents,
+                        to_directors=to_directors, split=split, expires=expires,
+                        interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
+                        retry_reserved=retry_reserved, keep_days=keep_days,
+                        fields=fields, why_nobody=why_nobody, dry_run=dry_run)
+
+
+def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
+               ) -> tuple[Told, ...]:
+    """Try again every send of `module` still owed a try, and end those past their
+    bound: with `prefix` (whole leading segments), only the keys it selects.
+    `recheck(told, fields)` runs before a key's try with the record's lock free and may
+    call `tell`: it returns why the message is no longer owed (the send ends `unsent`
+    with that reason) or None to try it, and may change `fields`, which the try records.
+    `hold_s` keeps trying that long. Returns the record of each key it wrote to; raises
+    `OSError` or `moxi.files.LockTimeout` when the record fails it."""
+    return _teller.retry_told(module, prefix=prefix, recheck=recheck, hold_s=hold_s)
+
+
+def told_records(module: str, *, key=None, prefix=None) -> tuple[Told, ...]:
+    """`module`'s told keys still kept, newest key last: one whole `key`, the keys
+    `prefix` selects, or all. Writes nothing and asks no daemon; raises `OSError` when
+    the record can't be read."""
+    return _teller.told_records(module, key=key, prefix=prefix)
 
 
 # --------------------------------------------------------------------------- scoped senders
@@ -915,6 +1050,12 @@ def delivered_messages(text: str) -> tuple[DeliveredMessage, ...]:
     return _delivered.read(text)
 
 
+def ring_chat(*, by: str, what: str, identity: str | None = None) -> Ringing:
+    """Ring the connector identity's chat with one line of `by`'s fixed words, `what`, and
+    say what happened (a `Ringing`). Runs `claude` here and waits for it."""
+    return _ring.ring_chat(by=by, what=what, identity=identity)
+
+
 def record_dir() -> Path:
     """The directory that holds the box's record file (`[local] record`, else comms.db
     under comms' state directory)."""
@@ -930,7 +1071,8 @@ def daemon_socket() -> Path:
 __all__ = [
     "INTERFACE", "send", "send_as", "send_under", "check", "delete", "DeleteResult", "Sender", "SendResult",
     "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-    "SCOPED_REASONS", "delivered_messages", "DeliveredMessage",
+    "SCOPED_REASONS", "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+    "RINGING_STATES",
     "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",
@@ -942,4 +1084,6 @@ __all__ = [
     "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV", "OPERATOR_ENV",
     "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV", "SHELL_REACH_ENV",
     "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
+    "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
+    "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
 ]

@@ -20,7 +20,7 @@ from moxi_slots.errors import Refused, TryAgain, UsageError
 from moxi_slots.model import ENDED, OCCUPIED, Last
 from moxi_slots.trampoline import TERM_NAMES
 
-from slots_kit import kill, pane_field, start_server, wait_answer, wait_for
+from slots_kit import kill, pane_field, record, start_server, wait_answer, wait_for
 
 pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/launch.py",
                                  "packages/slots/src/moxi_slots/launchfile.py",
@@ -63,7 +63,7 @@ def test_start_places_a_launch_in_the_lowest_launchable_slot(server, base, tmp_p
     placed = go(None, "sleep", "60", env=base, cwd=tmp_path, label="first",
                 meta={"session": "s-1"})
     assert (placed.slot, placed.exec, placed.exec_line) == (1, "started", "exec")
-    assert placed.dead_status is None
+    assert placed.dead_status is None and placed.made_new is False
     assert pane_field(placed.pane_id, "@moxi_slot_run") == "on"
     assert pane_field(placed.pane_id, "remain-on-exit") == "on"
     assert pane_field(placed.pane_id, "window_name") == "first"
@@ -144,9 +144,39 @@ def test_a_missing_slot_made_again_by_a_start_keeps_its_row(server, base, tmp_pa
     assert after.name == "kept" and after.created > before.created
 
 
+def test_a_start_that_would_pass_max_slots_is_refused_and_makes_nothing(server, base,
+                                                                         tmp_path):
+    record("max_slots", 2)
+    slots.create(count=2)
+    go(1, "sleep", "60", env=base, cwd=tmp_path)
+    go(2, "sleep", "60", env=base, cwd=tmp_path)
+    with pytest.raises(Refused) as caught:
+        go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
+    assert caught.value.reason == "no-free-slot"
+    assert caught.value.words == (
+        "no slot is free and there are 2 slots, the most max_slots allows; free a slot, "
+        "or raise it with: moxi config set slots max_slots 3")
+    assert sorted(registry.read().rows) == [1, 2]
+    assert slots.show(3) is None and launch_files() == []
+    record("max_slots", 3)
+    made = go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
+    assert (made.slot, made.made_new) == (3, True)
+    assert made.to_json()["made_new"] is True
+
+
+def test_a_missing_slot_is_made_again_at_the_cap(server, base, tmp_path):
+    record("max_slots", 2)
+    slots.create(count=2)
+    go(1, "sleep", "60", env=base, cwd=tmp_path)
+    tmux.call("kill-session", "-t", "=slot-2")
+    placed = go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
+    assert (placed.slot, placed.exec, placed.made_new) == (2, "started", False)
+    assert sorted(registry.read().rows) == [1, 2]
+
+
 def test_start_with_create_makes_the_first_slot(server, base, tmp_path):
     placed = go(None, "sleep", "60", env=base, cwd=tmp_path, create=True)
-    assert (placed.slot, placed.exec) == (1, "started")
+    assert (placed.slot, placed.exec, placed.made_new) == (1, "started", True)
     assert slots.show(1).state == OCCUPIED
 
 

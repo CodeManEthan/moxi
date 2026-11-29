@@ -4,8 +4,8 @@ import test from "node:test";
 import {
   addressRoute, ageWord, arrange, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
-  parseAddress, parseMarkKey, passageText, phoneWaiting, phraseShown, phraseText, placePopover, pointerPath, popoverWidth,
-  recordQuery, revealBy, revealing, rulingQuery, sessionAt, sinceWords, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
+  parseAddress, parseMarkKey, passageText, phoneWaiting, phraseShown, phraseText, pointerPath, popoverWidth,
+  recordQuery, revealing, rulingQuery, sessionAt, sinceWords, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 
@@ -277,8 +277,8 @@ test("a step record's sections in order, with CI red first and green folded", ()
              output: null },
            { step: "check", exit_code: 1, duration_s: 29.4, commit: "0123456789ab", at: "2026-11-21T11:00:00Z",
              output: "/home/u/.cache/check-1.log" },
-           { step: "check.local", exit_code: 0, duration_s: 31, commit: "0123456789ab", at: "2026-11-21T10:00:00Z",
-             output: null }],
+           { step: "check", exit_code: 0, duration_s: 31, commit: "0123456789ab", at: "2026-11-21T10:00:00Z",
+             output: null, lane: "far" }],
     verdicts: [], findings: null, drift: null, gates: null, decisions: null, items: [], settled: [], close: [], fixes: [],
     next: { state: "ready", by: "builder", who: "builder-1", waits: [{ reason: "CI is red", fix: "push a fix" }],
             then: ["moxi rounds check kestrel/a B1"], reads: [], write: null, questions: [] },
@@ -296,13 +296,28 @@ test("a step record's sections in order, with CI red first and green folded", ()
   assert.deepEqual(sections[1].folds.map((one) => one.label), ["1 green job"]);
   assert.equal(sections[2].rows[0].map((one) => one.text).join(""), "check failed (exit 1) in 29 s at 0123456, 11:00");
   assert.equal(sections[2].rows[1][0].text, "~/.cache/check-1.log");
-  assert.equal(sections[2].rows[2].map((one) => one.text).join(""), "local check passed in 31 s at 0123456, 10:00");
+  assert.equal(sections[2].rows[2].map((one) => one.text).join(""), "check passed in 31 s at 0123456 on lane far, 10:00");
   assert.deepEqual(sections[2].folds.map((one) => [one.label, one.rows.length]), [["1 earlier run", 1]]);
   assert.deepEqual(sections[3].wells, ["moxi rounds check kestrel/a B1"]);
   assert.equal(sections[4].rows.length, 4);
   assert.equal(sections[4].rows[0][1].text, "check ran B1 #3");
   assert.deepEqual(sections[4].folds.map((one) => [one.label, one.rows.length]), [["All 6 events", 2]]);
   assert.deepEqual(stepHead(record, cell("failed", { word: "red" })), { title: "check of B1", sub: "kestrel/a, failed, red" });
+});
+
+test("the drift section shows the paths both changed and the ignored ones, and no ignored row with none", () => {
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
+  const drift = { why: "the target changed 1 path the build changes", owed: true, moved: 2,
+                  meeting: ["README"], shared: [], ignored: ["docs/ledger.tsv"] };
+  const [owed] = stepSections({ round: "kestrel/a", column: "verify-build", stage: "B1", drift }, ctx);
+  assert.equal(owed.head, "Drift: a re-check is owed");
+  assert.deepEqual(owed.rows.map((row) => row.map((one) => one.text).join("")),
+                   ["the target changed 1 path the build changes", "The target moved 2 commits.",
+                    "Both changed: README", "Ignored: docs/ledger.tsv"]);
+  const [apart] = stepSections({ round: "kestrel/a", column: "verify-build", stage: "B1",
+                                 drift: { ...drift, why: null, owed: false, meeting: [], ignored: [] } }, ctx);
+  assert.equal(apart.head, "Drift");
+  assert.deepEqual(apart.rows.map((row) => row.map((one) => one.text).join("")), ["The target moved 2 commits."]);
 });
 
 test("pending CI jobs fold past three; findings open first by severity; docket items open their own popover", () => {
@@ -378,6 +393,10 @@ test("a round's card, open and closed", () => {
                             ends: [{ stage: "B1", how: "landed" }, { stage: "B2", how: "dropped" }] }, ctx);
   assert.equal(closed.sections[1].head, "Ended Nov 20 09:00, closed");
   assert.deepEqual(closed.sections[1].rows.map((row) => row.map((one) => one.text).join("")), ["B1 landed", "B2 dropped"]);
+  const facts = (card) => card.sections[1].rows.map((row) => row.map((one) => one.text).join(""));
+  assert.ok(!facts(open).some((one) => one.startsWith("left at finish")));
+  const left = cardView({ name: "kestrel/c", project: "kestrel", description: "c", kept: 2, rulings: 0 }, ctx);
+  assert.ok(facts(left).includes("left at finish 2 (moxi rounds show lists each)"));
 });
 
 test("a strip card: its words and the step it opens", () => {
@@ -408,26 +427,9 @@ test("the foot: when it was read, the parked questions, and a failed read after 
   assert.deepEqual(footWords(null, null, null, "2026-11-21", UTC), []);
 });
 
-test("a popover goes under its line, else over it, else beside the marker", () => {
-  const marker = { top: 100, left: 500, width: 20, height: 20 };
-  const lineBox = { top: 95, left: 0, width: 1200, height: 34 };
-  const view = { width: 1280, height: 800 };
-  assert.deepEqual(placePopover(marker, lineBox, { width: 460, height: 300 }, view), { top: 135, left: 280 });
-  const low = { ...marker, top: 600 };
-  assert.deepEqual(placePopover(low, { ...lineBox, top: 595 }, { width: 460, height: 300 }, view), { top: 289, left: 280 });
-  const tall = placePopover({ ...marker, top: 300 }, { ...lineBox, top: 295 }, { width: 460, height: 500 }, view);
-  assert.deepEqual(tall, { top: 60, left: 526 });
-  assert.equal(placePopover({ ...marker, left: 1250 }, lineBox, { width: 460, height: 300 }, view).left, 814);
+test("a question's or a decision's popover is wide, any other's is not", () => {
   assert.equal(popoverWidth({ kind: "question", holder: "a/b", id: "Q1" }), 560);
   assert.equal(popoverWidth({ kind: "step", round: "a/b", column: "check", stage: null }), 460);
-});
-
-test("a marker near the window's foot scrolls up so its popover opens under its line", () => {
-  const marker = { top: 300, left: 380, width: 24, height: 24 };
-  assert.equal(revealBy(marker, 300, 800), 0);
-  assert.equal(revealBy({ ...marker, top: 556 }, 560, 800), 406);
-  assert.equal(revealBy({ ...marker, top: 500 }, 200, 800), 0);
-  assert.equal(revealBy({ ...marker, top: 40 }, 200, 800), -110);
 });
 
 test("the builder links to Live sessions only when exactly one session's folder is the worktree", () => {

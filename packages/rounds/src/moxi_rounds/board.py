@@ -47,7 +47,13 @@ its version was frozen while it still holds a commission to come), `wrapping` (`
 finished), `moving`.
 
 **The strip** (`strip`): a build's act is the newest event of its round's log that
-names its stage, from its commission on; the strip is the ten newest acts.
+names its stage, from its commission on, apart from what its finish left behind
+(`finish.kept`), which is part of the landing before it; the strip is the ten newest
+acts.
+
+**A round's card** (`card`) counts what the finishes of its builds left behind
+(`finish_actions.kept_of`): worktrees, scratch folders, branches and checkouts of a
+target that a merge added, under `kept`.
 """
 
 from __future__ import annotations
@@ -706,7 +712,8 @@ def _names_stage(event: Mapping, stage: str) -> bool:
 
 def acts(part_: Part) -> list[dict]:
     """Each build of the round with its act: the newest event of the log that names its
-    stage, from its commission up to the next commission of that stage."""
+    stage, from its commission up to the next commission of that stage, a record of
+    what its finish left behind apart."""
     history = part_.state.history
     made = []
     every = builds.builds(part_.state)
@@ -718,7 +725,7 @@ def acts(part_: Part) -> list[dict]:
             n = event.get("n", 0)
             if n < one.n or (end is not None and n >= end):
                 continue
-            if _names_stage(event, one.stage):
+            if _names_stage(event, one.stage) and event.get("type") != finish_actions.KEPT:
                 newest = event
         if newest is not None:
             made.append({"build": one, "event": newest})
@@ -741,7 +748,8 @@ ACT_WORDS: dict[str, str] = {
     "finding.marked": "finding marked", "wait.marked": "job marked",
     "wait.misfiled": "job marked misfiled",
     "brief.sized": "brief sized", "finish.action": "finish step run",
-    "finish.done": "landed", "lock.cleared": "finish lock cleared",
+    "finish.done": "landed", "finish.kept": "left at finish",
+    "lock.cleared": "finish lock cleared",
     "build.dropped": "dropped", "round.dropped": "round dropped",
     "thread.decided": "thread decided", "repair": "record repaired",
     "round.closed": "round closed", "lead.changed": "lead changed",
@@ -837,7 +845,7 @@ EVENT_STEPS: dict[str, str | None] = {
     "build.commissioned": steps.COMMISSION, "build.dropped": steps.COMMISSION,
     "ci.read": steps.CHECK, "finding.marked": steps.VERIFY_BUILD,
     "wait.marked": CLOSE, "wait.misfiled": CLOSE, "finish.action": steps.FINISH,
-    "finish.done": steps.FINISH,
+    "finish.done": steps.FINISH, "finish.kept": steps.FINISH,
     "lock.cleared": steps.FINISH, "repair": None, "round.closed": CLOSE,
     "round.dropped": CLOSE, "verdict.recorded": None, "ruling.recorded": None,
     "check.ran": None, "brief.sized": None, "lead.changed": None,
@@ -885,7 +893,7 @@ def event_step(event: Mapping) -> tuple[str | None, str | None]:
 def _event(event: Mapping) -> dict:
     return {"n": event.get("n"), "at": event.get("at"), "by": event.get("actor"),
             "type": event.get("type"), "words": type_words(event.get("type")),
-            "of": showing.history_of(dict(event))}
+            "of": showing.history_of(dict(event), here=True)}
 
 
 def events_of(part_: Part, column: str | None, stage: str | None) -> list[dict]:
@@ -1018,7 +1026,7 @@ def _runs(part_: Part, column: str, stage: str | None) -> list[dict]:
              if one.stage == build.stage and one.n > build.n]
     end = min(later) if later else None
     return [{key: event.get(key) for key in ("step", "exit_code", "duration_s", "commit",
-                                            "at", "output")}
+                                            "at", "output", "lane")}
             for event in state.history
             if event.get("type") == checking.RAN and event.get("stage") == stage
             and event["n"] > build.n and (end is None or event["n"] < end)
@@ -1031,7 +1039,8 @@ def _drift(part_: Part, column: str, stage: str | None) -> dict | None:
     if column != steps.VERIFY_BUILD or moved is None:
         return None
     return {"why": moved.why, "owed": moved.owed, "moved": moved.moved,
-            "meeting": list(moved.meeting), "shared": list(moved.shared)}
+            "meeting": list(moved.meeting), "shared": list(moved.shared),
+            "ignored": list(moved.ignored)}
 
 
 def _gates(part_: Part, step: steps.Step | None, now: Mapping | None) -> dict | None:
@@ -1199,9 +1208,9 @@ def ruling_record(holder: str, ruling: states.Ruling, state: states.State,
 
 def card(part_: Part, items: Items, found: Mapping | None = None) -> dict:
     """A round's card: what it is for, its project, its lead, flow, when it opened, its
-    standing, its stages counted, its rulings counted and the three newest, its phrase
-    and its events; for a round that has ended, how and when, and how each stage
-    ended."""
+    standing, its stages counted, what the finishes of its builds left behind counted
+    (`kept`), its rulings counted and the three newest, its phrase and its events; for
+    a round that has ended, how and when, and how each stage ended."""
     state = part_.state
     found = cells(part_, items) if found is None else found
     plan = stages.in_plan(state)
@@ -1215,6 +1224,8 @@ def card(part_: Part, items: Items, found: Mapping | None = None) -> dict:
                        "building": len(building),
                        "not_started": sum(one.id not in finished and one.id not in building
                                           for one in plan)},
+            "kept": sum(len(finish_actions.kept_of(state, one))
+                        for one in builds.builds(state)),
             "rulings": len(state.rulings),
             "newest_rulings": [{"id": one.id, "text": one.text or one.rules,
                                 "at": one.at} for one in list(state.rulings)[-3:][::-1]],

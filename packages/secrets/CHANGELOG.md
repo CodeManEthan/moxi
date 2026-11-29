@@ -1,12 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (unreleased)
 
+- `names_fingerprint(names=None)`: a sha256 hex digest over the four private-names lists
+  (words, anywhere, emails, allowed) and the author's name and email, which count among
+  the allowed entries since they cut a match as one does; each entry normalised as the
+  scan reads it, empties and repeats left out, each list sorted. It holds no name. A
+  caller that keeps it can tell the list changed since it last scanned; moxi publishing
+  uses it to run a whole-tree scan at the next push. It raises `SetUnavailable` when the
+  list will not load.
 - credentials gains `sk-api-key`: `sk-` and 16 or more letters, digits, `_` or `-`,
   anywhere in text, with entropy above 2.5. It finds short keys, hex keys and
   OpenRouter's `sk-or-v1-` that no vendor rule knows. OpenSSH's `sk-ecdsa-...` and
   `sk-ssh-...` type names are allowed. Callers that judge with credentials (notes,
   publishing) now refuse such keys.
+- credentials gains `xai-api-key` and `meta-ai-api-key`. Callers that judge with
+  credentials (notes, publishing) now refuse these keys, and memory and chat redact
+  them. This changes rule data only, so `REDACT_VERSION` stays at 3.
 - `url-credential` allows a placeholder only as the whole password (letters and
   underscores holding `pass`, `changeme` or `xxx`, optionally bracketed) or one holding
   `${`. A real password that merely contains one of those words is now a hit.

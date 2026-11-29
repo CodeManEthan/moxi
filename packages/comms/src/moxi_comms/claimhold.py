@@ -13,9 +13,12 @@ from bound clears it.
 
 **Who may call each op.** What a process may send as is answered only inside the
 session that holds it (`claim`); what the session holds is answered to any local caller
-and can never be sent as (`state`). A headless session's adapter also answers `end` to
-any local caller: it ends the session, as `moxi comms exit-session` asks. An adapter
-whose claim is not headless refuses it. There is no other op.
+and can never be sent as (`state`). The session's mail as its holder knows it is
+answered to any local caller too (`mail`): the replies it owes and the last refusal the
+daemon gave it, with message ids, authors and times, never a body or the token. A
+headless session's adapter also answers `end` to any local caller: it ends the session,
+as `moxi comms exit-session` asks. An adapter whose claim is not headless refuses it.
+There is no other op.
 
 `moxi comms whoami` is here too (`whoami`), with the read of a session whose adapter is gone
 (`dead_adapter_answer`).
@@ -29,6 +32,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from moxi import ipc
@@ -46,6 +50,11 @@ class ClaimUnreachable(OSError):
     """Nothing answers at a claim socket: its adapter is gone, or never served there."""
 
 
+class MethodUnknown(ClaimUnreachable):
+    """The claim socket answered that it has no such method: its adapter was started by a
+    comms older than the method."""
+
+
 class AdapterMismatch(Exception):
     """The claim socket's adapter doesn't speak this comms' wire: a comms 0.2 adapter
     (its answer isn't JSON-RPC), or one whose wire version this comms doesn't share. Its
@@ -58,11 +67,13 @@ OLD_ADAPTER = ("this session's comms adapter is from comms 0.2 and speaks the ol
                "relaunch the session. Nothing was sent.")
 
 #: The claim socket's methods, beside the hello: `claim` answers only inside the session,
-#: `state` any local caller, and `end` any local caller of a headless session's adapter.
+#: `state` and `mail` any local caller, and `end` any local caller of a headless
+#: session's adapter.
 CLAIM_OPS = ("claim",)
 STATE_OPS = ("state",)
+MAIL_OPS = ("mail",)
 END_OPS = ("end",)
-OPS = CLAIM_OPS + STATE_OPS + END_OPS
+OPS = CLAIM_OPS + STATE_OPS + MAIL_OPS + END_OPS
 
 #: The threads one claim socket's methods run on.
 WORKERS = 4
@@ -146,6 +157,13 @@ class ClaimHolder:
         #: The live binding's posting credential. It is deliberately outside `claim`
         #: and `record()`, so neither the claim file nor a state answer can carry it.
         self.token: str | None = None
+        #: The last refusal the daemon gave this holder's adapter, as `mail` answers it:
+        #: {"words", "at"} (epoch seconds), or None. Kept in memory only.
+        self.last_refusal: dict | None = None
+        #: What `mail` answers as `owed`: called under `lock`, it returns the replies
+        #: the adapter owes (`owed.Ledger.owed_rows`). None: this holder's adapter keeps
+        #: no ledger, and `owed` is null.
+        self.owed_reader = None
         #: One register in flight: the supervisor's, or a `reregister`'s.
         self.register_lock = threading.Lock()
         #: What `end` runs on a headless claim: the adapter's end of its session, called
@@ -259,6 +277,13 @@ class ClaimHolder:
             self.state = STANDBY
             self.save()
 
+    def note_refusal(self, words: str, at: float | None = None) -> None:
+        """The daemon refused this adapter, in `words`, at `at` (default now): what
+        `mail` answers as `last_refusal` until the next one."""
+        with self.lock:
+            self.last_refusal = {"words": str(words),
+                                 "at": time.time() if at is None else float(at)}
+
     def note_session(self, session_id: str | None) -> None:
         """The port's running harness session."""
         with self.lock:
@@ -299,6 +324,23 @@ class ClaimHolder:
                     "claim": (self.claim or {}).get("qualified") if self.holds else None,
                     "claim_name": (self.claim or {}).get("qualified"),
                     "lost": self.lost}
+
+    def mail_answer(self) -> dict:
+        """`mail`: the replies this session owes (`owed`, a list of {message_id, author,
+        delivered_at, why}, or null when the adapter keeps no ledger) and the last
+        refusal it was given (`last_refusal`, {words, at}, or null). Ids, names and times
+        only: no message body, and never the token."""
+        with self.lock:
+            reader = self.owed_reader
+            owed = None
+            if reader is not None:
+                owed = [{"message_id": str(row["message_id"]),
+                         "author": row.get("author"),
+                         "delivered_at": row.get("delivered_at"),
+                         "why": row.get("why")} for row in reader()]
+            refusal = dict(self.last_refusal) if self.last_refusal else None
+            return {"ok": True, "kind": self.kind, "key": self.key, "owed": owed,
+                    "last_refusal": refusal}
 
     def end_answer(self) -> dict:
         """`end`: a headless session's adapter answers `ending` and ends its session on a
@@ -362,6 +404,8 @@ class ClaimHolder:
         try:
             if method == "state":
                 return self.state_answer()
+            if method == "mail":
+                return self.mail_answer()
             if method == "end":
                 return self.end_answer()
             if self.key not in self.caller_sessions(pid):
@@ -370,6 +414,15 @@ class ClaimHolder:
         except Exception as exc:                                   # noqa: BLE001
             log.exception("claim method %s failed", method)
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def is_given_refusal(exc) -> bool:
+    """Whether a daemon error is a refusal the daemon gave: it answered with a code that
+    is neither "try again" nor its own internal error. A timeout is no refusal: the
+    daemon said nothing."""
+    return (isinstance(exc, DaemonError) and not isinstance(exc, DaemonTimeout)
+            and exc.code is not None and not exc.try_again
+            and exc.code != wire.INTERNAL_ERROR)
 
 
 def ipc_lock_path(address: str) -> str:
@@ -382,9 +435,9 @@ def ipc_lock_path(address: str) -> str:
 def call(path, method: str, timeout: float = 15.0) -> dict:
     """Ask the claim socket at `path` `method`, after a hello: its answer.
 
-    Raises `ClaimUnreachable` when nothing answers there, and `AdapterMismatch` when the
-    adapter there doesn't speak this comms' wire (a comms 0.2 adapter, or another wire
-    version)."""
+    Raises `ClaimUnreachable` when nothing answers there (its `MethodUnknown` when the
+    socket has no such method), and `AdapterMismatch` when the adapter there doesn't
+    speak this comms' wire (a comms 0.2 adapter, or another wire version)."""
     try:
         client = ipc.connect(str(path), timeout_s=timeout)
     except (ipc.IpcError, OSError) as exc:
@@ -397,6 +450,9 @@ def call(path, method: str, timeout: float = 15.0) -> dict:
     except ipc.RpcError as exc:
         if exc.code == wire.VERSION_REFUSED:
             raise AdapterMismatch(_version_text(exc.data)) from None
+        if exc.code == wire.METHOD_NOT_FOUND:
+            raise MethodUnknown(f"the claim socket at {path} has no method {method}: "
+                                f"{exc.message}") from None
         raise ClaimUnreachable(f"the claim socket at {path} refused {method}: "
                                f"{exc.message}") from None
     except (ipc.IpcError, OSError) as exc:
@@ -722,6 +778,8 @@ class ClaimServer:
             return False
         except DaemonError as exc:
             client.close()
+            if is_given_refusal(exc):
+                self.holder.note_refusal(str(exc))
             if self.refusal != str(exc):
                 log.warning("the daemon refused %s: %s", c["qualified"], exc)
             self.refusal = str(exc)
@@ -776,11 +834,11 @@ class ClaimServer:
 
 
 __all__ = ["AdapterMismatch", "CLAIM_OPS", "CLAIM_SOCKET_ENV", "ClaimUnreachable", "END_OPS",
-           "STAMP_VARS", "claim_overlay", "ClaimHolder", "ClaimServer", "NOT_HEADLESS",
-           "NOT_INSIDE",
+           "MAIL_OPS", "MethodUnknown", "STAMP_VARS", "claim_overlay", "ClaimHolder", "ClaimServer",
+           "NOT_HEADLESS", "NOT_INSIDE",
            "OLD_ADAPTER", "OPS", "STATE_OPS", "call", "checked_socket",
-           "dead_adapter_answer", "record_at", "remove_socket", "send_line",
-           "socket_from_env", "whoami"]
+           "dead_adapter_answer", "is_given_refusal", "record_at", "remove_socket",
+           "send_line", "socket_from_env", "whoami"]
 
 
 STAMP_VARS = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV)

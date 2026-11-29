@@ -276,10 +276,12 @@ class MockRecord:
         with self._txn(write=True) as st:
             st.meta[key] = str(value)
 
-    def since(self, channel_id: str, timestamp: str) -> list[Message]:
-        """Every message in `channel_id` at or after `timestamp`, no bound: the local
-        record's boot read of the sent index, on the double."""
-        return [m for m in self.history(channel_id) if m.timestamp >= str(timestamp)]
+    def since(self, channel_id: str, timestamp: str, *,
+              until: str | None = None) -> list[Message]:
+        """Every message in `channel_id` at or after `timestamp`, and at or before `until`
+        when it is given, no count bound: the local record's read, on the double."""
+        return [m for m in self.history(channel_id) if m.timestamp >= str(timestamp)
+                and (until is None or m.timestamp <= str(until))]
 
     def count_before(self, channel_id: str,
                      timestamp: str) -> tuple[int, str | None, str | None, str | None]:

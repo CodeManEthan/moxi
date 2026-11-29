@@ -34,6 +34,11 @@ test("limits with no early fill: both windows, the 5-hour reset, today's cost an
   assert.ok(found.parts.every((part) => !part.heavy));
 });
 
+test("the read time follows the last report when the summary names one", () => {
+  const found = line({ limits: { ...limits([FIVE, WEEK]), seen_at: "2026-11-12T19:09:30Z" } });
+  assert.equal(found.time, "read 19:09");
+});
+
 test("a window that is not there is left out with its separator, and so is a missing cost", () => {
   assert.equal(text(line({ limits: limits([WEEK], "codex") })), "Codex weekly 60%");
   assert.equal(text(line({ limits: limits([FIVE]), cost: cost(2) })), "Claude 5-hour 49%, resets 21:34 · today $2.00");

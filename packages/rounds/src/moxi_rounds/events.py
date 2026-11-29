@@ -163,20 +163,28 @@ TYPES = _types(
     # its time limit), its duration and the file its output went to. A check by CI's
     # local part that pushed the tip to CI's own ref names the remote and that ref
     # (`pushed`). A queue member's run of `check.local` at its candidate, which the
-    # lander writes, names the candidate commit and the batch.
+    # lander writes, names the candidate commit and the batch. Each run names the place
+    # of the machine's check lock it held (`check_lock`), and one started beside others
+    # the free memory read then and the need it met (`available_mib`, `need_mib`). A run
+    # on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
+    # place of that machine's check lock it held (`lane_check_lock`) in their place.
     EventType("check.ran",
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
-               "output", "pushed", "candidate", "batch")),
+               "output", "pushed", "candidate", "batch", "check_lock", "available_mib",
+               "need_mib", "lane", "lane_host", "lane_check_lock")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the
     # entry's `matrix` patterns and `pick` job, and the packages that job picked), the
     # whole reading, and the remote and CI's own ref the tip was pushed to (`pushed`). A
     # queue member's read, which the lander writes, also names the candidate commit, the
-    # batch, the run ids and the failures excused as the target's own.
+    # batch, the run ids and the failures excused as the target's own. A carried landing
+    # also names `carried`: the head it was carried onto (`onto`), the merge (`commit`)
+    # and, where `ci.local` ran at that merge, its exit code (`local`).
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
-               "workflows", "reading", "pushed", "candidate", "batch", "run", "excused")),
+               "workflows", "reading", "pushed", "candidate", "batch", "run", "excused",
+               "carried")),
     # A finding or a waiting item moved to a new state.
     EventType("finding.marked", ("id", "state", "commits", "record")),
     EventType("wait.marked", ("id", "state", "commits", "record")),
@@ -194,11 +202,18 @@ TYPES = _types(
     # its digest and the result.
     EventType("brief.sized", ("stage", "slice", "verify", "brief", "sha256", "result")),
     # One finish action reached a state at a build's tip; a merge also holds where it
-    # landed and the target's head before it.
+    # landed and the target's head before it, and `kept`, the checkout of the target it
+    # added and could not remove, as `{"where", "why"}`.
     EventType("finish.action",
-              ("stage", "tip", "id", "kind", "state", "landing", "target_before")),
+              ("stage", "tip", "id", "kind", "state", "landing", "target_before",
+               "kept")),
     # A build's finish completed at this tip.
     EventType("finish.done", ("stage", "tip")),
+    # A finish at this tip left one thing behind: `what` it is (`worktree`, `scratch`
+    # or `branch`), `where` (the folder, or the branch's name) and `why`, in the words
+    # the finish said it with.
+    EventType("finish.kept", ("stage", "tip", "what", "where", "why"),
+              required=("stage", "what", "where", "why")),
     # A build of a queue project joined its repo's queue at its tip `tip`, the target's
     # head being `main`; `urgent` puts it ahead of every member that is not.
     EventType("queue.join", ("stage", "tip", "main", "urgent", "by"),
@@ -207,14 +222,17 @@ TYPES = _types(
     EventType("queue.left", ("stage", "tip", "reason", "by", "batch"),
               required=("stage", "reason")),
     # A member was taken into a batch: the batch's id, the target's head it was built on
-    # and its candidate commit.
-    EventType("queue.batch", ("stage", "tip", "batch", "main", "candidate"),
+    # and its candidate commit; `rebuilt`, every path its merge's rebuild of the
+    # generated files staged, when its merge was rebuilt.
+    EventType("queue.batch", ("stage", "tip", "batch", "main", "candidate", "rebuilt"),
               required=("stage", "batch")),
     # A member landed in its batch, at its landing commit, with the failures its
     # candidate's run had that were the target's own (`excused`); `left_late` when it
-    # left, or joined again, after the candidate reached the target.
+    # left, or joined again, after the candidate reached the target. A carried landing
+    # names `carried`: the head it was carried onto (`onto`), the merge (`commit`) and
+    # the candidate whose run was read (`candidate`).
     EventType("queue.landed", ("stage", "tip", "batch", "landing", "excused",
-                               "left_late"),
+                               "left_late", "carried"),
               required=("stage", "batch")),
     # A member was sent back: a conflict with an earlier member (`blocker`), a commit
     # hook's or the publishing scan's refusal, or a new failure in its batch's CI run.

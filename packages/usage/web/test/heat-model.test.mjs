@@ -94,10 +94,13 @@ test("laid out: weeks as columns, Sunday on top, 13 px a week whatever the width
   assert.deepEqual(wide.months.map((month) => month.text),
                    ["Nov", "Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov"]);
   assert.equal(wide.months[1].x, 22 + 4 * 13);
-  // A month that starts a column after the first day's is named too; only one over the
-  // same column as the last name is left out.
+  // A month that starts within a column of the first day takes the name: the first's
+  // partial month gives way, so no two names overprint.
   const close = heatDraw(heatModel(report([day("2026-10-25", 2)]), "2026-10-25"));
-  assert.deepEqual(close.months.slice(0, 2).map((month) => [month.text, month.x]), [["Oct", 22], ["Nov", 22 + 13]]);
+  assert.deepEqual(close.months.slice(0, 2).map((month) => [month.text, month.x]), [["Nov", 22 + 13], ["Dec", 22 + 6 * 13]]);
   const same = heatDraw(heatModel(report([day("2026-11-01", 2)]), "2026-11-01"));
-  assert.deepEqual(same.months.slice(0, 2).map((month) => month.text), ["Oct", "Dec"]);
+  assert.deepEqual(same.months.slice(0, 2).map((month) => [month.text, month.x]), [["Nov", 22], ["Dec", 22 + 5 * 13]]);
+  for (const draw of [wide, close, same]) {
+    draw.months.slice(1).forEach((month, i) => assert.ok(month.x - draw.months[i].x >= 2 * 13, month.text));
+  }
 });

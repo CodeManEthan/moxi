@@ -16,10 +16,12 @@ export interface SummaryWindow {
   full_at: string | null;
 }
 
-/** The main windows of the harness read last, with when it was read. */
+/** The main windows of the harness reported last, with the first read and the last report. */
 export interface SummaryLimits {
   harness: string;
   observed_at: string;
+  /** When those figures were last reported; absent when the summary named only the first read. */
+  seen_at?: string | null;
   windows: SummaryWindow[];
 }
 
@@ -67,7 +69,11 @@ export function parseSummary(data: unknown): Summary | null {
     const windows = limits.windows.filter(isWindow)
       .sort((a: SummaryWindow, b: SummaryWindow) => Object.keys(WINDOWS).indexOf(a.window)
         - Object.keys(WINDOWS).indexOf(b.window));
-    if (windows.length) found = { harness: limits.harness, observed_at: limits.observed_at, windows };
+    if (windows.length) {
+      const seen = seconds(limits.seen_at);
+      found = { harness: limits.harness, observed_at: limits.observed_at,
+                ...(seen === null ? {} : { seen_at: limits.seen_at }), windows };
+    }
   }
   const spent = typeof cost === "object" && cost !== null && typeof cost.dollars === "number"
     && Number.isFinite(cost.dollars) && typeof cost.day === "string"
@@ -108,7 +114,8 @@ export function usageLine(value: Summary | null, clock: Clock = LOCAL): UsageLin
   const today = clock.day(value.now);
   const when = (iso: string): string => rowWhen(seconds(iso) as number, today, clock);
   const name = harnessName(limits.harness);
-  const time = `read ${whenWord(seconds(limits.observed_at) as number, today, clock)}`;
+  const readAt = seconds(limits.seen_at) ?? seconds(limits.observed_at);
+  const time = `read ${whenWord(readAt as number, today, clock)}`;
   const filling = limits.windows.filter((window) => window.full_at !== null)
     .sort((a, b) => (seconds(a.full_at) as number) - (seconds(b.full_at) as number));
   if (filling.length) {

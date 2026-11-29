@@ -21,8 +21,11 @@ import { fmtTokens, requestNotes, UNKNOWN_MODEL } from "./views.ts";
 /** How many rows `Show` lists first, and how many more each `Show` under them adds. */
 export const AGENTS_FIRST = 10;
 export const AGENTS_PAGE = 30;
-/** The act that takes the rows away again. */
+/** The act that lists the rows, and the act that takes them away again. */
+export const SHOW = "Show";
 export const HIDE = "Hide";
+/** The act on a subagent's row that opens its requests. */
+export const OPEN = "Open";
 /** The agent whose requests are the opened session's own. */
 export const MAIN = "main";
 

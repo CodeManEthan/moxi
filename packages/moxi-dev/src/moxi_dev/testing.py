@@ -11,7 +11,8 @@ The fence, around every test (the autouse fixture `fence`):
 
 - The environment. Emptied to `PATH`, the locale (`LANG`, `LANGUAGE`, `LC_*`), the
   variables pytest and xdist set for themselves (`PYTEST_CURRENT_TEST`, `PYTEST_VERSION`,
-  `PYTEST_XDIST_WORKER`, `PYTEST_XDIST_WORKER_COUNT`, `PYTEST_XDIST_TESTRUNUID`) and
+  `PYTEST_XDIST_WORKER`, `PYTEST_XDIST_WORKER_COUNT`, `PYTEST_XDIST_TESTRUNUID`),
+  `MOXI_TEST_RUN_PID`, the run's name (The run's name, below), and
   `MOXI_TEST_REAL_SUPERVISOR`, which opts a run into the system's real supervisor: a
   test sees it at call time as pytest started with it, and doesn't when it was unset. Then
   every harness home a package reads is pointed into the test's tmp: `HOME` and the XDG
@@ -91,6 +92,34 @@ only: a subprocess gets the fenced environment but not the hook. Paths are judge
 symlinks resolve (a link inside tmp to a place outside is outside); a name relative to a
 `dir_fd` is resolved through `/proc/self/fd` and let through where that can't be read.
 
+The run-level clear. The fence above empties each test's environment, but a fixture of
+wider scope, collection and the processes they start see the run's own. So at its
+configure, before collection, before any fixture and before xdist starts a worker, the
+kit removes from its own process's environment what a harness or a Moxi program stamps
+into an agent's session, so a run started in one sees what a run in CI sees
+(`clear_run_env`). It removes every name starting with a harness's prefix
+(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`), the harness names outside them
+(`AGENT_ENV_NAMES`), and every `MOXI_` name but those the run needs: the kit's own
+`MOXI_TEST_` names, the start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a
+`MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`), and the run's inputs. A run's input is a
+name the command starting the run sets for it and a plugin of the run reads: that plugin
+lists it in a module-level tuple, `RUN_INPUT_ENV`, which the kit reads from every plugin
+pytest has registered by then (`-p` plugins, `pytest11` entry points, the conftests'
+`pytest_plugins`). On Windows names match without case. Nothing else is cleared, and a
+variable a test or fixture sets later is left alone. The launcher's scrub is another rule:
+it keeps the user's Claude sign-in for the session it starts, and a test needs none.
+
+The run's name. The core's agent test (`moxi.terminal.agent`) also walks up the process
+tree for a harness, which no clear removes. So right after the clear, a run's controlling
+process (one that isn't an xdist worker) sets `MOXI_TEST_RUN_PID` (`RUN_PID_ENV`) to its
+own pid, over any value it inherited (`name_run`); a worker keeps its controller's. The
+agent test stops at the pytest run that value names and nowhere else, so every process of
+the run that carries it, the controller, its workers and the children that inherit or
+copy the environment, answers as in CI, where no harness runs above the suite. A child
+whose environment is built from nothing lacks it and answers as it would outside a test;
+pass the name on to it. A pytest run that doesn't load the kit is named by nothing, and
+neither is a process merely called `pytest`.
+
 uv in a child: a test whose subprocess runs uv asks for the `uv_env` fixture and passes
 it as that child's environment. It is the fenced environment plus uv's real cache
 (`UV_CACHE_DIR`) and installed Pythons (`UV_PYTHON_INSTALL_DIR`), read when pytest
@@ -132,6 +161,28 @@ Symlinks: Windows lets an account make one only with the symlink privilege or wi
 Developer Mode on. `can_symlink()` tries a real one once per process and keeps the
 answer; a test that needs one asks for the `needs_symlinks` fixture, or calls
 `need_symlinks()` at the point it needs one, and is skipped where the account may not.
+
+Shown times. `time_settings(zone, clock)` sets the core's `time.zone` and `time.clock`
+in the test's own Moxi home, so a test checks a shown time under settings of its choice.
+It also has the C library read the machine's zone again, since the fence took away a `TZ`
+the run may have started with. `far_zone()` names a zone far from this process's own
+(Asia/Kolkata, or America/St_Johns on a machine near Kolkata's offset) and `far_clock()`
+the clock opposite the machine's, so a time formatted outside `moxi.times` reads wrong
+on any machine. `change_time_settings()` temporarily chooses a zone offset different
+from both the current one and `far_zone()` and chooses the other clock. `move_wall_clock`
+temporarily moves bound wall-clock functions forward by one day and seven hours in the
+modules and clock-bearing instances a test gives it; it also moves `moxi.times`, but not
+monotonic clocks. It does not move an import made inside a render's own body or a clock
+bound in a default argument, so those remain review checks.
+`pin_machine_time(monkeypatch, zone, clock, fell_back=...)` has the core
+read `zone` and `clock` as the machine's own for one test, the zone as a fallback to a
+fixed offset when `fell_back` is set, so `moxi.times.read()` answers the same on any
+machine; where the C library has `tzset`, a time shown in the machine's zone still
+follows the process's own. Where it has none (Windows), the core decides once per process
+whether the library's zone is the machine's; the helper gives that decision back at the
+test's end, so a pinned zone can't settle it for later tests. `assert_no_raw_times(text, clock)` refuses an ISO stamp, a
+time with `Z` or ` UTC`, and under `12-hour` a 24-hour time (an hour from 13 or with a
+leading zero and no AM or PM), under `24-hour` any AM or PM.
 
 The fsync seam: `os.fsync` (and `os.fdatasync`) is a no-op in every test that is not
 marked `honest_fsync`; the no-op still refuses a closed descriptor. Code must call
@@ -293,7 +344,10 @@ from typing import Any, TypeVar
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from moxi.paths import ANCHOR_HOME_ENV
+from moxi.files import LOCK_FD_ENV
+from moxi.paths import ANCHOR_HOME_ENV, HOME_ENV
+from moxi.proc import LIFELINE_ENV, RUN_TAG_ENV
+from moxi.terminal import STARTED_BY_ENV
 
 from moxi_dev import temp
 from moxi_dev.temp import FENCED_ENV as FENCED_ENV
@@ -396,14 +450,46 @@ HARNESS_HOMES = {
 #: Scheduler); the core's units fence refuses a real supervisor call under pytest without it.
 REAL_SUPERVISOR_ENV = "MOXI_TEST_REAL_SUPERVISOR"
 
+#: The pid of the pytest run the kit names, which the run's controlling process sets at
+#: its configure: the core's agent test stops at that run (module doc, The run's name).
+RUN_PID_ENV = "MOXI_TEST_RUN_PID"
+
 #: Variables carried into the fence unchanged, when set.
 KEPT_ENV = ("PATH", "LANG", "LANGUAGE", "PYTEST_CURRENT_TEST", "PYTEST_VERSION",
             "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID",
-            REAL_SUPERVISOR_ENV)
+            REAL_SUPERVISOR_ENV, RUN_PID_ENV)
 
 #: Whether this is Windows, where the fence also moves the user's folders and keeps the
-#: system's variables; tests replace it.
+#: system's variables, and the run-level clear matches names without case; tests replace
+#: it.
 WINDOWS = os.name == "nt"
+
+#: The prefixes of the variables a harness keeps in an agent's session, which the
+#: run-level clear removes (module doc, The run-level clear): Claude Code's (`CLAUDECODE`,
+#: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's and OpenCode's, the three
+#: harnesses the core's agent test knows.
+AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE")
+#: The names a harness sets outside its prefix, which the clear removes too: Claude Code
+#: sets `AI_AGENT`, and on its tool commands the other three.
+AGENT_ENV_NAMES = ("AI_AGENT", "GIT_EDITOR", "COREPACK_ENABLE_AUTO_PIN",
+                   "NoDefaultCurrentDirectoryInExePath")
+#: The prefix of every variable a Moxi program or module sets, which the clear removes
+#: but for `KEPT_MOXI_ENV`, the locators and the run's inputs.
+MOXI_ENV_PREFIX = "MOXI_"
+#: The kit's own prefix, kept by the clear: its settings and seams, which `moxi-dev
+#: check` and `moxi-dev timed` set for each run they start.
+TEST_PREFIX_ENV = "MOXI_TEST_"
+#: The Moxi names the clear keeps by name: the start mark, which the check sets in CI
+#: too, the one home for every module's roots, and what the core sets for a child it
+#: starts: the tag that names a run so its every process can be ended, the lifeline's
+#: descriptor and the core lock's descriptor.
+KEPT_MOXI_ENV = (STARTED_BY_ENV, HOME_ENV, RUN_TAG_ENV, LIFELINE_ENV, LOCK_FD_ENV)
+#: The locators the clear keeps besides `MOXI_HOME`: a module's root, `MOXI_<NAME>_HOME`
+#: (`MOXI_ANCHOR_HOME` among them), or its runtime directory.
+KEPT_LOCATOR = re.compile(r"MOXI_[A-Z0-9_]+_(?:HOME|RUNTIME_DIR)")
+#: The module-level name under which a pytest plugin declares, as a tuple, the variables
+#: it reads that the command starting the run sets for it; the clear keeps them.
+RUN_INPUT_ATTR = "RUN_INPUT_ENV"
 
 #: On Windows, the user's folders the fence also points under the test's home, each
 #: relative to it, laid out as Windows lays out a profile. The `WIN_PD_OVERRIDE_*`
@@ -879,7 +965,78 @@ def _quiet_ports(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(_plan, "answers", _nothing_answers)
 
 
+def is_kept_moxi_name(name: str, *, fold: bool = False) -> bool:
+    """Whether the run-level clear keeps the `MOXI_` name `name` whatever the run's
+    plugins declare: a `MOXI_TEST_` name, `KEPT_MOXI_ENV` or a locator. With `fold` the
+    name matches without case."""
+    name = name.upper() if fold else name
+    return (name.startswith(TEST_PREFIX_ENV) or name in KEPT_MOXI_ENV
+            or KEPT_LOCATOR.fullmatch(name) is not None)
+
+
+def run_inputs(plugins: Iterable[object]) -> frozenset[str]:
+    """Every name the `plugins` declare in their `RUN_INPUT_ENV`; a plugin that declares
+    none, or something other than names, adds nothing."""
+    found: set[str] = set()
+    for plugin in plugins:
+        try:
+            declared = getattr(plugin, RUN_INPUT_ATTR, ())
+        except Exception:  # noqa: BLE001 -- a plugin object's own attribute lookup
+            continue
+        if isinstance(declared, (tuple, list, frozenset, set)):
+            found.update(name for name in declared if isinstance(name, str))
+    return frozenset(found)
+
+
+def cleared_names(env: Mapping[str, str], inputs: Iterable[str] = (), *,
+                  fold: bool | None = None) -> list[str]:
+    """The names in `env` the run-level clear removes: every name under a harness's prefix
+    (`AGENT_ENV_PREFIXES`), `AGENT_ENV_NAMES`, and every `MOXI_` name the kit doesn't keep
+    (`is_kept_moxi_name`) and no plugin lists among the run's `inputs`. With `fold`
+    (None: `WINDOWS`) names match without case, as Windows reads them."""
+    fold = WINDOWS if fold is None else fold
+
+    def norm(name: str) -> str:
+        return name.upper() if fold else name
+
+    names = {norm(name) for name in AGENT_ENV_NAMES}
+    prefixes = tuple(norm(prefix) for prefix in AGENT_ENV_PREFIXES)
+    kept = {norm(name) for name in inputs}
+    found = []
+    for name in env:
+        key = norm(name)
+        if key.startswith(prefixes) or key in names:
+            found.append(name)
+        elif (key.startswith(MOXI_ENV_PREFIX) and key not in kept
+              and not is_kept_moxi_name(key)):
+            found.append(name)
+    return found
+
+
+def clear_run_env(config: pytest.Config) -> list[str]:
+    """Remove from this process's environment every name `cleared_names` gives, keeping
+    the inputs the plugins pytest has registered declare; the names removed."""
+    inputs = run_inputs(config.pluginmanager.get_plugins())
+    names = cleared_names(os.environ, inputs)
+    for name in names:
+        del os.environ[name]
+    return names
+
+
+def name_run() -> str:
+    """Name this process's pytest run for the core's agent test: set `RUN_PID_ENV` to
+    this process's pid, over any value it inherited, and return it."""
+    os.environ[RUN_PID_ENV] = pid = str(os.getpid())
+    return pid
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    # First, before anything reads the environment, and before xdist starts a worker:
+    # every fixture, worker and child this run starts inherits the cleared environment,
+    # and the run's name. A worker keeps its controller's.
+    clear_run_env(config)
+    if not hasattr(config, "workerinput"):
+        name_run()
     for name, line in MARKERS.items():
         config.addinivalue_line("markers", f"{name}: {line}")
     config.addinivalue_line("markers", f"{LIFTED}: set by the kit on a tier test this "
@@ -2181,15 +2338,250 @@ def _statements(script: str) -> Iterator[str]:
         yield pending
 
 
+# --- shown times ------------------------------------------------------------------------
+
+#: A zone far from most machines' own, and the one used on a machine near it.
+FAR_ZONES = ("Asia/Kolkata", "America/St_Johns")
+_SETTINGS_CONTEXT_ZONES = ("Pacific/Kiritimati", "Pacific/Pago_Pago", "Asia/Kathmandu",
+                           "Africa/Nairobi")
+_WALL_CLOCK_MOVE_S = 31 * 60 * 60
+_ISO_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+_UTC_TIME = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z\b|\s?UTC\b)")
+_CLOCK_TIME = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?::\d{2})?(?![\d:])(\s*[AaPp][Mm]\b)?")
+
+
+def time_settings(zone: str, clock: str) -> None:
+    """Set the core's `time.zone` to `zone` and `time.clock` to `clock` in the test's
+    Moxi home (module doc)."""
+    import time
+
+    from moxi import config
+
+    os.environ.pop("TZ", None)
+    if hasattr(time, "tzset"):
+        time.tzset()
+    config.set_value("moxi", "time.zone", zone, by="test")
+    config.set_value("moxi", "time.clock", clock, by="test")
+
+
+def far_zone() -> str:
+    """A zone whose offset now is at least three hours from this process's own."""
+    import time
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    if hasattr(time, "tzset"):
+        os.environ.pop("TZ", None)
+        time.tzset()
+    now = time.time()
+    own = time.localtime(now).tm_gmtoff
+    for name in FAR_ZONES:
+        offset = datetime.fromtimestamp(now, ZoneInfo(name)).utcoffset().total_seconds()
+        if abs(offset - own) >= 3 * 3600:
+            return name
+    return FAR_ZONES[-1]
+
+
+def far_clock() -> str:
+    """The clock opposite the machine's own (`moxi.times`'s reader of it)."""
+    from moxi import _machine
+
+    return "24-hour" if _machine.readers()[1].read().value == "12-hour" else "12-hour"
+
+
+@contextlib.contextmanager
+def change_time_settings() -> Iterator[None]:
+    """Temporarily change the core's shown zone and clock to different values.
+
+    The chosen zone's current offset differs from both the offset in use and
+    `far_zone()`'s. The chosen clock is the other of 12-hour and 24-hour. Earlier file
+    values are restored on exit, and keys that were unset are unset again.
+    """
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from moxi import config, times
+
+    before = config.load("moxi", config._core_schema())
+    shown = times.read()
+    now = time.time()
+    shown_zone = times.zone()
+    shown_offset = (datetime.fromtimestamp(now).astimezone().utcoffset()
+                    if shown_zone is None
+                    else datetime.fromtimestamp(now, shown_zone).utcoffset())
+    distant = far_zone()
+    distant_offset = datetime.fromtimestamp(now, ZoneInfo(distant)).utcoffset()
+    blocked = {shown_offset, distant_offset}
+    zone = next(name for name in _SETTINGS_CONTEXT_ZONES
+                if datetime.fromtimestamp(now, ZoneInfo(name)).utcoffset() not in blocked)
+    clock = "12-hour" if shown.clock == "24-hour" else "24-hour"
+    try:
+        time_settings(zone, clock)
+        yield
+    finally:
+        for key in ("time.zone", "time.clock"):
+            if before.source(key) == config.FILE:
+                config.set_value("moxi", key, before[key], by="test")
+            else:
+                config.unset("moxi", key, by="test")
+
+
+@contextlib.contextmanager
+def move_wall_clock(modules: Iterable[Any], *, instances: Iterable[Any] = ()) \
+        -> Iterator[None]:
+    """Temporarily move wall-clock bindings forward by one day and seven hours.
+
+    `modules` holds modules whose bound `time`, `datetime` and `date` functions or
+    classes move. `moxi.times` moves too. Each object in `instances` must have a `clock`
+    attribute, which is set to the moved `time.time`. Every binding is restored on exit,
+    and `time.monotonic` is unchanged. An import made inside the body under test and a
+    clock bound in a default argument do not move, so those uses remain review checks.
+    """
+    import datetime as datetime_module
+    import types
+
+    from moxi import times
+
+    real_time = time.time
+    real_time_ns = time.time_ns
+    real_localtime = time.localtime
+    real_gmtime = time.gmtime
+    real_strftime = time.strftime
+    real_datetime = datetime_module.datetime
+    real_date = datetime_module.date
+    def moved_time() -> float:
+        return real_time() + _WALL_CLOCK_MOVE_S
+
+    def moved_time_ns() -> int:
+        return real_time_ns() + _WALL_CLOCK_MOVE_S * 1_000_000_000
+
+    def moved_localtime(*args):
+        return real_localtime(*args) if args else real_localtime(moved_time())
+
+    def moved_gmtime(*args):
+        return real_gmtime(*args) if args else real_gmtime(moved_time())
+
+    def moved_strftime(pattern, *args):
+        return real_strftime(pattern, *args) if args else real_strftime(
+            pattern, moved_localtime())
+
+    class MovedDateTime(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(moved_time(), tz)
+
+        @classmethod
+        def utcnow(cls):
+            return cls.fromtimestamp(real_time() + _WALL_CLOCK_MOVE_S,
+                                     datetime_module.UTC).replace(tzinfo=None)
+
+    class MovedDate(real_date):
+        @classmethod
+        def today(cls):
+            moved = real_datetime.fromtimestamp(moved_time())
+            return cls(moved.year, moved.month, moved.day)
+
+    time_shim = types.ModuleType(time.__name__)
+    time_shim.__dict__.update(vars(time))
+    time_shim.time = moved_time
+    time_shim.time_ns = moved_time_ns
+    time_shim.localtime = moved_localtime
+    time_shim.gmtime = moved_gmtime
+    time_shim.strftime = moved_strftime
+
+    datetime_shim = types.ModuleType(datetime_module.__name__)
+    datetime_shim.__dict__.update(vars(datetime_module))
+    datetime_shim.datetime = MovedDateTime
+    datetime_shim.date = MovedDate
+
+    replacements = (
+        (time, time_shim),
+        (real_time, moved_time),
+        (real_time_ns, moved_time_ns),
+        (real_localtime, moved_localtime),
+        (real_gmtime, moved_gmtime),
+        (real_strftime, moved_strftime),
+        (datetime_module, datetime_shim),
+        (real_datetime, MovedDateTime),
+        (real_date, MovedDate),
+    )
+    targets, seen = [], set()
+    for module in (*modules, times):
+        if id(module) not in seen:
+            targets.append(module)
+            seen.add(id(module))
+
+    with pytest.MonkeyPatch.context() as moved:
+        for module in targets:
+            for name, value in tuple(vars(module).items()):
+                replacement = next((new for old, new in replacements if value is old), None)
+                if replacement is not None:
+                    moved.setattr(module, name, replacement)
+        for instance in instances:
+            if not hasattr(instance, "clock"):
+                raise AttributeError("a clock-bearing instance has no clock attribute")
+            moved.setattr(instance, "clock", moved_time)
+        yield
+
+
+class _PinnedReader:
+    """A machine reader of the core's that answers `value` whatever machine runs it."""
+
+    def __init__(self, value: str, *, fell_back: bool):
+        self.value, self.fell_back = value, fell_back
+
+    def marker(self) -> tuple:
+        return (self.value, self.fell_back)
+
+    def offsets(self) -> None:
+        return None
+
+    def read(self):
+        from moxi import _machine
+
+        return _machine.Answer(self.value, "the test's", fell_back=self.fell_back)
+
+
+def pin_machine_time(monkeypatch: pytest.MonkeyPatch, zone: str, clock: str = "24-hour",
+                     *, fell_back: bool = False) -> None:
+    """Have the core read `zone` and `clock` as the machine's own for one test, through
+    pytest's `monkeypatch`; `fell_back` says no source named the zone (module doc)."""
+    from moxi import _machine, times
+
+    pinned = (_PinnedReader(zone, fell_back=fell_back),
+              _PinnedReader(clock, fell_back=False))
+    monkeypatch.setattr(_machine, "readers", lambda: pinned)
+    monkeypatch.setattr(times, "_loaded", list(times._loaded))
+
+
+def assert_no_raw_times(text: str, clock: str) -> None:
+    """Refuse a time in `text` that `moxi.times` didn't format under `clock` (module
+    doc)."""
+    found = _ISO_STAMP.search(text) or _UTC_TIME.search(text)
+    if found is not None:
+        raise AssertionError(f"a raw time {found.group(0)!r} in {text!r}")
+    for found in _CLOCK_TIME.finditer(text):
+        hour, half = found.group(1), found.group(3)
+        if clock == "24-hour" and half:
+            raise AssertionError(f"a 12-hour time {found.group(0)!r} under 24-hour in "
+                                 f"{text!r}")
+        if clock == "12-hour" and not half and (int(hour) >= 13 or hour.startswith("0")):
+            raise AssertionError(f"a 24-hour time {found.group(0)!r} under 12-hour in "
+                                 f"{text!r}")
+
+
 __all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV",
            "GATE_CHAIN_S", "GATE_RESAMPLE_S", "GATE_SAMPLE_S", "GAUGES", "Fence",
            "FenceError", "Gauge", "GaugeReading", "HARNESS_HOMES", "IDLE_ENV", "Idle",
            "KEPT_ENV", "LEAVE_OUT_ENV", "LIFTED", "LIVE_ENV", "MARKERS", "NOT_MEASURED",
            "PARENT_GRACE_S", "PARENT_PID_ENV", "PARENT_POLL_S", "PROC_STAT",
-           "PROC_WAIT_S", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "SHUTDOWN_POLL",
-           "STACKS_AT_ENV", "STACKS_ENV", "Seam", "Selection", "TIERS", "TIERS_ENV",
+           "PROC_WAIT_S", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
+           "SHUTDOWN_POLL", "STACKS_AT_ENV", "STACKS_ENV", "Seam", "Selection", "TIERS", "TIERS_ENV",
            "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV", "TIMED_SLACK_ENV",
-           "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "arm_stacks", "console_script", "fence",
-           "findings_of", "idle", "param_id", "selection", "served", "short_dir",
-           "stat_counts", "terminal_record", "timed_reading", "timed_slack",
-           "touches_match", "uv_env", "wait_for", "watch_parent", "write_sqlite"]
+           "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "FAR_ZONES", "arm_stacks",
+           "assert_no_raw_times", "change_time_settings", "console_script", "far_clock",
+           "far_zone", "fence", "findings_of", "idle", "move_wall_clock", "param_id",
+           "pin_machine_time", "selection", "served", "short_dir", "stat_counts",
+           "terminal_record", "timed_reading", "timed_slack", "time_settings",
+           "touches_match", "uv_env", "wait_for", "watch_parent",
+           "write_sqlite"]

@@ -1492,3 +1492,32 @@ def test_the_unanswered_record_drops_only_on_a_message_to_operator(rig):
                        reply_to=None, at=0.0, verified=True)
     assert rig.daemon._pays(to_archivist, R, "operator", "100") is False
     assert rig.daemon._pays(to_him, R, "operator", "100") is True
+
+
+# ------------------------------------------- the claim socket's `mail` op
+
+def test_mail_lists_what_the_ledger_owes_with_no_body(unit):
+    """The shim's claim holder answers `mail` from the ledger: each owed id with its
+    author, when it was delivered and why it owes, oldest first; no body."""
+    inject(unit, msg(102, "operator", tier="operator", posture="open", text="secret words"),
+           msg(101, posture="once", text="other words"))
+    answer = unit.claims.dispatch("mail", None)
+    assert answer["owed"] == [
+        {"message_id": "101", "author": LEAD_Q, "delivered_at": T0 + 300,
+         "why": "director"},
+        {"message_id": "102", "author": "operator", "delivered_at": T0 + 300,
+         "why": "operator"}]
+    assert answer["last_refusal"] is None
+    assert "words" not in str(answer["owed"])
+
+
+def test_a_refused_register_is_the_shims_last_refusal(rig):
+    from moxi_comms.client import DaemonError
+
+    rig.shim(**REVIEWER)
+    late = rig.shim(**REVIEWER, start=False)
+    with pytest.raises(DaemonError) as refused:
+        late.start()
+    words = late.claims.dispatch("mail", None)["last_refusal"]["words"]
+    assert words == str(refused.value)
+    assert not hasattr(late, "last_refusal")

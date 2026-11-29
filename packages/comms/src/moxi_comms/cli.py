@@ -130,12 +130,14 @@ its current session, and its held mail ends with its binding). The `sent` line c
 first, one `held:` line per held recipient with when its cache went cold, and the last
 line says when each held recipient reads it.
 Recipients that pass get the message now. An agent comms has no clock for, a model with
-no lifetime row included, reads `no-cache` and gets its mail live. A read comms cannot
-make refuses the whole post -- nothing posted, exit 75 (`TEMPFAIL`, outcome `cache-unread`) -- and the refusal
-opens with "Nothing was sent:" and each refused recipient's reason, and closes with
-"Nothing was sent.": a bound recipient whose read is `unknown` (no session id yet, a
-transcript comms cannot read), a failed `session` query, and a name that unbound while
-comms checked it. There is no size exception and no sender exemption: the operator's
+no lifetime row included, reads `no-cache` and gets its mail at once, and the send
+reports it `unchecked` with a line saying why, since it may wake a cold session. A read
+comms cannot make refuses the whole post -- nothing posted, exit 75 (`TEMPFAIL`, outcome
+`cache-unread`) -- and the refusal opens with "Nothing was sent:" and each refused
+recipient's reason, and closes with "Nothing was sent.": a bound recipient whose read is
+`unknown` (no session id yet, a transcript comms cannot read), a failed `session` query,
+a name that unbound while comms checked it, and, with `[cache] required = true`, a read
+that finds the cache module missing. There is no size exception and no sender exemption: the operator's
 lane and every reserved name are held like any agent. There is no
 override. On every exit path the outcome line is last and every NOTE comes before it,
 so the last line tells the truth. The verb's check decides what it says; the daemon
@@ -1413,6 +1415,17 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     wh = sub.add_parser("whoami", help="what comms identity this session holds")
     wh.set_defaults(func=cmd_whoami)
 
+    st = sub.add_parser("status", help="one session's mail: what is queued for its name, "
+                                       "the replies it owes and its adapter's last "
+                                       "refusal")
+    st.add_argument("--session", metavar="ID",
+                    help="the session whose claim file records this launch or harness "
+                         "session id (default: this process's own session)")
+    st.add_argument("--json", action="store_true",
+                    help="one JSON object: name, state, kind, queued, owed, last_refusal, "
+                         "adapter_gone, daemon_running")
+    st.set_defaults(func=cmd_status)
+
     ex = sub.add_parser("exit-session", help="end a headless session by its name")
     ex.add_argument("name", help="the session's comms name, bare; the scope goes in "
                                  "--scope or --global (the global identity by default)")
@@ -1433,6 +1446,14 @@ def cmd_whoami(args, ctx: Context) -> int:
     """What comms identity this session holds, read from its claim, or why it holds
     none. Reads the claim socket and nothing else."""
     return claimhold.whoami(ctx.env, say=ctx.say)
+
+
+def cmd_status(args, ctx: Context) -> int:
+    """One session's mail (`mail_status.run`): this process's own session, or the one
+    `--session` names. Exit `REFUSED` when no adapter is known for it, else `OK`."""
+    from . import mail_status
+
+    return mail_status.run(ctx, session=args.session, as_json=args.json)
 
 
 #: How often `exit-session` reads the claim files while it waits for the name to go.

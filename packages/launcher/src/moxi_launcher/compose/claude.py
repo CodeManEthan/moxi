@@ -68,7 +68,8 @@ HARNESS = "claude"
 ADDITIONS = "<launch additions>"
 #: The rows in the order they are composed. A launch sets one of `session_id` and
 #: `resume`, the second only on a resume.
-ORDER = ("session_id", "resume", "append_system_prompt_file", "agent", "model", "effort", "tools",
+ORDER = ("session_id", "resume", "append_system_prompt_file", "agent", "model", "effort",
+         "max_budget_usd", "tools",
          "allowed_tools", "disallowed_tools", "plugin_dir", ADDITIONS, "mcp_config",
          "add_dir", "native_name", "remote_control", "permission_mode")
 #: Rows the comms wrapper sets itself: they leave the claude argv.
@@ -132,13 +133,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                       "give it --brief, --brief-file or --handoff")
 
     block = common.identity_block(
-        session_id=ctx.session_id, cwd=cwd, posture=ctx.posture_of(values),
-        project_key=ctx.project_key, identity=identity, scope=scope,
+        cwd=cwd, project_key=ctx.project_key, identity=identity, scope=scope,
         handoff_dir=ctx.handoff_dir,
         agent_role=common.agent_role(str(values.get("agent") or ""), found=ctx.role_found),
         keep_warm=values.get("keep_warm") == "on")
+    launch = common.launch_lines(session_id=ctx.session_id, posture=ctx.posture_of(values))
     prompt_file = PromptFile(common.prompt_path(ctx.runs_dir, ctx.request_id),
-                             common.seat_text(block, ctx.instructions))
+                             common.seat_text(block, ctx.instructions, launch))
 
     owned = {"resume" if ctx.resume else "session_id": ctx.session_id,
              "append_system_prompt_file": prompt_file.path}

@@ -60,18 +60,45 @@ the catalog's own:
              harness sends; `drop`, the row unset, for a row about who the session is,
              what its first turn says, or how it lives and ends; `own`, the row composed
              again for the fork, for a row the launcher composes for each launch itself
+    unset    the value that sets nothing and composes no flag: on an `int` or `float`
+             row, the number its harness reads as no value; on a `bool` row, `true`, so
+             the row's flag (one that turns a thing off) is composed when the value is
+             false
 
 The modes are Claude's `interactive` (`claude`) and `print` (`claude -p`), and Codex's
 `interactive` (`codex`), `exec` (`codex exec`) and `host` (turns' Codex host, and comms'
 Codex wrapper, which takes the host's flags). A harness file also holds one `[catalog]`
 table: the harness, the version its lists were checked against, and per `--help` command
 (`[catalog.help.<name>]`) the argv that prints it, the modes it covers and the flags it
-lists that no row spells (`others`).
+lists that no row spells (`others`). Its `[catalog.modes.<mode>]` tables name the
+harness's modes, in order, each with `words`, how a refusal names its command; `MODES`
+and `COMMANDS` are read from them. Its other fields, each optional:
+
+    composer     "plain" for the general composer (`compose/plain.py`), which composes
+                 the harness from this file alone; absent for a harness with its own
+    command      the program a plain launch runs, required with `composer = "plain"`
+    launched_by  "anyone" (the default) or "person": whether only the person may start
+                 the harness's launches
+    links        the Moxi modules the harness's launches use; a launch of it composes as
+                 if no other were installed, so a launcher row that `requires` another is
+                 not offered for it (`Row.unoffered`). Absent: every module
+    passthrough  whether flags the catalog doesn't know pass on (default true). With
+                 false any flag passed on is refused (`NoPassthrough`), and
+                 `[defaults] extra_flags` is left out of the harness's launches
+    env_remove   environment names taken out of the child's environment, after the scrub
+    reads        the folders the harness reads skills, rules, hooks or settings from:
+                 `~/...` for the account's, a bare relative path for a project's
+
+A plain harness's mode tables also take `args` (the words after the command), `targets`
+(the launch targets that compose in the mode, each in one mode), `prompt` (where the
+first turn goes: `argv`, the first word after `args`; `file`, a run file whose path
+follows `prompt_flag`; absent, the mode takes none) and `prompt_flag`.
 
 What this module gives the rest of the launcher:
 
 - `load(harness)` and `launcher()`: the parsed catalogs, checked when read; `offered(...)`
-  the rows a user may set on this install, for a harness when one is named.
+  the rows a user may set on this install, for a harness when one is named; `plain`,
+  `linked` and `passes_on`, what a harness's `[catalog]` table says of its launches.
 - `forked(harness, values)`: a fork's values from its parent's, by each row's `fork`
   class.
 - `refuse_values(harness, values, chosen=...)`: the rules between a launch's values that
@@ -111,13 +138,38 @@ from moxi import names
 from moxi.config import Key
 
 MODULE = "launcher"
-#: The harnesses a catalog ships for, and the modes each one's commands compose in.
-MODES = {"claude": ("interactive", "print"), "codex": ("interactive", "exec", "host")}
-HARNESSES = tuple(MODES)
-#: How a refusal names a mode's command.
-COMMANDS = {("claude", "interactive"): "claude", ("claude", "print"): "claude -p",
-            ("codex", "interactive"): "codex", ("codex", "exec"): "codex exec",
-            ("codex", "host"): "turns' Codex host"}
+#: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
+HARNESSES = ("claude", "codex", "grok")
+
+
+class _FromFiles(Mapping):
+    """A table read from the shipped catalogs' `[catalog.modes.*]` tables on first use:
+    the modes of each harness (`MODES`), or how a refusal names each mode's command
+    (`COMMANDS`)."""
+
+    def __init__(self, part: int):
+        self._part = part
+
+    def _table(self) -> Mapping:
+        return _shipped_modes()[self._part]
+
+    def __getitem__(self, key):
+        return self._table()[key]
+
+    def __iter__(self):
+        return iter(self._table())
+
+    def __len__(self) -> int:
+        return len(self._table())
+
+    def __repr__(self) -> str:
+        return repr(dict(self._table()))
+
+
+#: The modes each harness's commands compose in, in its file's order.
+MODES: Mapping[str, tuple[str, ...]] = _FromFiles(0)
+#: How a refusal names a mode's command, by (harness, mode): the mode table's `words`.
+COMMANDS: Mapping[tuple[str, str], str] = _FromFiles(1)
 #: The name of the launcher's own rows, in place of a harness.
 LAUNCHER = "launcher"
 #: The launcher row that holds the flags passed on to the harness, last on its argv.
@@ -132,7 +184,9 @@ TAKES_POLICY = "takes_policy_directors"
 #: approvals, its approve-for-me hands approvals to an automatic reviewer, and its host
 #: takes a permissions profile in place of a sandbox mode. Codex also takes hidden
 #: aliases that its `--help` never shows, so the help check can't find them: `--yolo`
-#: for the bypass and `--not-so-yolo` for approve-for-me.
+#: for the bypass and `--not-so-yolo` for approve-for-me. Grok's approve every tool
+#: (`--always-approve`, and its hidden `--yolo`) or add an allow rule (`--allow`, and the
+#: hidden `--allowedTools` and `--allowed-tools`), each what its permission mode sets.
 POSTURE_FLAGS = {
     "claude": {"--dangerously-skip-permissions": "permission_mode",
                "--allow-dangerously-skip-permissions": "permission_mode"},
@@ -141,6 +195,11 @@ POSTURE_FLAGS = {
               "--yolo": "sandbox",
               "--approve-for-me": "approval",
               "--not-so-yolo": "approval"},
+    "grok": {"--always-approve": "permission_mode",
+             "--yolo": "permission_mode",
+             "--allow": "permission_mode",
+             "--allowedTools": "permission_mode",
+             "--allowed-tools": "permission_mode"},
 }
 #: Flags of turns' Codex host that a launch never passes on, though the host takes them,
 #: each with what to do instead. A thread is resumed only through the launcher's own
@@ -189,7 +248,7 @@ TYPES = ("bool", "int", "float", "string", "enum", "path", "list")
 KEY_FIELDS = ("type", "default", "doc", "values", "env", "retired")
 OWN_FIELDS = ("flag", "aliases", "repeatable", "optional_value", "variadic", "modes",
               "items", "owned", "posture", "since", "hidden", "requires", "condition",
-              "when", "offered_with", "fork", "retired_values")
+              "when", "offered_with", "fork", "retired_values", "unset")
 #: What the browser's launch options read of a row: where it is drawn, what it is called,
 #: which of its values can hurt, and what it needs to be drawn or typed.
 PANEL_FIELDS = ("group", "sub", "label", "danger", "carry", "shown_with", "typed_with")
@@ -332,6 +391,43 @@ class WrapperFlags(Refused):
                          "(model, sandbox, add_dir, config), or launch without an identity")
 
 
+class NoPassthrough(Refused):
+    """Flags passed on to a harness whose catalog passes none on (`passthrough =
+    false`)."""
+
+    code = "no-passthrough"
+
+    def __init__(self, harness: str, tokens: Sequence[str]):
+        self.tokens = tuple(tokens)
+        super().__init__(EXTRA, f"a {harness} launch passes no flags on, and was given "
+                                f"{' '.join(self.tokens)}",
+                         f"leave them out: the launcher passes nothing to {harness} but "
+                         "the rows its catalog lists (moxi launcher catalog " + harness
+                         + ")")
+
+
+class PlainHarness(Refused):
+    """An act on a plain harness's launch (`plain`): the launcher knows no session of
+    one, so it can't resume, fork, relaunch, continue, exit, keep warm or recycle it.
+    `act` is the act's words, after "the launcher doesn't"."""
+
+    code = "plain-harness"
+
+    def __init__(self, harness: str, act: str):
+        self.harness, self.act = harness, act
+        command = load(harness).command or harness
+        super().__init__(None, f"the launcher doesn't {act} {harness} sessions",
+                         f"a {harness} session is {command}'s own: use {command} itself in "
+                         "a terminal")
+
+
+def refuse_plain(harness: object, act: str) -> None:
+    """Raise `PlainHarness` when `harness` is a plain harness; `act` is the refused act's
+    words ("resume", "keep warm")."""
+    if plain(harness):
+        raise PlainHarness(str(harness), act)
+
+
 def refuse_wrapper_flags(harness: str, identity: object, tokens: Sequence[str]) -> None:
     """Raise `WrapperFlags` when a Codex launch with a comms identity passes flags on."""
     tokens = [str(token) for token in tokens or ()]
@@ -449,7 +545,9 @@ class When:
 class Row:
     """One catalog row. `harness` is None for a launcher row. `requires` is one module's
     name, or a tuple of several, all needed (`required` is always the tuple). `shown_with`
-    is always a tuple, empty when the row names none."""
+    is always a tuple, empty when the row names none. `unset` is the value the row's file
+    says sets nothing (an int row's `0` where its harness reads 0 as no value, a bool
+    row's true where its flag turns a thing off), None when it names none."""
 
     name: str
     harness: str | None
@@ -483,6 +581,7 @@ class Row:
     shown_with: tuple[str, ...] = ()
     typed_with: str | None = None
     fork: str = "own"
+    unset: object = None
 
     @property
     def required(self) -> tuple[str, ...]:
@@ -524,8 +623,17 @@ class Row:
                   harness: str | None = None) -> tuple[str, str] | None:
         """Why a live row is not offered on this install, as a refusal's problem and
         hint, or None when it is: the first module it needs that is absent, else its
-        condition's words. A retired row reads None here; `check` refuses it."""
+        condition's words. For a `harness` whose catalog names its `links`, a module
+        outside them reads as absent first: a launch of it composes as if no other
+        module were installed. A retired row reads None here; `check` refuses it."""
         avail = _available(available)
+        links = linked(harness)
+        if links is not None:
+            for module in self.required:
+                if module not in links:
+                    return (f"{self.name} is not taken by {harness} launches",
+                            f"leave {self.name} out: a {harness} launch uses "
+                            + (", ".join(links) or "no other module"))
         for module in self.required:
             if not avail(module):
                 return (f"{self.name} needs {module}",
@@ -588,12 +696,20 @@ class Row:
             return list(value)
         return value
 
+    def sets(self, value: object) -> bool:
+        """Whether `value` sets the row: it is set (`is_set`) and is not the value the
+        row's file names as setting nothing (`unset`). A bool row whose unset value is
+        true is set by false."""
+        if self.type == "bool" and self.unset is not None:
+            return isinstance(value, bool) and value is not self.unset
+        return is_set(value) and not (self.unset is not None and value == self.unset)
+
     def tokens(self, mode: str, value: object, *, cwd: str | os.PathLike | None = None
                ) -> list[str]:
         """The tokens mode `mode` spells `value` as; [] when the value does not set the
-        row. Raises `KeyError` when the mode does not take the row."""
+        row (`sets`). Raises `KeyError` when the mode does not take the row."""
         spelling = self.modes[mode]
-        if not is_set(value):
+        if not self.sets(value):
             return []
         if self.type == "bool":
             return [spelling.flag] + ([spelling.render(value, cwd)]
@@ -627,15 +743,45 @@ class Help:
 
 
 @dataclass(frozen=True)
+class Mode:
+    """One `[catalog.modes.<mode>]` table: how a refusal names the mode's command
+    (`words`), and for a plain harness the words after its command (`args`), the launch
+    targets that compose in it (`targets`), where the first turn goes (`prompt`: `argv`,
+    `file`, or None when the mode takes none) and the flag a `file` prompt's path follows
+    (`prompt_flag`)."""
+
+    name: str
+    words: str
+    args: tuple[str, ...] = ()
+    targets: tuple[str, ...] = ()
+    prompt: str | None = None
+    prompt_flag: str | None = None
+
+
+@dataclass(frozen=True)
 class Catalog:
     """One parsed catalog file: a harness's rows, or the launcher's (`harness` is
-    `LAUNCHER`)."""
+    `LAUNCHER`). A harness's file also says, in its `[catalog]` table, how its launches
+    are made: `modes`, its `[catalog.modes.*]` tables in file order; `composer`, `plain`
+    for the general composer or None for the harness's own; `command`, the program a plain
+    launch runs; `launched_by`, `anyone` or `person`; `links`, the Moxi modules its
+    launches use (None for every one); `passthrough`, whether unknown flags pass on;
+    `env_remove`, the names taken out of the child's environment; and `reads`, the folders
+    the harness reads skills, rules, hooks or settings from."""
 
     harness: str
     rows: Mapping[str, Row]
     source: str
     checked: str | None = None
     helps: tuple[Help, ...] = ()
+    modes: Mapping[str, Mode] = field(default_factory=lambda: MappingProxyType({}))
+    composer: str | None = None
+    command: str | None = None
+    launched_by: str = "anyone"
+    links: tuple[str, ...] | None = None
+    passthrough: bool = True
+    env_remove: tuple[str, ...] = ()
+    reads: tuple[str, ...] = ()
 
     def __getitem__(self, name: str) -> Row:
         return self.rows[name]
@@ -660,7 +806,7 @@ class Catalog:
 @cache
 def load(harness: str) -> Catalog:
     """The shipped catalog of `harness`, read and checked once per process."""
-    if harness not in MODES:
+    if harness not in HARNESSES:
         raise ValueError(f"no catalog for harness {harness!r}; the harnesses are "
                          f"{', '.join(HARNESSES)}")
     catalog = _read(harness)
@@ -676,6 +822,24 @@ def load(harness: str) -> Catalog:
 def launcher() -> Catalog:
     """The launcher's own rows, read and checked once per process."""
     return _read(LAUNCHER)
+
+
+def plain(harness: object) -> bool:
+    """Whether `harness` is a plain harness: one the general composer composes from its
+    catalog alone (`composer = "plain"`). False for a name no catalog ships."""
+    return harness in HARNESSES and load(str(harness)).composer == PLAIN
+
+
+def linked(harness: object) -> tuple[str, ...] | None:
+    """The Moxi modules a `harness` launch uses, when its catalog names them (`links`);
+    None when it uses every one, or names no shipped harness."""
+    return load(str(harness)).links if harness in HARNESSES else None
+
+
+def passes_on(harness: str) -> bool:
+    """Whether a `harness` launch passes flags the catalog doesn't know on after `--`
+    (`passthrough`)."""
+    return load(harness).passthrough
 
 
 def offered(harness: str, available: Callable[[str], bool] | None = None
@@ -695,9 +859,12 @@ def row(harness: str, name: str) -> Row | None:
 
 
 def unset(row_: Row) -> object:
-    """The value that leaves `row_` unset: false for a bool, or a string row whose
-    default is false; [] for a list; "" for any other string or a path; the default for
-    the rest, an `enum` row's default being its value that sets nothing."""
+    """The value that leaves `row_` unset: the one its file names (`Row.unset`); else
+    false for a bool, or a string row whose default is false; [] for a list; "" for any
+    other string or a path; the default for the rest, an `enum` row's default being its
+    value that sets nothing."""
+    if row_.unset is not None:
+        return row_.unset
     if row_.type == "list":
         return []
     if row_.type == "bool" or (row_.type == "string" and row_.default is False):
@@ -744,6 +911,12 @@ def drop_retired(harness: str, values: Mapping[str, object]
 
 
 def _read(name: str) -> Catalog:
+    source, text = _text(name)
+    return parse_text(text, harness=name, source=source)
+
+
+def _text(name: str) -> tuple[str, str]:
+    """A shipped catalog file's name, for a refusal, and its text."""
     from importlib.resources import files
 
     source = f"{__package__}/catalog/{name}.toml"
@@ -753,7 +926,7 @@ def _read(name: str) -> Catalog:
     except (OSError, UnicodeDecodeError) as exc:
         raise CatalogError(source, None, f"cannot be read ({exc}); reinstall the "
                            "launcher") from None
-    return parse_text(text, harness=name, source=source)
+    return source, text
 
 
 def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
@@ -764,12 +937,13 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
     except tomllib.TOMLDecodeError as exc:
         raise CatalogError(source, None, f"is not valid TOML ({exc})") from None
     meta = data.pop("catalog", None)
+    if harness == LAUNCHER and meta is not None:
+        raise CatalogError(source, None, "the launcher's rows take no [catalog] table")
+    mode_names = () if harness == LAUNCHER else _mode_names(meta, harness, source)
     rows = {}
     for name, spec in data.items():
-        rows[name] = _row(name, spec, harness, source)
+        rows[name] = _row(name, spec, harness, source, mode_names)
     if harness == LAUNCHER:
-        if meta is not None:
-            raise CatalogError(source, None, "the launcher's rows take no [catalog] table")
         for row_ in rows.values():
             if row_.offered_with is not None and row_.offered_with not in rows:
                 raise CatalogError(source, row_.name, f"is offered_with "
@@ -780,26 +954,137 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
                                        f"{need.applies_with!r}, which is not a launcher "
                                        "row")
         return Catalog(LAUNCHER, MappingProxyType(rows), source)
-    checked, helps = _meta(meta, harness, source)
-    catalog = Catalog(harness, MappingProxyType(rows), source, checked, helps)
-    covered = {mode for help_ in helps for mode in help_.modes}
-    if covered != {m for m in MODES[harness] if m != "host"}:
+    fields_ = _meta(meta, harness, source, mode_names)
+    catalog = Catalog(harness, MappingProxyType(rows), source, **fields_)
+    covered = {mode for help_ in catalog.helps for mode in help_.modes}
+    if covered != {m for m in mode_names if m != "host"}:
         raise CatalogError(source, None, "its [catalog.help] tables do not cover every "
                            "mode but host exactly once")
     return catalog
 
 
-def _meta(meta, harness, source) -> tuple:
+#: The `[catalog]` table's fields.
+META_FIELDS = ("harness", "checked", "help", "composer", "command", "launched_by", "links",
+               "passthrough", "env_remove", "reads", "modes")
+#: The fields of one `[catalog.modes.<mode>]` table; a harness with its own composer
+#: takes `words` alone.
+MODE_FIELDS = ("words", "args", "targets", "prompt", "prompt_flag")
+#: The composer a plain harness names: the general one, `compose/plain.py`.
+PLAIN = "plain"
+#: Who may start a harness's launches (`launched_by`): anyone, or only the person.
+LAUNCHED_BY = ("anyone", "person")
+#: Where a plain mode puts a launch's first turn (`prompt`): the first word after its
+#: `args`, or a run file whose path follows `prompt_flag`.
+PROMPTS = ("argv", "file")
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _mode_names(meta, harness: str, source: str) -> tuple[str, ...]:
+    """The modes a harness file's rows may name: its `[catalog.modes.*]` tables, in file
+    order, or the shipped harness's modes when the text has none (a test's catalog)."""
+    tables = meta.get("modes") if isinstance(meta, dict) else None
+    if tables is None:
+        if harness in HARNESSES:
+            return tuple(MODES[harness])
+        raise CatalogError(source, None, "[catalog] has no modes tables")
+    if not isinstance(tables, dict) or not tables:
+        raise CatalogError(source, None, "[catalog] modes is not a table of mode tables")
+    for mode in tables:
+        if not _NAME.fullmatch(mode):
+            raise CatalogError(source, None, f"[catalog.modes.{mode}] is not a mode name: "
+                                             "lower-case letters, digits and _")
+    return tuple(tables)
+
+
+def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
+    """A harness file's `[catalog.modes.*]` tables, checked: each names its command's
+    `words`; a plain harness's also its `targets`, its `args` and where its first turn
+    goes. No target composes in two modes."""
+    plain = composer == PLAIN
+    out: dict[str, Mode] = {}
+    seen: dict[str, str] = {}
+    for name, spec in (raw or {}).items():
+        where = f"[catalog.modes.{name}]"
+        allowed = MODE_FIELDS if plain else ("words",)
+        if not isinstance(spec, dict) or set(spec) - set(allowed):
+            raise bad(f"{where} takes only {', '.join(allowed)}")
+        words = spec.get("words")
+        if not isinstance(words, str) or not words.strip() or "\n" in words:
+            raise bad(f"{where} has no words: how a refusal names its command")
+        if not plain:
+            out[name] = Mode(name, words)
+            continue
+        args, targets = spec.get("args", []), spec.get("targets")
+        if not _str_list(args):
+            raise bad(f"{where} args is not a list of strings")
+        if not _str_list(targets) or not targets or len(set(targets)) != len(targets):
+            raise bad(f"{where} targets is not a list of distinct target names")
+        for target in targets:
+            if target in seen:
+                raise bad(f"{where} names target {target}, which mode {seen[target]} "
+                          "names too")
+            seen[target] = name
+        prompt, prompt_flag = spec.get("prompt"), spec.get("prompt_flag")
+        if prompt is not None and prompt not in PROMPTS:
+            raise bad(f"{where} prompt is {prompt!r}; use one of {', '.join(PROMPTS)}, "
+                      "or leave it out for a mode that takes no first turn")
+        if (prompt == "file") != (prompt_flag is not None):
+            raise bad(f"{where} has a prompt_flag exactly when its prompt is file")
+        if prompt_flag is not None and not (isinstance(prompt_flag, str)
+                                            and _FLAG.fullmatch(prompt_flag)):
+            raise bad(f"{where} prompt_flag {prompt_flag!r} is not a flag")
+        out[name] = Mode(name, words, tuple(args), tuple(targets), prompt, prompt_flag)
+    return out
+
+
+def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
+    """The `[catalog]` table's fields, as `Catalog` takes them."""
     def bad(problem):
         return CatalogError(source, None, problem)
 
     if not isinstance(meta, dict):
         raise bad("lacks its [catalog] table")
-    unknown = sorted(set(meta) - {"harness", "checked", "help"})
+    unknown = sorted(set(meta) - set(META_FIELDS))
     if unknown:
         raise bad(f"[catalog] has unknown field(s) {', '.join(unknown)}")
     if meta.get("harness") != harness:
         raise bad(f"[catalog] names harness {meta.get('harness')!r}, not {harness!r}")
+    composer = meta.get("composer")
+    if composer is not None and composer != PLAIN:
+        raise bad(f"[catalog] composer is {composer!r}; a harness with a composer of its "
+                  f"own leaves it out, and any other names {PLAIN!r}")
+    program = meta.get("command")
+    if composer == PLAIN:
+        if not (isinstance(program, str) and program.strip()
+                and not re.search(r"[\s/\\]", program)):
+            raise bad("[catalog] command is not a program's name, which a plain harness "
+                      "needs")
+    elif program is not None:
+        raise bad("[catalog] has a command, which only a plain harness takes")
+    if composer == PLAIN and "modes" not in meta:
+        raise bad("[catalog] has no modes tables, which a plain harness needs")
+    tables = _mode_tables(meta.get("modes"), composer, bad)
+    launched_by = meta.get("launched_by", "anyone")
+    if launched_by not in LAUNCHED_BY:
+        raise bad(f"[catalog] launched_by is {launched_by!r}; use one of "
+                  f"{', '.join(LAUNCHED_BY)}")
+    links = meta.get("links")
+    if links is not None and (not _str_list(links) or len(set(links)) != len(links)
+                              or not all(names.is_module_name(m) for m in links)):
+        raise bad("[catalog] links is not a list of distinct module names")
+    passthrough = meta.get("passthrough", True)
+    if not isinstance(passthrough, bool):
+        raise bad(f"[catalog] passthrough is {passthrough!r}, not a bool")
+    env_remove = meta.get("env_remove", [])
+    if not _str_list(env_remove) or not all(_ENV_NAME.fullmatch(n) for n in env_remove):
+        raise bad("[catalog] env_remove is not a list of environment names")
+    reads = meta.get("reads", [])
+    if not _str_list(reads) or not all(
+            item.strip() and (item.startswith("~/") or not (
+                item.startswith(("/", "\\", "~")) or re.match(r"[A-Za-z]:", item)))
+            for item in reads):
+        raise bad("[catalog] reads is not a list of folders, each ~/... or a path "
+                  "relative to the project")
     checked = meta.get("checked")
     if checked is not None and not (isinstance(checked, str)
                                     and _VERSION.fullmatch(checked)):
@@ -814,17 +1099,45 @@ def _meta(meta, harness, source) -> tuple:
         if not _str_list(command) or not command:
             raise bad(f"[catalog.help.{name}] command is not a list of strings")
         if (not _str_list(modes) or not modes or "host" in modes
-                or set(modes) - set(MODES[harness]) or seen_modes & set(modes)):
+                or set(modes) - set(mode_names) or seen_modes & set(modes)):
             raise bad(f"[catalog.help.{name}] modes must be {harness}'s modes, host "
                       "excluded, each in one help")
         seen_modes.update(modes)
         if not _str_list(others) or not all(_FLAG.fullmatch(f) for f in others):
             raise bad(f"[catalog.help.{name}] others is not a list of flags")
         helps.append(Help(name, tuple(command), tuple(modes), frozenset(others)))
-    return checked, tuple(helps)
+    return {"checked": checked, "helps": tuple(helps),
+            "modes": MappingProxyType(tables), "composer": composer, "command": program,
+            "launched_by": launched_by, "links": None if links is None else tuple(links),
+            "passthrough": passthrough, "env_remove": tuple(env_remove),
+            "reads": tuple(reads)}
 
 
-def _row(name, spec, harness, source) -> Row:
+@cache
+def _shipped_modes() -> tuple[Mapping, Mapping]:
+    """`MODES` and `COMMANDS`, read from each shipped harness file's `[catalog.modes.*]`
+    tables."""
+    modes: dict[str, tuple[str, ...]] = {}
+    commands: dict[tuple[str, str], str] = {}
+    for harness in HARNESSES:
+        source, text = _text(harness)
+        try:
+            meta = tomllib.loads(text).get("catalog")
+        except tomllib.TOMLDecodeError as exc:
+            raise CatalogError(source, None, f"is not valid TOML ({exc})") from None
+        if not isinstance(meta, dict) or not isinstance(meta.get("modes"), dict):
+            raise CatalogError(source, None, "[catalog] has no modes tables")
+
+        def bad(problem, source=source):
+            return CatalogError(source, None, problem)
+
+        tables = _mode_tables(meta["modes"], meta.get("composer"), bad)
+        modes[harness] = tuple(tables)
+        commands.update({(harness, name): mode.words for name, mode in tables.items()})
+    return MappingProxyType(modes), MappingProxyType(commands)
+
+
+def _row(name, spec, harness, source, mode_names: Sequence[str] = ()) -> Row:
     def bad(problem):
         return CatalogError(source, name, problem)
 
@@ -892,7 +1205,7 @@ def _row(name, spec, harness, source) -> Row:
             raise bad("has aliases that are not a list of flags")
         if aliases and flag is None:
             raise bad("has aliases but no flag")
-        modes = _modes(raw_modes, flag, harness, bad)
+        modes = _modes(raw_modes, flag, harness, mode_names, bad)
     if flags["optional_value"]:
         if kind != "string" or default is not False:
             raise bad("takes an optional value, so it is a string row whose default is "
@@ -916,17 +1229,25 @@ def _row(name, spec, harness, source) -> Row:
         raise bad("is both owned and a posture row")
     fork = spec.get("fork")
     panel = _panel(spec, kind, values, bad)
+    unset_value = spec.get("unset")
+    if unset_value is not None and kind not in ("int", "float", "bool"):
+        raise bad("has unset, which only an int, a float or a bool row takes")
 
     built = Row(name=name, harness=None if harness == LAUNCHER else harness, type=kind,
                 default=default, doc=doc, values=values, env=env, retired=retired,
                 flag=flag, aliases=tuple(aliases), modes=modes, items=items,
                 since=since, requires=requires, condition=condition,
                 when=MappingProxyType(when), retired_values=retired_values,
-                offered_with=offered_with, fork=fork, **panel, **flags)
+                offered_with=offered_with, fork=fork, unset=unset_value, **panel, **flags)
+    if unset_value is not None:
+        try:
+            built.check(unset_value)
+        except BadValue as exc:
+            raise bad(f"has an unset value that does not fit: {exc.problem}") from None
     if retired is None:
         try:
-            checked = (built.check(default) if not (kind == "path" and default == "")
-                       else None)
+            checked = (built.check(default)
+                       if not (kind in ("path", "float") and default == "") else None)
         except BadValue as exc:
             raise bad(f"has a default that does not fit: {exc.problem}") from None
         if kind == "enum" and default != "" and checked not in values:
@@ -1061,7 +1382,7 @@ def _when(raw, kind, values, bad) -> dict[str, When]:
     return out
 
 
-def _modes(raw, flag, harness, bad) -> Mapping[str, Spelling]:
+def _modes(raw, flag, harness, mode_names, bad) -> Mapping[str, Spelling]:
     if raw is None:
         raise bad("has no modes; a harness row names the commands it composes into")
     out: dict[str, Spelling] = {}
@@ -1074,9 +1395,9 @@ def _modes(raw, flag, harness, bad) -> Mapping[str, Spelling]:
     if not isinstance(raw, dict) or not raw:
         raise bad("has modes that are neither a list of names nor a table of spellings")
     for mode, spelling in raw.items():
-        if mode not in MODES[harness]:
+        if mode not in mode_names:
             raise bad(f"names mode {mode!r}; {harness}'s modes are "
-                      f"{', '.join(MODES[harness])}")
+                      f"{', '.join(mode_names)}")
         if isinstance(spelling, str):
             spelling = {"flag": spelling}
         if not isinstance(spelling, dict) or set(spelling) - set(SPELLING_FIELDS):
@@ -1125,7 +1446,7 @@ def fit(harness: str, mode: str, values: Mapping[str, object],
     applied: dict[str, object] = {}
     not_applied: list[str] = []
     for row_ in catalog:
-        if row_.name not in values or not is_set(values[row_.name]):
+        if row_.name not in values or not row_.sets(values[row_.name]):
             continue
         if mode in row_.modes:
             applied[row_.name] = values[row_.name]
@@ -1465,7 +1786,11 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     is a config override or a settings string whose key does (`POSTURE_KEYS`,
     `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
     check_for_update_on_startup=false`) matches only when the value's key does. `mode`
-    is the launch's mode when it is known, for the refusal's hint."""
+    is the launch's mode when it is known, for the refusal's hint. A harness that
+    passes nothing on (`passes_on`) refuses any token, `NoPassthrough`."""
+    tokens = list(tokens)
+    if tokens and not passes_on(harness):
+        raise NoPassthrough(harness, [str(token) for token in tokens])
     rows = [r for r in load(harness) if r.owned or r.posture]
     standing_in = POSTURE_FLAGS.get(harness, {})
     held = HELD_FLAGS.get(harness, {})
@@ -1558,16 +1883,14 @@ def _refuse_unoffered(harness, unknown, avail) -> None:
 # -- the --help diff ------------------------------------------------------------------
 
 def help_flags(text: str) -> frozenset[str]:
-    """The flag spellings a `--help` text lists: in its `Options:` section (the whole
-    text when it has none), each line that starts, within six spaces, with a flag."""
+    """The flag spellings a `--help` text lists: from its `Options:` heading to the end
+    (the whole text when it has none), so a second heading of flags after it is read
+    too, each line that starts, within six spaces, with a flag."""
     lines = text.splitlines()
     start = next((i + 1 for i, line in enumerate(lines) if line.strip() == "Options:"
                   and not line[:1].isspace()), None)
     if start is not None:
-        end = next((i for i in range(start, len(lines))
-                    if lines[i] and not lines[i][:1].isspace()
-                    and lines[i].rstrip().endswith(":")), len(lines))
-        lines = lines[start:end]
+        lines = lines[start:]
     found: set[str] = set()
     for line in lines:
         indent = len(line) - len(line.lstrip(" "))
@@ -1626,13 +1949,15 @@ def diff(harness: str, *, read: Reader | None = None) -> Diff:
     """Run each `--help` the catalog of `harness` is checked against and compare the
     flags it lists with the catalog's: each mode's spellings of its rows (hidden rows
     skipped, and rows whose `since` is newer than the installed version), their
-    aliases, and the help's `others`. turns' host grammar is not diffed.
+    aliases, each mode's `prompt_flag`, and the help's `others`. turns' host grammar is
+    not diffed.
 
     `read(argv)` returns a command's output, or None when the command is not on PATH; it
     raises `OSError` or `subprocess.SubprocessError` when the command cannot run. The
-    default runs it with `moxi.proc.run`."""
+    default runs it with `moxi.proc.run`, without the catalog's `env_remove` names in its
+    environment, as a launch's harness runs."""
     catalog = load(harness)
-    read = read or _run_help
+    read = read or (lambda argv: _run_help(argv, remove=catalog.env_remove))
     versions: dict = {}
     return Diff(harness, tuple(_diff_one(catalog, help_, read, versions)
                                for help_ in catalog.helps))
@@ -1657,6 +1982,11 @@ def _diff_one(catalog: Catalog, help_: Help, read: Reader, versions: dict) -> He
     version = match.group(0) if match else None
     expected: set = set()
     known: set = set(help_.others)
+    for mode in help_.modes:
+        prompt_flag = catalog.modes[mode].prompt_flag if mode in catalog.modes else None
+        if prompt_flag is not None:
+            expected.add(prompt_flag)
+            known.add(prompt_flag)
     for row_ in catalog:
         for mode in help_.modes:
             spelling = row_.modes.get(mode)
@@ -1684,7 +2014,9 @@ def _version_key(text: str) -> tuple:
     return tuple(int(part) for part in text.split("."))
 
 
-def _run_help(argv: Sequence[str]) -> str | None:
+def _run_help(argv: Sequence[str], *, remove: Sequence[str] = ()) -> str | None:
+    """`argv`'s output, run with this process's environment less the names `remove`
+    lists (case-blind on Windows); None when its command is not on PATH."""
     import shutil
 
     from moxi import proc
@@ -1692,19 +2024,31 @@ def _run_help(argv: Sequence[str]) -> str | None:
     exe = shutil.which(argv[0])
     if exe is None:
         return None
-    done = proc.run([exe, *argv[1:]], timeout_s=HELP_TIMEOUT)
+    env = None
+    if remove:
+        norm = str.upper if os.name == "nt" else (lambda name: name)
+        gone = {norm(name) for name in remove}
+        env = {name: value for name, value in os.environ.items() if norm(name) not in gone}
+    done = proc.run([exe, *argv[1:]], timeout_s=HELP_TIMEOUT, env=env)
     return (done.stdout or b"").decode("utf-8") + (done.stderr or b"").decode("utf-8")
 
 
 # -- describing -----------------------------------------------------------------------
 
-def describe(row_: Row, available: Callable[[str], bool] | None = None) -> dict:
+def describe(row_: Row, available: Callable[[str], bool] | None = None,
+             harness: str | None = None) -> dict:
     """One row as plain data, for `moxi launcher catalog --json`. `option` is the
     launcher's option for the row, None for an owned row and for `extra_flags`, which
     takes the words after `--`; `offered` is false for an owned row and for one whose
     module is absent or whose condition does not hold here, and `unoffered` says why.
-    `requires` is a module's name, or a list of several."""
-    why = None if row_.owned else row_.unoffered(available)
+    `requires` is a module's name, or a list of several. With a `harness`, a launcher
+    row is described for that harness's launches: one outside its `links`, or one a
+    plain launch can't carry (`compose.plain.NOT_CARRIED`), is not offered."""
+    why = None if row_.owned else row_.unoffered(available, harness)
+    if why is None and not row_.owned and row_.harness is None and plain(harness):
+        from .compose import plain as plain_compose
+
+        why = plain_compose.not_carried(str(harness), row_.name)
     return {
         "name": row_.name,
         "harness": row_.harness or LAUNCHER,
@@ -1721,7 +2065,7 @@ def describe(row_: Row, available: Callable[[str], bool] | None = None) -> dict:
         "owned": row_.owned,
         "posture": row_.posture,
         "requires": (list(row_.required) if len(row_.required) > 1 else row_.requires),
-        "offered": not row_.owned and row_.offered(available),
+        "offered": not row_.owned and row_.retired is None and why is None,
         "unoffered": why[0] if why is not None and row_.retired is None else None,
     }
 

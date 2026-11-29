@@ -2,11 +2,14 @@
 
 ## 0.1.7 (unreleased)
 
+- With launcher installed, a warm row whose launch carries launcher's `next_keep_alive_at`
+  ends line two in it, in place of the cost: `next keep-alive 19:49`, or `next keep-alive
+  due` once that time has come. A null or missing time, or a failed read, draws nothing.
 - With launcher installed, the page reads launcher's `/api/running` and `/api/state` and,
   at the desk, follows its topics `running` and `sessions`. A row a running launch holds
   is named and placed by the launch (`slot 4 · atlas-api`), carries launcher's keep-warm
   case while warm (`kept warm while …`, or `goes cold at` with `waiting on N agents`, the
-  row first, and `Keep warm`, which posts to launcher's `/api/keep-warm`), and opened, the
+  row first, a warning with nothing to press: keep-warm is set at launch), and opened, the
   effort on its `Session` line and a `Keep warm` line.
 - With usage installed, the page reads usage's `/api/session` and `/api/prices`: line two
   ends in what going cold costs, and an opened row has an `If cold` line with a `Usage`

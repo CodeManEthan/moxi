@@ -73,7 +73,8 @@ from typing import Any
 
 from moxi import aio, modules
 
-from . import board, builds, checking, corrections, export, folders, index, listing, log
+from . import board, builds, by_name, checking, corrections, export, folders, index
+from . import listing, log
 from . import open_builds, pageacts, paths, questions, showing, waits
 from . import settings as own
 from . import state as states
@@ -680,6 +681,40 @@ def record(call: Any) -> dict:
     return {"gone": found is None, "record": found}
 
 
+def name(call: Any) -> dict:
+    """`GET /api/name`: the rounds the agent `name` leads or builds in, their events
+    from `since` to `until` and the operator's open questions asked in that span that
+    are the name's, from the board as it reads now (`by_name`)."""
+    query = call.query
+    who = query.get("name")
+    if not who:
+        raise lb.BadRequest("name", "missing")
+    since = by_name.when(query.get("since"))
+    if since is None:
+        raise lb.BadRequest("since", "not an ISO time")
+    until = None
+    if query.get("until"):
+        until = by_name.when(query["until"])
+        if until is None:
+            raise lb.BadRequest("until", "not an ISO time")
+    made = {"name": who, "since": query["since"], "until": query.get("until") or None,
+            "state": "up", "detail": None, "rounds": [], "events": [], "older": 0,
+            "questions": []}
+    value = BOARD.current()
+    if value.get("state") != "up":
+        return {**made, "state": "error", "detail": value.get("detail")}
+    held = BOARD.held
+    span = by_name.Span(since, until)
+    parts = [held.parts[one["name"]] for one in value.get("rounds", ())
+             if one["name"] in held.parts]
+    for one in value.get("closed", ()):
+        if span.after_start(one.get("ended_at")):
+            part_ = held.parts.get(one["name"]) or _closed_card(one["name"], held.settings)
+            if part_ is not None:
+                parts.append(part_)
+    return cut({**made, **by_name.named(who, span, parts, held.waiting)})
+
+
 #: The receipts of this server's acts, by act id, kept for the life of the process.
 RECEIPTS = pageacts.Receipts()
 
@@ -792,4 +827,4 @@ def _feed() -> _Feed:
 
 __all__ = ["PERIOD_S", "GIT_PASS_S", "TOPIC", "TEXT_MAX_CHARS", "PASSAGE_MAX_CHARS",
            "Token", "take_token", "Kept", "Held", "Board", "BOARD", "cut", "rounds",
-           "record", "events"]
+           "record", "name", "events"]

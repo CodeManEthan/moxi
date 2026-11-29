@@ -282,6 +282,9 @@ class HarnessAdapter:
             form=lambda: self.layer_form)
         self.exit_hook = exit_hook or (lambda: os.kill(os.getpid(), signal.SIGTERM))
         self._make_holder()
+        # The claim socket's `mail` answers the replies this session owes from the
+        # ledger; the holder keeps the last refusal itself.
+        self.claims.owed_reader = lambda: self.reply_ledger.owed_rows(self.clock())
 
     def _policy_directors(self) -> tuple:
         """The part of `agent.directors` only the box's `[policy] directors` gave, read at

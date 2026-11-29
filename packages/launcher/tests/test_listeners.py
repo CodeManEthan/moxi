@@ -756,13 +756,16 @@ def test_a_codex_seat_gets_its_identity_block_and_instructions(conn, endpoint):
     handoff_dir = handoffs.own_handoffs_dir()
     assert text == "\n".join([
         "--- LAUNCH IDENTITY (stamped at launch) ---",
-        f"session id:    {THREAD_ID}",
         "project cwd:   /work",
         "project key:   moxi",
         "identity:      builder@moxi",
         f"handoff dir:   {handoff_dir}",
+        "",
+        "--- THIS LAUNCH (new at each launch) ---",
+        f"session id:    {THREAD_ID}",
         "start posture: go",
     ]) + "\n\nBuild what the brief says."
+    # turns cuts a long answer from its end: the session id comes before the instructions.
 
 
 @pytest.mark.parametrize("source", ["startup", "resume", "clear", "compact"])
