@@ -1,0 +1,11 @@
+# machines' config: the record of the user's machines, one [machines.<name>] table each.
+# The loader in moxi_machines.settings checks each table's keys and values beyond this
+# schema (the announcement's CONFIG_CHECK).
+
+[machines]
+type = "table"
+default = {}
+doc = "Your machines, [machines.<name>] tables: os (linux, macos or windows; required), reach (ssh, or none for a machine Moxi doesn't reach from here; default ssh), host (the ssh destination, a Host of your ssh config or user@host; default the name), ssh (the words that run the ssh client here, a list used as given; default [\"ssh\"]), connect_timeout_s (how long reaching it may take, in seconds, above 0; default 10), moxi (the command line that runs Moxi there, as its login shell reads it; default moxi), shell (posix, powershell or cmd; default posix on Linux and macOS, cmd on Windows), path_form (Windows only: windows or posix) and roles (words for what it is for, such as test). A machine with reach none takes none of host, ssh, connect_timeout_s, moxi and shell."
+read = "use"
+label = "Your machines"
+line = "[machines.<name>] tables: os, reach, host, ssh, connect_timeout_s, moxi, shell, path_form, roles."

@@ -7,6 +7,8 @@
   ending with `.`, and not a Windows device name with or without an extension.
   `portable_fault(word)` says which part a word breaks, or None; `DEVICE_NAMES` and
   `PORTABLE_RULE` give the device names and the rule in words.
+- The catalogue lists machines, the record of your machines, marked `unreleased`. Its
+  version is 9.
 - `moxi.files.toml_item` makes a value to set in `edit_toml`'s document, a table inside a
   list written inline, so a module writes an inline table without the core's vendored
   tomlkit. An array inside an inline table now stays on one line, as TOML requires.
