@@ -3,6 +3,7 @@ whose build is a small Python script."""
 
 from __future__ import annotations
 
+import importlib.util
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -279,6 +280,42 @@ def test_rules_that_raise_give_no_line_and_name_why_when_a_hook_refuses(git_repo
     assert done.failure == (
         "the commit was refused: commit-proof: no Commit-Check line (moxi repo rules gave "
         f"no line: {git_repo.root} is in no indexed repo)")
+
+
+NEEDS_REPO = pytest.mark.skipif(
+    importlib.util.find_spec("moxi_repo") is None,
+    reason="moxi-repo (the repo extra) is not installed, so there is no commit-proof "
+           "piece to commit the rebuilt merge through")
+REPO_HOOKS = pytest.mark.skipif(sys.platform == "win32",
+                                reason="repo's git hooks are POSIX sh scripts here")
+
+
+@NEEDS_REPO
+@REPO_HOOKS
+def test_a_rebuilt_merge_passes_repos_real_commit_proof_with_its_line_and_not_without(
+        git_repo, monkeypatch):
+    from moxi import cli
+
+    side = kit.diverge(git_repo)
+    main = git_repo.rev()
+    assert cli.main(["repo", "git-hooks", "add", str(git_repo.root),
+                     "repo/commit-proof"]) == 0
+    assert kit.merge(git_repo, side) != 0
+    with monkeypatch.context() as patch:
+        patch.setattr(rebuilding, "commit_line", lambda place: (None, "withheld here"))
+        done = rebuilding.rebuild(git_repo.root, kit.generated_files(), kit.MESSAGE)
+    assert done.state == rebuilding.FAILED
+    assert done.failure.startswith("the commit was refused: ")
+    assert "repo/commit-proof" in done.failure and "Commit-Check" in done.output
+    assert done.failure.endswith("(withheld here)")
+    git_repo.git("merge", "--abort")
+    assert kit.merge(git_repo, side) != 0
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files(), kit.MESSAGE)
+    assert done.ok, done
+    assert done.no_line is None
+    assert parents(git_repo, done.commit) == [main, side]
+    assert git_repo.git("log", "-1", "--format=%B", done.commit) == kit.MESSAGE
+    assert kit.status(git_repo) == ""
 
 
 # -- leftovers -----------------------------------------------------------------------------
