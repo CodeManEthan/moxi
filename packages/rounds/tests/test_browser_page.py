@@ -8,7 +8,7 @@ the tip; a build's verdict; a strip card and its stage's tabs, and the card stay
 open with its build when the strip moves; the folds of a many-stage round; a stage's
 name beside its line's rail, never on it; a long name and branch whole on two lines,
 with no ellipsis on the board, strip or phone; a current step's ▼ clear of the line
-above; a round's card and the key; where-it-is codes with their words, and the key's
+above; each round in one box; a round's card and the key; where-it-is codes with their words, and the key's
 list of them; an address that opens its popover; a ruling of a round with no
 docket, under its line; a sent correction whose replacing ruling was read back already,
 recorded with who recorded it; a project's read-back showing a closed round's found ruling;
@@ -438,6 +438,37 @@ def test_where_it_is_shows_codes_with_their_words_and_the_key_lists_them(shell, 
     expect(codes.filter(has_text="21Q")).to_contain_text("21 questions wait on you.")
     expect(codes.filter(has_text="B7 start L")).to_contain_text("ready to start, by the lead")
     expect(pop).to_contain_text("Roles: L the lead, B the builder, C the checker")
+
+
+#: Each round box's edges and border, and the board grid's own edges.
+BOX_EDGES = """(boxes) => boxes.map((box) => {
+  const at = box.getBoundingClientRect(), style = getComputedStyle(box);
+  const grid = box.parentElement.getBoundingClientRect();
+  return { round: box.dataset.box, top: at.top, bottom: at.bottom, left: at.left, right: at.right,
+           gridLeft: grid.left, gridRight: grid.right, border: style.borderTopWidth,
+           radius: style.borderTopLeftRadius };
+})"""
+
+
+def test_each_round_sits_in_one_box(shell, ui_page):
+    panel = open_panel(ui_page)
+    panel.get_by_role("button", name=re.compile(r"stages not started")).click()
+    busy = panel.locator(f'.box[data-box="{BUSY}"]')
+    expect(busy).to_have_count(1)
+    # The round's every line and its fold are in its one box.
+    rails = panel.locator(f'moxi-ui-rail[data-round="{BUSY}"]')
+    expect(rails).not_to_have_count(1)
+    expect(busy.locator("moxi-ui-rail[data-round]")).to_have_count(rails.count())
+    expect(busy.locator(".fold")).to_have_count(1)
+    boxes = panel.locator(".box").evaluate_all(BOX_EDGES)
+    assert {box["round"] for box in boxes} >= {BUSY, page_kit.SMALL, page_kit.FRESH}
+    assert len(boxes) == len({box["round"] for box in boxes})
+    for box in boxes:
+        assert box["border"] == "1px" and box["radius"] == "6px", box
+        # Each box spans the board's grid.
+        assert abs(box["left"] - box["gridLeft"]) < 0.5 and abs(box["right"] - box["gridRight"]) < 0.5, box
+    for upper, lower in zip(boxes, boxes[1:]):
+        assert lower["top"] - upper["bottom"] >= 6 - 0.5, (upper, lower)
 
 
 def test_an_address_opens_its_popover_and_one_gone_says_so(shell, ui_page):

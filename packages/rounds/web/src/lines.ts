@@ -114,7 +114,8 @@ export function labelsRow(columns: readonly Column[]): TemplateResult {
 }
 
 /** A round's lines: the round line, each other line shown, and the folds, each fold's
- * lines drawn under its own line, so the fold still shows, opened. */
+ * lines drawn under its own line, so the fold still shows, opened; all in one box, so
+ * the round's extent reads at a glance. */
 export function roundLines(round: Round, columns: readonly Column[], host: LineHost): TemplateResult {
   const shown = linesShown(round, host.unfolded);
   const folds = foldsOf(round, columns);
@@ -132,14 +133,15 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
     </div>`;
   };
   const folded = new Set(folds.map((fold) => fold.fold));
-  return html`${shown.filter((line) => line.fold === null || !folded.has(line.fold)).map(drawn)}${folds.map((fold) => {
+  return html`<div class="box" data-box=${round.name}>${shown.filter((line) => line.fold === null || !folded.has(line.fold))
+    .map(drawn)}${folds.map((fold) => {
     const key = foldKey(round.name, fold.fold);
     const open = host.unfolded.has(key);
     return html`<div class="fold"><span class="foldin"><button type="button" aria-expanded=${open ? "true" : "false"}
         @click=${() => host.flip(key)}>${open ? "▾" : "▸"} ${fold.text}</button>
       ${smallRail(fold.cells, fold.text)}${fold.more ? html`<span class="dim">+${fold.more}</span>` : nothing}</span></div>
       ${open ? shown.filter((line) => line.fold === fold.fold).map(drawn) : nothing}`;
-  })}`;
+  })}</div>`;
 }
 
 /** The styles of the lines, the labels over them and the board that scrolls them. The
@@ -151,6 +153,12 @@ export const LINE_STYLES = css`
            grid-template-columns: max-content max-content max-content minmax(max-content, 1fr) max-content; }
   .inner > * { grid-column: 1 / -1; }
   .labels, .line, .fold { display: grid; grid-template-columns: subgrid; align-items: center; }
+  /* A round's box: its lines and folds, each a row of the board's grid inside it. */
+  .box { display: grid; grid-template-columns: subgrid; border: 1px solid var(--moxi-border); border-radius: 6px;
+         margin-bottom: 6px; }
+  .box > * { grid-column: 1 / -1; }
+  .box > :first-child { border-top-left-radius: 5px; border-top-right-radius: 5px; }
+  .box > :last-child { border-bottom-left-radius: 5px; border-bottom-right-radius: 5px; }
   .labels { position: sticky; top: 0; z-index: 2; background: var(--moxi-bg); font-size: 11px;
             color: var(--moxi-text-dim); border-bottom: 1px solid var(--moxi-border); height: 26px; }
   .labels .cols { display: flex; }

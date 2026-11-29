@@ -19,15 +19,21 @@ var $t=globalThis,wt=$t.ShadowRoot&&($t.ShadyCSS===void 0||$t.ShadyCSS.nativeSha
       ${ki(e,l,u,t)}${vi(e,l,a,s,t)}
       <span class="phrase">${$e(u?e.phrase:l.phrase,{roundLine:u})}</span>
       <span class="age">${u?X(e.last_at,t.now):""}</span>
-    </div>`},o=new Set(i.map(l=>l.fold));return d`${n.filter(l=>l.fold===null||!o.has(l.fold)).map(r)}${i.map(l=>{let a=P(e.name,l.fold),u=t.unfolded.has(a);return d`<div class="fold"><span class="foldin"><button type="button" aria-expanded=${u?"true":"false"}
+    </div>`},o=new Set(i.map(l=>l.fold));return d`<div class="box" data-box=${e.name}>${n.filter(l=>l.fold===null||!o.has(l.fold)).map(r)}${i.map(l=>{let a=P(e.name,l.fold),u=t.unfolded.has(a);return d`<div class="fold"><span class="foldin"><button type="button" aria-expanded=${u?"true":"false"}
         @click=${()=>t.flip(a)}>${u?"▾":"▸"} ${l.text}</button>
       ${ft(l.cells,l.text)}${l.more?d`<span class="dim">+${l.more}</span>`:p}</span></div>
-      ${u?n.filter(c=>c.fold===l.fold).map(r):p}`})}`}var ps=q`
+      ${u?n.filter(c=>c.fold===l.fold).map(r):p}`})}</div>`}var ps=q`
   .board { overflow-x: auto; --board-line: 38px; }
   .inner { min-width: max-content; display: grid;
            grid-template-columns: max-content max-content max-content minmax(max-content, 1fr) max-content; }
   .inner > * { grid-column: 1 / -1; }
   .labels, .line, .fold { display: grid; grid-template-columns: subgrid; align-items: center; }
+  /* A round's box: its lines and folds, each a row of the board's grid inside it. */
+  .box { display: grid; grid-template-columns: subgrid; border: 1px solid var(--moxi-border); border-radius: 6px;
+         margin-bottom: 6px; }
+  .box > * { grid-column: 1 / -1; }
+  .box > :first-child { border-top-left-radius: 5px; border-top-right-radius: 5px; }
+  .box > :last-child { border-bottom-left-radius: 5px; border-bottom-right-radius: 5px; }
   .labels { position: sticky; top: 0; z-index: 2; background: var(--moxi-bg); font-size: 11px;
             color: var(--moxi-text-dim); border-bottom: 1px solid var(--moxi-border); height: 26px; }
   .labels .cols { display: flex; }
