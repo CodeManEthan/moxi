@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Internal: the harnesses usage reads are named once, in `moxi_usage.harnesses`, and every
+  list of them (the `--harness` choices, the page's query values, the connector's, the
+  latches') reads from there; nothing a user sees changes.
 - A Grok Build or Muse Code session's model now gets its context window and, where the
   maker publishes one, its price. The lookup tries the `xai/` and `meta/` prefixes after
   `anthropic/` and `openai/`, so the bare ids these harnesses record (`grok-4.7`,

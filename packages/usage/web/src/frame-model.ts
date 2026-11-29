@@ -9,6 +9,7 @@ import type { CostRow, Sum } from "./cost-model.ts";
 import { addDays, dayPart, isDay, LOCAL, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { DayRow, IndexEvent, Lane, Limits, PassOutcome, Report, Status } from "./feed.ts";
+import { SESSION_HARNESSES } from "./harnesses.ts";
 import { harnessName, inSentence, limitLabel, limitsModel } from "./limits-model.ts";
 import type { LimitsModel } from "./limits-model.ts";
 
@@ -179,7 +180,7 @@ function lastPass(status: Status | null, event: IndexEvent | null): number | nul
   return times.length ? Math.max(...times) : null;
 }
 
-const ORDER = ["claude", "codex", "opencode"];
+const ORDER = SESSION_HARNESSES;
 const place = (harness: string): number => (ORDER.indexOf(harness) + ORDER.length + 1) % (ORDER.length + 1);
 
 /** How many files each harness's lanes hold, for those that hold any: Claude, Codex,

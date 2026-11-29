@@ -80,6 +80,8 @@ from typing import Any
 from moxi import exit as codes
 from moxi.config import ConfigError
 
+from . import harnesses
+
 #: How many model ids `prices update` names per change before it counts the rest.
 SHOWN = 20
 
@@ -104,7 +106,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
                               description="Print each plan window's percent used, when "
                               "it resets and when it fills at the recent rate, from the "
                               "readings kept in the last days.")
-    limits.add_argument("--harness", choices=("claude", "codex"),
+    limits.add_argument("--harness", choices=harnesses.LIMITS,
                         help="only this harness's windows")
     limits.add_argument("--no-pull", dest="pull", action="store_false",
                         help="never ask Codex for a new reading, even when the newest is "
@@ -322,8 +324,7 @@ def limits_lines(result: Any) -> list[str]:
     from moxi_sessions.api import UNKNOWN
 
     lines = []
-    harnesses = list(dict.fromkeys(row.harness for row in result.rows))
-    for harness in harnesses:
+    for harness in dict.fromkeys(row.harness for row in result.rows):
         rows = result.of(harness)
         cells = [f"{harness:<7}"] + [_cell(row, result.now) for row in rows]
         line = "   ".join(cells)
@@ -399,7 +400,7 @@ def _context_parser(verbs: Any) -> None:
                     "the tokens, the window and the percent used.")
     context.add_argument("session", nargs="?", metavar="SESSION",
                          help="the session id (a Codex thread id, an OpenCode session id)")
-    context.add_argument("--harness", choices=("claude", "codex", "opencode"),
+    context.add_argument("--harness", choices=harnesses.SESSIONS,
                          help="the harness that holds the session; else each is asked")
     context.add_argument("--agent", metavar="ID", help="one of the session's agents")
     context.add_argument("--json", action="store_true", help="print one JSON object")
@@ -436,7 +437,7 @@ def _marks_parser(verbs: Any) -> None:
                     "the worker ceiling has stopped.")
     marks.add_argument("session", nargs="?", metavar="SESSION",
                        help="the session id (a Codex thread id, an OpenCode session id)")
-    marks.add_argument("--harness", choices=("claude", "codex", "opencode"),
+    marks.add_argument("--harness", choices=harnesses.SESSIONS,
                        help="the harness that holds the session; else each is asked")
     marks.add_argument("--json", action="store_true", help="print one JSON object")
 
@@ -489,7 +490,7 @@ def _restart_parser(verbs: Any) -> None:
                     "how it is worked out.")
     restart.add_argument("session", nargs="?", metavar="SESSION",
                          help="the session id (a Codex thread id, an OpenCode session id)")
-    restart.add_argument("--harness", choices=("claude", "codex", "opencode"),
+    restart.add_argument("--harness", choices=harnesses.SESSIONS,
                          help="the harness that holds the session; else each is asked")
     restart.add_argument("--agent", metavar="ID", help="one of the session's agents")
     restart.add_argument("--json", action="store_true", help="print one JSON object")
@@ -571,7 +572,7 @@ def _report_args(parser: Any) -> None:
                         help="the first day to count (YYYY-MM-DD)")
     parser.add_argument("--until", metavar="DATE",
                         help="the last day to count (YYYY-MM-DD), included")
-    parser.add_argument("--harness", choices=("claude", "codex", "opencode"),
+    parser.add_argument("--harness", choices=harnesses.SESSIONS,
                         help="count one harness only")
     parser.add_argument("--project", metavar="KEY",
                         help="count one project: its key, or the directory a row "
