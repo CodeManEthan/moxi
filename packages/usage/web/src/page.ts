@@ -462,8 +462,9 @@ const STYLES = css`
   .tr2.th span { white-space: normal; }
   .tbl .d { color: var(--moxi-text-dim); }
   /* A cost that is not whole: a dim mark after it, its reason on hover and, for a screen
-     reader, in the cell's text. */
-  .nw { margin-left: 2px; color: var(--moxi-text-dim); cursor: help; }
+     reader, in the cell's text. The hidden text is placed against the mark, so in a table
+     that scrolls in its box it stays in the box and never widens the page. */
+  .nw { position: relative; margin-left: 2px; color: var(--moxi-text-dim); cursor: help; }
   .vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
         clip-path: inset(50%); white-space: nowrap; border: 0; }
   .tbl td.wrap { min-width: 8em; white-space: normal; overflow-wrap: anywhere; }
@@ -1781,8 +1782,7 @@ export class UsagePage extends LitElement {
       const act = (key: PricesPart, label: string) => html`<button type="button" class="act" data-act=${key}
         aria-expanded=${String(part === key)} @click=${() => this.#togglePart(key)}>${label}</button>`;
       return this.#pricesTab.view({
-        today, models: this.#unpriced?.value ?? null, modelsLoading: this.#unpriced?.loading ?? false,
-        daily: this.#daily?.value ?? null, modelsAsked: this.#at.piece === "models", table: (table) => this.#table(table),
+        today, modelsAsked: this.#at.piece === "models", table: (table) => this.#table(table),
         acts: html`${act("find", FIND)}${act("bill", BILL)}${act("details", DETAILS)}`,
         under: part === "find" ? this.#find() : part === "bill" ? (terms === null ? nothing : this.#billOf(terms))
           : part === "details" ? this.#details(this.#pricesTab.rates(), terms) : nothing,

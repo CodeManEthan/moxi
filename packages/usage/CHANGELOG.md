@@ -25,6 +25,10 @@
   still open what they named: `models` opens Prices at the Models table, `kinds` opens
   Overview with Token kinds open, and `limit/...` opens Overview with that window's
   working.
+- Prices covers a range of its own, picked from the menu Sessions and Projects have, the
+  last 30 days until you pick another: the unpriced line, the rates, the Models table and
+  `Check against a bill` all follow it, so cost by model over 90 days, all time or two days
+  of your own is still there.
 - An index with no request says `Usage hasn't read any sessions yet`, names the harnesses
   usage reads, and offers `Read sessions now`; with no index, Overview alone gives `moxi
   usage index` to copy.

@@ -3,9 +3,10 @@ import test from "node:test";
 
 import {
   basesOffered, basisLabel, basisShown, buysModel, chartKey, chartProjects, costFigure,
-  curveDraw, dearestModel, EVEN_AT, EVEN_WORDS, dearestPath, EVERYTHING_ELSE, headModel, historySwitches, otherLines, otherRows, paceWords, perPercentPath,
-  projectReport, readingsPath, resetMarks, unpricedLooks,
+  curveDraw, dearestModel, EVEN_AT, EVEN_WORDS, dearestPath, headModel, historySwitches, otherLines, otherRows, paceWords, perPercentPath,
+  PROJECT_MARKS, projectReport, readingsPath, resetMarks, unpricedLooks,
 } from "../src/overview-model.ts";
+import { modelSeries, OTHER_KEY, OTHER_MODELS } from "../src/chart-model.ts";
 
 const UTC = {
   time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
@@ -98,6 +99,17 @@ test("the curve runs from the window's start to its reset, with a gap named and 
                                                 full_at: "2026-11-20T13:36:00Z" })] });
   assert.deepEqual(curveDraw(full, "day", 780, TODAY, UTC).fan.map((line) => line.end?.text ?? null),
                    [null, "full 13:36"]);
+  // Two that fill half an hour apart, less than their words' width, are kept apart: the
+  // earlier over the 100% line, the later under it.
+  const near = readings({ paces: [pace("recent", { per_hour: 5, at_reset: 100, full_at: "2026-11-20T13:36:00Z" }),
+                                  pace("day", { since: "2026-11-19T06:00:00Z", per_hour: 4.6, at_reset: 100,
+                                                full_at: "2026-11-20T14:06:00Z" })] });
+  const [early, late] = curveDraw(near, "day", 780, TODAY, UTC).fan;
+  assert.deepEqual([early.end.text, late.end.text], ["full 13:36", "full 14:06"]);
+  assert.ok(Math.abs(late.end.x - early.end.x) < "full 13:36".length * 7, "the two ends' words would overlap in place");
+  assert.ok(early.end.y < early.to.y, "the earlier keeps its place over the line");
+  assert.ok(late.end.y - 11 > early.to.y, "the later goes under the line");
+  assert.ok(late.end.y - 11 >= early.end.y + 3, "and clear of the earlier's words");
   const old = curveDraw(readings({ now: at("2026-11-20T09:00:00Z") }), "day", 780, TODAY, UTC);
   assert.equal(old.newest.text, "62% used 06:00", "an old reading says when it was read");
   assert.equal(curveDraw(readings({ opened: null, window_minutes: 0 }), "day", 780, TODAY, UTC), null);
@@ -233,6 +245,10 @@ test("what the rest buys: the window's rate with the range its climbs ran at, an
   const one = buysModel(perPercent({ climb_count: 1, climbs: [], low: rate(null, null), high: rate(null, null),
     buys: { typical: rate(30_000_000, 3000), low: rate(null, null), high: rate(null, null) } }), TODAY, UTC);
   assert.equal(one.rest, " 30.0M output, about $3,000 at API prices, at this window's rate, from one climb this window.");
+  // A figure holding unpriced tokens reads `at least` once, with no `about` before it.
+  const bound = buysModel(perPercent({ climb_count: 1, climbs: [], low: rate(null, null), high: rate(null, null),
+    buys: { typical: rate(27_400, 0.41, false), low: rate(null, null), high: rate(null, null) } }), TODAY, UTC);
+  assert.equal(bound.rest, " 27.4k output, at least $0.41 at API prices, at this window's rate, from one climb this window.");
   assert.equal(buysModel(perPercent({ climb_count: 0, climbs: [] }), TODAY, UTC), null, "no climb, no block");
   assert.equal(buysModel(perPercent({ buys: { typical: rate(null, null), low: rate(null, null), high: rate(null, null) } }),
                          TODAY, UTC), null, "no typical figure, no block");
@@ -266,18 +282,25 @@ test("a reset is marked where its time falls across its day's bar", () => {
 const project = (key, cost) => sumsOf({ project: key, cwd: `/work/${key}`, models: [], cost });
 const day = (period, cost, extra = {}) => sumsOf({ period, model: null, cost, ...extra });
 
-test("the chart by project: the five dearest, then everything else per day", () => {
+test("the chart by project: the six dearest, then Other per day", () => {
   const places = report([project("a", 5), project("b", 50), project("c", 1), project("d", 9), project("e", 3),
-                         project("f", 7), sumsOf({ project: null, cwd: null, cost: 99 })], { home: "/work" });
-  assert.deepEqual(chartProjects(places, false).map((one) => one.key), ["b", "d", "f", "a", "e"]);
+                         project("f", 7), project("g", 2), sumsOf({ project: null, cwd: null, cost: 99 })], { home: "/work" });
+  assert.equal(PROJECT_MARKS, 6);
+  assert.deepEqual(chartProjects(places, false).map((one) => one.key), ["b", "d", "f", "a", "e", "g"]);
   assert.deepEqual(chartProjects(places, true).slice(0, 2), [{ key: "/work/b", label: "~/b" }, { key: "/work/d", label: "~/d" }]);
   assert.deepEqual(chartProjects(null, false), []);
   const all = report([day("2026-11-19", 10), day("2026-11-19", 5), day("2026-11-20", 4, { complete: false })]);
   const joined = projectReport(all, [{ label: "b", report: report([day("2026-11-19", 12)]) },
                                      { label: "d", report: report([day("2026-11-20", 4)]) }]);
   assert.deepEqual(joined.rows.map((row) => [row.period, row.model, row.cost]),
-                   [["2026-11-19", "b", 12], ["2026-11-20", "d", 4], ["2026-11-19", EVERYTHING_ELSE, 3]]);
+                   [["2026-11-19", "b", 12], ["2026-11-20", "d", 4], ["2026-11-19", OTHER_KEY, 3]]);
   assert.equal(projectReport(all, [{ label: "b", report: null }]), null, "not drawn until every read is in");
+  // Six projects stack each in a part of its own and the rest in `Other`, last, even where
+  // the rest costs more than a project.
+  const six = ["b", "d", "f", "a", "e", "g"].map((label, i) => ({ label, report: report([day("2026-11-19", 10 - i)]) }));
+  const series = modelSeries(projectReport(report([day("2026-11-19", 200)]), six).rows);
+  assert.deepEqual(series.map((one) => one.label), ["b", "d", "f", "a", "e", "g", OTHER_MODELS]);
+  assert.equal(series[6].key, OTHER_KEY);
 });
 
 test("the history's switches, the split off under tokens, and the chart's key", () => {

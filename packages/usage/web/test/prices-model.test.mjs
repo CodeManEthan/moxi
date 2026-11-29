@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  daySpan, fromWords, modelCosts, NOT_IN_TABLE, perMillion, pricesTermsPath, rateRows, unpricedLine,
+  daySpan, fromWords, modelCosts, modelsHeading, NOT_IN_TABLE, perMillion, pricesChoices, pricesModelsPath, PRICES_RANGE,
+  pricesTermsPath, rangeReads, rateRows, unpricedDaysPath, unpricedLine,
 } from "../src/prices-model.ts";
 
 const TODAY = "2026-11-20";
@@ -19,8 +20,38 @@ const rate = (model, prices, extra = {}) => ({ model, asked_provider: null, wind
 const PRICES = { effective_date: "2026-10-30", rows: 3000, layers: [{ layer: "shipped", date: "2026-10-30", rows: 3000 }],
   overrides: [], problems: [], matched: 0, models: [] };
 
-test("the terms of the last 30 days by model", () => {
-  assert.equal(pricesTermsPath(TODAY), "api/terms?by=model&since=2026-10-22&until=2026-11-20");
+const LAST_30 = { kind: "30d" };
+const ALL = { kind: "all" };
+const OWN = { kind: "custom", since: "2026-10-10", until: "2026-11-01" };
+
+test("the range opens at the last 30 days, and its menu is Sessions' and Projects'", () => {
+  assert.deepEqual(PRICES_RANGE, LAST_30);
+  assert.deepEqual(pricesChoices().map((choice) => choice.label),
+                   ["Today", "Last 7 days", "Last 30 days", "Last 90 days", "All time", "From … to"]);
+});
+
+test("the reads follow the range: its models, its terms by model, and an unpriced model's days", () => {
+  assert.equal(pricesTermsPath(LAST_30, TODAY), "api/terms?by=model&since=2026-10-22&until=2026-11-20");
+  assert.equal(pricesTermsPath(ALL, TODAY), "api/terms?by=model");
+  assert.equal(pricesTermsPath(OWN, TODAY), "api/terms?by=model&since=2026-10-10&until=2026-11-01");
+  assert.equal(pricesModelsPath(LAST_30, TODAY), "api/models?since=2026-10-22&until=2026-11-20");
+  assert.equal(pricesModelsPath({ kind: "90d" }, TODAY), "api/models?since=2026-08-23&until=2026-11-20");
+  assert.equal(pricesModelsPath(ALL, TODAY), "api/models");
+  assert.equal(unpricedDaysPath("m-x", { kind: "today" }, TODAY), "api/daily?model=m-x&since=2026-11-20&until=2026-11-20");
+  assert.equal(unpricedDaysPath("m-x", ALL, TODAY), "api/daily?model=m-x");
+  assert.equal(unpricedDaysPath("unknown model", LAST_30, TODAY), null, "no read asks for requests that named no model");
+});
+
+test("the Models heading and the unpriced line's total name the range", () => {
+  assert.equal(modelsHeading(LAST_30, TODAY), "Models, last 30 days");
+  assert.equal(modelsHeading(ALL, TODAY), "Models, all time");
+  assert.equal(modelsHeading(OWN, TODAY), "Models, Oct 10 to Nov 1");
+  assert.equal(rangeReads(LAST_30, TODAY), "the last 30 days read");
+  assert.equal(rangeReads({ kind: "7d" }, TODAY), "the last 7 days read");
+  assert.equal(rangeReads({ kind: "today" }, TODAY), "today reads");
+  assert.equal(rangeReads(ALL, TODAY), "all time reads");
+  assert.equal(rangeReads(OWN, TODAY), "the days from Oct 10 to Nov 1 read");
+  assert.equal(rangeReads({ kind: "custom", since: "2026-11-09", until: "2026-11-09" }, TODAY), "Nov 9 reads");
 });
 
 test("a price per million tokens is as short as it is", () => {
@@ -36,29 +67,32 @@ test("a span of days", () => {
   assert.equal(daySpan("2026-11-09", "2026-11-09", TODAY), "on Nov 9");
 });
 
-test("the unpriced line names the model, its tokens, its days and the 30 days' total", () => {
+test("the unpriced line names the model, its tokens, its days and the range's total", () => {
   const models = answer([{ ...sums({ cost: null, unpriced_tokens: 1.32e9, complete: false }), model: "m-x", provenance: [] },
                          { ...sums({ cost: 13872 }), model: "m-a", provenance: [] }],
                         { unpriced_models: ["m-x"], total: sums({ cost: 13872, complete: false, unpriced_tokens: 1.32e9 }) });
-  const daily = answer([
+  const daily = [
     { ...sums({ unpriced_tokens: 5 }), period: "2026-11-09", model: "m-x" },
     { ...sums({ unpriced_tokens: 5 }), period: "2026-11-12", model: "m-x" },
     { ...sums({ unpriced_tokens: 5 }), period: "2026-10-01", model: "m-x" },
     { ...sums(), period: "2026-11-15", model: "m-a" },
-  ]);
-  assert.equal(unpricedLine(models, daily, TODAY),
+  ];
+  assert.equal(unpricedLine(models, daily, LAST_30, TODAY),
                "m-x has no price, so its 1.32B tokens from Nov 9 to 12 count as $0 and the last 30 days read “at least $13,872”.");
-  assert.equal(unpricedLine(models, null, TODAY),
+  assert.equal(unpricedLine(models, null, LAST_30, TODAY),
                "m-x has no price, so its 1.32B tokens count as $0 and the last 30 days read “at least $13,872”.");
-  assert.equal(unpricedLine(answer([]), daily, TODAY), null);
-  assert.equal(unpricedLine(null, daily, TODAY), null);
+  // Over all time every day counts, and the total names all time.
+  assert.equal(unpricedLine(models, daily, ALL, TODAY),
+               "m-x has no price, so its 1.32B tokens from Oct 1 to Nov 12 count as $0 and all time reads “at least $13,872”.");
+  assert.equal(unpricedLine(answer([]), daily, LAST_30, TODAY), null);
+  assert.equal(unpricedLine(null, daily, LAST_30, TODAY), null);
 });
 
 test("two unpriced models share the line", () => {
   const models = answer([{ ...sums({ cost: null, unpriced_tokens: 1000 }), model: "m-x", provenance: [] },
                          { ...sums({ cost: null, unpriced_tokens: 500 }), model: "m-y", provenance: [] }],
                         { unpriced_models: ["m-x", "m-y"], total: sums({ cost: null, complete: false }) });
-  assert.equal(unpricedLine(models, null, TODAY), "m-x and m-y have no price, so their 1.50k tokens count as $0.");
+  assert.equal(unpricedLine(models, null, LAST_30, TODAY), "m-x and m-y have no price, so their 1.50k tokens count as $0.");
 });
 
 test("where a rate came from", () => {

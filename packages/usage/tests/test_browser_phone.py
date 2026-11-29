@@ -19,7 +19,7 @@ import pytest
 from moxi_ui.testing.browser import settled
 from playwright.sync_api import expect
 
-from tab_shells import build_index, seed_plain, seed_readings
+from tab_shells import HAIKU, UNPRICED, build_index, seed_plain, seed_readings
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -30,13 +30,28 @@ PHONE = {"width": 390, "height": 844}
 WIDE = {"width": 1280, "height": 900}
 FIRST = "0190b000-0000-7000-8000-0000000000a1"
 SECOND = "0190b000-0000-7000-8000-0000000000a2"
+OPUS = "claude-opus-4-5"
 #: Two sessions of three requests each, in two projects, both inside the last seven days.
 SESSIONS = [
     {"session": FIRST, "project": "proj-a", "hours_ago": 30},
     {"session": SECOND, "project": "proj-b", "hours_ago": 54},
 ]
+#: Three more sessions, each of another model: two the shipped table prices, so Prices
+#: lists several priced models, each with its long line of where its price came from, and
+#: one no table prices, whose cost in the Models table carries the not-whole mark.
+OTHER_MODELS = [
+    ({"session": "0190b000-0000-7000-8000-0000000000a3", "project": "proj-a", "hours_ago": 40}, HAIKU),
+    ({"session": "0190b000-0000-7000-8000-0000000000a4", "project": "proj-b", "hours_ago": 60}, OPUS),
+    ({"session": "0190b000-0000-7000-8000-0000000000a5", "project": "proj-b", "hours_ago": 70}, UNPRICED),
+]
 #: The strip's fixed tabs, in order.
 FIXED = ["Overview", "Windows", "Sessions", "Projects", "Prices"]
+
+
+def fixed_tab(where, name: str):
+    """The fixed tab `name` in `where`: its name, then the mark's words a tab may carry
+    (`Prices, one model has no price`)."""
+    return where.get_by_role("tab", name=re.compile(rf"^{name}(, .+)?$"))
 
 #: Stores plan readings where the environment it runs in keeps them: Codex's 5-hour window
 #: rises a percent a minute to 79% and fills before it resets, and its weekly window,
@@ -77,15 +92,17 @@ ROUTES = {
 
 
 def seed_shell(shell) -> None:
-    """Two sessions indexed and the plan readings stored, in `shell`'s environment."""
+    """The sessions indexed and the plan readings stored, in `shell`'s environment."""
     seed_plain(shell, *SESSIONS)
+    for spec, model in OTHER_MODELS:
+        seed_plain(shell, spec, model=model)
     build_index(shell)
     seed_readings(shell, READINGS)
 
 
 @pytest.fixture(scope="module")
 def seeded(ui_shells, ui_shell_options):
-    """A shell of the module's own: two sessions indexed, and the plan readings stored."""
+    """A shell of the module's own: the sessions indexed, and the plan readings stored."""
     shell = ui_shells(**ui_shell_options)
     seed_shell(shell)
     return shell
@@ -136,7 +153,7 @@ def fits_a_phone(page, ui_width_check, route: str, tab: str) -> None:
     strip = panel.locator("moxi-ui-tabs")
     # The five fixed tabs are all in the strip, which scrolls inside the page's width.
     for fixed in FIXED:
-        expect(strip.get_by_role("tab", name=fixed, exact=True)).to_have_count(1)
+        expect(fixed_tab(strip, fixed)).to_have_count(1)
     edge = box(strip)
     assert edge["x"] >= 0 and edge["x"] + edge["width"] <= PHONE["width"] + 0.5, edge
     # On every tab but Overview the meter takes its own line under the strip.
@@ -157,7 +174,7 @@ def test_each_fixed_tab_opens_from_the_strip_on_a_phone(phone, ui_width_check):
     panel = open_tab(phone, "prices", "prices")
     strip = panel.locator("moxi-ui-tabs")
     for name in FIXED:
-        tab = strip.get_by_role("tab", name=name, exact=True)
+        tab = fixed_tab(strip, name)
         tab.click()
         expect(tab).to_have_attribute("aria-selected", "true")
         # The strip scrolled the tab it opened into sight, inside the page's width.
@@ -174,7 +191,7 @@ def test_the_meter_sits_at_the_strip_end_on_a_wide_page(wide):
     strip, drawn = box(panel.locator("moxi-ui-tabs")), box(meter)
     assert strip["y"] <= drawn["y"] and drawn["y"] + drawn["height"] <= strip["y"] + strip["height"] + 0.5
     # It is the strip's last thing, at its right end, after the fixed tabs.
-    last = box(panel.get_by_role("tab", name="Prices", exact=True))
+    last = box(fixed_tab(panel, "Prices"))
     assert drawn["x"] >= last["x"] + last["width"], (drawn, last)
 
 
@@ -188,7 +205,7 @@ KEPT = ["session", "project", "context", "cost"]
 def test_sessions_drops_columns_on_a_phone_and_keeps_each_session_and_its_cost(phone):
     panel = open_tab(phone, "sessions", "sessions")
     table = panel.locator("[data-table=sessions-tab]")
-    expect(table.locator("tbody tr")).to_have_count(2)
+    expect(table.locator("tbody tr")).to_have_count(len(SESSIONS) + len(OTHER_MODELS))
     for key in DROPPED:
         expect(table.locator(f"thead th[data-col={key}]")).to_be_hidden()
     for key in KEPT:
@@ -200,7 +217,7 @@ def test_sessions_drops_columns_on_a_phone_and_keeps_each_session_and_its_cost(p
             drawn = box(cell)
             assert drawn["x"] >= 0 and drawn["x"] + drawn["width"] <= PHONE["width"] + 0.5, (key, drawn)
         expect(row.locator("td[data-col=session] a")).to_have_text(re.compile(r"^proj-[ab]"))
-        expect(row.locator("td[data-col=cost]")).to_have_text(re.compile(r"\$\d"))
+        expect(row.locator("td[data-col=cost]")).to_have_text(re.compile(r"\$\d|^no price"))
     # The table needs no sideways scroll of its own.
     scroll = table.locator("xpath=..")
     assert scroll.evaluate("el => el.scrollWidth <= el.clientWidth"), "the table scrolls sideways"

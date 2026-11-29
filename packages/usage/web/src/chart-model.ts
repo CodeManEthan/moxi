@@ -83,8 +83,9 @@ const UNKNOWN_MODEL = "unknown model";
  * part, `Other`. */
 export const MODEL_MARKS = 6;
 export const OTHER_MODELS = "Other";
-/** The `Other` part's key, which no model id can be. */
-const OTHER_KEY = " other";
+/** The `Other` part's key, which no model id can be. A row a caller has already summed as
+ * the rest carries it as its model, and is drawn in `Other` whatever its cost. */
+export const OTHER_KEY = " other";
 
 /** The token classes a bar by cost is stacked by, bottom first, from the terms' classes
  * (the two cache writes are one part). */
@@ -203,14 +204,16 @@ const modelOf = (row: DayRow): string => row.model ?? UNKNOWN_MODEL;
 
 /** A report's models as the parts of a chart by model: dearest over the report first
  * (ties by name), the first `MODEL_MARKS` each in its own mark and the rest as one,
- * `Other`. */
+ * `Other`, which also holds the rows already summed as the rest (`OTHER_KEY`). */
 export function modelSeries(rows: DayRow[]): Series[] {
   const cost = new Map<string, number>();
   for (const row of rows) cost.set(modelOf(row), (cost.get(modelOf(row)) ?? 0) + (row.cost ?? 0));
+  const rest = cost.has(OTHER_KEY);
+  cost.delete(OTHER_KEY);
   const models = [...cost.keys()].sort((a, b) => (cost.get(b) ?? 0) - (cost.get(a) ?? 0) || (a < b ? -1 : 1));
   const shades = [1, 2, 3, 4, 5, 6] as const;
   const head = models.slice(0, MODEL_MARKS).map((model, i): Series => ({ key: model, label: model, shade: shades[i] }));
-  return models.length > MODEL_MARKS ? [...head, { key: OTHER_KEY, label: OTHER_MODELS, shade: 7 }] : head;
+  return rest || models.length > MODEL_MARKS ? [...head, { key: OTHER_KEY, label: OTHER_MODELS, shade: 7 }] : head;
 }
 
 /** Which of `series` a row's model is drawn as: its own, or `Other`. */

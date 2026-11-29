@@ -628,15 +628,18 @@ its cost and output, with a range select (This window, Today, Last 7 days, Last 
 Last 90 days, All time, From … to). A chart or a row opens Sessions filtered to it. A
 folder is written under your home folder, as `~/…`, as the answer's `home` gives it.
 
-**Prices**: a line for each model with no price, saying what its tokens count as and what
-that does to the 30-day total; `Dollars per million tokens`, the rates of the last 30 days'
+**Prices** covers a range of its own, the last 30 days until you pick another from its
+range menu (Today, Last 7 days, Last 30 days, Last 90 days, All time, From … to). It has a
+line for each model of the range with no price, saying what its tokens count as and what
+that does to the range's total; `Dollars per million tokens`, the rates of the range's
 models (Model, Input, Cache read, Write 5 min, Write 1 h, Output, and From, where each
 came from), with `not in the table` for an unknown model and `priced at nothing` for a row
-priced 0; and `Models, last 30 days`, each model's cost and how it was priced. Three acts
-open under them, one at a time: `Find a model`, a search over the whole table; `Check
-against a bill`, every term of each price group, with how it was priced and any rule
-applied, a subtotal per model of several groups and the total; and `Details`, where each
-rate came from, its tiers and periods, your own `[[model]]` rows and any rows skipped.
+priced 0; and `Models, last 30 days` (or the range picked), each model's cost and how it
+was priced. Three acts open under them, one at a time: `Find a model`, a search over the
+whole table; `Check against a bill`, every term of each price group of the range, with how
+it was priced and any rule applied, a subtotal per model of several groups and the total;
+and `Details`, where each rate came from, its tiers and periods, your own `[[model]]` rows
+and any rows skipped. The strip's `Prices ●` keeps to the last 30 days whatever the range.
 
 **A session's tab** names the session, its cost, and a line with its folder (where the
 name doesn't carry it), its models, the effort a launch set, its span and its requests

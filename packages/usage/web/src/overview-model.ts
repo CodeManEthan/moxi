@@ -8,6 +8,7 @@
 // when no read carries its fact: the view places what it is given and decides nothing.
 
 import type { ChartBar, DrawnBar } from "./chart-model.ts";
+import { MODEL_MARKS, OTHER_KEY } from "./chart-model.ts";
 import { countWords, sumRows } from "./cost-model.ts";
 import { atWords, dayPart, LOCAL, seconds, spanShort, weekday, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
@@ -184,6 +185,10 @@ export const EVEN_WORDS = "even pace";
 /** The curve's words are 11 px; a character is taken as this wide, in px, which is wider
  * than most, so two sets of words kept apart by it never touch. */
 const CHAR_PX = 7;
+/** A line of the curve's words, and how far under its place over the 100% line a fill
+ * end's first place under the line is. */
+const LINE_PX = 14;
+const FILL_UNDER = 21;
 
 /** The box words take, from where they are anchored: their right end (`end`), their
  * middle, or their left end (`start`), at their baseline. */
@@ -299,6 +304,19 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
     if (line.end === null) continue;
     if (worded.has(line.end.text)) line.end = null;
     else worded.add(line.end.text);
+  }
+  // Fill ends at the 100% line that would touch are moved apart: from the earliest, each
+  // takes the first of its places, over the line and then under it a line at a time, that
+  // touches no fill end placed before it.
+  const placed: Box[] = [];
+  const filling = fan.flatMap((line) => (line.fills && line.end !== null ? [{ line, end: line.end }] : []))
+    .sort((a, b) => a.end.x - b.end.x);
+  for (const { line, end } of filling) {
+    const places = [end.y, ...filling.map((_, k) => end.y + FILL_UNDER + LINE_PX * k)];
+    const y = places.find((one) => !placed.some((box) => touches(wordsBox(end.text, { x: end.x, y: one }, end.anchor), box)))
+      ?? places[places.length - 1];
+    line.end = { ...end, y };
+    placed.push(wordsBox(end.text, line.end, end.anchor));
   }
   // Ends beside the reset that would touch are moved apart, the lower one down.
   const beside = fan.flatMap((line) => (line.fills || line.end === null ? [] : [{ line, end: line.end }]))
@@ -562,7 +580,9 @@ export function buysModel(answer: PerPercent | null, today: string | null, clock
     range = costs.length === 2 ? `; ${dollars(costs[0])} to ${dollars(costs[1])} at the rates its climbs ran at`
       : `; ${fmtTokens(Math.min(low.output, high.output))} to ${fmtTokens(Math.max(low.output, high.output))} output at the rates its climbs ran at`;
   } else if (answer.climb_count >= 2) return null;
-  const rest = ` ${fmtTokens(typical.output)} output${at === null ? "" : `, about ${at} at API prices`}, at this window's rate${range}.`;
+  // A figure holding unpriced tokens is already a bound, `at least $0.41`, so it takes no `about`.
+  const cost = at === null ? "" : `, ${typical.complete ? "about " : ""}${at} at API prices`;
+  const rest = ` ${fmtTokens(typical.output)} output${cost}, at this window's rate${range}.`;
   const working: string[] = [];
   const spent = answer.spent;
   if (spent !== null && answer.typical.output !== null) {
@@ -599,9 +619,8 @@ export const ALL_SESSIONS = "All sessions";
 export const RESETS_DASHED = "Dashed: where a window reset";
 export const NOT_WHOLE_MARK = "+? not whole";
 /** The projects (or folders) the chart by project draws each in a part of its own; the
- * rest are one part. */
-export const PROJECT_MARKS = 5;
-export const EVERYTHING_ELSE = "everything else";
+ * rest are one part, `Other`, as the chart by model draws its models. */
+export const PROJECT_MARKS = MODEL_MARKS;
 
 export const NEEDS_LOOK = "Needs a look";
 export const BUYS_LABEL = "What the rest buys";
@@ -718,7 +737,8 @@ const ZERO = { requests: 0, input: 0, fresh_input: 0, cache_read: 0, cache_write
 /**
  * A daily report whose rows are the projects' in place of the models', for the chart by
  * model to stack: each of `projects`' own daily rows under its label, and per day the
- * rest of `all` (every project's) as `EVERYTHING_ELSE`. Null until every read is in.
+ * rest of `all` (every project's) under `OTHER_KEY`, which the chart draws as `Other`.
+ * Null until every read is in.
  */
 export function projectReport(all: Report<DayRow> | null,
                               projects: { label: string; report: Report<DayRow> | null }[]): Report<DayRow> | null {
@@ -738,7 +758,7 @@ export function projectReport(all: Report<DayRow> | null,
     const sum = sumRows(dayRows);
     const rest = (sum.cost ?? 0) - (shown.get(period) ?? 0);
     if (rest > 0.005) {
-      rows.push({ ...ZERO, period, model: EVERYTHING_ELSE, requests: 1, cost: rest, complete: sum.complete });
+      rows.push({ ...ZERO, period, model: OTHER_KEY, requests: 1, cost: rest, complete: sum.complete });
     }
   }
   return { ...all, rows };
