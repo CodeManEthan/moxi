@@ -16,10 +16,11 @@ import re
 import sys
 
 import pytest
-from moxi_ui.testing.browser import settled
 from playwright.sync_api import expect
 
 from tab_shells import HAIKU, UNPRICED, build_index, seed_plain, seed_readings
+
+settled = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").settled
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
