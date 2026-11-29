@@ -2,6 +2,21 @@
 
 ## 0.1.6 (unreleased)
 
+- The lander no longer pushes the target's head for a full run after every landing. It
+  pushes a head to the target's `ci` ref only when a red candidate, still red after its
+  rerun, needs the target's own failures at its base, or when main is known red and the
+  head is a landing never pushed, so the fix's landing gets a run whose green read ends
+  the spell. A red batch checks for a moved target before it pushes its base. One push
+  helper never pushes while an older pushed head's run still goes; a pushed head that
+  shows no run is pushed again once only while its run is still wanted, else given up
+  quietly (`gave up` with `why` "no batch needs it", no notice), and a batch that needs it
+  later pushes it again. A head given up after two pushes is still read, with no push,
+  and the director's notice says a run pushed there by hand is read. The lander exits
+  once no head it pushed is owed a read; a full run it did not push keeps it for nothing.
+  `batching.main_owed` takes only the queue. The head is still read each pass with no
+  push. The message that starts a red spell names every landing its run covers and each
+  one's lead, and the spell line in `queue` and `next` names the commit last read and how
+  many landings came after it unread.
 - New project setting `drift_ignore`: globs of paths the drift gate leaves out, matched
   as `shared_paths` globs are. A path on the list no longer meets the build, counts as a
   shared path (a lockfile included) or stops a merge of the target from counting as

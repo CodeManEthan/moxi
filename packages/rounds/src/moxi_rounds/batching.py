@@ -73,13 +73,34 @@ the target's own at `M` (`target_failures`), each with the job of the target's r
 stands for (`failures.is_own`): the target's full run at `M`, read once it
 has ended and, when red, after one rerun of its failed jobs, recorded `green` or `red`
 with its failures; and, when the candidate's `local` failed, `ci.local` run once at `M`.
-Until both are known the batch waits, recorded `waiting`; a target that moved off `M`
-meanwhile ends the batch, to be rebuilt on it. No failure the target lacks: the
-candidate lands, each member's `ci.read` naming the failures in `excused` and its
-`landed` event too. A new failure with one member ejects it as `CI red`, with the run
+A run of `M` already read is taken from the queue file, and nothing is pushed. Else, if
+the target moved off `M`, the batch ends, to be rebuilt on it, with nothing pushed;
+otherwise `M` is pushed to the target's `ci` ref for its full run (`push_head`), only
+now that the rerun stayed red, since a rerun that goes green would have spent a full run
+for nothing. Until both are known the batch waits, recorded `waiting` (naming `M` as
+given up when the lander pushes it no more: a run pushed there by hand is still read);
+a target that moved off `M` meanwhile ends the batch, to be rebuilt on it. No failure
+the target lacks: the candidate lands, each member's `ci.read` naming the failures in
+`excused` and its `landed` event too. A new failure with one member ejects it as `CI red`, with the run
 and the new failures. With two or more, the batch is split in two by join order
 (`failures.halves`): it ends naming the halves, and the next passes build each as a
 batch of its own on the target's head then, run side by side by this same rule.
+
+**The target's full runs.** The lander pushes a head of the target to its `ci` ref for
+a full run in two cases only: a red batch needs the target's own failures at its `M`
+(above), or main is known red (the newest full run read on it is red) and the head is a
+landing never pushed, so the fix's landing gets a run whose green read ends the spell
+(`main_afterwards`). A green landing pushes nothing. One helper does every push
+(`push_head`), and pushes nothing while an older owed head's run still goes, since a
+newer push to the ref cancels it. An owed head, one pushed and neither read nor given
+up (`owed_heads`), is read each pass until its run ends; a push that shows no run
+`ABSENT_S` after it is pushed again once while its run is still wanted, else given up
+quietly; after a second push with no run it is given up and the director told. Each
+pass also reads the target's head with no push, so a full run there (pushed by hand, or
+a candidate's run of the full workflows) is read and starts or ends a red spell. Each
+run read is recorded `green` or `red` with the landings it covers, which with sparse
+reads can be several; the owner of a spell is the lead of the earliest covered landing
+with a lead, a likely owner, told every covered landing and its lead.
 
 **Several batches** run only as the halves of a split. A pass advances each, oldest
 first, and a batch lands only when no older one still runs: so the earlier half lands

@@ -966,9 +966,13 @@ taking the lock. A lander is started in a transient user unit (`systemd-run --us
 Either way it runs the interpreter of its starter in the repo's root, with its starter's
 `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, the XDG
 roots and every `MOXI_` variable, and appends its output to `lander.log` beside the
-lock. It exits once nothing keeps it (no member waits, no message is still being
-tried, the target's head's full run read): it releases the lock, reads the queue again, and
-goes on if a member joined meanwhile and no other lander took the lock.
+lock. It exits once nothing keeps it (no member waits, no batch runs, no message is
+still being tried, no head it pushed for a full run still owed a read): it releases the
+lock, reads the queue again, and goes on if a member joined meanwhile and no other lander
+took the lock. A full run it did not push keeps it for nothing. A red batch waiting on a
+given-up base is a running batch, so the lander stays until a run there is read or the
+target moves; the director was told when the base was given up, so a lander that does
+not exit then is waiting on that, not stuck.
 
 **A batch.** Each minute the lander takes the members that wait (the urgent ones alone
 when there are any) and merges each one's joined tip, in turn and with `--no-ff`, onto
@@ -1001,7 +1005,8 @@ landing. A lander that dies after the fast-forward is finished by the next one f
 queue file and git.
 
 **A scoped candidate.** A repo can check its candidates with a workflow of their own
-that runs only what the members change, while the full run still follows each landing.
+that runs only what the members change; the target's full run is then pushed only when
+a red candidate needs it, or after a landing while main is red (**Main afterwards**).
 In moxi, `ci.yml` ignores the branches `ci/queue-*`, and `queue.yml` runs on them: its
 `pick` job reads the target's head from the 12 hex digits in the branch's name, prints
 the packages `moxi-dev check --pick --with-dependents` picks on a `picked:` line and those it hands the
@@ -1034,8 +1039,13 @@ own name. A test counts as the target's own only when that run fails the same te
 any job; a job of that run failing with no test named excuses no test. A job named alone
 (a whole-tree step, a setup step, a timeout) counts only when that run fails that job
 naming no test either, so a red target never excuses a candidate's whole-tree failure
-for a test it fails, nor a candidate's new test for a whole-tree failure of its own. Until the target's run is known the batch waits; if
-the target moves meanwhile, the batch is rebuilt on it. With no failure the target
+for a test it fails, nor a candidate's new test for a whole-tree failure of its own. A
+base whose full run was read already is taken from the queue file. Else, if the target
+moved off the base, the batch is rebuilt on it and nothing is pushed; otherwise the base
+is pushed to the target's `ci` ref for its full run, only now that the rerun stayed red,
+since a rerun that goes green would have spent a full run for nothing. Until the target's
+run is known the batch waits, and `queue` says on what; if the target moves meanwhile,
+the batch is rebuilt on it. With no failure the target
 lacks, the candidate lands, each member's `ci.read` and `queue.landed` naming the
 failures as `excused`. A new failure with one member ejects it with the failures. With
 two or more, the batch splits in two by join order, each half built on the target's
@@ -1043,30 +1053,44 @@ head and run side by side by the same rule; the earlier half lands first, and a 
 half whose target moved is rebuilt on it. Members that join meanwhile wait until the
 split is done.
 
-**Main afterwards.** The target's head always gets a full run, and the queue cancels
-none. Each pass the lander reads the full run at the head, by the workflows not marked
-`reads_candidates` alone, so a candidate's scoped run at the same commit never counts
-for it; a head whose candidate's run was a full run (no workflow marked) needs nothing
-more, and `queue` names that run as the candidate's. A head with no run is pushed, forced, to the
-target's own `ci` ref (`ci/main` for moxi), but not while a run pushed there earlier is
-still going: when that ends it is read, and then the newest head is pushed. A push that
-shows no run after ten minutes is made once more; after a second the head is given up,
-the director told, and `queue` says so. A repo with no `ci.ref` gives up a head that has
-shown no run for ten minutes, with the reason `no ref`. A red run's failed jobs are rerun once before
-main counts as red, and the lander records `red` or `green` at the head, with the
-landings since the run read before (`covers`), which a red candidate's comparison reads
-too. A red run after green (or after none) starts a red spell: main's owner is the lead
-of the earliest covered landing whose round has a lead, every covered lead is told, and
-a spell no landing with a lead covers goes to the director. Before each message to the
-owner the lander reads comms' `identity_state`: a name a live session holds gets it;
-any other state (or a read that raises) still gets it, kept by comms, and the director
-gets a notice of what happened, who owns it, and how to bring that lead back (`moxi
-launcher sessions`, `moxi launcher resume SESSION_ID --brief-file FILE`). Red after red
-keeps the owner and tells it only when the failures differ; a member that lands past
-main's own failures is told to the owner; green ends the spell and tells the owner. The
-lander does not exit while the head's full run has not ended and been read. `queue`,
-and `next` for each queued member, say the spell and its owner, or that neither the
-owner nor the director has a running session and the notice waits.
+**Main afterwards.** The target's full run is pushed only when something needs it: a red
+candidate needs the target's own failures at its base (**A red candidate**), or main is
+known red (the newest full run read on it is red) and the target's head is a landing never
+pushed, so the fix's landing gets a run whose green read ends the spell. A green landing
+pushes nothing, and nothing in rounds gives a full run after every landing: the queue
+never pushes the target, so a project that wants one pushes its target after each landing
+itself. A head is pushed, forced, to the target's own `ci` ref (`ci/main` for moxi), but
+not while a run pushed there earlier is still going (or red and awaiting its rerun),
+since a newer push cancels it; when several landings come while one runs, only the newest
+head is pushed after it. A push that shows no run after ten minutes is made once more
+while its run is still wanted (a red batch on that base, or main red with that head still
+the target's), else the head is given up quietly; after a second push with no run the
+head is given up, the director told, and `queue` says so. A repo with no `ci.ref` gives
+up a base a red batch needs once it has shown no run for ten minutes, with the reason `no
+ref`. A head given up is still read, with no push: push it by hand and the lander reads
+that run, and a red batch waiting on it goes on.
+
+Each pass the lander also reads the full run at the target's head with no push, by the
+workflows not marked `reads_candidates` alone, so a candidate's scoped run at the same
+commit never counts for it; a head whose candidate's run was a full run (no workflow
+marked) has that run, and `queue` names it as the candidate's. A red run's failed jobs are
+rerun once before main counts as red, and the lander records `red` or `green` at the
+head, with the landings since the run read before (`covers`), which a red candidate's
+comparison reads too. With runs read only when needed a run can cover several landings.
+A red run after green (or after none) starts a red spell: main's owner is the lead of the
+earliest covered landing whose round has a lead, a likely owner rather than a proven one,
+so every covered lead is told and each message names every covered landing and its lead,
+for the owner to hand the fix on; a spell no landing with a lead covers goes to the
+director. Before each message to the owner the lander reads comms' `identity_state`: a
+name a live session holds gets it; any other state (or a read that raises) still gets
+it, kept by comms, and the director gets a notice of what happened, who owns it, and how
+to bring that lead back (`moxi launcher sessions`, `moxi launcher resume SESSION_ID
+--brief-file FILE`). Red after red keeps the owner and tells it only when the failures
+differ; a member that lands past main's own failures is told to the owner; green ends
+the spell and tells the owner. The lander does not exit while a head it pushed has not
+been read or given up. `queue`, and `next` for each queued member, say the spell, the
+commit it was last read at and how many landings came after it unread, and its owner,
+or that neither the owner nor the director has a running session and the notice waits.
 
 **Telling.** With comms installed, the lander sends its news under the send-only name
 `rounds`, which rounds reserves, and only to names something records: a member's end
@@ -1088,7 +1112,9 @@ said. Without comms nothing is sent, and `next` and `queue` are where the news s
 runs, a pause and its reason, each running batch and its CI reading (a run still
 running is named), the members still in the queue in the order they are taken, the
 target's last full run (with the ref of the candidate whose run it was, where it was
-one), the last landing with its candidate's run, and the messages no
+one; it is only as new as the last run something needed, and a red spell's line says how
+many landings came after it unread), the last landing with its candidate's run, and the
+messages no
 name received, each send named, with a fix for a name comms has never seen bound and for
 a refused credential. `--resume` lifts a pause.
 

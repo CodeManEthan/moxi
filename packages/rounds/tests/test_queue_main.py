@@ -1,9 +1,15 @@
-"""The run on main afterwards: the target's head always gets a full run, pushed to its
-`ci` ref when it has none and never while one is going; the lander stays until that run
-has ended and been read, and gives a head up after two pushes show no run. A red run,
-after its one rerun, starts a red spell owned by the lead of the earliest landing it
-covers that has a lead, or goes to the director; the owner is reached by what comms
-reads of its session; a green run ends the spell."""
+"""The target's full runs: the lander pushes a head to its `ci` ref only when a red
+candidate, still red after its rerun, needs the target's own failures at its `M`, or when
+main is known red and the head is a landing never pushed; a green landing pushes
+nothing. One push helper never pushes while an older owed head's run still goes; an
+owed head whose push shows no run is pushed again only while its run is still wanted,
+else given up quietly, and given up with the director told after a second push; a
+given-up head is still read. The lander stays only while a head it pushed is owed a
+read. The head is read each pass with no push, so a run there starts or ends a red
+spell: a red run, after its one rerun, starts a spell owned by the lead of the earliest
+landing it covers that has a lead (told every covered landing and its lead), or goes to
+the director; the owner is reached by what comms reads of its session; a green run ends
+the spell, and the spell line says the commit last read and the landings after it."""
 
 from __future__ import annotations
 
