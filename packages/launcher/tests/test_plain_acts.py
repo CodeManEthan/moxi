@@ -1,0 +1,190 @@
+"""A plain harness's launch met by the launcher's acts and readers: every act on a
+launched session refuses it (`plain-harness`), park leaves it alone, the readers that
+assume Claude say they know nothing of it, and the lists that assumed two harnesses
+leave it out."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import launcher_plain_kit as kit
+import pytest
+
+from moxi_launcher import (catalog, defaults, doctor, exits, first, fork, headless,
+                           joiner, keepwarm, park, pagehandlers, recycle, relaunch, resume,
+                           store, target, targets, waits)
+
+SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
+
+
+@pytest.fixture(autouse=True)
+def toy(monkeypatch):
+    return kit.install(monkeypatch)
+
+
+@pytest.fixture
+def conn():
+    conn = store.connect()
+    yield conn
+    conn.close()
+
+
+def toy_row(**more) -> store.LaunchRow:
+    return store.LaunchRow(**{**dict.fromkeys(store.COLUMNS), "request_id": "r1",
+                              "harness": "toy", "target": "slot", "slot": "3",
+                              "values_json": "{}", **more})
+
+
+def plain_refused(refused, act: str) -> bool:
+    return (isinstance(refused, catalog.PlainHarness) and refused.code == "plain-harness"
+            and refused.problem == f"the launcher doesn't {act} toy sessions"
+            and "toy" in refused.hint)
+
+
+def test_the_refusal_names_the_harness_command_and_exits_refused():
+    refused = catalog.PlainHarness("toy", "resume")
+    assert refused.exit_code == catalog.Refused.exit_code
+    assert refused.hint == "a toy session is toy's own: use toy itself in a terminal"
+    catalog.refuse_plain("claude", "resume")
+    with pytest.raises(catalog.PlainHarness):
+        catalog.refuse_plain("toy", "resume")
+
+
+# -- the acts -------------------------------------------------------------------------------
+
+
+def test_resume_refuses_a_plain_launch():
+    assert plain_refused(resume.static_refusal(toy_row(), SID), "resume")
+
+
+def test_fork_refuses_a_plain_launch():
+    assert plain_refused(fork.refusal(toy_row(), SID), "fork")
+
+
+def test_relaunch_refuses_a_plain_launch_before_asking_slots():
+    asked = []
+    api = SimpleNamespace(supported=lambda: asked.append(1))
+    with pytest.raises(catalog.PlainHarness) as caught:
+        relaunch.offered(SimpleNamespace(row=toy_row()), api)
+    assert plain_refused(caught.value, "relaunch") and not asked
+
+
+def test_continue_headless_refuses_a_plain_launch(monkeypatch, conn):
+    monkeypatch.setattr(store, "resolve", lambda c, sid: toy_row(target="headless"))
+    launched = []
+    with pytest.raises(catalog.PlainHarness) as caught:
+        headless.continue_headless(SID, "more", launch=lambda *a, **k: launched.append(1))
+    assert plain_refused(caught.value, "continue") and not launched
+
+
+def test_exit_session_refuses_a_plain_launch(monkeypatch, conn):
+    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None: toy_row())
+    with pytest.raises(catalog.PlainHarness) as caught:
+        exits.exit_session(SID, conn=conn, turns=None, slots_api=None, settings={})
+    assert plain_refused(caught.value, "exit")
+
+
+def test_keep_warm_refuses_a_plain_launch(monkeypatch, conn):
+    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None: toy_row())
+    verdict = keepwarm.ask(SID, conn=conn, turns=None, slots_api=None)
+    assert verdict.word == "plain-harness"
+    assert verdict.detail == "the launcher doesn't keep warm toy sessions"
+
+
+def test_clear_expired_refuses_a_plain_launch(monkeypatch, conn):
+    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None: toy_row())
+    verdict = recycle.ask_expiry(SID, conn=conn, turns=None, slots_api=None)
+    assert verdict.word == "plain-harness"
+    assert verdict.detail == "the launcher doesn't recycle toy sessions"
+
+
+def test_park_leaves_a_plain_slot_launch_alone_with_no_entry(conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", cwd="/w",
+                 values={}, argv=["toy"], env={}, posture="", session_id=None, slot="3")
+    slot = SimpleNamespace(state="occupied", number=3,
+                           last=SimpleNamespace(meta={"request_id": "r1"}))
+    api = SimpleNamespace(list_slots=lambda: SimpleNamespace(ok=True, slots=[slot]))
+    found, said = park._find(conn, api)
+    assert found == []
+    [one] = said
+    assert (one.slot, one.outcome, one.request_id, one.harness) == (3, "left-alone", "r1",
+                                                                    "toy")
+    assert one.why == park.PLAIN.format(harness="toy") and one.entry_id is None
+
+
+# -- the readers ----------------------------------------------------------------------------
+
+
+def test_waits_never_counts_a_plain_session_at_work():
+    facts = SimpleNamespace(turn_open=True)
+    assert waits.works(facts, "toy", [object()]) is False
+    assert waits._lists(SimpleNamespace(turn_open=False), "toy") is False
+    assert waits._lists(SimpleNamespace(turn_open=False), "claude") is True
+
+
+def test_the_ready_wait_knows_no_plain_session():
+    turns = SimpleNamespace(wait_ready=lambda **kw: pytest.fail("asked turns"))
+    said = first._wait_ready(turns, toy_row(session_id=SID), 1, 1.0)
+    assert said == "turns reads no toy session"
+
+
+def test_the_recycle_cache_read_reads_nothing_for_a_plain_launch():
+    cache = SimpleNamespace(read=lambda *a, **k: pytest.fail("asked cache"))
+    assert recycle.cache_read(cache, toy_row(), SID, {}) is None
+
+
+def test_the_joiner_knows_nothing_of_a_plain_launch():
+    assert joiner.transcripts_root(object(), toy_row(), {}) is None
+    clock = SimpleNamespace(kind="warm", ttl_s=300, age_s=10, basis="measured",
+                            ttl_source="config")
+    assert joiner.cache_fact("toy", clock, 1000.0) is None
+    assert joiner.cache_fact("claude", clock, 1000.0) is not None
+    launch = SimpleNamespace(session_id=SID, row=toy_row())
+    assert joiner.work(SimpleNamespace(), launch) == {}
+
+
+def test_a_plain_slot_launch_has_no_ready_wait_and_no_seed(conn):
+    comp = SimpleNamespace(harness="toy", mode="interactive")
+    launch = SimpleNamespace(composition=comp)
+    turns = SimpleNamespace(wait_ready=lambda **kw: pytest.fail("asked turns"))
+    assert targets._ready(turns, launch, toy_row(session_id=SID), 42) is None
+    assert targets._seed(conn, "r1", launch, None) == {}
+    assert targets._startup_list("toy", object(), {}) == []
+
+
+# -- the lists --------------------------------------------------------------------------------
+
+
+def test_a_page_form_fills_no_default_identity_for_a_plain_harness():
+    assert "toy" not in pagehandlers.default_harnesses()
+    assert "claude" in pagehandlers.default_harnesses()
+    assert "codex" not in pagehandlers.default_harnesses()
+
+
+def test_a_shared_row_line_names_the_harnesses_that_have_it():
+    assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
+    assert defaults.read_by(["claude", "codex", "toy"]) == (
+        "Claude, Codex and Toy launches all read it.")
+
+
+@pytest.mark.parametrize("meta, hint", [
+    ("", "nothing to do now: an unknown flag passes on after --"),
+    ("passthrough = false\n", "nothing to do now: an unknown flag is refused")])
+def test_the_doctor_hint_follows_passthrough(monkeypatch, meta, hint):
+    kit.install(monkeypatch, meta=meta)
+    gone = SimpleNamespace(command="toy --help", added=("--new",), gone=(), removed=(),
+                           error=None)
+    diff = SimpleNamespace(harness="toy", missing=False, errors=(), helps=(gone,),
+                           version=None, problems=(), not_found=False)
+    monkeypatch.setattr(doctor, "_version", lambda d: "")
+    row = doctor.catalog_row(diff)
+    assert row.state == "warn" and row.fix == hint
+
+
+def test_the_page_offers_no_resume_for_a_plain_launch(conn):
+    # The page draws a past launch's Resume only when the entry is resumable.
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", cwd="/w",
+                 values={}, argv=["toy"], env={}, posture="", session_id=None, slot="3")
+    past = resume.entry(conn, store.get(conn, "r1"), turns=None)
+    assert past.resumable is False
+    assert past.why == "the launcher doesn't resume toy sessions"

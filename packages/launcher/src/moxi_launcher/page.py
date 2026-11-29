@@ -3,6 +3,11 @@
     GET  /api/catalog   the rows a launch may set on this install, per harness, as the
                         UI shell's form reads them
     GET  /api/presets   the seats and project presets, checked
+    GET  /api/agent-names
+                        each project preset's comms name sequence in order through one
+                        past the next, and each seat preset's held state, from one comms
+                        read; empty without comms. With `project` or `name`, the names of
+                        a project preset as the side sheet has it, saved or not
     GET  /api/form      the value of each row a launch takes from the shipped defaults,
                         `[defaults]` and at most one preset, for one harness: what the
                         launch form shows when a preset is chosen; and the command a
@@ -156,6 +161,33 @@ PROBLEM = _table(where=_text(), key=_text(nullable=True), problem=_text(), hint=
 PRESETS = {**STANDING, "presets": Out("list", items=PRESET),
            "problems": Out("list", items=PROBLEM)}
 
+#: One name in a project preset's comms name sequence: its name, its state (`running`,
+#: `taken`, `next` or `then`, and in `asked` `free` past `then`) and its source (`lead`,
+#: `associated` or `pattern`).
+AGENT_NAME = _table(name=_text(), state=_text(), source=_text())
+#: One project preset's name sequence, in order through one free name past `next`.
+PROJECT_NAMES = _table(preset=_text(), next=_text(), then=_text(),
+                       names=Out("list", items=AGENT_NAME))
+#: One seat preset that sets `identity`, and whether a live session holds it (`running`),
+#: comms refuses it otherwise (`taken`), or it is `free`.
+SEAT_NAME = _table(preset=_text(), identity=_text(), state=_text())
+#: The names of the project preset a query's `project` and `name` describe, saved or not:
+#: the project's own list (its first name and associated agents), the pattern's first
+#: name after it, and on through `then`. `project` is the key of the
+#: project the names come from, null when the preset names none or projects doesn't know
+#: it.
+ASKED_NAMES = _table(project=_text(nullable=True), next=_text(), then=_text(),
+                     names=Out("list", items=AGENT_NAME))
+#: The project presets' name sequences and the seat presets' held states, from one comms
+#: read. `comms` is false without comms, when `projects` and `seats` are empty. `checked`
+#: is true when comms answered, false when the launcher's own running launches stood in.
+#: `asked` answers a query naming `project` or `name`, when `projects` and `seats` are
+#: empty; it is null otherwise.
+AGENT_NAMES = {**STANDING, "comms": Out("bool"), "checked": Out("bool"),
+               "projects": Out("list", items=PROJECT_NAMES),
+               "seats": Out("list", items=SEAT_NAME),
+               "asked": Out("table", items=ASKED_NAMES.items, nullable=True)}
+
 #: One row of the launch form as the layers fill it, spelled as a preset's value is:
 #: `source` is `shipped`, `defaults` or `preset`. A brief or standing instructions that
 #: `[defaults]` or the preset writes inline is `withheld`, its text not sent.
@@ -215,15 +247,18 @@ FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
         "modes": Out("list", items=FORM_MODE),
         "refused": Out("table", items=REFUSAL.items, nullable=True)}
 
-#: One launch log row, cut to what the page shows: none of its recorded values, argv,
-#: environment or brief, and none of its process facts.
+#: One launch log row, cut to what the page shows: none of its argv, environment or brief,
+#: none of its process facts, and of its recorded values only three. `name` is what the
+#: launch is called wherever it is listed (`names.shown`); `model` and `effort` are the
+#: values it was launched with, as `/api/running` sends them, null where it set none.
 LAUNCH = _table(
     request_id=_text(), created_at=_text(), updated_at=_text(), actor=_text(),
     harness=_text(), target=_text(), state=_text(), reason=_text(nullable=True),
     posture=_text(), stale=Out("bool"),
     preset_kind=_text(nullable=True), preset_name=_text(nullable=True),
     slot=_text(nullable=True), cwd=_text(mark="path"), project_key=_text(nullable=True),
-    identity=_text(nullable=True), scope=_text(nullable=True),
+    identity=_text(nullable=True), scope=_text(nullable=True), name=_text(),
+    model=_text(nullable=True), effort=_text(nullable=True),
     session_id=_text(nullable=True), relaunch_of=_text(nullable=True),
     resume_of=_text(nullable=True),
 )
@@ -436,11 +471,17 @@ PRESET_REMOVE = {key: PRESET_SAVE[key] for key in ("kind", "name", "was", "was_r
 
 #: What a launch would start. `refused` lists what stops it; `ticket` is issued only when
 #: nothing does and the target is not `terminal`, whose `command` the page shows to copy.
-#: `left_out` names the rows the launch leaves out that a layer set.
+#: `left_out` names the rows the launch leaves out that a layer set. `identity` is the
+#: comms name the launch binds, null when it binds none, and `scope` the comms scope it
+#: binds it in, null for the global scope; `identity_filled` is true when a project
+#: preset's name sequence filled it (the ticket then signs the launch body with that same
+#: `identity` in `values` and `"identity"` in `filled`).
 PREVIEW = {
     "refused": Out("list", items=REFUSAL),
     "harness": _text(nullable=True), "mode": _text(nullable=True),
     "target": _text(nullable=True),
+    "identity": _text(nullable=True), "scope": _text(nullable=True),
+    "identity_filled": Out("bool"),
     "argv": Out("list", items=Out("string", mark="redact")),
     "stamps": Out("list", items=_table(name=_text(), value=_text())),
     "first_turn": _text(nullable=True, mark="redact"),
@@ -486,6 +527,10 @@ PAGE = lb.Page(
     routes=(
         lb.Route("/api/catalog", "read", _target("read_catalog"), returns=CATALOG),
         lb.Route("/api/presets", "read", _target("read_presets"), returns=PRESETS),
+        lb.Route("/api/agent-names", "read", _target("read_agent_names"),
+                 query={"project": Field("string", required=False, max=QUERY_MAX),
+                        "name": Field("string", required=False, max=QUERY_MAX)},
+                 returns=AGENT_NAMES),
         lb.Route("/api/form", "read", _target("read_form"),
                  query={"seat": Field("string", required=False, max=QUERY_MAX),
                         "project_preset": Field("string", required=False, max=QUERY_MAX),
@@ -553,12 +598,14 @@ PAGE = lb.Page(
     assets="web",
 )
 
-__all__ = ["ACTED", "ACTIVITY", "CACHE", "CATALOG", "COVERABLE", "FIELD", "FORM", "FORM_MODE",
+__all__ = ["ACTED", "ACTIVITY", "AGENT_NAME", "AGENT_NAMES", "CACHE", "CATALOG", "COVERABLE",
+           "FIELD", "FORM", "FORM_MODE",
            "FORM_ROW", "HANDED", "LAST", "LAUNCH", "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX",
            "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS",
            "PRESET_REMOVE", "PRESET_REMOVED", "PRESET_ROWS_MAX", "PRESET_SAVE",
            "PRESET_SAVED", "PRESET_VALUES", "PREVIEW",
-           "PROBLEM", "RECENT", "RECENTS", "RECENT_LAUNCH", "RECENT_REQUEST", "RECENT_SHOWS",
+           "PROBLEM", "PROJECT_NAMES", "RECENT", "RECENTS", "RECENT_LAUNCH", "RECENT_REQUEST",
+           "RECENT_SHOWS",
            "REFUSAL", "REQUEST", "RUN", "RUNNING", "RUNNING_LAUNCH", "RUNS", "RUN_EVENT",
-           "RUN_LINE", "SESSIONS", "SESSION_STATE", "SLOT", "STANDING", "STATE", "TARGETS",
-           "TEMPLATE_MAX", "VALUES", "WAITS", "WHERE"]
+           "RUN_LINE", "SEAT_NAME", "SESSIONS", "SESSION_STATE", "SLOT",
+           "STANDING", "STATE", "TARGETS", "TEMPLATE_MAX", "VALUES", "WAITS", "WHERE"]

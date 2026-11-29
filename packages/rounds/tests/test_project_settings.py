@@ -43,6 +43,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
         "finish": [{"do": "merge", "id": "merge"}],
         "check_on": "merged", "shared_paths": [], "drift_ignore": [], "keep_branch": False,
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
+        "generated_files": None,
         "disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                        ".mypy_cache", "node_modules", "*.egg-info"]}
 
@@ -435,6 +436,64 @@ def test_drift_ignore_globs_that_name_a_path_pass_the_check():
 def test_drift_ignore_is_a_projects_own_key_with_no_default():
     error = refusal('[defaults]\ndrift_ignore = ["docs/ledger.tsv"]\n')
     assert error.key == "defaults.drift_ignore"
+
+
+# -- generated_files ---------------------------------------------------------------------
+
+GENERATED = ('generated_files = { paths = ["pkg/*/out/*", "tools/*.d.ts"], '
+             'commands = ["tool install", "tool build --all"] }')
+
+
+def test_generated_files_passes_the_check_and_reads_with_its_default_time_limit(
+        write_config):
+    assert settings.check_text(project(GENERATED)) is None
+    write_config(project(GENERATED))
+    assert settings.generated_files(settings.load(), "proj-a") == {
+        "paths": ["pkg/*/out/*", "tools/*.d.ts"],
+        "commands": ["tool install", "tool build --all"], "timeout_s": 300}
+
+
+def test_generated_files_keeps_its_own_time_limit_and_reads_none_where_unset(
+        write_config):
+    write_config(project('generated_files = { paths = ["out/*"], commands = ["make"], '
+                         "timeout_s = 30 }"))
+    read = settings.load()
+    assert settings.generated_files(read, "proj-a")["timeout_s"] == 30
+    assert settings.generated_files(read, "proj-b") is None
+
+
+@pytest.mark.parametrize("value, key, words", [
+    ('"out/*"', "", "is a string, not a table"),
+    ('{ commands = ["make"] }', ".paths", "is missing"),
+    ('{ paths = [], commands = ["make"] }', ".paths", "is not a non-empty list"),
+    ('{ paths = "out/*", commands = ["make"] }', ".paths", "is not a non-empty list"),
+    ('{ paths = [1], commands = ["make"] }', ".paths", "is not a list of strings"),
+    ('{ paths = ["*"], commands = ["make"] }', ".paths",
+     "so every conflict would read as generated"),
+    ('{ paths = ["/out/*"], commands = ["make"] }', ".paths", "not relative"),
+    ('{ paths = ["out/*"] }', ".commands", "is missing"),
+    ('{ paths = ["out/*"], commands = [] }', ".commands", "is not a non-empty list"),
+    ('{ paths = ["out/*"], commands = "make" }', ".commands", "is not a non-empty list"),
+    ('{ paths = ["out/*"], commands = [""] }', ".commands", "is not a command line"),
+    ('{ paths = ["out/*"], commands = [3] }', ".commands", "is not a command line"),
+    ('{ paths = ["out/*"], commands = ["make \'all"] }', ".commands",
+     "does not split into a command"),
+    ('{ paths = ["out/*"], commands = ["make"], timeout_s = 0 }', ".timeout_s",
+     "is not a number of seconds"),
+    ('{ paths = ["out/*"], commands = ["make"], shell = true }', ".shell",
+     "is not a key of generated_files"),
+])
+def test_a_generated_files_table_that_is_not_paths_and_commands_is_refused(value, key,
+                                                                           words):
+    error = refusal(project(f"generated_files = {value}"))
+    assert error.key == f"projects.proj-a.generated_files{key}"
+    assert words in error.problem
+
+
+def test_generated_files_is_a_projects_own_key_with_no_default():
+    error = refusal('[defaults]\ngenerated_files = { paths = ["out/*"], '
+                    'commands = ["make"] }\n')
+    assert error.key == "defaults.generated_files"
 
 
 def test_a_project_that_is_not_a_table_is_refused():
