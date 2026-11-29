@@ -106,6 +106,20 @@ def test_on_a_narrow_screen_the_pane_takes_the_lists_place_under_the_top_line(ui
     expect(page.locator(".moxi-brand")).to_be_visible()
     back = _frame(page).get_by_role("button", name="‹ Fixture")
     expect(back).to_be_visible()
+    # The back link is drawn in the dim text colour: the accent marks only the selection
+    # and a dialog's confirming button.
+    drawn, dim, accent = back.evaluate("""(el) => {
+      const colour = (token) => {
+        const probe = document.createElement("span");
+        probe.style.color = `var(${token})`;
+        document.body.append(probe);
+        const seen = getComputedStyle(probe).color;
+        probe.remove();
+        return seen;
+      };
+      return [getComputedStyle(el).color, colour("--moxi-text-dim"), colour("--moxi-accent")];
+    }""")
+    assert drawn == dim != accent
     # The list under the pane is out of the tab order: Tab and Shift+Tab from the back
     # link never land on an item.
     expect(_item(page, "atlas")).to_be_hidden()

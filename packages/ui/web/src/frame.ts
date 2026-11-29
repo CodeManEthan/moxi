@@ -47,9 +47,10 @@ const CSS = `
 }
 .pane:focus { outline: none; }
 .back {
-  display: none; margin: 0 0 10px; padding: 0; border: 0; background: none; color: var(--moxi-accent);
+  display: none; margin: 0 0 10px; padding: 0; border: 0; background: none; color: var(--moxi-text-dim);
   font: inherit; font-size: 15px; cursor: pointer;
 }
+.back:hover { color: var(--moxi-text); }
 .back:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
 @media (max-width: ${NARROW_PX}px) {
   :host([open]) .frame { display: block; }
