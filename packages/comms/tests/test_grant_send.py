@@ -538,3 +538,83 @@ def test_opencode_posts_the_digest_text_and_keeps_the_invocation_out_of_it():
     assert method == "POST" and path == "/session/sess-1/prompt_async"
     assert body["parts"] == [{"type": "text", "text": "the digest"}]
     assert "inv-9" not in str(body)
+
+
+# --------------------------------------------------------------------------- turns' route
+
+
+def session_route():
+    """The route turns loads: the entry named `session`, found through moxi.modules."""
+    from moxi import modules
+
+    chosen = [ep for ep in modules.extensions("moxi.turns.report_routes")
+              if ep.name == "session"]
+    assert len(chosen) == 1
+    return chosen[0].load()
+
+
+def test_the_route_claims_once_with_a_string():
+    route = session_route()
+    grant_id = grant()
+    token = route.claim(grant_id)
+    assert isinstance(token, str) and token.startswith(grant_id)
+    with pytest.raises(grants.GrantRefused):
+        route.claim(grant_id)
+    with pytest.raises(grants.GrantRefused):
+        route.claim("missing")
+
+
+def test_the_route_refuses_with_a_reason_string(monkeypatch):
+    """A revoked grant, an unknown one, a malformed claim and a bad argument each
+    answer a reason string, and none of them asks the daemon."""
+    forbid_daemon(monkeypatch)
+    route = session_route()
+    grant_id = grant()
+    token = route.claim(grant_id)
+    revoke(grant_id)
+    assert route.deliver(token, "inv-1", "the finding") == f"{NAME} is revoked"
+    fresh = route.claim(grant())
+    _, _, credential = fresh.partition(".")
+    for bad in ("", "no-separator", f".{credential}", "abc.", None):
+        reason = route.deliver(bad, "inv-1", "the finding")
+        assert isinstance(reason, str) and reason
+    assert route.deliver(f"missing.{credential}", "inv-1", "x") == "no such grant"
+    wrong = fresh.partition(".")[0] + ".not-the-secret"
+    assert route.deliver(wrong, "inv-1", "x") == "posting credential refused"
+    assert route.deliver(fresh, "", "the finding") == "invocation names the report"
+    assert messages() == 0 and posts() == 0
+
+
+def test_the_route_counts_a_post_with_no_answer_as_refused(monkeypatch):
+    class Silent:
+        capabilities = (grants.GRANTED_CAPABILITY,)
+
+        def connect(self):
+            return self
+
+        def send(self, *args, **kwargs):
+            raise DaemonNoAnswer("no answer")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(grants, "DaemonClient", lambda path: Silent())
+    route = session_route()
+    reason = route.deliver(route.claim(grant()), "inv-1", "the finding")
+    assert isinstance(reason, str) and "may have been posted" in reason
+
+
+def test_the_route_answers_none_when_posted(rig):
+    shim = parent(rig)
+    route = session_route()
+    token = route.claim(grant())
+    _, _, credential = token.partition(".")
+    before = len(history(rig))
+    assert route.deliver(token, "inv-1", "the finding") is None
+    rows = history(rig)
+    assert len(rows) == before + 1
+    row = rows[-1]
+    assert (row.author_kind, row.author_id) == (AUTHOR_RESERVED, NAME)
+    assert "the finding" in row.content and credential not in row.content
+    assert rig.record.report_of(row.id) == "inv-1"
+    assert wait_for_payload(shim, row.id)["report"] == "inv-1"

@@ -2,8 +2,11 @@
 
 ## Unreleased
 
-- `deliver` is the `comms` entry of the group `moxi.turns.report_routes`, the
-  route a granted sender's report is posted through.
+- The group `moxi.turns.report_routes` has comms' entry `session`, the object
+  `moxi_comms.grants:ROUTE`, the route a granted sender's report is posted through.
+  Its `claim(grant)` answers one string carrying the grant id and the credential, and
+  its `deliver(claim, invocation, text)` answers None when posted, else the reason.
+  A post that got no answer answers its reason as a refusal does.
 - `revoke_grant` revokes a granted sender and frees its name. An unknown id does
   nothing. The daemon's start, the reconcile of send-only names, and `moxi doctor`
   revoke a grant whose claiming process is gone, whose launch has ended, or which

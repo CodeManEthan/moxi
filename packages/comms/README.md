@@ -216,7 +216,13 @@ refused `grant-refused`. `deliver` posts one message from that sender to its
 recipient, with `[no reply]`, and hands the invocation id to the recipient with the
 message. The result says whether the daemon accepted it, why nothing was posted, or
 that the post left and no answer came back. turns posts that message through the
-entry point group `moxi.turns.report_routes`, whose `comms` entry is `deliver`.
+entry point group `moxi.turns.report_routes`: comms' entry there is `session`, the
+object `moxi_comms.grants:ROUTE`. Its `claim(grant)` answers one string that carries
+the grant id and the credential, kept only in the memory of the process that claimed,
+and its `deliver(claim, invocation, text)` answers None when the daemon accepted the
+post and the reason otherwise. A post that left and got no answer answers its reason
+too, since turns can only count it refused: the parent may then see the report both
+posted and told undeliverable.
 `revoke_grant` revokes one grant and frees
 its name; an unknown id does nothing. comms also revokes a grant when the daemon
 starts, when it reconciles send-only names, and in `moxi doctor`: one whose claiming

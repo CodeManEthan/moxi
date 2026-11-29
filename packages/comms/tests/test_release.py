@@ -152,19 +152,24 @@ def test_comms_registers_its_listener_with_turns():
     assert group == {"comms": "moxi_comms.listeners"}
 
 
-def test_comms_registers_deliver_as_a_report_route():
-    """A report is posted through turns' report-route group, which names `deliver`."""
-    import importlib
+def test_comms_registers_its_report_route_as_session():
+    """turns picks the report route named `session`; comms' entry there is its route
+    object, which has the two calls turns makes."""
     import inspect
 
-    from moxi_comms import api, grants
+    from moxi import modules
+
+    from moxi_comms import grants
 
     group = PYPROJECT["project"]["entry-points"]["moxi.turns.report_routes"]
-    assert group == {"comms": "moxi_comms.grants:deliver"}
-    module_name, _, attr = group["comms"].partition(":")
-    loaded = getattr(importlib.import_module(module_name), attr)
-    assert loaded is grants.deliver
-    assert list(inspect.signature(api.deliver).parameters) == [
+    assert group == {"session": "moxi_comms.grants:ROUTE"}
+    chosen = [ep for ep in modules.extensions("moxi.turns.report_routes")
+              if ep.name == "session"]
+    assert len(chosen) == 1
+    route = chosen[0].load()
+    assert route is grants.ROUTE
+    assert list(inspect.signature(route.claim).parameters) == ["grant"]
+    assert list(inspect.signature(route.deliver).parameters) == [
         "claim", "invocation", "text"]
 
 

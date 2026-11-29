@@ -11,7 +11,8 @@ bound it was given, one whose claiming process is gone, or one whose launch has 
 The daemon's start and the doctor both reconcile, so they revoke there too. While the
 grant is unrevoked, no session binds the name, no program registers it and nobody mails
 it. A revoked grant's name is free. The grant id is not a credential, and the credential
-is never written down here except as its hash.
+is never written down here except as its hash. `ROUTE` is turns' report route `session`,
+which claims and posts with strings only.
 """
 
 from __future__ import annotations
@@ -591,3 +592,54 @@ def deliver(claim, invocation: str, text: str, *, target=None, env=None) -> Deli
         log.info("posted %s under %s for %s", posted.message_id, row["name"],
                  row["recipient"])
     return posted
+
+
+# --------------------------------------------------------------------------- the route
+
+#: Between the grant id and the credential in a route's claim. The grant id is hex and
+#: the credential is URL-safe base64, so neither holds one.
+_CLAIM_SEP = "."
+
+
+class ReportRoute:
+    """turns' report route `session`: a child's accepted report, posted to its parent.
+
+    turns holds the claim as one string, so `claim` answers the grant id and the
+    credential joined, and `deliver` takes that string back. The credential stays in
+    the memory of the process that claimed; comms keeps only its hash.
+    """
+
+    def claim(self, grant: str) -> str:
+        """Claim `grant` and answer the string `deliver` takes. Raises `GrantRefused`
+        when the grant can't be claimed, and `ValueError` when `grant` is not a
+        string."""
+        got = claim(grant)
+        return f"{got.grant_id}{_CLAIM_SEP}{got.credential}"
+
+    def deliver(self, claim: str, invocation: str, text: str) -> str | None:
+        """Post `text` under `claim`. None when the daemon accepted it, else why not.
+
+        A post that left and got no answer may have been posted, but nothing confirms
+        it, so it answers its reason as a refusal does.
+        """
+        grant_id, sep, credential = claim.partition(_CLAIM_SEP) \
+            if isinstance(claim, str) else ("", "", "")
+        if not (grant_id and sep and credential):
+            return "the claim is not one this route answered"
+        row, unread = _read_grant(grant_id, None, None)
+        if unread is not None:
+            return unread
+        if row is None:
+            return "no such grant"
+        whole = Claim(grant_id, credential, row["name"], row["recipient"])
+        try:
+            posted = deliver(whole, invocation, text)
+        except ValueError as exc:
+            return str(exc)
+        if posted.outcome == POSTED:
+            return None
+        return posted.reason or f"the post was {posted.outcome}"
+
+
+#: The object turns loads from the `session` entry of `moxi.turns.report_routes`.
+ROUTE = ReportRoute()
