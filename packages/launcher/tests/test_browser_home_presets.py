@@ -225,12 +225,11 @@ def pick_place(piece, key: str) -> None:
 
 
 def expect_seat_line(piece, name: str, rest: str):
-    """The seat line under the box reads `Seat <name> · <rest>`; returns the line. Its
-    label's gap is a margin, as on every line under the box, so the text runs on."""
+    """The seat line under the box reads `Seat <name> · <rest>`; returns the line."""
     line = piece.locator('[data-line="seat"]')
     expect(line.locator(".k")).to_have_text("Seat")
     expect(line.locator("b")).to_have_text(name)
-    expect(line).to_have_text(f"Seat{name} · {rest}")
+    expect(line).to_have_text(f"Seat {name} · {rest}")
     return line
 
 
@@ -296,7 +295,7 @@ def test_the_project_palette_sorts_by_project_then_name_and_finds_as_typed(page)
     expect(menu.locator(".pr:not(.nopre) .pj")).to_have_text(["in proj-a", "in proj-b", "in proj-b", ""])
     expect(menu.locator('.pr[data-preset="project:proj-a"] .d')).to_contain_text("claude · sonnet · low")
     expect(menu.locator("[data-count]")).to_have_text("4 presets")
-    expect(menu.locator(".keys")).to_have_text("↵pickshift ↵launch")
+    expect(menu.locator(".keys")).to_have_text("↵pickshift ↵launcheedit")
     # Nothing applied: the `No project preset` row carries the tick and is the active one.
     expect(menu.locator('.pr[data-current="true"] .nm')).to_have_text(["No project preset"])
     expect(menu.locator(".pr.act .nm")).to_have_text("No project preset")
@@ -340,7 +339,7 @@ def test_the_seat_palette_marks_a_running_seat_and_a_preset_that_needs_a_fix(pag
         rows = menu.locator(".pr")
         expect(rows.locator(".nm")).to_have_text(SEAT_ROWS)
         expect(menu.locator("[data-count]")).to_have_text("5 seats · 1 running")
-        expect(menu.locator(".keys")).to_have_text("↵pickshift ↵launch or open")
+        expect(menu.locator(".keys")).to_have_text("↵pickshift ↵launch or openeedit")
         pilot = menu.locator('.pr[data-preset="seat:pilot"]')
         expect(pilot).to_have_attribute("data-running", "true")
         expect(pilot.locator(".run")).to_have_text("running")
