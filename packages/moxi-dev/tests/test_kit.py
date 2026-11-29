@@ -146,6 +146,17 @@ def test_pin_machine_time_has_the_core_read_the_pinned_zone_and_clock(zone, cloc
         before.zone_name, before.clock, before.zone_source)
 
 
+def test_pin_machine_time_gives_back_the_cores_once_a_process_zone_decision():
+    from moxi import times
+
+    kept = list(times._loaded)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(times, "_tzset", None)
+        testing.pin_machine_time(patch, "Asia/Kolkata")
+        times.clock(0)
+    assert times._loaded == kept
+
+
 # --- the fsync seam --------------------------------------------------------------------
 
 # --- timed_slack -------------------------------------------------------------------------
