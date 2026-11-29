@@ -22,13 +22,12 @@ import type { SwitchChange } from "/m/ui/client.js";
 import { addressPath, limitAddress, NOTHING_OPEN } from "./address-model.ts";
 import type { Address } from "./address-model.ts";
 import type { FillLine } from "./frame-model.ts";
-import { basisLabel, DEFAULT_BASIS } from "./overview-model.ts";
+import { basisLabel, DEFAULT_BASIS, HOW_WORKED } from "./overview-model.ts";
 import type { Basis, CostFigure, CurveDraw, Head, OtherLine, PaceWords } from "./overview-model.ts";
 
 /** Overview's own state, held for the document's life as the filters are. */
 export const overviewState: { basis: Basis } = { basis: DEFAULT_BASIS };
 
-export const HOW = "how this is worked out";
 export const CLOSE_HOW = "Close";
 export const PACE_FROM = "Pace from";
 
@@ -100,7 +99,7 @@ export const OVERVIEW_STYLES = css`
 
 /** A link that opens a window's working, or closes it while it is open. */
 function howLink(opens: { harness: string; limit: string; minutes: number }, open: boolean, acts: OverviewActs,
-                 text: string = HOW) {
+                 text: string = HOW_WORKED) {
   const target = open ? NOTHING_OPEN : limitAddress(opens.harness, opens.limit, opens.minutes);
   return html`<a href=${addressPath(target)} data-part="how" aria-expanded=${String(open)}
     @click=${(event: MouseEvent) => acts.follow(event, target)}>${open ? CLOSE_HOW : text}</a>`;

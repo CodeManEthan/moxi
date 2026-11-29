@@ -1,21 +1,31 @@
-// Overview's head as the view places it, worked out with no DOM: the leading window's
+// Overview as the view places it, worked out with no DOM. Its head: the leading window's
 // percent left and its line of times, its burn-up curve with the pace fan, the pace
 // sentence for the chosen basis, a line for each other plan window, and the cost of this
-// window so far against the windows before it. Every piece is the words or the geometry
+// window so far against the windows before it. Under it: what needs a look, what the rest
+// of the window buys, and the history (the daily chart over the last 30 days with each
+// reset marked, a calendar of the last windows, the window's dearest sessions). Every piece is the words or the geometry
 // the page shows, or null when no read carries its fact: the view places what it is given
 // and decides nothing.
 
-import { atWords, dayPart, LOCAL, seconds, spanShort, weekday, whenWord } from "./days.ts";
+import type { DrawnBar } from "./chart-model.ts";
+import { countWords, sumRows } from "./cost-model.ts";
+import { addDays, atWords, dateWord, dayPart, daysOf, LOCAL, seconds, spanShort, weekday, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
-import type { Pace, Periods, PeriodSums, Readings, Window } from "./feed.ts";
+import type {
+  DayRow, ModelRow, Pace, Periods, PeriodSums, PerPercent, PointRate, ProjectRow, Readings, Report, SessionRow, Window,
+} from "./feed.ts";
 import { leftOf, recentWords, windowWord } from "./frame-model.ts";
+import { heatStep, heatThresholds } from "./heat-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
-import { fmtCost } from "./views.ts";
+import { fmtCost, fmtTokens } from "./views.ts";
 
 const HOUR = 3600;
 const DAY = 86_400;
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** The words of the link that opens a figure's working. */
+export const HOW_WORKED = "how this is worked out";
 
 // --- the bases --------------------------------------------------------------------------
 
@@ -461,4 +471,300 @@ export function costFigure(periods: Periods | null): CostFigure | null {
   };
   return { caption: `This window so far, ${harnessName(harness)}`, figure, why: now.complete ? null : NOT_WHOLE_COST,
            trend, spark };
+}
+
+// --- needs a look -----------------------------------------------------------------------
+
+/** A row that needs a look: its heavy start and the rest of its sentence. */
+export interface Look {
+  key: string;
+  lead: string;
+  rest: string;
+}
+
+/** A row for each model of the last 30 days that has tokens and no price. */
+export function unpricedLooks(models: Report<ModelRow> | null): Look[] {
+  if (models === null) return [];
+  return models.unpriced_models.map((model) => {
+    const row = models.rows.find((one) => one.model === model);
+    const tokens = row === undefined || row.unpriced_tokens <= 0 ? "Its tokens" : `${fmtTokens(row.unpriced_tokens)} tokens`;
+    return { key: `unpriced:${model}`, lead: model,
+             rest: ` has no price: ${tokens} in the last 30 days count as $0, so 30-day totals read "at least".` };
+  });
+}
+
+// --- what the rest buys -----------------------------------------------------------------
+
+/** What the rest of the window buys, at this window's rate and at its climbs'. */
+export interface Buys {
+  /** `38% left buys about` */
+  lead: string;
+  /** ` 31.0M output, about $2,560 at API prices, at this window's rate; $840 to $5,430 at
+   * the rates its climbs ran at.` */
+  rest: string;
+  /** The working, opened under it: the window's sums, then each climb. */
+  working: string[];
+  /** What the figures measure, as the answer says it. */
+  note: string;
+}
+
+
+const dollars = (rate: PointRate): string | null =>
+  rate.cost === null ? null : `${rate.complete ? "" : "at least "}${fmtCost(rate.cost)}`;
+
+/** The block, or null when no figure stands on two climbs or more: the one rate is drawn
+ * only with the range its climbs ran at. */
+export function buysModel(answer: PerPercent | null, today: string | null, clock: Clock = LOCAL): Buys | null {
+  if (answer === null || answer.climb_count < 2) return null;
+  const { typical, low, high } = answer.buys;
+  if (typical.output === null || low.output === null || high.output === null) return null;
+  const at = dollars(typical);
+  const costs = [low, high].filter((rate) => rate.cost !== null).sort((a, b) => (a.cost as number) - (b.cost as number));
+  const range = costs.length === 2 ? `; ${dollars(costs[0])} to ${dollars(costs[1])} at the rates its climbs ran at`
+    : `; ${fmtTokens(Math.min(low.output, high.output))} to ${fmtTokens(Math.max(low.output, high.output))} output at the rates its climbs ran at`;
+  const rest = ` ${fmtTokens(typical.output)} output${at === null ? "" : `, about ${at} at API prices`}, at this window's rate${range}.`;
+  const working: string[] = [];
+  const spent = answer.spent;
+  if (spent !== null && answer.typical.output !== null) {
+    const perPoint = dollars(answer.typical);
+    working.push(`This window so far: ${fmtTokens(spent.output)} output${spent.cost === null ? "" : ` and ${dollars(spent)}`} `
+      + `over ${countWords(Math.round(answer.used_percent), "point")}: ${fmtTokens(answer.typical.output)} output`
+      + `${perPoint === null ? "" : ` and ${perPoint}`} a point.`);
+  }
+  for (const climb of answer.climbs) {
+    const from = seconds(climb.from);
+    const to = seconds(climb.to);
+    if (from === null || to === null) continue;
+    const cost = climb.cost === null ? "" : `, ${climb.complete ? "" : "at least "}${fmtCost(climb.cost)}`;
+    working.push(`${whenWord(from, today, clock, true)} to ${whenWord(to, today, clock, true)}: `
+      + `${countWords(Math.round(climb.points), "point")}, ${fmtTokens(climb.output)} output${cost}`);
+  }
+  return { lead: `${percentWords(leftOf(answer.used_percent))} left buys about`, rest, working, note: answer.note };
+}
+
+/** The path of what a point of a window cost. */
+export function perPercentPath(row: Pick<Window, "harness" | "limit_id" | "window_minutes">): string | null {
+  const path = readingsPath(row);
+  return path === null ? null : path.replace("api/readings", "api/per-percent");
+}
+
+// --- the history ------------------------------------------------------------------------
+
+/** How many sessions the dearest list shows. */
+export const DEAREST = 3;
+export const EACH_DAY = "Each day, last 30";
+export const DEAREST_SESSION = "Dearest session";
+export const DEAREST_WINDOW = "Dearest this window";
+export const ALL_SESSIONS = "All sessions";
+export const RESETS_DASHED = "Dashed: where a window reset";
+export const NOT_WHOLE_MARK = "+? not whole";
+/** The projects (or folders) the chart by project draws each in a part of its own; the
+ * rest are one part. */
+export const PROJECT_MARKS = 5;
+export const EVERYTHING_ELSE = "everything else";
+
+/** The path of the window's dearest sessions since it opened (ISO 8601). */
+export function dearestPath(opened: string): string {
+  return `api/sessions?${new URLSearchParams({ since: opened, top: String(DEAREST) }).toString()}`;
+}
+
+/** One session of the dearest list, named as the page names it. */
+export interface DearestRow {
+  harness: string;
+  session: string;
+  name: string;
+  cost: string;
+}
+
+/** The window's dearest sessions, and the count and cost of all its sessions. */
+export interface Dearest {
+  rows: DearestRow[];
+  /** `12 sessions, $4,178 in all.` */
+  foot: string | null;
+}
+
+export function dearestModel(report: Report<SessionRow> | null, name: (row: SessionRow) => string): Dearest | null {
+  if (report === null) return null;
+  const rows = report.rows.filter((row) => row.session_id !== null).slice(0, DEAREST).map((row) => ({
+    harness: row.harness, session: row.session_id as string, name: name(row),
+    cost: `${row.complete || row.cost === null ? "" : "at least "}${fmtCost(row.cost)}`,
+  }));
+  const count = report.count ?? report.rows.length;
+  const total = report.total;
+  const foot = count === 0 ? null
+    : `${countWords(count, "session")}, ${total.complete || total.cost === null ? "" : "at least "}${fmtCost(total.cost)} in all.`;
+  return { rows, foot };
+}
+
+/** Where each reset falls across the chart's bars, in px from the chart's left: the start
+ * of every period of `periods` inside the chart's days. `start` gives a day's local
+ * midnight in epoch seconds. */
+export function resetMarks(periods: Periods | null, bars: Pick<DrawnBar, "period" | "slot">[],
+                           start: (day: string) => number, clock: Clock = LOCAL): number[] {
+  if (periods === null) return [];
+  const out: number[] = [];
+  for (const period of periods.periods) {
+    const at = seconds(period.opened);
+    if (at === null) continue;
+    const day = clock.day(at);
+    const bar = bars.find((one) => one.period === day);
+    if (bar === undefined) continue;
+    const share = Math.min(1, Math.max(0, (at - start(day)) / DAY));
+    out.push(Math.round((bar.slot.x + bar.slot.width * share) * 10) / 10);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+/** A day's local midnight and noon in this browser's zone, epoch seconds. */
+export const LOCAL_DAY = {
+  start: (day: string): number => {
+    const [y, m, d] = day.split("-").map(Number);
+    return new Date(y, m - 1, d).getTime() / 1000;
+  },
+  noon: (day: string): number => {
+    const [y, m, d] = day.split("-").map(Number);
+    return new Date(y, m - 1, d, 12).getTime() / 1000;
+  },
+};
+
+/** The projects (or folders) the chart by project draws, dearest first. */
+export function chartProjects(report: Report<ProjectRow> | null, folders: boolean): { key: string; label: string }[] {
+  if (report === null) return [];
+  return [...report.rows].filter((row) => (folders ? row.cwd : row.project) !== null)
+    .sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0)).slice(0, PROJECT_MARKS)
+    .map((row) => {
+      const key = (folders ? row.cwd : row.project) as string;
+      const home = report.home ?? null;
+      const label = folders && home !== null && (key === home || key.startsWith(`${home}/`)) ? `~${key.slice(home.length)}` : key;
+      return { key, label };
+    });
+}
+
+const ZERO = { requests: 0, input: 0, fresh_input: 0, cache_read: 0, cache_write: 0, cache_write_1h: 0, output: 0,
+               tokens: 0, unpriced_tokens: 0, unknown_rows: 0, harness_cost: null, unknown: [], unpriced_models: [],
+               rules: [] };
+
+/**
+ * A daily report whose rows are the projects' in place of the models', for the chart by
+ * model to stack: each of `projects`' own daily rows under its label, and per day the
+ * rest of `all` (every project's) as `EVERYTHING_ELSE`. Null until every read is in.
+ */
+export function projectReport(all: Report<DayRow> | null,
+                              projects: { label: string; report: Report<DayRow> | null }[]): Report<DayRow> | null {
+  if (all === null || projects.some((one) => one.report === null)) return null;
+  const rows: DayRow[] = [];
+  const shown = new Map<string, number>();
+  for (const one of projects) {
+    for (const row of (one.report as Report<DayRow>).rows) {
+      if (row.period === null) continue;
+      rows.push({ ...row, model: one.label });
+      shown.set(row.period, (shown.get(row.period) ?? 0) + (row.cost ?? 0));
+    }
+  }
+  const periods = new Map<string, DayRow[]>();
+  for (const row of all.rows) if (row.period !== null) periods.set(row.period, [...(periods.get(row.period) ?? []), row]);
+  for (const [period, dayRows] of periods) {
+    const sum = sumRows(dayRows);
+    const rest = (sum.cost ?? 0) - (shown.get(period) ?? 0);
+    if (rest > 0.005) {
+      rows.push({ ...ZERO, period, model: EVERYTHING_ELSE, requests: 1, cost: rest, complete: sum.complete });
+    }
+  }
+  return { ...all, rows };
+}
+
+/** One day of the calendar. */
+export interface CalendarCell {
+  day: string;
+  /** 0 for a day nothing was used, else 1 to 5, as the heat map steps. */
+  step: number;
+  hover: string;
+  today: boolean;
+}
+
+/** The last windows, a column each, a cell a day. */
+export interface Calendar {
+  /** A name over each column: the month where it changes, `now` over the open window. */
+  heads: (string | null)[];
+  /** The weekday of each row, every other one named. */
+  rows: (string | null)[];
+  /** Each column's cells, top first; null where the column has no such day yet. */
+  columns: (CalendarCell | null)[][];
+  /** Each day that cost something, for the table in the calendar's place. */
+  table: { day: string; window: string; cost: string }[];
+  aria: string;
+}
+
+export const CALENDAR_LABEL = `${PERIODS} windows, a column each`;
+
+/** The path of the calendar's days: every day since the oldest window opened. */
+export function calendarPath(periods: Periods, today: string, clock: Clock = LOCAL): string | null {
+  const opened = periods.periods.map((period) => seconds(period.opened)).filter((at): at is number => at !== null);
+  if (opened.length === 0) return null;
+  const since = clock.day(Math.min(...opened));
+  return `api/daily?${new URLSearchParams({ by: "day", since, until: today }).toString()}`;
+}
+
+/**
+ * The calendar of a week-long window's last periods, the oldest column first. A day sits
+ * in the column of the period that holds its local noon (`noon`), so a day a reset cuts in
+ * two is in one column. Null for a window shorter than a week, whose periods are shorter
+ * than a day.
+ */
+export function calendarModel(periods: Periods | null, daily: Report<DayRow> | null, today: string,
+                              noon: (day: string) => number = LOCAL_DAY.noon): Calendar | null {
+  if (periods === null || daily === null || periods.window_minutes < 7 * 24 * 60) return null;
+  const spans = [...periods.periods].reverse().map((period) => ({
+    opened: seconds(period.opened), resets: seconds(period.resets_at), open: period.open }))
+    .filter((span): span is { opened: number; resets: number; open: boolean } => span.opened !== null && span.resets !== null);
+  if (spans.length === 0) return null;
+  const cost = new Map<string, { cost: number; complete: boolean }>();
+  for (const row of daily.rows) {
+    if (row.period === null) continue;
+    const held = cost.get(row.period) ?? { cost: 0, complete: true };
+    cost.set(row.period, { cost: held.cost + (row.cost ?? 0), complete: held.complete && row.complete });
+  }
+  const thresholds = heatThresholds([...cost.values()].map((one) => one.cost));
+  const first = addDays(dayHolding(spans[0].opened, noon), -1) ?? today;
+  const days = daysOf(first, addDays(dayHolding(spans[spans.length - 1].resets, noon), 1) ?? today);
+  const table: Calendar["table"] = [];
+  const columns = spans.map((span, i) => {
+    const inside = days.filter((day) => noon(day) >= span.opened && noon(day) < span.resets);
+    return inside.map((day): CalendarCell | null => {
+      if (day > today) return null;
+      const one = cost.get(day) ?? { cost: 0, complete: true };
+      const words = `${one.complete ? "" : "at least "}${fmtCost(one.cost)}`;
+      if (one.cost > 0) {
+        table.push({ day: dateWord(day), cost: words,
+                     window: i === spans.length - 1 ? "this window" : `${countWords(spans.length - 1 - i, "window")} back` });
+      }
+      return { day, step: heatStep(one.cost, thresholds), hover: `${dateWord(day)}: ${words}`, today: day === today };
+    });
+  });
+  const longest = Math.max(...columns.map((column) => column.length));
+  const sample = columns.find((column) => column.length === longest) ?? [];
+  const rows = Array.from({ length: longest }, (_, i) => {
+    const cell = sample[i];
+    const day = cell === null || cell === undefined ? null : cell.day;
+    return i % 2 === 0 && day !== null ? weekday(day) : null;
+  });
+  const last = spans.length - 1;
+  const heads = spans.map((span, i) => {
+    if (i === last) return "now";
+    const month = dateWord(dayHolding(span.opened, noon)).split(" ")[0];
+    const before = i === 0 ? null : dateWord(dayHolding(spans[i - 1].opened, noon)).split(" ")[0];
+    return month === before ? null : month;
+  });
+  return { heads, rows, columns: columns.map((column) => [...column, ...Array(longest - column.length).fill(null)]),
+           table: table.reverse(), aria: `Each day's estimated cost over the last ${countWords(spans.length, "window")}, a column each` };
+}
+
+/** The day that holds a moment, found from the days' noons: the day whose noon is within
+ * half a day of it. */
+function dayHolding(at: number, noon: (day: string) => number): string {
+  const guess = new Date(at * 1000).toISOString().slice(0, 10);
+  for (const day of [addDays(guess, -1), guess, addDays(guess, 1)]) {
+    if (day !== null && Math.abs(noon(day) - at) <= DAY / 2) return day;
+  }
+  return guess;
 }
