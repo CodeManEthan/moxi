@@ -47,6 +47,9 @@
   a home, temp directory or uv folder outside the run, and gives an isolated Python child
   a byte-code folder in the run. `uv_env` is now the fenced environment with these keys,
   not uv's real cache, and `started_env()` gives the environment pytest started with.
+  The run's environment keeps the `MOXI_` names the run-level clear keeps that are no
+  home (the kit's own, the start mark, the run's tag, the core's descriptors and the
+  run's inputs); a home the clear keeps is the fence's to point.
 - The contract check counts the core's `times` among the core modules another module
   may import, so a module shows its times through `moxi.times`.
 - Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root

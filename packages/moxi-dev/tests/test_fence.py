@@ -701,6 +701,8 @@ KEPT = {kept!r}
 REPORT = {report!r}
 #: The harness homes the per-test fence points into the test's tmp.
 HOMES = {homes!r}
+#: The kept homes the run's fence points under its own roots, with the values given.
+MOVED = {moved!r}
 #: Every way a test builds a Python child's environment, with whether it copies this one.
 COPYING = {{"copied": True, "pythonpath": True, "isolated": True, "path": False,
            "path-and-name": False}}
@@ -741,12 +743,17 @@ def module_children():
 
 def test_the_run_and_its_children_hold_no_session_variable_and_ask_as_in_ci(
         run_env, module_children):
-    assert not set(run_env) & set(CLEARED), sorted(set(run_env) & set(CLEARED))
-    assert set(KEPT) <= set(run_env), sorted(set(KEPT) - set(run_env))
+    # The run points a harness's homes under its own, as a test's fence does under the
+    # test's: a session's value is gone from every scope.
+    fenced = set(CLEARED) - set(HOMES)
+    assert not set(run_env) & fenced, sorted(set(run_env) & fenced)
+    for name in set(CLEARED) & set(HOMES) & set(run_env):
+        assert os.path.commonpath([run_env[name], run_env["HOME"]]) == run_env["HOME"], name
+    assert set(KEPT) - set(MOVED) <= set(run_env), sorted(set(KEPT) - set(run_env))
+    assert not [name for name, given in MOVED.items() if run_env.get(name) == given]
     assert run_env[terminal.TEST_RUN_PID_ENV] == str(os.getpid())
     assert AT_COLLECTION is None
-    fenced = set(CLEARED) - set(HOMES)
-    for (seen, own, kept), cleared in ((module_children, set(CLEARED)), (children(), fenced)):
+    for (seen, own, kept), cleared in ((module_children, fenced), (children(), fenced)):
         assert own is None
         for kind, copies in COPYING.items():
             names = set(seen[kind]["names"])
@@ -804,7 +811,8 @@ def test_a_run_clears_the_session_for_every_scope_and_child_and_keeps_its_inputs
     pytester.makepyfile(xinput=INPUT_PLUGIN)
     pytester.makepyfile(test_probe=RUN_PROBE.format(
         cleared=cleared, kept=sorted(kept), report=CHILD_REPORT,
-        homes=sorted(testing.HARNESS_HOMES)))
+        homes=sorted(testing.HARNESS_HOMES),
+        moved={name: kept[name] for name in ("MOXI_HOME", "MOXI_COMMS_HOME")}))
     done = under_claude(pytester.path, "-p", "xinput", "-s")
     passed(done, 1)
     assert "at collection: given None" in done.stdout

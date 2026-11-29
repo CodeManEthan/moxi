@@ -133,8 +133,10 @@ run-home in the run's pytest temp root (under xdist, the worker's), and the runt
 directory, each module's home and the temp directory (`TMPDIR`, `tempfile`'s default,
 and on Windows `TEMP` and `TMP`) in the run's short directory, which `MOXI_TEST_FENCED`
 names, so a pytest a fixture starts as a child is nested (Temp files). It also carries
-the child keys below, and `PLAYWRIGHT_BROWSERS_PATH`, the browsers folder the started
-environment finds, which Playwright reads and no test writes. Collection runs before the
+the child keys below, `PLAYWRIGHT_BROWSERS_PATH`, the browsers folder the started
+environment finds, which Playwright reads and no test writes, and the `MOXI_` names the
+run-level clear keeps that are no home: the kit's own `MOXI_TEST_` names, the start mark,
+`MOXI_RUN_TAG`, the core's descriptors and the run's inputs. Collection runs before the
 loop and sees the started environment; `started_env()` gives it, inside the loop too, to
 a test or fixture that reads the account's environment on purpose (an opt-in tier).
 
@@ -1339,6 +1341,17 @@ def _uv_cache(basetemp: Path) -> Path:
     return cache
 
 
+def _run_kept(started: Mapping[str, str], inputs: Iterable[str]) -> dict[str, str]:
+    """The `MOXI_` names in `started` that the run-level clear keeps and the fence doesn't
+    move: the kit's own, the start mark, the run's tag, the core's descriptors and the
+    run's inputs. A home the clear keeps (`MOXI_HOME`, a module's) is the fence's to
+    point."""
+    cleared = set(cleared_names(started, inputs))
+    return {key: value for key, value in started.items()
+            if _name(key).startswith(MOXI_ENV_PREFIX) and key not in cleared
+            and not _moved(key)}
+
+
 def _put_env(env: Mapping[str, str]) -> None:
     """Make this process's environment exactly `env`."""
     os.environ.clear()
@@ -1375,6 +1388,7 @@ def _owned(config: pytest.Config) -> Iterator[None]:
                  UV_PYTHON_ENV: sys.executable, UV_DOWNLOADS_ENV: "never",
                  NO_BYTE_CODE_ENV: "1"}
         env = _fenced_env(started, home, runtime, short, _SESSION.get("modules") or _modules())
+        env.update(_run_kept(started, run_inputs(config.pluginmanager.get_plugins())))
         env["TMPDIR"] = env[FENCED_ENV] = str(short)
         _RUN.carried = {**child, BROWSERS_ENV: _browsers_dir(started)}
         env.update(_RUN.carried)
