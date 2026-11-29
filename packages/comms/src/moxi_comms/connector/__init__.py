@@ -44,6 +44,9 @@ MODULE = "connector"
 INTERFACE = 2
 OLDER_INTERFACE = 1
 
+#: Each tool's structured-value render, for the connector contract's provider tests.
+RENDERS = tools_mod.RENDERS
+
 
 def _interface():
     """The host's provider interface, `moxi.modules.load("connector", interface=2).api`,
@@ -142,5 +145,5 @@ def build(api=None, **kw):
 
 COMMS, PROVIDER = build()
 
-__all__ = ["COMMS", "Comms", "INTERFACE", "MODULE", "OLDER_INTERFACE", "PROVIDER", "build",
-           "has_sections"]
+__all__ = ["COMMS", "Comms", "INTERFACE", "MODULE", "OLDER_INTERFACE", "PROVIDER",
+           "RENDERS", "build", "has_sections"]

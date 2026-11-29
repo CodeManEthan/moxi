@@ -9,6 +9,22 @@
   the core's agent test answers there as it does in the test: a save that turns a timer
   on is judged the same inside an agent's session and in CI.
   ui now needs `moxi>=0.1.12`, the core that exports the name.
+- `/m/ui/client.js` defines `<moxi-ui-popover>`, a box of the page's content that hangs
+  under, over or beside its `anchor`, kept in the window, and sends `moxi-popover-close`
+  for Escape or a press outside it; and `<moxi-ui-switch>` with its `<moxi-ui-segment>`
+  children, a segmented switch that is a radio group with one tab stop, its arrow keys
+  stepping the choice, and sends `moxi-switch-change`. The README's "The popover and the
+  switch" has their attributes and events.
+- The Settings page draws a `choices` control as `<moxi-ui-switch>`: its chosen value is
+  outlined in the accent, and the arrow keys step it.
+- `/m/ui/client.js` defines `<moxi-ui-meter>`, a small bar with its used part, a tick and
+  a label beside it, and `<moxi-ui-spark>`, a sparkline with a dot on its last value. The
+  README's "The meter and the spark" has their attributes.
+- `/m/ui/client.js` defines `<moxi-ui-tabs>` with its `<moxi-ui-tab>` children, a strip
+  of fixed and closable tabs with an action slot after them and an end slot, the arrow
+  keys with Home and End, and sideways scrolling when the tabs don't fit; it sends
+  `moxi-tab-select` and `moxi-tab-close`. The README's "The strip of tabs" has its
+  attributes and events.
 - New colour tokens `kind-1` to `kind-5`: five muted colours in every colour set, light
   and dark, `plain` included, for the marks and labels of up to five kinds of item in one
   list. They are told apart from each other, from the state colours and from the text and

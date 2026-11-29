@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The connector's `search_memory` and `recall` answers now carry every displayed fact
+  in their structured values and render their text from those values. Search hits add
+  `at_shown` and `line`; both answers add `source` and `unscanned`. Raw hit times use ISO
+  8601 with the shown zone's offset, while `at_shown` follows the configured zone and
+  clock. The recall sentences that turn the chat recall on or say the next call will try
+  again now travel in `notes`. `moxi memory search --since` now reads a time with no zone
+  in the `time.zone` setting. The connector dependencies now require the releases that
+  provide these time and answer checks.
 - `moxi memory search` looks for rows holding every word first. When fewer than the
   limit do, it fills the list with rows holding any of the words, in their own order,
   and prints `fewer than N hits had every word; the rest have any word` where those
