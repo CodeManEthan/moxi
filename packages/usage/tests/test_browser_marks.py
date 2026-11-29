@@ -4,7 +4,8 @@ and `past 2×` on Sessions' context bar, the marks and `passed 2×` on a session
 with the ended-at sentence under it, Compare's marks and its sentence, and Overview's
 needs-a-look row for the running sessions past their 2x mark, with `cold` and the resume
 cost where cache says cold and `Compare them`. Without cache the row has no cold words; while
-launcher's read fails it is absent, and the next good answer puts it back.
+launcher's read fails it is absent, and the next good answer puts it back. A session with no
+marks draws none of them anywhere.
 
 The sessions are Claude Code sessions of steadily growing context, written and indexed in
 the shell's own environment, so usage works their marks out from their own calls:
@@ -13,6 +14,8 @@ the shell's own environment, so usage works their marks out from their own calls
   `builder-1` went cold and `planner` is warm.
 * `scout`, launched and running, has passed no mark.
 * the session in `harbor-infra` that no launch holds is past its 1.5x mark, not its 2x.
+* `drifter`, launched and running, grows as `builder-1` does but on a model with no cache-read
+  price, so it has no restart point and no marks; cache says it went cold.
 
 The launches are rows of the shell's own launch log whose process is this test's own, so
 launcher lists them as running while the tests run; cache's clock records are files in its
@@ -46,9 +49,14 @@ COLD = "0190e000-0000-7000-8000-000000000401"
 WARM = "0190e000-0000-7000-8000-000000000402"
 SHORT = "0190e000-0000-7000-8000-000000000403"
 MID = "0190e000-0000-7000-8000-000000000404"
+FLAT = "0190e000-0000-7000-8000-000000000405"
+#: A model the shipped model table knows, with its context window and input price, but with
+#: no cache-read price, so a session on it has a context bar and no restart point.
+NO_READ_PRICE = "ai21.jamba-1-5-large-v1:0"
 #: Each session's calls: `requests` of them 20 s apart, the cache read growing by `step` a
 #: call, the last `end_s` before the seed runs, written for an hour where `hour` holds and
-#: else for 5 minutes. So the warm ones stay warm while the tests run.
+#: else for 5 minutes, on `model` where it is given. So the warm ones stay warm while the
+#: tests run.
 SESSIONS = [{"session": COLD, "project_dir": "atlas-api", "requests": 60, "step": 2000, "end_s": 2400,
              "hour": False},
             {"session": WARM, "project_dir": "kestrel-web", "requests": 55, "step": 2000, "end_s": 30,
@@ -56,13 +64,16 @@ SESSIONS = [{"session": COLD, "project_dir": "atlas-api", "requests": 60, "step"
             {"session": SHORT, "project_dir": "otter-docs", "requests": 6, "step": 2000, "end_s": 30,
              "hour": True},
             {"session": MID, "project_dir": "harbor-infra", "requests": 30, "step": 4000, "end_s": 2400,
-             "hour": False}]
+             "hour": False},
+            {"session": FLAT, "project_dir": "wren-cli", "requests": 60, "step": 2000, "end_s": 2400,
+             "hour": False, "model": NO_READ_PRICE}]
 LAUNCHES = [{"request_id": "r-cold", "session": COLD, "name": "builder-1"},
             {"request_id": "r-warm", "session": WARM, "name": "planner"},
-            {"request_id": "r-short", "session": SHORT, "name": "scout"}]
+            {"request_id": "r-short", "session": SHORT, "name": "scout"},
+            {"request_id": "r-flat", "session": FLAT, "name": "drifter"}]
 
 #: Writes the sessions of the JSON list in argv[1] under the harness roots of the
-#: environment it runs in, with model argv[2].
+#: environment it runs in, with model argv[2] where a session names none.
 SEED = """
 import json, sys, time
 from pathlib import Path
@@ -80,7 +91,7 @@ for spec in json.loads(sys.argv[1]):
         t.assistant("Done.", usage=T.usage(input_tokens=200, cache_read=10000 + spec["step"] * m,
                                            cache_write=write, cache_write_1h=write if spec["hour"] else 0,
                                            output=1000),
-                    request_id=f"req_{spec['session'][-3:]}{m}", model=sys.argv[2])
+                    request_id=f"req_{spec['session'][-3:]}{m}", model=spec.get("model", sys.argv[2]))
     t.write()
 """
 
@@ -131,6 +142,7 @@ def seed(shell, *, clocks: bool):
         put_clock(shell, COLD, cold=True)
         put_clock(shell, WARM, cold=False)
         put_clock(shell, SHORT, cold=False)
+        put_clock(shell, FLAT, cold=True)
     return shell
 
 
@@ -179,6 +191,8 @@ def test_the_running_sessions_past_their_2x_mark_rise_first_with_cold_and_the_re
     expect(panel.locator("[data-group=looks] p").first).to_have_attribute("data-look", "past")
     # scout runs but has passed no mark; the session past only 1.5x is not running
     expect(row).not_to_contain_text("scout")
+    # drifter runs cold and as large as builder-1, but has no marks, so it is past none
+    expect(row).not_to_contain_text("drifter")
 
 
 def test_compare_them_opens_the_two_side_by_side_with_their_marks(page):
@@ -271,3 +285,28 @@ def test_compares_sentence_names_the_one_session_past_its_2x_mark(page):
     expect(cmp.locator("[data-part=one-scale] [data-part=marks]")).to_have_text(
         "builder-1 is past its 2× restart mark and cold.")
     expect(cmp.locator("[data-side=b] [data-part=crossing] text")).to_have_text("passed 1.5×")
+
+
+# --- a session with no marks -------------------------------------------------------------------
+
+def test_a_session_with_no_marks_draws_none_on_sessions(page):
+    panel = open_page(page, "sessions")
+    tab = panel.locator("[data-part=sessions-tab]")
+    marked = tab.locator(f'tr[data-row="claude/{COLD}"] td[data-col=context]')
+    expect(marked.locator("moxi-ui-meter .tick")).to_have_count(3)
+    flat = tab.locator(f'tr[data-row="claude/{FLAT}"] td[data-col=context]')
+    expect(flat.locator("moxi-ui-meter")).to_be_visible()
+    expect(flat.locator("moxi-ui-meter")).not_to_have_attribute("tick", re.compile(r"."))
+    expect(flat.locator("moxi-ui-meter .tick")).to_have_count(0)
+    expect(flat.locator("[data-part=past]")).to_have_count(0)
+    expect(flat.locator("moxi-ui-meter")).not_to_have_attribute("tone", "warn")
+
+
+def test_a_session_with_no_marks_draws_no_mark_line_crossing_or_ended_sentence(page):
+    panel = open_page(page, f"sessions/claude/{FLAT}")
+    tab = panel.locator("[data-part=session-tab]")
+    # its curve is drawn, with nothing on it from marks
+    expect(tab.locator("svg").first).to_be_visible()
+    expect(tab.locator("g[data-mark]")).to_have_count(0)
+    expect(tab.locator("[data-part=crossing]")).to_have_count(0)
+    expect(tab.locator("[data-part=ended]")).to_have_count(0)
