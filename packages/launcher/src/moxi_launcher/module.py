@@ -65,6 +65,13 @@ OPTIONAL = {
               "one), each stamped where memory reads it. A recall's slot fork is left "
               "to memory to end: park, crash discovery and restore leave it out. "
               "Without it those rows aren't offered.",
+    "connector": "The work section of the connector's startup tool: a new chat in the "
+                 "Claude apps is told which agent sessions run now, in which projects, "
+                 "each line through secrets' chat redaction; it brings the secrets "
+                 "extra with it, and while secrets can't redact the section is off.",
+    "secrets": "secrets' chat redaction with its personal-data set, which the work "
+               "section of the connector's startup tool needs. Without it that section "
+               "is off.",
     "fleet": "The fleet lead: the lead_fleet row stamps the variable that makes a launch "
              "the fleet lead, whose start text gives its role, its task paths and the "
              "Moxi modules installed. A fork drops it. Without it the row isn't offered.",

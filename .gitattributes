@@ -49,3 +49,10 @@ package-lock.json text eol=lf
 # git on every system). moxi-dev reads the rows in whatever order the merge leaves them,
 # and a row both sides added counts once.
 packages/moxi-dev/renames.tsv merge=union
+
+# Each package's CHANGELOG is a list that builds add lines to, so two builds often add
+# lines under the same heading. Git merges it by keeping both sides' lines (union, built
+# into git on every system). A merge can leave a heading twice; moxi publishing's bump
+# refuses a CHANGELOG with two "## Unreleased" headings and its tag gate one that heads
+# the release's version twice, so they are joined by hand before a release.
+packages/*/CHANGELOG.md merge=union
