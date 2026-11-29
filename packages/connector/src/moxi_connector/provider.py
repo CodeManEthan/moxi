@@ -1,14 +1,16 @@
-"""What a module gives the connector to serve its tools and its section of `startup`, and
-what the connector gives each call: the connector's interfaces 1 and 2, the one part of it
-a provider reaches.
+"""What a module gives the connector to serve its tools, its section of `startup` and its
+part in that tool's session hand-off, and what the connector gives each call: the
+connector's interfaces 1, 2 and 3, the one part of it a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
 `moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
 one, and never imports it at its own import time. Interface 2 is interface 1 plus
-`Section`, `Reading`, `Provider.section` and `SECTION_KINDS`. A provider that gives a
-section loads interface 2; when only interface 1 is offered, it builds its `Provider`
-without `section` and serves its tools as before. A provider built against interface 1
-works unchanged.
+`Section`, `Reading`, `Provider.section` and `SECTION_KINDS`. Interface 3 is interface 2
+plus `Provider.on_chat_session`, `Provider.note` and `NOTE_MAX_CHARS`. A provider that
+gives a section loads interface 2 or later; when only interface 1 is offered, it builds
+its `Provider` without `section` and serves its tools as before. A provider that takes the
+chat's session id or gives a note loads interface 3, and without it builds its `Provider`
+without them. A provider built against interface 1 or 2 works unchanged.
 
 A module offers a provider as an entry of the group `moxi.connector.providers`, named by
 the module and pointing at a `Provider` in its package:
@@ -43,7 +45,28 @@ A provider gives:
   control socket's peer before every mint and `shell(env)` in the verb, each answering a
   refusal text or None;
 - `section`, optional (interface 2): a `Section`, the provider's part of the connector's
-  own tool `startup`, the short picture of the user's work a new chat reads first.
+  own tool `startup`, the short picture of the user's work a new chat reads first;
+- `on_chat_session`, optional (interface 3): a plain function of one `str` returning
+  None, which takes the calling chat's own session id when `startup` is given one;
+- `note`, optional (interface 3): one line of fixed text `startup` shows above its
+  sections.
+
+`startup` takes an optional `session`, the calling chat's own Claude Code session id. The
+connector checks its form, and hands an id that passes, never one that fails, to the
+`on_chat_session` of every started provider that declares one, each in a thread of its own
+started with the call's section reads. It waits for each at most 1 second and never past
+the sections' deadline; a function that raises or runs longer is logged and counted, never
+shown to the chat, and never fails `startup`. The function runs off the event loop, so it
+calls nothing of the event loop, and it is called once per `startup` call that gives an
+id, the same id again included.
+
+A `note` is the module's own words with no data in them, like a section's title: one line
+of at most `NOTE_MAX_CHARS` characters. It needs no redaction. A note out of bounds is
+refused when the provider loads: its status row says so, and it gives no note. `startup`
+shows the notes on the lines after its source line, before the first section, one per
+providing module in module-name order, at most three. Notes are not sections: they have
+no kind, no read and no state, take no part in the section order, are never dropped for
+length, and the structured value doesn't carry them.
 
 A section is declared up front. Its `kind` (`[a-z][a-z0-9-]*`, at most 32 characters) and
 `title` (one line of fixed text, at most 60 characters, the module's own words, holding
@@ -157,6 +180,8 @@ KIND_PATTERN = r"[a-z][a-z0-9-]*"
 KIND_MAX_CHARS = 32
 TITLE_MAX_CHARS = 60
 WHY_MAX_CHARS = 120
+#: A provider's note's longest length (interface 3).
+NOTE_MAX_CHARS = 160
 #: A reading's states.
 READING_STATES = ("ok", "off")
 
@@ -290,6 +315,10 @@ class Provider:
     gate: Gate | None = None
     #: Interface 2: the provider's section of `startup`, or None.
     section: Section | None = None
+    #: Interface 3: what takes the calling chat's session id from `startup`, or None.
+    on_chat_session: Callable[[str], None] | None = None
+    #: Interface 3: one line of fixed text `startup` shows above its sections, or None.
+    note: str | None = None
 
 
 def section_problem(section: object) -> str | None:
@@ -309,6 +338,15 @@ def section_problem(section: object) -> str | None:
         return f"its title isn't one line of at most {TITLE_MAX_CHARS} characters"
     if not callable(section.read):
         return "its read can't be called"
+    return None
+
+
+def note_problem(note: object) -> str | None:
+    """Why the connector refuses a declared note, or None when it takes it: anything but
+    one line of printable text of at most `NOTE_MAX_CHARS` characters."""
+    if (not isinstance(note, str) or not note.strip() or len(note) > NOTE_MAX_CHARS
+            or any(not ch.isprintable() for ch in note)):
+        return f"its note isn't one line of at most {NOTE_MAX_CHARS} characters"
     return None
 
 
@@ -487,6 +525,7 @@ def _settle(answered: asyncio.Future, outcome: tuple[bool, Any]) -> None:
 
 __all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS", "KIND_MAX_CHARS",
            "KIND_PATTERN", "LEVELS", "LIMIT_AT_ONCE", "LIMIT_CALL_S", "LIMIT_WAIT_S",
-           "Limit", "Provider", "READING_STATES", "Reading", "Result", "SECTION_KINDS",
-           "Section", "StatusRow", "TIMEOUT", "TITLE_MAX_CHARS", "TOOL_FAILED", "Tool",
-           "WHY_MAX_CHARS", "refused_field", "section_problem"]
+           "Limit", "NOTE_MAX_CHARS", "Provider", "READING_STATES", "Reading", "Result",
+           "SECTION_KINDS", "Section", "StatusRow", "TIMEOUT", "TITLE_MAX_CHARS",
+           "TOOL_FAILED", "Tool", "WHY_MAX_CHARS", "note_problem", "refused_field",
+           "section_problem"]

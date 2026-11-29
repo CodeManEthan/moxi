@@ -666,3 +666,23 @@ def test_the_doctor_names_comms_provider_its_gate_and_its_identity(
     assert (rows["mint gate"].state, rows["mint gate"].detail) == ("ok", "from comms")
     identity = rows["comms identity"]
     assert identity.state == "ok" and ME in identity.detail
+
+
+# -- startup: the chat's session id reaches comms ----------------------------------------------
+
+def test_startup_hands_the_id_to_comms_and_records_it(registry):
+    """The real `startup` over comms' provider from the entry point: a link to the chat's
+    session is checked, handed to comms within the wait and kept as the chat's address,
+    and the text carries comms' note and no session line."""
+    from moxi_connector import startup
+
+    assert "comms" in dict(registry.takers())
+    session = "session_" + "a1" * 12
+    logged = {}
+    got = asyncio.run(registry.startup.call(
+        {"session": f"https://claude.ai/code/{session}?x=1"},
+        SimpleNamespace(log=logged.update)))
+    assert logged["session"] == "recorded" and got.structured is None
+    assert comms("connector").NOTE in got.text
+    assert not set(got.text.splitlines()) & set(startup.SESSION_LINES.values())
+    assert comms("chat_address").read()["session"] == session
