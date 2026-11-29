@@ -769,6 +769,19 @@ def test_a_preview_shows_the_launch_and_issues_a_ticket(work, harness):
     assert harness.runs() == [] and row(rid) is None
 
 
+def test_a_preview_names_what_the_launch_takes_out_of_the_harnesss_environment(work):
+    grok = previewed({"values": {"harness": "grok", "target": "terminal", "cwd": str(work)}})
+    assert grok["harness"] == "grok" and grok["argv"][:1] == ["grok"]
+    assert grok["removes"] == ["GROK_SANDBOX"]
+    claude = previewed({"values": {"harness": "claude", "target": "terminal", "cwd": str(work)}})
+    assert claude["harness"] == "claude" and claude["removes"] == []
+
+
+def test_every_preview_answer_holds_each_key_the_page_declares():
+    assert list(pagehandlers._previewed()) == list(page.PREVIEW)
+    assert page.PREVIEW["removes"].type == "list"
+
+
 def test_a_value_the_page_sends_overrides_the_preset_even_the_shipped_default(work, harness):
     write_presets(f'[project.here]\ncwd = "{work}"\nmodel = "opus"\ntarget = "headless"\n'
                   f'brief = "{BRIEF}"\n')

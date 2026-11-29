@@ -525,6 +525,8 @@ export interface Preview {
   warnings: string[];
   /** The rows the request leaves out. */
   left_out: string[];
+  /** The environment variables the launch takes out of the harness's environment. */
+  removes: string[];
   /** The `moxi launcher run` command to copy, for a launch in a terminal. */
   command: string | null;
   request_id: string | null;
@@ -543,6 +545,7 @@ export function parsePreview(data: unknown): Preview | null {
     identity: text(data.identity), scope: text(data.scope), identity_filled: data.identity_filled === true,
     argv: texts(data.argv), stamps, first_turn: text(data.first_turn),
     not_applied: texts(data.not_applied), warnings: texts(data.warnings), left_out: texts(data.left_out),
+    removes: texts(data.removes),
     command: text(data.command), request_id: text(data.request_id), ticket: text(data.ticket),
     expires_at: text(data.expires_at),
   };

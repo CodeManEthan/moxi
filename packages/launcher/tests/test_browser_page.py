@@ -2,10 +2,11 @@
 launcher's real page server: the contract check on the panel and both components, a red
 session in the error colour, a session's state followed through a clear, the sessions
 block on the panel, the 360 px width check, the launch form filled from a preset and what
-an emptied field leaves out, a plain harness's rows it can't carry drawn off, a headless launch whose row arrives by push, a refusal met
-before a launch's row, a past terminal session's command to resume, with the brief typed
-beside it, and a press just after a topic value, which waits for the past sessions to be
-read again.
+an emptied field leaves out, a plain harness's rows it can't carry drawn off, what a
+launch takes out of the harness's environment, a headless launch whose row arrives by
+push, a refusal met before a launch's row, a past terminal session's command to resume,
+with the brief typed beside it, and a press just after a topic value, which waits for the
+past sessions to be read again.
 
 The shell runs with a fake `claude` first on its `PATH`, which prints a line and exits, so
 a launch from the panel runs that and nothing else. Every test seeds rows of its own in
@@ -341,6 +342,25 @@ def test_a_plain_harness_draws_the_rows_it_cant_carry_off_with_why(ui_shell, ui_
     instructions = form.locator('.field[data-name="instructions"]')
     expect(instructions).not_to_have_class(re.compile(r"\boff\b"))
     expect(instructions.locator(".off-line")).to_have_count(0)
+
+
+def test_the_preview_names_what_a_launch_takes_out_of_the_harnesss_environment(
+        ui_shell, ui_page, tmp_path):
+    panel = kit.open_panel(ui_page)
+    form = panel.locator("moxi-ui-form")
+    kit.control(form, "harness").select_option("grok")
+    expect(form.locator('[data-control="subagents"]')).to_be_attached()
+    fill_launch(panel, cwd=str(tmp_path), target="terminal")
+    shown = panel.locator('[data-part="preview"]')
+    expect(shown.locator('[data-field="argv"]')).to_contain_text("grok")
+    removes = shown.locator('[data-line="removes"]')
+    expect(removes).to_have_text("Taken out of its environment: GROK_SANDBOX")
+    kit.assert_colour(removes, "text-dim")
+    # A Claude launch takes nothing out, and the line is not drawn.
+    kit.control(form, "harness").select_option("claude")
+    fill_launch(panel, cwd=str(tmp_path), target="terminal")
+    expect(shown.locator('[data-field="argv"]')).to_contain_text("claude")
+    expect(shown.locator('[data-line="removes"]')).to_have_count(0)
 
 
 def test_a_withheld_brief_shows_its_note_and_keep_box_and_unticked_is_left_out(

@@ -1886,7 +1886,7 @@ def _previewed(**answer: Any) -> dict[str, Any]:
     empty = {"refused": [], "harness": None, "mode": None, "target": None,
              "identity": None, "scope": None, "identity_filled": False, "argv": [],
              "stamps": [], "first_turn": None, "not_applied": [], "warnings": [],
-             "left_out": [], "command": None, "request_id": None, "ticket": None, "expires_at": None}
+             "left_out": [], "removes": [], "command": None, "request_id": None, "ticket": None, "expires_at": None}
     return {**empty, **answer}
 
 
@@ -1984,6 +1984,7 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
         stamps=[{"name": str(k), "value": str(v)} for k, v in composition.env.items()],
         first_turn=composition.first, not_applied=list(composition.not_applied),
         warnings=list(composition.warnings), left_out=list(request.left_out),
+        removes=list(composition.unset_env),
         command=_command(words) if terminal else None,
         request_id=None if issued is None else request_id, ticket=issued,
         expires_at=expires_at)
