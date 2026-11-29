@@ -36,12 +36,13 @@ The outcomes, first match wins: off its branch or with its history rewritten, `f
 first time `continuing` `lost`, the second `failed` `lost`; ended at its wall-clock bound,
 `done` when its hand-off file's first line is `state: done`, else `continuing` as a
 cut-off, reason `cut-off (wall-clock)`, and the cut-off that makes
-`queue.wall_clock_cutoffs` (default 3) in a row `failed` `wall-clock-loop`; status 0, `done`; non-zero
-while usage reads a window of its harness at its limit, `continuing` as a cut-off; other
-non-zero, `failed` `exit <n>` (or `signal <n>`). A slot run's end has no status: it is
-`done`; a slot run whose session and waiter are both gone with no mark from the waiter
-that it saw the session end (a machine restart) is `lost`. A cut-off writes a `cut-off` event naming its reason, `limit` or `wall-clock`
-(with the bound, where it came from, `job` or `entry`, and who ended the run).
+`queue.wall_clock_cutoffs` (default 3) in a row `failed` `wall-clock-loop`; status 0,
+`done`; non-zero while usage reads a window of its harness at its limit, `continuing` as a
+cut-off; other non-zero, `failed` `exit <n>` (or `signal <n>`). A slot run's end has no
+status: it is `done`. A run is ended only by its one `ended` event, written by a live
+process that saw it end; one gone with no such event and no live waiter is `lost`,
+headless or slot. A cut-off writes a `cut-off` event naming its reason, `limit` or
+`wall-clock` (with the bound, where it came from, `job` or `entry`, and who ended the run).
 
 Each run is launched with its wall-clock bound (the job's `--wall-clock-s`, else its
 entry's `wall_clock_s`), which its waiter enforces. A running job whose waiter is gone and
@@ -95,8 +96,6 @@ KEEP_DAYS = (1, 365)
 #: The bounds and default of `queue.wall_clock_cutoffs`.
 WALL_CLOCK_CUTOFFS = (1, 20)
 WALL_CLOCK_CUTOFFS_DEFAULT = 3
-#: The row value a slot run's waiter writes once it saw the session gone.
-SLOT_GONE = "slot_gone"
 #: How many ended jobs `queue list` shows.
 LIST_ENDED = 10
 GIT_WAIT_S = 10.0
@@ -508,7 +507,7 @@ class _Tick:
         self.data["launched"].append({"job": job.job_id, "entry": item.name,
                                       "request_id": request_id})
         if result.target == "slot":
-            start_slot_waiter(request_id, env=self.env)
+            start_slot_waiter(request_id, env=self.env, conn=self.conn)
         return new
 
     def _write_room(self) -> None:
@@ -682,24 +681,18 @@ def off_branch(run: Mapping[str, Any]) -> str | None:
 
 
 def end_of(conn, row: store.LaunchRow) -> dict[str, Any] | None:
-    """How a queued run's launch ended, or None while it runs: the waiter's `ended`
-    event; for a slot, its session gone (no status); `lost` when the harness and its
-    waiter are gone with no end written."""
+    """How a queued run's launch ended, or None while it runs, read in this order: its
+    one `ended` event (a headless waiter's, a slot waiter's that saw the session end, or
+    the ender's at the bound); a live harness; a live recorded waiter, left to write the
+    end; otherwise `lost`, headless and slot alike: the run ended where nobody saw it."""
     event = waiter.ended_event(conn, row.request_id)
     if event is not None:
         return dict(event.detail)
     if live.alive(row):
         return None
-    if row.target == "slot":
-        # The session is gone. With its waiter recorded and gone too, and no mark that
-        # the waiter saw the session end, the machine went down under both: lost.
-        if waiter.waiter_of(row) and not waiter_alive(row) \
-                and not (row.values or {}).get(SLOT_GONE):
-            return {"lost": True}
-        return {"status": None, "signal": None, "slot": True}
     if row.state == "spawning" and not row.pid:
         return None
-    if waiter.waiter_of(row) and waiter_alive(row):
+    if waiter_alive(row):
         return None
     event = waiter.ended_event(conn, row.request_id)
     if event is not None:
@@ -1118,9 +1111,12 @@ def on_run_end(conn, request_id: str, detail: Mapping[str, Any], *, lock: Path,
         return None
 
 
-def start_slot_waiter(request_id: str, *, env: Mapping[str, str] | None = None) -> None:
-    """Start a slot run's waiter, detached: it settles the job when the session ends."""
-    from moxi import paths
+def start_slot_waiter(request_id: str, *, env: Mapping[str, str] | None = None,
+                      conn: Any = None) -> None:
+    """Start a slot run's waiter, detached, and record its identity on the row as it is
+    spawned, so a reap before the waiter records itself leaves the end to it. One that
+    can't be started records nothing: the run then reads `lost` once it is gone."""
+    from moxi import paths, proc
 
     from . import targets
 
@@ -1128,21 +1124,49 @@ def start_slot_waiter(request_id: str, *, env: Mapping[str, str] | None = None) 
     argv = [str(paths.script("moxi")), "launcher", "wait", request_id, "--db", str(db),
             "--slot"]
     try:
-        targets._spawn(argv, detached=True, output=_run_log(request_id, env),
-                       env=dict(os.environ if env is None else env),
-                       cwd=str(db.parent))
+        pid = targets._spawn(argv, detached=True, output=_run_log(request_id, env),
+                             env=dict(os.environ if env is None else env),
+                             cwd=str(db.parent))
     except OSError:
-        pass  # the next tick settles the run when its session ends
+        return
+    ident = proc.identity(pid) if isinstance(pid, int) else None
+    if conn is not None and ident is not None:
+        store.add_values(conn, request_id, **{waiter.WAITER: {
+            "pid": ident.pid, "started": ident.started}})
+
+
+def slot_server_answers(row: store.LaunchRow) -> bool:
+    """Whether the tmux server of launch `row`'s slot still answers: slots lists its
+    slots and the run's slot does not read crashed. False without slots, or when slots
+    can't list them."""
+    from . import slots
+
+    try:
+        found = slots.api()
+        listing = found.list_slots() if found is not None else None
+    except Exception:  # noqa: BLE001 -- a slots that can't answer: no server seen
+        return False
+    if listing is None or not getattr(listing, "ok", False):
+        return False
+    number = row.slot
+    for slot in getattr(listing, "slots", ()):
+        if str(getattr(slot, "number", "")) == str(number):
+            return not getattr(slot, "crashed", False)
+    return True
 
 
 def follow_slot(request_id: str, *, db: str,
                 after: Callable[[Any, str, dict], Any] | None = None,
                 poll_s: float = SLOT_POLL_S) -> int:
     """`moxi launcher wait REQUEST_ID --slot`: record this waiter on the row, wait while
-    the slot run's session runs, then `after(conn, request_id, end)`. At the row's
-    wall-clock bound, read at each poll, it ends the harness's tree from the pid in the
-    slot (never by `exit-session`) and writes the `ended` event; else it writes no end, a
-    slot's being the launcher's own."""
+    the slot run's session runs, write the run's one `ended` event, then
+    `after(conn, request_id, end)`. Seeing the harness gone while the slot's tmux server
+    still answers, it writes the end with `slot` true and no status; with the server gone
+    too (a crash or a restart) it writes nothing and settles nothing, and the run reads
+    `lost`. At the row's wall-clock bound, read at each poll, it ends the harness's tree
+    from the pid in the slot (never by `exit-session`) and writes the end with its cause.
+    The end is written before the settling, so a waiter that can't take the lock leaves
+    it for the next tick."""
     from moxi import proc
 
     conn = store.connect(db)
@@ -1150,20 +1174,22 @@ def follow_slot(request_id: str, *, db: str,
         me = proc.identity(os.getpid())
         store.add_values(conn, request_id, **{waiter.WAITER: {
             "pid": os.getpid(), "started": me.started if me is not None else None}})
-        end: dict[str, Any] = {}
+        end: dict[str, Any] | None = None
         while True:
             row = store.get(conn, request_id)
-            if row is None or row.state == "failed" or not live.alive(row):
-                if row is not None:
-                    store.add_values(conn, request_id, **{SLOT_GONE: store.now()})
+            if row is None or row.state == "failed":
+                break
+            if not live.alive(row):
+                if waiter.ended_event(conn, request_id) is None and slot_server_answers(row):
+                    end = {"status": None, "signal": None, "slot": True, "at": store.now()}
+                    store.add_event(conn, waiter.ENDED, end, request_id=request_id)
                 break
             if waiter.past_bound(row) and row.pid:
                 end = end_at_bound(conn, row, by=waiter.WAITER)
                 break
             time.sleep(poll_s)
-        if after is not None and row is not None:
-            after(conn, request_id, end or {"status": None, "signal": None, "slot": True,
-                                            "at": store.now()})
+        if after is not None and end is not None:
+            after(conn, request_id, end)
         return codes.OK
     finally:
         conn.close()
@@ -1255,9 +1281,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = ["ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME", "ROOM_NAME", "SETTLE_WAIT_S",
-           "SLOT_GONE", "SLOT_POLL_S", "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE", "Ticked", "bound_for", "cause", "end_at_bound",
+           "SLOT_POLL_S", "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE", "Ticked", "bound_for", "cause", "end_at_bound",
            "end_of", "follow_slot", "git_at", "handoff_path", "handoff_state", "held_place",
            "job_place", "launch_request", "listing", "lock_path", "main", "notices",
            "off_branch", "on_run_end", "read_room", "row_refused", "settle",
-           "start_slot_waiter", "state_dir", "tell_notices", "teller_api", "teller_key",
+           "slot_server_answers", "start_slot_waiter", "state_dir", "tell_notices", "teller_api", "teller_key",
            "tick", "waiter_alive", "wall_clock_cutoffs"]

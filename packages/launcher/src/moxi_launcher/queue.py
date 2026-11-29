@@ -38,7 +38,9 @@ list); its `after` bindings and declaration are not copied.
 
 `hold` holds a waiting or continuing job by hand and `release` lets it go back to what it
 was. `remove` takes out a job that has no run going; `remove --end` first ends a running
-job's run (the launcher's exit for a slot, the tree ender for a headless run).
+job's run (the launcher's exit for a slot, the tree ender for a headless run), and takes
+the job out at once only when the run is gone by then; otherwise the job stays `running`,
+marked ended by hand, holding its folder, and the run's one end settles it `removed`.
 """
 
 from __future__ import annotations
@@ -518,7 +520,9 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
         events = queue_store.events(conn, job.seq)
     finally:
         conn.close()
-    lines = [f"{job.job_id}  {job.state}" + (f"  ({job.reason})" if job.reason else ""),
+    by_hand = job.state == "running" and (job.last_run or {}).get("ended_by_hand")
+    reason = "ended by hand; its session still runs" if by_hand else job.reason
+    lines = [f"{job.job_id}  {job.state}" + (f"  ({reason})" if reason else ""),
              f"  work {job.work}, {_harness_words(job.harnesses)}, chain {job.chain}, "
              f"notify {job.notify or '-'}",
              f"  folder {job.cwd}, added {job.created_at[:19]}Z by {job.actor}"]
@@ -634,6 +638,15 @@ def remove(job_id: str, *, end: bool = False,
             how = end_run(conn, job, env=env)
             lines.append(f"ended {job_id}'s run: {how}")
             detail["ended"] = how
+            if run_still_runs(conn, job):
+                # The job keeps its folder until the run is really gone; its one end
+                # settles it removed.
+                new = queue_store.update(
+                    conn, job.seq, expect=("launching", "running"),
+                    events=[queue_store.NewEvent("end-asked", detail)]) or job
+                lines.append(f"{job_id} stays running until its run ends (ended by hand; "
+                             "its session still runs); it is removed then")
+                return Said(tuple(lines), {"outcome": "ending", "job": new.as_json()})
         new = queue_store.update(conn, job.seq, expect=tuple(
             s for s in queue_store.STATES if s not in queue_store.ENDED),
             state="removed", reason="removed by hand",
@@ -645,6 +658,16 @@ def remove(job_id: str, *, end: bool = False,
                            "moxi launcher queue show " + job_id, exit_code=codes.TEMPFAIL)
     lines.append(f"removed {job_id}")
     return Said(tuple(lines), {"outcome": "removed", "job": new.as_json()})
+
+
+def run_still_runs(conn, job: queue_store.Job) -> bool:
+    """Whether `job`'s last run's harness still runs."""
+    from . import live
+
+    run = job.last_run or {}
+    request_id = run.get("request_id") or job.request_id
+    row = store.get(conn, request_id) if request_id else None
+    return row is not None and live.alive(row)
 
 
 def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None) -> str:
@@ -676,4 +699,4 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
 
 __all__ = ["BOUND_KEYS", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked", "QueueRefused", "Said",
            "add", "bound_words", "check_row", "end_run", "harness_column", "harness_list",
-           "hold", "off_posture", "release", "remove", "show"]
+           "hold", "off_posture", "release", "remove", "run_still_runs", "show"]

@@ -245,7 +245,8 @@ def check_entry(item: Entry, found: presets.Presets, *,
     if limit_s is not None and item.wall_clock_s <= limit_s:
         bad("wall_clock_s", f"wall_clock_s {item.wall_clock_s} would end each run before "
             f"the run limit its preset sets, run_limit_s {limit_s}",
-            "write a wall_clock_s above the run limit", "wall-clock-under-run-limit")
+            "write a wall_clock_s above the run limit", "wall-clock-under-run-limit",
+            WARNING)
     if "limit" in values:
         limit = values["limit"]
         if not isinstance(limit, Mapping):

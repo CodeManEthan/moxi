@@ -105,13 +105,13 @@ def test_an_entrys_wall_clock_defaults_to_four_hours_and_takes_its_range():
                                 presets.read()) == []
 
 
-def test_a_wall_clock_at_or_under_the_presets_run_limit_is_refused():
+def test_a_wall_clock_at_or_under_the_presets_run_limit_is_warned_not_refused():
     write(FILE + "run_limit_s = 600\n")
     found = presets.read()
-    for bound, codes in ((600, ["wall-clock-under-run-limit"]), (601, [])):
+    for bound, codes in ((600, [("wall-clock-under-run-limit", "warning")]), (601, [])):
         item = rotation.entry("codex", {"preset": "project.codex-queue", "off_posture": True,
                                         "wall_clock_s": bound})
-        assert [p.code for p in rotation.check_entry(item, found)] == codes
+        assert [(p.code, p.level) for p in rotation.check_entry(item, found)] == codes
     assert rotation.run_limit_of(rotation.entry("codex", {}), found) is None
 
 

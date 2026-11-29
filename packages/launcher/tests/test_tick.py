@@ -630,11 +630,57 @@ def test_a_waiter_settles_its_own_job_under_the_lock(usage, brief, tmp_path):
     assert new.state == "done" and again is None and held is None
 
 
-def test_a_slot_run_settles_once_its_session_is_gone(usage, brief, tmp_path):
+@pytest.mark.parametrize("answers, outcome", [(True, "done"), (False, "lost")])
+def test_a_slot_runs_waiter_writes_its_end_only_while_its_server_answers(
+        usage, brief, tmp_path, monkeypatch, answers, outcome):
+    """A live waiter that sees the session gone while the slot's server answers writes
+    the run's one end, slot and no status: done. With the server gone too (a crash, a
+    restart) it writes nothing, and the run, gone unseen, reads lost."""
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
+    monkeypatch.setattr(tick, "slot_server_answers", lambda row: answers)
     job = launched(usage, brief, tmp_path, "--target", "slot")
     end_row(job.request_id, lost=True)
-    run_tick(usage)
-    assert find("j").state == "done"
+    settled = []
+    code = tick.follow_slot(job.request_id, db=str(store.path()), poll_s=0.05,
+                            after=lambda conn, rid, end: settled.append(end))
+    assert code == codes.OK
+    conn = store.connect()
+    try:
+        ended = [e.detail for e in store.events(conn, job.request_id) if e.kind == "ended"]
+    finally:
+        conn.close()
+    if answers:
+        assert [(e["slot"], e["status"]) for e in ended] == [(True, None)]
+        assert settled == ended
+    else:
+        assert ended == [] and settled == []
+    conn = store.connect()
+    try:  # the waiter, this test's process, has exited
+        store.add_values(conn, job.request_id, **{waiter.WAITER: {"pid": 0}})
+    finally:
+        conn.close()
+    run_tick(usage, Launcher())
+    assert find("j").runs[0]["end"]["outcome"] == outcome
+
+
+def test_the_tick_records_a_slot_waiter_as_it_spawns_it(tmp_path, monkeypatch):
+    sleeping = sleeper()
+    try:
+        monkeypatch.setattr(targets, "_spawn", lambda argv, **kw: sleeping.pid)
+        conn = store.connect()
+        try:
+            store.insert(conn, request_id="r-slot", by="queue", harness=HARNESS_B,
+                         target="slot", cwd=str(tmp_path), values={}, argv=["x"], env={},
+                         posture="go")
+            tick.start_slot_waiter("r-slot", conn=conn)
+            row = store.get(conn, "r-slot")
+        finally:
+            conn.close()
+        assert row.values[waiter.WAITER]["pid"] == sleeping.pid
+        assert tick.waiter_alive(row)
+    finally:
+        sleeping.kill()
+        sleeping.wait(timeout=30)
 
 
 # -- stalls -------------------------------------------------------------------------------
@@ -1038,7 +1084,7 @@ def _row(request_id: str):
 def test_a_slot_runs_waiter_ends_it_at_its_bound(usage, brief, tmp_path, monkeypatch):
     from moxi import proc
 
-    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, env=None: None)
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
     write_bounded(600)
     add(brief, tmp_path, "--id", "j", "--target", "slot")
     run_tick(usage)
@@ -1103,25 +1149,24 @@ def test_a_run_that_ended_another_way_breaks_the_row():
     assert tick.wall_clock_cutoffs() == 3
 
 
-@pytest.mark.parametrize("seen, state", [(False, "continuing"), (True, "done")])
-def test_a_slot_run_gone_with_its_waiter_unseen_is_lost(usage, brief, tmp_path,
-                                                         monkeypatch, seen, state):
-    """A machine restart takes the session and its waiter with no mark: lost. A waiter
-    that saw the session end marks it, so the end is the slot's own: done."""
-    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, env=None: None)
+@pytest.mark.parametrize("seen", [False, True])
+def test_a_run_gone_with_no_end_and_no_live_waiter_is_lost_slot_included(
+        usage, brief, tmp_path, monkeypatch, seen):
+    """A machine restart takes the session and its waiter with no end written: lost. An
+    end a live waiter wrote when it saw the session end is the slot's own: done."""
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
     job = launched(usage, brief, tmp_path, "--target", "slot")
     end_row(job.request_id, lost=True)
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
     conn = store.connect()
     try:
-        values = {waiter.WAITER: {"pid": dead.pid, "started": 1.0}}
+        store.add_values(conn, job.request_id,
+                         **{waiter.WAITER: {"pid": dead.pid, "started": 1.0}})
         if seen:
-            values[tick.SLOT_GONE] = store.now()
-        store.add_values(conn, job.request_id, **values)
+            store.add_event(conn, "ended", {"status": None, "signal": None, "slot": True,
+                                            "at": store.now()}, request_id=job.request_id)
     finally:
         conn.close()
     run_tick(usage, Launcher())
-    job = find("j")
-    assert job.runs[0]["end"]["outcome"] == ("done" if seen else "lost")
-    assert job.state in ((state, "running") if not seen else (state,))
+    assert find("j").runs[0]["end"]["outcome"] == ("done" if seen else "lost")

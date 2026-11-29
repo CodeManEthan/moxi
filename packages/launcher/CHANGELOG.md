@@ -13,8 +13,13 @@
   at that many cut-offs in a row. A cut-off writes a `cut-off` event naming its reason
   (`limit` or `wall-clock`). `queue show` prints each run's bound, its source and when it
   ends by; `queue list` prints a running job's ends-by. An entry whose preset's
-  `run_limit_s` is at or over its bound is refused (`wall-clock-under-run-limit`). A slot
-  run whose session and waiter are gone with no end seen settles `lost`, not `done`.
+  `run_limit_s` is at or over its bound gets a warning (`wall-clock-under-run-limit`).
+  A run's end is its one `ended` event, written by a live process that saw it: a slot
+  run's waiter writes one (no status) when it sees the session gone while the slot's tmux
+  server answers, and the tick records a slot waiter as it spawns it. A run gone with no
+  end and no live waiter, slot included, settles `lost`, not `done`. `queue remove --end`
+  keeps a job whose run still runs `running`, ended by hand and holding its folder, until
+  the run's end settles it `removed`.
   `--keep-open` is refused `not-yet` for now. The tree ender takes `reap`.
 
 - The run queue runs: the launcher's timer `queue` (`moxi-launcher-queue`, every minute,

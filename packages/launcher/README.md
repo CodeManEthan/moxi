@@ -1089,8 +1089,8 @@ long, with the same tree ender `queue remove --end` uses (on Linux and macOS TER
 harness's process group and its tree, KILL to what is left; on Windows each process of
 the tree ended), then writes the run's end with the cause `wall-clock`. A waiter that died
 leaves the run to the next tick, which ends it the same way once it is past its bound. An
-entry whose own preset sets a run limit, `run_limit_s`, at or over its `wall_clock_s` is
-refused (`wall-clock-under-run-limit`). The run is settled by its hand-off file's first
+entry whose own preset sets a run limit, `run_limit_s`, at or over its `wall_clock_s` gets
+the warning `wall-clock-under-run-limit`. The run is settled by its hand-off file's first
 line like any end: `state: done` makes the job `done`; otherwise it is a cut-off,
 `continuing`, told, and runs again fresh at a later tick. The setting
 `queue.wall_clock_cutoffs` (1 to 20, default 3) caps the cut-offs in a row: the one that
@@ -1128,9 +1128,11 @@ history rewritten, `failed` `off-branch`; ended by `queue remove --end`, `remove
 with no end written, `continuing` the first time and `failed` `lost` the second; ended at
 its wall-clock bound, by its hand-off as above; status 0, `done`; non-zero while usage
 reads a window of its harness at its limit, `continuing` as a cut-off; any other non-zero,
-`failed` `exit <n>`. A slot run's end has no status, so it is `done`, unless the session
-and its waiter went together with no end seen (a machine restart): then it is `lost`. A
-cut-off writes a `cut-off` event naming its reason, `limit` or `wall-clock`. Failures,
+`failed` `exit <n>`. A run's end is known only from the one `ended` event a live process
+wrote when it saw it end: the headless waiter, the slot waiter seeing the session gone
+while the slot's tmux server still answers (no status, so `done`), or the ender at the
+bound. A run gone with no such event and no live waiter, headless or slot (a machine
+restart, a crashed tmux server), is `lost`. A cut-off writes a `cut-off` event naming its reason, `limit` or `wall-clock`. Failures,
 cut-offs, lost runs, an `after` that can't be met, a chain's end and stalls are told under the launcher's name `console` to the job's notify name (and, for a
 failure, every chain held behind it), through comms' shared teller: each notice once,
 keyed by the queue event it tells, one send per name. The teller tries a send again only
@@ -1148,7 +1150,8 @@ the last ended.
 `queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
 it go. `queue remove JOB` takes out a job with no run going; a running one is refused
 (`running`) unless `--end` is given, which ends its run first (the launcher's exit for a
-slot, the tree ender for a headless run). `moxi launcher log --table queue` lists the
+slot, the tree ender for a headless run). When the run still runs after that, the job
+stays `running` (ended by hand), holding its folder, and is removed at the run's end. `moxi launcher log --table queue` lists the
 queue's events, newest first.
 
 ## The page

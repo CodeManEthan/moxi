@@ -378,3 +378,40 @@ def test_a_run_limit_the_bound_would_cut_short_is_refused(tmp_path):
     assert "rotation entry short" in str(entry.value)
     check({"run_limit_s": 900}, ["claude"], "build", None)
     check({}, None, "build", None)
+
+
+def test_remove_end_keeps_a_job_whose_run_still_runs_until_its_end(brief, capsys,
+                                                                    monkeypatch, tmp_path):
+    """The job holds its folder until the run is really gone; its one end settles it
+    removed."""
+    import os
+
+    from moxi_launcher import targets, tick
+
+    added(capsys, "--brief-file", str(brief), "--id", "j")
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r-1", by="queue", harness="codex", target="headless",
+                     cwd=str(tmp_path), values={}, argv=["x"], env={}, posture="go")
+        targets._on_started(conn, "r-1", os.getpid())
+        job = queue_store.find(conn, "j")
+        queue_store.update(conn, job.seq, state="running", request_id="r-1",
+                           runs=[{"n": 1, "request_id": "r-1"}])
+    finally:
+        conn.close()
+    monkeypatch.setattr(api, "end_headless", lambda rid, env=None: None)
+    monkeypatch.setattr(queue, "end_run", lambda conn, job, env=None: (
+        queue_store.update(conn, job.seq, runs=[{**job.runs[-1], "ended_by_hand": True}]),
+        "asked")[1])
+    assert run("remove", "j", "--end") == codes.OK
+    assert "stays running until its run ends" in capsys.readouterr().out
+    [job] = jobs()
+    assert (job.state, job.runs[-1]["ended_by_hand"]) == ("running", True)
+    assert run("show", "j") == codes.OK
+    assert "j  running  (ended by hand; its session still runs)" in capsys.readouterr().out
+    conn = store.connect()
+    try:
+        new = tick.settle(conn, job, store.get(conn, "r-1"), {"status": -15, "signal": 15})
+    finally:
+        conn.close()
+    assert (new.state, new.reason) == ("removed", "removed by hand")
