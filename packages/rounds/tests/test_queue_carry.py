@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -344,6 +345,79 @@ def test_paths_both_changes_hold_end_the_carry_before_a_merge_and_the_rebuild_ej
     assert len(fake.pushes) == pushed
     assert queue().member(ROUND, "B1").state == queue_file.EJECTED
     assert events(tmp_path, ROUND, "queue.ejected")[-1]["reason"].startswith("conflict")
+
+
+def test_a_generated_only_carry_conflict_is_rebuilt_for_a_new_run(
+        repo, ready, fake, configure, lander_pass, tmp_path):
+    script = repo.root / "build.py"
+    script.write_text(
+        "import pathlib, shutil\n"
+        "root = pathlib.Path('out')\n"
+        "root.mkdir(exist_ok=True)\n"
+        "for path in root.glob('artifact*'):\n"
+        "    shutil.rmtree(path) if path.is_dir() else path.unlink()\n"
+        "a = pathlib.Path('src/a.txt').read_text(encoding='utf-8')\n"
+        "b = pathlib.Path('src/b.txt').read_text(encoding='utf-8')\n"
+        "if 'round' in a:\n"
+        "    artifact = root / 'artifact'\n"
+        "    artifact.mkdir()\n"
+        "    (artifact / 'a.gen').write_text(a.upper(), encoding='utf-8')\n"
+        "    if 'main' in b:\n"
+        "        (artifact / 'b.gen').write_text(b.upper(), encoding='utf-8')\n"
+        "elif 'main' in b:\n"
+        "    (root / 'artifact').write_text(b.upper(), encoding='utf-8')\n",
+        encoding="utf-8")
+    (repo.root / "src").mkdir()
+    (repo.root / "src" / "a.txt").write_text("base a\n", encoding="utf-8")
+    (repo.root / "src" / "b.txt").write_text("base b\n", encoding="utf-8")
+    repo.git("add", "--all")
+    repo.git("commit", "-q", "-m", "generated file fixture")
+    base = repo.rev("main")
+    repo.switch("side", new_from=base)
+    (repo.root / "src" / "a.txt").write_text("round a\n", encoding="utf-8")
+    subprocess.run([sys.executable, "build.py"], cwd=repo.root, check=True)
+    repo.git("add", "--all")
+    repo.git("commit", "-q", "-m", "round changes a")
+    side = repo.rev()
+    repo.switch("main")
+    command = shlex.join([sys.executable, "build.py"])
+    extra = (f"generated_files = {{ paths = [\"out/*\"], "
+             f"commands = [{json.dumps(command)}] }}\n")
+    _log, answers = install_reach(tmp_path, configure, extra=extra)
+    ready(base=side, file=None)
+    lander_pass()
+    built = queue().running()
+    candidate = str(built.candidate)
+    (repo.root / "src" / "b.txt").write_text("main b\n", encoding="utf-8")
+    subprocess.run([sys.executable, "build.py"], cwd=repo.root, check=True)
+    repo.git("add", "--all")
+    repo.git("commit", "-q", "-m", "main changes b")
+    head = repo.rev("main")
+    set_answers(answers, {f"{candidate} {base}": ["batch-pkg"],
+                          f"{head} {base}": ["main-pkg"]})
+    pushed = len(fake.pushes)
+
+    lander_pass()
+
+    (carried,) = carry_events()
+    assert carried["carried"] is False
+    assert carried["meeting"] == [] and carried["shared"] == []
+    assert carried["why"].startswith(f"merging {ROUND} B1 conflicted on out/artifact")
+    assert queue().batches[-1].why == batching.MOVED_WHY
+
+    lander_pass()
+    rebuilt = queue().running()
+    assert rebuilt is not None and rebuilt.main == head
+    assert str(rebuilt.candidate) != candidate and len(fake.pushes) > pushed
+    rebuilt_paths = events(tmp_path, ROUND, "queue.batch")[-1]["rebuilt"]
+    assert "out/artifact/b.gen" in rebuilt_paths
+    assert all(path.startswith("out/artifact") for path in rebuilt_paths)
+    assert repo.git("show", f"{rebuilt.candidate}:out/artifact/a.gen") == "ROUND A"
+    assert repo.git("show", f"{rebuilt.candidate}:out/artifact/b.gen") == "MAIN B"
+
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert events(tmp_path, ROUND, "ci.read")[-1]["candidate"] == rebuilt.candidate
 
 
 def test_reaches_that_name_one_package_end_the_carry(
