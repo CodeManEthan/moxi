@@ -170,13 +170,13 @@ def test_button_labels_and_relabels_on_taken_name_for_second_press(
     assert launches == []
 
     # Second press: preview matches kestrel-worker-1; launches with filled identity signed.
-    with page.expect_request(lambda req: req.url.endswith(LAUNCH)):
+    with page.expect_request(lambda req: req.url.endswith(LAUNCH)) as sent:
         go.click()
-    assert len(launches) == 1
-    assert launches[0]["ticket"] == "t2"
-    assert launches[0]["values"]["identity"] == "kestrel-worker-1"
-    assert "identity" in launches[0]["filled"]
-    assert "identity" not in launches[0]["leave_out"]
+    posted = json.loads(sent.value.post_data)
+    assert posted["ticket"] == "t2"
+    assert posted["values"]["identity"] == "kestrel-worker-1"
+    assert "identity" in posted["filled"]
+    assert "identity" not in posted["leave_out"]
 
 
 def test_shared_preview_draws_resolved_comms_identity(shell, module_fake, ui_contexts, size):
