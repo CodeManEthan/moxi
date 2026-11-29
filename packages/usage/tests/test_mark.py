@@ -626,6 +626,7 @@ def test_a_handler_that_overruns_marks_handler_wait_ms_costs_only_its_line(monke
         SimpleNamespace(name="slow", load=lambda: lambda c: release.wait(5) and "late"),
         SimpleNamespace(name="quick", load=lambda: lambda c: "quick")])
     s = Session()
+    s.settle()
     s.context(110_000)
     try:
         got = mark.on_tool(s.event(env={"MOXI_USAGE_CROSSING_AT": "1x"}))
