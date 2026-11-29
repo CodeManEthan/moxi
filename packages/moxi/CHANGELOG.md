@@ -39,7 +39,11 @@
   the process's environment: on Linux `/etc/localtime` and the locale files, on macOS
   `/etc/localtime` and the global preferences, on Windows the registry, with CLDR's
   Windows zone map and hour-cycle regions kept in the core (`moxi._cldr`, written by
-  `tools/cldr.py`). The core depends on `tzdata` on Windows only.
+  `tools/cldr.py` from a CLDR release and a tz release). The map gives IANA's own name
+  for each Windows zone (`Asia/Kolkata`, not CLDR's `Asia/Calcutta`), so it loads on a
+  system whose tz database leaves out the old names' links, and keeps the zone's other
+  names to try where that name doesn't load. The core depends on `tzdata` on Windows
+  only.
 - New `moxi.times`, the formatter every time Moxi shows a person goes through: `clock`,
   `near`, `moment`, `day` and `date`, with `show_seconds` and `say_today`, built from one
   set of fields in the zone with English month and weekday names and ISO dates in both

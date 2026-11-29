@@ -18,6 +18,10 @@ shell, a daemon, a page server and a hook read the same answer:
     Windows  the registry's TimeZoneKeyName,      the registry's sShortTime: an h is
              mapped to IANA by CLDR's table       12-hour, an H 24-hour
 
+The Windows zone table holds IANA's own name for each zone (`Asia/Kolkata`, not CLDR's
+`Asia/Calcutta`, a link some tz databases leave out), and the zone's other names, tried in
+turn when it doesn't load (`windows_zone_names`).
+
 A zone no source names falls back to a fixed offset (`Etc/GMT+6` for UTC-6), with no
 daylight saving; a clock that can't be read falls back to 24-hour. Each answer says where
 it came from and whether it fell back.
@@ -93,6 +97,16 @@ def loads(name: str) -> bool:
     except Exception:  # noqa: BLE001 - any refusal means the name can't be used
         return False
     return True
+
+
+def windows_zone_names(windows_name: str) -> tuple:
+    """The IANA names of Windows zone `windows_name`, in the order a reader tries them:
+    IANA's own name, then the zone's other names (CLDR's id, the zone a link names); none
+    for a name CLDR doesn't map."""
+    iana = _cldr.WINDOWS_ZONES.get(windows_name)
+    if iana is None:
+        return ()
+    return (iana, *_cldr.ZONE_OTHER_NAMES.get(iana, ()))
 
 
 def fixed_zone(offset_s: int) -> str | None:
@@ -340,9 +354,9 @@ class WindowsZone:
                 name = None
         if not name:
             return _fallback(self._offset(), "the registry names no time zone")
-        iana = _cldr.WINDOWS_ZONES.get(str(name).rstrip("\0"))
-        if iana is not None and loads(iana):
-            return Answer(iana, f"the registry's zone {name!r}")
+        for iana in windows_zone_names(str(name).rstrip("\0")):
+            if loads(iana):
+                return Answer(iana, f"the registry's zone {name!r}")
         return _fallback(self._offset(), f"the registry's zone {name!r} has no IANA name")
 
     def _offset(self) -> int:

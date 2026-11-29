@@ -224,7 +224,7 @@ def test_windows_zone_maps_the_registry_name():
     registry.keys[ZONE] = ({"TimeZoneKeyName": "India Standard Time"}, 1)
     assert reader.read().value == "America/Chicago"  # the marker is unchanged
     registry.keys[ZONE] = ({"TimeZoneKeyName": "India Standard Time"}, 2)
-    assert reader.read().value == "Asia/Calcutta"
+    assert reader.read().value == "Asia/Kolkata"
     assert registry.opened == 1  # the key stays open
 
 
@@ -264,8 +264,48 @@ def test_windows_zone_offsets_are_the_c_runtimes(values, offsets):
 
 def test_every_windows_zone_maps_to_a_zone_that_loads():
     assert len(_cldr.WINDOWS_ZONES) > 100
-    assert [name for name in _cldr.WINDOWS_ZONES.values()
-            if not _machine.loads(name)] == []
+    assert [windows_name for windows_name in _cldr.WINDOWS_ZONES
+            if not any(_machine.loads(name)
+                       for name in _machine.windows_zone_names(windows_name))] == []
+
+
+#: Old names IANA keeps only as links in its `backward` file, which a tz database may
+#: leave out, among them each old name CLDR gives a Windows zone.
+IANA_LINKS = frozenset({
+    "America/Buenos_Aires", "America/Godthab", "America/Indianapolis", "Asia/Calcutta",
+    "Asia/Katmandu", "Asia/Rangoon", "Asia/Saigon", "Atlantic/Reykjavik", "Europe/Kiev",
+    "Asia/Ulan_Bator", "Pacific/Truk", "US/Eastern"})
+#: IANA's own names for those renamed zones, which a tz database older than the rename
+#: lacks.
+RENAMED = frozenset({
+    "America/Argentina/Buenos_Aires", "America/Nuuk", "America/Indiana/Indianapolis",
+    "Asia/Kolkata", "Asia/Kathmandu", "Asia/Yangon", "Europe/Kyiv"})
+
+
+def test_windows_zones_map_to_iana_names_not_links():
+    # Atlantic/Reykjavik is a zone of its own in CLDR and a link in IANA; its reader
+    # tries the zone the link names next.
+    assert set(_cldr.WINDOWS_ZONES.values()) & IANA_LINKS <= {"Atlantic/Reykjavik"}
+    assert _machine.windows_zone_names("Greenwich Standard Time") == (
+        "Atlantic/Reykjavik", "Africa/Abidjan")
+    assert _machine.windows_zone_names("Mars Standard Time") == ()
+
+
+@pytest.mark.parametrize(("missing", "india", "greenwich"), [
+    (IANA_LINKS, "Asia/Kolkata", "Africa/Abidjan"),  # a tz database without the links
+    (RENAMED, "Asia/Calcutta", "Atlantic/Reykjavik"),  # one older than the renames
+])
+def test_windows_zone_reads_where_some_names_are_missing(monkeypatch, missing, india,
+                                                         greenwich):
+    monkeypatch.setattr(_machine, "loads", lambda name: name not in missing)
+
+    def read(windows_name):
+        registry = FakeRegistry({ZONE: ({"TimeZoneKeyName": windows_name}, 1)})
+        return _machine.WindowsZone(registry, offset_s=lambda: 0).read()
+
+    assert read("India Standard Time").value == india
+    assert read("Greenwich Standard Time").value == greenwich
+    assert [name for name in _cldr.WINDOWS_ZONES if read(name).fell_back] == []
 
 
 # -- the clock --------------------------------------------------------------------------

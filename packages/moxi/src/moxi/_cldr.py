@@ -1,6 +1,6 @@
-"""Two CLDR tables, written by `tools/cldr.py` from CLDR 49 (cldr-json 49.0.0).
+"""CLDR tables, written by `tools/cldr.py` from CLDR 49 (cldr-json 49.0.0) and tz 2026f.
 
-Don't edit by hand: run the tool with a newer release.
+Don't edit by hand: run the tool with newer releases.
 """
 
 #: Each Windows zone name to the IANA name it stands for (territory 001).
@@ -15,7 +15,7 @@ WINDOWS_ZONES = {
     "Arab Standard Time": "Asia/Riyadh",
     "Arabian Standard Time": "Asia/Dubai",
     "Arabic Standard Time": "Asia/Baghdad",
-    "Argentina Standard Time": "America/Buenos_Aires",
+    "Argentina Standard Time": "America/Argentina/Buenos_Aires",
     "Astrakhan Standard Time": "Europe/Astrakhan",
     "Atlantic Standard Time": "America/Halifax",
     "Aus Central W. Standard Time": "Australia/Eucla",
@@ -51,16 +51,16 @@ WINDOWS_ZONES = {
     "Eastern Standard Time (Mexico)": "America/Cancun",
     "Egypt Standard Time": "Africa/Cairo",
     "Ekaterinburg Standard Time": "Asia/Yekaterinburg",
-    "FLE Standard Time": "Europe/Kiev",
+    "FLE Standard Time": "Europe/Kyiv",
     "Fiji Standard Time": "Pacific/Fiji",
     "GMT Standard Time": "Europe/London",
     "GTB Standard Time": "Europe/Bucharest",
     "Georgian Standard Time": "Asia/Tbilisi",
-    "Greenland Standard Time": "America/Godthab",
+    "Greenland Standard Time": "America/Nuuk",
     "Greenwich Standard Time": "Atlantic/Reykjavik",
     "Haiti Standard Time": "America/Port-au-Prince",
     "Hawaiian Standard Time": "Pacific/Honolulu",
-    "India Standard Time": "Asia/Calcutta",
+    "India Standard Time": "Asia/Kolkata",
     "Iran Standard Time": "Asia/Tehran",
     "Israel Standard Time": "Asia/Jerusalem",
     "Jordan Standard Time": "Asia/Amman",
@@ -79,10 +79,10 @@ WINDOWS_ZONES = {
     "Morocco Standard Time": "Africa/Casablanca",
     "Mountain Standard Time": "America/Denver",
     "Mountain Standard Time (Mexico)": "America/Mazatlan",
-    "Myanmar Standard Time": "Asia/Rangoon",
+    "Myanmar Standard Time": "Asia/Yangon",
     "N. Central Asia Standard Time": "Asia/Novosibirsk",
     "Namibia Standard Time": "Africa/Windhoek",
-    "Nepal Standard Time": "Asia/Katmandu",
+    "Nepal Standard Time": "Asia/Kathmandu",
     "New Zealand Standard Time": "Pacific/Auckland",
     "Newfoundland Standard Time": "America/St_Johns",
     "Norfolk Standard Time": "Pacific/Norfolk",
@@ -125,7 +125,7 @@ WINDOWS_ZONES = {
     "Transbaikal Standard Time": "Asia/Chita",
     "Turkey Standard Time": "Europe/Istanbul",
     "Turks And Caicos Standard Time": "America/Grand_Turk",
-    "US Eastern Standard Time": "America/Indianapolis",
+    "US Eastern Standard Time": "America/Indiana/Indianapolis",
     "US Mountain Standard Time": "America/Phoenix",
     "UTC": "Etc/UTC",
     "UTC+12": "Etc/GMT-12",
@@ -147,6 +147,19 @@ WINDOWS_ZONES = {
     "West Pacific Standard Time": "Pacific/Port_Moresby",
     "Yakutsk Standard Time": "Asia/Yakutsk",
     "Yukon Standard Time": "America/Whitehorse",
+}
+
+#: A name in `WINDOWS_ZONES` to the other names of its zone, tried in order
+#: when it doesn't load: CLDR's id, then the zone a link names.
+ZONE_OTHER_NAMES = {
+    "America/Argentina/Buenos_Aires": ("America/Buenos_Aires",),
+    "America/Indiana/Indianapolis": ("America/Indianapolis",),
+    "America/Nuuk": ("America/Godthab",),
+    "Asia/Kathmandu": ("Asia/Katmandu",),
+    "Asia/Kolkata": ("Asia/Calcutta",),
+    "Asia/Yangon": ("Asia/Rangoon",),
+    "Atlantic/Reykjavik": ("Africa/Abidjan",),
+    "Europe/Kyiv": ("Europe/Kiev",),
 }
 
 #: The regions whose preferred hour cycle is 12-hour.
