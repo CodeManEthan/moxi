@@ -144,6 +144,19 @@
 
 ## 0.2.9 (unreleased)
 
+- `start.order`'s default gains `fleet` last: `["launcher", "comms", "notes", "memory",
+  "fleet"]`. fleet's start row answers only a fleet lead's session, and an entry with
+  nothing to say takes no start room, so no other session's start context changes.
+- An entry on the start list with nothing to say takes no start room: `share_out` splits
+  `start.limit_chars` equally over the entries that answered, as if a silent entry weren't
+  on the list, so a start row that answers only in some sessions costs the others no room.
+  The total is unchanged, and with every entry answering the shares are what they were. A
+  session where every answer fits reads exactly what it read before. A session that is
+  cut and has a silent entry reads a different split: the room is now even across the
+  entries that answered, where before the entry right after the silent one got the extra
+  and a silent last entry's share was lost. So the claim that a row answering only some
+  sessions leaves the others' start context unchanged holds where no entry is cut.
+  `start_plan`'s shares stay what each entry holds when every entry answers.
 - The stale judgment survives a plugin reload. The runner keeps a session record in its
   plugin state (`session`: the session id and the `transcript_path` of the last ready
   that named them), and a runner loaded again in a running session, which gets no
@@ -160,7 +173,6 @@
   judge the list (it holds a `waiting` subagent and no transcript is known), so each such
   entry keeps the harness's status. True otherwise; an older endpoint sends none and the
   library reads it true. The socket protocol's `agents` value carries it.
-
 - `command_word_index` reads every option of each wrapper that still runs the command,
   short and long, as the tool's own manual gives it, with a value in the next word or
   after `=`: `sudo`'s `-B`/`--bell`, `-N`/`--no-update`, `-T`/`--command-timeout`,

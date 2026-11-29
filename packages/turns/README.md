@@ -295,11 +295,16 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   start's source as its argument and the session's facts as JSON on stdin; what it prints
   on exit 0 is added. It has the listeners' `listen.wait_ms` to finish and is then
   killed, so a program with longer work starts it in a session of its own and exits.
-  Default `["launcher", "comms", "notes", "memory"]`; setting it replaces the whole list.
-  Add `turns` to the list to give each session its own id at every start, resume, clear
-  and compaction.
+  Default `["launcher", "comms", "notes", "memory", "fleet"]`; setting it replaces the
+  whole list. Add `turns` to the list to give each session its own id at every start,
+  resume, clear and compaction.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
-  harness's own ceiling. Default 0.
+  harness's own ceiling. Default 0. It is split equally over the entries that answered:
+  an entry with nothing to say for a session takes no room, and an answer shorter than
+  its share passes the rest to the answers after it. Since 0.2.9 a session that is cut
+  and has a silent entry shares its room evenly across the entries that answered, where
+  before the entry right after the silent one got the extra; a session where every answer
+  fits reads what it read before.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
   guard files. Default none.
 - `guards.removal`, `guards.no_nested_agents`, `guards.question_mode`: the switches of
