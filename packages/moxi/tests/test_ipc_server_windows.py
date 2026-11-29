@@ -82,6 +82,8 @@ def test_a_pipes_lock_is_its_name_in_the_modules_runtime_dir(fake_windows, runti
 def test_a_pipe_address_moxi_did_not_make_has_no_lock(fake_windows):
     with pytest.raises(ValueError):
         _sweep.lock_path(r"\\.\pipe\somebody-else")
+    with pytest.raises(ValueError):
+        _sweep.lock_path(r"\\.\pipe\moxi-demo-a-0123abcd")
 
 
 def test_a_pipes_lock_refuses_another_runtime(fake_windows, runtime, tmp_path):
@@ -117,6 +119,37 @@ def test_a_windows_sweep_of_a_free_lock_is_absent_and_removes_it(fake_windows, r
     lock.write_bytes(b"")
     assert ipc.sweep(ipc.address("demo", "a")) == "absent"
     assert not lock.exists()
+
+
+def test_a_windows_sweep_of_an_old_form_free_lock_is_absent_and_removes_it(fake_windows,
+                                                                            runtime):
+    lock = runtime / "demo" / "a.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_bytes(b"")
+    old = r"\\.\pipe\moxi-demo-a-0123abcd"
+    assert ipc.sweep(old) == "absent"
+    assert not lock.exists()
+
+
+def test_a_windows_sweep_of_an_old_form_held_lock_is_live(fake_windows, runtime):
+    lock = runtime / "demo" / "a.lock"
+    child, _pid = holder(lock)
+    try:
+        assert ipc.sweep(r"\\.\pipe\moxi-demo-a-0123abcd") == "live"
+    finally:
+        child.stdin.close()
+        child.wait(30)
+
+
+def test_a_windows_sweep_of_another_runtime_is_live_and_untouched(fake_windows, runtime,
+                                                                  tmp_path):
+    other = tmp_path / "other"
+    lock = other / "demo" / "a.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_bytes(b"foreign")
+    address = ipc.address("demo", "a", {"MOXI_DEMO_RUNTIME_DIR": str(other)})
+    assert ipc.sweep(address) == "live"
+    assert lock.read_bytes() == b"foreign"
 
 
 def test_a_windows_sweep_that_loses_the_delete_race_reports_live(fake_windows, runtime,

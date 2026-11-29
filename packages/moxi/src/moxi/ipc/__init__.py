@@ -95,6 +95,16 @@ def _runtime_hash(module: str, env: Mapping[str, str] | None = None) -> str:
 def _pipe_parts(address: str) -> tuple[str, str, str]:
     """The module, endpoint name and runtime hash of a pipe `address` made.
     Raises `ValueError` for any other string."""
+    module, name, runtime = _pipe_parts_any(address)
+    if runtime is None:
+        raise ValueError(f"{address!r} is in the old form of a moxi.ipc pipe address")
+    return module, name, runtime
+
+
+def _pipe_parts_any(address: str) -> tuple[str, str, str | None]:
+    """The module, endpoint name and optional runtime hash of a pipe `address` made.
+    The runtime is `None` for the old address form. Raises `ValueError` for any other
+    string."""
     rest = address[len(_PIPE_PREFIX):] if address.startswith(_PIPE_PREFIX) else ""
     module, _, tail = rest.partition("-")
     name_user, _, runtime = tail.rpartition("-")
@@ -105,7 +115,7 @@ def _pipe_parts(address: str) -> tuple[str, str, str]:
     old_name, _, old_user = tail.rpartition("-")
     if (names.is_module_name(module) and _valid_endpoint_name(old_name)
             and _valid_pipe_hash(old_user)):
-        raise ValueError(f"{address!r} is in the old form of a moxi.ipc pipe address")
+        return module, old_name, None
     raise ValueError(f"{address!r} is not a moxi.ipc pipe address")
 
 

@@ -46,8 +46,15 @@ def sweep(address: str) -> str:
     the free lock is released before its file is removed; a server that opens it in that
     moment makes the removal fail and the sweep report "live".
     """
-    lock = lock_path(address)
     if _WINDOWS:
+        from .. import paths
+        from . import _pipe_parts_any, _runtime_hash
+
+        module, name, address_runtime = _pipe_parts_any(address)
+        if (address_runtime is not None
+                and address_runtime != _runtime_hash(module)):
+            return LIVE
+        lock = str(paths._layout(module).runtime_dir() / f"{name}.lock")
         if not os.path.exists(lock):
             return ABSENT
         try:
@@ -64,6 +71,7 @@ def sweep(address: str) -> str:
         except PermissionError:
             return LIVE
         return ABSENT
+    lock = lock_path(address)
     if not os.path.lexists(address):
         return ABSENT
     try:
