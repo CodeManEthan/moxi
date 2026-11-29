@@ -11,7 +11,8 @@
 
 `on` sets the switch (the core writes and starts the daemon) and prints the next steps.
 `off` revokes every grant, then sets the switch false. `status` shows the address, the
-ports, the process, each provider with its tools and rows, the grants, the last call and
+line for the Claude app's memory while the process serves `startup`, the ports, the
+process, each provider with its tools and rows, the grants, the last call and
 every row of the doctor that isn't ok. `check` is the one networked check: a probe of the
 public address through the edge, run only when typed. `log` prints the call log. `code`
 mints a one-time sign-in code through the running process, behind the mint gate: each
@@ -45,7 +46,7 @@ from typing import Any, TextIO
 from moxi import exit as codes
 from moxi.config import ConfigError
 
-from . import calllog, checks, doctor, probe
+from . import calllog, checks, doctor, probe, startup
 from . import origin as origins
 
 MODULE = "connector"
@@ -163,8 +164,11 @@ def _status(args, out: TextIO) -> int:
         print(f"URL: {snap.origin.resource}   (paste into {ADD_IN_CLAUDE})", file=out)
     else:
         print(f"URL: none yet; moxi tunnel add {TARGET} gives one", file=out)
-    print(f"loopback port: {snap.port}", file=out)
     answer = snap.answer
+    if answer is not None and _serves_startup(answer):
+        print("For the Claude app's memory, word for word:", file=out)
+        print(f"  {startup.MEMORY_LINE}", file=out)
+    print(f"loopback port: {snap.port}", file=out)
     if answer is None:
         if snap.switch:
             print(f"process: doesn't answer ({snap.error})", file=out)
@@ -201,6 +205,12 @@ def _status(args, out: TextIO) -> int:
             if row.fix:
                 print(f"  fix: {row.fix}", file=out)
     return codes.OK
+
+
+def _serves_startup(answer: dict[str, Any]) -> bool:
+    """Whether the process's status answer lists the connector's own `startup`."""
+    return any(isinstance(t, dict) and t.get("name") == startup.TOOL_NAME
+               and t.get("provider") == startup.OWNER for t in answer.get("tools") or ())
 
 
 def _status_json(snap: doctor.Snapshot, rows) -> dict[str, Any]:

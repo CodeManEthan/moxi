@@ -127,8 +127,9 @@ def spoil(rounds, slug="a-round"):
 
 # -- each call is its command's data -----------------------------------------------------
 
-def test_the_api_has_its_five_calls_and_no_other():
-    assert api.__all__ == ["rounds", "round_data", "waiting", "questions", "builds"]
+def test_the_api_has_its_six_calls_and_no_other():
+    assert api.__all__ == ["rounds", "round_data", "waiting", "questions", "builds",
+                           "operator_items"]
     assert modules.load("rounds", interface=1).api is api
 
 
@@ -390,7 +391,7 @@ def test_the_package_requires_none_of_repo_turns_or_comms_and_each_only_as_its_e
 def test_the_package_registers_its_module_its_listener_its_refusal_and_no_git_hook():
     declared = tomllib.loads((PACKAGE / "pyproject.toml").read_text(encoding="utf-8"))
     expected = {"moxi.modules", "moxi.turns.listeners", "moxi.turns.guards",
-                "moxi.projects"}
+                "moxi.projects", "moxi.connector.providers"}
     assert set(declared["project"]["entry-points"]) == expected
 
     groups = {point.group for point in metadata.distribution("moxi-rounds").entry_points}
