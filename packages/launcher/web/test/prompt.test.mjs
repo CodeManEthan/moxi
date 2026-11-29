@@ -994,12 +994,34 @@ test("relabelOf triggers only when a project preset preview shifts the sequence-
   const choice = { kind: "project", name: "kestrel" };
   const shifted = parsePreview({ ...PREVIEW, identity: "kestrel-worker-1", identity_filled: true });
   assert.deepEqual(relabelOf("kestrel-helper", shifted, choice),
-                   { preset: "kestrel", was: "kestrel-helper", now: "kestrel-worker-1" });
+                   { preset: "kestrel", was: "kestrel-helper", now: "kestrel-worker-1", taken: true });
   assert.equal(relabelOf("kestrel-worker-1", shifted, choice), null);
   assert.equal(relabelOf(null, shifted, choice), null);
   const explicit = parsePreview({ ...PREVIEW, identity: "kestrel-worker-1", identity_filled: false });
   assert.equal(relabelOf("kestrel-helper", explicit, choice), null);
   assert.equal(relabelOf("kestrel-helper", shifted, { kind: "seat", name: "planner" }), null);
+});
+
+test("a relabel says the name changed when the preview's name comes before the promised one", () => {
+  const choice = { kind: "project", name: "kestrel" };
+  const names = parseAgentNames({
+    state: "up", comms: true, checked: true, seats: [],
+    projects: [{ preset: "kestrel", next: "kestrel-helper", then: "kestrel-worker-1", names: [
+      { name: "kestrel-lead", state: "running", source: "lead" },
+      { name: "kestrel-helper", state: "next", source: "pattern" },
+      { name: "kestrel-worker-1", state: "then", source: "pattern" },
+    ] }],
+  });
+  const earlier = parsePreview({ ...PREVIEW, identity: "kestrel-lead", identity_filled: true });
+  const changed = relabelOf("kestrel-helper", earlier, choice, names);
+  assert.equal(changed.taken, false);
+  const later = parsePreview({ ...PREVIEW, identity: "kestrel-worker-1", identity_filled: true });
+  assert.equal(relabelOf("kestrel-helper", later, choice, names).taken, true);
+  const beyond = parsePreview({ ...PREVIEW, identity: "kestrel-worker-3", identity_filled: true });
+  assert.equal(relabelOf("kestrel-helper", beyond, choice, names).taken, true);
+  const slot = { target: "slot", slot: 2, named: true };
+  assert.equal(buttonWords(slot, "kestrel-lead", "kestrel-helper", false),
+               "Name changed from kestrel-helper · Launch kestrel-lead");
 });
 
 test("launchBodyForPreview sends a sequence-filled identity in values and filled", () => {

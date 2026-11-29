@@ -1907,11 +1907,18 @@ def _settle_identity_and_mode(
     if (identity is None and preset is not None and agent_names.has_sequence(preset)
             and sources.get("identity") != LEFT_OUT and available("comms")):
         scope = str(values.get("scope") or "") or None
-        # A preset that names no project takes its own name's sequence, even where the
-        # launch's place lies in a project.
-        named = project if preset.values.get("project") else None
-        candidate, _ = agent_names.next_name(preset, project=named, env=env,
-                                             available=available, scope=scope)
+        # The names follow the preset, not the launch's place: the project its `project`
+        # row names (read again when the place is elsewhere), else its own name, so a
+        # folder picked for one launch names it as the preset's own place would.
+        key = str(preset.values.get("project") or "")
+        own = (project if project is not None
+               and str(getattr(project, "key", "")).casefold() == key.casefold() else None)
+        if key and own is None:
+            candidate, _ = agent_names.next_name(preset, env=env, available=available,
+                                                 scope=scope)
+        else:
+            candidate, _ = agent_names.next_name(preset, project=own, env=env,
+                                                 available=available, scope=scope)
         if candidate is not None:
             try:
                 mode, turns, more = mode_of(harness, target, identity=candidate,

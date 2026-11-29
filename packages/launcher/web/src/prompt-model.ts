@@ -565,30 +565,42 @@ export function nextAgentName(names: AgentNames | null, choice: Choice, identity
 }
 
 /** When a preview resolves a different sequence-filled comms name than the button promised,
- * the button relabels itself for a second press instead of launching. */
+ * the button relabels itself for a second press instead of launching. `taken` says the
+ * promised name was taken: false when the preview's name comes before it in the names
+ * `/api/agent-names` listed (one freed since, or a launch whose scope was typed), so the
+ * button says the name changed instead. */
 export interface TakenRelabel {
   preset: string;
   was: string;
   now: string;
+  taken: boolean;
 }
 
 /** Returns a relabel when a project preset press promised `expected` and the preview
- * resolved another sequence-filled identity; null when the launch should proceed as usual. */
-export function relabelOf(expected: string | null, preview: Preview, choice: Choice): TakenRelabel | null {
+ * resolved another sequence-filled identity; null when the launch should proceed as usual.
+ * `names` is the `/api/agent-names` read the promise came from. */
+export function relabelOf(expected: string | null, preview: Preview, choice: Choice,
+                          names: AgentNames | null = null): TakenRelabel | null {
   if (choice.kind !== "project" || expected === null || !preview.identity_filled
       || preview.identity === null || preview.identity === expected) {
     return null;
   }
-  return { preset: choice.name, was: expected, now: preview.identity };
+  const listed = (names?.projects.find((item) => item.preset === choice.name)?.names ?? []).map((row) => row.name);
+  const now = listed.indexOf(preview.identity);
+  const taken = now === -1 || now > listed.indexOf(expected);
+  return { preset: choice.name, was: expected, now: preview.identity, taken };
 }
 
 /** The button's words: with a project preset's next comms name, `Launch <name>` (or
- * `<taken> was taken · Launch <name>` after a taken-name relabel), and `Copy command for
- * <name>` in a terminal; otherwise the act and where it runs. */
-export function buttonWords(run: Run, agentName: string | null = null, taken: string | null = null): string {
+ * `<was> was taken · Launch <name>` after a taken-name relabel, `Name changed from <was> ·
+ * Launch <name>` after another), and `Copy command for <name>` in a terminal; otherwise
+ * the act and where it runs. */
+export function buttonWords(run: Run, agentName: string | null = null, was: string | null = null,
+                            taken = true): string {
   if (agentName !== null) {
     const base = run.target === "terminal" ? `Copy command for ${agentName}` : `Launch ${agentName}`;
-    return taken !== null ? `${taken} was taken · ${base}` : base;
+    if (was === null) return base;
+    return taken ? `${was} was taken · ${base}` : `Name changed from ${was} · ${base}`;
   }
   return run.target === "terminal" ? "Copy command" : `Launch ${runWords(run)}`;
 }

@@ -2387,7 +2387,7 @@ export class LauncherPrompt extends LitElement {
       this.flight = answer.flight;
       return;
     }
-    const shifted = relabelOf(expected, answer.preview, this.#formChoice);
+    const shifted = relabelOf(expected, answer.preview, this.#formChoice, this.agentNames);
     if (shifted !== null) {
       this.relabel = shifted;
       this.flight = IDLE;
@@ -2494,7 +2494,7 @@ export class LauncherPrompt extends LitElement {
     const agentName = this.#buttonAgentName;
     return html`<span class="split"><button type="button" class="go" data-target=${run?.target ?? nothing}
         ?disabled=${busy || !this.#able} @click=${() => void this.#press()}>${
-        busy ? STARTING : run === null ? "Launch" : buttonWords(run, agentName, relabel?.was ?? null)}</button><span
+        busy ? STARTING : run === null ? "Launch" : buttonWords(run, agentName, relabel?.was ?? null, relabel?.taken ?? true)}</button><span
       class=${open ? "anchor open" : "anchor"}><button type="button" class="more" aria-label="Where it runs"
         aria-haspopup="true" aria-expanded=${open ? "true" : "false"} ?disabled=${busy || this.targets === null}
         @click=${this.#toggleRun}><span aria-hidden="true">▾</span></button>${

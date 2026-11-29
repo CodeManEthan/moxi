@@ -338,9 +338,10 @@ the project's sequence: first the project's own key when its kind is `agent`, el
 `lead`, else `<project key>-lead`; next its associated agents in projects' order, or
 `<stem>-helper` when it lists none; then `<stem>-worker-1`, `<stem>-worker-2` and on,
 where `<stem>` cuts a trailing `-lead`. A project preset with no project (a folder, a
-scratch preset, or projects absent) uses its own name as the stem. A project preset that
-sets `identity` launches under that one name with no sequence, and `moxi launcher presets
-check` warns that it turns the sequence off. Without comms there is no sequence: the
+scratch preset, or projects absent) uses its own name as the stem. The names follow the
+preset, not the place one launch of it runs in: a folder picked for a launch leaves them
+as they are. A project preset that sets `identity` launches under that one name with no
+sequence, and `moxi launcher presets check` warns that it turns the sequence off. Without comms there is no sequence: the
 session-name template names the session as usual.
 
 A name is free when comms' identity check lets a launch bind it in the launch's scope:

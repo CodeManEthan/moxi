@@ -116,6 +116,26 @@ def test_resolve_gives_a_preset_naming_no_project_its_own_names_in_a_projects_fo
     assert resolved.sources["identity"] == presets.FILLED
 
 
+def test_resolve_takes_the_presets_own_names_in_a_folder_picked_elsewhere(
+        with_comms, work, monkeypatch, tmp_path):
+    kestrel = presets.projects_api().get("kestrel")
+    elsewhere = tmp_path / "atlas"
+    elsewhere.mkdir()
+    atlas = SimpleNamespace(key="atlas", kind="project", lead="atlas-lead", associated=(),
+                            agents=("atlas-lead",), root=str(elsewhere))
+    by_key = {"kestrel": kestrel, "atlas": atlas}
+    monkeypatch.setattr(presets, "projects_api", lambda what="this", avail=None: SimpleNamespace(
+        list_projects=lambda: list(by_key.values()), get=by_key.__getitem__,
+        for_path=lambda path: atlas if str(path).startswith(str(elsewhere)) else None))
+    write_presets('[project.kestrel]\nproject = "kestrel"\nharness = "claude"\n'
+                  '[project.folderish]\nharness = "claude"\n')
+    for preset, name in (("kestrel", "kestrel-lead"), ("folderish", "folderish-lead")):
+        resolved = presets.resolve(presets.Request(
+            project_preset=preset, typed={"cwd": str(elsewhere), "project": ""}))
+        assert resolved.project_key == "atlas"
+        assert resolved.identity == name
+
+
 def test_resolve_without_comms_fills_no_name(monkeypatch, work):
     monkeypatch.setattr(slots, "links", lambda name: False)
     write_presets(f'[project.kestrel]\ncwd = "{work}"\nharness = "claude"\n')
