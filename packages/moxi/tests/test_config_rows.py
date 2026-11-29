@@ -208,6 +208,20 @@ def test_a_table_and_a_list_in_a_row_are_written_inline_in_its_table(demo):
     assert read("model") == [row]
 
 
+def test_a_list_of_tables_in_a_new_row_is_written_one_table_a_line(demo):
+    row = {"id": "x", "tiers": [{"p": 1}, {"p": 2, "q": {"r": [3, 4]}}]}
+    config.set_value("demo", "model", [row], by="cli")
+    assert demo.read_text() == textwrap.dedent("""\
+        [[model]]
+        id = "x"
+        tiers = [
+            {p = 1},
+            {p = 2, q = {r = [3, 4]}},
+        ]
+    """)
+    assert read("model") == [row]
+
+
 # -- a key the file holds as tables ----------------------------------------------------------
 
 def test_the_same_rows_change_nothing_in_the_text(demo):

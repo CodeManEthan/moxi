@@ -1691,8 +1691,14 @@ def _row(value):
 
     table = tomlkit.table()
     for k, v in value.items():
-        table[k] = _item(v, inline=True)
+        table[k] = _in_row(v)
     return table
+
+
+def _in_row(value):
+    """The item for `value` as one key of a row's `[[key]]` table: a table inline, so the
+    row stays one block, and a list as an array, one table a line when it holds any."""
+    return _item(value, inline=isinstance(value, dict))
 
 
 def _body_of(node):
@@ -1856,13 +1862,13 @@ def _set_keys(table, held, value) -> None:
                 _set_keys(table[k], held[k], v)
                 continue
             if not isinstance(table[k], (Table, AoT)):
-                table[k] = _item(v, inline=True)
+                table[k] = _in_row(v)
                 continue
             del table[k]
         body = table.value.body
         at = max((i + 1 for i, (key, item) in enumerate(body)
                   if key is not None and not isinstance(item, (Table, AoT))), default=0)
-        new = _item(v, inline=True)
+        new = _in_row(v)
         if at < len(body):
             table.value._insert_at(at, k, new)
         else:
