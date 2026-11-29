@@ -151,8 +151,6 @@ MINIMA: Mapping[str, tuple[int, str]] = {
     "limits.projection_minutes": (1, "0 would turn the burn-rate projection off"),
     "limits.codex_pull_after_s": (0, "a reading cannot be stale before it is taken"),
     "limits.max_age_s": (0, "a reading's age is never below 0"),
-    "restart_point.days": (1, "0 would write an empty measure over a good one, and every "
-                           "mark would go unavailable"),
     "marks.max_age_days": (1, "0 would delete live sessions' fired marks, so they would be "
                            "said again"),
     "ceiling.max_age_days": (1, "0 would sweep every agent's ceiling markers, latched "

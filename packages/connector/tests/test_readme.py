@@ -19,3 +19,13 @@ def test_the_readme_and_the_security_doc_name_the_port():
     other_users = other_users[:other_users.index("\n## ", 1)]
     assert f"forwarding to {port}" in other_users
     assert "loginctl enable-linger" in other_users
+
+
+def test_the_readme_gives_the_memory_line_word_for_word():
+    from moxi_connector.startup import MEMORY_LINE
+
+    readme = (ROOT / "README.md").read_text()
+    section = readme[readme.index("## Using it from a Claude app"):]
+    quoted = section[section.index("\n> "):section.index("\n\n", section.index("\n> "))]
+    assert " ".join(line.removeprefix("> ") for line in quoted.strip().splitlines()) \
+        == MEMORY_LINE

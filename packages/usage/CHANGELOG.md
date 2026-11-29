@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- New reads of a window for the page: `/api/readings` (the current period's readings, the
+  newest percent, the recent, day and window paces and the percent an hour that would use
+  the rest by the reset), `/api/per-percent` (what a point of the window cost on this
+  machine, typical and over its climbs, and what the points left buy) and `/api/periods`
+  (the window's last periods, each harness's spend over each, whole and up to the point
+  the current one has reached, with each harness's usual). Each refuses a window with no
+  fresh reading, writes nothing and makes no pull.
+- A session's `context` carries `resume`: what a cold resume would pay to write the
+  context to the cache again, at the 1-hour write price when more than half of the main
+  file's cache writes were at the hour, else the 5-minute one, null with its reason when
+  the model has no such price.
+- `/api/sessions` finds sessions by `q` (a typed name, folder or project key, 2 to 200
+  characters) and sorts by `context`, both over every session of the range. `since` and
+  `until` take a time with its offset as well as a date. The sessions module is asked for
+  names in chunks of 200, so an answer of more than 200 rows is named too.
+- Interface 5 is interface 4 plus `readings`, `per_percent`, `periods` and
+  `session_resume`, each answering as its route does. usage offers interfaces 1 to 5.
 - `room()` says whether a harness has room under a limit rule, and `moxi usage room`
   prints that answer. It exits 0 when there is room, 1 when there is not, and 2 when the
   rule's shape is refused. A rule is marks (a window with a percent or a pace), wrap
@@ -10,8 +27,9 @@
   room. A harness with no reader, or a main window its reader does not give, is no room.
   A percent mark is over at its percent, a pace mark only above its line, and a window
   that has reset is under either, however old the reading. A stale reading under its
-  mark is left to `when_unknown`. Wrap marks use the same test. This is interface 4,
-  with `rule`, `check_rule` and `windows`.
+  mark is left to `when_unknown`. Wrap marks use the same test. Interface 6 is interface
+  5 plus `room`, `rule`, `check_rule`, `windows` and their types. usage offers
+  interfaces 1 to 6.
 - A limits reading's age counts from the last report of its figures. The readings store
   keeps that time in `seen_at`. A Claude result that repeats the session's newest figures
   moves `seen_at` forward and stores no new row. `limits()`, the room answer, the usage
@@ -38,6 +56,43 @@
   percent wins only among readings observed within 15 minutes of the newest
   (`limits.TIE_WINDOW_S`), so a weekly counter cleared mid-window no longer leaves the
   row stuck on its old number.
+- The restart point is worked out live, in each session, from its own calls: the main
+  session and each of its agents take S, P, g, w and r from their own requests as they
+  come, g blending a shipped starting growth of 1,500 tokens (counted as 10 calls) with
+  the reader's own. So a fresh install warns from its first session, and every reader is
+  warned at its own point. The starting growth, its weight and the prefix share are
+  constants in `thresholds.py`, not settings. A mark is unavailable, with the reason, when
+  the model table can't price the model or no call states its cache read.
+- The warn-at listener reads each reader's new requests from a cursor and folds each one
+  once, catches up on a long file over several calls without firing, and re-arms a fired
+  mark below the threshold it fired at. Its floor is now halfway from S to the lowest
+  armed mark, and 0 while catching up, before a cycle's fourth call and from a compaction
+  or a clear until the next read after it; turns 0.2.10 begins a read of its own for such
+  a `ready` and hands the after-tool event its `deadline`, so the `turns` extra now asks
+  for moxi-turns 0.2.10 or later.
+- `moxi usage restart-point SESSION [--agent ID] [--harness H] [--json]` prints a
+  session's own restart point: its numbers, the restart interval and each mark. Without
+  SESSION it prints how a restart point is worked out. `marks SESSION` shows the same
+  live thresholds the listener fires on. Interface 4 is interface 3 plus
+  `session_restart_point` and its `SessionPoint`.
+- The measure of past sessions is retired: `restart-point --measure` and `--days`, the
+  `moxi-usage-measure` timer, the doctor's `restart_point` row, the population rows and
+  the borrow table are gone. The settings `restart_point.days`,
+  `restart_point.interactive_only`, `restart_point.interactive_originators` and
+  `restart_point.measure_weekly` are retired: a config that still sets one keeps working,
+  `moxi config check` lists it, and `moxi config set` refuses it.
+  `STATE/usage/restart-point.json` is no longer written or read; you may delete it, and
+  `moxi uninstall --purge` still removes it. Interface 1's `threshold(...)` answers
+  unavailable with "the measure of past sessions is retired; ask session_restart_point",
+  interface 2's `restart_point()` has no document and no rows, and `Threshold` no longer
+  carries `fallback` or `borrowed_from`.
+- `GET /api/restart-point` takes `harness`, `session` and an optional `agent` in place of
+  `model`, and answers `{harness, session, model, marks, reason}`: the session's restart
+  point worked out from its own requests in the index (every request of its file, a
+  fork's carried-over ones included), `marks` a `{mark, tokens, reason}` each for 1x, 1.5x
+  and 2x. The opened session's line shows all three, `115k · 1.5x 220k · 2x 292k for this
+  session`, and `past 1x`, `past 1.5x` or `past 2x` for the highest one the session has
+  reached.
 - `refresh_usage`, a tool for the Claude apps through the connector, behind a new
   `connector` extra and the `usage` entry of `moxi.connector.providers`. It answers each
   plan window's percent used, reset and fill time, and today's estimated cost, with how
@@ -79,8 +134,8 @@
   under a hand-off root, held to the hand-off file rule.
 - The worker ceiling's allowlist reads shell text through turns' shell reader
   (`read_shell`) in place of a lexer of its own. It refuses and allows the same commands
-  with the same reasons; `lex` keeps its signature, `AND` and `Refused`. The `turns`
-  extra asks for moxi-turns 0.2.8 or later.
+  with the same reasons; `lex` keeps its signature, `AND` and `Refused`. `read_shell`
+  came in moxi-turns 0.2.8.
 - Where the launcher module is installed, the page reads its `/api/running` (and follows
   its `running` topic) and matches each session to a running launch by harness and
   session id. A matched session with no typed name is named by the launch, its where

@@ -15,12 +15,6 @@ at what usage's answers rest on:
   `warn` when the last pass could not read it, so a rollout imported from elsewhere may
   be counted twice, or when rollouts carrying only the desktop app's `originator` mark
   were counted, naming how many.
-* `restart_point`: `warn` naming each model and population the measure would give a row
-  now (by its own sample rules, with at least 20 files) that the measure in effect has
-  no row for, so it has no warn-at mark; when the measure is older than 14 days; or when
-  its file cannot be read. The models and populations seen in the last 30 days that the
-  measure gives no row (too few files, headless sessions, short ones, or no usable input
-  price) are counted, not warned on: measuring again would not give them one.
 * `marks`: deletes the warn-at mark's fired-mark files and the stop's latches older than
   `marks.max_age_days` and the worker ceiling's agent markers older than `ceiling.max_age_days`, and says how
   many it deleted and kept; `warn` when one could not be deleted, or when the worker
@@ -62,13 +56,10 @@ INDEX_STALE_DAYS = 7
 REASONS_SHOWN = 3
 #: The most models `models.unpriced` names.
 MODELS_SHOWN = 12
-#: A restart-point measure older than this many days is stale.
-MEASURE_STALE_DAYS = 14
 
 _PRICES_UPDATE = "moxi usage prices update"
 _INDEX = "moxi usage index"
 _CONFIG = "moxi config usage"
-_MEASURE = "moxi usage restart-point --measure"
 _DAY = 86400.0
 
 
@@ -82,7 +73,6 @@ def rows(*, now: float | None = None,
         yield from model_rows(found, now=when, env=env)
         yield index_row(found, now=when)
         yield imports_row(found)
-        yield restart_point_row(found, now=when, env=env)
     finally:
         found.close()
     yield marks_row(now=when, env=env)
@@ -326,140 +316,6 @@ def imports_row(found: IndexOpen) -> Row:
                "by their turn ids or the imports file")
 
 
-# --- the restart point ------------------------------------------------------------------
-
-_SEEN_SQL = """
-SELECT DISTINCT f.kind, COALESCE(r.model, r.response_model) AS model
-FROM requests r JOIN files f ON f.id = r.file_id
-WHERE r.won = 1 AND r.synthetic = 0 AND r.ts >= ? AND f.excluded IS NULL
-"""
-
-
-def seen_populations(found: IndexOpen, *, now: float) -> list[tuple[str, str]]:
-    """Each `(base model, population)` the index saw in the last `SEEN_DAYS` days."""
-    import sqlite3
-
-    from . import thresholds
-
-    if found.conn is None:
-        return []
-    seen: set[tuple[str, str]] = set()
-    try:
-        for row in found.conn.execute(_SEEN_SQL, (now - SEEN_DAYS * _DAY,)):
-            model = thresholds.base_model(row["model"])
-            if model is not None:
-                seen.add((model, thresholds.population_of(row["kind"])))
-    except sqlite3.Error:
-        return []                        # the index row says the index cannot be read
-    return sorted(seen)
-
-
-def measurable(found: IndexOpen, *, now: float, rules: Any, table: Any
-               ) -> tuple[list[tuple[str, str]], dict[str, str]]:
-    """What a measure run now would give: each `(model, population)` it would give a row
-    of its own (by the measure's own sample rules, `rules`), and the models it would
-    leave out for want of an input price, with why. Empty when the index can't be read
-    (the index row says so)."""
-    import sqlite3
-
-    from . import measure
-
-    if found.conn is None:
-        return [], {}
-    try:
-        doc = measure.measure(found.conn, now=now, rules=rules, table=table)
-    except sqlite3.Error:
-        return [], {}
-    rows = sorted((model, population) for model, populations in doc["models"].items()
-                  for population, row in populations.items() if "fallback" not in row)
-    return rows, dict(doc.get("no_w") or {})
-
-
-def restart_point_row(found: IndexOpen, *, now: float,
-                      env: Mapping[str, str] | None = None) -> Row:
-    """`warn` naming the populations a measure run now would give a row that the measure
-    in effect has none for, and when the measure is older than `MEASURE_STALE_DAYS` days
-    or cannot be read. The other models and populations seen in the last `SEEN_DAYS`
-    days are counted in the detail: measuring again would not give them a row."""
-    from . import measure, models, settings, thresholds
-
-    path = thresholds.params_path(env)
-    try:
-        doc = thresholds.load_params(path)
-    except thresholds.ParamsError as exc:
-        return Row(MODULE, "restart_point", "warn",
-                   f"{exc}; no warn-at mark is available until it is measured again",
-                   _MEASURE)
-    try:
-        rules = measure.Rules.from_settings(settings.current(env))
-        table = models.table(env)
-    except ConfigError as exc:
-        return Row(MODULE, "restart_point", "warn",
-                   f"usage's config cannot be read, so the measure's rules are unknown: "
-                   f"{exc}", _CONFIG)
-    would, no_w = measurable(found, now=now, rules=rules, table=table)
-    seen = seen_populations(found, now=now)
-    measured = doc.get("models") if doc is not None else None
-    measured = measured if isinstance(measured, Mapping) else {}
-
-    def has_row(model: str, population: str) -> bool:
-        return isinstance((measured.get(model) or {}).get(population), Mapping)
-
-    others = [pair for pair in seen if pair not in would and not has_row(*pair)]
-    unrowed = _unrowed(others, no_w)
-    if doc is None:
-        if not would:
-            said = "not measured yet, and nothing in the token index would give a row"
-            return Row(MODULE, "restart_point", "ok", said + unrowed)
-        return Row(MODULE, "restart_point", "warn",
-                   "the restart point has not been measured, so no warn-at mark is "
-                   f"available for {_named(would)}" + unrowed, _MEASURE)
-    problems = []
-    when = measure.measured_epoch(doc)
-    if when is None:
-        problems.append("the measure carries no date")
-        said = "measured at an unknown time"
-    else:
-        days = int(max(now - when, 0) // _DAY)
-        said = f"measured {_utc(when)}, {_days(days)} ago"
-        if days > MEASURE_STALE_DAYS:
-            problems.append(f"{said}, past {MEASURE_STALE_DAYS} days")
-    missing = [pair for pair in would if not has_row(*pair)]
-    if missing:
-        problems.append(f"no measured row, so no warn-at mark, for {_named(missing)}")
-    if problems:
-        return Row(MODULE, "restart_point", "warn", "; ".join(problems) + unrowed,
-                   _MEASURE)
-    rows = sum(1 for populations in measured.values() if isinstance(populations, Mapping)
-               for row in populations.values()
-               if isinstance(row, Mapping) and "fallback" not in row)
-    return Row(MODULE, "restart_point", "ok",
-               f"{said}: {_n(rows, 'population row')} for {_n(len(measured), 'model')}; "
-               "every population the measure would give a row has one" + unrowed)
-
-
-def _unrowed(others: list[tuple[str, str]], no_w: Mapping[str, str]) -> str:
-    """The detail's count of what was seen and gets no row, or ''."""
-    if not others:
-        return ""
-    priceless = sorted({model for model, _ in others if model in no_w})
-    text = (f". {_n(len(others), 'model and population', 'models and populations')} seen "
-            f"in the last {_days(SEEN_DAYS)} get no row by the measure's rules (under 20 "
-            "files of 5 requests or more in its window, or headless main sessions)")
-    if priceless:
-        text += (f"; {_n(len(priceless), 'model')} of them "
-                 f"{'has' if len(priceless) == 1 else 'have'} no usable input price in the "
-                 "model table (unknown, missing or 0), so no write cost: "
-                 f"{', '.join(priceless[:MODELS_SHOWN])}")
-    return text
-
-
-def _named(pairs: list[tuple[str, str]]) -> str:
-    shown = ", ".join(f"{model} ({population})" for model, population in pairs[:MODELS_SHOWN])
-    more = len(pairs) - MODELS_SHOWN
-    return shown + (f" and {more} more" if more > 0 else "")
-
-
 # --- marks ------------------------------------------------------------------------------
 
 def marks_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
@@ -700,6 +556,6 @@ def _utc(epoch: float) -> str:
 
 
 __all__ = ["rows", "model_rows", "snapshot_row", "unpriced_row", "index_row",
-           "imports_row", "restart_point_row", "seen_populations", "measurable", "marks_row", "ceiling_unset",
+           "imports_row", "marks_row", "ceiling_unset",
            "ceiling_on_in_turns", "turns_row", "windows_row", "open_index", "IndexOpen",
            "MODULE"]

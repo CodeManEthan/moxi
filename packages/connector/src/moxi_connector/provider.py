@@ -1,9 +1,14 @@
-"""What a module gives the connector to serve its tools, and what the connector gives each
-call: the connector's interface 1, the one part of it a provider reaches.
+"""What a module gives the connector to serve its tools and its section of `startup`, and
+what the connector gives each call: the connector's interfaces 1 and 2, the one part of it
+a provider reaches.
 
 A provider that has the connector only through an extra reaches this module through
-`moxi.modules.load("connector", interface=1).api`, the way any module reaches an optional
-one, and never imports it at its own import time.
+`moxi.modules.load("connector", interface=N).api`, the way any module reaches an optional
+one, and never imports it at its own import time. Interface 2 is interface 1 plus
+`Section`, `Reading`, `Provider.section` and `SECTION_KINDS`. A provider that gives a
+section loads interface 2; when only interface 1 is offered, it builds its `Provider`
+without `section` and serves its tools as before. A provider built against interface 1
+works unchanged.
 
 A module offers a provider as an entry of the group `moxi.connector.providers`, named by
 the module and pointing at a `Provider` in its package:
@@ -31,7 +36,46 @@ A provider gives:
   by `moxi connector status` and the doctor;
 - `gate`, optional: the sign-in code's mint gate, a `Gate` whose `peer(peer)` runs on the
   control socket's peer before every mint and `shell(env)` in the verb, each answering a
-  refusal text or None.
+  refusal text or None;
+- `section`, optional (interface 2): a `Section`, the provider's part of the connector's
+  own tool `startup`, the short picture of the user's work a new chat reads first.
+
+A section is declared up front. Its `kind` (`[a-z][a-z0-9-]*`, at most 32 characters) and
+`title` (one line of fixed text, at most 60 characters, the module's own words, holding
+no data) are known when the provider loads, so the connector places, names and labels the
+section before any read returns, and whether or not one succeeds. A kind or title out of
+bounds is refused when the provider loads: its status row says so, and it gives no
+section. `read` is a plain function of no arguments that returns a `Reading`, or None
+for nothing to show. The connector runs it in a thread of its own, so it calls nothing of
+the event loop, and runs at most one read of a section at a time: every `startup` call
+that wants the section while a read runs waits on that read.
+
+A `Reading` holds only what the data says: `lines`, `counts` (short names to whole
+numbers), `state` (`ok`, or `off` with `why`, one line of fixed text of at most 120
+characters saying why without any data) and `unscanned`. Every string in it is final
+text, already redacted: the provider puts each line through `moxi_secrets.chat_redact`
+before it returns. A provider whose redaction can't run returns `state="off"`,
+`why="secrets can't be checked"` and no lines. A line that comes back unscanned is
+dropped and counted in `unscanned`. The connector's scrub runs after, as for every
+answer. A line is one line of at most 200 characters, and a reading at most 6 lines: the
+connector cuts a longer line to 200 characters and drops lines past the sixth.
+
+`SECTION_KINDS` is the order `startup` shows kinds in: `last-handoff` first, since it is
+where a new session picks up the conversation the user left, and it is never dropped for
+length; then what waits on the user, the most urgent first. A kind not in it comes after
+them, and two providers of one kind both show, in module-name order.
+A kind more than one module may give keeps one shape, written here, so a module that
+later gives the kind finds the contract in the module it loads anyway:
+
+- `questions`: what waits on the user's answer. Title `Questions and decisions for you`.
+  `counts` `questions`, `decisions` and `unreadable` (how many records of them couldn't
+  be read, so the list may be short), and `waits` and `not_shown` where the section
+  counts them. Lines: the counts (`28 questions and 7 decisions wait on you.`, or `No
+  questions or decisions wait on you in <module>.`); then, where shown, one line of other
+  waiting items; the questions by where they belong, most first (`Questions: acp 18,
+  cloud 4.`); the decisions the same way; a line when records couldn't be read; then
+  the newest items, each `<where> <id>, <age>: <text>`, newest first, filling what is
+  left of the 6 lines.
 
 The connector scrubs every answer after the provider gives it: from the text part and
 from every string of the structured value, at any depth, it removes the C0 control
@@ -78,6 +122,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import re
 import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -97,6 +142,17 @@ LIMIT_CALL_S = 20.0
 BUSY = "Another read is running; try again in a moment."
 #: What a call answers, refused `timeout`, when it runs past its time.
 TIMEOUT = "The read took longer than 20 seconds and nothing came back; try a smaller one."
+
+#: The order `startup` shows section kinds in: the last handoff first, since a new
+#: session picks up from it, then what waits on the user, the most urgent first.
+SECTION_KINDS = ("last-handoff", "questions", "mail", "work", "usage")
+#: A section kind's form and longest length, a title's and an off reading's why's.
+KIND_PATTERN = r"[a-z][a-z0-9-]*"
+KIND_MAX_CHARS = 32
+TITLE_MAX_CHARS = 60
+WHY_MAX_CHARS = 120
+#: A reading's states.
+READING_STATES = ("ok", "off")
 
 #: Field names no log row may hold, at any depth, from the connector or a provider: what
 #: would put a secret or a message body in the call log.
@@ -166,6 +222,48 @@ class StatusRow(NamedTuple):
     text: str
 
 
+@dataclass(frozen=True)
+class Reading:
+    """What a section's read returns: its lines, its counts, its state (`ok`, or `off`
+    with `why`) and how many lines it dropped because redaction couldn't scan them. Every
+    string is final text, already redacted. A value out of these bounds raises
+    `ValueError` (`TypeError` for a wrong type), so a read that builds one counts as
+    failed."""
+
+    lines: Sequence[str] = ()
+    counts: Mapping[str, int] = field(default_factory=dict)
+    state: str = "ok"
+    why: str | None = None
+    unscanned: int = 0
+
+    def __post_init__(self) -> None:
+        if isinstance(self.lines, str) or not all(isinstance(x, str) for x in self.lines):
+            raise TypeError("a reading's lines are a sequence of strings")
+        object.__setattr__(self, "lines", tuple(self.lines))
+        if not all(isinstance(k, str) and type(v) is int for k, v in self.counts.items()):
+            raise TypeError("a reading's counts map short names to whole numbers")
+        object.__setattr__(self, "counts", dict(self.counts))
+        if self.state not in READING_STATES:
+            raise ValueError(f"a reading's state is one of {', '.join(READING_STATES)}")
+        if self.why is not None and (not isinstance(self.why, str) or "\n" in self.why
+                                     or len(self.why) > WHY_MAX_CHARS):
+            raise ValueError(f"a reading's why is one line of at most {WHY_MAX_CHARS} "
+                             "characters")
+        if type(self.unscanned) is not int or self.unscanned < 0:
+            raise ValueError("a reading's unscanned is a whole number, 0 or more")
+
+
+@dataclass(frozen=True)
+class Section:
+    """A provider's part of `startup`, declared when the provider is built: its `kind`,
+    its fixed `title`, and `read`, a plain function of no arguments returning a `Reading`
+    or None. The connector checks the kind and title when the provider loads."""
+
+    kind: str
+    title: str
+    read: Callable[[], Reading | None]
+
+
 async def _nothing(*_args: Any) -> None:
     return None
 
@@ -183,6 +281,28 @@ class Provider:
     stop: Callable[[], Awaitable[None]] = _nothing
     status: Callable[[], Sequence[StatusRow | tuple[str, str, str]]] = _no_rows
     gate: Gate | None = None
+    #: Interface 2: the provider's section of `startup`, or None.
+    section: Section | None = None
+
+
+def section_problem(section: object) -> str | None:
+    """Why the connector refuses a declared section, or None when it takes it: a kind
+    out of `KIND_PATTERN` or longer than `KIND_MAX_CHARS`, a title that isn't one line of
+    at most `TITLE_MAX_CHARS` characters, or a read that can't be called."""
+    if not isinstance(section, Section):
+        return "it is not a moxi_connector.provider.Section"
+    kind = section.kind
+    if (not isinstance(kind, str) or len(kind) > KIND_MAX_CHARS
+            or re.fullmatch(KIND_PATTERN, kind) is None):
+        return (f"its kind isn't a short name ({KIND_PATTERN}, at most {KIND_MAX_CHARS} "
+                "characters)")
+    title = section.title
+    if (not isinstance(title, str) or not title.strip() or len(title) > TITLE_MAX_CHARS
+            or any(not ch.isprintable() for ch in title)):
+        return f"its title isn't one line of at most {TITLE_MAX_CHARS} characters"
+    if not callable(section.read):
+        return "its read can't be called"
+    return None
 
 
 def refused_field(fields: Mapping[str, Any], forbidden: frozenset[str] = FORBIDDEN
@@ -358,6 +478,8 @@ def _settle(answered: asyncio.Future, outcome: tuple[bool, Any]) -> None:
         answered.set_result(outcome)
 
 
-__all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS", "LEVELS",
-           "LIMIT_AT_ONCE", "LIMIT_CALL_S", "LIMIT_WAIT_S", "Limit", "Provider", "Result",
-           "StatusRow", "TIMEOUT", "TOOL_FAILED", "Tool", "refused_field"]
+__all__ = ["BUSY", "Ctx", "FORBIDDEN", "GROUP", "Gate", "HOST_FIELDS", "KIND_MAX_CHARS",
+           "KIND_PATTERN", "LEVELS", "LIMIT_AT_ONCE", "LIMIT_CALL_S", "LIMIT_WAIT_S",
+           "Limit", "Provider", "READING_STATES", "Reading", "Result", "SECTION_KINDS",
+           "Section", "StatusRow", "TIMEOUT", "TITLE_MAX_CHARS", "TOOL_FAILED", "Tool",
+           "WHY_MAX_CHARS", "refused_field", "section_problem"]

@@ -1032,10 +1032,10 @@ session's next start, or name `launcher.declare` on turns' `guards.run`.
 ## The page
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher has a page
-in the shell and five pieces other pages can show: the box on the shell's home that
-starts a session, the Sessions row under it, a launched session's state, red when it
-needs a look, a block on the modules view listing each running launched session with
-its state, and its facts on the Projects page.
+in the shell and six pieces other pages can show: the box on the shell's home that
+starts a session, the Sessions row under it, the Launches row last of Home's rows, a
+launched session's state, red when it needs a look, a block on the modules view listing
+each running launched session with its state, and its facts on the Projects page.
 
 The page has four parts.
 
@@ -1238,6 +1238,29 @@ last request that ended without a nudge. Any
 step it can't read counts against it, so the row says `goes cold` whenever a nudge is
 not certain. These reads write nothing, send nothing to a session and never ask slots.
 
+**The Launches row on Home.** Last of Home's rows, the Launches list stays open under a
+full-width heading of its own: `Launches`, how many launches were made today (`5 today`,
+or `50+ today` when every launch of the newest page is today's), and `All launches` at
+its right while there is more to show. The newest five launches show under it with no
+click. Each
+has the time it was made (its date for an earlier day), its name, its preset, harness,
+model and effort, and its state in a word: `spawning` or `failed` before its session
+started, with `(stale)` beside a launch still starting long after it should have, then
+`running` while its session is live and `ended` once it isn't. A failed launch has its
+reason under it in the error colour. Click a launch to open it: where it ran and its
+comms name, its folder, `launch <request id>`, its reason, and for a live launch its
+session's state, red when it needs a look, as the page's Launches part shows them.
+`All launches` shows every launch read and reads the next older page of the log in
+place, until there is none. Each launch has an address on Home, `#launch-<request id>`
+(`/m/ui/#launch-<request id>`), which opens its row and brings it into view; a launch
+older than the rows read is read by its id and shown under them. When the box stops
+watching a launch, or one is late, the line under the box names `Launches` with a link
+to that launch's row. The row reads `GET /api/launches` and `GET /api/state` and follows
+the stream's topics `launches` and `sessions`, as the page does; each row of
+`/api/launches` carries `name`, what the launch is called wherever it is listed, and
+`model` and `effort` as `/api/running` gives them. The phone's gateway reaches neither
+route, so the phone's Home shows no Launches row.
+
 **On the Projects page.** With projects' page in the shell too, the launcher's
 `project-facts` component gives that page what the launcher knows of each project. A
 project's row counts the launched sessions running there (`2 running`). An opened project
@@ -1275,6 +1298,43 @@ A launch from the page or from the box runs with the shell's environment, so its
 must be on the shell's `PATH`; the preview says which `PATH` it searched when it isn't.
 The page server starts when the page or the shell's home is first opened and stops once
 nothing has used it for a while.
+
+## In the Claude apps
+
+With its `connector` extra, the launcher gives the `work` section of `startup`, the
+connector's own tool that a new chat in the Claude apps calls first. It serves no tools
+of its own.
+
+```sh
+moxi install launcher --with connector
+```
+
+That installs `moxi-launcher[connector]`, which brings the connector, Moxi's public MCP
+host, and the launcher's own `secrets` extra: secrets, whose chat redaction every line of
+the section goes through. The connector's README, under "Using
+it from a Claude app", has the line to put in the app's memory.
+
+The section, titled `Agent sessions running`, reads the launches running now from the
+launch log and the process table, and shows:
+
+```text
+Agent sessions running
+8 sessions run now in 2 projects.
+webshop: planner, builder, reviewer, tester and 2 more.
+docs: tidy-up and proofread.
+```
+
+Each session is named by its comms identity, else by its launch name. Projects with the
+most sessions come first, up to four, each naming up to four sessions; launches with no
+project key are listed under `no project`, and one more line says how many projects
+were left out. With nothing running it says so in one line. A line too long for the chat
+names fewer sessions.
+
+While secrets is missing, or one of its chat sets can't run, the section is off: it
+shows nothing, and the `launcher redaction` row of `moxi connector status` and `moxi
+doctor connector` says why. A launch log that can't be read shows the section as one
+line saying it couldn't be read. A connector without its interface 2 gets no section,
+and the `launcher section` row says so.
 
 ## Commands
 
@@ -1339,6 +1399,8 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | ui | the launcher's page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched, and its links go to the launcher's page |
 | memory | the `subconscious` row: `--subconscious automatic` or `--subconscious on-demand` (needs turns too) stamps the mode under the variable memory names, `MOXI_MEMORY_SUBCONSCIOUS`, and memory's subconscious runs in that session; the `subconscious_route` row, `--subconscious-route subagent` (the default: a fork inside the session) or `slot` (a forked session in a slot you can watch; needs slots and comms, and refused where tmux slots don't run, but only with the subconscious on, so a route set in `[defaults]` or a preset doesn't refuse a launch with it off), stamped beside the mode as `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`; on Codex only `slot` runs a recall, so a Codex launch on `subagent` has the subconscious off at run time (memory's log and doctor say so); a fork drops both rows; a recall's slot fork, which memory launches through `fork` and ends with its recall, is left alone by park, restore and crash discovery (above) | the rows are not offered |
+| connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
+| secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
 | fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |
 
 An agent role a preset names is looked for in the harness's own agent folders, the user's

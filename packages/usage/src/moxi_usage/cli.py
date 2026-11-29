@@ -6,7 +6,7 @@
     moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
         [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
-    moxi usage restart-point [--measure [--days N]] [--json]
+    moxi usage restart-point [SESSION [--agent ID] [--harness H]] [--json]
     moxi usage marks [SESSION] [--harness H] [--json]
     moxi usage daily|monthly|sessions|models|projects [--since DATE] [--until DATE]
         [--harness H] [--project P] [--model M] [--utc] [--no-pass] [--json]
@@ -38,16 +38,19 @@ it asks every harness and refuses a session more than one holds, naming them. It
 whenever it names the context's state, an unknown context included, and 2 with no
 SESSION, or a session or agent it cannot find or a session in more than one harness.
 
-`restart-point` prints the measured restart point per model and population and each
-warn-at mark's threshold in tokens, or why a mark is unavailable; it exits 1 when there
-is no measure to read. `--measure` runs the index's pass and the measure first and writes
-it (`moxi_usage.measure`); `--days N` measures that once over the last N days in place of
-`restart_point.days`, and exits 2 when N is below 1 or given without `--measure`.
+`restart-point SESSION` prints the session's own restart point, or with `--agent` one of
+its agents': its context, call and cycle, the numbers it is worked out from (S, P, g over
+the calls it counts, w, r), the restart interval and each mark, or why there is none. It
+finds the session as `context` does, with the same refusals and exit codes.
+
+`restart-point` alone prints how a session's restart point is worked out and the starting
+growth that stands in for a session's own before it has calls of its own.
 
 `marks SESSION` prints the session's warn-at marks: its context, the notice's and the
-crossing's mark with its threshold and state (armed, or fired and when), and its agents'
-fired notices; it exits 1 when the session's context cannot be read. `marks` alone prints
-each session's fired marks kept on disk, and each agent the worker ceiling has stopped.
+crossing's mark with its live threshold (the one `restart-point SESSION` gives) and
+state (armed, or fired and when), and its agents' fired notices; it exits 1 when the
+session's context cannot be read. `marks` alone prints each session's fired marks kept
+on disk, and each agent the worker ceiling has stopped.
 
 The report verbs run the index's pass first, unless `--no-pass`, and print tokens and cost
 from the index (`moxi_usage.reports`). Days are local time, or UTC with `--utc`; `--since`
@@ -585,100 +588,47 @@ def _marks_verb(args: argparse.Namespace) -> int:
 
 def _restart_parser(verbs: Any) -> None:
     restart = verbs.add_parser(
-        "restart-point", help="print the measured restart point and the warn-at marks",
-        description="Print the restart point measured per model and population, and "
-                    "each warn-at mark's threshold in tokens. --measure measures it "
-                    "again from the token index first.")
-    restart.add_argument("--measure", action="store_true",
-                         help="run the index's pass and the measure, and write it")
-    restart.add_argument("--days", type=int, metavar="N",
-                         help="with --measure, measure over the last N days, this once "
-                              "(default restart_point.days)")
+        "restart-point", help="print a session's restart point and its warn-at marks",
+        description="Print a session's own restart point, worked out from its own calls, "
+                    "and each warn-at mark's threshold in tokens. With no SESSION, print "
+                    "how it is worked out.")
+    restart.add_argument("session", nargs="?", metavar="SESSION",
+                         help="the session id (a Codex thread id, an OpenCode session id)")
+    restart.add_argument("--harness", choices=("claude", "codex", "opencode"),
+                         help="the harness that holds the session; else each is asked")
+    restart.add_argument("--agent", metavar="ID", help="one of the session's agents")
     restart.add_argument("--json", action="store_true", help="print one JSON object")
 
 
 def _restart_point(args: argparse.Namespace, prog: str) -> int:
-    import moxi.store
+    from .marks import session_restart_point
+    from .thresholds import STARTING_GROWTH_TOKENS, STARTING_WEIGHT_CALLS
 
-    from . import measure
-
-    if args.days is not None and not args.measure:
-        print(f"{prog} restart-point: --days sets the window of a measure; give --measure "
-              "too", file=sys.stderr)
+    if not args.session:
+        if args.agent is not None or args.harness is not None:
+            print(f"{prog} restart-point: --agent and --harness name a session's reader; "
+                  "give a SESSION id", file=sys.stderr)
+            return codes.USAGE
+        if args.json:
+            print(json.dumps({"starting_growth": STARTING_GROWTH_TOKENS,
+                              "starting_weight": STARTING_WEIGHT_CALLS}, indent=2))
+            return codes.OK
+        print("each session works its restart point out from its own calls: S, P, its "
+              "growth per call and its model's prices; give a SESSION to see one")
+        print(f"before a session has calls of its own, its growth starts at "
+              f"{STARTING_GROWTH_TOKENS:,} tokens a call, counted as "
+              f"{STARTING_WEIGHT_CALLS} calls of its own")
+        return codes.OK
+    found = session_restart_point(args.session, agent_id=args.agent, harness=args.harness)
+    if not found.found:
+        print(f"{prog} restart-point: {found.reason}", file=sys.stderr)
         return codes.USAGE
-    if args.days is not None and args.days < 1:
-        print(f"{prog} restart-point: --days must be 1 or more", file=sys.stderr)
-        return codes.USAGE
-    done = None
-    if args.measure:
-        try:
-            done = measure.run(days=args.days)
-        except moxi.store.StoreTooNew as exc:
-            print(f"{prog} restart-point: {exc}", file=sys.stderr)
-            return codes.REFUSED
-        except measure.MeasureError as exc:
-            print(f"{prog} restart-point: {exc}", file=sys.stderr)
-            return codes.ERROR
-    found = measure.restart_point()
     if args.json:
-        doc = found.as_dict()
-        if done is not None:
-            doc["note"] = done.note
-        print(json.dumps(doc, indent=2))
+        print(json.dumps(found.as_dict(), indent=2))
     else:
-        if done is not None:
-            print(done.line())
-            if done.note:
-                print(f"note: {done.note}")
-        for line in restart_lines(found):
+        for line in found.lines():
             print(line)
-    return codes.OK if found.doc is not None else codes.ERROR
-
-
-def restart_lines(found: Any) -> list[str]:
-    """The text of `moxi usage restart-point`: when and over what it was measured, then
-    one line per model and population with S, P, g and each mark, a borrowed row naming
-    its lender."""
-    from .thresholds import MARKS
-
-    if found.doc is None:
-        return [f"restart point: {found.problem}"]
-    doc = found.doc
-    sample = doc.get("sample") or {}
-    lines = [f"measured {doc.get('measured_at')} over the last {doc.get('days')} days: "
-             f"{sample.get('files', 0)} files, {sample.get('requests', 0)} requests"
-             + ("" if doc.get("interactive_only", True) else "; every main session")]
-    if not found.rows:
-        lines.append("  no population has a row (each needs 20 files of 5 requests or "
-                     "more)")
-    for model, population, row, marks in found.rows:
-        cells = []
-        for mark in MARKS:
-            each = marks[mark]
-            cells.append(f"{mark} {each.tokens:,}" if each.available else f"{mark} -")
-        said = "" if "fallback" not in row else ", its main row"
-        if row.get("borrowed_from"):
-            said = (f", borrowed from {row['borrowed_from']}"
-                    + ("'s main row" if "fallback" in row else ""))
-        w = row.get("w")
-        line = (f"  {model:<24} {population:<8} n {row.get('n')}{said}: S {row.get('S'):,.0f}"
-                f", P {row.get('P'):,.0f}, g {row.get('g'):,.0f}, "
-                f"w {'unknown' if w is None else w}   " + "   ".join(cells))
-        lines.append(line)
-        reasons = dict.fromkeys(each.reason for each in marks.values() if not each.available)
-        for reason in reasons:
-            lines.append(f"  {'':<24} {'':<8} unavailable: {reason}")
-    borrowed = {(model, population): row["borrowed_from"]
-                for model, population, row, _ in found.rows if row.get("borrowed_from")}
-    for model, populations in sorted((doc.get("thin") or {}).items()):
-        for population, count in sorted(populations.items()):
-            lender = borrowed.get((model, population))
-            lines.append(f"  {model:<24} {population:<8} {count} files, under the 20 a "
-                         "row needs"
-                         + (f"; borrows {lender}'s row" if lender else ""))
-    for model, why in sorted((doc.get("no_w") or {}).items()):
-        lines.append(f"  {model:<24} {'':<8} no row: {why}")
-    return lines
+    return codes.OK
 
 
 # --- reports --------------------------------------------------------------------------

@@ -3,10 +3,13 @@
 #: Interface 2 is interface 1 plus `report`'s `work_dir` filter, the `projects` report by
 #: folder, `saving` on a `terms` total and `opened` on a limits row. Interface 3 is 2 plus
 #: the stop: its stamps' names, `cost_multiple` and `threshold` at a multiple `<k>x`.
-#: Interface 4 is 3 plus the room answer: `room`, `check_rule`, `rule`, `windows`, and
-#: the types `Room`, `WindowRoom`, `Rule`, `LimitMark` and `RuleError`. A caller that
-#: needs any of those asks for that interface; one written against 1 still loads.
-INTERFACES = frozenset({1, 2, 3, 4})
+#: Interface 4 is 3 plus `session_restart_point`, a session's own restart point.
+#: Interface 5 is 4 plus the page's reads of a window and a session: `readings`,
+#: `per_percent`, `periods` and `session_resume`. Interface 6 is 5 plus the room answer:
+#: `room`, `check_rule`, `rule`, `windows`, and the types `Room`, `WindowRoom`, `Rule`,
+#: `LimitMark` and `RuleError`. A caller that needs a name asks for the interface that
+#: adds it or a later one; one written against 1 still loads.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
 SUMMARY = ("How much of each plan window is used, whether a harness has room under a "
@@ -86,11 +89,11 @@ ANNOUNCES = 1
 CONFIG_CHECK = "moxi_usage.settings:check"
 #: What usage keeps, for `moxi paths usage`, the doctor's checks and `moxi uninstall
 #: --purge`. Each is made by its first write. The index and the model snapshot can be
-#: made again (a rebuild, `moxi usage prices update`); the restart-point measure by
-#: `moxi usage restart-point --measure`. Limits readings, fired marks, the ceiling's
-#: markers and the stop's latches are history no harness file holds whole, so nothing
-#: rebuilds them. The index's
-#: lock is declared beside it so `--purge` takes it with the index.
+#: made again (a rebuild, `moxi usage prices update`). Limits readings, fired marks, the
+#: ceiling's markers and the stop's latches are history no harness file holds whole, so
+#: nothing rebuilds them. The index's lock is declared beside it so `--purge` takes it
+#: with the index. `restart_point` is the file the measure of past sessions wrote; nothing
+#: writes it now, and it stays declared so `--purge` removes one an earlier usage left.
 STORES = {
     "index": {"root": "state", "path": "index.db", "kind": "sqlite", "private": True,
               "retention": "keep", "rebuildable": True, "lazy": True},
@@ -111,15 +114,9 @@ STORES = {
                  "private": True, "retention": "keep", "rebuildable": True, "lazy": True},
 }
 #: usage's own checks: the model table's age and gaps, the token index, Codex's imports,
-#: the restart-point measure, the sweep of fired marks, ceiling markers and stop latches,
-#: and what usage registers with turns.
+#: the sweep of fired marks, ceiling markers and stop latches, and what usage registers
+#: with turns.
 DOCTOR = "moxi_usage.doctor:rows"
-#: The weekly restart-point measure, off until `restart_point.measure_weekly` is turned
-#: on. A timer runs every few minutes or hours, or at set times on set days; this one
-#: runs once a week.
-TIMERS = {"measure": {"command": "moxi-usage-measure", "at": ["04:30"], "days": ["mon"],
-                      "switch": "restart_point.measure_weekly",
-                      "doc": "measure the restart point from the last 21 days"}}
 #: No daemon, so no idle CPU, memory or fd budget; a hook may cost the agent at most twice
 #: the floor, `python -I -c pass`.
 BUDGETS = {"hook_ms": 2.0}
