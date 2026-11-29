@@ -24,8 +24,8 @@
   times are tested in (the root's clock opposite the browser locale's, its zone nine
   hours from the browser's), with `context()` and `check()`; and `Days` takes a `zone`,
   and with none cuts today in the zone the test's core `time.zone` sets, else in the
-  machine's, as before. ui needs the core's `moxi.times`, with `words`, from its release
-  after 0.1.12.
+  machine's, as before. ui needs the core's `moxi.times`, with `words`, which 0.1.12
+  carries.
 - The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on
   to the shell, its page servers and the `moxi` commands they run, so inside a test run
   the core's agent test answers there as it does in the test: a save that turns a timer
