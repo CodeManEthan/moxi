@@ -712,7 +712,8 @@ def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
     it warns at a mark. A stop (`stop_holds`) stamps its mark and the launch's handoff
     folder under usage's variables. The subconscious row stamps its mode under memory's
     variable, and with it the route row its route (`subagent` when the row is unset). A
-    subconscious at `off` stamps neither."""
+    subconscious at `off` stamps neither. The lead_fleet row, on, stamps 1 under fleet's
+    variable, which makes the session the fleet lead."""
     env: dict[str, str] = {}
     if values.get("keep_warm") == "on":
         env[KEEP_WARM_ENV] = "on"
@@ -733,6 +734,8 @@ def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
         _stamp(env, "memory", 1, "SUBCONSCIOUS_ENV", str(values["subconscious"]))
         _stamp(env, "memory", 1, "SUBCONSCIOUS_ROUTE_ENV",
                str(values.get("subconscious_route") or "subagent"))
+    if values.get("lead_fleet") is True:
+        _stamp(env, "fleet", 1, "LEAD_ENV", "1")
     return env
 
 

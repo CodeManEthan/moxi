@@ -284,6 +284,53 @@ the table's last own key, above any `[defaults.<x>]` sub-table. A change reaches
 made after it; a relaunch or resume keeps what its session launched with. `moxi launcher presets check` warns, at `defaults`, of
 what a launch with no preset and nothing typed meets from `[defaults]`.
 
+**Writing a seat or project preset.** `moxi launcher presets set seat|project NAME
+ROW=VALUE ... [--unset ROW ...]` writes the rows it is given to one preset, making it
+at the file's end when the file lacks it, and removes the rows `--unset` names, as `moxi
+config set` and `unset` do for `[defaults]`; `moxi launcher presets remove seat|project
+NAME` takes one out whole. Each value is read as its row's type (`true`, `5`, a list as
+one TOML list: `add_dir='["/a", "/b"]'`); an empty value is refused, since a row you
+want gone is unset. With `--json` each prints its outcome (`made`, `changed`,
+`unchanged` or `removed`), and `set` the rows set and unset, the values the preset now
+holds and its warnings.
+
+```console
+$ moxi launcher presets set seat planner model=opus effort=high --unset brief_file
+seat.planner: changed: set model, effort; unset brief_file
+$ moxi launcher presets remove project docs
+project.docs: removed
+```
+
+A preset holds only the rows set in it. A save writes the rows named and nothing from
+`[defaults]` or the shipped values, which stay in the layers under the preset; a value
+the same as those layers is written all the same, so it holds if `[defaults]` changes
+later. Every other key of the preset is kept as the file has it, an inline `brief` or
+`instructions` byte for byte. The new table is checked as `presets check` checks a preset
+before anything is written: an error refuses the save, naming its row, and the file is
+left as it was; warnings are printed with the saved preset. The write is one locked edit
+of `presets.toml` (its lock is `presets.toml.lock`) that keeps every other byte: a
+changed key keeps its place and trailing comment, a new key goes after the table's last
+key, an unset key goes with its line, and a removed table's comments under its last key
+stay above the next table's header. A preset written as dotted keys (`seat.NAME.model =
+...` at the top, or `NAME.model = ...` under `[seat]`) is edited as those keys, a new
+one written beside its first; renaming it, or unsetting its every row, is refused
+`dotted-preset`, since that can't be done in its place: write it as a `[seat.NAME]` table
+first.
+
+The page server writes a preset the same way: `POST /api/preset` takes the preset's
+`kind` and `name`, the rows set (`values`, spelled as a launch request spells them) and
+the rows taken out (`cleared`), and the table as the page read it from `/api/presets`
+(`was`, with `was_rows` naming every row it held). A table that differs in the file now
+is refused `preset-changed`, naming the rows that differ: reopen it to read it as it is
+now, and save again. A save with no `was` makes a new preset, refused `preset-exists`
+when the name is taken, starting from no rows or, with `start_from` (`seat.NAME` or
+`project.NAME`), from another preset's own rows, its inline text among them; `old_name`
+renames a preset in its place in the file, and the launch log keeps the old name on the
+launches made before. The answer is the preset as `/api/presets` spells it, its inline
+text never sent, with its warnings, or the refusal with every problem the check found.
+`POST /api/preset-remove` takes one out, with `was` as a save sends it. Both are desk
+only: the phone's gateway reaches neither.
+
 ## The launch log
 
 Every launch writes one row to a SQLite file in the launcher's state directory before the
@@ -930,6 +977,58 @@ on any system, and Codex's shell tool, which runs PowerShell on Windows, is read
 PowerShell. Each call let through this way is logged at info level, and nothing else
 says so.
 
+## Declaring a launch
+
+Before an agent launches another agent, it can run one step that says why:
+
+    moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
+
+`NAME` is the name the launch will take: its comms identity, `name` or `name@scope`, else
+its seat's name when it has no identity. `--owner` is who already owns the work: a live
+comms name, a seat, a name some launch has used, or `none`. `--kind` is `lead` (a session
+that leads lasting work) or `one-off` (a session for one task a subagent can't do).
+
+The step prints three facts of the name: its comms state, read the way the launch's own
+identity check reads it; whether a seat of that name is in `presets.toml`; and whether it
+is new, which means no launch has used it (`foo@a` is new even after `foo@b` launched).
+Then an owner line, which says to hand the work to the owner instead when the owner is
+running and is not NAME; the kind; your own rule lines (`declare.rules`, below) under
+`rules:`; and last the mark, `--declaration ID`. It records the answers in the launch log's
+`declarations` table, which `moxi launcher log --table declarations` lists. It gives no
+mark, and records nothing, for a name comms says is held, reserved or retired (exit 3), an
+owner that is none of the above (exit 3), or a comms daemon that can't be asked or gives
+no answer it can read (exit 75: try again). Without comms the name's comms state reads
+`absent`, and the owner is looked for among the seats and the launch log.
+
+A new name meets the setting `declare.new_name`. Under `note`, the default, it gets the
+mark and a `note:` line saying it has never launched. Under `approval` it gets the mark
+only with `--approved POINTER`, where the name was agreed, written `comms:<id>` or
+`<session>@<UTC time>` (`planner@2026-11-26T14:05Z`); without one it is refused with exit
+3. The step checks the pointer's shape and keeps it on the declaration. It doesn't open
+the message or session, so it can't tell whether anyone agreed: the pointer is a record
+for a reader, not a proof. A name some launch has used needs no pointer. A pointer of another shape is a bad
+argument (exit 2) whatever the setting.
+
+The launch carries the mark: `moxi launcher run --declaration ID`. The launch checks it
+before its row is written and refuses it, writing nothing, when no declaration has that
+id (`declaration-unknown`), when another launch used it (`declaration-used`), or when it
+is for another name than the launch takes (`declaration-other-name`). A good one is used
+in the same write as the launch's row, so one declaration makes one launch; a launch that
+fails used its declaration too, and its retry declares again. `relaunch`, `resume`,
+`fork`, `restore` and `unpark` start no new agent and take none.
+
+**The declare guard**, `launcher.declare`, is a turns guard that asks for the mark. Before
+an agent's shell call runs (Claude Code's `Bash` and `PowerShell` tools, Codex's `Bash`, in
+a main session or a subagent), it reads the call through turns' shell reader, as the wake
+guard does, and refuses a `moxi launcher run` (or `launcher run`, the shortcut) that has no
+`--declaration` with a value. The refusal names the step and the flag, so the agent can
+declare and run the launch again. `run --help` passes, and so does every other verb. Where
+comms isn't installed it lets every call through, since there a launch takes no name but a
+seat's. It judges only an agent's tool calls: a launch you type in a terminal, or make
+from the page, never meets it. It ships off; turn it on with
+`moxi config set launcher declare_guard.enabled true`, which takes effect from each
+session's next start, or name `launcher.declare` on turns' `guards.run`.
+
 ## The page
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher has a page
@@ -1185,8 +1284,12 @@ nothing has used it for a while.
 | `moxi launcher preview ... [--json]` | print the command and environment a launch would use |
 | `--leave-out ROW`, on `run` and `preview`, repeatable | leave a catalog row out of this launch, whatever `[defaults]` or the preset sets |
 | `moxi launcher log [--limit N] [--before TIME] [--json]` | the launch log, newest first; `--json` prints one row per line |
-| `moxi launcher log --table runs\|exits\|holds [...]` | the runs (with their events), the exit log, or every hold, newest first |
+| `moxi launcher log --table runs\|exits\|holds\|declarations [...]` | the runs (with their events), the exit log, every hold, or the declarations, newest first |
+| `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
+| `--declaration ID`, on `run` | the mark `declare` printed for this launch |
 | `moxi launcher presets [list \| show NAME \| check] [--json]` | list, show or check the presets |
+| `moxi launcher presets set seat\|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names |
+| `moxi launcher presets remove seat\|project NAME [--json]` | take one preset out of the file |
 | `moxi launcher presets --project KEY [--json]` | a project's agents, each beside the seat whose identity is its name (needs projects) |
 | `moxi launcher catalog [HARNESS] [--json]` | the flag rows this install offers |
 | `moxi launcher handoff dir [--json]` | this session's handoff folder |
@@ -1236,6 +1339,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | ui | the launcher's page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched, and its links go to the launcher's page |
 | memory | the `subconscious` row: `--subconscious automatic` or `--subconscious on-demand` (needs turns too) stamps the mode under the variable memory names, `MOXI_MEMORY_SUBCONSCIOUS`, and memory's subconscious runs in that session; the `subconscious_route` row, `--subconscious-route subagent` (the default: a fork inside the session) or `slot` (a forked session in a slot you can watch; needs slots and comms, and refused where tmux slots don't run, but only with the subconscious on, so a route set in `[defaults]` or a preset doesn't refuse a launch with it off), stamped beside the mode as `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`; on Codex only `slot` runs a recall, so a Codex launch on `subagent` has the subconscious off at run time (memory's log and doctor say so); a fork drops both rows; a recall's slot fork, which memory launches through `fork` and ends with its recall, is left alone by park, restore and crash discovery (above) | the rows are not offered |
+| fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |
 
 An agent role a preset names is looked for in the harness's own agent folders, the user's
 and the project's.
@@ -1350,8 +1454,16 @@ Set with `moxi config set launcher <key> <value>`:
 - `keep_warm.directing_texts`: the nudges for a director while agents it directs are at
   work, in order, the last repeating; the agents at work are named after each, then the
   open holds.
-- `records.keep_days` (90): how long ended runs, their events, exits, released holds and
-  closed park entries are kept. Open park entries are never deleted by age.
+- `records.keep_days` (90): how long ended runs, their events, exits, released holds,
+  closed park entries and unused declarations are kept. A declaration a launch used stays
+  as long as its launch. Open park entries are never deleted by age.
+- `declare.rules` (empty): the lines `moxi launcher declare` prints under `rules:`, as
+  written: your own naming rule for the agents your agents launch. No code reads them.
+- `declare.new_name` (`note`): what `moxi launcher declare` does with a name no launch
+  has used: `note` gives the mark with a note, `approval` asks for `--approved` (see
+  "Declaring a launch").
+- `declare_guard.enabled` (off): whether the declare guard runs (see "Declaring a
+  launch").
 - `name.template` (`<date>-<time>-<project>-<agent>`) and `name.templates` (empty):
   the template a launch's session name is made from, and a project's own by project key
   (see "The session's name").

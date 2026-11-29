@@ -62,7 +62,10 @@ extra. The setup copies the Claude plugin's folder into turns' data directory, w
 the plugin's `endpoint.json` into that copy, and installs both Claude Code plugins from
 it at user scope with `claude plugin`. It writes nothing into turns' package. When
 `claude` is not on PATH the setup skips that step with one line and the install still
-succeeds; run `moxi install turns` again once Claude Code is installed. An older user-scope
+succeeds, and `moxi doctor turns` reads the Claude plugin, placed copy and
+`endpoint.json` rows `off`, "not installed", with no warning, also when a copy is left
+from before, and names no guard running on Claude Code. Run `moxi install turns` again
+once Claude Code is installed. An older user-scope
 install made from the package's own folder is moved to the copy. `moxi uninstall turns`
 removes the marketplace and the copy.
 
@@ -209,8 +212,34 @@ or nothing when the call runs; for OpenCode one line, `{"deny": reason}` or `{}`
 that is on but didn't load, or a config that doesn't read, refuses by the stand-ins and
 the record, as the Codex host does. It answers within `--wait-s` seconds (8 by default):
 a call one of those guards covers that it couldn't judge by then is refused, and any
-other runs. It writes the record when what is on changed. turns places no hook that
-runs it.
+other runs. It writes the record when what is on changed.
+
+`moxi install turns` places that ping as a hook in your own Codex config, so every Codex
+run on the machine is guarded, one typed by hand and `codex exec` included. It does this
+only when Codex is installed (`codex` on PATH, or the program `codex.program` names);
+without it the setup skips this step with one line, makes no Codex folder, and `moxi
+doctor turns` reads the row `off`, "not installed", and names no guard running on Codex.
+Run `moxi install turns` again once Codex is installed. A hook left from before while
+Codex is gone also reads `off`, and `moxi uninstall turns` takes it out either way. It writes one `PreToolUse` group into
+`CODEX_HOME` (else `~/.codex`): into `hooks.json`, or into `config.toml`'s `[hooks]`
+table when your hooks are there, after your own groups. Codex
+runs a user hook only while `config.toml` holds its trust entry, so turns writes that
+too, and leaves the rest of the file as it is. Its matcher names the Codex patterns of
+every available guard, on or off: each shell command and subagent spawn, and each tool a
+guard of your own names, starts one short judge process, about 0.2 s on Linux and more
+on Windows. A guard you turn on reaches a running session at its next such call; a guard
+file added later, after the next `moxi install turns`. Your own hooks keep their trust
+through install, rewrite and `moxi uninstall turns`, which takes the hook and its trust
+out. In a session under turns' Codex host, the host judges the tools its launch routes to
+it and this hook the rest, so each call is judged once. Codex skips a hook it doesn't
+trust without a word, so `moxi doctor turns` asks Codex on every run whether it trusts
+turns' hook; when Codex can't be asked it reads the files and warns. On Windows the doctor
+can't ask Codex yet (it reaches Codex's app-server by a Unix socket), so there the row
+reads the files and warns at best. The row also fails when the ping the hook names is
+gone, as after the environment that wrote it moved. If you turn turns' hook off in Codex's
+hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
+they are. Two Codex calls
+reach no hook: input typed into a shell already running, and code mode's `wait`.
 
 turns ships an OpenCode plugin, `opencode-plugin/moxi-turns-guards.js` in the package,
 that runs that ping on each OpenCode tool call before it runs and throws its refusal, so
@@ -223,7 +252,26 @@ refuses a shell command with an `rm` word and a subagent's `task` call by the re
 the last table, as the Claude Code runner does before its table, and lets every other call
 run. It reads the ping's command and the record's path from `moxi-turns-guards.json`
 beside it (`moxi_turns.opencode_plugin.write_settings`). It uses only the runtime's own
-modules. turns doesn't place it in OpenCode.
+modules.
+
+`moxi install turns` places that plugin and its settings file in your OpenCode plugin
+folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`
+(`%USERPROFILE%\.config\opencode\plugins` on Windows), so every OpenCode run on the
+machine is guarded: one typed by hand, and the `opencode serve` turns' OpenCode host
+starts. It does this only when OpenCode is installed (`opencode` on PATH, else in
+OpenCode's installer folder); without it the setup skips this step with one line, makes
+no OpenCode folder, and `moxi doctor turns` reads the row `off`, "not installed", and
+names no guard running on OpenCode. Run
+`moxi install turns` again once OpenCode is installed. A plugin left from before while
+OpenCode is gone also reads `off`, and `moxi uninstall turns` takes it out either way.
+OpenCode's hook has no tool filter, so every tool call starts one short judge
+process, about 0.2 s on Linux and more on Windows. The ping loads the guards on at each
+call, so a guard you turn on reaches a running session at its next call. A run started
+with `--pure` (or `OPENCODE_PURE=1`) loads no plugin and is unguarded. `moxi uninstall
+turns` takes the two files out and leaves the folder and the files OpenCode writes into
+its config folder (`package.json`, `node_modules` and the rest). Where OpenCode is
+installed, `moxi doctor turns` names a plugin that is missing, or whose settings name a
+ping that isn't there.
 
 ## Settings
 
@@ -247,11 +295,16 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   start's source as its argument and the session's facts as JSON on stdin; what it prints
   on exit 0 is added. It has the listeners' `listen.wait_ms` to finish and is then
   killed, so a program with longer work starts it in a session of its own and exits.
-  Default `["launcher", "comms", "notes", "memory"]`; setting it replaces the whole list.
-  Add `turns` to the list to give each session its own id at every start, resume, clear
-  and compaction.
+  Default `["launcher", "comms", "notes", "memory", "fleet"]`; setting it replaces the
+  whole list. Add `turns` to the list to give each session its own id at every start,
+  resume, clear and compaction.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
-  harness's own ceiling. Default 0.
+  harness's own ceiling. Default 0. It is split equally over the entries that answered:
+  an entry with nothing to say for a session takes no room, and an answer shorter than
+  its share passes the rest to the answers after it. Since 0.2.9 a session that is cut
+  and has a silent entry shares its room evenly across the entries that answered, where
+  before the entry right after the silent one got the extra; a session where every answer
+  fits reads what it read before.
 - `guards.run`: the guards that run besides those switched on: guard ids and paths to
   guard files. Default none.
 - `guards.removal`, `guards.no_nested_agents`, `guards.question_mode`: the switches of

@@ -105,6 +105,19 @@ def ui_shell_options(fixture_site):
     return {"site": [fixture_site], "leave_out": _others()}
 
 
+@pytest.fixture
+def ui_contexts(ui_contexts):
+    """The kit's `ui_contexts`, each signed-in context's page then opening Home, which
+    every test here reads. `ui_page` comes from it too."""
+    def open_home(*args, **context_args):
+        context = ui_contexts(*args, **context_args)
+        if context_args.get("sign_in", True):
+            context.pages[0].goto("/m/ui/")
+        return context
+
+    return open_home
+
+
 @pytest.fixture(scope="module")
 def kept_shell(ui_shells, fixture_site, tmp_path_factory):
     """A shell over the fixture that kept a run with one failing check, one warning and
