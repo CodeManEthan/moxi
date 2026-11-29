@@ -14,7 +14,7 @@ import pytest
 
 from moxi import files
 from moxi_comms import teller
-from moxi_comms.client import DaemonOffline
+from moxi_comms.client import DaemonNoAnswer, DaemonOffline, DaemonTimeout
 from moxi_comms.sending import Recipient, Refusal, SendResult
 
 from conftest import FakeClock
@@ -217,6 +217,25 @@ def test_a_live_agents_read_offline_is_retried(clock, comms, monkeypatch):
     monkeypatch.setattr(teller, "_live_agents", lambda: ["dev"])
     (again,) = teller.retry_told(MODULE)
     assert again.state == "sent" and again.reached == ("dev",)
+
+
+@pytest.mark.parametrize("silent", [DaemonNoAnswer, DaemonTimeout])
+def test_a_live_agents_read_never_answered_is_retried(clock, comms, monkeypatch, silent):
+    reads = []
+
+    def live_agents():
+        reads.append(1)
+        if len(reads) == 1:
+            raise silent("the daemon did not answer")
+        return ["dev"]
+
+    monkeypatch.setattr(teller, "_live_agents", live_agents)
+    told = teller.tell(MODULE, "usage", KEY, None, "hi", to_live_agents=True)
+    assert told.state == "trying" and told.sends == ()
+    assert "did not answer" in told.why
+    (again,) = teller.retry_told(MODULE)
+    assert again.state == "sent" and again.reached == ("dev",)
+    assert comms.calls == [(MODULE, "usage", ("dev",), "hi")]
 
 
 # ------------------------------------------------------------------------------- recheck

@@ -178,6 +178,29 @@ def test_lines_the_fold_does_not_read_are_skipped(clock):
     assert [t.key for t in teller.told_records(MODULE)] == [KEY]
 
 
+def test_a_torn_last_line_never_swallows_the_next(clock, monkeypatch):
+    from moxi_comms.sending import Recipient, SendResult
+
+    calls = []
+
+    def send_as(module, name, to, text, *, expires, interrupt):
+        calls.append(tuple(to))
+        return SendResult("sent", message_id="m1",
+                          recipients=tuple(Recipient(n, "live") for n in to))
+
+    monkeypatch.setattr(teller, "_send_as", send_as)
+    path = teller.record_path(MODULE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write('{"v": 1, "kind": "key", "key": ["acme"')            # a killed writer
+    teller.tell(MODULE, "usage", KEY, "lead", "hi")
+    told = one()
+    assert told.state == "sent" and told.reached == ("lead",)
+    assert [t.outcome for s in told.sends for t in s.tries] == ["sent"]
+    assert teller.retry_told(MODULE) == ()
+    assert calls == [("lead",)]
+
+
 # ------------------------------------------------------------------------------- reads
 
 def test_told_records_selects_by_whole_key_or_prefix_newest_last(clock):

@@ -23,7 +23,8 @@ threads queue for it). Every line is a JSON object `{"v": 1, "kind", "key": [seg
 | `ended` | `send`, `state` (`unsent`), `why` |
 
 A key's lines from its newest `key` line on fold into one `Told`. A torn last line and a
-line that is not a JSON object are skipped, and a line of an unknown `v` or `kind` is
+line that is not a JSON object are skipped (the next write first ends a torn line, so it
+never joins the line after it), and a line of an unknown `v` or `kind` is
 left out of the fold. A key is kept for its `keep_days` after its last line; after that it
 reads as never told. A write under the lock that finds the file's first key past its keep
 rewrites the file without every key past its keep; a rewrite that fails leaves the file as
@@ -515,6 +516,7 @@ class _Held:
         self.path = path
         self.records = records
         self.pruned = False
+        self.mended = False
 
     def generation(self, key: tuple, now: float) -> list:
         """`key`'s lines, or none when it has none or is past its keep."""
@@ -530,10 +532,31 @@ class _Held:
         return True
 
     def append(self, line: dict, *, durable: bool = False) -> None:
-        """Write `line` with no rule: a try's own outcome. Prunes first, once per hold."""
+        """Write `line` with no rule: a try's own outcome. Prunes first, once per hold,
+        then ends a torn last line, so it stays a line of its own that the reader skips."""
         self._prune()
+        self._mend()
         files.append_record(self.path, line, max_bytes=None, durable=durable)
         self.records.append(line)
+
+    def _mend(self) -> None:
+        """Once per hold: when the file's last byte is not a newline (a writer killed
+        mid-line), write one, so the next line never joins the torn one."""
+        if self.mended:
+            return
+        self.mended = True
+        try:
+            with open(self.path, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                if fh.tell() == 0:
+                    return
+                fh.seek(-1, os.SEEK_END)
+                last = fh.read(1)
+        except FileNotFoundError:
+            return
+        if last != b"\n":
+            with open(self.path, "ab") as fh:
+                fh.write(b"\n")
 
     def _prune(self) -> None:
         """When the file's first key is past its keep, rewrite the file without every
@@ -736,7 +759,7 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
     a post whose outcome line couldn't be written goes in `overlay`. Whether it wrote a
     line; `floor` is the earliest time it decides as of. Raises `OSError` or
     `moxi.files.LockTimeout` when the record fails it."""
-    from .client import DaemonOffline
+    from .client import DaemonNoAnswer, DaemonOffline, DaemonTimeout
 
     wrote, done, rechecked = False, set(), None
     while True:
@@ -783,7 +806,8 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
         if index is None:
             try:
                 names = _recipients(head)
-            except DaemonOffline as exc:
+            except (DaemonOffline, DaemonTimeout, DaemonNoAnswer) as exc:
+                # A daemon that never answered is one that can't be reached: retried.
                 result = _new_line("outcome", key, send=None, n=n, outcome="offline",
                                    code="offline", why=_words(exc), message_id=None,
                                    deliveries=None)
