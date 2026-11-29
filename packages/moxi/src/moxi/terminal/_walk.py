@@ -507,10 +507,18 @@ class _Walk:
         """The harness a program is, or is a helper of: its name is the harness's alone
         or followed by `-` and more. On Windows `base` has already dropped `.exe` and
         folded case."""
-        for name in self.names(argv):
-            for harness in HARNESSES:
-                if name == harness or name.startswith(harness + "-"):
-                    return harness
+        return self.owner(argv, {harness: harness for harness in HARNESSES})
+
+    def owner(self, argv, owners: Mapping[str, str]) -> str | None:
+        """The value `owners` gives the first program, in its order, that a command line
+        runs: its name is that program alone or followed by `-` and more. On Windows the
+        program is matched without case too."""
+        names = self.names(argv)
+        for program, owner in owners.items():
+            if self.windows:
+                program = program.casefold()
+            if any(name == program or name.startswith(program + "-") for name in names):
+                return owner
         return None
 
     def tmux(self, argv) -> bool:
@@ -529,6 +537,30 @@ class _Walk:
         if kind == "module":
             return target == PYTEST_MODULE
         return kind == "script" and self.base(target) in PYTEST_PROGRAMS
+
+
+def held_programs(programs, view=None, pid: int | None = None) -> tuple[str, ...]:
+    """The `programs` that the process `pid` (default: this one) or a process above it
+    runs, matched as the agent test matches a harness's program, in the order given. The
+    climb stops where the walk's would: no visible parent, a process it can't read, past
+    `LIMIT`, a loop."""
+    view = _view.default_view() if view is None else view
+    climb = _Walk(view, Run(os.getpid() if pid is None else pid, "", "", None),
+                  is_windows=bool(getattr(view, "windows", False)))
+    wanted = {program: program for program in programs}
+    found: set[str] = set()
+    try:
+        above = view.read(climb.run.pid)
+    except (Gone, Unread):
+        return ()
+    climb.seen.add(above.pid)
+    while isinstance(above, Proc):
+        if above.argv:
+            for program in wanted:
+                if program not in found and climb.owner(above.argv, {program: program}):
+                    found.add(program)
+        above = climb.up(above)
+    return tuple(program for program in wanted if program in found)
 
 
 def _pid(value: str | None) -> int | None:

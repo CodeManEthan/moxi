@@ -38,6 +38,8 @@ started_by: str | None = None
 TOOL_MARKS = {"CLAUDECODE": "claude"}
 #: The tool marks in the environment this process started with, in `TOOL_MARKS` order.
 tool_marks: tuple[str, ...] = ()
+#: The names of the environment this process started with (names only, never values).
+start_names: frozenset[str] = frozenset()
 #: The variable a test kit names its pytest run in, by the run's pid. The kit owns the
 #: name; the core keeps this copy since it cannot import the kit.
 TEST_RUN_PID_ENV = "MOXI_TEST_RUN_PID"  # noqa: MX2 -- the core cannot import moxi-dev
@@ -52,11 +54,12 @@ def note() -> None:
     """Keep whether this process started with the mark, which tool marks it started with
     and the test kit's run pid it started with, then set the mark if it wasn't there. Only
     the first call does anything, so reloading the package notes nothing new."""
-    global started_by, tool_marks, test_run_pid, program, _noted
+    global started_by, tool_marks, start_names, test_run_pid, program, _noted
     if _noted:
         return
     _noted = True
     started_by = os.environ.get(STARTED_BY_ENV)
+    start_names = frozenset(os.environ)
     tool_marks = present(os.environ, TOOL_MARKS)
     test_run_pid = os.environ.get(TEST_RUN_PID_ENV)
     program = _program()

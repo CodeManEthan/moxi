@@ -1204,3 +1204,26 @@ def test_live_a_script_named_pytest_under_a_harness_passes_nothing(tmp_path):
         capture_output=True, text=True, timeout=150)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip().splitlines()[-1] == "claude", done.stdout
+
+
+# -- the programs a process tree holds ---------------------------------------------------------
+
+def test_held_programs_names_the_programs_above_a_process_as_the_agent_test_matches():
+    view = Table(chain(ME, p(["bash"]), p(["tmux: server (/tmp/tmux-1/default)"]),
+                       p(["copilot-helper", "x"]), *PERSON))
+    assert _walk.held_programs(["zsh", "copilot", "tmux", "bash"], view, pid=RUN) == (
+        "copilot", "tmux", "bash")
+    assert _walk.held_programs([], view, pid=RUN) == ()
+
+
+def test_held_programs_on_windows_drops_exe_and_case():
+    view = Table(chain(ME, p([r"C:\Tools\Copilot.EXE"]), p([r"C:\Windows\explorer.exe"])),
+                 is_windows=True)
+    assert _walk.held_programs(["copilot", "Explorer", "cmd"], view, pid=RUN) == (
+        "copilot", "Explorer")
+
+
+def test_held_programs_stops_where_the_walk_cannot_read():
+    view = Table(chain(ME, p(["bash"]), p(["copilot"])), errors={102: Unread(102, "x", "no")})
+    assert _walk.held_programs(["bash", "copilot"], view, pid=RUN) == ("bash",)
+    assert _walk.held_programs(["bash"], Table([]), pid=RUN) == ()

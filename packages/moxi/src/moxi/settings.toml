@@ -22,18 +22,24 @@ label = "Skills are placed for"
 line = "The harnesses moxi install places a module's skills for."
 common = true
 
-# An empty folder means the harness's built-in one, which only claude and codex have:
-# claude's under $CLAUDE_CONFIG_DIR, else ~/.claude; codex's ~/.agents/skills, and
-# $CODEX_HOME/agents, else ~/.codex/agents. `~` is expanded.
+# One row per harness of yours, or per harness Moxi ships whose folders or words you
+# change. A row holds name, skills and agents (an empty folder is the built-in one, which
+# only claude and codex have: claude's under $CLAUDE_CONFIG_DIR, else ~/.claude; codex's
+# ~/.agents/skills, and $CODEX_HOME/agents, else ~/.codex/agents; `~` is expanded), and
+# for the agent test display_name, programs (bare process names), own_dir_env (the
+# variable that moves its own folder), own_dir and tool_marks (variables its tools set on
+# every command). Moxi ships rows for claude, codex, opencode, grok, muse and antigravity:
+# a row of one of those names may set display_name and add programs and tool_marks, and
+# its own_dir_env and own_dir are not read.
 [harnesses]
 type = "list"
 default = [
     { name = "claude", skills = "", agents = "" },
     { name = "codex", skills = "", agents = "" },
 ]
-doc = "The harness table: each row's name and its skills and agents folders (empty: the built-in one)."
+doc = "The harness table: each row's name, its skills and agents folders (empty: the built-in one), and its display_name, programs, own_dir_env, own_dir and tool_marks; a row for a harness Moxi ships may rename it and add programs and tool marks."
 read = "use"
-label = "Harness folders"
+label = "Harnesses"
 line = "An empty folder means the harness's built-in one."
 
 [time.zone]

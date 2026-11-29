@@ -400,29 +400,27 @@ def _row_problem(row, seen: dict, env=None) -> str | None:
 
 
 def _harness_dir(name: str, kind: str, value: str, env=None) -> Path | None:
-    """A row's folder of `kind`, or the built-in one, from `environ` alone; not made
-    absolute (`harness_dirs`)."""
+    """A row's folder of `kind`, or the built-in one, from `env` alone; not made absolute
+    (`harness_dirs`). The built-in ones are under the harness's own folder
+    (`moxi.harnesses.own_dir`), but codex's skills folder, `~/.agents/skills`."""
     from .paths import _expanduser
 
     env = os.environ if env is None else env
     if value:
         return Path(_expanduser(value, env))
-    if name == "claude":
-        from .paths import claude_home
+    if name not in _BUILT_IN:
+        return None
+    if name == "codex" and kind == "skills":
+        return Path(_expanduser(os.path.join("~", ".agents"), env)) / kind
+    from . import harnesses
 
-        try:
-            return claude_home(env) / kind
-        except LookupError:
-            # Nothing places the home: the `~` stays as written, as it always has here.
-            base = env.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude")
-            return Path(_expanduser(base, env)) / kind
-    if name == "codex":
-        if kind == "skills":
-            base = os.path.join("~", ".agents")
-        else:
-            base = env.get("CODEX_HOME") or os.path.join("~", ".codex")
-        return Path(_expanduser(base, env)) / kind
-    return None
+    try:
+        found = harnesses.own_dir(name, env)
+    except LookupError:
+        # Nothing places the home: the `~` stays as written, as it always has here.
+        facts = harnesses.built_in()[name]
+        found = Path(_expanduser(env.get(facts.own_dir_env) or facts.own_dir, env))
+    return None if found is None else found / kind
 
 
 # -- plan ---------------------------------------------------------------------------------

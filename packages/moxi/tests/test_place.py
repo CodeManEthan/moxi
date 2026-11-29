@@ -239,6 +239,41 @@ def test_wrong_calls_raise_and_nothing_else_does(skill):
         place.plan("comms", [Item(src, "claude", "x")], form="hardlink")
 
 
+def test_a_row_s_harness_table_keys_change_nothing_the_placer_does(home, tmp_path):
+    rows = [{"name": "claude", "skills": str(tmp_path / "cs"), "agents": ""},
+            {"name": "copilot", "skills": "~/.copilot/skills", "agents": ""}]
+    set_core("harnesses", rows)
+    before = place.harnesses()
+    set_core("harnesses", [
+        {**rows[0], "display_name": "CC", "programs": ["cc"], "own_dir_env": "ELSE",
+         "own_dir": "/else", "tool_marks": ["CC_RUN"]},
+        {**rows[1], "display_name": "Copilot CLI", "programs": ["copilot"],
+         "own_dir_env": "COPILOT_HOME", "own_dir": "~/.copilot"}])
+    assert place.harnesses() == before
+    assert before[0]["claude"].skills == tmp_path / "cs"
+    assert before[0]["claude"].agents == home / ".claude" / "agents"
+    assert before[0]["copilot"].skills == home / ".copilot" / "skills"
+
+
+def test_a_new_row_the_harness_table_skips_still_places(home):
+    set_core("harnesses", [{"name": "copilot", "skills": "~/.copilot/skills",
+                            "programs": ["bin/copilot"]}])
+    rows, skipped = place.harnesses()
+    assert rows["copilot"].skills == home / ".copilot" / "skills" and skipped == []
+    from moxi import harnesses
+
+    assert "copilot" not in harnesses.known()
+
+
+def test_the_built_in_skills_and_agents_come_from_the_harness_s_own_dir(home, tmp_path,
+                                                                 monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~/cc")
+    monkeypatch.setenv("CODEX_HOME", "")
+    rows, _ = place.harnesses()
+    assert rows["claude"].skills == home / "cc" / "skills"
+    assert rows["codex"].agents == home / ".codex" / "agents"
+
+
 def test_bad_rows_are_skipped_with_a_line_and_their_items_refused(skill):
     set_core("harnesses", [
         {"name": "claude", "skills": "", "agents": ""},
