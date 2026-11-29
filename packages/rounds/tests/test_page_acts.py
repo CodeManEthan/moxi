@@ -13,7 +13,7 @@ import pytest
 from moxi import cli
 
 from moxi_rounds import (actors, asking, builds, commissioning, decisions, dropping, log,
-                         moving, opening, ruling, shown, state, verdicts, waits, write)
+                         moving, opening, ruling, state, verdicts, waits, write)
 from moxi_rounds import options as choices
 from moxi_rounds.errors import BadArgument, Locked, NoRound, Refused, UnknownProject
 
@@ -26,13 +26,9 @@ WAIT_S = 5.0
 HELD_WAIT_S = 0.2
 CHOICE = ["a=export nightly", "b=export on each close"]
 SAID = "comms:1234567"
-EARLY = "2026-01-02T03:04:05Z"
-#: Times in the past the kit's rulings are recorded at, so a read-back can name them and
-#: no list leaves one out for falling in the second it is computed in.
+#: Times in the past the kit's rulings are recorded at.
 LEDGER_AT, S1_AT, C1_AT = ("2026-01-02T03:04:04Z", "2026-01-02T03:04:06Z",
                            "2026-01-02T03:04:07Z")
-#: The second a test holds the clock at, later than every time the kit records at.
-NOW_AT = "2026-01-02T03:05:00Z"
 
 
 def minted(at: str | None = None) -> str:
@@ -285,96 +281,6 @@ def test_an_accept_the_round_cant_take_is_refused(kit):
     assert everything_logged(kit) == before
 
 
-# -- read back one ruling ----------------------------------------------------------------
-
-def test_a_read_back_marks_the_ruling_shown_once(kit):
-    made = pick(chose="a")
-    pointer = minted()
-
-    marked = shown.mark(ROUND, made.id, record=pointer, by=actors.default(),
-                        wait_s=WAIT_S)
-
-    assert marked.marked == ("C1",)
-    assert own(last(kit)) == {"actor": actors.default(), "type": "ruling.shown",
-                              "ids": ["C1"], "record": pointer}
-    before = raw(kit)
-    again = shown.mark(ROUND, made.id, record=minted(), by=actors.default(),
-                       wait_s=WAIT_S)
-    assert (again.marked, again.already, again.event) == ((), ("C1",), None)
-    assert raw(kit) == before
-
-
-def test_a_read_back_of_a_register_entry_is_marked_in_the_projects_log(kit):
-    shown.mark(PROJECT, "S1", record=minted(), by=actors.default(), wait_s=WAIT_S)
-
-    assert log.read(log.project_log(kit.parent))[-1]["ids"] == ["S1"]
-
-
-def test_a_read_back_the_page_cant_make_is_refused(kit):
-    said = minted()
-    pick(chose="a", record=said)
-    before = everything_logged(kit)
-
-    def mark(target, ids, record):
-        return shown.mark(target, ids, record=record, by=actors.default(),
-                          wait_s=WAIT_S)
-
-    assert "has no ruling C9" in refused(mark, ROUND, "C9", minted())[0].reason
-    assert "is the pointer of C1 itself" in refused(mark, ROUND, "C1", said)[0].reason
-    assert "a page can only show a ruling on record" in refused(
-        mark, ROUND, "C1", minted(EARLY))[0].reason
-    assert "is of the project's register" in refused(
-        mark, ROUND, "S1", minted())[0].reason
-    assert everything_logged(kit) == before
-
-
-def test_a_read_back_is_itself_never_marked(kit):
-    through = shown.unshown(PROJECT).through
-    pick(PROJECT, f"readback={through}")
-
-    [unmet] = refused(shown.mark, PROJECT, "S2", record=minted(), by=actors.default())
-
-    assert "S2 is a read-back" in unmet.reason
-
-
-def test_a_round_that_ended_still_takes_a_read_back(kit):
-    marked = shown.mark(ENDED, "C1", record=minted(), by=actors.default(),
-                        wait_s=WAIT_S)
-
-    assert marked.marked == ("C1",)
-
-
-# -- read back the whole list ------------------------------------------------------------
-
-def test_a_read_back_of_the_list_is_a_ruling_of_the_project_through_its_heading(kit):
-    pick(chose="a", at=C1_AT)
-    listed = shown.unshown(PROJECT)
-    pointer = minted()
-
-    pick(PROJECT, f"readback={listed.through}", record=pointer)
-
-    event = log.read(log.project_log(kit.parent))[-1]
-    assert (event["rules"], event["record"]) == (f"readback={listed.through}", pointer)
-    assert shown.unshown(PROJECT).rows == ()
-
-
-def test_a_read_back_through_a_time_that_is_no_rulings_is_refused(kit):
-    unmet = refused(pick, PROJECT, f"readback={EARLY}")
-
-    assert any(EARLY in one.reason for one in unmet)
-
-
-def test_a_read_back_through_the_second_it_is_made_in_is_refused(kit, monkeypatch):
-    monkeypatch.setattr(log, "stamp", lambda when_s=None: NOW_AT)
-    ruling.rule(PROJECT, text="Exports are kept a year.", record=SAID, by="atlas-lead")
-    before = everything_logged(kit)
-
-    [unmet] = refused(pick, PROJECT, f"readback={NOW_AT}")
-
-    assert f"{NOW_AT} is not yet past" in unmet.reason
-    assert everything_logged(kit) == before
-
-
 # -- mark a job done ---------------------------------------------------------------------
 
 def test_a_job_done_is_one_mark_and_a_second_writes_nothing(kit):
@@ -494,20 +400,17 @@ def test_a_drop_the_round_cant_take_is_refused(kit):
 
 # -- a held lock -------------------------------------------------------------------------
 
-@pytest.mark.parametrize("act", ["pick", "accept", "read back", "done", "park", "drop"])
+@pytest.mark.parametrize("act", ["pick", "accept", "done", "park", "drop"])
 def test_a_round_held_by_another_verb_gives_locked_and_writes_nothing(kit, holder, act):
     calls = {
         "pick": lambda: pick(chose="a", wait_s=HELD_WAIT_S),
         "accept": lambda: pick(item="B1.M1=accept", wait_s=HELD_WAIT_S),
-        "read back": lambda: shown.mark(PROJECT, "S1", record=minted(),
-                                        by=actors.default(), wait_s=HELD_WAIT_S),
         "done": lambda: waits.done(ROUND, "B1.W1", record=minted(), by=actors.default(),
                                    wait_s=HELD_WAIT_S),
         "park": lambda: pick(item="park:Q2", wait_s=HELD_WAIT_S),
         "drop": lambda: drop(wait_s=HELD_WAIT_S),
     }
-    lock = (write.project_lock(PROJECT) if act == "read back"
-            else write.round_lock(PROJECT, "billing-export"))
+    lock = write.round_lock(PROJECT, "billing-export")
     held = holder(lock)
     before = everything_logged(kit)
 

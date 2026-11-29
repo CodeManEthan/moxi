@@ -7,8 +7,8 @@
                       item's or one round's card, from the last gather; `gone` is true,
                       and `record` null, for a round no longer open or an item no longer
                       waiting. A question is answered in every state, with the ruling
-                      that put it there; a ruling (`what=ruling`) in every shown
-                      state, with the newest ruling that replaces it
+                      that put it there; a ruling (`what=ruling`) with the newest
+                      ruling that replaces it
     GET /api/events   the stream; its one topic, `rounds`, is the board without `now`, so
                       time passing alone publishes nothing
     GET /api/name     `?name=&since=&until=`: the rounds one agent's name leads or
@@ -117,20 +117,11 @@ WAIT = lb.Out("table", items={
     "report": _s("scrub"), "by": _s(), "at": _s(),
 })
 
-#: A ruling not yet shown to the operator, as a project's read-back list holds it.
-SHOWN = lb.Out("table", items={
-    "holder": TEXT, "id": TEXT, "text": _s("scrub"), "rules": _s(), "record": _s("scrub"),
-    "supersedes": _s(), "revokes": _s(), "at": _s(),
-})
-
 #: What waits on the operator. Parked questions are not put to the operator: they are
 #: listed apart, in `parked_questions`, and counted in `parked`.
 WAITING = lb.Out("table", items={
     "questions": _list(ENTRY), "parked_questions": _list(ENTRY), "decisions": _list(ENTRY),
-    "waits": _list(WAIT),
-    "not_shown": _list(lb.Out("table", items={"project": TEXT, "through": _s(),
-                                              "rows": _list(SHOWN)})),
-    "parked": INT,
+    "waits": _list(WAIT), "parked": INT,
 })
 
 #: One build of the strip: its round and stage, the line of its commission, whether the
@@ -163,8 +154,7 @@ ROUND = lb.Out("table", items={
     "step": lb.Out("table", nullable=True, items={"step": TEXT, "stage": _s(),
                                                   "state": TEXT}),
     "counts": lb.Out("table", items={"open": lb.Out("int", nullable=True),
-                                     "parked": lb.Out("int", nullable=True),
-                                     "not_shown": lb.Out("int", nullable=True)}),
+                                     "parked": lb.Out("int", nullable=True)}),
     "lead": LEAD, "group": TEXT, "phrase": PHRASE, "mine": INT, "last_at": _s(), "rev": TEXT,
     "lines": _list(LINE), "folds": FOLDS,
 })
@@ -190,11 +180,9 @@ EVENT = lb.Out("table", items={"n": lb.Out("int", nullable=True), "at": _s(), "b
 FINDINGS = lb.Out("table", items={"blocker": INT, "major": INT, "minor": INT,
                                   "note": INT})
 
-#: A ruling as a record gives it: its sentence, its pointer, who recorded it and when, and
-#: whether it is shown.
+#: A ruling as a record gives it: its sentence, its pointer, who recorded it and when.
 RULING = lb.Out("table", nullable=True, items={
-    "id": TEXT, "text": _s("scrub"), "record": _s("scrub"), "actor": _s(), "at": _s(),
-    "shown": BOOL})
+    "id": TEXT, "text": _s("scrub"), "record": _s("scrub"), "actor": _s(), "at": _s()})
 
 #: A step's record: its head (round, column, stage, the cell's state and word) and each
 #: section, empty or null when it has nothing. Keys of a card and of a waiting item's
@@ -268,13 +256,13 @@ RECORD = lb.Out("table", nullable=True, items={
     # none did)
     "what": TEXT,
     "item": lb.Out("table", items={
-        **ENTRY.items, **WAIT.items, **SHOWN.items, "project": _s(), "ruling": _s("scrub"),
+        **ENTRY.items, **WAIT.items, "project": _s(), "ruling": _s("scrub"),
         "chose": _s(), "holder": _s(), "round": _s(), "id": TEXT}),
     "answer": lb.Out("string", mark="scrub"),
     "passage": _s("scrub"),
     "ruling": RULING,
-    # a ruling's record, read from its log whatever its shown state: the log that holds
-    # it (`holder`), the ruling (`ruling`), and the newest ruling that replaces it
+    # a ruling's record, read from its log: the log that holds it (`holder`), the ruling
+    # (`ruling`), and the newest ruling that replaces it
     # (`replaced_by`, null while none has)
     "holder": TEXT,
     "replaced_by": RULING,
@@ -373,7 +361,7 @@ ANSWERS_BODY = {
 
 
 #: The record route's query: what the record is of (`step`, `card`, `question`,
-#: `decision`, `wait` or `shown`), the round (`<project>/<slug>`, or the project alone
+#: `decision`, `wait` or `ruling`), the round (`<project>/<slug>`, or the project alone
 #: for a project-level item), and the column and stage of a step or the id of an item.
 #: The handler checks which of these `what` needs.
 RECORD_QUERY = {key: lb.Field("string", required=False, max=QUERY_MAX)

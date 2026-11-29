@@ -117,8 +117,6 @@ DERIVED = 29
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
 #: recorded as open or parked.
 QUESTION = "question"
-RULING = "ruling"
-READ_BACK = "read-back"
 #: A round's plan is here too: each stage it has, with whether its build is finished
 #: and the decisions that build's reports declared,
 #: the current version of its design
@@ -623,7 +621,7 @@ def _drop(conn, project: str, slug: str) -> None:
         conn.execute(f"DELETE FROM {table} WHERE project = ? AND slug = ?", (project, slug))
 
 
-__all__ = ["STEPS", "DERIVED", "QUESTION", "RULING", "READ_BACK", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
+__all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
            "BUILD",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "landings", "usable",

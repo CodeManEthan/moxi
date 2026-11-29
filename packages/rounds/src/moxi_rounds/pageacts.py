@@ -6,8 +6,8 @@ drop's confirm says (`drop_facts`), and the receipts each act is answered with.
 the operator sends it, through rounds' own calls, each under the round's lock with a
 wait of `WAIT_S`, `actors.default()` as who recorded it and a page pointer of its own,
 `page:rounds/<act id>@<UTC second>`: an option picked (`PICK`), a decision accepted or
-rejected (`ACCEPT`, `REJECT`), a ruling read back (`READ_BACK`), a job marked done
-(`DONE`), a question parked with nothing to wait for (`PARK`), and a parking taken back
+rejected (`ACCEPT`, `REJECT`), a job marked done (`DONE`), a question parked with
+nothing to wait for (`PARK`), and a parking taken back
 (`UNPARK`, a ruling of `revoke:` the parking that stands). An answer in the operator's
 own words (`WORDS`), a correction of a ruling (`CORRECT`) and a request to explain
 (`EXPLAIN`) are recorded by nobody here: they go, quoted, in the message to the agent,
@@ -55,7 +55,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import (actors, builds, checking, ci_refs, corrections, dropping, folders, leads, log,
-               pointers, questions, removal, ruling, shown, telling, waits, write)
+               pointers, questions, removal, ruling, telling, waits, write)
 from . import settings as own
 from . import state as states
 from .errors import BadName, Locked, NoLog, NoRound, Refused, RoundsError, UnfencedTest, Unmet
@@ -73,11 +73,11 @@ ACT_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 EACH = "each"
 
 # The kinds of draft.
-PICK, ACCEPT, REJECT, READ_BACK, DONE, PARK, UNPARK = (
-    "pick", "accept", "reject", "read-back", "done", "park", "unpark")
+PICK, ACCEPT, REJECT, DONE, PARK, UNPARK = (
+    "pick", "accept", "reject", "done", "park", "unpark")
 WORDS, CORRECT, EXPLAIN = "words", "correct", "explain"
 #: The kinds the page records on Send.
-PAGE_KINDS = (PICK, ACCEPT, REJECT, READ_BACK, DONE, PARK, UNPARK)
+PAGE_KINDS = (PICK, ACCEPT, REJECT, DONE, PARK, UNPARK)
 #: The kinds the chosen agent words and records, or that need no record.
 AGENT_KINDS = (WORDS, CORRECT, EXPLAIN)
 KINDS = PAGE_KINDS + AGENT_KINDS
@@ -292,8 +292,6 @@ def _facts(event: Mapping, draft: Draft) -> dict:
     kind = event.get("type")
     if kind == "ruling.recorded":
         made["ruling"] = {"id": event.get("id"), "text": event.get("text") or event.get("rules")}
-    elif kind == "ruling.shown":
-        made["marked"] = [str(one) for one in event.get("ids") or [draft.item]]
     elif kind == "wait.marked":
         made["done"] = draft.item
     elif kind == "build.dropped":
@@ -324,10 +322,6 @@ def _record(draft: Draft, held: _Held, at: str, *, by: str, settings) -> dict:
             ruled = ruling.rule(draft.holder, item=f"revoke:{parking}", **common)
         return {"record": ptr, "at": ruled.event.get("at"),
                 "ruling": {"id": ruled.id, "text": ruled.text or ruled.event.get("rules")}}
-    if draft.kind == READ_BACK:
-        marked = shown.mark(draft.holder, draft.item, **common)
-        return {"record": ptr, "at": at, "marked": list(marked.marked or marked.already),
-                "already": not marked.marked}
     with write.watching() as writes:
         done = waits.done(draft.holder, draft.item, **common)
     return {"record": ptr, "at": at, "done": draft.item,
@@ -401,8 +395,6 @@ def _recorded_line(done: _Done) -> str:
     if draft.kind == UNPARK:
         return (f"- {where}: unparked, open again, as {(receipt.get('ruling') or {}).get('id')} "
                 f"({receipt.get('record')})")
-    if draft.kind == READ_BACK:
-        return f"- {where}: marked as read back ({receipt.get('record')})"
     note = f"\n  The operator's note:\n{quoted(draft.text)}" if draft.text else ""
     closed = " The round closed." if receipt.get("closed") else ""
     return f"- {where}: marked done ({receipt.get('record')}).{closed}{note}"
@@ -769,7 +761,7 @@ def agents(comms: Any) -> dict:
     return {"agents": names, "reason": None, "comms": True}
 
 
-__all__ = ["WAIT_S", "PAGE_NAME", "ACT_ID", "EACH", "PICK", "ACCEPT", "REJECT", "READ_BACK",
+__all__ = ["WAIT_S", "PAGE_NAME", "ACT_ID", "EACH", "PICK", "ACCEPT", "REJECT",
            "DONE", "PARK", "UNPARK", "WORDS", "CORRECT", "EXPLAIN", "PAGE_KINDS",
            "AGENT_KINDS", "KINDS", "RECORDED", "NOT_TOLD", "SENT", "REFUSED", "KEPT",
            "THIS_MESSAGE", "TEXT", "NOTHING_TO_RECORD", "Draft", "Receipts", "on_record",
