@@ -550,7 +550,7 @@ const STYLES = css`
   .card .act { color: var(--moxi-text); }
   .card .cant { color: var(--moxi-text); overflow-wrap: anywhere; }
   :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
-  textarea:focus-visible, .find:focus-visible { outline: 0; }
+  textarea:focus-visible, .find:focus-visible, .panel[data-sheet]:focus-visible { outline: 0; }
   [hidden] { display: none; }
   @media (max-width: 720px) {
     .where { position: relative; margin-bottom: 10px; white-space: normal; overflow-wrap: anywhere; }
@@ -1643,6 +1643,7 @@ export class LauncherPrompt extends LitElement {
       this.nameSaid = "";
     }
     this.sheet = openNew(kind);
+    this.#focusSheet();
     void this.#loadSheet();
   }
 
@@ -1658,6 +1659,7 @@ export class LauncherPrompt extends LitElement {
       this.nameSaid = "";
     }
     this.sheet = openSheet(preset);
+    this.#focusSheet();
     void this.#loadSheet();
   };
 
@@ -2178,6 +2180,13 @@ export class LauncherPrompt extends LitElement {
     if (previous === null && focusName) void this.updateComplete.then(() => this.#focusSheetName());
   }
 
+  /** Puts the focus on the sheet itself as soon as it is drawn, so a key pressed while its
+   * form is read, Escape among them, reaches the piece. The control that opened it may
+   * be gone by then, and the name field is drawn only once the form arrives. */
+  #focusSheet(): void {
+    void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLElement>("[data-sheet]")?.focus());
+  }
+
   /** Puts the caret in the sheet's name field, once its control is drawn. */
   #focusSheetName(): void {
     const form = this.renderRoot.querySelector("[data-sheet] [data-row='name'] moxi-ui-form");
@@ -2328,6 +2337,7 @@ export class LauncherPrompt extends LitElement {
       return;
     }
     this.sheet = reopenSheet(this.sheet, preset);
+    this.#focusSheet();
     void this.#loadSheet();
   }
 
@@ -2337,7 +2347,7 @@ export class LauncherPrompt extends LitElement {
     const finding = sheet.query.trim() !== "";
     const banner = bannerText(sheet);
     const blocks = finding ? nothing : sheetBlocks(sheet).map((block) => this.#sheetGroup(block));
-    return html`<aside class="panel" data-sheet aria-label=${sheetTitle(sheet)}>
+    return html`<aside class="panel" data-sheet tabindex="-1" aria-label=${sheetTitle(sheet)}>
       <div class="ph"><b>${sheetTitle(sheet)}</b><button type="button" class="close"
         @click=${() => this.#closeSheet()}>${CLOSE}</button></div>
       <p class="ssub">${sheetSub(sheet)}</p>

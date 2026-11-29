@@ -84,6 +84,9 @@
   projects knows.
   Opening the sheet
   closes Options, and the reverse. On a narrow page the sheet fills the screen.
+- The side sheet takes the focus as it opens, and again at `Reopen`, until its name
+  field takes it once the preset's form is read. An Escape pressed while the form is
+  still on its way closes the sheet; before, it was lost and the sheet stayed open.
 - The lines under Home's box separate a label from the text after it with a space, so
   the two are not read as one word.
 - A launched session's identity lines are reordered so its system prompt caches across
