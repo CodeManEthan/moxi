@@ -10,9 +10,10 @@
 // there and goes into the page as text. A row's lines, its `Message` act, its `Reply` act
 // and its address all open it in place. With launcher installed, at the desk, a closed row
 // whose top case is mail and that no session holds also offers `Launch`, which opens
-// Home's box on that name and applies no preset; on the phone Home seats no box. One thing is open at a time, and the page writes
-// what is open into its address with `history.replaceState` (`address-model.ts`), so Back
-// leaves the page. While the roster isn't up the last rows read stay, dim, with no acts,
+// Home's box on that name, or on the seat whose comms name it is (launcher decides); on
+// the phone Home seats no box. One thing is open at a time, and the page writes what is
+// open into its address with `history.replaceState` (`address-model.ts`), so Back leaves
+// the page. While the roster isn't up the last rows read stay, dim, with no acts,
 // and none opens.
 //
 // An opened row (`opened-model.ts`) speaks for one address, the lead or the one pressed: the
@@ -636,7 +637,8 @@ export class CommsPage extends LitElement {
     this.requestUpdate();
   }
 
-  /** `Launch` on a closed row: Home's box on `name`, ready to launch, with no preset. */
+  /** `Launch` on a closed row: Home's box on `name`, ready to launch, or on the seat whose
+   * comms name it is. */
   #launch(name: string) {
     const route = launchRoute(name);
     return html`<a slot="acts" class="do" href=${`/m/ui/${route}`} data-action="launch" @click=${(event: MouseEvent) => {

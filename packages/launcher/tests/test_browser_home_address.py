@@ -1,8 +1,9 @@
 """Home's box opened through an address, through a real shell that starts the launcher's
 real page server. `/m/ui/box/resume/<id>` opens the box on that one past session, its text
 the brief a press sends, and resumes it only when the button is pressed. `/m/ui/box/name/<id>`
-fills the box with that comms name. `/m/ui/box/project/<id>` puts the box on that project.
-None of the three applies a preset.
+fills the box with that comms name, or opens the seat whose comms name it is, with its
+preset. `/m/ui/box/project/<id>` puts the box on that project. Only a seat's name applies a
+preset.
 
 The shell runs the fake slots in slots' place and fake `claude` first on its `PATH`, so no
 resume starts a real session.
@@ -20,6 +21,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
+from moxi_launcher import presets
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
@@ -28,6 +30,13 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                  reason="the fake harness is a script run by its #! line")]
 
 RESUME = "/m/launcher/api/resume"
+#: One seat whose comms name is `ops-lead`; no seat has the name `planner`.
+SEATS = """\
+[seat.ops]
+harness = "claude"
+model = "opus"
+identity = "ops-lead"
+"""
 PREVIEW = "/m/launcher/api/preview"
 COPIED = "Copied. Paste it in your terminal."
 
@@ -52,7 +61,11 @@ def module_fake(tmp_path_factory):
 @pytest.fixture(scope="module")
 def shell(ui_shells, module_fake, on_path):
     module_fake.script(placed=3, slots=kit.free(3))
-    return ui_shells(**module_fake.options())
+    shell = ui_shells(**module_fake.options())
+    file = presets.path(env=shell.env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(SEATS)
+    return shell
 
 
 @pytest.fixture
@@ -215,6 +228,7 @@ def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_
     expect(page.locator("#moxi-pages-button")).to_contain_text("Home")
     piece.locator(".go:not([disabled])").wait_for()
     expect(piece.locator(".go")).to_have_text(re.compile(r"^Launch"))
+    # No seat has this name, so it stays a bare name.
     expect(piece.locator("[data-line=seat]")).to_have_count(0)
     piece.get_by_role("button", name=re.compile(r"^Options")).click()
     panel = piece.get_by_role("complementary", name="Options")
@@ -228,6 +242,21 @@ def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_
     assert "seat" not in body and "project_preset" not in body, body
     page.locator("#moxi-pages-button").click()
     expect(page.locator('#moxi-pages a[aria-current="page"]')).to_have_text("Home")
+
+
+def test_a_name_that_is_a_seats_identity_opens_that_seat_with_its_preset(page):
+    piece = opened(page, "/m/ui/box/name/ops-lead")
+    expect(piece.locator("[data-box=name]")).to_be_visible()
+    line = piece.locator("[data-line=seat]")
+    expect(line.locator("b")).to_have_text("ops")
+    expect(piece.locator('[data-item="seat-preset"] .pre')).to_have_text("ops▾")
+    expect(piece.locator(".chip")).to_contain_text("opus")
+    expect(piece.locator('[data-line="changed"]')).to_have_count(0)
+    piece.locator(".go:not([disabled])").wait_for()
+    with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as posted:
+        piece.locator(".go").click()
+    body = json.loads(posted.value.post_data)
+    assert body["seat"] == "ops" and "project_preset" not in body, body
 
 
 def test_a_project_address_opens_the_box_on_that_project_with_no_preset(page, shell):

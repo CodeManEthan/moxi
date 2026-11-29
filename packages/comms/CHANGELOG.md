@@ -3,7 +3,8 @@
 ## Unreleased
 
 - With launcher installed, a closed row whose top case is mail and that no session holds
-  links `Launch`, which opens Home's box on that name and applies no preset. Without
+  links `Launch`, which opens Home's box on that name and applies no preset, or on the
+  seat whose identity that name is, with its preset. Without
   launcher, and on the phone, where Home seats no box, the link is absent. `Message`
   stays.
 - Session spans: the daemon keeps which session id each binding served and when, from

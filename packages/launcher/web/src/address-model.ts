@@ -5,7 +5,8 @@
 // and a link's search and hash do not travel with an in-document move. One segment after
 // the state, so an id that holds a slash survives encoding. `resume` is the box on one
 // past session, its text the brief a press of the button sends. `name` fills the box with
-// a comms name. `project` puts the box on a project. None of the three applies a preset.
+// a comms name, or opens the seat whose identity that name is, with its preset. `project`
+// puts the box on a project. Only a seat's name applies a preset.
 // The address opens the box. A resume waits for the button: nothing is sent to
 // `/api/resume` until then.
 //

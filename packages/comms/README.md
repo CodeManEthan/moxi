@@ -477,7 +477,8 @@ reads adds to it when installed:
   that time has come), the row for a warm session waiting on other agents with nothing
   keeping it warm, and `Keep warm` on it when launcher can keep it warm. A closed row
   whose top case is mail and that no session holds also links `Launch`, which opens
-  Home's box filled with that name (`/m/ui/box/name/<name>`) and applies no preset. A
+  Home's box filled with that name (`/m/ui/box/name/<name>`) and applies no preset, or,
+  for a name that is a seat's identity, on that seat with its preset. A
   name a session holds draws no `Launch`. Without launcher, and on the phone, where Home
   seats no box, that link is absent. A press is
   disabled until launcher answers and its next reading comes, or for 20 s; a refusal leads

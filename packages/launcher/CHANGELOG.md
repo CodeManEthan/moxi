@@ -2,15 +2,17 @@
 
 ## Unreleased
 
-- Home's box opens from an address, `/m/ui/box/<state>/<id>`, and applies no preset.
+- Home's box opens from an address, `/m/ui/box/<state>/<id>`, and applies no preset
+  unless it names a seat's comms name.
   `resume/<session id>` puts the box on that one past session: the text in the box is the
   brief a press sends, and the button resumes the session. A line in the box names the
   session (its harness, where it ran, its comms name, its place and when it last ran),
   and the place, the harness and model chip and Options are shown off, since the press
   sends only the session and the brief. Nothing is sent to `/api/resume` until the
-  button, and after a press the button waits for the session to be read again. A session the launcher never launched leaves the button
-  off and says `Nothing to resume`. `name/<name>` fills the box with that comms name,
-  ready to launch. `project/<key>` puts the line on that project. `GET
+  button, and after a press the button waits for the session to be read again. A
+  session the launcher never launched leaves the button off and says `Nothing to
+  resume`. `name/<name>` fills the box with that comms name, ready to launch; a name that
+  is a seat's identity opens that seat instead, with its preset and place. `project/<key>` puts the line on that project. `GET
   /api/sessions?session=<id>`, asked alone, returns the one past entry that id belongs
   to, or none.
 - A seat or project preset can be written without editing `presets.toml` by hand. `moxi
