@@ -6,6 +6,8 @@ declared stores. These rows add what only slots knows, and write no doctor recor
     system        off on native Windows, where this is the only row
     tmux          the recorded path the server uses: fail when unset, not absolute,
                   missing or below 3.2
+    max_slots     only when the value written lies outside 1 to 999: warn, naming the
+                  value written and the value used
     server mode   warn where no supervisor runs (the server starts on demand)
     linger        on systemd, warn when linger is off: the server and every slot stop at
                   the user's last logout
@@ -227,6 +229,22 @@ def mismatches_row() -> Row:
     return _row("mismatches", "ok", f"{count} saved in {mismatches_dir}")
 
 
+def max_slots_rows() -> list[Row]:
+    """A warning when `max_slots` is written outside 1 to 999 and read as the nearest
+    end; none otherwise, and none when the config can't be read (the tmux row fails)."""
+    from .settings import MAX_SLOTS_KEY, max_slots
+
+    try:
+        used, written = max_slots()
+    except NotSetUp:
+        return []
+    if written is None:
+        return []
+    return [_row(MAX_SLOTS_KEY, "warn",
+                 f"{MAX_SLOTS_KEY} is written as {written} and read as {used}",
+                 f"moxi config set {MODULE} {MAX_SLOTS_KEY} {used}")]
+
+
 def registry_rows() -> list[Row]:
     from . import panes, registry
     from .errors import RegistryError
@@ -313,6 +331,7 @@ def rows() -> Iterator[Row]:
     if first.state == "off":
         return
     yield tmux_row()
+    yield from max_slots_rows()
     yield server_mode_row()
     if (linger := linger_row()) is not None:
         yield linger
@@ -326,6 +345,6 @@ def rows() -> Iterator[Row]:
 
 
 __all__ = ["STALE_LAUNCH", "TRAMPOLINE", "CHECKS", "system_row", "tmux_row",
-           "server_mode_row", "linger_row", "options_row", "socket_row",
+           "max_slots_rows", "server_mode_row", "linger_row", "options_row", "socket_row",
            "launch_files_row", "trampoline_row", "mismatches_row", "registry_rows",
            "holds_rows", "hooks_rows", "HOOK_FAILURES_DAYS", "rows"]

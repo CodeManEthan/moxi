@@ -32,7 +32,8 @@ layout (`~/.local/state/moxi/<host>/comms/`) are read where they are; a later re
 moxi moves them. `moxi paths comms` prints every directory.
 
 `comms.db` is comms' one store: the record of messages, each name's waiting mail and
-cursor, the binding history, the identities and the reserved names. An install that
+cursor, the binding history and the session spans, the identities and the reserved
+names. An install that
 still has comms 0.2's files (`record.db`, `cursors/`, and `directory.db` and
 `bindings.db` under DATA) moves them into it at the first open, and renames each to
 `<name>.0.2-moved` in place; `moxi comms migrate --dry-run` says what it would move, and
@@ -118,7 +119,7 @@ expiry = "24h"                        # how long a send waits before it is dropp
 | `[policy] labels` | `{}` | | send-only identities by qualified name, each mapped to the words the send and reply verbs use when they refuse it as a recipient. Without a label it is "a send-only identity". |
 | `[provision] operator` | `operator` | | the human's identity name, provisioned at first start |
 | `[delivery] expiry` | `24h` | `MOXI_COMMS_DELIVERY_EXPIRY` | how long a sent message may wait undelivered before it is dropped, when the send names no `--expires`: a whole number with `s`, `m`, `h` or `d` (`30m`, `6h`, `3d`), or `never`. The send verb writes the expiry on the message's first line, so a change touches only later sends. Nothing goes back to the sender when a message expires; `moxi comms explain` says `expired`. Read at each send. |
-| `[cache] required` | `false` | | makes the daemon refuse to start when the cache module is absent or broken (`moxi install comms --with cache` installs it), so the cold-send hold cannot switch off without a word. With this off, an absent or broken cache makes every agent read as having no cache and get its mail live. Read at the daemon's start. |
+| `[cache] required` | `false` | | makes the daemon refuse to start when the cache module is absent or broken (`moxi install comms --with cache` installs it), so the cold-send hold cannot switch off without a word. With it on, a send whose read finds the cache module absent under a running daemon is refused `cache-unread` (exit 75), read at each send. With this off, an absent or broken cache makes every agent read as having no cache: its mail goes at once and the send reports it `unchecked`. Read at the daemon's start, and at each send. |
 | `[mcp] enabled` | `true` | | serve comms' tools to sessions over MCP, from the daemon, on `127.0.0.1`. Off, the daemon loads nothing of the MCP libraries and launches get no tools. Read at the daemon's start; launches follow what the running daemon serves, not the file. |
 | `[mcp] port` | `8450` | | the loopback port the tools are served on, 1 to 65535. The address is always `127.0.0.1`. Read at the daemon's start; a launch uses the address the running daemon answers. |
 | `[connector] identity` | `claude-app` | | the global name comms' tools in the Claude apps send and receive as, through the connector. Provisioned as a standing name when the connector starts them; never the operator's name. Read at the connector's start. |

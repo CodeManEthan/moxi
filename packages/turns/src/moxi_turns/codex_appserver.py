@@ -5,6 +5,10 @@ The child is a foreign binary, so it holds no lifeline of its own: it runs under
 the host goes, by any death. It stays in the host's process group and session. Its
 stdin is ``/dev/null``: the terminal, when the host has one, belongs to the window.
 
+``program`` finds the Codex program turns runs, by turns' ``codex.program`` setting, read
+at each use: the host's app-server and its window, the rate-limit pull and the doctor's
+"Codex binary" row all take it.
+
 ``codex_rate_limits`` is the library's pull of the account's Codex rate limits: through a
 live Codex host's ``usage.codex_limits``, else through a short-lived app-server of its own
 (this module's ``AppServer`` and the WebSocket client), which starts no thread, so no
@@ -34,6 +38,8 @@ from .procs import TERM_GRACE, with_stdin
 log = logging.getLogger("moxi.turns.codex.appserver")
 
 BINARY = "codex"
+#: The turns setting naming the Codex program; empty means `BINARY` on `PATH`.
+PROGRAM_KEY = "codex.program"
 #: The app-server's read of the account's rate limits (no params), and its push.
 LIMITS_READ = "account/rateLimits/read"
 LIMITS_UPDATED = "account/rateLimits/updated"
@@ -41,6 +47,32 @@ LIMITS_UPDATED = "account/rateLimits/updated"
 LIMITS_READ_S = 2.5
 #: `codex_rate_limits`'s default bound, in seconds.
 PULL_S = 3.0
+
+
+class ProgramMissing(RuntimeError):
+    """`codex.program` names a program that isn't there."""
+
+
+def program(env=None) -> str | None:
+    """The Codex program to run, found now. With `codex.program` set: a bare name looked
+    up on `env`'s `PATH` (Windows adds `PATHEXT`), or a full path (`~` expanded) used as
+    it is; either raises `ProgramMissing` when it finds no program. With it empty: `codex`
+    on `PATH`, or None when it isn't there. Raises `moxi.config.ConfigError` when turns'
+    config can't be read."""
+    from . import config
+
+    value = str(config.load(env)[PROGRAM_KEY] or "").strip()
+    path = (os.environ if env is None else env).get("PATH")
+    if not value:
+        return shutil.which(BINARY, path=path)
+    expanded = os.path.expanduser(value)
+    if os.path.dirname(expanded):
+        found = shutil.which(expanded) if os.path.isabs(expanded) else None
+    else:
+        found = shutil.which(expanded, path=path)
+    if found is None:
+        raise ProgramMissing(f"{PROGRAM_KEY} names {value}, which is not a program here")
+    return found
 
 
 class AppServerBusy(AppServerOffline):
@@ -189,7 +221,11 @@ def codex_rate_limits(*, timeout_s: float = PULL_S) -> CodexLimits | None:
     if time.monotonic() >= deadline:
         log.info("no Codex rate limits within %g s", timeout_s)
         return None
-    binary = shutil.which(BINARY)
+    try:
+        binary = program()
+    except Exception as exc:  # noqa: BLE001 - the pull answers None with the reason
+        log.info("no Codex rate limits: no live Codex host answered and %s", exc)
+        return None
     if binary is None:
         log.info("no Codex rate limits: no live Codex host answered and %s is not on "
                  "PATH", BINARY)
@@ -270,4 +306,5 @@ def _from_app_server(binary: str, deadline: float) -> CodexLimits:
 
 
 __all__ = ["AppServer", "AppServerBusy", "BINARY", "CodexLimits", "LIMITS_READ",
+           "PROGRAM_KEY", "ProgramMissing", "program",
            "LIMITS_UPDATED", "codex_rate_limits", "listen_argv", "socket_answers"]

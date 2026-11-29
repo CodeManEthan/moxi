@@ -26,6 +26,16 @@ turns = ["moxi-turns>=0.2.8,<0.3"]
 projects = ["moxi-projects>=0.1,<0.2"]
 # The browser UI shell: with it, the usage page and its limits and cost blocks show there.
 ui = ["moxi-ui>=0.2.8,<0.3"]
+# refresh_usage in the Claude apps, through the public MCP host, with the redaction it
+# names today's dearest sessions through, which this extra brings through usage's own
+# `secrets` extra, so `--with connector` alone names them. usage reaches the host only
+# through moxi.modules.load("connector", interface=1).
+connector = ["moxi-connector>=0.1,<0.2", "moxi-usage[secrets]"]
+# secrets' chat redaction, with personal-data's validators: refresh_usage names today's
+# dearest sessions through it, and leaves them out without it. The `connector` extra
+# brings this one. usage reaches it only through moxi.modules.load("secrets",
+# interface=1).
+secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -39,6 +49,10 @@ moxi-usage-measure = "moxi_usage.measure:main"
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
 usage = "moxi_usage.module"
+
+# usage's tool on the connector, which only the host loads.
+[project.entry-points."moxi.connector.providers"]
+usage = "moxi_usage.connector:PROVIDER"
 
 # usage's rows for turns' session events: the warn-at mark and the limits readings.
 [project.entry-points."moxi.turns.listeners"]

@@ -41,7 +41,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
             for key in settings.BUILD_KEYS} == {
         "into": None, "land": "finish", "check": None, "ci": None,
         "finish": [{"do": "merge", "id": "merge"}],
-        "check_on": "merged", "shared_paths": [], "keep_branch": False,
+        "check_on": "merged", "shared_paths": [], "drift_ignore": [], "keep_branch": False,
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
         "disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                        ".mypy_cache", "node_modules", "*.egg-info"]}
@@ -71,6 +71,7 @@ BOTH = """\
     check = { command = "make check", timeout_s = 600 }
     finish = [ { do = "merge" }, { do = "push", remote = "origin" } ]
     shared_paths = ["*.lock"]
+    drift_ignore = ["docs/ledger.tsv", "*.rows"]
     keep_branch = true
     lock_ref = "refs/locks/finish"
     brief = ["Run only your own tests."]
@@ -89,6 +90,8 @@ def test_a_projects_own_value_is_read_over_the_default(write_config):
     assert settings.build_setting(read, "proj-a", "check") == {"command": "make check",
                                                               "timeout_s": 600}
     assert settings.build_setting(read, "proj-a", "shared_paths") == ["*.lock"]
+    assert settings.build_setting(read, "proj-a", "drift_ignore") == [
+        "docs/ledger.tsv", "*.rows"]
     assert settings.build_setting(read, "proj-a", "keep_branch") is True
     assert settings.build_setting(read, "proj-a", "lock_ref") == "refs/locks/finish"
     assert settings.build_setting(read, "proj-a", "brief") == ["Run only your own tests."]
@@ -355,6 +358,8 @@ def test_a_sitting_count_of_zero_is_accepted():
     ("lock_ref = false", "lock_ref", "is a boolean, not a name"),
     ('private_files = "AGENTS.md"', "private_files", "is not a list of strings"),
     ("private_files = [1]", "private_files", "is not a list of strings"),
+    ('drift_ignore = "docs/ledger.tsv"', "drift_ignore", "is not a list of strings"),
+    ("drift_ignore = [1]", "drift_ignore", "is not a list of strings"),
 ])
 def test_a_project_value_of_the_wrong_type_is_refused(body, key, words):
     error = refusal(project(body))
@@ -402,6 +407,34 @@ def test_a_private_file_that_is_missing_from_the_repo_passes_the_check():
 def test_private_files_is_a_projects_own_key_with_no_default():
     error = refusal('[defaults]\nprivate_files = ["AGENTS.md"]\n')
     assert error.key == "defaults.private_files"
+
+
+@pytest.mark.parametrize("entry, words", [
+    ("", "which is empty"),
+    ("docs\\ledger.tsv", "holds a \\"),
+    ("/docs/ledger.tsv", "not relative"),
+    ("./docs/ledger.tsv", "not relative"),
+    ("*", "matches every path"),
+    ("**", "matches every path"),
+    ("*/*", "matches every path"),
+    ("[!a]*/?", "matches every path"),
+])
+def test_a_drift_ignore_entry_that_is_no_relative_glob_or_matches_everything_is_refused(
+        entry, words):
+    error = refusal(project(f"drift_ignore = [{json.dumps(entry)}]"))
+    assert error.key == "projects.proj-a.drift_ignore"
+    assert repr(entry) in error.problem and words in error.problem
+    assert error.fix.startswith("write paths relative to the repo's root, with /")
+
+
+def test_drift_ignore_globs_that_name_a_path_pass_the_check():
+    assert settings.check_text(project(
+        'drift_ignore = ["docs/ledger.tsv", "*.rows", "pkg/*/renames.tsv"]')) is None
+
+
+def test_drift_ignore_is_a_projects_own_key_with_no_default():
+    error = refusal('[defaults]\ndrift_ignore = ["docs/ledger.tsv"]\n')
+    assert error.key == "defaults.drift_ignore"
 
 
 def test_a_project_that_is_not_a_table_is_refused():
