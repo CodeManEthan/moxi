@@ -7,11 +7,12 @@ a Moxi program's environment carries it, and `marked` adds it to an environment 
 from scratch. The mark can stop this account's terminal record from being written, never
 cause one: a process that started with it is one Moxi started.
 
-`note()` also keeps which harness tool marks (`TOOL_MARKS`) the process started with: a
-variable a harness sets for every command its tools run. Like the mark, one can only stop
-a record. And it keeps the value of `MOXI_TEST_RUN_PID` the process started with
-(`test_run_pid`): a test kit names its pytest run there, by pid, and the agent test stops
-at that run and nowhere else (`moxi.terminal._walk`).
+`note()` also keeps the names of the environment the process started with
+(`start_names`, names only, never values): the walk matches the harness table's tool marks
+against them, a tool mark being a variable a harness sets for every command its tools run.
+Like the mark, one can only stop a record. And it keeps the value of `MOXI_TEST_RUN_PID`
+the process started with (`test_run_pid`): a test kit names its pytest run there, by pid,
+and the agent test stops at that run and nowhere else (`moxi.terminal._walk`).
 
 Standard library only, and nothing imported beyond `os` and `sys`, since every import of
 the core runs this.
@@ -33,11 +34,6 @@ STARTED_BY_ENV = "MOXI_STARTED_BY"
 #: The mark's value in the environment this process started with; None when it had none.
 #: Read once, by `note()`, before this process sets the mark itself.
 started_by: str | None = None
-#: The harnesses' tool marks, each with the harness that sets it for every command its
-#: tools run: Claude Code sets `CLAUDECODE`, sandbox on or off.
-TOOL_MARKS = {"CLAUDECODE": "claude"}
-#: The tool marks in the environment this process started with, in `TOOL_MARKS` order.
-tool_marks: tuple[str, ...] = ()
 #: The names of the environment this process started with (names only, never values).
 start_names: frozenset[str] = frozenset()
 #: The variable a test kit names its pytest run in, by the run's pid. The kit owns the
@@ -51,16 +47,15 @@ _noted = False
 
 
 def note() -> None:
-    """Keep whether this process started with the mark, which tool marks it started with
-    and the test kit's run pid it started with, then set the mark if it wasn't there. Only
+    """Keep whether this process started with the mark, the names of the environment it
+    started with and the test kit's run pid it started with, then set the mark if it wasn't there. Only
     the first call does anything, so reloading the package notes nothing new."""
-    global started_by, tool_marks, start_names, test_run_pid, program, _noted
+    global started_by, start_names, test_run_pid, program, _noted
     if _noted:
         return
     _noted = True
     started_by = os.environ.get(STARTED_BY_ENV)
     start_names = frozenset(os.environ)
-    tool_marks = present(os.environ, TOOL_MARKS)
     test_run_pid = os.environ.get(TEST_RUN_PID_ENV)
     program = _program()
     if started_by is None:

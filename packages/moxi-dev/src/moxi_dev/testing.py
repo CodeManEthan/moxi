@@ -454,8 +454,8 @@ WINDOWS = os.name == "nt"
 
 #: The prefixes of the variables a harness keeps in an agent's session, which the
 #: run-level clear removes (module doc, The run-level clear): Claude Code's (`CLAUDECODE`,
-#: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's and OpenCode's, the three
-#: harnesses the core's agent test knows.
+#: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's and OpenCode's: the
+#: harnesses whose session variables the kit knows, each one the core's agent test knows.
 AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE")
 #: The names a harness sets outside its prefix, which the clear removes too: Claude Code
 #: sets `AI_AGENT`, and on its tool commands the other three.

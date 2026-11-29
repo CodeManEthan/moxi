@@ -706,11 +706,11 @@ def test_on_windows_the_clear_matches_names_without_case(monkeypatch):
     assert testing.cleared_names(env) == []
 
 
-def test_the_clear_has_a_prefix_for_each_harness_the_agent_test_knows():
-    from moxi.terminal import _walk
+def test_each_prefix_the_clear_takes_is_a_harness_the_agent_test_knows():
+    harnesses = pytest.importorskip("moxi.harnesses")
 
-    assert sorted(prefix.rstrip("_").lower() for prefix in testing.AGENT_ENV_PREFIXES) == (
-        sorted(_walk.HARNESSES))
+    assert {prefix.rstrip("_").lower() for prefix in testing.AGENT_ENV_PREFIXES} <= set(
+        harnesses.built_in())
 
 
 def test_a_plugin_s_inputs_are_its_declared_names():
