@@ -7159,6 +7159,7 @@ usage	packages/usage/src/moxi_usage/page.py	"folder": _MAYBE_PATH,	keep	folder	f
 usage	packages/usage/src/moxi_usage/page.py	#: * `folder`: the folder the session's record gives, else the `cwd` the index stored.	keep	folder	folder
 usage	packages/usage/src/moxi_usage/page.py	#: `folder` and `started`, never by its id.	keep	folder	folder
 usage	packages/usage/src/moxi_usage/page.py	`harness`, `project`, `folder` (a folder's whole path: the files	keep	folder	folder
+usage	packages/usage/src/moxi_usage/page.py	`since=<opened>&until=<resets_at>` is one window's period), `harness`, `project`, `folder` (a folder's whole path: the files	keep	folder	folder
 usage	packages/usage/src/moxi_usage/page.py	hold a path carries the mark `path` (a `cwd`, a session's `folder`, the `home` folder),	keep	folder	folder
 usage	packages/usage/src/moxi_usage/page.py	values=("project", "folder")), **FILTERS},	keep	folder	folder
 usage	packages/usage/src/moxi_usage/page.py	`folder` each take one key or several, one to a line, and keep the files any of them	keep	folder	folder
@@ -7175,6 +7176,7 @@ usage	packages/usage/src/moxi_usage/pagehandlers.py	_refs.ref	name	folder	work_d
 usage	packages/usage/src/moxi_usage/pagehandlers.py	await self.snapshot.changed()	use	changed	on_changed
 usage	packages/usage/src/moxi_usage/pagehandlers.py	if isinstance(item.get("folder"), str):	keep	folder	folder
 usage	packages/usage/src/moxi_usage/pagehandlers.py	work_dir = item["folder"]	keep	folder	folder
+usage	packages/usage/src/moxi_usage/pagehandlers.py	name, work_dir = item.get("name"), item.get("folder")	keep	folder	folder
 usage	packages/usage/src/moxi_usage/pagehandlers.py	# A `project` or `folder` the page sends: one key, or several on lines of their own.	keep	folder	folder
 usage	packages/usage/src/moxi_usage/pagehandlers.py	"work_dir": _places(query.get("folder")), "model": query.get("model"),	keep	folder	folder
 usage	packages/usage/src/moxi_usage/reports.py	"""The `folder` filter as files hold a `cwd`: a whole path, with no slash after it."""	use	`folder`	`work_dir`
@@ -7348,6 +7350,9 @@ usage	packages/usage/tests/test_page.py	source(conn, "/p/s3.jsonl", [request("v1
 usage	packages/usage/tests/test_page.py	source(conn, "/p/typed.jsonl", [request("n1", T0, input=9000)],	use	input=	input_tokens=
 usage	packages/usage/tests/test_page.py	source(conn, f"/p/s{n:03d}.jsonl", [request(f"r{n}", T0 + n, input=1000 + n)],	use	input=	input_tokens=
 usage	packages/usage/tests/test_page.py	assert body["filters"] == [{"name": "folder", "value": "/w/tool, /w/app"}]	keep	folder	folder
+usage	packages/usage/tests/test_page_reads.py	names.held = {("claude", "a"): {"name": "Fix the LEDGER", "folder": "/w/one",	keep	folder	folder
+usage	packages/usage/tests/test_page_reads.py	found.held[("claude", "b")] = {"folder": "/visible/Shown-Here", "started": T0 + 60}	keep	folder	folder
+usage	packages/usage/tests/test_page_reads.py	assert [(row["session_id"], row["folder"], row["cwd"]) for row in body["rows"]] == [	keep	folder	folder
 usage	packages/usage/tests/test_reports.py	"folder": "/w/app"}	keep	folder	folder
 usage	packages/usage/tests/test_reports.py	-	name	test_a_folder_on_no_index_is_still_checked_and_named	test_a_dir_on_no_index_is_still_checked_and_named
 usage	packages/usage/tests/test_reports.py	-	name	test_a_sessions_origin_is_its_folder_and_its_earliest_request_whatever_the_range	test_a_sessions_origin_is_its_dir_and_its_earliest_request_whatever_the_range
