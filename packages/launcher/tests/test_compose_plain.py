@@ -294,7 +294,8 @@ def test_an_int_row_composes_nothing_at_the_value_its_file_names_unset(monkeypat
 
 @pytest.mark.parametrize("change, problem", [
     ('type = "int"\ndefault = 0\nunset = 0', None),
-    ('type = "string"\ndefault = ""\nunset = 0', "only an int or a float row"),
+    ('type = "string"\ndefault = ""\nunset = 0', "only an int, a float or a bool row"),
+    ('type = "bool"\ndefault = true\nunset = 1', "unset value that does not fit"),
     ('type = "int"\ndefault = 0\nunset = "none"', "unset value that does not fit")])
 def test_the_unset_field_is_checked(change, problem):
     rows = TURNS_ROW.replace('type = "int"\ndefault = 0\nunset = 0', change)

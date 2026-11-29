@@ -60,6 +60,10 @@ the catalog's own:
              harness sends; `drop`, the row unset, for a row about who the session is,
              what its first turn says, or how it lives and ends; `own`, the row composed
              again for the fork, for a row the launcher composes for each launch itself
+    unset    the value that sets nothing and composes no flag: on an `int` or `float`
+             row, the number its harness reads as no value; on a `bool` row, `true`, so
+             the row's flag (one that turns a thing off) is composed when the value is
+             false
 
 The modes are Claude's `interactive` (`claude`) and `print` (`claude -p`), and Codex's
 `interactive` (`codex`), `exec` (`codex exec`) and `host` (turns' Codex host, and comms'
@@ -135,7 +139,7 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex")
+HARNESSES = ("claude", "codex", "grok")
 
 
 class _FromFiles(Mapping):
@@ -180,7 +184,9 @@ TAKES_POLICY = "takes_policy_directors"
 #: approvals, its approve-for-me hands approvals to an automatic reviewer, and its host
 #: takes a permissions profile in place of a sandbox mode. Codex also takes hidden
 #: aliases that its `--help` never shows, so the help check can't find them: `--yolo`
-#: for the bypass and `--not-so-yolo` for approve-for-me.
+#: for the bypass and `--not-so-yolo` for approve-for-me. Grok's approve every tool
+#: (`--always-approve`, and its hidden `--yolo`) or add an allow rule (`--allow`, and the
+#: hidden `--allowedTools` and `--allowed-tools`), each what its permission mode sets.
 POSTURE_FLAGS = {
     "claude": {"--dangerously-skip-permissions": "permission_mode",
                "--allow-dangerously-skip-permissions": "permission_mode"},
@@ -189,6 +195,11 @@ POSTURE_FLAGS = {
               "--yolo": "sandbox",
               "--approve-for-me": "approval",
               "--not-so-yolo": "approval"},
+    "grok": {"--always-approve": "permission_mode",
+             "--yolo": "permission_mode",
+             "--allow": "permission_mode",
+             "--allowedTools": "permission_mode",
+             "--allowed-tools": "permission_mode"},
 }
 #: Flags of turns' Codex host that a launch never passes on, though the host takes them,
 #: each with what to do instead. A thread is resumed only through the launcher's own
@@ -535,8 +546,8 @@ class Row:
     """One catalog row. `harness` is None for a launcher row. `requires` is one module's
     name, or a tuple of several, all needed (`required` is always the tuple). `shown_with`
     is always a tuple, empty when the row names none. `unset` is the value the row's file
-    says sets nothing (an int row's `0` where its harness reads 0 as no value), None
-    when it names none."""
+    says sets nothing (an int row's `0` where its harness reads 0 as no value, a bool
+    row's true where its flag turns a thing off), None when it names none."""
 
     name: str
     harness: str | None
@@ -687,7 +698,10 @@ class Row:
 
     def sets(self, value: object) -> bool:
         """Whether `value` sets the row: it is set (`is_set`) and is not the value the
-        row's file names as setting nothing (`unset`)."""
+        row's file names as setting nothing (`unset`). A bool row whose unset value is
+        true is set by false."""
+        if self.type == "bool" and self.unset is not None:
+            return isinstance(value, bool) and value is not self.unset
         return is_set(value) and not (self.unset is not None and value == self.unset)
 
     def tokens(self, mode: str, value: object, *, cwd: str | os.PathLike | None = None
@@ -1216,8 +1230,8 @@ def _row(name, spec, harness, source, mode_names: Sequence[str] = ()) -> Row:
     fork = spec.get("fork")
     panel = _panel(spec, kind, values, bad)
     unset_value = spec.get("unset")
-    if unset_value is not None and kind not in ("int", "float"):
-        raise bad("has unset, which only an int or a float row takes")
+    if unset_value is not None and kind not in ("int", "float", "bool"):
+        raise bad("has unset, which only an int, a float or a bool row takes")
 
     built = Row(name=name, harness=None if harness == LAUNCHER else harness, type=kind,
                 default=default, doc=doc, values=values, env=env, retired=retired,
@@ -1940,9 +1954,10 @@ def diff(harness: str, *, read: Reader | None = None) -> Diff:
 
     `read(argv)` returns a command's output, or None when the command is not on PATH; it
     raises `OSError` or `subprocess.SubprocessError` when the command cannot run. The
-    default runs it with `moxi.proc.run`."""
+    default runs it with `moxi.proc.run`, without the catalog's `env_remove` names in its
+    environment, as a launch's harness runs."""
     catalog = load(harness)
-    read = read or _run_help
+    read = read or (lambda argv: _run_help(argv, remove=catalog.env_remove))
     versions: dict = {}
     return Diff(harness, tuple(_diff_one(catalog, help_, read, versions)
                                for help_ in catalog.helps))
@@ -1999,7 +2014,9 @@ def _version_key(text: str) -> tuple:
     return tuple(int(part) for part in text.split("."))
 
 
-def _run_help(argv: Sequence[str]) -> str | None:
+def _run_help(argv: Sequence[str], *, remove: Sequence[str] = ()) -> str | None:
+    """`argv`'s output, run with this process's environment less the names `remove`
+    lists (case-blind on Windows); None when its command is not on PATH."""
     import shutil
 
     from moxi import proc
@@ -2007,7 +2024,12 @@ def _run_help(argv: Sequence[str]) -> str | None:
     exe = shutil.which(argv[0])
     if exe is None:
         return None
-    done = proc.run([exe, *argv[1:]], timeout_s=HELP_TIMEOUT)
+    env = None
+    if remove:
+        norm = str.upper if os.name == "nt" else (lambda name: name)
+        gone = {norm(name) for name in remove}
+        env = {name: value for name, value in os.environ.items() if norm(name) not in gone}
+    done = proc.run([exe, *argv[1:]], timeout_s=HELP_TIMEOUT, env=env)
     return (done.stdout or b"").decode("utf-8") + (done.stderr or b"").decode("utf-8")
 
 

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- The launcher launches Grok (`--harness grok`), the first plain harness: one catalog
+  file, `grok.toml`, read by a general composer (`compose.plain`) that any harness whose
+  `[catalog]` says `composer = "plain"` uses. A plain launch picks its mode by target,
+  puts its first turn on the command line or in a run file, `<id>.brief.md` (0600, swept
+  with the run log), refuses a comms name, director, scope, start posture and standing
+  instructions (`not-carried`), mints no session id, and starts no turns host.
+  `Composition` gains `unset_env` (the catalog's `env_remove`, dropped from the child's
+  environment after the scrub and shown on `preview`'s new `removes:` line and in
+  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`,
+  exit-session, keep-warm and clear-expired refuse a plain launch (`plain-harness`), and
+  park leaves one alone. A first turn on the command line of a command found as a
+  `.cmd` or `.bat` file is refused (`batch-prompt`). Grok shares Claude's
+  `permission_mode`; `--always-approve`, `--yolo` and its allow-rule flags are refused
+  when passed on. Grok's `subagents` row is on by default; `--no-subagents` turns it off
+  and composes Grok's `--no-subagents`. A catalog row may name its `unset` value (an int
+  or a float row, or `true` on a bool row whose flag turns a thing off), which composes
+  no flag. The doctor's `off` line names the command, its help runs leave
+  out the catalog's `env_remove` names, and its warn hint says an unknown flag is refused
+  for a harness that passes nothing on. `pagehandlers.DEFAULT_HARNESSES` is now
+  `default_harnesses()`, and `defaults.BOTH` is `defaults.read_by(harnesses)`.
+
 - A seat or project preset can be written without editing `presets.toml` by hand. `moxi
   launcher presets set seat|project NAME ROW=VALUE ... [--unset ROW ...]` writes the rows
   given to one preset, making it when the file lacks it, and removes the rows `--unset`

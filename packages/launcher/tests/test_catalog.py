@@ -90,6 +90,8 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("claude", "disallowed_tools", []),
     ("codex", "sandbox", "workspace-write"),
     ("codex", "approval", "on-request"),
+    ("grok", "permission_mode", "default"),
+    ("grok", "sandbox_profile", ""),
 ])
 def test_the_posture_rows_and_their_shipped_defaults(harness, name, default):
     row = catalog.load(harness)[name]
@@ -101,7 +103,8 @@ def test_only_the_posture_rows_are_posture():
                if r.posture}
     assert posture == {("claude", "permission_mode"), ("claude", "allowed_tools"),
                        ("claude", "disallowed_tools"), ("codex", "sandbox"),
-                       ("codex", "approval")}
+                       ("codex", "approval"), ("grok", "permission_mode"),
+                       ("grok", "sandbox_profile")}
 
 
 def test_the_owned_rows():
@@ -109,7 +112,8 @@ def test_the_owned_rows():
              if r.owned}
     assert owned == {("claude", "session_id"), ("claude", "append_system_prompt_file"),
                      ("claude", "plugin_dir"), ("claude", "resume"), ("codex", "cwd"),
-                     ("codex", "update_check"), ("codex", "skip_git_check")}
+                     ("codex", "update_check"), ("codex", "skip_git_check"),
+                     ("grok", "cwd")}
 
 
 def test_remote_control_is_interactive_only_and_every_other_claude_row_prints_too():
@@ -843,6 +847,8 @@ def expected_flags(harness: str, help_name: str) -> set:
     cat = catalog.load(harness)
     help_ = next(h for h in cat.helps if h.name == help_name)
     flags = set(help_.others)
+    flags.update(cat.modes[mode].prompt_flag for mode in help_.modes
+                 if cat.modes[mode].prompt_flag)
     for row in cat:
         for mode in help_.modes:
             spelled = row.modes.get(mode)

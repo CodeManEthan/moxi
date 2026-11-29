@@ -49,7 +49,8 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
     monkeypatch.setattr(joiner, "cache_api", lambda: None)
     rows = list(doctor.rows(read=lambda argv: None))
     assert [(row.name, row.state) for row in rows] == [("catalog.claude", "off"),
-                                                       ("catalog.codex", "off")]
+                                                       ("catalog.codex", "off"),
+                                                       ("catalog.grok", "off")]
 
 
 def test_session_env_names_the_exact_stamps_not_the_prefix(found):

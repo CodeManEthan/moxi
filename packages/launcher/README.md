@@ -1,6 +1,6 @@
 # moxi-launcher
 
-Moxi's launcher starts Claude Code and Codex sessions. A launch is one call: it takes at
+Moxi's launcher starts Claude Code, Codex and Grok sessions. A launch is one call: it takes at
 most one preset, lays the flags you type over it, checks the result against a catalog of
 each harness's flags, composes the command, writes a row to the launch log, and starts the
 session in this terminal, headless, or (with slots) in a tmux slot. The CLI calls the same
@@ -59,6 +59,27 @@ permission mode and tool lists, Codex's sandbox and approval) is a posture row. 
 that sets one to something other than your default (your `[defaults]` value, else the
 shipped one) is refused unless you add `--off-posture`. Put the posture you work with in
 `[defaults]`.
+
+**Grok, and other plain harnesses.** Grok is a plain harness: its catalog file says
+everything a launch needs (the command, its modes, the targets each mode runs in, where
+the first turn goes, the Moxi modules its launches use, whether unknown flags pass on, and
+any environment names taken out of the child's), and one general composer launches it.
+`moxi launcher run --harness grok --target slot --model grok-4.7` starts it in a slot;
+in a terminal or a slot the first turn is the first word after `grok`, and headless it is
+written to a run file, `<id>.brief.md` (readable by you only, swept with the run log),
+passed with `--prompt-file`. Grok shares Claude's `permission_mode` row, so your
+`[defaults] permission_mode` serves both; a Claude-only value such as `manual` can't be
+your default (it refuses every launch until fixed), and a Grok launch in a mode other
+than your default needs `--off-posture`. `--always-approve`, `--yolo` and the allow-rule
+flags are refused when passed on, as the posture row they stand in for. Grok starts
+subagents unless you pass `--no-subagents` (the `subagents` row, on by default). A plain launch
+carries no comms name, seat instructions or start posture (each refused,
+`not-carried`), mints no session id, and starts no turns host; resume, fork, relaunch,
+exit-session, keep-warm and clear-expired refuse it (`plain-harness`: use the harness
+itself), and park leaves it alone. A first turn on the command line of a command found
+as a Windows `.cmd` or `.bat` file is refused (`batch-prompt`); launch headless there.
+`moxi launcher preview` prints a `removes:` line naming the environment names a launch
+takes out.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.

@@ -513,8 +513,10 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     `_value_rules` lays them, each keyed by the row its rule names; and, for a relaunch
     those rules let through, the first item of the self-relaunch test that needs no
     launch folder (`selfrecycle.missing`), keyed `recycle_at_limit`. The handoff folder's
-    item needs the launch's folder, so the launch tells it. One met on every harness says
-    "a launch with no preset"; one met on some names the harness."""
+    item needs the launch's folder, so the launch tells it. A harness that is not offered
+    the key (its catalog's `links` leave the row's module out) leaves it out of its
+    launches, so meets nothing. One met on every harness offered the key says "a launch
+    with no preset"; one met on some names the harness."""
     from . import selfrecycle
 
     met: dict[tuple, list[str]] = {}
@@ -526,7 +528,8 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
             met.setdefault((found.key, True, found.problem, found.hint, found.code),
                            []).append(harness)
             continue
-        if defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch"):
+        if (defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch")
+                or RECYCLE_AT_LIMIT not in catalog.offered(harness, avail)):
             continue
         target = str(defaults.get("target") or catalog.launcher()["target"].default)
         missing = selfrecycle.missing(
@@ -538,7 +541,8 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
                             "relaunch-" + missing.item), []).append(harness)
     out = []
     for (key, is_refused, problem, hint, code), harnesses in met.items():
-        who = ("a launch with no preset" if len(harnesses) == len(catalog.HARNESSES)
+        takers = [h for h in catalog.HARNESSES if key in catalog.offered(h, avail)]
+        who = ("a launch with no preset" if len(harnesses) == len(takers)
                else f"a {harnesses[0].capitalize()} launch with no preset")
         words = (f"{who} is refused: {problem}" if is_refused else
                  f"recycle_at_limit relaunch does nothing on {who}: it {problem}")
