@@ -2,6 +2,17 @@
 
 ## 0.1.12 (unreleased)
 
+- The config writer keeps a list of tables as an array of tables. A list whose items are
+  all tables is written as `[[key]]` tables (`[[group.key]]` under a group) when the file
+  holds no value for the key yet, where it was written as one inline array. A key the
+  file holds as `[[key]]` tables is changed row by row: a row that stays keeps its
+  comments and layout, a new row is written as a new table, a removed row goes with its
+  own comments, and the text around the array stays. `add_item` on such a key, which
+  raised `ConfigError` ("cannot be written as TOML"), now adds the row, and `set_many`
+  and `draft_text` no longer rewrite the tables inline. A key written inline stays inline.
+- `moxi.config.add_item` and `remove_item` take `base=`, as `set_many` does: given, they
+  raise `ConfigChanged` and write nothing when the file has changed since the stamp was
+  taken.
 - Codex's built-in skills folder in the harness table is `$CODEX_HOME/skills`, else
   `~/.codex/skills`, beside its agents folder; it was `~/.agents/skills`, which other
   harnesses (Antigravity among them) read too. The next `moxi install` places each

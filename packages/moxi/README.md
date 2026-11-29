@@ -71,7 +71,9 @@ commands:
   and refused when the name is already taken; `--remove` takes it off.
 - `moxi config <module>` shows a module's settings and its config file; `moxi config set
   <module> <key> <value>` changes one, keeping the file's comments, and `moxi config unset`
-  removes one. `moxi config <module> path` prints the file's path, `check` exits non-zero
+  removes one. A list of tables is written as `[[key]]` tables, and one the file already
+  holds that way is changed row by row, each row keeping its comments; one written inline
+  stays inline. `moxi config <module> path` prints the file's path, `check` exits non-zero
   when the file can't be read or the module refuses it, and `init` writes the file with
   every key commented out at its default. `moxi config moxi` is the core's own.
   `moxi config <module> show --json` prints every key as JSON, with the page fields its
