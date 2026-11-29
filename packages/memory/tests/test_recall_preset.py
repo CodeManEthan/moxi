@@ -8,8 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_turns import report as turns_report
-
 from moxi_memory import index, recall_brief, references
 
 children = pytest.importorskip("moxi_launcher.children")
@@ -61,35 +59,13 @@ def test_an_unreadable_index_holds_nothing(monkeypatch):
     assert references.SESSION.resolve("sess-held", "/work") is False
 
 
-def test_turns_checks_the_session_kind(tmp_path):
-    (tmp_path / "notes").mkdir()
-    (tmp_path / "notes" / "handoff.md").write_text("kept", encoding="utf-8")
-    with index.writer() as writer:
-        conn = writer.connect()
-        try:
-            conn.execute("INSERT INTO rows (key, harness, session_id, kind, text) "
-                         "VALUES ('k1', 'claude', 'sess-held', 'user', 'hello')")
-        finally:
-            conn.close()
-
-    class Entry:
-        def __init__(self, name, obj):
-            self.name, self._obj = name, obj
-
-        def load(self):
-            return self._obj
-
-    known = turns_report.kinds(entries=[Entry("session", references.SESSION)])
-    duty = turns_report.Duty(child="subconscious", parent="parent-1", invocation="i1",
-                             references=("path", "session"), nothing_found="NOTHING")
-    assert turns_report.check(
-        "one point [session sess-held] from `notes/handoff.md`", duty, str(tmp_path),
-        known).verdict == "passed"
-    missed = turns_report.check(
-        "one point [session sess-gone]", duty, str(tmp_path), known)
-    assert missed.reason == "session reference not found: sess-gone"
-    assert turns_report.check("  NOTHING \n", duty, str(tmp_path), known).verdict == \
-        "nothing-found"
+def test_the_session_kind_has_the_shape_turns_loads():
+    # turns' report check compiles `pattern` and calls `resolve(reference, cwd)`; its own
+    # tests cover the check, so memory's side is the shape alone.
+    found = re.compile(references.SESSION.pattern)
+    assert found.groups == 1
+    assert found.findall("one point [session sess-held] from `notes/handoff.md`") == ["sess-held"]
+    assert references.SESSION.resolve("sess-gone", "/no/such") is False
 
 
 def test_the_brief_example_is_not_itself_a_reference():

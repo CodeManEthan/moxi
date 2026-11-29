@@ -46,7 +46,7 @@ own process id through turns' client, reads the session's mode from its stamps, 
 memory's settings itself and passes them on, checks the route, raises the agent's
 count, and begins a recall with the topic in place of a prompt (`start`: `asked`). It
 refuses a session where the subconscious is off (with the reason) or automatic, a
-    recall's fork, a count at its cap, and a config file in error (with the error; the command keeps no last good
+recall's fork, a count at its cap, and a config file in error (with the error; the command keeps no last good
 settings). The start line (`START_LINE`) tells an on-demand session's agent the command
 exists.
 
