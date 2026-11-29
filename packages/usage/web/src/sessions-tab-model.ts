@@ -25,7 +25,6 @@ import type { Launch, Launched } from "./launched-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
 import { placedRow } from "./opened-session.ts";
 import { lastSegment, rowKey, sessionName } from "./sessions-model.ts";
-import { CODEX_BADGE } from "./sessions-section.ts";
 import { cacheState, cacheWords, resumeCell, resumeOf } from "./cache-model.ts";
 import type { Clocks, ResumeCell } from "./cache-model.ts";
 import { fmtSpan, fmtTokens } from "./views.ts";
@@ -327,6 +326,9 @@ export interface TabColumn {
   aria: "ascending" | "descending" | "none" | null;
   arrow: string | null;
 }
+
+/** The badge after a Codex session's name, and its hover. */
+export const CODEX_BADGE = { text: "codex", title: "A Codex session, priced at OpenAI list rates" };
 
 export interface TabRow {
   key: string;

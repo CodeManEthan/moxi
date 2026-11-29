@@ -131,7 +131,6 @@ import { fmtCost, layerLine, overrideLine, RATE_FIELDS, rateLine, reconcileLines
 import { CLOSE, TABLE as SECTION_TABLE } from "./sections-model.ts";
 import { BILL, DETAILS, FIND, KINDS_LABEL, pricesLeft, kindsSection } from "./terms-model.ts";
 import type { Kinds, PricesPart } from "./terms-model.ts";
-import { OPEN, SHOW } from "./sessions-section.ts";
 import { sessionName, sessionsPath } from "./sessions-model.ts";
 import { addressRoute } from "./address-model.ts";
 import { SESSIONS_TAB_STYLES, SessionsTab } from "./sessions-tab.ts";
@@ -142,7 +141,9 @@ import {
   sessionChart, WINDOW_NAME,
 } from "./opened-session.ts";
 import type { Item, Part, SessionChart } from "./opened-session.ts";
-import { AGENTS_PAGE, agentPath, HIDE, MAIN, moreLine, openedAgent, shownCount, subagentLines } from "./subagents.ts";
+import {
+  AGENTS_PAGE, agentPath, HIDE, MAIN, moreLine, OPEN, openedAgent, SHOW, shownCount, subagentLines,
+} from "./subagents.ts";
 import type { AgentLine } from "./subagents.ts";
 import type { OpenedLimit } from "./window-model.ts";
 import { parsePeriods } from "./feed.ts";

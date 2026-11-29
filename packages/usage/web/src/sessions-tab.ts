@@ -33,7 +33,7 @@ import type { AgentRow, Report, SessionRow, Window } from "./feed.ts";
 import { holdState } from "./filter-model.ts";
 import type { FilterLine, Menu, PageState } from "./filter-model.ts";
 import type { Launched } from "./launched-model.ts";
-import { SessionList } from "./sessions-section.ts";
+import { SessionList } from "./sessions-model.ts";
 import {
   checkWords, chipsModel, COMPARE, countPath, findOf, findRunning, heldScope, holdScope, listPath, modelSelect,
   nextTabOrder, placePick, placeSelect, runningReads, runningRow, scopedRange, scopeOf, sentence, sortRows, stepCursor,
