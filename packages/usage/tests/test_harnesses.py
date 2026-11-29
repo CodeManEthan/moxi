@@ -46,7 +46,7 @@ def test_the_clis_harness_choices(argv, names, capsys):
     with pytest.raises(SystemExit) as exited:
         cli.main([*argv, "--harness", "grok"])
     assert exited.value.code == 2
-    # Python 3.12 quotes each choice in the message and 3.14 does not.
+    # Python versions differ on whether argparse quotes each choice here.
     err = capsys.readouterr().err
     quoted = ", ".join(f"'{name}'" for name in names)
     plain = ", ".join(names)
