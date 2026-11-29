@@ -355,6 +355,12 @@ def test_the_upstream_reopens_once_50_ms_after_the_union_last_changed():
             for _ in range(50):
                 await asyncio.sleep(0)
 
+        async def finished(task, what):
+            # The loop clock is held, so a timeout on it does not come due. Count
+            # turns until the task has ended, then take its result.
+            await until(task.done, what)
+            await task
+
         def reopen_at(at):
             held = push.upstream("fx")
             timer = None if held is None else held.timer
@@ -374,7 +380,7 @@ def test_the_upstream_reopens_once_50_ms_after_the_union_last_changed():
         assert client.requests == [("fx", "/api/events?topics=one,three,two")]
 
         readers[2].leave()
-        await readers[2].task
+        await finished(readers[2].task, "the third reader ends")
         await until(lambda: reopen_at(now[0] + reopen_after), "the leave moves the reopen")
         await later(0.02)
         assert len(client.requests) == 1
@@ -388,7 +394,7 @@ def test_the_upstream_reopens_once_50_ms_after_the_union_last_changed():
         assert [data["state"] for _, data in states] in (["up"], ["starting", "up"])
         for reader in readers[:2]:
             reader.leave()
-            await reader.task
+            await finished(reader.task, "the reader ends")
 
     run(body)
 
