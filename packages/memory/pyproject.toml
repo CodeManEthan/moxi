@@ -80,6 +80,10 @@ memory = "moxi_memory.connector:PROVIDER"
 [project.entry-points."moxi.comms.scoped_senders"]
 subconscious = "moxi_memory.recall_send:SUBCONSCIOUS"
 
+# The recall brief a child preset names with brief_from = "memory.recall".
+[project.entry-points."moxi.launcher.briefs"]
+"memory.recall" = "moxi_memory.recall_brief:recall"
+
 # The ingest child, which every trigger starts detached (`moxi_memory.start`).
 # The recall child, which the subconscious starts detached (`moxi_memory.recall_start`).
 [project.scripts]

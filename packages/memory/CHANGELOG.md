@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A child preset can take its brief from `memory.recall`. The builder runs the recall's
+  first search and returns the brief, or declines when the prompt and the caller's text
+  are both empty. It reads `recall.scope`, `recall.prefetch_hits` and `recall.max_points`.
 - The brief's settings are `recall.scope`, `recall.prefetch_hits` and `recall.max_points`.
   A config that still sets `subconscious.scope`, `subconscious.prefetch_hits` or
   `subconscious.max_points` is refused and told the new name. A recall's child still
