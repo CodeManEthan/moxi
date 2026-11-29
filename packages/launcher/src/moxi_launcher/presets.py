@@ -1927,12 +1927,15 @@ def _settle_identity_and_mode(
         env: Mapping[str, str] | None, available: Callable[[str], bool],
 ) -> tuple[str, bool, list[str]]:
     """Fill the next free comms name for a fresh project preset launch that sets none,
-    checked in the scope the launch binds it in, then compute `mode_of`. When `mode_of` refuses a launch under that sequence name
+    checked in the scope the launch binds it in, then compute `mode_of`.
+    A plain harness (`catalog.plain`) takes no name: its launches carry no comms name.
+    When `mode_of` refuses a launch under that sequence name
     (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
     headless wrapper doesn't take), no name is filled and a warning says why."""
     from . import agent_names
 
-    if (identity is None and preset is not None and agent_names.has_sequence(preset)
+    if (identity is None and not catalog.plain(harness) and preset is not None
+            and agent_names.has_sequence(preset)
             and sources.get("identity") != LEFT_OUT and available("comms")):
         scope = str(values.get("scope") or "") or None
         # The names follow the preset, not the launch's place: the project its `project`
