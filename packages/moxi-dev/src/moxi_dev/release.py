@@ -12,9 +12,10 @@ It reads the root `pyproject.toml`'s workspace members and each member's own
    extra, admits that member's `version`, so the packages as they stand in the tree can
    be installed together.
 3. Each member declares `readme`, `license`, `requires-python`, `keywords`,
-   `classifiers` and `[project.urls]`; has a `CHANGELOG.md` whose first version heading
-   is its `version`, and which its sdist's `only-include`, when it sets one, names; and
-   its README links to nothing by a relative path, `](LICENSE)` included. PyPI shows
+   `classifiers` that name the three systems the full CI run covers, and
+   `[project.urls]`; has a `CHANGELOG.md` whose first version heading is its `version`,
+   and which its sdist's `only-include`, when it sets one, names; and its README links
+   to nothing by a relative path, `](LICENSE)` included. PyPI shows
    the README as the project's page, where a relative link leads nowhere. A link to a
    heading of the same page (`#...`) is let through. A link to a file in the repository
    (`<Repository URL>/blob/<ref>/<path>`) names the member's own release tag at its
@@ -48,6 +49,12 @@ CATALOGUE = Path("src") / "moxi" / "catalogue.toml"
 #: The entry point group a module announces itself in.
 GROUP = "moxi.modules"
 CHANGELOG = "CHANGELOG.md"
+#: The operating-system classifiers every package carries, matching the full CI run.
+OPERATING_SYSTEM_CLASSIFIERS = (
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+)
 
 
 @dataclass(frozen=True)
@@ -370,11 +377,24 @@ def metadata_problems(member: _Member) -> list[Problem]:
         problems.append(Problem(name, "project.keywords", "missing",
                                 "add keywords: the words someone would search PyPI for "
                                 "to find the package"))
-    if not project.get("classifiers"):
+    classifiers = project.get("classifiers")
+    if not classifiers:
         problems.append(Problem(name, "project.classifiers", "missing",
                                 "add the base set the core declares (Development Status, "
                                 "Intended Audience, the Python versions CI runs, the "
-                                "operating systems the README claims) and one Topic"))
+                                "three operating systems the full CI run covers) and "
+                                "one Topic"))
+    else:
+        declared = {item for item in classifiers if isinstance(item, str)} \
+            if isinstance(classifiers, list) else set()
+        missing = [item for item in OPERATING_SYSTEM_CLASSIFIERS if item not in declared]
+        if missing:
+            problems.append(Problem(
+                name, "project.classifiers",
+                "does not name every operating system the full CI run covers "
+                f"(missing {' and '.join(missing)})",
+                "add " + ", ".join(OPERATING_SYSTEM_CLASSIFIERS[:-1]) + " and "
+                + OPERATING_SYSTEM_CLASSIFIERS[-1]))
     if not project.get("urls"):
         problems.append(Problem(name, "project.urls", "missing",
                                 "add [project.urls] with Homepage, Repository and Issues"))

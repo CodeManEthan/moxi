@@ -4,8 +4,8 @@
 # A merge queue's candidate, pushed to a ci/queue- branch, is checked by queue.yml
 # instead, and this workflow ignores those branches; it runs on every other one.
 # Linux runs on every push to any of them; Windows and macOS run on pushes to main,
-# after the merge, and to a ci-full/ branch, and gate nothing while the packages are
-# Linux-only. secrets' tests also run in a Windows job of their own, on the same terms:
+# after the merge, and to a ci-full/ branch, and gate nothing. secrets' tests also run
+# in a Windows job of their own, on the same terms:
 # on pushes to main and to a ci-full/ branch, gating nothing, with only secrets and what
 # it needs installed and line-ending conversion on.
 # The web job runs on all three systems on every push but one to a ci/ branch: the web
@@ -66,7 +66,7 @@ jobs:
 
   other:
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
-    # Linux-only packages today: these runs report and gate nothing.
+    # These Windows and macOS runs report and gate nothing.
     continue-on-error: true
     strategy:
       fail-fast: false

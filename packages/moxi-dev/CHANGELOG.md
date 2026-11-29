@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi-dev check` refuses a package whose classifiers omit Linux, macOS or Windows,
+  and `moxi-dev new` gives new packages all three.
 - Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root
   `.gitattributes`), so two branches that each append rows merge without a conflict.
   `moxi-dev rename` and the check's renames step read the rows in whatever order the
