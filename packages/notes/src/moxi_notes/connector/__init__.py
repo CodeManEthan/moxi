@@ -48,7 +48,7 @@ FALLBACK_INTERFACE = 1
 RENDERS = {"list_notes": tools_mod.render_list_notes,
            "read_note": tools_mod.render_read_note,
            "search_notes": tools_mod.render_search_notes,
-           "handoff": handoff.render_handoff}
+           handoff.NAME: handoff.render_handoff}
 
 
 def _interface():
