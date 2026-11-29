@@ -18,6 +18,12 @@
 - The Activity line's chips open a `Levels` row: a `Hidden` / `Minimal` / `Shown` switch
   per kind, `Show only` and `Hide only`. It starts open at a desk's width and closed on a
   narrow screen.
+- A session's page has ui's reading pane. A Claude Code subagent opens there from the
+  dock, its Background card and the subagents list, and its address
+  `claude/<session>/<agent>` now opens the parent's page with the pane on it. At the desk,
+  `Questions N` opens the one answer place in the pane, rounds' answers for every running
+  session's open questions, and a question that arrives in another running session raises
+  ui's toast, whose `Show` opens it.
 - A session's page lists launcher's running sessions beside it, a `Running` column at a
   desk's width and a `Session` picker on a narrow screen, each with where it runs, what
   turns says is busy, its held mail, its open questions and launcher's state, opening its

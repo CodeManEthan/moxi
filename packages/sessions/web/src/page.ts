@@ -6,8 +6,8 @@
 //   `thread-page.ts`), by the id its harness gave it (a Codex thread id, an OpenCode
 //   `ses_...` id). An OpenCode child session and a Codex subagent thread are sessions of
 //   their own, opened the same way.
-// - `claude/<session>/<agent>`: one Claude Code subagent's transcript, under its parent's
-//   session, in the same view.
+// - `claude/<session>/<agent>`: one Claude Code subagent's transcript, read under its
+//   parent's session: the parent's page, with the subagent in its reading pane.
 //
 // A route that names neither shows the list under a line saying so.
 //

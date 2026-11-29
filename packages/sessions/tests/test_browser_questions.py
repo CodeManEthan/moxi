@@ -16,7 +16,9 @@ shells read the same
 records, written with `moxi_sessions.testing` under each shell's own home, and a walk
 keeps what the page showed at each step: the two installs must show the same, piece for
 piece, but for the list's link to turns' page, which the full install shows on every step
-of the list when it holds turns; and the page must place no element that is not its own.
+of the list when it holds turns, and a session page's `Questions 0`, which it shows when it
+holds launcher, comms and rounds; and the page must place no element that is not its own
+or the kit's.
 
 The records look like a few weeks of use: three folders; named and unnamed sessions;
 sessions with a typed message and without; sessions a program started; subagents; a day
@@ -92,7 +94,8 @@ START_LINE = "This is the start of the session."
 TURNS_LINK = (["[a]", "Live sessions", "·"], ["[a]", "Live sessions"])
 
 #: What a page shows, top to bottom: each run of text, each control, each element with a
-#: name of its own, and each row with the facts the list gave it.
+#: name of its own, and each row with the facts the list gave it. A slot shows what is
+#: slotted into it, where the page put it.
 SHOWN = """el => {
   const out = [];
   const walk = (node) => {
@@ -114,6 +117,11 @@ SHOWN = """el => {
     }
     if (tag.includes("-")) out.push(`<${tag}>`);
     if (tag === "button" || tag === "a" || tag === "input") out.push(`[${tag}${node.placeholder ? " " + node.placeholder : ""}]`);
+    if (tag === "slot") {
+      const slotted = node.assignedNodes({ flatten: true });
+      for (const child of (slotted.length ? slotted : node.childNodes)) walk(child);
+      return;
+    }
     for (const child of (node.shadowRoot ?? node).childNodes) walk(child);
   };
   walk(el);
@@ -128,6 +136,21 @@ def without_turns_link(step: list[str]) -> list[str]:
             if step[at:at + len(link)] == link:
                 return step[:at] + step[at + len(link):]
     raise AssertionError(f"no link to turns' page: {step}")
+
+
+#: What the session page's `Questions 0` adds to a step, at the right of its first line,
+#: where launcher, comms and rounds are installed.
+QUESTIONS_BUTTON = ["[button]", "Questions", "0"]
+#: The modules `Questions N` reads.
+QUESTIONS_READ = ("launcher", "comms", "rounds")
+
+
+def without_questions(step: list[str]) -> list[str]:
+    """`step` with the session page's `Questions 0` taken out, once; it must be there."""
+    for at in range(len(step) - len(QUESTIONS_BUTTON) + 1):
+        if step[at:at + len(QUESTIONS_BUTTON)] == QUESTIONS_BUTTON:
+            return step[:at] + step[at + len(QUESTIONS_BUTTON):]
+    raise AssertionError(f"no Questions button: {step}")
 
 
 def others() -> list[str]:
@@ -264,8 +287,8 @@ def on_both(installs, ui_contexts):
     """`on_both(walk, **context_args)` runs `walk(page, shell)` on the small install and
     on the full one, each in a context of its own. A walk returns what the page showed at
     each of its steps; the two must be the same but for the full install's link to turns'
-    page, and hold no element that is not sessions' own or the kit's row and switch.
-    Returns what was shown."""
+    page and the session page's `Questions 0`, and hold no element that is not sessions'
+    own or the kit's row, switch, segment and frame. Returns what was shown."""
     def run(walk, **context_args) -> list:
         seen = {}
         for name, shell in installs.items():
@@ -276,13 +299,16 @@ def on_both(installs, ui_contexts):
                 exc.add_note(f"on the {name} install")
                 raise
         full = seen["full"]
-        if "turns" in {found.name for found in modules.scan()}:
+        scanned = {found.name for found in modules.scan()}
+        if "turns" in scanned:
             full = [without_turns_link(step) if "<moxi-sessions-list>" in step else step for step in full]
+        if set(QUESTIONS_READ) <= scanned:
+            full = [without_questions(step) if "<moxi-sessions-thread>" in step else step for step in full]
         assert seen["small"] == full
         for step in seen["full"]:
             placed = {line for line in step if line.startswith("<")}
             assert placed <= {"<moxi-sessions-page>", "<moxi-sessions-list>", "<moxi-sessions-thread>",
-                              "<moxi-ui-row>", "<moxi-ui-switch>"}, placed
+                              "<moxi-ui-row>", "<moxi-ui-switch>", "<moxi-ui-segment>", "<moxi-ui-frame>"}, placed
             said = [line for line in step if not line.startswith("row ") and LEFT_OUT.search(line)]
             assert said == []
         return seen["full"]
@@ -584,11 +610,14 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
         expect(window).to_contain_text(TOOLTIPS_PROMPT)
         expect(window).to_contain_text(TOOLTIPS_REPLY)
         expect(panel.locator('[data-part="subagents"]')).to_contain_text("Read the tooltip code")
-        # The header's acts are the way back, `Refresh`, `Details`, `Copy id`, the resume
-        # command's `Copy`, and after the Activity line's chips `Levels` (open at the desk,
-        # so `Hide levels`) and `Just the chat`.
+        # The header's acts are the way back, `Refresh`, `Questions 0` where launcher,
+        # comms and rounds are installed, `Details`, `Copy id`, the resume command's
+        # `Copy`, and after the Activity line's chips `Levels` (open at the desk, so `Hide
+        # levels`) and `Just the chat`.
+        asks = page.evaluate("async (names) => { const { installed } = await import('/m/ui/client.js');"
+                             " return names.every((name) => installed(name)); }", list(QUESTIONS_READ))
         expect(head.locator('[data-line="crumb"], [data-part="tools"]').get_by_role("button")).to_have_text(
-            ["Refresh", "Details", "Copy id", "Copy"])
+            ["Refresh", *(["Questions 0"] if asks else []), "Details", "Copy id", "Copy"])
         expect(head.locator('[data-part="activity"] .end').get_by_role("button")).to_have_text(
             [re.compile(r"^(Hide levels|Levels)$"), "Just the chat"])
         # Where the turns reach the start, a full install, whose launcher launched none of

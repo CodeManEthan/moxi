@@ -21,8 +21,17 @@
 // questions (folded at first at 720 px and under), the agents turns says are busy, and
 // comms' `send` block while the session holds its name.
 //
-// A session the list does not hold (a subagent, a thread another one started) keeps the
-// view's own heading and its facts in the open, as before.
+// The page sits in the kit's frame, whose reading pane (540 px at the desk, the whole
+// screen at 720 px and under) holds one of two things. A Claude Code subagent, opened from
+// a busy chip in the dock, a Background card or the subagents list, shows its transcript
+// there (`pane.ts`) under its own address, `claude/<session>/<agent>`, which opens the
+// parent's page with the pane on it; closing it writes the session's address back. Or the
+// one answer place: `Questions N` at the right of the head line, at the desk, opens rounds'
+// `answers` block for each running session holding an open question, and a question new
+// in another running session raises the kit's toast, whose `Show` opens the same pane.
+//
+// A session the list does not hold (a thread another one started) keeps the view's own
+// heading and its facts in the open, as before.
 //
 // Reads: every one at the page's open, on `Refresh` and when its tab is shown again, and
 // every 30 s while the tab is shown. Then each topic reads only its own: launcher's

@@ -605,9 +605,10 @@ reason, and says how many Codex sessions are left out because their files are co
 On a machine with no session the page says so in place of the list.
 
 **One session.** A session's address is `<harness>/<session id>`, or
-`claude/<session id>/<agent id>` for a Claude Code subagent. An OpenCode child session and
-a Codex subagent thread each open at their own id. A session the list holds opens its own
-page, one thread of what happened in it and around it.
+`claude/<session id>/<agent id>` for a Claude Code subagent, which opens its parent
+session's page with the subagent in the reading pane. An OpenCode child session and a Codex
+subagent thread each open at their own id. A session the list holds opens its own page,
+one thread of what happened in it and around it.
 
 With launcher installed, the page lists the sessions launcher runs now beside it, in the
 running group's order: at 900 px and wider as a `Running` column at the left, narrower as
@@ -696,6 +697,27 @@ at first at 720 px and narrower), the agents turns says are busy, and, only whil
 is still bound to this session, comms' `send` block written to it. Each piece is drawn only
 where its module offers it.
 
+The page has a reading pane, ui's, 540 px wide at the right at the desk, with the thread
+beside it, and the whole screen at 720 px and under, with a back link named for the session.
+A Claude Code subagent opens there: from its chip in the dock, from `Open its transcript`
+on its Background card and from the subagents under the thread. Opening it writes the
+subagent's address, so a reload or a link opens it again; closing it, with `Close`, the
+back link or Escape, writes the session's address back. The Back button of the browser
+doesn't close it, since opening replaces the address. A Codex or OpenCode subagent opens
+its own page from its card and the subagents list; from the dock it opens in the pane with
+`Open its page`. While the pane is open the `Running` column gives way to the `Session`
+picker.
+
+At the desk, with launcher, comms and rounds installed and rounds offering its `answers`
+block, `Questions 3` at the right of the first line counts the questions open in every
+running session and opens the one answer place in the pane: rounds' `answers` block for
+each running session that holds an open question, under its launch's name and where it
+runs, in the running group's order, each other session with `Open its thread`. Picks and
+typed answers are rounds' tray, shared with every `answers` block on the page and the
+Rounds page. A question that arrives in another running session raises ui's toast,
+`kestrel asks a question, Q2`, whose `Show` opens the same pane; the page's first read
+raises none, and neither does a session whose last read failed.
+
 Everything is read when the page opens, on `Refresh`, when its tab is shown again and
 every 30 seconds while it is shown. Between those, launcher's and cache's topics bring
 their facts; a turn starting or ending on turns' topic reads the turns, the header, and
@@ -712,8 +734,8 @@ session, whose record doesn't say who started it, a Claude Code session whose he
 read or names a program, one a launch holds, or no launcher) the line is the plain `This is
 the start of the session.`
 
-A subagent, and a session another one started, is not in the list: it keeps a heading that
-names it by its id or title, with the header's facts in the open, and its records drawn one
+A subagent, and a session another one started, is not in the list: in the pane, or on its
+own page, it keeps a heading that names it by its id or title, with the header's facts in the open, and its records drawn one
 a line. Each message shows as text, cut at 2,000 characters with a way to show the rest;
 each tool call as one line naming the tool and what it was called on; each tool result as
 its size and whether it failed; compactions, aborted turns and rollbacks as labelled rules;
