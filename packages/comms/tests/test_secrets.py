@@ -5,8 +5,9 @@ through and a break staying loud, the KEY the env step looks under, the holder t
 step is keyed by, the one sentence an agent reads when nothing holds the secret, and the
 config that declares all of it.
 
-Moxi's comms has two steps, `env` and `store`, and no other: a chain that asks for
-another is refused at config load, with the steps there are.
+Moxi's comms has three steps, `env`, `keychain` and `store`, and no other. The keychain
+step runs only from the account's default comms home. A chain that asks for another step
+is refused at config load, with the steps there are.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import keyring.errors
 import pytest
 from conftest import POSIX_MODES, write_config
 
-from moxi_comms import config, secrets
+from moxi_comms import config, paths, secrets
 from moxi_comms.record import RecordError
 from moxi_comms.sender import operator_credential
 from moxi_comms.tokens import OPERATOR_SECRET_ID, TokenStore, owner_for_role
@@ -168,7 +169,7 @@ def test_the_chain_is_declared_in_the_config_and_defaults_to_env_then_store():
     assert secrets.default_chain() == ("env", "keychain", "store")
     assert config.load().credentials.chain == ("env", "keychain", "store")
     assert config.CredentialsConfig().chain == ("env", "keychain", "store")
-    assert secrets.build().names == ("env", "keychain", "store")
+    assert secrets.build(env={}).names == ("env", "keychain", "store")
 
     write_config(None, '[credentials]\nchain = ["store"]\n')
     assert config.load().credentials.chain == ("store",)
@@ -293,6 +294,85 @@ class FakeKeychain(keyring.backend.KeyringBackend):
 class BrokenKeychain(FakeKeychain):
     def get_password(self, service, username):
         raise keyring.errors.KeyringError("the keychain is locked")
+
+
+class ObservedKeychain(FakeKeychain):
+    """The fake backend with each attempted operation counted."""
+
+    def __init__(self):
+        super().__init__()
+        self.reads = self.writes = self.removes = 0
+
+    def get_password(self, service, username):
+        self.reads += 1
+        return super().get_password(service, username)
+
+    def set_password(self, service, username, password):
+        self.writes += 1
+        return super().set_password(service, username, password)
+
+    def delete_password(self, service, username):
+        self.removes += 1
+        return super().delete_password(service, username)
+
+
+def account_env(monkeypatch, tmp_path):
+    """An explicit environment placed at the patched account home."""
+    home = tmp_path / "account"
+    if os.name == "nt":
+        return {"USERPROFILE": str(home)}
+    monkeypatch.setattr(secrets, "_account_home", lambda: str(home))
+    return {"HOME": str(home)}
+
+
+def test_the_account_default_home_keeps_the_keychain(profile, monkeypatch, tmp_path):
+    env = account_env(monkeypatch, tmp_path)
+    fake = ObservedKeychain()
+    chain = secrets.build(secrets.DEFAULT_CHAIN, env=env, store=profile / "tokens",
+                          keychain=fake)
+
+    assert secrets.is_default_comms_home(env)
+    assert chain.names == ("env", "keychain", "store")
+    assert chain.skipped == ()
+    assert chain.put(SECRET_ID, "DEFAULT", owner=OWNER) == "keychain"
+    assert chain.get(SECRET_ID, owner=OWNER)["value"] == "DEFAULT"
+    assert (fake.writes, fake.reads) == (1, 1)
+
+
+@pytest.mark.parametrize("variable", [
+    "MOXI_COMMS_HOME",
+    "MOXI_HOME",
+    pytest.param("XDG_STATE_HOME", marks=pytest.mark.skipif(
+        os.name == "nt", reason="XDG_STATE_HOME does not place Windows roots")),
+    pytest.param("HOME", marks=pytest.mark.skipif(
+        os.name == "nt", reason="HOME does not place Windows roots")),
+])
+def test_a_moved_comms_home_skips_the_keychain(
+        variable, profile, monkeypatch, tmp_path):
+    env = account_env(monkeypatch, tmp_path)
+    env[variable] = str(tmp_path / variable.lower())
+    fake = ObservedKeychain()
+    fake.kept[(secrets.KEYCHAIN_SERVICE, f"{OWNER}:{SECRET_ID}")] = "KEYCHAIN"
+    store = TokenStore(profile / "tokens")
+    chain = secrets.build(secrets.DEFAULT_CHAIN, env=env, store=store, keychain=fake)
+
+    assert not secrets.is_default_comms_home(env)
+    assert chain.names == ("env", "store")
+    assert len(chain.skipped) == 1 and chain.skipped[0].name == "keychain"
+    reason = f"this comms home is not the account's default: {paths.state_dir(env)}"
+    assert chain.skipped[0].reason == reason
+    assert chain.describe_steps() == f"env, keychain (skipped: {reason}), store"
+    assert chain.put(SECRET_ID, "STORE", owner=OWNER) == "store"
+    assert chain.get(SECRET_ID, owner=OWNER)["value"] == "STORE"
+    assert chain.delete(SECRET_ID, owner=OWNER) == ["store"]
+    assert (fake.reads, fake.writes, fake.removes) == (0, 0, 0)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not use the POSIX user database")
+def test_no_user_database_entry_trusts_only_an_unmoved_environment(monkeypatch, tmp_path):
+    monkeypatch.setattr(secrets, "_account_home", lambda: None)
+    assert secrets.is_default_comms_home({})
+    assert not secrets.is_default_comms_home({"MOXI_HOME": str(tmp_path / "scratch")})
 
 
 def test_the_keychain_step_reads_and_writes_the_keychain_before_the_store(profile):

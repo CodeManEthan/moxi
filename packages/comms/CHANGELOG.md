@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The keychain credential step now runs only from the account's default comms home, so
+  a test, probe or other moved home cannot replace the installed comms tokens. Renewing
+  a reserved name or scoped sender word also removes old copies from every reachable
+  credential step before writing the new token.
 - With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
   section: one line naming comms' name in the Claude apps, how many messages wait for
   it, how old the oldest is and who sent them, with no message text or id. It reads the
