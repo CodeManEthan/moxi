@@ -17,7 +17,6 @@ from pathlib import Path
 
 from moxi_dev.testing import PROC_WAIT_S
 import pytest
-from moxi_ui.testing import LANDING_PATH
 from playwright.sync_api import expect
 
 import projects_page_kit as kit
@@ -30,6 +29,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 #: The event projects' page and components read their routes again on.
 CHANGED = "moxi-projects-changed"
 NOT_ANSWERING = "Projects' page server isn't answering."
+#: Where a signed-in page lands before a test opens anything.
+LANDING_PATH = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").LANDING_PATH
 
 
 def panel_of(page):

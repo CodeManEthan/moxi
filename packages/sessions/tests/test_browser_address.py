@@ -26,7 +26,6 @@ from pathlib import Path
 
 import pytest
 from moxi import modules
-from moxi_ui.testing import LANDING_PATH
 from playwright.sync_api import Error, expect
 
 from moxi_sessions.testing import CodexRollout
@@ -49,6 +48,8 @@ ALL = RECENT + DAY + 3 + 2 + 1
 #: The module's one today, read when the first shell is seeded: the seed's days and the
 #: day keys the tests look for both come from it, so they agree across midnight.
 DAYS = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed").Days()
+#: Where a signed-in page lands before a test opens anything.
+LANDING_PATH = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").LANDING_PATH
 #: The atlas day is `DAYS.key(2)`; its newest session, and one 35 rows down, which has a
 #: subagent.
 TOP = sid(300 + DAY - 1)
