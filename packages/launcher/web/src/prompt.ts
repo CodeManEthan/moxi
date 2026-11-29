@@ -205,7 +205,7 @@ import {
   BRIEF_FILE_FIELD, BRIEF_FROM_FILE, CLEAR_FILE, CONTINUE_LAST, continueWords, HANDOFF_FILE_FIELD, HANDOFF_FROM_FILE,
   lastSession, NONE_TO_CONTINUE, noneToContinue, PLUS_LABEL, resumeBody, SESSIONS_READ, takesBriefFile, takesHandoff,
 } from "./plus-model.ts";
-import type { AgentNames, ChipItem, Flight, Line, Pick, Place, PlaceRow, Run, RunRow, TakenRelabel, Targets } from "./prompt-model.ts";
+import type { AgentNames, ChipItem, Flight, Line, Pick, Place, PlaceRow, Run, RunRow, NameRelabel, Targets } from "./prompt-model.ts";
 import {
   againRun, CARD_FRESH_MS, cardAct, leftOutWords, OFF_DEFAULTS, OWN_DEFAULTS, parseRecent, parseRecents, placeWords,
   postureWords, presetWords, ranWhere, recentBody, recentQuery, RUN_AGAIN, runsWith, sameDefault,
@@ -685,7 +685,7 @@ export class LauncherPrompt extends LitElement {
   /** The project presets' name sequences and seat presets' held states from `/api/agent-names`. */
   agentNames: AgentNames | null = null;
   /** A taken-name relabel waiting for a second button press; null when none is active. */
-  relabel: TakenRelabel | null = null;
+  relabel: NameRelabel | null = null;
   /** The press `previewSaid` belongs to. */
   #saidMine = 0;
   #agentNamesAsked = 0;
@@ -2329,15 +2329,21 @@ export class LauncherPrompt extends LitElement {
     this.flight = notLaunched(this.ready ? formUnread(this.unread) : NO_PLACE);
   }
 
-  /** The active taken-name relabel for the current project preset, or null when none applies. */
-  get #activeRelabel(): TakenRelabel | null {
-    if (this.relabel === null || this.preset.kind !== "project" || this.#identity !== "") return null;
-    return this.relabel.preset === this.preset.name ? this.relabel : null;
+  /** The active name relabel for the current project preset, harness and place the button
+   * launches in, or null when none applies. */
+  get #activeRelabel(): NameRelabel | null {
+    const relabel = this.relabel;
+    if (relabel === null || this.preset.kind !== "project" || this.#identity !== "") return null;
+    const target = this.targets === null ? "" : runOf(this.targets, this.picked).target;
+    return relabel.preset === this.preset.name && relabel.harness === this.harness && relabel.target === target
+      ? relabel : null;
   }
 
-  /** The comms name the button currently promises for an applied project preset, or null. */
+  /** The comms name the button currently promises for an applied project preset, or null:
+   * none after a preview that filled none. */
   get #buttonAgentName(): string | null {
-    return this.#activeRelabel?.now ?? nextAgentName(this.agentNames, this.preset, this.#identity);
+    const relabel = this.#activeRelabel;
+    return relabel !== null ? relabel.now : nextAgentName(this.agentNames, this.preset, this.#identity);
   }
 
   /** The press: the preview, then the launch with its ticket or the command copied. With
@@ -2378,8 +2384,8 @@ export class LauncherPrompt extends LitElement {
 
   /** The preview of `body`, then the launch with its ticket, or its command copied; `said` is
    * where the lines say it runs. When a project preset launch promised `expected` and the
-   * preview resolved another name, the box does not launch and relabels the button for a
-   * second press. */
+   * preview resolved another name, or none, the box does not launch and relabels the
+   * button for a second press. */
   async #send(mine: number, body: LaunchBody, said: Run, expected: string | null = null): Promise<void> {
     const answer = previewed(await api("launcher", "api/preview", body));
     if (mine !== this.#pressed) return;
@@ -2390,7 +2396,8 @@ export class LauncherPrompt extends LitElement {
     const shifted = relabelOf(expected, answer.preview, this.#formChoice, this.agentNames);
     if (shifted !== null) {
       this.relabel = shifted;
-      this.flight = IDLE;
+      // With no name filled, the preview's warning says why.
+      this.flight = shifted.now === null ? { ...IDLE, notes: answer.notes } : IDLE;
       void this.#readAgentNames();
       return;
     }

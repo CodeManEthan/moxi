@@ -564,31 +564,38 @@ export function nextAgentName(names: AgentNames | null, choice: Choice, identity
   return names.projects.find((item) => item.preset === choice.name)?.next ?? null;
 }
 
-/** When a preview resolves a different sequence-filled comms name than the button promised,
- * the button relabels itself for a second press instead of launching. `taken` says the
- * promised name was taken: false when the preview's name comes before it in the names
- * `/api/agent-names` listed (one freed since, or a launch whose scope was typed), so the
- * button says the name changed instead. */
-export interface TakenRelabel {
+/** When a preview resolves another comms name than the button promised, or none, the
+ * button relabels itself for a second press instead of launching. `now` is the preview's
+ * name, null when it fills none (a launch that can't run under a comms name here), and
+ * then the button names none. `taken` says the promised name was taken: false when the
+ * preview's name comes before it in the names `/api/agent-names` listed (one freed since,
+ * or a launch whose scope was typed), so the button says the name changed instead. A
+ * relabel holds for the `harness` and `target` it was made for. */
+export interface NameRelabel {
   preset: string;
   was: string;
-  now: string;
+  now: string | null;
   taken: boolean;
+  harness: string;
+  target: string;
 }
 
 /** Returns a relabel when a project preset press promised `expected` and the preview
- * resolved another sequence-filled identity; null when the launch should proceed as usual.
- * `names` is the `/api/agent-names` read the promise came from. */
+ * resolved another sequence-filled identity, or filled none; null when the launch should
+ * proceed as usual. `names` is the `/api/agent-names` read the promise came from. */
 export function relabelOf(expected: string | null, preview: Preview, choice: Choice,
-                          names: AgentNames | null = null): TakenRelabel | null {
-  if (choice.kind !== "project" || expected === null || !preview.identity_filled
-      || preview.identity === null || preview.identity === expected) {
-    return null;
+                          names: AgentNames | null = null): NameRelabel | null {
+  if (choice.kind !== "project" || expected === null) return null;
+  const harness = preview.harness ?? "";
+  const target = preview.target ?? "";
+  if (preview.identity === null) {
+    return { preset: choice.name, was: expected, now: null, taken: false, harness, target };
   }
+  if (!preview.identity_filled || preview.identity === expected) return null;
   const listed = (names?.projects.find((item) => item.preset === choice.name)?.names ?? []).map((row) => row.name);
   const now = listed.indexOf(preview.identity);
   const taken = now === -1 || now > listed.indexOf(expected);
-  return { preset: choice.name, was: expected, now: preview.identity, taken };
+  return { preset: choice.name, was: expected, now: preview.identity, taken, harness, target };
 }
 
 /** The button's words: with a project preset's next comms name, `Launch <name>` (or

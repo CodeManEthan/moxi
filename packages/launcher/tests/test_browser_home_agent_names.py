@@ -1,7 +1,8 @@
 """Project preset agent names on Home in a browser: the button label from
 `/api/agent-names`, the taken-then-relabel second press (not launching when preview shifts
 to another name, then launching on the second press with the filled identity signed), and
-the resolved comms identity drawn by the shared preview renderer — on a full install and on
+the name dropped from the button when the preview fills none, and the resolved comms
+identity drawn by the shared preview renderer — on a full install and on
 a small install without comms, at desktop (1280 px) and phone (390 px) widths.
 """
 
@@ -177,6 +178,45 @@ def test_button_labels_and_relabels_on_taken_name_for_second_press(
     assert posted["values"]["identity"] == "kestrel-worker-1"
     assert "identity" in posted["filled"]
     assert "identity" not in posted["leave_out"]
+
+
+def test_a_preview_that_fills_no_name_drops_it_from_the_button_for_a_second_press(
+        shell, module_fake, ui_contexts, size):
+    module_fake.script(placed=2, slots=kit.free(2, 3))
+    page = ui_contexts(shell, viewport=size).pages[0]
+    launches: list[str] = []
+    nameless = {**_preview_payload("kestrel-helper", "t1"), "identity": None,
+                "identity_filled": False, "argv": ["claude"],
+                "warnings": ["agent name kestrel-helper is not filled: no comms wrapper here"]}
+    page.route(f"**{AGENT_NAMES}", lambda route: route.fulfill(
+        status=200, content_type="application/json",
+        body=json.dumps(_agent_names_payload("kestrel-helper", "kestrel-worker-1"))))
+    page.route(f"**{PREVIEW}", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(nameless)))
+
+    def handle_launch(route):
+        launches.append(route.request.post_data)
+        route.fulfill(status=202, content_type="application/json",
+                      body=json.dumps({"status": "/api/launches?request=req-t1"}))
+
+    page.route(f"**{LAUNCH}", handle_launch)
+
+    piece = kit.open_home(page)
+    pick_kestrel(piece)
+    go = piece.locator(".split .go")
+    expect(go).to_have_text("Launch kestrel-helper")
+
+    # The preview fills no name: the box doesn't launch, the button names none, and the
+    # preview's warning says why.
+    go.click()
+    expect(go).not_to_contain_text("kestrel")
+    expect(go).to_contain_text("Launch")
+    expect(piece.get_by_text("agent name kestrel-helper is not filled")).to_be_visible()
+    assert launches == []
+
+    with page.expect_request(lambda req: req.url.endswith(LAUNCH)) as sent:
+        go.click()
+    assert json.loads(sent.value.post_data)["ticket"] == "t1"
 
 
 def test_shared_preview_draws_resolved_comms_identity(shell, module_fake, ui_contexts, size):

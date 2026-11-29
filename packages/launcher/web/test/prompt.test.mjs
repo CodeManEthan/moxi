@@ -994,7 +994,8 @@ test("relabelOf triggers only when a project preset preview shifts the sequence-
   const choice = { kind: "project", name: "kestrel" };
   const shifted = parsePreview({ ...PREVIEW, identity: "kestrel-worker-1", identity_filled: true });
   assert.deepEqual(relabelOf("kestrel-helper", shifted, choice),
-                   { preset: "kestrel", was: "kestrel-helper", now: "kestrel-worker-1", taken: true });
+                   { preset: "kestrel", was: "kestrel-helper", now: "kestrel-worker-1", taken: true,
+                     harness: shifted.harness ?? "", target: shifted.target ?? "" });
   assert.equal(relabelOf("kestrel-worker-1", shifted, choice), null);
   assert.equal(relabelOf(null, shifted, choice), null);
   const explicit = parsePreview({ ...PREVIEW, identity: "kestrel-worker-1", identity_filled: false });
@@ -1022,6 +1023,17 @@ test("a relabel says the name changed when the preview's name comes before the p
   const slot = { target: "slot", slot: 2, named: true };
   assert.equal(buttonWords(slot, "kestrel-lead", "kestrel-helper", false),
                "Name changed from kestrel-helper · Launch kestrel-lead");
+});
+
+test("a preview that fills no name drops the name from the button for its harness and place", () => {
+  const choice = { kind: "project", name: "kestrel" };
+  const nameless = parsePreview({ ...PREVIEW, harness: "claude", target: "headless", identity: null,
+                                  identity_filled: false, warnings: ["agent name kestrel-helper is not filled: …"] });
+  assert.deepEqual(relabelOf("kestrel-helper", nameless, choice),
+                   { preset: "kestrel", was: "kestrel-helper", now: null, taken: false, harness: "claude",
+                     target: "headless" });
+  assert.equal(relabelOf(null, nameless, choice), null);
+  assert.equal(buttonWords({ target: "headless" }, null, "kestrel-helper", false), "Launch headless");
 });
 
 test("launchBodyForPreview sends a sequence-filled identity in values and filled", () => {

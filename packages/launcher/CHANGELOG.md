@@ -38,7 +38,9 @@
   preset is applied, and stops without launching when `/api/preview` shifts to another
   name, relabeling the button (`<was> was taken · Launch <now>`, or `Name changed from
   <was> · Launch <now>` when the preview's name comes before the promised one) for a
-  second press. A preset's names follow the preset, not a folder picked for one launch. The
+  second press. When the preview fills no name (a launch that can't run under one here),
+  the box stops the same way and the button names none, with the preview's warning under
+  it. A preset's names follow the preset, not a folder picked for one launch. The
   shared preview renderer (`preview.ts`) draws the preview's resolved comms identity for
   every page that uses it.
 - A seat or project preset can be written without editing `presets.toml` by hand. `moxi
