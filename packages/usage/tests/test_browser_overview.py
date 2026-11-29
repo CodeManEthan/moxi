@@ -1,0 +1,297 @@
+"""The Overview tab of usage's page in a browser, through a real shell that starts usage's
+real page server: its order (the limits, the warning, the cost figure, what needs a look,
+what the rest of the window buys, then the history) with no tokens headline; the leading
+window's head and each other window's line, a fill time on each exactly when its row has
+one; the cost figure; the unpriced model under `Needs a look`; the working of what the
+rest buys; the daily chart's switches; the calendar of the last windows, drawn as the
+Windows tab draws it; and the window's dearest sessions, each opening its own tab.
+
+The shell is `tab_shells`' (see there for what it holds). No test changes what it holds,
+so the tests hold under pytest-xdist in any order.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+
+import pytest
+from playwright.sync_api import expect
+
+from tab_shells import DEAREST, SESSIONS, open_tab, seed_shell, view_of
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
+              pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                 reason="usage's page is checked in a browser on Linux; the "
+                                        "Windows and macOS runs are owed")]
+
+TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
+#: A time the page names against its own date: none on that date, else a weekday or
+#: `yesterday` or `tomorrow`.
+WHEN = rf"(?:(?:yesterday|tomorrow|[A-Z][a-z]{{2}}) )?(?:at )?{TIME}"
+MONEY = r"(?:at least )?\$\d[\d,]*\.\d\d"
+#: A figure of tokens, as a headline of them would give it: `51.2M output tokens`, `Output 51.2M`.
+TOKENS_FIGURE = re.compile(r"\d[\d.,]*[kMB]?\s+(?:output\s+)?tokens|Output\s+\d", re.I)
+#: The parts of Overview in the order the page draws them, as each is marked.
+PARTS = ("[data-part=head], [data-part=fill], [data-part=cost-figure], [data-group=looks], "
+         "[data-group=buys], [data-group=chart], [data-group=kinds], [data-group=calendar], "
+         "[data-group=dearest]")
+
+
+@pytest.fixture(scope="module")
+def shell(ui_shells, ui_shell_options):
+    return seed_shell(ui_shells, SESSIONS, **ui_shell_options)
+
+
+@pytest.fixture
+def page(shell, ui_contexts):
+    return ui_contexts(shell).pages[0]
+
+
+def overview(page):
+    panel = open_tab(page)
+    expect(panel.locator("[data-part=view]")).to_have_attribute("data-tab", "overview")
+    return panel
+
+
+def parts_in_order(panel) -> list[str]:
+    return view_of(panel).evaluate(f"""el => [...el.querySelectorAll({json.dumps(PARTS)})]
+        .map((node) => node.dataset.part || node.dataset.group)""")
+
+
+def limit_rows(page, route: str = "") -> list[dict]:
+    """Opens the page at `route` and returns the rows of the limits answer it read."""
+    with page.expect_response(re.compile(r"/m/usage/api/limits(\?|$)")) as answer:
+        panel = open_tab(page, route)
+    return panel, answer.value.json()["rows"]
+
+
+def key_of(row: dict) -> str:
+    return f"{row['harness']}/{row['limit_id']}/{row['window_minutes']}"
+
+
+# --- the order -----------------------------------------------------------------------------
+
+def test_overview_runs_limits_warning_cost_looks_buys_then_history(page):
+    panel = overview(page)
+    view = view_of(panel)
+    expect(view.locator("[data-group=dearest]")).to_be_visible()
+    expect(view.locator("[data-group=calendar]")).to_be_visible()
+    assert parts_in_order(panel) == ["head", "cost-figure", "looks", "buys", "chart", "kinds",
+                                     "calendar", "dearest"]
+    # The warning sits over the strip, on every tab; Overview does not draw it again
+    # while the band holds it.
+    band = panel.locator("[data-part=band]")
+    expect(band).to_have_attribute("data-kind", "fill")
+    strip = panel.get_by_role("tablist", name="Usage views")
+    assert band.bounding_box()["y"] < strip.bounding_box()["y"] < view.bounding_box()["y"]
+    expect(view.locator("[data-part=fill]")).to_have_count(0)
+    # Nothing comes between the limits and the cost figure.
+    assert view.locator("[data-part=head]").evaluate(
+        "el => el.nextElementSibling && el.nextElementSibling.dataset.part") == "cost-figure"
+
+
+def test_no_headline_counts_tokens_and_tokens_wait_on_the_charts_switch(page):
+    panel = overview(page)
+    view = view_of(panel)
+    expect(view.locator("[data-part=cost-figure] [data-part=figure]")).to_have_text(re.compile(MONEY))
+    for part in ("head", "cost-figure"):
+        expect(view.locator(f"[data-part={part}]")).not_to_contain_text(TOKENS_FIGURE)
+    measure = view.get_by_role("radiogroup", name="Chart shows")
+    expect(measure.get_by_role("radio", name="Cost")).to_have_attribute("aria-checked", "true")
+    expect(measure.get_by_role("radio", name="Tokens")).to_have_attribute("aria-checked", "false")
+
+
+# --- the limits ----------------------------------------------------------------------------
+
+def test_the_head_names_the_leading_window_and_says_when_it_fills_and_resets(page):
+    panel, rows = limit_rows(page)
+    head = view_of(panel).locator("[data-part=head]")
+    expect(head).to_have_attribute("data-limit", "claude/plan/10080")
+    lead = next(row for row in rows if key_of(row) == "claude/plan/10080")
+    assert lead["full_at"] is not None
+    expect(head.locator("[data-part=left]")).to_have_text("40% left")
+    expect(head.locator(".ov-of")).to_have_text("of Claude's week")
+    expect(head.locator("[data-part=sub]")).to_have_text(re.compile(
+        rf"^Resets {WHEN}, in \d+ d \d+ h\. Fills at {TIME} at the last hour's pace\. "
+        rf"Read today {TIME} from .+\.how this is worked out$"))
+    # The curve and the pace say when it fills too.
+    expect(head.locator("[data-part=curve]")).to_be_visible()
+    expect(head.locator("[data-part=curve] [data-part=newest]")).to_have_text("60% used now")
+    expect(head.locator("[data-part=recent]")).to_contain_text(re.compile(rf"The last hour alone would fill it {WHEN}"))
+    # The meter at the strip's end is on every tab but Overview.
+    expect(panel.locator("[data-part=meter]")).to_have_count(0)
+
+
+def test_each_other_windows_line_says_its_fill_time_exactly_when_its_row_has_one(page):
+    panel, rows = limit_rows(page)
+    others = view_of(panel).locator("[data-part=others]")
+    expect(others.locator("[data-limit]")).to_have_count(3)
+    keyed = {key_of(row): row for row in rows}
+    seen = others.locator("[data-limit]").evaluate_all("nodes => nodes.map((node) => node.dataset.limit)")
+    assert sorted(seen) == ["claude/plan/300", "codex/codex/10080", "codex/codex/300"]
+    for key in seen:
+        line = others.locator(f'[data-limit="{key}"]')
+        expect(line).to_contain_text(re.compile(rf"% left of the (5-hour|week), resets {WHEN}"))
+        if keyed[key]["full_at"] is None:
+            expect(line).not_to_contain_text("fills")
+        else:
+            expect(line).to_contain_text(re.compile(rf", fills at {TIME}"))
+    # Of the seeded windows only Codex's week fills before it resets.
+    assert keyed["codex/codex/10080"]["full_at"] is not None
+    assert keyed["claude/plan/300"]["full_at"] is None
+    assert keyed["codex/codex/300"]["full_at"] is None
+
+
+def test_with_no_fill_time_on_its_row_the_head_says_none(page):
+    def without_fill(route):
+        answer = route.fetch()
+        body = answer.json()
+        for row in body["rows"]:
+            row["full_at"] = None
+        route.fulfill(response=answer, json=body)
+
+    page.route(re.compile(r"/m/usage/api/limits(\?|$)"), without_fill)
+    panel = overview(page)
+    head = view_of(panel).locator("[data-part=head]")
+    expect(head.locator("[data-part=sub]")).to_have_text(re.compile(rf"^Resets {WHEN}, in \d+ d \d+ h\. Read today"))
+    expect(head.locator("[data-part=sub]")).not_to_contain_text("Fills")
+    expect(view_of(panel).locator("[data-part=others]")).not_to_contain_text("fills")
+
+
+def test_a_windows_line_opens_its_working_and_close_shuts_it(page):
+    panel = overview(page)
+    view = view_of(panel)
+    line = view.locator('[data-part=others] a[data-limit="codex/codex/10080"]')
+    line.click()
+    expect(page).to_have_url(re.compile(r"/m/usage/limit/codex/codex/10080$"))
+    expect(line).to_have_attribute("aria-expanded", "true")
+    expect(view.locator("[data-part=others] [data-part=opened]")).to_be_visible()
+    line.click()
+    expect(page).to_have_url(re.compile(r"/m/usage/$"))
+    expect(view.locator("[data-part=opened]")).to_have_count(0)
+
+
+# --- cost, looks and buys ------------------------------------------------------------------
+
+def test_the_cost_figure_gives_this_windows_cost_its_trend_and_spark(page):
+    panel = overview(page)
+    cost = view_of(panel).locator("[data-part=cost-figure]")
+    expect(cost.locator(".cap")).to_have_text("This window so far, Claude")
+    # A session used a model with no price, so the figure is a floor and says so.
+    expect(cost.locator("[data-part=figure]")).to_contain_text(re.compile(r"^at least \$\d+\.\d\d"))
+    expect(cost.locator("[data-part=figure] [data-part=not-whole]")).to_have_count(1)
+    expect(cost.locator("[data-part=trend]")).to_have_text(re.compile(r"^[▲▼] [\d,]+% on last window"))
+    expect(cost.locator("moxi-ui-spark")).to_be_visible()
+
+
+def test_needs_a_look_names_the_model_with_no_price(page):
+    panel = overview(page)
+    looks = view_of(panel).locator("[data-group=looks]")
+    expect(looks.locator(".gk")).to_have_text("Needs a look")
+    look = looks.locator('[data-look="unpriced:acme-large-1"]')
+    expect(look.locator("b")).to_have_text("acme-large-1")
+    expect(look).to_have_text(re.compile(r"^acme-large-1 has no price: [\d.]+k tokens in the last 30 days count as \$0"))
+
+
+def test_what_the_rest_buys_opens_its_working_and_closes_it(page):
+    panel = overview(page)
+    buys = view_of(panel).locator("[data-group=buys]")
+    expect(buys.locator("[data-part=buys] b")).to_have_text(re.compile(r"^40% left buys about"))
+    how = buys.get_by_role("button", name="how this is worked out")
+    how.click()
+    expect(buys.locator("[data-part=working] li").first).to_be_visible()
+    buys.get_by_role("button", name="Close").click()
+    expect(buys.locator("[data-part=working]")).to_have_count(0)
+    expect(how).to_have_attribute("aria-expanded", "false")
+
+
+# --- the history ---------------------------------------------------------------------------
+
+def test_the_daily_chart_switches_between_cost_and_tokens_and_its_splits(page):
+    panel = overview(page)
+    chart = view_of(panel).locator("[data-group=chart]")
+    expect(chart.locator(".gk")).to_have_text("Each day, last 30")
+    svg = chart.locator("svg[data-part=chart]").first
+    expect(svg).to_have_attribute("aria-label", re.compile("cost", re.I))
+    split = chart.get_by_role("radiogroup", name="Split")
+    for name in ("By kind", "By model", "By project"):
+        expect(split.get_by_role("radio", name=name)).to_be_visible()
+    split.get_by_role("radio", name="By model").click()
+    expect(chart.locator("[data-part=legend] li")).to_contain_text(["claude-sonnet-4-5", "claude-haiku-4-5"])
+    chart.get_by_role("radiogroup", name="Chart shows").get_by_role("radio", name="Tokens").click()
+    expect(chart.locator("svg[data-part=chart]").first).to_have_attribute("aria-label", re.compile("token", re.I))
+    # The page's choices are held for the document's life: Cost again leaves the split.
+    chart.get_by_role("radiogroup", name="Chart shows").get_by_role("radio", name="Cost").click()
+    expect(split.get_by_role("radio", name="By model")).to_have_attribute("aria-checked", "true")
+
+
+def test_the_dearest_session_over_the_chart_opens_its_tab(page):
+    panel = overview(page)
+    top = view_of(panel).locator("[data-part=dearest-session]")
+    expect(top).to_have_text(re.compile(rf"^Dearest session\s*fix the tests\s*{MONEY}$"))
+    top.get_by_role("link", name="fix the tests").click()
+    expect(page).to_have_url(re.compile(rf"/m/usage/sessions/claude/{DEAREST}$"))
+    expect(panel.get_by_role("tab", name="fix the tests")).to_have_attribute("aria-selected", "true")
+
+
+def test_the_calendar_has_a_column_a_window_and_its_table_lists_the_days_used(page):
+    panel = overview(page)
+    calendar = view_of(panel).locator("[data-group=calendar]")
+    expect(calendar.locator(".gk")).to_have_text(re.compile(r"^13 windows"))
+    columns = calendar.locator("svg rect[data-day]").evaluate_all(
+        "nodes => new Set(nodes.map((node) => node.getAttribute('x'))).size")
+    assert columns == 13
+    calendar.get_by_role("button", name="Table").click()
+    rows = calendar.locator("table tbody tr")
+    # Five days of the last 13 windows had a session (the 45-day-old one included).
+    expect(rows).to_have_count(5)
+    expect(rows.first).to_contain_text("this window")
+    calendar.get_by_role("button", name="Chart").click()
+    expect(calendar.locator("svg rect[data-day]").first).to_be_visible()
+
+
+def test_the_calendar_puts_each_day_in_the_same_window_as_the_windows_tab(page):
+    """One calendar, drawn on both tabs: each day sits in the same window's column."""
+    def columns_of(calendar) -> dict[str, int]:
+        return calendar.locator("svg rect[data-day]").evaluate_all("""nodes => {
+          const xs = [...new Set(nodes.map((node) => Number(node.getAttribute('x'))))].sort((a, b) => a - b);
+          return Object.fromEntries(nodes.map((node) => [node.dataset.day, xs.indexOf(Number(node.getAttribute('x')))]));
+        }""")
+
+    panel = overview(page)
+    on_overview = view_of(panel).locator("[data-group=calendar]")
+    expect(on_overview.locator("svg rect[data-day]").first).to_be_visible()
+    first = columns_of(on_overview)
+    panel.get_by_role("tab", name="Windows").click()
+    on_windows = view_of(panel).locator("[data-part=calendar]")
+    expect(on_windows.locator("rect[data-day]").first).to_be_visible()
+    second = columns_of(view_of(panel).locator("[data-part=calendar-group]"))
+    assert first == second
+
+
+def test_the_windows_dearest_sessions_each_open_their_tab_and_all_sessions_opens_sessions(page):
+    panel = overview(page)
+    dearest = view_of(panel).locator("[data-group=dearest]")
+    expect(dearest.locator(".gk")).to_have_text("Dearest this window")
+    links = dearest.locator("[data-part=dearest] a[data-session]")
+    expect(links).to_have_count(3)
+    expect(links.first).to_have_text("fix the tests")
+    expect(links.nth(1)).to_have_text("tidy the notes")
+    expect(dearest.locator(".foot")).to_have_text(re.compile(rf"^4 sessions, {MONEY} in all\. All sessions$"))
+    links.nth(1).click()
+    expect(page).to_have_url(re.compile(r"/m/usage/sessions/claude/[0-9a-f-]+$"))
+    expect(view_of(panel).locator("[data-part=session-name]")).to_have_text("tidy the notes")
+    page.go_back()
+    view_of(panel).get_by_role("link", name="All sessions").click()
+    expect(page).to_have_url(re.compile(r"/m/usage/sessions$"))
+    expect(view_of(panel)).to_have_attribute("data-tab", "sessions")
+
+
+def test_the_range_line_is_not_on_overview(page):
+    """The line that says the range's total is not whole belongs to Sessions, whose
+    filters set that range."""
+    panel = overview(page)
+    expect(view_of(panel).locator("[data-group=dearest]")).to_be_visible()
+    expect(panel.locator("[data-part=lines]")).not_to_contain_text("This range's total is not whole")

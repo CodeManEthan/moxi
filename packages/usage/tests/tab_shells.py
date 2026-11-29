@@ -1,0 +1,155 @@
+"""Shells for the browser tests of usage's tabs: a real shell that starts usage's real page
+server, its sessions written, its index built and its plan readings stored in the shell's
+own environment, so they sit under the shell's home where its page servers read them.
+
+`seed_shell` writes the sessions it is given, each a Claude Code session in a folder under
+the shell's home, the folders it is told are projects added as projects first; it builds
+the index and stores the readings. `SESSIONS` and `READINGS` are what most of the tab tests
+read:
+
+* Seven sessions over 45 days in two projects (`proj-a`, `proj-b`) and a folder of no
+  project (`scratch`). `fix the tests`, today in `proj-a`, is the dearest and has two
+  subagents; one session of `proj-b` used a model with no price.
+* Claude's week leads: its readings are the newest, rising over two days and fast in the
+  last half hour, so it fills before it resets. Claude's 5-hour window has one reading, so
+  no fill time. Codex's week rises fast in its last readings and fills before it resets;
+  Codex's 5-hour window has one reading.
+
+Times are counted back from the moment the seed runs, and a session meant to be today is
+kept on today's local date with `today_at`, so the tests hold at any hour.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from playwright.sync_api import expect
+
+SONNET = "claude-sonnet-4-5"
+HAIKU = "claude-haiku-4-5"
+#: A model no price table holds.
+UNPRICED = "acme-large-1"
+PROJECTS = ("proj-a", "proj-b")
+
+
+def session_id(n: int) -> str:
+    return f"0190d000-0000-7000-8000-{n:012d}"
+
+
+DEAREST = session_id(1)
+SECOND = session_id(2)
+#: The tab tests' sessions: `hours_ago` from the moment, `today` kept on today's date,
+#: `agents` the subagents' models, `title` the name the session was given.
+SESSIONS = [
+    {"session": DEAREST, "folder": "proj-a", "model": SONNET, "requests": 6, "output": 4000,
+     "hours_ago": 0.4, "today": True, "title": "fix the tests", "agents": [HAIKU, SONNET]},
+    {"session": SECOND, "folder": "proj-a", "model": SONNET, "requests": 3, "output": 2000,
+     "hours_ago": 0.2, "today": True, "title": "tidy the notes", "agents": []},
+    {"session": session_id(3), "folder": "proj-b", "model": HAIKU, "requests": 3, "output": 1500,
+     "hours_ago": 50, "today": False, "title": None, "agents": []},
+    {"session": session_id(4), "folder": "proj-b", "model": UNPRICED, "requests": 2, "output": 1500,
+     "hours_ago": 30, "today": False, "title": None, "agents": []},
+    {"session": session_id(5), "folder": "proj-b", "model": SONNET, "requests": 2, "output": 1000,
+     "hours_ago": 24 * 9, "today": False, "title": None, "agents": []},
+    {"session": session_id(6), "folder": "scratch", "model": SONNET, "requests": 1, "output": 800,
+     "hours_ago": 24 * 20, "today": False, "title": None, "agents": []},
+    {"session": session_id(7), "folder": "proj-a", "model": SONNET, "requests": 1, "output": 800,
+     "hours_ago": 24 * 45, "today": False, "title": None, "agents": []},
+]
+
+#: Writes the sessions of the JSON list in argv[1] under the harness roots of the
+#: environment it runs in, each in its folder under argv[2].
+SEED = """
+import json, sys, time
+from pathlib import Path
+from moxi_sessions import api as sessions
+T = sessions.testing
+now = time.time()
+specs = json.loads(sys.argv[1])
+oldest_today_s = max([s["hours_ago"] for s in specs if s["today"]] or [0]) * 3600
+for spec in specs:
+    cwd = sys.argv[2] + "/" + spec["folder"]
+    age_s = spec["hours_ago"] * 3600
+    start = T.today_at(age_s, oldest_s=oldest_today_s, now=now) if spec["today"] else now - age_s
+    t = T.ClaudeTranscript(Path(sessions.root("claude")), session_id=spec["session"],
+                           project=cwd.replace("/", "-"), cwd=cwd, start=start, step=20.0)
+    if spec["title"]:
+        t.title(spec["title"])
+    tag = spec["session"][-3:]
+    for m in range(spec["requests"]):
+        t.user("Fix the failing test.")
+        t.assistant("Done.", usage=T.usage(input_tokens=200, cache_read=20000 + 5000 * m,
+                                           output=spec["output"]),
+                    request_id=f"req_{tag}{m}", model=spec["model"])
+    for k, model in enumerate(spec["agents"]):
+        agent = t.subagent(f"a0190d00000000{tag}{k}", description=f"Look into part {k}")
+        for m in range(2):
+            agent.user("Look into it.")
+            agent.assistant("Done.", usage=T.usage(input_tokens=100, cache_read=8000, output=900),
+                            request_id=f"req_{tag}a{k}{m}", model=model)
+    t.write()
+"""
+
+#: Stores plan readings where the environment it runs in keeps them (see the module doc).
+READINGS = """
+import time
+from moxi_usage import readings
+from moxi_usage.readings import Reading
+now = time.time()
+week_reset = now + 3 * 86400
+found = [
+    Reading("claude", "plan", 10080, "seven_day", used, week_reset, now - ago, "session-usage", "s1")
+    for used, ago in ((20.0, 2 * 86400), (30.0, 86400), (40.0, 6 * 3600), (50.0, 1500), (55.0, 900), (60.0, 60))
+] + [
+    Reading("claude", "plan", 300, "five_hour", 30.0, now + 3 * 3600, now - 300, "session-usage", "s1"),
+    Reading("codex", "codex", 300, "primary", 12.0, now + 4 * 3600, now - 600, "rollout", "thread-1"),
+] + [
+    Reading("codex", "codex", 10080, "secondary", used, now + 2 * 86400, now - ago, "rollout", "thread-1")
+    for used, ago in ((40.0, 1500), (48.0, 1000), (56.0, 500))
+]
+conn = readings.open_store()
+try:
+    readings.store(conn, found, now=now, days=7)
+finally:
+    conn.close()
+"""
+
+
+def run(shell, *argv: str) -> str:
+    done = subprocess.run(list(argv), env=shell.env, capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        raise AssertionError(f"{argv} failed ({done.returncode}):\n{done.stdout}{done.stderr}")
+    return done.stdout
+
+
+def seed_shell(ui_shells, sessions: list[dict], *, projects: tuple[str, ...] = PROJECTS,
+               readings: bool = True, **options):
+    """A shell of its own with `sessions` written and indexed, `projects` added first
+    (none on a shell that leaves projects out) and, with `readings`, `READINGS` stored."""
+    shell = ui_shells(**options)
+    work = Path(shell.env["HOME"]) / "work"
+    for folder in {spec["folder"] for spec in sessions} | set(projects):
+        (work / folder).mkdir(parents=True, exist_ok=True)
+    for key in projects:
+        done = shell.moxi("projects", "add", key, "--root", str(work / key))
+        assert done.returncode == 0, done.stdout + done.stderr
+    run(shell, sys.executable, "-c", SEED, json.dumps(sessions), str(work))
+    run(shell, sys.executable, "-m", "moxi", "usage", "index")
+    if readings:
+        run(shell, sys.executable, "-c", READINGS)
+    return shell
+
+
+def open_tab(page, route: str = ""):
+    """usage's page at `route`, once its strip is drawn; the page's element."""
+    page.goto(f"/m/usage/{route}")
+    panel = page.locator("#moxi-panel > moxi-usage-page")
+    expect(panel.get_by_role("tablist", name="Usage views")).to_be_visible()
+    return panel
+
+
+def view_of(panel):
+    return panel.locator("[data-part=view]")
