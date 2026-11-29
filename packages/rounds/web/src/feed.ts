@@ -99,25 +99,12 @@ export interface Job {
   at: string | null;
 }
 
-/** A ruling not yet shown to the operator. */
-export interface Shown {
-  holder: string;
-  id: string;
-  text: string | null;
-  rules?: string | null;
-  record?: string | null;
-  /** The ruling this one replaces, when it rules the same thing again. */
-  supersedes?: string | null;
-  at?: string | null;
-}
-
 export interface Waiting {
   questions: Entry[];
   /** The parked questions: not put to the operator, listed apart. */
   parked_questions?: Entry[];
   decisions: Entry[];
   waits: Job[];
-  not_shown: { project: string; through: string | null; rows: Shown[] }[];
   parked: number;
 }
 
@@ -165,7 +152,7 @@ export interface Round {
   standing: string | null;
   version: number | null;
   step: { step: string; stage: string | null; state: string } | null;
-  counts: { open: number | null; parked: number | null; not_shown: number | null };
+  counts: { open: number | null; parked: number | null };
   lead?: Lead | null;
   /** `yours`, `stuck`, `wrapping` or `moving`. */
   group: string;
@@ -232,7 +219,6 @@ export interface RulingFields {
   record: string | null;
   actor: string | null;
   at: string | null;
-  shown: boolean;
 }
 
 /** A record: a step's, a card's, a waiting item's or a ruling's. Each holds only its own
@@ -298,7 +284,7 @@ export interface RecordValue {
   ends?: { stage: string; how: string }[];
   // a waiting item's record
   what?: string;
-  item?: Entry & Partial<Job> & Partial<Shown> & { project?: string | null; ruling?: string | null; chose?: string | null };
+  item?: Entry & Partial<Job> & { project?: string | null; ruling?: string | null; chose?: string | null };
   answer?: string;
   passage?: string | null;
   /** The ruling that put a question where it is: ruled, parked or withdrawn; in a ruling's
@@ -307,7 +293,7 @@ export interface RecordValue {
   // a ruling's record
   /** The round or project whose log holds the ruling. */
   holder?: string;
-  /** The newest ruling that replaces it, shown or not; null while none has. */
+  /** The newest ruling that replaces it; null while none has. */
   replaced_by?: RulingFields | null;
   lead?: Lead | null;
 }
@@ -349,7 +335,6 @@ export function parseBoard(data: unknown): Board | null {
       parked_questions: list<Entry>(waiting.parked_questions, kept),
       decisions: list<Entry>(waiting.decisions, kept),
       waits: list<Job>(waiting.waits, kept),
-      not_shown: list<Waiting["not_shown"][number]>(waiting.not_shown, (one) => Array.isArray(one.rows)),
       parked: typeof waiting.parked === "number" ? waiting.parked : 0,
     },
     recent: list<Recent>(recent, (one) => typeof one.round === "string" && Array.isArray(one.cells)),

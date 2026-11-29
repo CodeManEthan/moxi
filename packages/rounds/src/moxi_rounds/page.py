@@ -280,7 +280,7 @@ RECEIPT = lb.Out("table", items={
     "reason": _s("scrub"), "fix": _s("scrub"), "busy": BOOL, "to": _s(),
     "record": _s(), "at": _s(),
     "ruling": lb.Out("table", nullable=True, items={"id": _s(), "text": _s("scrub")}),
-    "marked": WORDS, "already": BOOL, "done": _s(), "closed": BOOL, "dropped": _s(),
+    "already": BOOL, "done": _s(), "closed": BOOL, "dropped": _s(),
     "again": BOOL, "repeat": BOOL, "left": lb.Out("int", nullable=True), "freed": WORDS,
     "message": lb.Out("table", nullable=True, items={"to": _s(), "at": _s(), "id": _s(),
                                                      "delivery": _s()}),
