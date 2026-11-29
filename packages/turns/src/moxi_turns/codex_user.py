@@ -16,6 +16,13 @@ so a guard turned on later reaches the next call it covers; a guard added later 
 calls after the next `moxi install turns`, which writes the hook again. Every call the
 matcher names starts one short ping process.
 
+The command is written in the form of the shell Codex runs hooks through on this
+machine (`codex_shell.hook_shell`): PowerShell's `& '...'` form, cmd's form, or a
+POSIX shell's. A word that shell cannot carry is refused at write, never written
+in a form that might mangle it. turns finds its group in any form it writes, so
+the next `moxi install turns` after a shell change rewrites the group where it
+stands and writes its trust again; the command is part of the hash.
+
 Trust. Codex runs a user's hook only while the user's `config.toml` holds
 `[hooks.state."<file>:pre_tool_use:<group>:<handler>"]` whose `trusted_hash` is the hash
 Codex computes over the group's event, handler and matcher (`codex_hooks.trusted_hash`).
@@ -44,10 +51,8 @@ from __future__ import annotations
 import json
 import os
 
-import shlex
 import shutil
 import socket
-import subprocess
 import tempfile
 import time
 import tomllib
@@ -128,10 +133,10 @@ def ping_argv() -> list[str]:
 
 
 def command_line(argv: list[str]) -> str:
-    """`argv` as one command line for Codex to run: quoted for the system's shell."""
-    if os.name == "nt":
-        return subprocess.list2cmdline(argv)
-    return shlex.join(argv)
+    """``argv`` in the form of the shell Codex runs hooks through here
+    (`codex_shell.hook_shell`). Raises `codex_shell.CommandFormError` naming a word
+    that shell cannot carry."""
+    return codex_shell.command_line(argv, codex_shell.hook_shell())
 
 
 def command_words(group) -> list[str]:
@@ -424,8 +429,12 @@ def _drop_empty(container, key: str) -> None:
 def place(env: Mapping[str, str] | None = None, *, ping: list[str] | None = None) -> str:
     """Write turns' group and its trust entry into the user's Codex config, as the module
     says. Returns one line saying what it did. Raises `CodexConfigError`, and
-    `FileNotFoundError` when this environment holds no ping."""
-    group = wanted(env, ping=ping)
+    `FileNotFoundError` when this environment holds no ping. A command word the hook
+    shell cannot carry is reported as `CodexConfigError` before anything is written."""
+    try:
+        group = wanted(env, ping=ping)
+    except codex_shell.CommandFormError as exc:
+        raise CodexConfigError(str(exc)) from exc
     hash_value = group_hash(group)
     pending: list[tuple[Path, dict]] = []
     outcome: dict = {}

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -26,6 +27,11 @@ from moxi_turns.codex_user import CONFIG_FILE, HOOKS_FILE
 
 PING = ["/opt/moxi/bin/moxi-turns-ping", "--guards-only", "--harness", "codex"]
 MOVED = ["/srv/other/bin/moxi-turns-ping", "--guards-only", "--harness", "codex"]
+SH = codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-c",))
+PWSH = codex_shell.HookShell(
+    codex_shell.POWERSHELL, "pwsh", ("-NoProfile", "-Command")
+)
+CMD = codex_shell.HookShell(codex_shell.CMD, "cmd.exe", ("/c",))
 REAL_CODEX = shutil.which("codex")
 needs_codex = pytest.mark.skipif(REAL_CODEX is None, reason="no Codex program on PATH")
 #: The tests that reach an app-server or the host's hook server by a Unix socket.
@@ -176,6 +182,51 @@ def test_a_users_group_that_names_the_ping_as_an_argument_is_not_turns(kind, tmp
         codex_hooks.handler(codex_shell.command_line(argv, kind), 30)
     ]}
     assert not codex_user.is_ours(group)
+
+
+def test_a_change_of_shell_rewrites_turns_group_where_it_stands(monkeypatch):
+    config_dir().mkdir(parents=True)
+    mine = user_group("mine")
+    (config_dir() / HOOKS_FILE).write_text(json.dumps({
+        "hooks": {"PreToolUse": [mine]}
+    }))
+    monkeypatch.setattr(codex_shell, "hook_shell", lambda env=None, **kw: SH)
+    codex_user.place(ping=PING)
+    first = codex_user.find()
+    assert first.index == 1
+    assert first.group["hooks"][0]["command"] == shlex.join(PING)
+    first_hash = first.hash
+
+    monkeypatch.setattr(codex_shell, "hook_shell", lambda env=None, **kw: PWSH)
+    codex_user.place(ping=PING)
+    placed = codex_user.find()
+    assert placed.index == 1
+    assert placed.group["hooks"][0]["command"].startswith("& '")
+    assert state()[placed.key]["trusted_hash"] == placed.hash
+    assert placed.hash != first_hash
+    groups = [group for _path, values in _all_groups() for group in values]
+    assert sum(codex_user.is_ours(group) for group in groups) == 1
+    assert hooks_json()["hooks"]["PreToolUse"][0] == mine
+
+
+def test_a_word_the_shell_cant_carry_is_refused_at_place(monkeypatch):
+    monkeypatch.setattr(codex_shell, "hook_shell", lambda env=None, **kw: CMD)
+    argv = ["C:\\50%\\moxi-turns-ping.exe", "--guards-only", "--harness", "codex"]
+    with pytest.raises(codex_user.CodexConfigError) as caught:
+        codex_user.place(ping=argv)
+    assert "50%" in str(caught.value)
+    assert codex_user.find() is None
+    assert not (config_dir() / HOOKS_FILE).exists()
+
+
+def test_setup_names_the_word_it_cannot_place(monkeypatch, some_codex, capsys):
+    monkeypatch.setattr(codex_shell, "hook_shell", lambda env=None, **kw: CMD)
+    argv = ["C:\\50%\\moxi-turns-ping.exe", "--guards-only", "--harness", "codex"]
+    monkeypatch.setattr(codex_user, "ping_argv", lambda: argv)
+    assert harness_setup.setup() == 1
+    err = capsys.readouterr().err
+    assert "cannot place the Codex guards hook" in err
+    assert "50%" in err
 
 
 def test_a_guard_file_on_the_list_adds_its_codex_patterns(turns_env, tmp_path):
