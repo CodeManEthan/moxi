@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  bgWords, chatOnly, chatPressed, countsOf, DEFAULT_LEVELS, deliveryWords, firstLine, hookWords, JUST_THE_CHAT, KINDS,
-  kindOf, loadedFrom, mailKind, mailPath, namedPath, openQuestions, parseLevels, parseMailPage, parseNamed,
-  parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, spanBounds, startHooksOf, startWords, threadOf,
+  bgWords, chatOnly, chatPressed, countsOf, DEFAULT_LEVELS, deliveryWords, firstLine, hideOnly, hookWords, JUST_THE_CHAT,
+  KINDS, kindOf, LEVEL_CHOICES, levelOf, loadedFrom, mailKind, mailPath, namedPath, openQuestions, parseLevels, parseMailPage, parseNamed,
+  parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, showOnly, spanBounds, startHooksOf, startWords, threadOf,
   toolsWords, toWords,
 } from "../src/activity.ts";
 import { itemOf } from "../src/views.ts";
@@ -206,6 +206,29 @@ test("Just the chat hides every kind, and once all are hidden the press shows ev
   assert.deepEqual(Object.values(chatPressed(chat)), ["shown", "shown", "shown", "shown", "shown"]);
   assert.equal(JUST_THE_CHAT, "Just the chat");
   assert.equal(SHOW_EVERYTHING, "Show everything");
+});
+
+test("Show only keeps one kind at its level, shown where it was hidden, and hides the rest", () => {
+  const levels = { mail: "minimal", foryou: "hidden", round: "shown", hook: "hidden", bg: "minimal" };
+  assert.deepEqual(showOnly(levels, "mail"), { mail: "minimal", foryou: "hidden", round: "hidden", hook: "hidden", bg: "hidden" });
+  assert.deepEqual(showOnly(levels, "foryou"), { mail: "hidden", foryou: "shown", round: "hidden", hook: "hidden", bg: "hidden" });
+  // The levels it was given are left as they were.
+  assert.equal(levels.round, "shown");
+});
+
+test("Hide only hides one kind, shows every other hidden kind and keeps the rest at their levels", () => {
+  const levels = { mail: "minimal", foryou: "hidden", round: "shown", hook: "hidden", bg: "minimal" };
+  assert.deepEqual(hideOnly(levels, "mail"), { mail: "hidden", foryou: "shown", round: "shown", hook: "shown", bg: "minimal" });
+  assert.deepEqual(hideOnly(levels, "hook"), { mail: "minimal", foryou: "shown", round: "shown", hook: "hidden", bg: "minimal" });
+  assert.equal(levels.foryou, "hidden");
+});
+
+test("the Levels switch offers the three levels in order, and only those are read back", () => {
+  assert.deepEqual(LEVEL_CHOICES.map((choice) => [choice.level, choice.words]),
+                   [["hidden", "Hidden"], ["minimal", "Minimal"], ["shown", "Shown"]]);
+  assert.equal(levelOf("minimal"), "minimal");
+  assert.equal(levelOf("loud"), null);
+  assert.equal(levelOf(""), null);
 });
 
 test("the Activity line counts the thread's items by kind, and the chat and questions count under none", () => {

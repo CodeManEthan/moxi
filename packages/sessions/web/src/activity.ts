@@ -111,6 +111,41 @@ export function chatPressed(levels: Readonly<Record<Kind, Level>>): Record<Kind,
   return Object.fromEntries(KINDS.map((kind) => [kind, level])) as Record<Kind, Level>;
 }
 
+/** The `Levels` row's three choices for a kind, in order, each with its words. */
+export const LEVEL_CHOICES: readonly { level: Level; words: string }[] = [
+  { level: "hidden", words: "Hidden" },
+  { level: "minimal", words: "Minimal" },
+  { level: "shown", words: "Shown" },
+];
+
+/** The `Levels` button's words, closed and open. */
+export const LEVELS = "Levels";
+export const HIDE_LEVELS = "Hide levels";
+export const SHOW_ONLY = "Show only";
+export const HIDE_ONLY = "Hide only";
+
+/** The line under the `Levels` row. */
+export const LEVELS_NOTE = "Minimal is one line per event. Your messages, the agent's replies and questions always show.";
+
+/** A level read from the switch, or null for a value that is none of the three. */
+export function levelOf(value: string): Level | null {
+  return (LEVEL_NAMES as readonly string[]).includes(value) ? value as Level : null;
+}
+
+/** The levels after `Show only` on `kind`: that kind at its level, or shown where it was
+ * hidden, and every other kind hidden. */
+export function showOnly(levels: Readonly<Record<Kind, Level>>, kind: Kind): Record<Kind, Level> {
+  return Object.fromEntries(KINDS.map((one) => [one, one !== kind ? "hidden"
+    : levels[one] === "hidden" ? "shown" : levels[one]])) as Record<Kind, Level>;
+}
+
+/** The levels after `Hide only` on `kind`: that kind hidden, every other hidden kind
+ * shown, and the rest at their levels. */
+export function hideOnly(levels: Readonly<Record<Kind, Level>>, kind: Kind): Record<Kind, Level> {
+  return Object.fromEntries(KINDS.map((one) => [one, one === kind ? "hidden"
+    : levels[one] === "hidden" ? "shown" : levels[one]])) as Record<Kind, Level>;
+}
+
 /** How many of the thread's items are of each kind, drawn or hidden. */
 export function countsOf(items: readonly ThreadItem[]): Record<Kind, number> {
   const counts = Object.fromEntries(KINDS.map((kind) => [kind, 0])) as Record<Kind, number>;

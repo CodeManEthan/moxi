@@ -11,9 +11,11 @@
 // newest span, each pressable to its latest message, what it sent and the mail held for
 // it. Then `Details`, which shows and hides the header's other facts, `Copy id`, and, for
 // a session no launch runs now, its `Resume` command with `Copy`. Then the Activity line:
-// a chip per kind with its count and level, and `Just the chat`. What each says, and which
-// module it comes from, is `thread.ts`'s and `activity.ts`'s. A module not installed is not
-// read and its fact is left out with no gap; a read that fails drops only its own fact.
+// a chip per kind with its count and level, `Levels` and `Just the chat`; the `Levels` row
+// under it sets each kind's level with the kit's switch, or shows or hides one kind
+// alone. What each says, and which module it comes from, is `thread.ts`'s and
+// `activity.ts`'s. A module not installed is not read and its fact is left out with no
+// gap; a read that fails drops only its own fact.
 //
 // The dock, at the desk only, holds rounds' `answers` block for the session's open
 // questions (folded at first at 720 px and under), the agents turns says are busy, and
@@ -38,12 +40,14 @@ import { css, html, nothing, unsafeCSS } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
 import { api, components, gateway, installed, navigate, place, subscribe } from "/m/ui/client.js";
+import type { SwitchChange } from "/m/ui/client.js";
 
 import {
-  bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, hookWords, JUST_THE_CHAT, KIND_COLOURS, KIND_NAMES,
-  KIND_WORDS, KINDS, kindOf, LEVELS_ITEM, loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, openQuestions,
-  parseLevels, parseMailPage, parseNamed, parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, spanBounds,
-  startHooksOf, startWords, threadOf, toolsWords, toWords,
+  bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, HIDE_LEVELS, HIDE_ONLY, hideOnly, hookWords,
+  JUST_THE_CHAT, KIND_COLOURS, KIND_NAMES, KIND_WORDS, KINDS, kindOf, LEVEL_CHOICES, levelOf, LEVELS, LEVELS_ITEM,
+  LEVELS_NOTE, loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, openQuestions, parseLevels, parseMailPage,
+  parseNamed, parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, SHOW_ONLY, showOnly, spanBounds, startHooksOf,
+  startWords, threadOf, toolsWords, toWords,
 } from "./activity.ts";
 import type { Kind, Level, Mail, Named, ThreadItem } from "./activity.ts";
 
@@ -161,17 +165,27 @@ const STYLES = [BASE, VIEW, css`
   .card-body .inj { gap: 4px; }
   .card-body summary { cursor: pointer; }
   ${unsafeCSS(KINDS.map((kind) => `[data-kind="${kind}"] { --kc: ${KIND_COLOURS[kind]}; }`).join("\n"))}
-  .acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; padding: 0 2px 10px;
-          border-bottom: 1px solid var(--moxi-border); font-size: 13px; line-height: 20px; }
+  .acts { margin-top: 10px; padding: 0 2px 10px; border-bottom: 1px solid var(--moxi-border); font-size: 13px; line-height: 20px; }
+  .acts .row1 { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .acts .lbl0 { margin-right: 2px; color: var(--moxi-text-dim); }
   .kchip { display: inline-flex; gap: 6px; align-items: center; padding: 0 10px; border: 1px solid var(--moxi-border);
-           border-radius: 14px; white-space: nowrap; }
+           border-radius: 14px; background: var(--moxi-bg); white-space: nowrap; }
   .kchip .lbl { color: var(--kc); font-weight: 600; }
   .kchip .c, .kchip .lv { color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; }
   .kchip .lv { font-size: 12px; }
   .kchip[data-level="hidden"] .lbl { color: var(--moxi-text-dim); text-decoration: line-through; }
   .kchip[data-level="hidden"] .mk { opacity: 0.45; }
-  .acts > button { margin-left: auto; font-size: 13px; }
+  .acts .row1 .end { display: inline-flex; flex-wrap: wrap; gap: 2px 14px; margin-left: auto; }
+  .acts .row1 .end button { font-size: 13px; }
+  .levels { display: grid; gap: 4px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--moxi-border);
+            border-radius: var(--moxi-radius); background: var(--moxi-bg-sunken); }
+  .lvrow { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; min-width: 0; }
+  .lvrow .nm { display: inline-flex; gap: 7px; align-items: center; width: 10.5em; }
+  .lvrow .nm .kl { color: var(--kc); font-weight: 600; }
+  .lvrow .nm .c { color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; }
+  .lvrow moxi-ui-switch { font-size: 12px; }
+  .lvrow .only { padding: 0 9px; border-color: var(--moxi-border); background: var(--moxi-bg); font-size: 12px; line-height: 22px; }
+  .levels .note { margin-top: 2px; }
   .strip { display: flex; flex-wrap: wrap; gap: 0 4px; align-items: baseline; }
   .strip button { padding: 0 6px; margin-left: -6px; margin-right: 6px; border: 0; border-radius: var(--moxi-radius);
                   background: none; color: var(--moxi-text); font: inherit; cursor: pointer; }
@@ -295,6 +309,8 @@ export class SessionThread extends SessionView {
   #mailRead: Promise<void> = Promise.resolve();
   /** Whether the dock's answers are unfolded; null until first drawn. */
   #answersOpen: boolean | null = null;
+  /** Whether the `Levels` row is open; null until first drawn. */
+  #levelsOpen: boolean | null = null;
   /** turns' sessions as last read, for the switcher's rows. */
   #liveAll: Kept<Live> = null;
   /** Each running session's open questions, by session id, and the ids they were read for. */
@@ -696,23 +712,59 @@ export class SessionThread extends SessionView {
   }
 
   /** The Activity line: a chip per kind the page reads, with its mark, name, how many of
-   * its items the thread holds and its level where it isn't shown; then `Just the chat`,
-   * or `Show everything` once every kind is hidden. */
+   * its items the thread holds and its level where it isn't shown, each opening the
+   * `Levels` row at its kind; then `Levels`, which opens and closes the row, and `Just
+   * the chat`, or `Show everything` once every kind is hidden. The row starts open above
+   * 720 px and closed at 720 px and under. */
   #activityLine(counts: Record<Kind, number>) {
     const levels = this.#levels;
     const read: Record<Kind, boolean> = {
       mail: this.#mail !== null, foryou: this.#mail !== null, round: this.#named !== null, hook: true, bg: true,
     };
+    const kinds = KINDS.filter((kind) => read[kind]);
     const all = chatOnly(levels);
+    if (this.#levelsOpen === null) this.#levelsOpen = !window.matchMedia("(max-width: 720px)").matches;
+    const open = this.#levelsOpen;
     return html`<div class="acts" data-part="activity" role="group" aria-label="Activity">
-      <span class="lbl0">Activity</span>
-      ${KINDS.filter((kind) => read[kind]).map((kind) => html`<span class="kchip" data-kind=${kind} data-level=${levels[kind]}
-        title=${`${KIND_NAMES[kind]}: ${counts[kind]} in this thread, ${levels[kind]}`}><span class="mk" data-m=${kind}
-        aria-hidden="true"></span><span class="lbl">${KIND_NAMES[kind]}</span><span class="c">${counts[kind]}</span>${
-        levels[kind] !== "shown" ? html`<span class="lv">${levels[kind]}</span>` : nothing}</span>`)}
-      <button type="button" class="link" data-action="just-chat" @click=${() => this.#setLevels(chatPressed(levels))}>${
-        all ? SHOW_EVERYTHING : JUST_THE_CHAT}</button>
+      <div class="row1"><span class="lbl0">Activity</span>
+      ${kinds.map((kind) => html`<button type="button" class="kchip" data-kind=${kind} data-level=${levels[kind]}
+        aria-expanded=${open ? "true" : "false"} aria-controls="levels"
+        aria-label=${`${KIND_NAMES[kind]}: ${counts[kind]} in this thread, ${levels[kind]}. Opens the levels`}
+        @click=${() => void this.#openLevels(kind)}><span class="mk" data-m=${kind} aria-hidden="true"></span><span
+        class="lbl">${KIND_NAMES[kind]}</span><span class="c">${counts[kind]}</span>${
+        levels[kind] !== "shown" ? html`<span class="lv">${levels[kind]}</span>` : nothing}</button>`)}
+      <span class="end"><button type="button" class="link" data-action="levels" aria-expanded=${open ? "true" : "false"}
+        aria-controls="levels" @click=${() => {
+          this.#levelsOpen = !open;
+          this.requestUpdate();
+        }}>${open ? HIDE_LEVELS : LEVELS}</button><button type="button" class="link" data-action="just-chat"
+        @click=${() => this.#setLevels(chatPressed(levels))}>${all ? SHOW_EVERYTHING : JUST_THE_CHAT}</button></span></div>
+      ${open ? html`<div class="levels" id="levels" data-part="levels" role="group" aria-label="Activity levels">
+        ${kinds.map((kind) => html`<div class="lvrow" data-kind=${kind}>
+          <span class="nm"><span class="mk" data-m=${kind} aria-hidden="true"></span><span class="kl">${KIND_NAMES[kind]}</span><span
+            class="c">${counts[kind]}</span></span>
+          <moxi-ui-switch label=${`${KIND_NAMES[kind]} level`} value=${levels[kind]}
+            @moxi-switch-change=${(event: CustomEvent<SwitchChange>) => {
+              const level = levelOf(event.detail.value);
+              if (level !== null) this.#setLevels({ ...this.#levels, [kind]: level });
+            }}>${LEVEL_CHOICES.map((choice) => html`<moxi-ui-segment value=${choice.level}>${choice.words}</moxi-ui-segment>`)}</moxi-ui-switch>
+          <button type="button" class="only" data-action="show-only" aria-label=${`${SHOW_ONLY} ${KIND_NAMES[kind]}`}
+            @click=${() => this.#setLevels(showOnly(this.#levels, kind))}>${SHOW_ONLY}</button>
+          <button type="button" class="only" data-action="hide-only" aria-label=${`${HIDE_ONLY} ${KIND_NAMES[kind]}`}
+            @click=${() => this.#setLevels(hideOnly(this.#levels, kind))}>${HIDE_ONLY}</button>
+        </div>`)}
+        <p class="dim note">${LEVELS_NOTE}</p>
+      </div>` : nothing}
     </div>`;
+  }
+
+  /** Opens the `Levels` row and moves the focus to `kind`'s chosen level. */
+  async #openLevels(kind: Kind): Promise<void> {
+    this.#levelsOpen = true;
+    this.requestUpdate();
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>(
+      `[data-part="levels"] .lvrow[data-kind="${kind}"] moxi-ui-segment[tabindex="0"]`)?.focus();
   }
 
   /** The `Mail from` line: who mailed the name in the newest span, most first, each

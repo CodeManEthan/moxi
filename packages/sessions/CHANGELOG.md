@@ -15,6 +15,9 @@
   desk a dock holds rounds' answers, the busy agents and comms' message box while the
   session holds its name. Each module's pieces are read and drawn only where it is
   installed.
+- The Activity line's chips open a `Levels` row: a `Hidden` / `Minimal` / `Shown` switch
+  per kind, `Show only` and `Hide only`. It starts open at a desk's width and closed on a
+  narrow screen.
 - A session's page lists launcher's running sessions beside it, a `Running` column at a
   desk's width and a `Session` picker on a narrow screen, each with where it runs, what
   turns says is busy, its held mail, its open questions and launcher's state, opening its

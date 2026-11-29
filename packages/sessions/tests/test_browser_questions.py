@@ -264,8 +264,8 @@ def on_both(installs, ui_contexts):
     """`on_both(walk, **context_args)` runs `walk(page, shell)` on the small install and
     on the full one, each in a context of its own. A walk returns what the page showed at
     each of its steps; the two must be the same but for the full install's link to turns'
-    page, and hold no element that is not sessions' own or the row. Returns what was
-    shown."""
+    page, and hold no element that is not sessions' own or the kit's row and switch.
+    Returns what was shown."""
     def run(walk, **context_args) -> list:
         seen = {}
         for name, shell in installs.items():
@@ -282,7 +282,7 @@ def on_both(installs, ui_contexts):
         for step in seen["full"]:
             placed = {line for line in step if line.startswith("<")}
             assert placed <= {"<moxi-sessions-page>", "<moxi-sessions-list>", "<moxi-sessions-thread>",
-                              "<moxi-ui-row>"}, placed
+                              "<moxi-ui-row>", "<moxi-ui-switch>"}, placed
             said = [line for line in step if not line.startswith("row ") and LEFT_OUT.search(line)]
             assert said == []
         return seen["full"]
@@ -585,8 +585,12 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
         expect(window).to_contain_text(TOOLTIPS_REPLY)
         expect(panel.locator('[data-part="subagents"]')).to_contain_text("Read the tooltip code")
         # The header's acts are the way back, `Refresh`, `Details`, `Copy id`, the resume
-        # command's `Copy`, and the Activity line's `Just the chat`.
-        expect(head.get_by_role("button")).to_have_text(["Refresh", "Details", "Copy id", "Copy", "Just the chat"])
+        # command's `Copy`, and after the Activity line's chips `Levels` (open at the desk,
+        # so `Hide levels`) and `Just the chat`.
+        expect(head.locator('[data-line="crumb"], [data-part="tools"]').get_by_role("button")).to_have_text(
+            ["Refresh", "Details", "Copy id", "Copy"])
+        expect(head.locator('[data-part="activity"] .end').get_by_role("button")).to_have_text(
+            [re.compile(r"^(Hide levels|Levels)$"), "Just the chat"])
         # Where the turns reach the start, a full install, whose launcher launched none of
         # these, says the session was started by hand; the small one can't know.
         start = window.locator('[data-line="start"]')

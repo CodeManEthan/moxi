@@ -655,9 +655,15 @@ with the harness's command, the folder to run it in and `Copy`.
 The Activity line follows: a chip for each kind the page reads (`Agent mail` and `For you`
 with comms, `Rounds` with rounds, and always `Hooks` and `Background`), each with its mark,
 its name in its kind's colour (ui's kind colours), how many of its items the thread holds
-and its level where it isn't shown; then `Just the chat`, which hides every kind, and
+and its level where it isn't shown, each opening the `Levels` row at its kind; then
+`Levels`, which opens and closes that row, and `Just the chat`, which hides every kind, and
 reads `Show everything` once they all are. Each kind is drawn at a level: hidden, as one
 line, or as a card bordered all round in its kind's colour, which opens to its detail. The
+`Levels` row, open at first above 720 px wide and closed at 720 px and under, has a line
+per kind the page reads: its mark, name and count, a `Hidden` / `Minimal` / `Shown` switch
+(ui's segmented switch), `Show only`, which keeps that kind at its level (shown, where it
+was hidden) and hides the rest, and `Hide only`, which hides it and shows the kinds that
+were hidden. Your messages, the agent's replies and questions show at every level. The
 levels start with agent mail, hooks and background as one line and For you and rounds as
 cards; they are one set for every session, kept in the browser's storage.
 

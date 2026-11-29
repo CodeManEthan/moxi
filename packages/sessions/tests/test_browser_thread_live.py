@@ -1,12 +1,14 @@
 """A session's page around its thread, in a browser, through a real shell that starts
 sessions' real page server: the Activity line, a chip per kind with its count and level,
-and `Just the chat`, whose levels the browser keeps for every session; `Now`, turns' turn
-with the open questions, which never block it, `Round` and the foot while a turn is open;
-`Mail from`, who mailed the name, what it sent and the mail held for it, where a name
-opens its latest message, reading `Earlier` to it; and the dock at the desk, rounds'
-answers folded at first on a narrow screen, the busy agents and comms' message box only
-while the session holds its name. A small install, with ui and sessions only, draws the
-Activity line of its own kinds and nothing of the others. Each at desk width and at 390 px.
+the `Levels` row, a switch per kind with `Show only` and `Hide only`, open at first at the
+desk and closed at 390 px, and `Just the chat`, whose levels the browser keeps for every
+session; `Now`, turns' turn with the open questions, which never block it, `Round` and
+the foot while a turn is open; `Mail from`, who mailed the name, what it sent and the
+mail held for it, where a name opens its latest message, reading `Earlier` to it; and the
+dock at the desk, rounds' answers folded at first on a narrow screen, the busy agents and
+comms' message box only while the session holds its name. A small install, with ui and
+sessions only, draws the Activity line of its own kinds and nothing of the others. Each
+at desk width and at 390 px.
 
 comms' `name-of`, `thread`, `mail-state`, `senders` and `roster`, rounds' `name`, turns'
 `sessions`, launcher's `running` and usage's `session` are answered in the browser, and
@@ -214,6 +216,76 @@ def test_the_activity_line_counts_each_kind_and_just_the_chat_hides_them_for_eve
     expect(head(page).get_by_role("button", name="Just the chat")).to_be_visible()
 
 
+def levels(page: Any):
+    return head(page).locator('[data-part="levels"]')
+
+
+@pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
+def test_the_levels_row_sets_each_kind_and_shows_or_hides_one_alone(full_shell, ui_contexts, ui_width_check):
+    page = ui_contexts(full_shell).pages[0]
+    stubs = Around(page)
+    bound(stubs)
+    thread = open_thread(page)
+    expect(thread.locator('li[data-kind="round"]')).to_have_count(1)
+    # At the desk the row starts open: a switch per kind at its level.
+    rows = levels(page).locator(".lvrow")
+    expect(rows).to_have_count(5)
+    assert rows.evaluate_all("rows => rows.map(row => row.dataset.kind)") == ["mail", "foryou", "round", "hook", "bg"]
+    for kind, name, level in (("mail", "Agent mail", "minimal"), ("foryou", "For you", "shown"),
+                              ("hook", "Hooks", "minimal")):
+        switch = levels(page).get_by_role("radiogroup", name=f"{name} level")
+        expect(switch).to_have_attribute("value", level)
+        expect(switch.get_by_role("radio", name=level.capitalize())).to_have_attribute("aria-checked", "true")
+    expect(levels(page)).to_contain_text("Minimal is one line per event.")
+    expect(head(page).get_by_role("button", name="Hide levels")).to_have_attribute("aria-expanded", "true")
+
+    # A switch sets one kind's level, kept in the browser.
+    levels(page).get_by_role("radiogroup", name="Hooks level").get_by_role("radio", name="Shown").click()
+    expect(thread.locator('li[data-kind="hook"][data-level="shown"]')).to_have_count(2)
+    expect(levels(page).get_by_role("radiogroup", name="Hooks level")).to_have_attribute("value", "shown")
+    assert chips(page)[3] == "Hooks 2"
+    assert json.loads(page.evaluate("localStorage.getItem('moxi-sessions-levels')"))["hook"] == "shown"
+
+    # Show only: that kind at its level, the rest hidden.
+    levels(page).get_by_role("button", name="Show only Rounds").click()
+    expect(thread.locator('li[data-kind="round"]')).to_have_count(1)
+    for kind in ("mail", "foryou", "hook", "bg"):
+        expect(thread.locator(f'li[data-kind="{kind}"]')).to_have_count(0)
+    assert chips(page) == ["Agent mail 1 hidden", "For you 1 hidden", "Rounds 1", "Hooks 2 hidden",
+                           "Background 1 hidden"]
+    # The chat and the question stay.
+    expect(thread.locator('li[data-kind="yours"]')).to_have_count(1)
+    expect(thread.locator('li[data-kind="question"]')).to_have_count(1)
+
+    # Hide only: that kind hidden, the hidden ones shown.
+    levels(page).get_by_role("button", name="Hide only Rounds").click()
+    expect(thread.locator('li[data-kind="round"]')).to_have_count(0)
+    for kind in ("mail", "foryou", "hook", "bg"):
+        expect(thread.locator(f'li[data-kind="{kind}"][data-level="shown"]')).not_to_have_count(0)
+    assert chips(page) == ["Agent mail 1", "For you 1", "Rounds 1 hidden", "Hooks 2", "Background 1"]
+
+    # A chip moves the focus to its kind's level; `Hide levels` closes the row.
+    head(page).locator('.kchip[data-kind="mail"]').click()
+    expect(levels(page).get_by_role("radiogroup", name="Agent mail level").get_by_role("radio", name="Shown")
+           ).to_be_focused()
+    head(page).get_by_role("button", name="Hide levels").click()
+    expect(levels(page)).to_have_count(0)
+    expect(head(page).get_by_role("button", name="Levels", exact=True)).to_have_attribute("aria-expanded", "false")
+
+    # At 390 px the row starts closed, and a chip opens it at its kind.
+    narrow = ui_contexts(full_shell).pages[0]
+    stubs = Around(narrow)
+    bound(stubs)
+    open_thread(narrow, {"width": PHONE, "height": 844})
+    expect(head(narrow).locator('[data-part="activity"] .kchip')).to_have_count(5)
+    expect(levels(narrow)).to_have_count(0)
+    head(narrow).locator('.kchip[data-kind="hook"]').click()
+    expect(levels(narrow).locator(".lvrow")).to_have_count(5)
+    expect(levels(narrow).get_by_role("radiogroup", name="Hooks level").get_by_role("radio", name="Minimal")
+           ).to_be_focused()
+    ui_width_check(narrow, width=PHONE)
+
+
 @pytest.mark.skipif(not (has("comms") and has("rounds") and has("turns")), reason="comms, rounds and turns are not installed")
 def test_now_says_the_turn_and_the_open_question_that_does_not_block_it(full_shell, ui_contexts, ui_width_check):
     page = ui_contexts(full_shell).pages[0]
@@ -340,5 +412,19 @@ def test_a_small_install_has_the_activity_line_of_its_own_kinds_and_none_of_the_
     expect(page.locator(PANEL).locator('[data-line="working"]')).to_have_count(0)
     others = [url for url in asked if "/m/" in url and not any(f"/m/{own}/" in url for own in SMALL)]
     assert others == []
+    # The levels row holds the same two kinds, and shows or hides one alone.
+    expect(levels(page).locator(".lvrow")).to_have_count(2)
+    levels(page).get_by_role("button", name="Show only Hooks").click()
+    expect(page.locator(PANEL).locator('li[data-kind="bg"]')).to_have_count(0)
+    expect(page.locator(PANEL).locator('li[data-kind="hook"]')).to_have_count(2)
+    assert chips(page) == ["Hooks 2 minimal", "Background 1 hidden"]
     ui_width_check(page, width=PHONE)
     expect(top.locator('[data-part="activity"]')).to_be_visible()
+    # Opened at 390 px, the row starts closed.
+    narrow = ui_contexts(small_shell).pages[0]
+    open_thread(narrow, {"width": PHONE, "height": 844})
+    expect(head(narrow).locator('[data-part="activity"] .kchip')).to_have_count(2)
+    expect(levels(narrow)).to_have_count(0)
+    head(narrow).locator('.kchip[data-kind="bg"]').click()
+    expect(levels(narrow).locator(".lvrow")).to_have_count(2)
+    ui_width_check(narrow, width=PHONE)
