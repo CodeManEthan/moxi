@@ -37,6 +37,7 @@ def test_ordinary_text_passes(text):
 #: Each harness's session or share URL, joined at run time so no file spells one whole.
 HARNESS_LINKS = [
     "https://chatgpt" + ".com/codex/" + "tasks/task_e_0123abcd",
+    "chatgpt" + ".com/codex/" + "tasks/task_e_0123abcd",
     "HTTPS://ChatGPT" + ".com/Codex/" + "Tasks/task_e_0123abcd",
     "https://grok" + ".com/" + "share/c2hhcmQ_0123",
     "https://code.grok" + ".com/" + "share/0123abcd",
@@ -56,6 +57,9 @@ def test_each_harness_session_url_is_a_session_link(text):
     "https://grok" + ".com", "https://grok" + ".com/", "https://grok" + ".com/share-links",
     "https://grok" + ".com/" + "share/", "https://code.grok" + ".com/",
     "https://notgrok" + ".com/" + "share/0123abcd",
+    "https://notchatgpt" + ".com/codex/" + "tasks/task_e_0123abcd",
+    "notchatgpt" + ".com/codex/" + "tasks/task_e_0123abcd",
+    "https://sub.notchatgpt" + ".com/codex/" + "tasks/task_e_0123abcd",
     "https://chatgpt" + ".com", "https://chatgpt" + ".com/codex",
     "https://chatgpt" + ".com/codex/" + "settings/usage",
     "https://chatgpt" + ".com/codex/" + "tasks/",

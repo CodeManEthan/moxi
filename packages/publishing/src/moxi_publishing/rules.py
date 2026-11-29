@@ -69,7 +69,7 @@ ROUND_POINTER = (r"(?i:\bround [a-z-]+/[a-z0-9-]+)"
 #: (`opncd.ai`, `/s/` and its id). Muse keeps its sessions on the machine and has no
 #: such URL. A host's other pages (its front page, settings, docs) pass.
 SESSION_LINK = (r"claude\.ai/code/" r"session"
-                r"|chatgpt\.com/codex/" r"tasks/[\w-]"
+                r"|(?<![\w.-])chatgpt\.com/codex/" r"tasks/[\w-]"
                 r"|(?<![\w.-])(?:[a-z0-9-]+\.)*grok\.com/" r"share/[\w-]"
                 r"|(?<![\w.-])opncd\.ai/" r"s/[\w-]")
 
