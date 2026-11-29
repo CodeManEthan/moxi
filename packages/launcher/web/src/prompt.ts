@@ -37,18 +37,20 @@
 // such launch, and `Shift+Enter` opens it. A seat whose name comms says a session holds
 // that no launch of the launcher holds (`/api/agent-names`, read when a palette opens, when
 // a project preset is applied and on the topic `running`) says `running` and that a session
-// this launcher did not start holds it, with no `Open` and no `Launch`. With comms the
-// Project palette's `Next name` column says `next <name>` on each row, and while a project
-// preset is applied and the button names the name its launch takes, the Names line under
-// the box names its names in order. On a narrow page a palette fills the screen,
-// with its title and `Close`. A preset picked moves the line to the place it names. A
+// this launcher did not start holds it, with no `Launch`. Where comms and sessions are
+// installed, comms' roster (`/m/comms/api/roster`, read after each such answer) names that
+// session, and its `Open` and `Shift+Enter` go to it in sessions; else it has no `Open`.
+// With comms the Project palette's `Next name` column says `next <name>` on each row, and
+// while a project preset is applied and the button names the name its launch takes, the
+// Names line under the box names its names in order. On a narrow page a palette fills the
+// screen, with its title and `Close`. A preset picked moves the line to the place it names. A
 // place picked on the line applies no preset: a project picked takes a project preset off,
 // while a seat applied stays. The form is read for the applied preset, so its values are
 // what the panel and the Changed line count from, and read again with no preset for the
 // user's usual values: the permission rows the preset sets off those are named on a dim
 // line under the box. While a seat is applied, a line under the box names it and says
 // whether it runs, and where, with `Open`, or that a session this launcher did not start
-// holds its name.
+// holds its name, with `Open` where comms' roster names that session.
 //
 // The button names the act and where it runs: `Launch in slot 2`, `Launch in a new slot`,
 // `Copy command`, `Launch headless`. Its caret opens the choices `/api/targets` gives. The
@@ -193,11 +195,11 @@ import {
 } from "./panel.ts";
 import type { Catalog, Choice, Form, LaunchBody, Past, Preset, PresetProblem, Preview } from "./panel.ts";
 import {
-  afterPick, CLOSE, fileProblems, found, HELD_OUTSIDE, lastQuery, moved, NAMES, nameWords, namesLine, NEEDS_FIX, NEXT, OPEN,
-  PALETTES, paletteCount, paletteHeads, paletteRows, paletteSub, presetFace, presetOff, presetPlace, rowAct, RUNNING,
-  sameChoice, SEAT, seatLine,
+  afterPick, CLOSE, fileProblems, found, HELD_OUTSIDE, lastQuery, moved, NAMES, namesShown, nameWords, namesLine, NEEDS_FIX,
+  NEXT, NO_HELD_PLACES, OPEN, PALETTES, paletteCount, paletteHeads, paletteRows, paletteSub, parseHeldPlaces, presetFace,
+  presetOff, presetPlace, rowAct, RUNNING, sameChoice, SEAT, seatLine,
 } from "./preset-model.ts";
-import type { Kind, PaletteRow } from "./preset-model.ts";
+import type { HeldPlaces, Kind, PaletteRow } from "./preset-model.ts";
 import { hrefOf, openPlace, parseRunning } from "./running-model.ts";
 import type { Place as SessionPlace, RunningEntry } from "./running-model.ts";
 import {
@@ -604,6 +606,7 @@ export class LauncherPrompt extends LitElement {
     copiedShown: { state: true },
     sendFor: { state: true },
     agentNames: { state: true },
+    heldPlaces: { state: true },
     relabel: { state: true },
   };
 
@@ -699,11 +702,15 @@ export class LauncherPrompt extends LitElement {
   sendFor: string | null = null;
   /** The project presets' name sequences and seat presets' held states from `/api/agent-names`. */
   agentNames: AgentNames | null = null;
+  /** Where sessions shows each session comms' roster names, for a seat a session this
+   * launcher did not start holds; none where comms' roster is not read. */
+  heldPlaces: HeldPlaces = NO_HELD_PLACES;
   /** A taken-name relabel waiting for a second button press; null when none is active. */
   relabel: NameRelabel | null = null;
   /** The press `previewSaid` belongs to. */
   #saidMine = 0;
   #agentNamesAsked = 0;
+  #heldAsked = 0;
   #pastsAsked = 0;
   /** Who the page server launches as, by `/api/places`; "" until it is read. */
   #actor = "";
@@ -842,6 +849,7 @@ export class LauncherPrompt extends LitElement {
     this.#pastsAsked += 1;
     this.#runningAsked += 1;
     this.#agentNamesAsked += 1;
+    this.#heldAsked += 1;
     this.#launchOnce = null;
     this.#nameKey = null;
     this.#pressed += 1;
@@ -1144,6 +1152,24 @@ export class LauncherPrompt extends LitElement {
     if (asked !== this.#agentNamesAsked) return;
     const read = answer.status === 200 ? parseAgentNames(answer.data) : null;
     this.agentNames = read !== null && read.state === "up" ? read : null;
+    void this.#readHeldPlaces();
+  }
+
+  /** Reads comms' roster for the sessions that hold seats' names, while comms says a live
+   * session holds one and comms and sessions are both installed; else holds none. Only the
+   * latest read's answer is taken, and one that fails gives none. */
+  async #readHeldPlaces(): Promise<void> {
+    const asked = (this.#heldAsked += 1);
+    const names = this.agentNames;
+    const wanted = installed("comms") && installed("sessions") && namesShown(names) && names.checked
+      && names.seats.some((item) => item.state === RUNNING);
+    if (!wanted) {
+      this.heldPlaces = NO_HELD_PLACES;
+      return;
+    }
+    const answer = await api("comms", "api/roster");
+    if (asked !== this.#heldAsked) return;
+    this.heldPlaces = answer.status === 200 ? parseHeldPlaces(answer.data) : NO_HELD_PLACES;
   }
 
   /** Takes a value of `/api/running` or of the topic `running`. One that can't be read, or
@@ -1405,8 +1431,8 @@ export class LauncherPrompt extends LitElement {
   #paletteRows(kind: Kind): PaletteRow[] {
     const fieldsOf = (harness: string | null) => fieldsFor(this.#catalog, harness ?? this.harness) as PanelField[];
     return paletteRows(kind, { presets: this.presets, problems: this.problems, running: this.running,
-                               names: this.agentNames, applied: this.preset, projects: this.#withProjects, home: this.#home,
-                               fieldsOf });
+                               names: this.agentNames, held: this.heldPlaces, applied: this.preset,
+                               projects: this.#withProjects, home: this.#home, fieldsOf });
   }
 
   /** The rows the open palette draws: its `No ... preset` row (null) while nothing is typed,
@@ -1456,6 +1482,7 @@ export class LauncherPrompt extends LitElement {
         current ? "✓" : ""}</span><span class="nm">${PALETTES[kind].none}</span></div>`;
     }
     const holder = row.holder;
+    const outsidePlace = row.outsidePlace;
     const act = rowAct(row);
     return html`<div class=${active ? "pr act" : "pr"} id=${`pal-${at}`} role="option"
         aria-selected=${row.current ? "true" : "false"} data-preset=${choiceKey(row.choice)}
@@ -1471,6 +1498,9 @@ export class LauncherPrompt extends LitElement {
         class="acts">${holder !== null
           ? html`<a class="tb" data-act="open" href=${hrefOf(this.#openPlace(holder))} aria-label=${`Open ${row.name}`}
               @click=${(event: MouseEvent) => { event.stopPropagation(); this.#openHolder(event, holder); }}>${OPEN}</a>`
+          : outsidePlace !== null
+          ? html`<a class="tb" data-act="open" href=${hrefOf(outsidePlace)} aria-label=${`Open ${row.name}`}
+              @click=${(event: MouseEvent) => { event.stopPropagation(); this.#openAt(event, outsidePlace); }}>${OPEN}</a>`
           : act === null ? nothing
           : html`<button type="button" class="tb" data-act="launch" aria-label=${`Launch ${row.name}`}
               @click=${(event: Event) => { event.stopPropagation(); this.#launchRow(row.choice); }}>${act}</button>`
@@ -1496,6 +1526,8 @@ export class LauncherPrompt extends LitElement {
       this.#pickPreset(row.choice);
     } else if (row.holder !== null) {
       this.#openHolder(null, row.holder);
+    } else if (row.outsidePlace !== null) {
+      this.#openAt(null, row.outsidePlace);
     } else if (rowAct(row) !== null) {
       this.#launchRow(row.choice);
     }
@@ -1526,10 +1558,14 @@ export class LauncherPrompt extends LitElement {
 
   /** Goes to a running launch's session; a click with a modifier key is the browser's. */
   #openHolder(event: MouseEvent | null, holder: RunningEntry): void {
+    this.#openAt(event, this.#openPlace(holder));
+  }
+
+  /** Goes to `where`, closing a palette; a click with a modifier key is the browser's. */
+  #openAt(event: MouseEvent | null, where: SessionPlace): void {
     if (event !== null && (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     event?.preventDefault();
     this.menu = "";
-    const where = this.#openPlace(holder);
     navigate(where.module, where.route);
   }
 
@@ -1545,12 +1581,14 @@ export class LauncherPrompt extends LitElement {
   #seatLine() {
     const seat = this.preset.kind === "seat" ? this.#presetOf(this.preset) : null;
     if (seat === null) return nothing;
-    const line = seatLine(seat, this.running, this.agentNames);
-    const holder = line.holder;
+    const line = seatLine(seat, this.running, this.agentNames, this.heldPlaces);
+    const { holder, outsidePlace } = line;
     return html`<div class="changed" data-line="seat"><span><span class="k">${SEAT}</span><b>${line.name}</b> · ${
       line.state}${holder !== null ? html` · <a href=${hrefOf(this.#openPlace(holder))} data-act="open"
         @click=${(event: MouseEvent) => this.#openHolder(event, holder)}>${OPEN}</a>`
-        : line.tail === "" ? nothing : ` · ${line.tail}`}</span></div>`;
+        : line.tail === "" ? nothing : ` · ${line.tail}`}${outsidePlace === null ? nothing
+        : html` · <a href=${hrefOf(outsidePlace)} data-act="open"
+          @click=${(event: MouseEvent) => this.#openAt(event, outsidePlace)}>${OPEN}</a>`}</span></div>`;
   }
 
   /** The Names line under the box while a project preset is applied and the button names

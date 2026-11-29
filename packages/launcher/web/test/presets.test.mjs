@@ -5,8 +5,8 @@ import { filledFields, NO_PRESET, parseForm, parsePresets } from "../src/panel.t
 import { changes, offRows, optionsWord } from "../src/options-model.ts";
 import {
   afterPick, fileProblems, found, HELD_OUTSIDE, heldInComms, homeIsPath, lastQuery, matches, moved, NAMES_SUB, nameWords,
-  namesLine, NOT_RUNNING, PALETTES, paletteCount, paletteHeads, paletteOrder, paletteRows, paletteSub, placeWords,
-  presetErrors, presetFace, presetOff, presetPlace, presetSets, rowAct, sameChoice, seatHolders, seatLine, seatRun, STANDING,
+  namesLine, NO_HELD_PLACES, NOT_RUNNING, PALETTES, paletteCount, paletteHeads, paletteOrder, paletteRows, paletteSub,
+  parseHeldPlaces, placeWords, presetErrors, presetFace, presetOff, presetPlace, presetSets, rowAct, sameChoice, seatHolders, seatLine, seatRun, STANDING,
 } from "../src/preset-model.ts";
 import { launchRequest, parseAgentNames } from "../src/prompt-model.ts";
 
@@ -354,7 +354,7 @@ test("the Names line names the applied project preset's names in order, and noth
   assert.equal(namesLine(null, { kind: "project", name: "proj-a" }), null);
 });
 
-test("a seat whose name only comms says is held runs with no Open and no Launch, and is counted", () => {
+test("a seat whose name only comms says is held, with no session comms' roster names, runs with no Open or Launch", () => {
   const presets = listed(["seat", "planner", "claude", { identity: "plan-lead" }],
                          ["seat", "idle", null, { identity: "idle-one" }],
                          ["seat", "gone", null, { identity: "gone-one" }]);
@@ -368,7 +368,7 @@ test("a seat whose name only comms says is held runs with no Open and no Launch,
   assert.equal(heldInComms(planner, { ...names, checked: false }), false);
   assert.equal(heldInComms(planner, agentNames({ comms: false })), false);
   assert.equal(heldInComms(planner, null), false);
-  assert.deepEqual(seatRun(planner, [], names), { holder: null, outside: true });
+  assert.deepEqual(seatRun(planner, [], names), { holder: null, outside: true, outsidePlace: null });
   const rows = paletteRows("seat", facts({ presets, names }));
   assert.deepEqual(rows.map((row) => [row.name, row.outside, rowAct(row)]),
                    [["gone", false, "Launch"], ["idle", false, "Launch"], ["planner", true, null]]);
@@ -378,7 +378,51 @@ test("a seat whose name only comms says is held runs with no Open and no Launch,
   assert.deepEqual(held.map((row) => [row.name, row.outside, rowAct(row)])[2], ["planner", false, "Open"]);
   // The seat line: running, held by a session this launcher did not start, no holder.
   const line = seatLine(planner, [], names);
-  assert.deepEqual([line.state, line.tail, line.holder], ["running", HELD_OUTSIDE, null]);
+  assert.deepEqual([line.state, line.tail, line.holder, line.outsidePlace], ["running", HELD_OUTSIDE, null, null]);
   assert.equal(seatLine(planner, [entry("mine", { identity: "plan-lead" })], names).state, "running in slot 3");
   assert.equal(seatLine(planner, [], null).state, NOT_RUNNING);
+});
+
+/** comms' `/api/roster` as its page sends it, holding `rows`, each only the fields Home reads. */
+const roster = (...rows) => ({ state: "up", detail: null, waiting: [], rows: rows.map((row) => ({
+  name: row.qualified, scope: null, kind: null, module: null, tier: null, adapter: "claude-shim", directors: [],
+  policy_directors: [], bound_at: 1, awaiting: [], cache: null, holder: null, via: null, ...row })) });
+
+test("comms' roster names where sessions shows each live name's session", () => {
+  const held = parseHeldPlaces(roster(
+    { qualified: "plan-lead", live: true, harness: "claude", session_id: "5f0c-a9" },
+    { qualified: "ops@kestrel", live: true, harness: "codex", session_id: "019a/b" },
+    { qualified: "no-id", live: true, harness: "claude", session_id: null },
+    { qualified: "no-harness", live: true, harness: null, session_id: "77" },
+    { qualified: "standing", live: false, harness: null, session_id: null }));
+  assert.deepEqual([...held], [["plan-lead", { module: "sessions", route: "claude/5f0c-a9" }],
+                               ["ops@kestrel", { module: "sessions", route: "codex/019a%2Fb" }]]);
+  for (const answer of [null, "up", { state: "offline", detail: null, rows: [] }, { state: "up", rows: null }]) {
+    assert.equal(parseHeldPlaces(answer), NO_HELD_PLACES);
+  }
+});
+
+test("a seat a session the launcher did not start holds opens that session where comms' roster names it", () => {
+  const presets = listed(["seat", "planner", "claude", { identity: "plan-lead" }],
+                         ["seat", "idle", null, { identity: "idle-one" }]);
+  const [planner, idle] = presets;
+  const names = agentNames();
+  const held = parseHeldPlaces(roster({ qualified: "plan-lead", live: true, harness: "claude", session_id: "5f0c-a9" },
+                                      { qualified: "idle-one", live: true, harness: "claude", session_id: "88" }));
+  const place = { module: "sessions", route: "claude/5f0c-a9" };
+  assert.deepEqual(seatRun(planner, [], names, held), { holder: null, outside: true, outsidePlace: place });
+  // A seat comms does not say is held takes no place from the roster.
+  assert.deepEqual(seatRun(idle, [], names, held), { holder: null, outside: false, outsidePlace: null });
+  const rows = paletteRows("seat", facts({ presets, names, held }));
+  assert.deepEqual(rows.map((row) => [row.name, row.outside, row.outsidePlace, rowAct(row)]),
+                   [["idle", false, null, "Launch"], ["planner", true, place, "Open"]]);
+  assert.equal(paletteCount("seat", rows, 2, ""), "2 seats · 1 running");
+  // A launch of the launcher holding the name wins: Open goes to it, not to the roster's session.
+  const mine = paletteRows("seat", facts({ presets, names, held, running: [entry("mine", { identity: "plan-lead" })] }));
+  assert.deepEqual([mine[1].outside, mine[1].outsidePlace, rowAct(mine[1])], [false, null, "Open"]);
+  // The seat line: running, held by a session this launcher did not start, with where it is.
+  const line = seatLine(planner, [], names, held);
+  assert.deepEqual([line.state, line.tail, line.holder, line.outsidePlace], ["running", HELD_OUTSIDE, null, place]);
+  // Without the roster's session (no comms or sessions to read it from), no Open.
+  assert.equal(rowAct(paletteRows("seat", facts({ presets, names }))[1]), null);
 });

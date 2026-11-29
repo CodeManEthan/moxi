@@ -1,11 +1,12 @@
 """A project preset's names and the seats comms says are held, in Home's palettes and under
 its box, in a browser: the Project palette's `Next name` column with `next <name>` on each
 row; the Names line under the box while a project preset is picked, gone once none is; a
-seat whose name only comms says a session holds, `running` with no `Open` or `Launch`, the
-line saying a session this launcher did not start holds it, counted as running, and its
-seat line under the box; a seat a launch of the launcher holds keeping `Open` — on a full
-install, at 1280 and 390 px. comms' answers are given to the page through
-`/api/agent-names`, but for one read the real route answers.
+seat whose name only comms says a session holds, `running` with no `Launch`, the line
+saying a session this launcher did not start holds it, counted as running, and its seat
+line under the box, with `Open` to that session in sessions where comms' roster names it
+and none where it doesn't; a seat a launch of the launcher holds keeping `Open` — on a
+full install, at 1280 and 390 px. comms' answers are given to the page through
+`/api/agent-names` and comms' `/api/roster`, but for one read the real route answers.
 
 A small install (ui and the launcher only: no comms or projects) draws no column, no
 Names line and no comms-held seat, and the button names no name.
@@ -14,6 +15,7 @@ Names line and no comms-held seat, and the button names no name.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -31,6 +33,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                  reason="projects' picker is checked in a browser on Linux")]
 
 AGENT_NAMES = "/m/launcher/api/agent-names"
+ROSTER = "/m/comms/api/roster"
 DESK = {"width": 1280, "height": 900}
 PHONE = {"width": 390, "height": 844}
 
@@ -74,6 +77,24 @@ NAMES = {
         {"preset": "planner", "identity": "plan-lead", "state": "running"},
     ],
 }
+
+#: The session holding `plan-lead` that the launcher did not start, as comms' roster names it.
+HELD_SESSION = "5f0c2a9e-held-outside"
+
+
+def roster(*rows: dict) -> dict:
+    """comms' `/api/roster` answer holding `rows`, each a live name with its harness and
+    session over the fields Home doesn't read."""
+    return {"state": "up", "detail": None, "now": 1.0, "today": "2098-01-01", "waiting": [], "rows": [
+        {"name": row["qualified"], "scope": None, "live": True, "kind": None, "module": None, "tier": None,
+         "adapter": "claude-shim", "directors": [], "policy_directors": [], "bound_at": 1.0, "awaiting": [],
+         "cache": None, "holder": None, "via": None, **row} for row in rows]}
+
+
+def give_roster(page, value: dict) -> None:
+    page.route(f"**{ROSTER}", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps(value)))
+
 
 SMALL_PRESETS = """\
 [project.kestrel]
@@ -149,6 +170,7 @@ def page(shell, module_fake, ui_contexts, size):
     page = ui_contexts(shell, viewport=size).pages[0]
     page.route(f"**{AGENT_NAMES}", lambda route: route.fulfill(
         status=200, content_type="application/json", body=json.dumps(NAMES)))
+    give_roster(page, roster({"qualified": "plan-lead", "harness": "claude", "session_id": HELD_SESSION}))
     return page
 
 
@@ -237,11 +259,12 @@ def test_a_later_read_that_fails_drops_the_names_it_drew(page, size):
     expect(piece.locator(".split .go")).not_to_contain_text("kestrel-helper")
 
 
-def test_a_seat_only_comms_says_is_held_runs_with_no_open_and_one_the_launcher_holds_opens(
+def test_a_seat_a_session_the_launcher_did_not_start_holds_runs_and_opens_that_session(
         shell, page, ui_width_check, size):
     kit.seed(shell, "builder-running", live=True, slot="3", identity="builder-1")
     previews: list[str] = []
     page.on("request", lambda request: previews.append(request.url) if "/api/preview" in request.url else None)
+    there = f"/m/sessions/claude/{HELD_SESSION}"
     try:
         piece = kit.open_home(page)
         menu = open_palette(piece, "seat")
@@ -249,7 +272,9 @@ def test_a_seat_only_comms_says_is_held_runs_with_no_open_and_one_the_launcher_h
         expect(planner).to_have_attribute("data-running", "true")
         expect(planner.locator(".run")).to_have_text("running")
         expect(planner.locator("[data-held]")).to_have_text(HELD)
-        expect(planner.locator("[data-act]")).to_have_count(0)
+        # comms' roster names the session: Open goes to it in sessions, and nothing launches.
+        expect(planner.locator("[data-act]")).to_have_count(1)
+        expect(planner.get_by_role("link", name="Open planner")).to_have_attribute("href", there)
         # A launch of the launcher holds builder-1: running with Open, and no held line.
         builder = menu.locator('.pr[data-preset="seat:builder-1"]')
         expect(builder.locator('[data-act="open"]')).to_have_text("Open")
@@ -260,20 +285,44 @@ def test_a_seat_only_comms_says_is_held_runs_with_no_open_and_one_the_launcher_h
         if size["width"] >= 720:
             expect(menu.locator("[data-count]")).to_have_text("3 seats · 2 running")
         ui_width_check(page, width=size["width"], height=size["height"])
-        # Shift+Enter on the held seat neither opens nor launches anything.
-        find = menu.locator(".find")
+        # Picked, its seat line says who holds it, with Open to that session.
+        planner.click()
+        expect(palette(piece, "seat")).to_have_count(0)
+        line = piece.locator('[data-line="seat"]')
+        expect(line).to_have_text(f"Seatplanner · running · {HELD} · Open")
+        expect(line.get_by_role("link", name="Open")).to_have_attribute("href", there)
+        ui_width_check(page, width=size["width"], height=size["height"])
+        # Shift+Enter on the held seat opens that session.
+        find = open_palette(piece, "seat").locator(".find")
         find.fill("planner")
         find.press("Shift+Enter")
-        expect(menu).to_be_visible()
-        # Picked, its seat line says who holds it, with no Open.
-        find.press("Enter")
-        line = piece.locator('[data-line="seat"]')
-        expect(line).to_have_text(f"Seatplanner · running · {HELD}")
-        expect(line.locator("a")).to_have_count(0)
-        ui_width_check(page, width=size["width"], height=size["height"])
+        expect(page).to_have_url(re.compile(f"{re.escape(there)}$"))
         assert previews == [], previews
     finally:
         kit.end(shell, "builder-running")
+
+
+def test_a_seat_held_outside_with_no_session_named_runs_with_no_open(page, size):
+    give_roster(page, roster())
+    previews: list[str] = []
+    page.on("request", lambda request: previews.append(request.url) if "/api/preview" in request.url else None)
+    piece = kit.open_home(page)
+    menu = open_palette(piece, "seat")
+    planner = menu.locator('.pr[data-preset="seat:planner"]')
+    expect(planner).to_have_attribute("data-running", "true")
+    expect(planner.locator("[data-held]")).to_have_text(HELD)
+    expect(planner.locator("[data-act]")).to_have_count(0)
+    # Shift+Enter on it neither opens nor launches anything.
+    find = menu.locator(".find")
+    find.fill("planner")
+    find.press("Shift+Enter")
+    expect(menu).to_be_visible()
+    # Picked, its seat line says who holds it, with no Open.
+    find.press("Enter")
+    line = piece.locator('[data-line="seat"]')
+    expect(line).to_have_text(f"Seatplanner · running · {HELD}")
+    expect(line.locator("a")).to_have_count(0)
+    assert previews == [], previews
 
 
 def test_the_real_read_names_the_next_free_name(shell, module_fake, ui_contexts):

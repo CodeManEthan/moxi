@@ -19,8 +19,10 @@
 // comms says holds the seat's `identity` (`/api/agent-names`). Its row then says `running`
 // and offers `Open` in place of `Launch`, to the newest such launch, and the line under the
 // box names where it runs. A name only comms says is held, with no launch of the launcher
-// holding it, says `running` and that a session this launcher did not start holds it, with
-// no `Open`: no launch row says where that session is.
+// holding it, says `running` and that a session this launcher did not start holds it. Where
+// comms and sessions are installed, comms' roster (`/m/comms/api/roster`) names that
+// session's harness and id, and the row's `Open` goes to it in sessions, as comms' own page
+// links it; without them, or while the roster names no such session, it offers no `Open`.
 //
 // With comms, `/api/agent-names` gives each project preset's names: the Project palette's
 // `Next name` column says `next <name>` on each row, and the Names line under the box, while
@@ -44,7 +46,7 @@ import type { OffRow, PanelField, Word } from "./options-model.ts";
 import { SCRATCH_PICK, SCRATCH_SAYS, tilde, typedFolder } from "./prompt-model.ts";
 import type { AgentNameEntry, AgentNames, Pick, ProjectAgentNames } from "./prompt-model.ts";
 import { runsWhere } from "./running-model.ts";
-import type { RunningEntry } from "./running-model.ts";
+import type { Place, RunningEntry } from "./running-model.ts";
 
 /** The word in front of the line under the box that names what the applied preset sets. */
 export const PRESET = "Preset";
@@ -233,18 +235,48 @@ export function heldInComms(seat: Preset, names: AgentNames | null): boolean {
     && names.seats.some((item) => item.preset === seat.name && item.state === RUNNING);
 }
 
+/** Where sessions shows each live session comms' roster names, by the qualified name it
+ * holds (bare for the global scope, as `/api/agent-names` gives a seat's `identity`). */
+export type HeldPlaces = ReadonlyMap<string, Place>;
+
+/** No session places: comms' roster not read, or one that names none. */
+export const NO_HELD_PLACES: HeldPlaces = new Map();
+
+/** The sessions each live name of comms' roster (`/m/comms/api/roster`) is held by, as
+ * sessions' transcript route `<harness>/<session id>`; a row that is not live, or lacks its
+ * harness or its session id, gives none, and so does a roster that is not up. */
+export function parseHeldPlaces(data: unknown): HeldPlaces {
+  if (typeof data !== "object" || data === null) return NO_HELD_PLACES;
+  const { state, rows } = data as Record<string, unknown>;
+  if (state !== "up" || !Array.isArray(rows)) return NO_HELD_PLACES;
+  const places = new Map<string, Place>();
+  for (const row of rows) {
+    if (typeof row !== "object" || row === null) continue;
+    const { qualified, live, harness, session_id: session } = row as Record<string, unknown>;
+    if (live !== true || typeof qualified !== "string" || typeof harness !== "string" || harness === ""
+        || typeof session !== "string" || session === "") continue;
+    places.set(qualified, { module: "sessions", route: [harness, session].map(encodeURIComponent).join("/") });
+  }
+  return places;
+}
+
 /** Whether a seat runs, and how: its newest launch running now that holds its name, else
- * whether a session the launcher did not start holds it (`outside`). */
+ * whether a session the launcher did not start holds it (`outside`), and where sessions
+ * shows that session (`outsidePlace`, null where comms' roster names none). */
 export interface SeatRun {
   holder: RunningEntry | null;
   outside: boolean;
+  outsidePlace: Place | null;
 }
 
-/** A seat's running state from both reads: the launcher's launches (`/api/running`) and
- * comms' names held (`/api/agent-names`). */
-export function seatRun(seat: Preset, running: readonly RunningEntry[], names: AgentNames | null): SeatRun {
+/** A seat's running state from the reads: the launcher's launches (`/api/running`), comms'
+ * names held (`/api/agent-names`) and the sessions comms' roster names (`held`). */
+export function seatRun(seat: Preset, running: readonly RunningEntry[], names: AgentNames | null,
+                        held: HeldPlaces = NO_HELD_PLACES): SeatRun {
   const holder = seatHolders(seat, running)[0] ?? null;
-  return { holder, outside: holder === null && heldInComms(seat, names) };
+  const outside = holder === null && heldInComms(seat, names);
+  const identity = outside ? names?.seats.find((item) => item.preset === seat.name)?.identity ?? null : null;
+  return { holder, outside, outsidePlace: identity === null ? null : held.get(identity) ?? null };
 }
 
 /** The problems `presets.check` finds in one preset at level `error`. */
@@ -274,6 +306,8 @@ export interface PaletteRow {
   holder: RunningEntry | null;
   /** A seat whose name comms says a session the launcher did not start holds. */
   outside: boolean;
+  /** Where sessions shows that session; null where comms' roster names none. */
+  outsidePlace: Place | null;
   /** A project preset's next free name; null for a seat, and while no names are shown. */
   next: string | null;
 }
@@ -307,6 +341,8 @@ export interface PaletteFacts {
   running: readonly RunningEntry[];
   /** `/api/agent-names`' answer; null before it is read and when it can't be. */
   names: AgentNames | null;
+  /** The sessions comms' roster names; none where it is not read. */
+  held?: HeldPlaces;
   applied: Choice;
   projects: boolean;
   home: string;
@@ -317,7 +353,8 @@ export interface PaletteFacts {
 export function paletteRows(kind: Kind, facts: PaletteFacts): PaletteRow[] {
   return paletteOrder(facts.presets, kind, facts.projects).map((preset) => {
     const choice = choiceFor(preset);
-    const run = kind === "seat" ? seatRun(preset, facts.running, facts.names) : { holder: null, outside: false };
+    const run = kind === "seat" ? seatRun(preset, facts.running, facts.names, facts.held)
+      : { holder: null, outside: false, outsidePlace: null };
     return {
       choice, name: preset.name, place: placeWords(presetPlace(preset, facts.projects), facts.home),
       sets: presetSets(preset, facts.fieldsOf(preset.harness)), current: sameChoice(choice, facts.applied),
@@ -350,10 +387,13 @@ export function paletteCount(kind: Kind, rows: readonly PaletteRow[], shown: num
   return running === 0 ? seats : `${seats} · ${running} ${RUNNING}`;
 }
 
-/** The act on a row: `Open` for a seat a launch running now holds, none for one only a
- * session the launcher did not start holds, else `Launch`. */
+/** The act on a row: `Open` for a seat a launch running now holds, or one a session the
+ * launcher did not start holds where sessions shows that session; none for such a seat
+ * where it doesn't; else `Launch`. */
 export function rowAct(row: PaletteRow): typeof LAUNCH | typeof OPEN | null {
-  return row.holder !== null ? OPEN : row.outside ? null : LAUNCH;
+  if (row.holder !== null) return OPEN;
+  if (row.outside) return row.outsidePlace === null ? null : OPEN;
+  return LAUNCH;
 }
 
 /** The Project palette's fourth column, while names are shown: its head, else none. */
@@ -408,6 +448,9 @@ export interface SeatLine {
   tail: string;
   /** The newest launch running now that holds the seat's name; null for none. */
   holder: RunningEntry | null;
+  /** Where sessions shows the session the launcher did not start that holds the name;
+   * null for none, and where comms' roster names none. */
+  outsidePlace: Place | null;
 }
 
 /** The word in front of the seat line under the box. */
@@ -419,14 +462,15 @@ export const STANDING = "starts from its standing instructions";
 
 /** The line under the box for the applied seat `seat`: its name, whether a launch running
  * now holds its name and where it runs, and, as its tail, that a session the launcher did
- * not start holds it, else that it starts from its standing instructions when it sets
- * some. */
-export function seatLine(seat: Preset, running: readonly RunningEntry[], names: AgentNames | null = null): SeatLine {
-  const { holder, outside } = seatRun(seat, running, names);
-  if (outside) return { name: seat.name, state: RUNNING, tail: HELD_OUTSIDE, holder };
+ * not start holds it (with where sessions shows that session, when comms' roster names
+ * it), else that it starts from its standing instructions when it sets some. */
+export function seatLine(seat: Preset, running: readonly RunningEntry[], names: AgentNames | null = null,
+                         held: HeldPlaces = NO_HELD_PLACES): SeatLine {
+  const { holder, outside, outsidePlace } = seatRun(seat, running, names, held);
+  if (outside) return { name: seat.name, state: RUNNING, tail: HELD_OUTSIDE, holder, outsidePlace };
   const standing = seat.values.some((row) => row.name === "instructions" || row.name === "instructions_file");
   return { name: seat.name, state: holder === null ? NOT_RUNNING : runningWords(holder),
-           tail: standing ? STANDING : "", holder };
+           tail: standing ? STANDING : "", holder, outsidePlace: null };
 }
 
 /** The line under the box for the applied preset's permission rows off the user's usual

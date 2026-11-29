@@ -8,7 +8,9 @@
   order (`kestrel-lead running · kestrel-helper next · then kestrel-worker-1`). A seat whose
   identity comms says a live session holds, with no launch of the launcher holding it, now
   reads `running` in the Seat palette and on its seat line, saying a session this launcher
-  did not start holds it, with no `Open` or `Launch`, and counts among the running seats.
+  did not start holds it, with no `Launch`, and counts among the running seats. With
+  sessions installed too, its `Open` goes to that session on the Sessions page, read from
+  comms' roster as comms' own page reads it; otherwise it has no `Open`.
   Without comms none of this is drawn.
 - A fresh launch of a project preset that sets no `identity` now picks its comms name from
   the project's name sequence (`agent_names`): the project's first name (an `agent`

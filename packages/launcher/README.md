@@ -1124,15 +1124,18 @@ for the next launch. A seat that a running launch holds, one launched from the s
 under the seat's identity, reads `running`, and its `Open` (and Shift+Enter) goes where the
 Sessions row's `Open` goes. With comms installed, a seat whose identity comms says a live
 session holds, with no launch of the launcher holding it, reads `running` too, with the
-line `held by a session this launcher did not start` and neither `Open` nor `Launch`: no
-launch row says where that session is. With comms the Project palette's `Next name` column
-says `next <name>` on each project preset, read from `/api/agent-names` when a palette
-opens, when a project preset is applied and as launches start and end. A preset with a problem at level `error` reads `needs a fix`,
-and the presets file's own problems show at the palette's foot. On a phone a palette fills
-the screen, with `Close`. While a seat is applied a line under the box names it and says
-where it runs (`Seat ui-lead · running in slot 3 · Open`), that a session the launcher did
-not start holds its name, or `not running`. A preset
-applies only when it is picked: picking a project on the line applies none and takes off
+line `held by a session this launcher did not start` and no `Launch`. With sessions
+installed as well, Home reads comms' roster for that session's harness and id, and the
+row's `Open` (and Shift+Enter) goes to it on the Sessions page, as comms' own page links
+it; without sessions, or while the roster names no session for the name, the row has no
+`Open`. With comms the Project palette's `Next name` column says `next <name>` on each
+project preset, read from `/api/agent-names` when a palette opens, when a project preset
+is applied and as launches start and end. A preset with a problem at level `error` reads
+`needs a fix`, and the presets file's own problems show at the palette's foot. On a phone
+a palette fills the screen, with `Close`. While a seat is applied a line under the box
+names it and says where it runs (`Seat ui-lead · running in slot 3 · Open`), that a
+session the launcher did not start holds its name (with `Open` to that session where the
+roster names it), or `not running`. A preset applies only when it is picked: picking a project on the line applies none and takes off
 a project preset picked before (a seat stays), and Home opens with none. A preset that
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
 harness, the model and the effort. The button names where the launch runs, and its caret
