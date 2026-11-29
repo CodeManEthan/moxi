@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- A fresh launch of a project preset that sets no `identity` now picks its comms name from
+  the project's name sequence (`agent_names`): the project's first name (an `agent`
+  project's own key, else its `lead`, else `<project key>-lead`), then its associated
+  agents in projects' order or `<stem>-helper`, then `<stem>-worker-1`, `-worker-2` and on
+  indefinitely, where `<stem>` cuts a trailing `-lead`. A project preset with no project
+  uses its own name as the stem; one that sets `identity` has no sequence, and `moxi
+  launcher presets check` warns (`turns-off-sequence`) that it turns the sequence off.
+  Without comms installed there is no sequence and the session-name template names the
+  session as before.
+- `presets.resolve` fills the sequence's next free name into `identity` (recorded as
+  `filled`) after checking comms at the global scope (`identity.check`), falling back to
+  the launcher's own live launches when comms does not answer. When `mode_of` refuses a
+  launch under that name (such as Codex without turns' Codex host or a headless Claude
+  launch), no name is filled and the preview carries a warning saying why. Replays
+  (relaunch, recycle and resume) keep the name their row bound.
+- `POST /api/preview` now returns `identity` and `identity_filled`, signs a sequence-filled
+  identity into the launch ticket (sent back in `values` and `filled`), and appends
+  `--identity <name>` to copied terminal commands. A bind that meets a taken name since the
+  preview refuses with comms' words and the hint `preview again for the next free name`
+  without substituting another name. `moxi launcher preview` prints the resolved identity,
+  and `moxi launcher presets show` prints a project preset's names.
+- New `GET /api/agent-names` route returning each project preset's sequence in order
+  through one free name past the next (`running`, `taken`, `next`, `then`) with each
+  entry's source (`lead`, `associated`, `pattern`), and each seat preset's held state
+  (`running`, `taken`, `free`), from one comms read bounded at 2 s (falling back to the
+  launcher's own live launches with `checked: false` when comms does not answer, and
+  answering no names without comms).
+- Home's launch button labels itself from `/api/agent-names` when a project preset is
+  applied (`Launch <name>`), suppresses `/api/last` comms identity fill while a project
+  preset is applied, and stops without launching when `/api/preview` shifts to another
+  name, relabeling the button (`<was> was taken · Launch <now>`) for a second press. The
+  shared preview renderer (`preview.ts`) draws the preview's resolved comms identity for
+  every page that uses it.
 - A seat or project preset can be written without editing `presets.toml` by hand. `moxi
   launcher presets set seat|project NAME ROW=VALUE ... [--unset ROW ...]` writes the rows
   given to one preset, making it when the file lacks it, and removes the rows `--unset`

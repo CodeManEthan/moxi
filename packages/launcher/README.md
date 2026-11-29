@@ -162,8 +162,9 @@ default, there is no line.
   relaunched with a handoff, by itself or by a director, starts with it, and reads that
   file before anything else; the `moxi-handoff` skill the launcher ships says so.
 
-`moxi launcher preview` takes the same words as `run` and prints the command and the
-environment variables the launch would set, starting nothing.
+`moxi launcher preview` takes the same words as `run` and prints the command, the
+resolved comms identity (when the launch binds one) and the environment variables the
+launch would set, starting nothing.
 
 ### The session's name
 
@@ -330,6 +331,35 @@ launches made before. The answer is the preset as `/api/presets` spells it, its 
 text never sent, with its warnings, or the refusal with every problem the check found.
 `POST /api/preset-remove` takes one out, with `was` as a save sends it. Both are desk
 only: the phone's gateway reaches neither.
+
+**Project preset agent names.** With comms installed, a fresh launch of a project preset
+that sets no `identity` (and types no `--identity`) fills the next free comms name from
+the project's sequence: first the project's own key when its kind is `agent`, else its
+`lead`, else `<project key>-lead`; next its associated agents in projects' order, or
+`<stem>-helper` when it lists none; then `<stem>-worker-1`, `<stem>-worker-2` and on,
+where `<stem>` cuts a trailing `-lead`. A project preset with no project (a folder, a
+scratch preset, or projects absent) uses its own name as the stem. A project preset that
+sets `identity` launches under that one name with no sequence, and `moxi launcher presets
+check` warns that it turns the sequence off. Without comms there is no sequence: the
+session-name template names the session as usual.
+
+A name is free when comms' identity check lets a launch bind it at the global scope; one
+held by a live session is `running`, and one comms refuses otherwise (reserved, retired or
+refused) is `taken`. When comms does not answer, the next name is the first no running
+launch of this launcher holds, marked `checked: false`, and the bind's own check has the
+last word. When the launch mode can't run with a comms name on this install (Codex without
+comms' Codex wrapper or turns' host; headless for a harness comms' headless wrapper doesn't
+take), no name is filled and the preview carries a warning saying why. The name is
+resolved at preview (`POST /api/preview` returns `identity` and `identity_filled`, and
+appends `--identity <name>` to a copied terminal command), signed by the launch ticket in
+`values` and `filled`, and checked again at bind: a name taken since the preview is
+refused with comms' words and the hint `preview again for the next free name`, and no
+other name is substituted. A relaunch, recycle or resume keeps the name its row bound.
+`moxi launcher presets show` prints a project preset's names, and `GET /api/agent-names`
+returns every project preset's sequence through one free name past `next` (`running`,
+`taken`, `next`, `then`, with each entry's source `lead`, `associated` or `pattern`) and
+each seat preset's held state (`running`, `taken`, `free`), reading comms once per call
+for at most 2 seconds.
 
 ## The launch log
 
@@ -1096,7 +1126,12 @@ applies only when it is picked: picking a project on the line applies none and t
 a project preset picked before (a seat stays), and Home opens with none. A preset that
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
 harness, the model and the effort. The button names where the launch runs, and its caret
-opens the choices: each slot with its state, your terminal, or headless. A missing slot
+opens the choices: each slot with its state, your terminal, or headless. While a project
+preset without a fixed `identity` is applied and comms is installed, Home suppresses
+earlier or default comms name fill and labels the button with the preset's next free comms
+name from `/api/agent-names` (`Launch <name>`). If `/api/preview` resolves a different
+name because that name was taken since, the box does not launch and relabels the button
+(`<was> was taken · Launch <now>`) for a second press. A missing slot
 reads `missing, made again at launch` and can be picked; a slot the next launch reserves
 for the session that was running in it when the machine went down reads `crashed,
 reserved at the next launch`; a reserved slot names its holder and, for a park's
@@ -1133,7 +1168,8 @@ command is copied for you to paste.
 
 `Preview`, the last entry of the button's menu, previews the launch the button would
 start where it points, without starting it, and shows the page's whole preview under the
-box: every reason it would be refused, the harness and where it runs, the command, the
+box: every reason it would be refused, the harness and where it runs, the resolved comms
+identity (when the launch binds one), the command, the
 environment stamps, the first turn, the rows not applied or left out, the warnings, and
 for your terminal the command to copy. While nothing refuses it and it runs in a slot or
 headless, `Launch` under the preview starts it with the preview's ticket, as the page's
@@ -1281,13 +1317,13 @@ nothing has used it for a while.
 | Command | Does |
 |---|---|
 | `moxi launcher run [--seat N \| --project-preset N] [flags] [--leave-out ROW ...] [-- extra]` | launch a session |
-| `moxi launcher preview ... [--json]` | print the command and environment a launch would use |
+| `moxi launcher preview ... [--json]` | print the command, resolved comms identity and environment a launch would use |
 | `--leave-out ROW`, on `run` and `preview`, repeatable | leave a catalog row out of this launch, whatever `[defaults]` or the preset sets |
 | `moxi launcher log [--limit N] [--before TIME] [--json]` | the launch log, newest first; `--json` prints one row per line |
 | `moxi launcher log --table runs\|exits\|holds\|declarations [...]` | the runs (with their events), the exit log, every hold, or the declarations, newest first |
 | `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
 | `--declaration ID`, on `run` | the mark `declare` printed for this launch |
-| `moxi launcher presets [list \| show NAME \| check] [--json]` | list, show or check the presets |
+| `moxi launcher presets [list \| show NAME \| check] [--json]` | list, show (with a project preset's agent names) or check the presets |
 | `moxi launcher presets set seat\|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names |
 | `moxi launcher presets remove seat\|project NAME [--json]` | take one preset out of the file |
 | `moxi launcher presets --project KEY [--json]` | a project's agents, each beside the seat whose identity is its name (needs projects) |
