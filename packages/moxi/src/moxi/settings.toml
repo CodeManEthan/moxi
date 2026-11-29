@@ -25,12 +25,12 @@ common = true
 # One row per harness of yours, or per harness Moxi ships whose folders or words you
 # change. A row holds name, skills and agents (an empty folder is the built-in one, which
 # only claude and codex have: claude's under $CLAUDE_CONFIG_DIR, else ~/.claude; codex's
-# ~/.agents/skills, and $CODEX_HOME/agents, else ~/.codex/agents; `~` is expanded), and
-# for the agent test display_name, programs (bare process names), own_dir_env (the
-# variable that moves its own folder), own_dir and tool_marks (variables its tools set on
-# every command). Moxi ships rows for claude, codex, opencode, grok, muse and antigravity:
-# a row of one of those names may set display_name and add programs and tool_marks, and
-# its own_dir_env and own_dir are not read.
+# under $CODEX_HOME, else ~/.codex (not ~/.agents/skills, which other harnesses read too);
+# `~` is expanded), and for the agent test display_name, programs (bare process names),
+# own_dir_env (the variable that moves its own folder), own_dir and tool_marks (variables
+# its tools set on every command). Moxi ships rows for claude, codex, opencode, grok, muse
+# and antigravity: a row of one of those names may set display_name and add programs and
+# tool_marks, and its own_dir_env and own_dir are not read.
 [harnesses]
 type = "list"
 default = [

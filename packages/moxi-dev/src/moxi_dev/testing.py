@@ -168,9 +168,15 @@ It also has the C library read the machine's zone again, since the fence took aw
 the run may have started with. `far_zone()` names a zone far from this process's own
 (Asia/Kolkata, or America/St_Johns on a machine near Kolkata's offset) and `far_clock()`
 the clock opposite the machine's, so a time formatted outside `moxi.times` reads wrong
-on any machine. `assert_no_raw_times(text, clock)` refuses an ISO stamp, a time with `Z`
-or ` UTC`, and under `12-hour` a 24-hour time (an hour from 13 or with a leading zero
-and no AM or PM), under `24-hour` any AM or PM.
+on any machine. `pin_machine_time(monkeypatch, zone, clock, fell_back=...)` has the core
+read `zone` and `clock` as the machine's own for one test, the zone as a fallback to a
+fixed offset when `fell_back` is set, so `moxi.times.read()` answers the same on any
+machine; where the C library has `tzset`, a time shown in the machine's zone still
+follows the process's own. Where it has none (Windows), the core decides once per process
+whether the library's zone is the machine's; the helper gives that decision back at the
+test's end, so a pinned zone can't settle it for later tests. `assert_no_raw_times(text, clock)` refuses an ISO stamp, a
+time with `Z` or ` UTC`, and under `12-hour` a 24-hour time (an hour from 13 or with a
+leading zero and no AM or PM), under `24-hour` any AM or PM.
 
 The fsync seam: `os.fsync` (and `os.fdatasync`) is a no-op in every test that is not
 marked `honest_fsync`; the no-op still refuses a closed descriptor. Code must call
@@ -2374,6 +2380,36 @@ def far_clock() -> str:
     return "24-hour" if _machine.readers()[1].read().value == "12-hour" else "12-hour"
 
 
+class _PinnedReader:
+    """A machine reader of the core's that answers `value` whatever machine runs it."""
+
+    def __init__(self, value: str, *, fell_back: bool):
+        self.value, self.fell_back = value, fell_back
+
+    def marker(self) -> tuple:
+        return (self.value, self.fell_back)
+
+    def offsets(self) -> None:
+        return None
+
+    def read(self):
+        from moxi import _machine
+
+        return _machine.Answer(self.value, "the test's", fell_back=self.fell_back)
+
+
+def pin_machine_time(monkeypatch: pytest.MonkeyPatch, zone: str, clock: str = "24-hour",
+                     *, fell_back: bool = False) -> None:
+    """Have the core read `zone` and `clock` as the machine's own for one test, through
+    pytest's `monkeypatch`; `fell_back` says no source named the zone (module doc)."""
+    from moxi import _machine, times
+
+    pinned = (_PinnedReader(zone, fell_back=fell_back),
+              _PinnedReader(clock, fell_back=False))
+    monkeypatch.setattr(_machine, "readers", lambda: pinned)
+    monkeypatch.setattr(times, "_loaded", list(times._loaded))
+
+
 def assert_no_raw_times(text: str, clock: str) -> None:
     """Refuse a time in `text` that `moxi.times` didn't format under `clock` (module
     doc)."""
@@ -2400,7 +2436,7 @@ __all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV",
            "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV", "TIMED_SLACK_ENV",
            "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "FAR_ZONES", "arm_stacks",
            "assert_no_raw_times", "console_script", "far_clock", "far_zone", "fence",
-           "findings_of", "idle", "param_id", "selection", "served", "short_dir",
-           "stat_counts", "terminal_record", "timed_reading", "timed_slack",
+           "findings_of", "idle", "param_id", "pin_machine_time", "selection", "served",
+           "short_dir", "stat_counts", "terminal_record", "timed_reading", "timed_slack",
            "time_settings", "touches_match", "uv_env", "wait_for", "watch_parent",
            "write_sqlite"]

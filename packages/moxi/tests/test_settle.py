@@ -1755,6 +1755,7 @@ def sk(w, monkeypatch):
     monkeypatch.setenv("HOME", str(user))
     monkeypatch.setenv("USERPROFILE", str(user))  # what `~` reads on Windows
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     w.user = user
     w.place = place
@@ -1775,7 +1776,7 @@ def sk(w, monkeypatch):
         return user / ".claude" / "skills" / name
 
     def codex(name):
-        return user / ".agents" / "skills" / name
+        return user / ".codex" / "skills" / name
 
     w.skills, w.claude, w.codex = skills, claude, codex
     return w
@@ -2095,7 +2096,7 @@ def test_a_reinstall_keeps_placements_the_module_did_not_make_from_its_package(
     held = project / ".claude" / "skills" / "proj-skill"
     held.mkdir(parents=True)
     (held / "SKILL.md").write_text("# project\n")
-    dest = project / ".agents" / "skills" / "proj-skill"
+    dest = project / ".codex" / "skills" / "proj-skill"
     item = place.Item(held, "codex", "proj-skill", dest=dest, held=True, root=project)
     place.apply(place.plan("demo", [place.Item(other, "claude", "comms-send"), item]),
                 say=lambda line: None)

@@ -18,13 +18,16 @@ export interface RowReport {
   opens: boolean;
   /** Only with `opens`: shown opened with no click. */
   open: boolean;
+  /** Only with `open`: Home draws no line, and the component, shown at the row's full
+   * width, draws its own heading. */
+  bare: boolean;
 }
 
 /**
  * Reads the `detail` of a `moxi-home-row` event. Null for `null` and for anything that is
  * not a report (no `parts` list), which both mean nothing to report. A part without a
  * text is left out; `needs` that is not a number above 0 reads as 0; `open` counts only
- * with `opens`.
+ * with `opens`, and `bare` only with `open`.
  */
 export function readReport(detail: unknown): RowReport | null {
   if (typeof detail !== "object" || detail === null) return null;
@@ -37,7 +40,8 @@ export function readReport(detail: unknown): RowReport | null {
   }
   const needs = typeof raw.needs === "number" && Number.isFinite(raw.needs) && raw.needs > 0 ? raw.needs : 0;
   const opens = raw.opens === true;
-  return { parts, time: typeof raw.time === "string" ? raw.time : "", needs, opens, open: opens && raw.open === true };
+  const open = opens && raw.open === true;
+  return { parts, time: typeof raw.time === "string" ? raw.time : "", needs, opens, open, bare: open && raw.bare === true };
 }
 
 /** A row component on Home and what it last reported; null for nothing to report. */
