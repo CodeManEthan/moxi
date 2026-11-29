@@ -113,6 +113,19 @@ def test_the_places_of_this_window_are_listed_dearest_first_and_the_range_widens
     expect(places.locator("table").nth(1)).to_be_visible()
 
 
+def test_the_places_table_fits_its_box_at_1440_pixels(shell, ui_contexts):
+    page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
+    _panel, tab = projects(page)
+    box = tab.locator("[data-part=place-scroll]")
+    table = box.locator("[data-part=place-rows]")
+    expect(table).to_be_visible()
+    box_rect = box.bounding_box()
+    cell_rights = table.locator("th, td").evaluate_all(
+        "cells => cells.map((cell) => cell.getBoundingClientRect().right)")
+    assert cell_rights and max(cell_rights) <= box_rect["x"] + box_rect["width"] + 0.5, (
+        box_rect, cell_rights)
+
+
 def test_a_place_row_opens_sessions_filtered_to_it(page):
     panel, tab = projects(page)
     tab.locator("[data-part=place-rows]").get_by_role("link", name="proj-a").click()

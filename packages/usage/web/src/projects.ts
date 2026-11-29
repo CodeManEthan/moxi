@@ -169,8 +169,8 @@ export class ProjectsTab {
         <p class="ph"><span class="b">${model.tableHeading}</span>${this.#range(opened, today)}</p>
         ${held.custom || held.range.kind === "custom" ? this.#custom(opened, today) : nothing}
         ${model.rows === null ? html`<p class="dim">${table?.loading ? READING : nothing}</p>` : html`
-          ${model.rows.length === 0 ? nothing : html`<div class="scroll"><table class=${table?.stale ? "tbl stale" : "tbl"}
-            data-part="place-rows">
+          ${model.rows.length === 0 ? nothing : html`<div class="scroll" data-part="place-scroll"><table
+            class=${table?.stale ? "tbl stale" : "tbl"} data-part="place-rows">
             <thead><tr><th>${model.column}</th><th class="n">Cost</th><th class="n">Output</th></tr></thead>
             <tbody>${model.rows.map((row) => {
               const patch = row.patch;
@@ -267,6 +267,9 @@ export const PROJECTS_STYLES = css`
   .pcustom input { font: inherit; color: var(--moxi-text); background: var(--moxi-bg);
                    border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
   .pcustom .act { color: var(--moxi-accent); }
+  .ptable { min-width: 0; }
+  .ptable .tbl { table-layout: fixed; }
+  .ptable .tbl .n { width: 72px; }
   .tbl td.pn { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
   .tbl.stale { opacity: 0.6; }
   .pcount { padding: 8px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; }

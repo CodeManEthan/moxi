@@ -349,8 +349,8 @@ ${p.get(N.key)??N.key} ${r.partWords(N.value)}`).join(""),W=l==="month"?Gn(f):f=
         <p class="ph"><span class="b">${o.tableHeading}</span>${this.#$(n,t)}</p>
         ${oe.custom||oe.range.kind==="custom"?this.#c(n,t):g}
         ${o.rows===null?h`<p class="dim">${l?.loading?fe:g}</p>`:h`
-          ${o.rows.length===0?g:h`<div class="scroll"><table class=${l?.stale?"tbl stale":"tbl"}
-            data-part="place-rows">
+          ${o.rows.length===0?g:h`<div class="scroll" data-part="place-scroll"><table
+            class=${l?.stale?"tbl stale":"tbl"} data-part="place-rows">
             <thead><tr><th>${o.column}</th><th class="n">Cost</th><th class="n">Output</th></tr></thead>
             <tbody>${o.rows.map(u=>{let c=u.patch,d=c===null?h`<span title=${u.title??g}>${u.name}</span>`:h`<a class="go" href=${r.sessionsHref} title=${u.title??g}
                     @click=${p=>r.open(p,c)}>${u.name}</a>`;return h`<tr data-row=${u.key}><td class="pn">${d}</td>
@@ -396,6 +396,9 @@ ${p.get(N.key)??N.key} ${r.partWords(N.value)}`).join(""),W=l==="month"?Gn(f):f=
   .pcustom input { font: inherit; color: var(--moxi-text); background: var(--moxi-bg);
                    border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
   .pcustom .act { color: var(--moxi-accent); }
+  .ptable { min-width: 0; }
+  .ptable .tbl { table-layout: fixed; }
+  .ptable .tbl .n { width: 72px; }
   .tbl td.pn { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
   .tbl.stale { opacity: 0.6; }
   .pcount { padding: 8px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; }
