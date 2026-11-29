@@ -1,9 +1,10 @@
 """notes' config, read through `moxi.config` at each use.
 
-The schema is `settings.toml` beside this file. `read()` gives the keys the resolver and
-the inbox use as paths: the notes root, the base (the root joined with `prefix`), the
-topics and inbox folders under the base, and the `exclude` folders, each with `~`
-expanded. Every key is read at its use, so an edit takes effect at the next read.
+The schema is `settings.toml` beside this file. `read()` gives the keys the resolver, the
+inbox and the handoffs use as paths: the notes root, the base (the root joined with
+`prefix`), the topics, inbox and chat-handoffs folders under the base, and the `exclude` folders,
+each with `~` expanded. Every key is read at its use, so an edit takes effect at the next
+read.
 
 `check_text(text)` is the module's whole loader over a config text, the announcement's
 `CONFIG_CHECK`: the schema's check, then the rules the schema can't say. `prefix` is a
@@ -25,9 +26,11 @@ from moxi.config import ConfigError, Schema
 MODULE = "notes"
 SCHEMA_RESOURCE = "settings.toml"
 
-#: The folder names under the base that hold topics and inbox one-offs.
+#: The folder names under the base that hold topics, inbox one-offs and the handoffs the
+#: Claude apps file (`moxi_notes.connector.handoff`).
 TOPICS = "topics"
 INBOX = "inbox"
+CHAT_HANDOFFS = "chat-handoffs"
 
 _SEPARATORS = re.compile(r"[\\/]+")
 
@@ -43,10 +46,12 @@ def schema() -> Schema:
 
 
 class Places:
-    """The settings as paths. `root`, `base`, `topics` and `inbox` are `Path`s;
+    """The settings as paths. `root`, `base`, `topics`, `inbox` and `chat_handoffs` are
+    `Path`s;
     `exclude` is a tuple of absolute path strings; `settings` is the `Settings` read."""
 
-    __slots__ = ("settings", "root", "base", "topics", "inbox", "exclude")
+    __slots__ = ("settings", "root", "base", "topics", "inbox", "chat_handoffs",
+                 "exclude")
 
     def __init__(self, settings):
         from pathlib import Path
@@ -57,6 +62,7 @@ class Places:
         self.base = self.root.joinpath(*parts)
         self.topics = self.base / TOPICS
         self.inbox = self.base / INBOX
+        self.chat_handoffs = self.base / CHAT_HANDOFFS
         self.exclude = exclude_paths(settings["exclude"], settings.file)
 
     def __repr__(self) -> str:
@@ -120,4 +126,5 @@ def exclude_paths(entries, file) -> tuple[str, ...]:
     return tuple(out)
 
 
-__all__ = ["MODULE", "TOPICS", "INBOX", "Places", "schema", "read", "check_text"]
+__all__ = ["MODULE", "TOPICS", "INBOX", "CHAT_HANDOFFS", "Places", "schema", "read",
+           "check_text"]
