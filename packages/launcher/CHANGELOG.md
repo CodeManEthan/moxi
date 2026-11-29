@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The launcher launches Muse (`--harness muse`), a plain harness from one catalog file,
+  `muse.toml`: in the terminal (`muse`, its first turn on the command line) and headless
+  (`--target headless`, `muse exec`, its first turn in a run file). A Muse slot launch is
+  refused `no-mode`, and on Windows a terminal launch with a brief to `muse.cmd` is
+  refused `batch-prompt`. The doctor checks `muse --help` and `muse exec --help`.
+  `META_API_KEY` is taken out of a Muse launch's environment and of its doctor help runs.
+  A passed-on `--contributor-mode off`, or a `-c`/`--config` key starting `contributor`,
+  is refused (`HeldValue`, with the new tables `HELD_VALUES` and `HELD_KEYS`); `--yolo`
+  is refused standing in for `disable_approval`; and a `-c` key starting `permissions.`,
+  `approval` or `sandbox` is refused standing in for a posture row. A `POSTURE_KEYS` key
+  ending in `*` is now a prefix, compared case-blind (`catalog.key_matches`); whole keys
+  match as before.
 - Every queued run has a wall-clock bound: a rotation entry's `wall_clock_s` (seconds, 60
   to 86400, default 14400) or the job's `queue add --wall-clock-s`, copied by `--again`.
   The tick passes it on the launch (`LaunchRequest.wall_clock_s`, kept in the row's values
