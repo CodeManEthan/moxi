@@ -1037,6 +1037,15 @@ def test_a_second_answer_with_a_key_is_refused_as_any_second_answer(staged, caps
 WORDS = 'Asked: "Do times follow the settings?" Said: "prose yes, parsed rows no"'
 
 
+def test_words_over_two_lines_print_their_second_indented_under_their_label(rounds, capsys):
+    assert main(["rule", "proj-a/a-round", "--text", SAID, "--said", "prose yes,\nparsed rows no",
+                 "--record", "comms:12"]) == 0
+
+    assert capsys.readouterr().out == printed("C1", SAID, words="prose yes,\n  parsed rows no")
+    [event] = rulings(round_log(rounds))
+    assert event["said"] == "prose yes,\nparsed rows no"
+
+
 def test_the_operators_words_are_kept_with_the_ruling_as_given(rounds, capsys):
     assert main(["rule", "proj-a/a-round", "--text", SAID, "--said", WORDS,
                  "--record", "comms:12"]) == 0

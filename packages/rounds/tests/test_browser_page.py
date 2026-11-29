@@ -9,10 +9,11 @@ open with its build when the strip moves; the folds of a many-stage round; a sta
 name beside its line's rail, never on it; a current step's ▼ clear of the line
 above; a round's card and the key; a round card's newest rulings, each with the operator's
 words and what it answers; an address that opens its popover; a ruling of a round with no
-docket, under its line; a sent correction whose replacing ruling was read back already,
-recorded with who recorded it; a project's read-back showing a closed round's found ruling;
-a new question without a reload; the strip's way back to a line
-a filter hides; a closed round's card; and the phone layout at 390 px."""
+docket, under its line, its words keeping their line break; a sent correction whose
+replacing ruling was read back already, recorded with who recorded it; a project's
+read-back showing a closed round's found ruling; a new question without a reload; the
+strip's way back to a line a filter hides; a closed round's card; and the phone layout
+at 390 px."""
 
 from __future__ import annotations
 
@@ -424,7 +425,8 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
                            flow="quick")
         # Recorded before this second: a ruling of the second a list is read in waits
         # for the next list.
-        ruling.rule(quick, text="Quick rounds skip the docket.", said="the operator's words", record=page_kit.PTR, by="lead",
+        ruling.rule(quick, text="Quick rounds skip the docket.",
+                    said="the operator's words,\nin two lines", record=page_kit.PTR, by="lead",
                     at="2026-01-02T00:00:00Z")
     page = ui_contexts(own).pages[0]
     panel = open_panel(page)
@@ -434,6 +436,9 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("Ruling C1, to read back")
     expect(pop).to_be_in_viewport()
+    # The operator's words keep their line break.
+    expect(pop.get_by_text("Said: ")).to_have_js_property(
+        "innerText", "Said: the operator's words,\nin two lines")
 
 
 def test_a_sent_correction_reads_recorded_once_its_ruling_is_read_back(ui_shells, ui_shell_options,

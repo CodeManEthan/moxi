@@ -909,7 +909,7 @@ export class RoundsPage extends LitElement {
       const item = this.#itemOf(address)!;
       head = { title: view.title, sub: view.sub, cell: { ...DONE, state: "yours", settled: false } };
       body = html`<div class="question">${view.text}</div>
-        ${view.lines.map((one) => html`<div class="dim">${one}</div>`)}
+        ${view.lines.map((one) => html`<div class="dim keeps">${one}</div>`)}
         ${this.#itemBody(item, read.record, view, value)}
         ${view.passage ? this.#passage(view.passage) : nothing}`;
       foot = this.#itemFoot(item, read.record, view, value);

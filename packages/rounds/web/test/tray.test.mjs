@@ -339,6 +339,10 @@ test("a sent own-words draft reads recorded once a ruling with the message's poi
                                      answers: { id: "Q1", text: "Which one?", chose: "b", line: "the second" } } };
   assert.deepEqual(lines(worded).slice(2), ["Recorded as C7: b, after B1", "Said: the second, but later",
     "Answers Q1: Which one?", "Chose b: the second", "by atlas"]);
+  // The words keep their line breaks.
+  const broken = { ...sent, found: { ...ruled.found, said: "the second,\nbut later" } };
+  const said = receiptLines(broken, { today: TODAY, clock: UTC })[3];
+  assert.deepEqual(said, { text: "Said: the second,\nbut later", tone: "dim", keepsBreaks: true });
 });
 
 test("a sent correction reads recorded, by its actor, once the corrected ruling's record names what replaced it", () => {

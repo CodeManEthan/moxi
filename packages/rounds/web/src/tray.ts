@@ -505,6 +505,8 @@ export function isAnswerable(kind: string, state: string, row: Pick<Draft, "rece
 export interface ReceiptLine {
   text: string;
   mono?: boolean;
+  /** Its text's line breaks are kept, as for the operator's words. */
+  keepsBreaks?: boolean;
   tone?: "done" | "failed" | "dim";
   offer?: "send-again" | "read-back";
 }
@@ -567,7 +569,7 @@ export function receiptLines(draft: Draft, { today, clock }: { today: string; cl
   const pointer = message?.id ? `comms:${message.id}` : null;
   if (found && pointer && found.record === pointer) {
     lines.push({ text: `Recorded as ${found.id}: ${found.text ?? ""}`.trim(), tone: "done", offer: "read-back" });
-    lines.push(...rulingWords(found.said, found.answers).map((text) => ({ text, tone: "dim" as const })));
+    lines.push(...rulingWords(found.said, found.answers).map((text) => ({ text, tone: "dim" as const, keepsBreaks: true })));
     if (found.actor) lines.push({ text: `by ${found.actor}`, tone: "dim" });
   } else if (found) {
     lines.push({ text: `Ruled as ${found.id} from ${found.record ?? "no pointer"}, not from this message`,
