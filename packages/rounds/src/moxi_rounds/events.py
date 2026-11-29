@@ -201,8 +201,9 @@ TYPES = _types(
     EventType("queue.left", ("stage", "tip", "reason", "by", "batch"),
               required=("stage", "reason")),
     # A member was taken into a batch: the batch's id, the target's head it was built on
-    # and its candidate commit.
-    EventType("queue.batch", ("stage", "tip", "batch", "main", "candidate"),
+    # and its candidate commit; `rebuilt`, every path its merge's rebuild of the
+    # generated files staged, when its merge was rebuilt.
+    EventType("queue.batch", ("stage", "tip", "batch", "main", "candidate", "rebuilt"),
               required=("stage", "batch")),
     # A member landed in its batch, at its landing commit, with the failures its
     # candidate's run had that were the target's own (`excused`); `left_late` when it

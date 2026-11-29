@@ -15,6 +15,9 @@
   desk a dock holds rounds' answers, the busy agents and comms' message box while the
   session holds its name. Each module's pieces are read and drawn only where it is
   installed.
+- `Keep warm` is gone from the running group: a waiting session nothing keeps warm is a
+  plain warning with `Open` alone, and keep-warm is set at launch. The page no longer
+  posts to launcher's `/api/keep-warm`.
 - A new record kind, `hook`, reads what Claude Code records of its hooks: text a hook
   added, a Stop hook's block, a denied permission request, and a tool call a hook
   refused, whose error result stays a `tool_result` too. `moxi sessions read` prints

@@ -809,12 +809,14 @@ def placing(box, monkeypatch):
     monkeypatch.setenv("HOME", str(user))
     monkeypatch.setenv("USERPROFILE", str(user))  # what `~` reads on Windows
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     box.env.pop("CLAUDE_CONFIG_DIR", None)
+    box.env.pop("CODEX_HOME", None)
     box.site.write("moxi_demo/skills/moxi-demo-send/SKILL.md", "# send\n")
     box.site.write("moxi_demo/handback.py", HANDBACK)
     box.place = place
     box.targets = sorted(str(user / harness_dir / "skills" / "moxi-demo-send")
-                         for harness_dir in (".claude", ".agents"))
+                         for harness_dir in (".claude", ".codex"))
     return box
 
 
