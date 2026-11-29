@@ -7558,6 +7558,14 @@ loadout	packages/loadout/tests/test_strays.py	assert not any(os.path.lexists(kit
 comms	packages/comms/src/moxi_comms/cli.py	st = sub.add_parser("status", help="one session's mail: what is queued for its name, "	keep	help	help
 comms	packages/comms/src/moxi_comms/cli.py	help="the session whose claim file records this launch or harness "	keep	help	help
 comms	packages/comms/src/moxi_comms/cli.py	help="one JSON object: name, state, kind, queued, owed, last_refusal, "	keep	help	help
+comms	packages/comms/src/moxi_comms/teller.py	#: `unsent` (past its bound, or no longer owed); `refused`; `error`; `would-send`.	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	SEND_STATES = ("sent", "trying", "sending", "unknown", "unsent", "refused", "error",	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	_REFUSED_OUTCOMES = ("refused", "blocked")	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	return "refused", why, code	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	state = "refused"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	elif one.state == "refused":	keep	refused	refused
+comms	packages/comms/src/moxi_comms/teller.py	state = ("unknown" if word == "unknown" else "refused" if word in _REFUSED_OUTCOMES	keep	refused	refused
+comms	packages/comms/tests/test_api.py	"refused", "error", "would-send")	keep	refused	refused
 comms	packages/comms/tests/test_claim_ops.py	h.note_refusal("lead@proj-a is held by another session", at=2000.0)	keep	at	at
 comms	packages/comms/tests/test_mail_status.py	return rig.cli(["status", *argv], env=env, clock=rig.clock)	keep	env	env
 comms	packages/comms/tests/test_mail_status.py	ctx = cli.Context(record=rig.record, db_path=comms_db(), socket_path=socket_path,	keep	record	record
@@ -7744,6 +7752,16 @@ rounds	packages/rounds/tests/test_page_name.py	assert shelf["ended"]["how"] == "
 rounds	packages/rounds/tests/test_page_name.py	assert {page.NAMED_ROUND.items[key].mark for key in ("round", "project")} == {None}	keep	round	round
 comms	packages/comms/tests/test_connector_mail.py	assert {str(i) for i in b.delivered - b.handled} >= set(ids)	keep	delivered	delivered
 comms	packages/comms/tests/test_connector_mail.py	on_refused=provider_api.Result.refused, wait_default_s=2,	keep	refused	refused
+comms	packages/comms/tests/test_teller_dry_run.py	return SendResult("refused", refusal=Refusal("unknown-recipient",	keep	refused	refused
+comms	packages/comms/tests/test_teller_dry_run.py	assert [s.state for s in told.sends] == ["would-send", "refused"]	keep	refused	refused
+comms	packages/comms/tests/test_teller_dry_run.py	"refused", refusal=Refusal("credential", "the token can't be read")))	keep	refused	refused
+comms	packages/comms/tests/test_teller_record.py	refusal = dict(outcome="refused", code="name-reserved", why="inside a session",	keep	refused	refused
+comms	packages/comms/tests/test_teller_record.py	assert one().sends[0].state == "refused"	keep	refused	refused
+comms	packages/comms/tests/test_teller_record.py	teller._new_line("outcome", KEY, send=0, n=1, outcome="refused", code="credential",	keep	refused	refused
+comms	packages/comms/tests/test_teller_record.py	assert [s.state for s in told.sends] == ["refused", "unsent"]	keep	refused	refused
+comms	packages/comms/tests/test_teller_tell.py	assert [s.state for s in told.sends] == ["refused", "sent"]	keep	refused	refused
+comms	packages/comms/tests/test_teller_tell.py	assert again.sends[0].state == "refused" and again.sends[0].code == "credential"	keep	refused	refused
+comms	packages/comms/tests/test_teller_tell.py	assert told.sends[0].state == "refused" and len(comms.calls) == 1	keep	refused	refused
 notes	packages/notes/src/moxi_notes/connector/handoff.py	"Handoffs", "LISTS", "NAME", "OUTPUT", "TEXTS", "TIMEOUT", "TITLE", "body",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/api.py	"text", "at"}`: `round` is the round, `<project>/<slug>`, or None for a question on	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/api.py	return {"project": project, "round": holder if slug else None, "id": entry["id"],	keep	round	round

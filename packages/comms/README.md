@@ -203,6 +203,14 @@ interface 3);
 [docs/adapters.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.1/packages/comms/docs/adapters.md#scoped-senders)
 says how, with the refusals and the read-back.
 
+A module that has to tell someone something once, from outside every session, uses the
+**teller**, `moxi_comms.api.tell` (comms' API, interface 4): it sends under the module's
+reserved send-only name once per key the module gives, records each try before its send
+and its outcome after, and tries a send again for an hour (`bound_s`) while comms' daemon
+can't be reached. The module's next call of `retry_told` carries on what is still owed,
+`told_records` reads the record back, and `moxi doctor` shows a `told:` row for each
+module that has one.
+
 Every new `moxi comms send` says what it wants back with `--posture`: `none` (no reply; a
 reply to it is refused), `optional` (a reply only if the recipient has something to add;
 nothing is owed), `once` (a single answer, through `moxi comms reply`) or `open` (a
