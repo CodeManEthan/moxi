@@ -96,13 +96,17 @@
 - `refresh_usage`, a tool for the Claude apps through the connector, behind a new
   `connector` extra and the `usage` entry of `moxi.connector.providers`. It answers each
   plan window's percent used, reset and fill time, and today's estimated cost, with how
-  old each figure is: times in UTC in the structured answer and in the machine's zone in
-  the text. It reads through `limits` with no pull and the `daily` report, after running
-  the index pass when the last one is over 10 minutes old (in one child process of the
-  connector's Python, never in the connector's own process, cut off 12 seconds after the
-  call began and ended 2 seconds after that if it still runs, `busy` without waiting when
-  another pass runs). It
-  names today's three dearest sessions from the `sessions` report, each name and folder
+  old each figure is: times in UTC in the structured answer, which names the zone at its
+  top level (`zone` and `utc_offset`) so the model can give them in it, and in that zone
+  in the text. The zone is the one every Moxi time is shown in, by its IANA name, so a
+  time past a daylight-saving change reads at its own offset; usage now asks for moxi
+  0.1.12 or later, for `moxi.times`. Only where the machine names no zone is it the name
+  the system gives its own. It reads through `limits` with no pull and the
+  `daily` report, after running the index pass when the last one is over 10 minutes
+  old (in one child process of the connector's Python, never in the connector's own
+  process, cut off 12 seconds after the call began and ended 2 seconds after that if it
+  still runs, `busy` without waiting when another pass runs). It names today's three
+  dearest sessions from the `sessions` report, each name and folder
   through secrets' chat redaction with paths cut to their last part, which a new
   `secrets` extra installs (`moxi-secrets[personal-data]`) and the `connector` extra
   brings with it; without the redaction the sessions are left out and the rest still
