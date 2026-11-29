@@ -546,17 +546,16 @@ class _Held:
             return
         self.mended = True
         try:
-            with open(self.path, "rb") as fh:
-                fh.seek(0, os.SEEK_END)
-                if fh.tell() == 0:
-                    return
-                fh.seek(-1, os.SEEK_END)
-                last = fh.read(1)
+            data = self.path.read_bytes()
         except FileNotFoundError:
             return
-        if last != b"\n":
-            with open(self.path, "ab") as fh:
-                fh.write(b"\n")
+        if not data or data.endswith(b"\n"):
+            return
+        try:
+            files.atomic_write(self.path, data + b"\n")
+        except OSError:
+            # As a failed prune: the file stays as it was and the next hold tries again.
+            self.mended = False
 
     def _prune(self) -> None:
         """When the file's first key is past its keep, rewrite the file without every
