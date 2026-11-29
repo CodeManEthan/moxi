@@ -8,11 +8,11 @@
 // At the desk, while some module's install choice is unanswered, one line under the top
 // line on every page says how many and links to the Settings page's first module holding
 // one (`review-model.ts`); it is read at the start, when the modules change, when the
-// browser signs in again, and on the Settings page's `REVIEW_EVENT`. A panel drawn anew at
-// the start, at sign-in or because the modules changed it waits for the read that goes with
-// it and is drawn in the task that puts the line in its place, so the line's arrival or
-// absence never moves it: nothing of the page is there, to be seen, pressed or measured,
-// before the line is.
+// browser signs in again, and on the Settings page's `REVIEW_EVENT`. Every draw of the
+// panel (at the start, at sign-in, because the modules changed it, or on a move within the
+// document: a link, `navigate`, Back or Forward) waits while a read is out and is made in
+// the task that puts the line in its place, so the line's arrival or absence never moves
+// it: nothing of the page is there, to be seen, pressed or measured, before the line is.
 
 import type { ComponentInfo } from "./client.ts";
 import type { Gate } from "./hold-model.ts";
@@ -213,11 +213,10 @@ export function boot(deps: ShellDeps): void {
   let shown = "";
   let reviews = 0;
   let seq = 0;
-  // How many times the panel has been drawn, and, while a panel drawn anew waits for the
-  // review out, that count when it was asked for: it is dropped if the panel was drawn
-  // since, unless the modules changed it again.
-  let drawn = 0;
-  let wanted: number | null = null;
+  // Whether a review read is out whose answer will place the line, and whether a draw of
+  // the panel waits for it.
+  let reading = false;
+  let waiting = false;
 
   const { gate } = deps;
 
@@ -258,14 +257,16 @@ export function boot(deps: ShellDeps): void {
 
   /** The install choices' line, from a fresh review; an older read's answer is dropped, and
    * a read that fails reads as none to review. On the phone, which has no Settings page, it
-   * never shows. A panel drawn anew that waits for the review (`drawBelowReview`) is drawn
-   * once the line is in its place. */
+   * never shows. A draw asked while the read is out (`renderPanel`) is made once the line
+   * is in its place. */
   const showReview = async (): Promise<void> => {
     if (choices === null || deps.gateway) return;
     reviews += 1;
     const mine = reviews;
+    reading = true;
     const line = reviewLine(await deps.review().catch(() => null));
     if (mine !== reviews) return;
+    reading = false;
     if (line === null) {
       choices.hidden = true;
       choices.replaceChildren();
@@ -277,26 +278,29 @@ export function boot(deps: ShellDeps): void {
       choices.replaceChildren(link);
       choices.hidden = false;
     }
-    if (wanted !== null) {
-      const since = wanted;
-      wanted = null;
-      if (drawn === since || signature() !== shown) gate.refresh(true, redraw);
+    if (waiting) {
+      waiting = false;
+      void drawPanel();
     }
   };
 
-  /** The panel drawn anew below the install choices' line: once a fresh review has put
-   * the line in its place, at the desk; at once on the phone, which has no line. */
-  const drawBelowReview = (): void => {
-    if (choices === null || deps.gateway) {
-      gate.refresh(true, redraw);
+  /** Draws the panel for the address shown: at once with no review out, as on the phone,
+   * which reads none; while one is out, once its line is in its place. The panel waiting
+   * is emptied at once, so nothing of the page left, or of the one opened, is there to be
+   * seen, pressed or measured before the line is. Every draw comes through here. */
+  const renderPanel = (): void => {
+    if (!reading) {
+      void drawPanel();
       return;
     }
-    wanted ??= drawn;
-    void showReview();
+    if (waiting) return;
+    waiting = true;
+    seq += 1;
+    panel.replaceChildren();
+    name(topName(deps.gateway, where(location.pathname), deps.modules()));
   };
 
-  const renderPanel = async (): Promise<void> => {
-    drawn += 1;
+  const drawPanel = async (): Promise<void> => {
     shown = signature();
     gate.markDrawn();
     showStatus();
@@ -365,7 +369,7 @@ export function boot(deps: ShellDeps): void {
   const go = (): void => {
     setOpen(false);
     renderBand();
-    void renderPanel();
+    renderPanel();
   };
 
   // A link marked with its module, the shell's own or one a page draws in its shadow
@@ -415,22 +419,19 @@ export function boot(deps: ShellDeps): void {
     event.preventDefault();
     ({ first: names[0], last: names[names.length - 1], button, settings })[move].focus();
   });
-  const redraw = (): void => { void renderPanel(); };
+  const redraw = (): void => { renderPanel(); };
   addEventListener("popstate", () => gate.onPopstate(go));
   // While a page holds, the browser's own prompt covers a load of another document.
   addEventListener("beforeunload", (event) => {
     if (gate.held) event.preventDefault();
   });
   deps.setNavigator(go);
+  // Each event that reads the review again starts the read before it asks for a draw, so
+  // the draw waits for its line.
   deps.onModules(() => {
     renderBand();
-    const fresh = signature() !== shown;
-    if (fresh && !gate.held) {
-      drawBelowReview();
-      return;
-    }
-    gate.refresh(fresh, redraw);
     void showReview();
+    gate.refresh(signature() !== shown, redraw);
   });
   addEventListener(REVIEW_EVENT, () => { void showReview(); });
   deps.onState(showStatus);
@@ -447,16 +448,13 @@ export function boot(deps: ShellDeps): void {
     notice.hidden = signedIn;
     reads.hidden = !deps.gateway || !signedIn;
     if (!signedIn) return;
-    if (!gate.held) {
-      drawBelowReview();
-      return;
-    }
-    gate.refresh(true, redraw);
     void showReview();
+    gate.refresh(true, redraw);
   });
   // The phone's every page says, first under the top line, that it only reads there.
   reads.hidden = !deps.gateway;
   name(topName(deps.gateway, where(location.pathname), deps.modules()));
   renderBand();
-  drawBelowReview();
+  void showReview();
+  renderPanel();
 }

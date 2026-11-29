@@ -15,7 +15,8 @@ section left in the modules view; the small install; each width and theme, with 
 and colour only on Save and on a change that can hurt; `<moxi-ui-form>` in submit mode
 with catalog rows; and a module's install choices, first in its pane, answered there (an
 answer that can hurt asked first, as Save asks), with the shell's line counting those left
-and never moving Home as it comes, the launcher's three startup screens among them."""
+and never moving Home, or a page opened from the shell while it is counted, as it comes,
+the launcher's three startup screens among them."""
 
 from __future__ import annotations
 
@@ -1666,6 +1667,65 @@ def test_home_never_moves_when_the_install_choices_line_comes_or_stays_away(
     # With nothing to review no gap is kept: the panel starts where the top line ends.
     if not left:
         assert tops[0] == page.evaluate("document.querySelector('.moxi-top').getBoundingClientRect().bottom")
+
+
+def test_a_page_opened_from_the_shell_while_the_review_is_out_waits_for_the_line(
+        ui_shells, ui_contexts, asked_site):
+    shell = ui_shells(site=[asked_site])
+    _answer_all_but_the_fixtures(shell, "fixture")
+    page = ui_contexts(shell).pages[0]
+    page.add_init_script(_PANEL_TOPS)
+    held = []
+    scripts = []
+    page.route(f"**{_REVIEW}", lambda route: held.append(route))
+    page.on("request", lambda request: scripts.append(request.url)
+            if request.resource_type == "script" else None)
+    with page.expect_request(lambda request: request.url.endswith(_REVIEW)):
+        page.goto("/m/ui/")
+    panel = page.locator("#moxi-panel")
+
+    def nothing_drawn():
+        page.wait_for_function(_TWO_FRAMES)
+        expect(panel).to_be_empty()
+        assert not [url for url in scripts if "/m/ui/page" in url], scripts
+
+    nothing_drawn()
+    # Settings in the top line, a name in the band and Back each move within the document,
+    # and none draws a page while the review is out.
+    page.locator("#moxi-settings").click()
+    expect(page).to_have_url(re.compile(r"/m/ui/settings$"))
+    nothing_drawn()
+    page.locator("#moxi-pages-button").click()
+    page.locator("#moxi-pages a[data-module=ui][data-route=modules]").click()
+    expect(page).to_have_url(re.compile(r"/m/ui/modules$"))
+    nothing_drawn()
+    page.go_back()
+    expect(page).to_have_url(re.compile(r"/m/ui/settings$"))
+    nothing_drawn()
+    assert held, "the shell's review read was not held"
+    with page.expect_response(lambda answer: answer.url.endswith(_REVIEW)):
+        for route in list(held):
+            route.continue_()
+        held.clear()
+    # The page at the address is drawn below the line, where it stays.
+    expect(_view(page).locator("[data-part=foot]")).to_be_visible()
+    expect(page.locator("#moxi-review")).to_have_text("3 install choices to review")
+    # A move made while a later review is out waits for that one too.
+    with page.expect_request(lambda request: request.url.endswith(_REVIEW)):
+        page.evaluate("() => dispatchEvent(new CustomEvent('moxi-install-choices'))")
+    assert held, "the shell's second review read was not held"
+    page.locator(".moxi-brand").click()
+    expect(page).to_have_url(re.compile(r"/m/ui/$"))
+    page.wait_for_function(_TWO_FRAMES)
+    expect(panel).to_be_empty()
+    with page.expect_response(lambda answer: answer.url.endswith(_REVIEW)):
+        for route in list(held):
+            route.continue_()
+        page.unroute(f"**{_REVIEW}")
+    expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_attached()
+    page.wait_for_function(_TWO_FRAMES)
+    tops = page.evaluate("window.panelTops")
+    assert len(tops) == 1, tops
 
 
 def test_an_answer_that_can_hurt_asks_as_save_does_and_go_back_writes_nothing(

@@ -15,8 +15,9 @@
   has an unanswered install choice, `N install choices to review`, linking to the Settings
   page's first module holding one, from the new `GET /api/settings/review`. It counts again
   after an answer or a save on the Settings page, when the modules change and when the
-  browser signs in again, and goes when none is left. A page opened or drawn anew waits
-  for that count, so the line's arrival never moves it.
+  browser signs in again, and goes when none is left. A page opened or drawn anew while
+  a count is out, from a link, Back or Forward too, waits for that count, so the line's
+  arrival never moves it.
 - `check_component` and `check_width` place a component only once the page has settled
   (`settled`): the shell draws a page opened anew only once the install choices' count is
   in, and that draw would take a host placed before it out of the panel.
