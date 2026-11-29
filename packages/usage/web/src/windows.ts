@@ -279,7 +279,7 @@ export const WINDOWS_STYLES = css`
   .wins .chartl { align-items: center; }
   svg.wbars .wb { cursor: pointer; outline: none; }
   svg.wbars .wb .hit { fill: transparent; }
-  svg.wbars .wb:focus-visible .hit { stroke: var(--moxi-accent); stroke-width: 1; }
+  svg.wbars .wb.picked .hit, svg.wbars .wb:focus-visible .hit { stroke: var(--moxi-accent); stroke-width: 1; }
   svg.wbars text.pc { fill: var(--moxi-text); }
   svg.wbars line.usual { stroke: var(--moxi-text-dim); stroke-dasharray: 4 3; }
   svg.wbars text.usual { fill: var(--moxi-text-dim); }

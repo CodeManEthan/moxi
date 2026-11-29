@@ -77,6 +77,41 @@ def test_the_heading_names_the_leading_windows_periods_and_a_bar_each(page):
     expect(view.locator(".wmain [data-part=legend] li")).to_have_text(["Claude"])
 
 
+def test_each_windows_column_uses_the_palettes_full_series_colours_and_the_open_one_is_outlined(page):
+    _panel, view = windows(page)
+    bars = view.locator("svg[data-part=bars]")
+    for palette, mode in (("plain", "light"), ("midnight-neon", "dark")):
+        page.evaluate("([name, theme]) => { document.documentElement.dataset.themeName = name;"
+                      " document.documentElement.dataset.theme = theme; }", [palette, mode])
+        seen = bars.locator(".wb").evaluate_all("""(columns) => {
+          const resolve = (node, property, token) => {
+            const probe = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            probe.style.setProperty(property, `var(${token})`);
+            node.ownerSVGElement.append(probe);
+            const value = getComputedStyle(probe).getPropertyValue(property);
+            probe.remove();
+            return value;
+          };
+          return columns.map((column) => ({
+            picked: column.classList.contains("picked"),
+            outline: getComputedStyle(column.querySelector(".hit")).stroke,
+            accent: resolve(column.querySelector(".hit"), "stroke", "--moxi-accent"),
+            segments: [...column.querySelectorAll(".seg")].map((segment) => {
+              const shade = [...segment.classList].find((name) => /^s[1-4]$/.test(name));
+              return {fill: getComputedStyle(segment).fill,
+                      token: resolve(segment, "fill", `--moxi-series-${shade.slice(1)}`),
+                      opacity: getComputedStyle(segment).fillOpacity};
+            }),
+          }));
+        }""")
+        assert seen and any(column["segments"] for column in seen), (palette, seen)
+        for column in seen:
+            assert all(segment["fill"] == segment["token"] and segment["opacity"] == "1"
+                       for segment in column["segments"]), (palette, column)
+        open_column = next(column for column in seen if column["picked"])
+        assert open_column["outline"] == open_column["accent"], (palette, open_column)
+
+
 def test_the_bars_show_output_tokens_on_the_switch_and_their_table_on_table(page):
     _panel, view = windows(page)
     switch = view.get_by_role("radiogroup", name="Bars show")

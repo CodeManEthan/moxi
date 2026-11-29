@@ -317,7 +317,7 @@ ${p.get(D.key)??D.key} ${r.partWords(D.value)}`).join(""),I=l==="month"?Gn(f):f=
   .wins .chartl { align-items: center; }
   svg.wbars .wb { cursor: pointer; outline: none; }
   svg.wbars .wb .hit { fill: transparent; }
-  svg.wbars .wb:focus-visible .hit { stroke: var(--moxi-accent); stroke-width: 1; }
+  svg.wbars .wb.picked .hit, svg.wbars .wb:focus-visible .hit { stroke: var(--moxi-accent); stroke-width: 1; }
   svg.wbars text.pc { fill: var(--moxi-text); }
   svg.wbars line.usual { stroke: var(--moxi-text-dim); stroke-dasharray: 4 3; }
   svg.wbars text.usual { fill: var(--moxi-text-dim); }
@@ -590,9 +590,7 @@ ${p.get(D.key)??D.key} ${r.partWords(D.value)}`).join(""),I=l==="month"?Gn(f):f=
   svg.ch .bar.now { fill-opacity: 1; }
   /* A stacked bar's parts: the theme's series colours 1 to 4, then lines of series 5 and
      6 at two angles (the plain theme's series 4 to 6 are near one grey, and the angle
-     tells them apart), then the border's shade; today's at full weight and the other
-     periods' at about half. */
-  svg .seg { fill-opacity: 0.55; } svg .seg.now { fill-opacity: 1; }
+     tells them apart), then the border's shade. */
   svg .seg.s1 { fill: var(--moxi-series-1); } svg .seg.s2 { fill: var(--moxi-series-2); }
   svg .seg.s3 { fill: var(--moxi-series-3); } svg .seg.s4 { fill: var(--moxi-series-4); }
   svg .seg.s5 { fill: url(#seg-lines-a); } svg .seg.s6 { fill: url(#seg-lines-b); }
