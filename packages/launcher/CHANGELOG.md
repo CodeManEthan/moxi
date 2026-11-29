@@ -8,6 +8,19 @@
   extra brings the new `secrets` extra with it; while secrets can't redact the section
   is off and the provider's `redaction` row says why. See "In the Claude apps" in the
   README.
+- A seat or project preset can be written without editing `presets.toml` by hand. `moxi
+  launcher presets set seat|project NAME ROW=VALUE ... [--unset ROW ...]` writes the rows
+  given to one preset, making it when the file lacks it, and removes the rows `--unset`
+  names; `moxi launcher presets remove seat|project NAME` takes one out. Both take
+  `--json`. The page server's `POST /api/preset` and `POST /api/preset-remove` do the
+  same for the page, refusing `preset-changed`, with the rows that differ, a save over a
+  table changed in the file since the page read it, and `preset-exists` a new preset
+  whose name is taken; a save can rename a preset and start a new one from another's own
+  rows. A preset holds only the rows set in it: nothing from `[defaults]` or the shipped
+  values is copied in. The new table is checked as `presets check` checks a preset, and
+  an error refuses the save with nothing written. Every other byte of the file is kept,
+  an inline brief or instructions among them. Library: `presets.save`,
+  `presets.remove`, `presets.check_preset` and `presets.spelling`.
 - A launched session's identity lines are reordered so its system prompt caches across
   launches. The session id and the start posture, which change at each launch, moved out
   of the identity block into new closing lines, `--- THIS LAUNCH (new at each launch)
@@ -119,6 +132,12 @@
   leaves a pid whose start time no longer matches. Two reads that start nothing come with
   it: `child_env`, the environment a launch's harness would get, and `settable_rows`,
   every row a request may type or leave out.
+- Home's button menu ends in `Preview`: it previews the launch the button would start and
+  shows the page's whole preview under the box, with `Launch` while the preview holds a
+  ticket and the request is unchanged. The page and Home draw the preview from one file,
+  `web/src/preview.ts`.
+- A brief your `[defaults]` or the applied preset writes inline is named on a line under
+  Home's box, with `Send it too`, which sends it with a launch from an empty box.
 - A handoff waits until its seat takes it. A seat's start no longer marks the handoff it
   points to as picked, so the pointer comes back at every start until the handoff is
   taken, given to a launch, or a newer one of the key is. The pointer now ends "then run:

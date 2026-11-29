@@ -35,3 +35,23 @@ doc = "The harness table: each row's name and its skills and agents folders (emp
 read = "use"
 label = "Harness folders"
 line = "An empty folder means the harness's built-in one."
+
+[time.zone]
+type = "string"
+default = "machine"
+doc = "The time zone Moxi shows times in: an IANA name such as America/Chicago or UTC, or machine for this computer's own."
+read = "use"
+label = "Time zone"
+line = "An IANA name such as America/Chicago or UTC, or machine for this computer's own."
+common = true
+
+[time.clock]
+type = "enum"
+values = ["machine", "12-hour", "24-hour"]
+default = "machine"
+doc = "How Moxi shows a time of day: 12-hour (7:12 PM), 24-hour (19:12), or machine for this computer's locale."
+read = "use"
+label = "Clock"
+line = "How a time of day is shown."
+choices = { machine = "This computer's", "12-hour" = "12-hour (7:12 PM)", "24-hour" = "24-hour (19:12)" }
+common = true
