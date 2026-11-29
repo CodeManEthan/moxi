@@ -7216,6 +7216,14 @@ usage	packages/usage/src/moxi_usage/thresholds.py	mark_exact	name	W	restart
 usage	packages/usage/src/moxi_usage/thresholds.py	optimum_calls	name	W	restart
 usage	packages/usage/src/moxi_usage/thresholds.py	restart_cost	name	P	p
 usage	packages/usage/src/moxi_usage/thresholds.py	restart_cost	name	S	s
+usage	packages/usage/tests/tab_shells.py	{"session": DEAREST, "folder": "proj-a", "model": SONNET, "requests": 6, "output": 4000,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": SECOND, "folder": "proj-a", "model": SONNET, "requests": 3, "output": 2000,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(3), "folder": "proj-b", "model": HAIKU, "requests": 3, "output": 1500,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(4), "folder": "proj-b", "model": UNPRICED, "requests": 2, "output": 1500,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(5), "folder": "proj-b", "model": SONNET, "requests": 2, "output": 1000,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(6), "folder": "scratch", "model": SONNET, "requests": 1, "output": 800,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	{"session": session_id(7), "folder": "proj-a", "model": SONNET, "requests": 1, "output": 800,	keep	folder	folder
+usage	packages/usage/tests/tab_shells.py	for name in {spec["folder"] for spec in sessions} | set(projects):	keep	folder	folder
 usage	packages/usage/tests/test_allowlist.py	table	name	ALLOWED_FORMS	allowed_forms
 usage	packages/usage/tests/test_allowlist.py	table	name	CHANGE	change
 usage	packages/usage/tests/test_allowlist.py	table	name	CWD	current_dir
@@ -7271,9 +7279,8 @@ usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7
 usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7000-8000-0000000000b2", "folder": "proj-a", "model": SONNET, "requests": 3},	keep	folder	folder
 usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7000-8000-0000000000b3", "folder": "proj-b", "model": HAIKU, "requests": 3},	keep	folder	folder
 usage	packages/usage/tests/test_browser_sections.py	{"session": "0190b000-0000-7000-8000-0000000000b4", "folder": "loose", "model": SONNET, "requests": 1},	keep	folder	folder
-usage	packages/usage/tests/test_browser_sessions.py	EARLIER = [{"session": session_id(20 + n), "folder": "proj-b", "hours_ago": 24 * days, "today": False,	keep	folder	folder
-usage	packages/usage/tests/test_browser_sessions.py	WEEK = [{"session": session_id(n), "folder": "proj-a" if n % 2 == 0 else "proj-b",	keep	folder	folder
 usage	packages/usage/tests/test_browser_sessions.py	t.assistant("Done.", usage=T.usage(input=200, output=1000),	use	input=	input_tokens=
+usage	packages/usage/tests/test_browser_sessions.py	BULK = [{"session": session_id(100 + n), "folder": "bulk", "model": SONNET, "requests": 1, "output": 10,	keep	folder	folder
 usage	packages/usage/tests/test_browser_whole.py	-	name	NOT_A_FOLDER	NOT_A_DIR
 usage	packages/usage/tests/test_browser_whole.py	-	name	test_without_projects_folders_and_the_folder_menu_fit_a_phone	test_without_projects_dirs_and_the_dir_menu_fit_a_phone
 usage	packages/usage/tests/test_browser_whole.py	test_without_projects_folders_and_the_folder_menu_fit_a_phone	name	folders	dirs_section
