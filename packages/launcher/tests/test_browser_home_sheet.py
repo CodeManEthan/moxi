@@ -10,7 +10,8 @@ projects is installed, shows the names `/api/agent-names` gives it as the sheet 
 a line, `from the project` when it names one. `Save preset` and `Create preset`
 write the preset; `Cancel` leaves it; a refusal sits under the row it names; a
 table that changed on disk is answered with `Reopen`. Opening the sheet closes
-Options, and the reverse. On a narrow page the sheet fills the screen.
+Options, and the reverse. On a narrow page the sheet fills the screen. The sheet has
+the focus from the moment it opens, so Escape closes it while its form is still read.
 """
 
 from __future__ import annotations
@@ -352,10 +353,101 @@ def test_e_edits_the_active_preset_and_any_other_e_is_typed(page):
     sheet = piece.locator("[data-sheet]")
     expect(sheet.locator(".ph b")).to_have_text("Project preset proj-a")
     expect(menu).to_have_count(0)
-    # The sheet takes the caret once its form is read; an Escape before that is not Home's.
-    expect(sheet.locator('[data-row="name"] input')).to_be_focused()
+    expect(piece.locator("[data-sheet]:focus-within")).to_have_count(1)
     page.keyboard.press("Escape")
     expect(sheet).to_have_count(0)
+
+
+FORM = re.compile(r"/m/launcher/api/form(\?.*)?$")
+
+
+class HeldForms:
+    """Holds every read of a form from the moment it is made until `release`; reads made
+    after that go on at once."""
+
+    def __init__(self, page):
+        self.page = page
+        self.held = []
+        self.holding = True
+        page.route(FORM, self.answer)
+
+    def answer(self, route):
+        if self.holding:
+            self.held.append(route)
+        else:
+            route.continue_()
+
+    def release(self):
+        self.holding = False
+        for route in self.held:
+            route.continue_()
+        self.held.clear()
+        self.page.unroute(FORM, self.answer)
+
+
+def opened_on_hold(page, piece, opens):
+    """The sheet `opens` brings up while its form is still on its way: the focus is in it
+    at once, and Escape closes it. The form, answered late, opens nothing again."""
+    forms = HeldForms(page)
+    try:
+        with page.expect_request(FORM):
+            opens()
+        sheet = piece.locator("[data-sheet]")
+        expect(sheet).to_be_visible()
+        expect(sheet.locator('[data-act="save"]')).to_be_disabled()
+        expect(sheet).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(sheet).to_have_count(0)
+        expect(piece.locator("textarea")).to_be_focused()
+    finally:
+        forms.release()
+    expect(piece.locator("[data-sheet]")).to_have_count(0)
+
+
+@pytest.mark.parametrize("viewport", [DESK, PHONE], ids=["desk", "phone"])
+def test_escape_closes_the_sheet_while_its_form_is_still_being_read(shell, ui_contexts, viewport):
+    page = ui_contexts(shell, viewport=viewport).pages[0]
+    piece = kit.open_home(page)
+
+    def press_e():
+        menu = open_palette(piece, "project")
+        menu.locator(".find").press("ArrowDown")
+        expect(menu.locator(".pr.act")).to_have_attribute("data-preset", "project:proj-a")
+        menu.locator(".find").press("e")
+
+    def click_edit():
+        menu = open_palette(piece, "seat")
+        row = menu.locator('.pr[data-preset="seat:planner"]')
+        row.hover()
+        expect(row).to_have_class(re.compile(r"\bact\b"))
+        row.get_by_role("button", name="Edit planner").click()
+
+    def click_new():
+        open_palette(piece, "seat").get_by_role("button", name="+ New seat preset").click()
+
+    for opens in (press_e, click_edit, click_new):
+        opened_on_hold(page, piece, opens)
+    # Reopen reads the preset again; the sheet keeps the focus while it does.
+    sheet = open_sheet(piece, "project", "proj-a")
+
+    def changed(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        route.fulfill(json=CHANGED)
+
+    page.route("**/m/launcher/api/preset", changed)
+    try:
+        sheet.get_by_role("button", name="Save preset").click()
+        banner = sheet.locator('[data-banner="preset-changed"]')
+
+        def reopen():
+            banner.get_by_role("button", name="Reopen").click()
+            expect(banner).to_have_count(0)
+
+        opened_on_hold(page, piece, reopen)
+    finally:
+        page.unroute("**/m/launcher/api/preset", changed)
 
 
 def test_the_sheet_fills_a_narrow_page_and_sits_at_the_desk_edge(page, shell, ui_contexts):
