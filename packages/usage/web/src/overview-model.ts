@@ -512,16 +512,22 @@ export interface Buys {
 const dollars = (rate: PointRate): string | null =>
   rate.cost === null ? null : `${rate.complete ? "" : "at least "}${fmtCost(rate.cost)}`;
 
-/** The block, or null when no figure stands on two climbs or more: the one rate is drawn
- * only with the range its climbs ran at. */
+export const ONE_CLIMB = "from one climb this window";
+
+/** The block, or null with no typical figure (a window at 0%, or not known to have
+ * opened) or no climb: the one rate is drawn with the range its climbs ran at, and with
+ * one climb, which has no range, says it stands on one. */
 export function buysModel(answer: PerPercent | null, today: string | null, clock: Clock = LOCAL): Buys | null {
-  if (answer === null || answer.climb_count < 2) return null;
+  if (answer === null || answer.climb_count < 1) return null;
   const { typical, low, high } = answer.buys;
-  if (typical.output === null || low.output === null || high.output === null) return null;
+  if (typical.output === null) return null;
   const at = dollars(typical);
-  const costs = [low, high].filter((rate) => rate.cost !== null).sort((a, b) => (a.cost as number) - (b.cost as number));
-  const range = costs.length === 2 ? `; ${dollars(costs[0])} to ${dollars(costs[1])} at the rates its climbs ran at`
-    : `; ${fmtTokens(Math.min(low.output, high.output))} to ${fmtTokens(Math.max(low.output, high.output))} output at the rates its climbs ran at`;
+  let range = `, ${ONE_CLIMB}`;
+  if (answer.climb_count >= 2 && low.output !== null && high.output !== null) {
+    const costs = [low, high].filter((rate) => rate.cost !== null).sort((a, b) => (a.cost as number) - (b.cost as number));
+    range = costs.length === 2 ? `; ${dollars(costs[0])} to ${dollars(costs[1])} at the rates its climbs ran at`
+      : `; ${fmtTokens(Math.min(low.output, high.output))} to ${fmtTokens(Math.max(low.output, high.output))} output at the rates its climbs ran at`;
+  } else if (answer.climb_count >= 2) return null;
   const rest = ` ${fmtTokens(typical.output)} output${at === null ? "" : `, about ${at} at API prices`}, at this window's rate${range}.`;
   const working: string[] = [];
   const spent = answer.spent;
@@ -536,7 +542,7 @@ export function buysModel(answer: PerPercent | null, today: string | null, clock
     const to = seconds(climb.to);
     if (from === null || to === null) continue;
     const cost = climb.cost === null ? "" : `, ${climb.complete ? "" : "at least "}${fmtCost(climb.cost)}`;
-    working.push(`${whenWord(from, today, clock, true)} to ${whenWord(to, today, clock, true)}: `
+    working.push(`${capital(whenWord(from, today, clock, true))} to ${whenWord(to, today, clock, true)}: `
       + `${countWords(Math.round(climb.points), "point")}, ${fmtTokens(climb.output)} output${cost}`);
   }
   return { lead: `${percentWords(leftOf(answer.used_percent))} left buys about`, rest, working, note: answer.note };

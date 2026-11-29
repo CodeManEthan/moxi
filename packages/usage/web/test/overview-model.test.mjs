@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  basesOffered, basisLabel, basisShown, costFigure, curveDraw, headModel, otherLines, otherRows, paceWords, periodsPath,
-  readingsPath,
+  basesOffered, basisLabel, basisShown, buysModel, calendarModel, calendarPath, chartProjects, costFigure, curveDraw,
+  dearestModel, dearestPath, EVERYTHING_ELSE, headModel, otherLines, otherRows, paceWords, periodsPath, perPercentPath,
+  projectReport, readingsPath, resetMarks, unpricedLooks,
 } from "../src/overview-model.ts";
 
 const UTC = {
@@ -138,4 +139,115 @@ test("the cost figure compares this window with the last at the same point", () 
   assert.equal(partial.trend, null);
   assert.equal(partial.spark, null);
   assert.equal(costFigure(periods({ reason: "not the main limit" })), null);
+});
+
+// --- under the head ---------------------------------------------------------------------
+
+const sumsOf = (extra = {}) => ({ requests: 1, input: 0, fresh_input: 0, cache_read: 0, cache_write: 0, cache_write_1h: 0,
+  output: 0, tokens: 0, unpriced_tokens: 0, unknown_rows: 0, cost: 0, complete: true, harness_cost: null, unknown: [],
+  unpriced_models: [], rules: [], ...extra });
+const report = (rows, extra = {}) => ({ since: null, until: null, tz: "UTC", filters: [], rows, total: sumsOf(),
+  unpriced_models: [], rules: [], index: { passed: true, last_pass: null, note: null }, ...extra });
+
+test("a needs-a-look row for each model with tokens and no price", () => {
+  const models = report([sumsOf({ model: "local-7b", unpriced_tokens: 1_200_000, provenance: [] }),
+                         sumsOf({ model: "priced", provenance: [] })], { unpriced_models: ["local-7b", "gone"] });
+  const looks = unpricedLooks(models);
+  assert.deepEqual(looks.map((look) => look.lead), ["local-7b", "gone"]);
+  assert.equal(looks[0].key, "unpriced:local-7b");
+  assert.match(looks[0].rest, /^ has no price: 1\.20M tokens in the last 30 days count as \$0/);
+  assert.match(looks[1].rest, /^ has no price: Its tokens in the last 30 days/);
+  assert.deepEqual(unpricedLooks(null), []);
+});
+
+const rate = (output, cost, complete = true) => ({ output, cost, complete });
+const perPercent = (extra = {}) => ({ now: NOW, harness: "claude", limit_id: "plan", window_minutes: 10080,
+  opened: "2026-11-13T23:00:00Z", used_percent: 40, at: "2026-11-20T06:00:00Z", spent: rate(20_000_000, 2000),
+  typical: rate(500_000, 50), typical_reason: null, low: rate(200_000, 15), high: rate(900_000, 100), range_reason: null,
+  climb_count: 3,
+  climbs: [{ from: "2026-11-14T10:00:00Z", to: "2026-11-14T12:00:00Z", points: 4, output: 1_200_000, cost: 80, complete: true },
+           { from: "2026-11-19T06:00:00Z", to: "2026-11-19T09:00:00Z", points: 5, output: 4_500_000, cost: 500, complete: true },
+           { from: "2026-11-20T01:00:00Z", to: "2026-11-20T06:00:00Z", points: 3, output: 600_000, cost: 45, complete: false }],
+  left: 60, buys: { typical: rate(30_000_000, 3000), low: rate(12_000_000, 900), high: rate(54_000_000, 6000) },
+  note: "The plan counts the whole account; the index this machine.", ...extra });
+
+test("what the rest buys: the window's rate with the range its climbs ran at, and the working", () => {
+  const buys = buysModel(perPercent(), TODAY, UTC);
+  assert.equal(buys.lead, "60% left buys about");
+  assert.equal(buys.rest, " 30.0M output, about $3,000 at API prices, at this window's rate; $900.00 to $6,000 at the rates "
+    + "its climbs ran at.");
+  assert.equal(buys.working.length, 4);
+  assert.equal(buys.working[0], "This window so far: 20.0M output and $2,000 over 40 points: 500k output and $50.00 a point.");
+  assert.match(buys.working[3], /^Today 01:00 to today 06:00: 3 points, 600k output, at least \$45\.00$/);
+  assert.equal(buys.note, perPercent().note);
+  const one = buysModel(perPercent({ climb_count: 1, climbs: [], low: rate(null, null), high: rate(null, null),
+    buys: { typical: rate(30_000_000, 3000), low: rate(null, null), high: rate(null, null) } }), TODAY, UTC);
+  assert.equal(one.rest, " 30.0M output, about $3,000 at API prices, at this window's rate, from one climb this window.");
+  assert.equal(buysModel(perPercent({ climb_count: 0, climbs: [] }), TODAY, UTC), null, "no climb, no block");
+  assert.equal(buysModel(perPercent({ buys: { typical: rate(null, null), low: rate(null, null), high: rate(null, null) } }),
+                         TODAY, UTC), null, "no typical figure, no block");
+  assert.equal(buysModel(null, TODAY, UTC), null);
+  assert.equal(perPercentPath(window()), "api/per-percent?harness=claude&limit_id=plan&minutes=10080");
+});
+
+test("the window's dearest sessions, with the count and cost of all of them", () => {
+  const session = (id, cost, extra = {}) => sumsOf({ harness: "claude", session_id: id, name: null, folder: null,
+    started: null, known: null, cwd: null, project: null, models: [], first_ts: null, last_ts: null, turns: 0,
+    subagent_share: null, context: null, cost, ...extra });
+  const top = report([session("a", 334), session(null, 50), session("b", 120, { complete: false })],
+                     { count: 12, total: sumsOf({ cost: 4178 }) });
+  const dearest = dearestModel(top, (row) => `named ${row.session_id}`);
+  assert.deepEqual(dearest.rows, [{ harness: "claude", session: "a", name: "named a", cost: "$334.00" },
+                                  { harness: "claude", session: "b", name: "named b", cost: "at least $120.00" }]);
+  assert.equal(dearest.foot, "12 sessions, $4,178 in all.");
+  assert.equal(dearestModel(report([], { count: 0 }), () => "").foot, null);
+  assert.equal(dearestPath("2026-11-13T23:00:00Z"), "api/sessions?since=2026-11-13T23%3A00%3A00Z&top=3");
+});
+
+const UTC_DAY = { start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000, noon: (day) => Date.parse(`${day}T12:00:00Z`) / 1000 };
+
+test("a reset is marked where its time falls across its day's bar", () => {
+  const bars = [{ period: "2026-11-13", slot: { x: 0, width: 20 } }, { period: "2026-11-14", slot: { x: 20, width: 20 } }];
+  const marks = resetMarks(periods(), bars, UTC_DAY.start, UTC);
+  assert.deepEqual(marks, [19.2], "11 PM is 23/24 of the way across the 13th; the older resets are off the chart");
+  assert.deepEqual(resetMarks(null, bars, UTC_DAY.start, UTC), []);
+});
+
+const project = (key, cost) => sumsOf({ project: key, cwd: `/work/${key}`, models: [], cost });
+const day = (period, cost, extra = {}) => sumsOf({ period, model: null, cost, ...extra });
+
+test("the chart by project: the five dearest, then everything else per day", () => {
+  const places = report([project("a", 5), project("b", 50), project("c", 1), project("d", 9), project("e", 3),
+                         project("f", 7), sumsOf({ project: null, cwd: null, cost: 99 })], { home: "/work" });
+  assert.deepEqual(chartProjects(places, false).map((one) => one.key), ["b", "d", "f", "a", "e"]);
+  assert.deepEqual(chartProjects(places, true).slice(0, 2), [{ key: "/work/b", label: "~/b" }, { key: "/work/d", label: "~/d" }]);
+  assert.deepEqual(chartProjects(null, false), []);
+  const all = report([day("2026-11-19", 10), day("2026-11-19", 5), day("2026-11-20", 4, { complete: false })]);
+  const joined = projectReport(all, [{ label: "b", report: report([day("2026-11-19", 12)]) },
+                                     { label: "d", report: report([day("2026-11-20", 4)]) }]);
+  assert.deepEqual(joined.rows.map((row) => [row.period, row.model, row.cost]),
+                   [["2026-11-19", "b", 12], ["2026-11-20", "d", 4], ["2026-11-19", EVERYTHING_ELSE, 3]]);
+  assert.equal(projectReport(all, [{ label: "b", report: null }]), null, "not drawn until every read is in");
+});
+
+test("the calendar: a column a window, a day in the window that holds its noon", () => {
+  const span = (opened, resets, open = false) => period(opened, 0, 0, { resets_at: resets, open });
+  const weeks = periods({ periods: [span("2026-11-13T23:00:00Z", "2026-11-20T23:00:00Z", true),
+                                    span("2026-11-06T23:00:00Z", "2026-11-13T23:00:00Z")] });
+  assert.equal(calendarPath(weeks, TODAY, UTC), "api/daily?by=day&since=2026-11-06&until=2026-11-20");
+  const daily = report([day("2026-11-13", 30), day("2026-11-14", 10), day("2026-11-20", 5, { complete: false })]);
+  const cal = calendarModel(weeks, daily, TODAY, UTC_DAY.noon);
+  assert.equal(cal.columns.length, 2);
+  assert.equal(cal.columns[0][0].day, "2026-11-07", "the 6th's noon is before the reset at 11 PM");
+  assert.equal(cal.columns[0][6].day, "2026-11-13", "a day the reset cuts sits in the window that holds its noon");
+  assert.equal(cal.columns[1][0].day, "2026-11-14");
+  assert.equal(cal.columns[1][6].day, "2026-11-20");
+  assert.equal(cal.columns[1][6].today, true);
+  assert.equal(cal.columns[1][6].hover, "Nov 20: at least $5.00");
+  assert.equal(cal.columns[0][6].step > cal.columns[1][0].step, true, "the dearer day is a deeper step");
+  assert.equal(cal.columns[0][0].step, 0);
+  assert.deepEqual(cal.heads, ["Nov", "now"]);
+  assert.deepEqual(cal.table.map((row) => [row.day, row.window]),
+                   [["Nov 20", "this window"], ["Nov 14", "this window"], ["Nov 13", "1 window back"]]);
+  assert.equal(calendarModel(periods({ window_minutes: 300 }), daily, TODAY, UTC_DAY.noon), null, "a 5-hour window has none");
 });
