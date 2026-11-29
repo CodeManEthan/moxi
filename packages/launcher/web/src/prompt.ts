@@ -318,7 +318,7 @@ const STYLES = css`
   .pr .r { color: var(--moxi-text-dim); white-space: nowrap; padding-right: 10px; }
   .pr .r .fix { color: var(--moxi-warn); }
   .pr .r .fix + .run { margin-left: 10px; }
-  .pr .dot, .prow .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
+  .pr .dot, .placem .prow .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
              background: var(--moxi-state-done); vertical-align: 1px; }
   .pr .acts { display: flex; justify-content: flex-end; }
   .menu.placem { width: 680px; padding: 0; }
@@ -331,14 +331,14 @@ const STYLES = css`
   .tabs button i { margin-left: 6px; color: var(--moxi-text-dim); font-style: normal; font-variant-numeric: tabular-nums; }
   .tabs button.zero { opacity: .55; }
   .placem .list { max-height: 374px; overflow: auto; padding: 4px 0; }
-  .prow { display: grid; grid-template-columns: 18px minmax(0, 220px) minmax(0, 1fr) auto 56px; align-items: baseline;
+  .placem .prow { display: grid; grid-template-columns: 18px minmax(0, 220px) minmax(0, 1fr) auto 56px; align-items: baseline;
           min-height: 34px; padding: 0 14px; line-height: 34px; cursor: pointer; }
-  .prow.act { background: var(--moxi-bg-hover); }
-  .prow .nm, .prow .d { min-width: 0; padding-right: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .prow .d, .prow .r { color: var(--moxi-text-dim); }
-  .prow .r { padding-right: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .prow .acts { display: flex; justify-content: flex-end; }
-  .prow.act .tb { color: var(--moxi-text); }
+  .placem .prow.act { background: var(--moxi-bg-hover); }
+  .placem .prow .nm, .placem .prow .d { min-width: 0; padding-right: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .placem .prow .d, .placem .prow .r { color: var(--moxi-text-dim); }
+  .placem .prow .r { padding-right: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .placem .prow .acts { display: flex; justify-content: flex-end; }
+  .placem .prow.act .tb { color: var(--moxi-text); }
   .placem .empty { margin: 0; padding: 10px 14px; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
   .placem .empty .tb { color: var(--moxi-text); text-decoration: underline; text-underline-offset: 3px; }
   .tb { padding: 0; border: 0; background: none; color: var(--moxi-text-dim); font: inherit; text-decoration: none; }
@@ -445,7 +445,7 @@ const STYLES = css`
   .changed .sep { margin: 0 8px; }
   .changed button { flex: none; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
   .dg, .changed b.dg { color: var(--moxi-danger); }
-  .prow.dg moxi-ui-form { --moxi-text: var(--moxi-danger); }
+  .placem .prow.dg moxi-ui-form { --moxi-text: var(--moxi-danger); }
   .ask { margin: 6px 0 2px; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }
   .ask p { margin: 0; }
   .ask div { display: flex; gap: 14px; margin-top: 6px; }
@@ -471,7 +471,7 @@ const STYLES = css`
   .catbody { padding-bottom: 8px; }
   .subopen { padding: 0 0 4px 32px; }
   .loose { padding: 0 0 4px 16px; }
-  .prow { padding: 6px 0; }
+  .placem .prow { padding: 6px 0; }
   .at { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 2px; color: var(--moxi-text-dim);
         font-size: 13px; line-height: 18px; }
   .tool { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 29px; }
@@ -572,15 +572,15 @@ const STYLES = css`
     .placem .count, .placem .pfoot { display: none; }
     .placem .list { flex: 1 1 auto; max-height: none; padding: 6px 0; }
     .placem .empty { padding: 10px 16px; }
-    .prow { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm r" "d a"; row-gap: 2px; column-gap: 12px;
+    .placem .prow { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm r" "d a"; row-gap: 2px; column-gap: 12px;
             padding: 8px 16px; line-height: 20px; }
-    .prow .tick { display: none; }
-    .prow .nm { grid-area: nm; }
-    .prow[data-current="true"] .nm::after { content: " ✓"; }
-    .prow .r { grid-area: r; padding-right: 0; font-size: 13px; text-align: right; }
-    .prow .d { grid-area: d; padding-right: 0; font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
-    .prow .d:empty { display: none; }
-    .prow .acts { grid-area: a; font-size: 14px; }
+    .placem .prow .tick { display: none; }
+    .placem .prow .nm { grid-area: nm; }
+    .placem .prow[data-current="true"] .nm::after { content: " ✓"; }
+    .placem .prow .r { grid-area: r; padding-right: 0; font-size: 13px; text-align: right; }
+    .placem .prow .d { grid-area: d; padding-right: 0; font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
+    .placem .prow .d:empty { display: none; }
+    .placem .prow .acts { grid-area: a; font-size: 14px; }
     .fr { grid-template-columns: 1fr auto; }
     .fr .d { grid-row: 2; grid-column: 1 / 3; }
     .again { position: relative; display: grid; grid-template-columns: auto 1fr; margin-top: 6px; }
