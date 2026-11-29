@@ -6,6 +6,8 @@ import { css, html, nothing, svg } from "lit";
 import type { TemplateResult } from "lit";
 import type { ApiResult } from "/m/ui/client.js";
 
+import { calendarChart, calendarTable } from "./calendar.ts";
+import { CALENDAR_LABEL, calendarModel, pickColumn } from "./calendar-model.ts";
 import { CHART, TABLE } from "./chart-model.ts";
 import type { Table } from "./chart-model.ts";
 import { START, heatPath } from "./filter-model.ts";
@@ -14,10 +16,10 @@ import type { DayRow, ModelRow, OpenedWindow, Periods, Report, SessionRef, Sessi
 import type { Cost } from "./frame-model.ts";
 import { windowPath } from "./window-model.ts";
 import {
-  BARS_SIZE, barsDraw, CALENDAR_LABEL, calendarModel, inspectorModel, MEASURES, periodModelsPath, periodSessionsPath,
-  periodsPath, pickedPeriod, windowBars, windowsHeading,
+  BARS_SIZE, barsDraw, inspectorModel, MEASURES, periodModelsPath, periodSessionsPath, periodsPath, pickedPeriod,
+  windowBars, windowsHeading,
 } from "./windows-model.ts";
-import type { Calendar, Inspector, WindowBars, WindowsMeasure } from "./windows-model.ts";
+import type { Inspector, WindowBars, WindowsMeasure } from "./windows-model.ts";
 
 // --- held for the document's life ---------------------------------------------------------
 
@@ -201,27 +203,6 @@ function legend(model: WindowBars) {
       rx="1"></rect></svg>${item.label}</li>`)}</ul>`;
 }
 
-function calendar(model: Calendar, acts: WindowsActs) {
-  const pitch = 16;
-  const cell = 13;
-  const left = 30;
-  const top = 16;
-  const width = left + model.columns.length * pitch;
-  const height = top + model.rows.length * pitch;
-  return html`<div class="scroll"><svg class="ch hm wcal" data-part="calendar" role="group"
-    aria-label="Each day's estimated cost, a column a window" width=${width} height=${height}
-    viewBox="0 0 ${width} ${height}">${svg`
-    ${model.rows.map((label, i) => svg`<text x="0" y=${top + i * pitch + cell / 2} dominant-baseline="middle">${label}</text>`)}
-    ${model.columns.map((column, k) => svg`<g class=${column.picked ? "col picked" : "col"} data-opened=${column.opened}>
-      ${column.picked ? svg`<rect class="pk" x=${left + k * pitch - 1.5} y=${top - 1.5} width=${cell + 3}
-          height=${model.rows.length * pitch - pitch + cell + 3} rx="3"></rect>` : nothing}
-      ${column.cells.map((one, i) => one === null ? nothing : svg`<rect class="hc h${one.step}" data-day=${one.day}
-          x=${left + k * pitch} y=${top + i * pitch} width=${cell} height=${cell} rx="2" tabindex="0" role="button"
-          aria-label=${one.aria} @click=${() => pick(column.opened, acts)}
-          @keydown=${(event: KeyboardEvent) => pickKey(event, column.opened, acts)}><title>${one.aria}</title></rect>`)}
-    </g>`)}`}</svg></div>`;
-}
-
 function inspector(model: Inspector, cost: Cost | null, acts: WindowsActs) {
   return html`<aside class="winsp" data-part="inspector" aria-label=${model.title}>
     <h3>${model.title}</h3>
@@ -255,7 +236,8 @@ export function windowsView(facts: WindowsFacts, acts: WindowsActs) {
   }
   const model = windowBars(periods, measure, picked, row);
   const heat = good(reads.heat);
-  const cal = heat === null ? null : calendarModel(periods, heat, today, picked);
+  const whole = calendarModel(periods, heat, today);
+  const cal = whole === null ? null : pickColumn(whole, period.opened);
   const inspected = inspectorModel({
     periods, period, row, today, models: good(reads.models), used: good(reads.used), sessions: good(reads.sessions),
     name: acts.name,
@@ -280,7 +262,7 @@ export function windowsView(facts: WindowsFacts, acts: WindowsActs) {
           <div class="chartl"><span class="chartn">${CALENDAR_LABEL}</span>
             <button type="button" class="act" data-part="table-toggle"
               @click=${() => { calendarTabled = !calendarTabled; acts.update(); }}>${calendarTabled ? CHART : TABLE}</button></div>
-          ${calendarTabled ? table(cal.table) : calendar(cal, acts)}</section>`}
+          ${calendarTabled ? calendarTable(cal) : calendarChart(cal, (opened) => pick(opened, acts))}</section>`}
       </div>
       ${inspector(inspected, facts.cost, acts)}
     </div>
@@ -302,8 +284,6 @@ export const WINDOWS_STYLES = css`
   svg.wbars line.usual { stroke: var(--moxi-text-dim); stroke-dasharray: 4 3; }
   svg.wbars text.usual { fill: var(--moxi-text-dim); }
   .wcalg { margin-top: 12px; }
-  svg.wcal .hc { cursor: pointer; }
-  svg.wcal .pk { fill: none; stroke: var(--moxi-text-dim); stroke-width: 1; }
   .winsp { flex: 0 1 300px; min-width: 240px; font-size: var(--moxi-font-size-sm); line-height: 18px; }
   .winsp h3 { margin: 0 0 2px; font-size: 14px; font-weight: 600; line-height: 20px; }
   .winsp h4 { margin: 12px 0 4px; font-size: var(--moxi-font-size-sm); font-weight: 600; }

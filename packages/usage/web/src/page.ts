@@ -101,8 +101,7 @@ import {
 import type { Address, SessionKey } from "./address-model.ts";
 import { CHART, chartDraw, chartGroup, TABLE } from "./chart-model.ts";
 import type { ChartDraw, ChartGroup, ChartModel, ChartPart, Series, Table } from "./chart-model.ts";
-import { mostTo, sumRows } from "./cost-model.ts";
-import type { Sum } from "./cost-model.ts";
+import { mostTo } from "./cost-model.ts";
 import { LOCAL } from "./days.ts";
 import {
   Feed, parseIndexEvent, parseLimits, parsePrices, parseReadings, parseReport, parseRestartPoint, parseStatus,
@@ -131,7 +130,6 @@ import { fmtCost, layerLine, overrideLine, RATE_FIELDS, rateLine, reconcileLines
 import { CLOSE, TABLE as SECTION_TABLE } from "./sections-model.ts";
 import { BILL, DETAILS, FIND, KINDS_LABEL, pricesLeft, kindsSection } from "./terms-model.ts";
 import type { Kinds, PricesPart } from "./terms-model.ts";
-import { OPEN, SHOW } from "./sessions-section.ts";
 import { sessionName, sessionsPath } from "./sessions-model.ts";
 import { addressRoute } from "./address-model.ts";
 import { SESSIONS_TAB_STYLES, SessionsTab } from "./sessions-tab.ts";
@@ -142,7 +140,9 @@ import {
   sessionChart, WINDOW_NAME,
 } from "./opened-session.ts";
 import type { Item, Part, SessionChart } from "./opened-session.ts";
-import { AGENTS_PAGE, agentPath, HIDE, MAIN, moreLine, openedAgent, shownCount, subagentLines } from "./subagents.ts";
+import {
+  AGENTS_PAGE, agentPath, HIDE, MAIN, moreLine, OPEN, openedAgent, SHOW, shownCount, subagentLines,
+} from "./subagents.ts";
 import type { AgentLine } from "./subagents.ts";
 import type { OpenedLimit } from "./window-model.ts";
 import { parsePeriods } from "./feed.ts";
@@ -154,9 +154,11 @@ import { costFigureView, fillView, headView, OVERVIEW_STYLES, overviewState } fr
 import type { OverviewActs } from "./overview.ts";
 import { parsePerPercent } from "./feed.ts";
 import type { PerPercent } from "./feed.ts";
+import { CALENDAR_STYLES } from "./calendar.ts";
+import { calendarModel, calendarPath } from "./calendar-model.ts";
 import {
-  buysModel, calendarModel, calendarPath, chartKey, chartProjects, dearestModel, dearestPath, EACH_DAY, historySwitches,
-  LOCAL_DAY, perPercentPath, PROJECT_MARKS, projectReport, resetMarks, unpricedLooks,
+  buysModel, chartKey, chartProjects, dearestModel, dearestPath, EACH_DAY, historySwitches, LOCAL_DAY, perPercentPath,
+  PROJECT_MARKS, projectReport, resetMarks, unpricedLooks,
 } from "./overview-model.ts";
 import { buysView, calendarView, dearestView, historyTop, looksView } from "./overview.ts";
 import { WINDOWS_STYLES, WindowsReads, windowsView } from "./windows.ts";
@@ -212,6 +214,13 @@ let comparePair: Pair | null = null;
 // again just after the row closed and the address was rewritten.
 let refusedWindow: Feed<OpenedWindow> | null = null;
 
+/** The width of the column Overview's history and the views drawn as rows keep to, and of
+ * a group's label column in it, px. */
+const COLUMN_PX = 680;
+const LABEL_PX = 144;
+/** The width of Compare's `On one scale` column, px. */
+const SCALE_PX = 320;
+
 const STYLES = css`
   :host { display: block; max-width: 1200px; min-width: 0; margin: 0 auto; padding: 0 0 16px;
           color: var(--moxi-text); font-family: var(--moxi-font-sans); }
@@ -229,7 +238,7 @@ const STYLES = css`
   .rider b { font-weight: 600; color: var(--moxi-text); }
   .mark { margin-left: 4px; color: var(--moxi-warn); }
   .view { min-width: 0; }
-  .old { max-width: 680px; }
+  .old { max-width: ${COLUMN_PX}px; }
   .status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-top: 18px; padding: 10px 2px 0;
             border-top: 1px solid var(--moxi-border); font-size: var(--moxi-font-size-sm); line-height: 18px;
             color: var(--moxi-text-dim); }
@@ -258,8 +267,9 @@ const STYLES = css`
   .warnline b { font-weight: 600; color: var(--moxi-text); }
   .sep { margin: 0 8px; }
   .grps { margin-top: 16px; border-top: 1px solid var(--moxi-border); }
-  .grp { display: grid; grid-template-columns: 96px 1fr; padding: 5px 2px; border-bottom: 1px solid var(--moxi-border); }
-  .gk { padding-top: 7px; font-size: 14px; line-height: 20px; color: var(--moxi-text-dim); }
+  .grp { display: grid; grid-template-columns: ${LABEL_PX}px 1fr; padding: 5px 2px;
+         border-bottom: 1px solid var(--moxi-border); }
+  .gk { padding: 7px 8px 0 0; font-size: 14px; line-height: 20px; color: var(--moxi-text-dim); text-wrap: balance; }
   .gk small { display: block; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
   .gl { min-width: 0; }
   .lim { display: grid; grid-template-columns: 96px 112px 84px 1fr; align-items: baseline; padding: 7px 0;
@@ -499,7 +509,7 @@ const STYLES = css`
            border-top: 1px solid var(--moxi-border); font-size: var(--moxi-font-size-sm); line-height: 18px; }
   .sfoot .act { color: var(--moxi-text-dim); }
   .sagent { margin-top: 14px; }
-  .cmp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 300px; gap: 28px; align-items: start; }
+  .cmp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) ${SCALE_PX}px; gap: 28px; align-items: start; }
   .cmp h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
   .cmp h2 button { padding: 0; border: 0; background: none; font: inherit; color: var(--moxi-text); text-align: left;
                    cursor: pointer; overflow-wrap: anywhere; }
@@ -511,7 +521,7 @@ const STYLES = css`
                        text-align: right; vertical-align: top; }
   .cmpt th:first-child, .cmpt td:first-child { padding-left: 0; text-align: left; }
   .cmpt thead th { border-top: 0; font-weight: 600; overflow-wrap: anywhere; }
-  .cmpt tbody th { color: var(--moxi-text-dim); }
+  .cmpt tbody th { color: var(--moxi-text-dim); white-space: nowrap; }
   .cmpt td.more { font-weight: 600; }
   .pick { display: block; padding: 12px 14px; font-size: 14px; line-height: 20px; }
   .pick h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
@@ -557,7 +567,7 @@ const STYLES = css`
 `;
 
 export class UsagePage extends LitElement {
-  static styles = [STYLES, OVERVIEW_STYLES, WINDOWS_STYLES, SESSIONS_TAB_STYLES, PROJECTS_STYLES, PRICES_STYLES];
+  static styles = [STYLES, CALENDAR_STYLES, OVERVIEW_STYLES, WINDOWS_STYLES, SESSIONS_TAB_STYLES, PROJECTS_STYLES, PRICES_STYLES];
 
   static properties = {
     route: { type: String },
@@ -634,11 +644,10 @@ export class UsagePage extends LitElement {
   #events = 0;
   /** What a pass the page asked for came to, when it did not start. */
   #pass: string | null = null;
-  /** The reads under the filter line, opened for the state they were asked with: the
-   * range's days, whose sum says whether the range's total is whole, and the menus' lists. */
-  #chart: Feed<Report<DayRow>> | null = null;
   /** The Windows tab's reads, while it shows. */
   #windowsReads: WindowsReads | null = null;
+  /** The reads under the filter line, opened for the state they were asked with: the
+   * range's figures and the menus' lists. */
   #figures: Feed<Report<DayRow>> | null = null;
   #allTime: Feed<Report<DayRow>> | null = null;
   #places: Feed<Report<ProjectRow>> | null = null;
@@ -1039,12 +1048,12 @@ export class UsagePage extends LitElement {
 
   /** Every read under the filter line that is open, each once. */
   #belowFeeds(): { close(): void; refresh(): Promise<void> }[] {
-    return [this.#chart, this.#figures, this.#allTime, this.#places, this.#models].filter((feed) => feed !== null);
+    return [this.#figures, this.#allTime, this.#places, this.#models].filter((feed) => feed !== null);
   }
 
   #closeBelow(): void {
     for (const feed of this.#belowFeeds()) feed.close();
-    this.#chart = this.#figures = this.#allTime = this.#places = this.#models = null;
+    this.#figures = this.#allTime = this.#places = this.#models = null;
     this.#closeBoard();
     this.#closePart();
     this.#asked = this.#askedFilters = this.#askedAllTime = null;
@@ -1129,7 +1138,7 @@ export class UsagePage extends LitElement {
     const update = () => this.requestUpdate();
     const state = heldState();
     const today = this.#today();
-    const paths = { chart: chartPath(state, today), figures: figuresPath(state, today),
+    const paths = { figures: figuresPath(state, today),
                     places: placesPath(state, today, this.#folders()), models: modelsPath(state, today) };
     const asked = JSON.stringify(paths);
     if (asked !== this.#asked) {
@@ -1146,10 +1155,8 @@ export class UsagePage extends LitElement {
       const heldPlaces = sameFilters || placesSectionPath(state, today, this.#folders()) === paths.places
         ? last(this.#places) : null;
       const heldModels = sameFilters || modelsSectionPath(state, today) === paths.models ? last(this.#models) : null;
-      const heldChart = last(this.#chart);
       const allTime = this.#allTime;
       for (const feed of this.#belowFeeds()) if (feed !== allTime) feed.close();
-      this.#chart = new Feed<Report<DayRow>>(() => api("usage", paths.chart), parseReport, update).hold(heldChart);
       const figures = paths.figures;
       this.#figures = figures === null ? null : new Feed<Report<DayRow>>(() => api("usage", figures), parseReport, update);
       this.#places = new Feed<Report<ProjectRow>>(() => api("usage", paths.places), parseReport, update)
@@ -1652,16 +1659,10 @@ export class UsagePage extends LitElement {
     if (limits === null || status === null || daily === null) return nothing;
     const state = heldState();
     const today = this.#today();
-    const chart = this.#chart;
-    const report = chart?.value ?? null;
-    // The range's total, for the line that says it is not whole.
-    const range: Sum | null = report === null || report.rows.length === 0 ? null
-      : sumRows([{ ...report.total, unpriced_models: report.unpriced_models }]);
     const others: OtherRead[] = [];
     const other = (what: string, read: OtherRead["read"] | null): void => {
       if (read !== null) others.push({ what, read, report: true });
     };
-    other("The chart", chart);
     other("The range's figures", this.#figures);
     other(this.#folders() ? "The folders" : "The projects", this.#places);
     other("The models", this.#models);
@@ -1700,7 +1701,8 @@ export class UsagePage extends LitElement {
     const tab = tabOf(at);
     this.#nameTabs(today);
     const frame = frameModel({
-      limits, status, daily, event: this.#event, pass: this.#pass, most: this.#most(today), range, others,
+      limits, status, daily, event: this.#event, pass: this.#pass, most: this.#most(today),
+      listed: tab === "sessions" ? this.#tab.listed() : null, others,
       unknownAddress: at.piece === "unknown", now: limits.now(), tab, folders: this.#folders(),
       unpriced: unpricedOf(this.#unpriced?.value ?? null), recentMinutes: this.#readings?.value?.recent_minutes ?? null,
       sessionTabs: [...(comparePair === null ? [] : [compareTab([this.#tabLabel(comparePair.a).label,
@@ -2005,9 +2007,10 @@ export class UsagePage extends LitElement {
    * Table or Chart, or the sentence that nothing was used. */
   #chartGroup(group: ChartGroup,
               extra: { top?: unknown; marks?: (draw: ChartDraw) => unknown; key?: string | null } = {}) {
-    // The group's label column is beside the chart only on a wide page.
+    // The group's label column is beside the chart only on a wide page, and the group
+    // keeps to the column.
     const wide = !window.matchMedia("(max-width: 720px)").matches;
-    const width = Math.max(120, this.width - (wide ? 100 : 0));
+    const width = Math.max(120, Math.min(this.width, COLUMN_PX) - (wide ? LABEL_PX + 4 : 0));
     // Beside the label column the first day's name may reach left of the chart.
     const hang = wide ? 24 : 0;
     return html`<section class="grp" data-group="chart">
@@ -2163,7 +2166,7 @@ export class UsagePage extends LitElement {
   #tabWidths(): { chart: number; map: number; side: number } {
     const wide = this.width > 960;
     return { chart: Math.max(240, wide ? this.width - 380 - 32 : this.width), map: wide ? 380 : Math.max(200, this.width),
-             side: Math.max(240, wide ? Math.floor((this.width - 300 - 56) / 2) : this.width) };
+             side: Math.max(240, wide ? Math.floor((this.width - SCALE_PX - 56) / 2) : this.width) };
   }
 
   /** A session's own tab: its head with its acts, cache's word on it, the request bars

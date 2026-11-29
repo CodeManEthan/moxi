@@ -20,12 +20,11 @@ import type { Clock } from "./days.ts";
 import type { AgentRow, Report, SessionRow, Window } from "./feed.ts";
 import { START, stateKeys, tilde } from "./filter-model.ts";
 import type { Menu, PageState } from "./filter-model.ts";
-import { windowWord } from "./frame-model.ts";
+import { FIND_MIN, windowWord } from "./frame-model.ts";
 import type { Launch, Launched } from "./launched-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
 import { placedRow } from "./opened-session.ts";
 import { lastSegment, rowKey, sessionName } from "./sessions-model.ts";
-import { CODEX_BADGE } from "./sessions-section.ts";
 import { cacheState, cacheWords, resumeCell, resumeOf } from "./cache-model.ts";
 import type { Clocks, ResumeCell } from "./cache-model.ts";
 import { fmtSpan, fmtTokens } from "./views.ts";
@@ -214,8 +213,7 @@ export function checkWords(count: number): string {
 
 // --- the reads ------------------------------------------------------------------------------
 
-/** The fewest and most characters `q` takes. */
-export const FIND_MIN = 2;
+/** The most characters `q` takes; the fewest is `FIND_MIN`, which `+ Open…` shares. */
 export const FIND_MAX = 200;
 
 /** The text a find sends: trimmed, and only from 2 to 200 characters; else none. */
@@ -328,6 +326,9 @@ export interface TabColumn {
   aria: "ascending" | "descending" | "none" | null;
   arrow: string | null;
 }
+
+/** The badge after a Codex session's name, and its hover. */
+export const CODEX_BADGE = { text: "codex", title: "A Codex session, priced at OpenAI list rates" };
 
 export interface TabRow {
   key: string;

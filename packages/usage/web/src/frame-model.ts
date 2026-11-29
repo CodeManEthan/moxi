@@ -46,8 +46,9 @@ export interface FrameFacts {
   pass: string | null;
   /** Today's dearest sessions, already worded (`most to planner $4.21`), or null. */
   most: string | null;
-  /** The sum of the range in force under its filters; null while no range is read. */
-  range: Sum | null;
+  /** The whole sum of the sessions the Sessions tab lists; null on another tab, while
+   * it lists the running sessions, and until its list is read. */
+  listed: Sum | null;
   others: OtherRead[];
   /** The address names nothing the page has. */
   unknownAddress: boolean;
@@ -147,6 +148,8 @@ export const INDEX_COMMAND = "moxi usage index";
 export const COPY = "Copy";
 export const COPIED = "Copied";
 export const NO_SUCH_VIEW = "There is no such view here.";
+/** The foot line's start on Sessions when the sessions it lists have a total not whole. */
+export const LISTED_NOT_WHOLE = "These sessions' total is not whole";
 /** The reason a window carries when turns is not installed: said nowhere on the page. */
 export const NO_TURNS = "turns is not installed";
 /** How old the last pass may be when the page opens before the page asks for one, in s. */
@@ -589,9 +592,9 @@ export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
           act: facts.tab === "overview" ? null : SEE_PACE };
 
   const lines: FootLine[] = troubles.slice(1);
-  if (up && facts.range !== null) {
-    const why = whyNotWhole(facts.range);
-    if (why !== null) lines.push({ key: "range", text: `This range's total is not whole: ${why}` });
+  if (up && facts.tab === "sessions" && facts.listed !== null) {
+    const why = whyNotWhole(facts.listed);
+    if (why !== null) lines.push({ key: "listed", text: `${LISTED_NOT_WHOLE}: ${why}` });
   }
   (limits.value?.notes ?? []).forEach((note, i) => lines.push({ key: `note:${i}`, text: note }));
   lines.push(...windowLines(limits.value, state));

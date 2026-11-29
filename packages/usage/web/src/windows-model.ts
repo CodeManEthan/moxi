@@ -1,37 +1,20 @@
 // The Windows tab, with no DOM: the weekly window whose periods it shows, the reads it
-// makes, the bars a period each, the 13-window calendar, and the inspector of the picked
-// period. A day belongs to the period that holds its local noon, so a day cut by a reset
-// late in the evening falls wholly in one period. The clock is passed in, so the Node tests
-// read the same words in any zone.
+// makes, the bars a period each, and the inspector of the picked period. The calendar is
+// calendar-model.ts's, which Overview draws too. A day belongs to the period that holds
+// its local noon (`periodDays`), so a day cut by a reset late in the evening falls wholly
+// in one period. The clock is passed in, so the Node tests read the same words in any zone.
 
+import { LOCAL_DAYS, PERIODS_SHOWN, periodDays, periodSpan } from "./calendar-model.ts";
+import type { DayClock } from "./calendar-model.ts";
 import type { Table } from "./chart-model.ts";
 import { niceTop } from "./chart-model.ts";
-import { costWords, countWords, sumRows } from "./cost-model.ts";
-import { addDays, dateWord, daysOf, LOCAL, seconds, whenWord } from "./days.ts";
-import type { Clock } from "./days.ts";
-import type { DayRow, ModelRow, OpenedWindow, Period, Periods, PeriodSums, Report, SessionRef, SessionRow, Window }
+import { costWords, countWords } from "./cost-model.ts";
+import { dateWord, seconds, whenWord } from "./days.ts";
+import type { ModelRow, OpenedWindow, Period, Periods, PeriodSums, Report, SessionRef, SessionRow, Window }
   from "./feed.ts";
 import { leading, WEEK } from "./frame-model.ts";
-import { heatStep, heatThresholds } from "./heat-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
-
-/** A clock that also says when a day's local noon falls, epoch seconds. */
-export interface DayClock extends Clock {
-  noon(day: string): number;
-}
-
-/** This browser's zone. */
-export const LOCAL_DAYS: DayClock = {
-  ...LOCAL,
-  noon: (day) => {
-    const [year, month, date] = day.split("-").map(Number);
-    return new Date(year, month - 1, date, 12).getTime() / 1000;
-  },
-};
-
-/** How many periods the tab reads and shows. */
-export const PERIODS_SHOWN = 13;
 
 export type WindowsMeasure = "cost" | "output";
 
@@ -39,7 +22,6 @@ export const MEASURES: { key: WindowsMeasure; label: string }[] = [
   { key: "cost", label: "Cost" }, { key: "output", label: "Output tokens" },
 ];
 
-export const CALENDAR_LABEL = "13 windows";
 export const MAP_SENTENCE_END = "Click a day to open its sessions.";
 
 // --- which window, and its reads ------------------------------------------------------------
@@ -69,12 +51,12 @@ export function periodModelsPath(period: Pick<Period, "opened" | "resets_at">): 
 }
 
 /** How many dearest sessions the inspector lists. */
-export const DEAREST = 10;
+export const INSPECTOR_DEAREST = 10;
 
 /** `/api/sessions` over one closed period, the window's harness alone, the dearest first. */
 export function periodSessionsPath(period: Pick<Period, "opened" | "resets_at">, harness: string): string {
   const query = new URLSearchParams([["since", period.opened], ["until", period.resets_at], ["harness", harness],
-                                     ["top", String(DEAREST)]]);
+                                     ["top", String(INSPECTOR_DEAREST)]]);
   return `api/sessions?${query.toString()}`;
 }
 
@@ -86,20 +68,6 @@ export function pickedPeriod(periods: Periods | null, picked: string | null): Pe
 }
 
 // --- days -----------------------------------------------------------------------------------
-
-/** The days of a period: each day whose local noon falls in it, in order. */
-export function periodDays(period: Pick<Period, "opened" | "resets_at">, clock: DayClock = LOCAL_DAYS): string[] {
-  const opened = seconds(period.opened);
-  const resets = seconds(period.resets_at);
-  if (opened === null || resets === null) return [];
-  const first = addDays(clock.day(opened), -1);
-  const last = addDays(clock.day(resets), 1);
-  if (first === null || last === null) return [];
-  return daysOf(first, last).filter((day) => {
-    const noon = clock.noon(day);
-    return noon >= opened && noon < resets;
-  });
-}
 
 const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -116,13 +84,6 @@ export function windowsHeading(periods: Periods | null, clock: DayClock = LOCAL_
   if (days.length === 0 || opened === null) return "Weekly windows";
   return `Weekly windows, ${weekdayName(days[0])} to ${weekdayName(days[days.length - 1])}, `
     + `cut at the ${clock.time(opened)} reset`;
-}
-
-/** A period's span in words: `Nov 14 to Nov 20`. */
-export function periodSpan(period: Pick<Period, "opened" | "resets_at">, clock: DayClock = LOCAL_DAYS): string {
-  const days = periodDays(period, clock);
-  if (days.length === 0) return period.opened;
-  return `${dateWord(days[0])} to ${dateWord(days[days.length - 1])}`;
 }
 
 /** A bar's two labels under it: its first day, and `now` for the open period, else where
@@ -306,66 +267,6 @@ export function barsDraw(model: WindowBars): BarsDraw {
     usual: model.usual === null ? null : { y: size.base - scale(model.usual.value), label: model.usual.label },
     base: size.base,
   };
-}
-
-// --- the 13-window calendar ---------------------------------------------------------------
-
-export interface CalendarCell {
-  day: string;
-  step: number;
-  aria: string;
-}
-
-export interface CalendarColumn {
-  opened: string;
-  picked: boolean;
-  label: string;
-  /** A cell a row; null past today. */
-  cells: (CalendarCell | null)[];
-}
-
-export interface Calendar {
-  /** Each row's weekday, the open period's. */
-  rows: string[];
-  /** Oldest left. */
-  columns: CalendarColumn[];
-  table: Table;
-}
-
-/** The calendar: a column a period, a row a day, each day shaded by its cost among the
- * calendar's days, from the daily report. Days after `today` are left empty. */
-export function calendarModel(periods: Periods, report: Report<DayRow>, today: string, picked: string | null,
-                              clock: DayClock = LOCAL_DAYS): Calendar {
-  const chosen = pickedPeriod(periods, picked);
-  const byDay = new Map<string, DayRow[]>();
-  for (const row of report.rows) if (row.period !== null) byDay.set(row.period, [...(byDay.get(row.period) ?? []), row]);
-  const ordered = [...periods.periods].reverse();
-  const daysEach = ordered.map((one) => periodDays(one, clock));
-  const sumOf = (day: string) => sumRows(byDay.get(day) ?? []);
-  const thresholds = heatThresholds(daysEach.flat().filter((day) => day <= today).map((day) => sumOf(day).cost ?? 0));
-  const open = daysEach[daysEach.length - 1] ?? [];
-  const longest = Math.max(0, ...daysEach.map((days) => days.length));
-  const rows = Array.from({ length: longest }, (_, i) => {
-    const day = open[i] ?? daysEach.find((days) => days[i] !== undefined)?.[i];
-    return day === undefined ? "" : weekdayName(day).slice(0, 3);
-  });
-  const columns = ordered.map((one, k): CalendarColumn => ({
-    opened: one.opened, picked: one === chosen, label: periodLabels(one, clock)[0],
-    cells: Array.from({ length: longest }, (_, i) => {
-      const day = daysEach[k][i];
-      if (day === undefined || day > today) return null;
-      const sum = sumOf(day);
-      return { day, step: heatStep(sum.cost ?? 0, thresholds), aria: `${day}: ${costWords(sum.rows ? sum : { cost: 0, complete: true })}` };
-    }),
-  }));
-  const table: Table = {
-    columns: [{ label: "Day", num: false }, { label: "Window", num: false }, { label: "Est. cost", num: true }],
-    rows: ordered.flatMap((one, k) => daysEach[k].filter((day) => day <= today).map((day) => {
-      const sum = sumOf(day);
-      return { key: day, cells: [day, periodSpan(one, clock), costWords(sum.rows ? sum : { cost: 0, complete: true })] };
-    })),
-  };
-  return { rows, columns, table };
 }
 
 // --- the inspector --------------------------------------------------------------------------

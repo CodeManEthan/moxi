@@ -41,7 +41,7 @@ const window = (extra = {}) => ({ harness: "codex", limit_id: "codex", window_mi
 const limits = (rows = [window()], notes = []) => ({ today: TODAY, rows, pull: null, notes });
 
 const facts = (extra = {}) => ({ limits: read(limits()), status: read(status()), daily: read(daily()),
-  event: null, pass: null, most: null, range: null, others: [], unknownAddress: false, now: NOW, tab: "overview",
+  event: null, pass: null, most: null, listed: null, others: [], unknownAddress: false, now: NOW, tab: "overview",
   folders: false, unpriced: null, recentMinutes: null, sessionTabs: [], ...extra });
 const frame = (extra = {}) => frameModel(facts(extra), UTC);
 /** The index's troubles and the dim lines, in order: the first trouble rises into the
@@ -210,12 +210,21 @@ test("held files are counted with why", () => {
   assert.deepEqual(held([lane("claude", 5)], { held: 2 }), ["2 files held back"]);
 });
 
-test("the range's total that is not whole says why, and a whole one says nothing", () => {
-  const sum = { rows: 2, requests: 8, tokens: 100, cost: 19.54, complete: false, unknown_rows: 0,
+test("on Sessions a listed total that is not whole says why, and a whole one says nothing", () => {
+  const sum = { rows: 1, requests: 8, tokens: 100, cost: 19.54, complete: false, unknown_rows: 0,
                 unpriced_tokens: 12300, unpriced_models: ["mystery-9"], harness_cost: null };
-  assert.deepEqual(texts(frame({ range: sum })),
-                   ["This range's total is not whole: 12.3k tokens have no price (mystery-9)"]);
-  assert.deepEqual(texts(frame({ range: { ...sum, complete: true, unpriced_tokens: 0, unpriced_models: [] } })), []);
+  assert.deepEqual(texts(frame({ tab: "sessions", listed: sum })),
+                   ["These sessions' total is not whole: 12.3k tokens have no price (mystery-9)"]);
+  assert.deepEqual(texts(frame({ tab: "sessions",
+                                 listed: { ...sum, complete: true, unpriced_tokens: 0, unpriced_models: [] } })), []);
+});
+
+test("the line on a total not whole is drawn on Sessions alone", () => {
+  const sum = { rows: 1, requests: 8, tokens: 100, cost: null, complete: false, unknown_rows: 0,
+                unpriced_tokens: 0, unpriced_models: [], harness_cost: null };
+  for (const tab of ["overview", "windows", "projects", "prices", "session", "compare"]) {
+    assert.deepEqual(texts(frame({ tab, listed: sum })), [], tab);
+  }
 });
 
 test("the limits answer's notes are kept as they came", () => {
@@ -270,18 +279,18 @@ test("a pass that ended with a note, a refused pass and an unknown address each 
   assert.equal(passLine({ outcome: "running" }), null);
 });
 
-test("the lines come in one order: the pass, lanes, held files, the range, notes, windows, reads, the address", () => {
+test("the lines come in one order: the pass, lanes, held files, the listed total, notes, windows, reads, the address", () => {
   const found = frame({
     status: read(status({ lanes: [lane("claude", 72), lane("codex", 8, { state: "offline", reason: "gone" })] }, { held: 1 })),
     limits: read(limits([window({ state: "unavailable", reason: "no reading" })], ["a note"]),
                  { failure: { why: "no answer from the shell" } }),
-    range: { rows: 1, requests: 1, tokens: 1, cost: null, complete: false, unknown_rows: 0, unpriced_tokens: 5,
-             unpriced_models: [], harness_cost: null },
-    pass: "refused", unknownAddress: true,
+    listed: { rows: 1, requests: 1, tokens: 1, cost: null, complete: false, unknown_rows: 0, unpriced_tokens: 5,
+              unpriced_models: [], harness_cost: null },
+    tab: "sessions", pass: "refused", unknownAddress: true,
   });
   assert.equal(found.band.key, "pass");
   assert.deepEqual(found.lines.map((line) => line.key),
-                   ["lane:codex", "held", "range", "note:0", "window:0", "read:0", "address"]);
+                   ["lane:codex", "held", "listed", "note:0", "window:0", "read:0", "address"]);
   assert.equal(new Set(found.lines.map((line) => line.key)).size, found.lines.length);
 });
 
