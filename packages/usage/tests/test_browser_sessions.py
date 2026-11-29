@@ -243,8 +243,18 @@ def test_two_checked_rows_open_compare(page):
     expect(view_of(panel).locator("[data-part=compare]")).to_be_visible()
 
 
-def test_the_line_on_a_range_not_whole_is_on_sessions(page):
+def test_the_line_on_sessions_not_whole_follows_the_sessions_listed(page):
     panel, tab = sessions(page)
-    chip(tab, "Last 30 days").click()
-    expect(panel.locator("[data-part=lines]")).to_contain_text(
-        re.compile(r"This range's total is not whole: [\d.]+k tokens have no price \(acme-large-1\)"))
+    lines = panel.locator("[data-part=lines]")
+    # This window lists the session on the model with no price.
+    expect(lines).to_contain_text(re.compile(r"These sessions' total is not whole: .*acme-large-1"))
+    # proj-a's sessions are all priced: the line goes, and comes back with every project.
+    tab.locator("select[data-filter=place]").select_option(label="proj-a")
+    expect(tab.locator("[data-part=sentence]")).to_contain_text(", in proj-a,")
+    expect(panel.locator("[data-part=lines]")).not_to_contain_text("not whole")
+    tab.locator("select[data-filter=place]").select_option(label="Every project")
+    expect(lines).to_contain_text("These sessions' total is not whole")
+    # The line is Sessions' alone.
+    panel.get_by_role("tab", name="Projects").click()
+    expect(view_of(panel)).to_have_attribute("data-tab", "projects")
+    expect(panel.locator("[data-part=lines]")).not_to_contain_text("not whole")

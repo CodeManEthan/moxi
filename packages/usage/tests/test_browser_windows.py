@@ -140,13 +140,15 @@ def test_a_calendar_day_picks_its_window(page):
     group = view.locator("[data-part=calendar-group]")
     expect(group.locator(".chartn")).to_have_text(re.compile(r"^13 windows"))
     day = local_day(page, LAST_WEEKS)
-    cell = group.get_by_role("button", name=re.compile(rf"^{day}: "))
+    cell = group.locator(f'rect[data-day="{day}"]')
+    expect(cell).to_have_attribute("role", "button")
     cell.click()
     expect(bars_of(view).nth(11)).to_have_attribute("aria-pressed", "true")
     expect(view.locator("[data-part=inspector] [data-part=sessions] li")).to_have_count(1)
     group.get_by_role("button", name="Table").click()
-    rows = group.locator("table tbody tr")
-    expect(rows.filter(has_text=day)).to_have_count(1)
+    table = group.locator("table[data-part=calendar-table]")
+    expect(table.locator("thead th")).to_have_text(["Day", "Window", "Est. cost"])
+    expect(table.locator(f'tbody tr[data-row="{day}"]')).to_have_count(1)
 
 
 def test_the_53_week_map_opens_sessions_over_the_day_picked(page):

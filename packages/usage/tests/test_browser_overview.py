@@ -236,20 +236,24 @@ def test_the_dearest_session_over_the_chart_opens_its_tab(page):
     expect(panel.get_by_role("tab", name="fix the tests")).to_have_attribute("aria-selected", "true")
 
 
-def test_the_calendar_has_a_column_a_window_and_its_table_lists_the_days_used(page):
+def test_the_calendar_has_a_column_a_window_and_its_table_a_row_a_day(page):
     panel = overview(page)
     calendar = view_of(panel).locator("[data-group=calendar]")
-    expect(calendar.locator(".gk")).to_have_text(re.compile(r"^13 windows"))
-    columns = calendar.locator("svg rect[data-day]").evaluate_all(
-        "nodes => new Set(nodes.map((node) => node.getAttribute('x'))).size")
+    expect(calendar.locator(".gk")).to_have_text("13 windows, a column each")
+    cells = calendar.locator("svg rect[data-day]")
+    expect(cells.first).to_be_visible()
+    columns = cells.evaluate_all("nodes => new Set(nodes.map((node) => node.getAttribute('x'))).size")
     assert columns == 13
+    days = cells.evaluate_all("nodes => nodes.map((node) => node.dataset.day)")
+    today = days[-1]
     calendar.get_by_role("button", name="Table").click()
-    rows = calendar.locator("table tbody tr")
-    # Five days of the last 13 windows had a session (the 45-day-old one included).
-    expect(rows).to_have_count(5)
-    expect(rows.first).to_contain_text("this window")
+    table = calendar.locator("table[data-part=calendar-table]")
+    expect(table.locator("thead th")).to_have_text(["Day", "Window", "Est. cost"])
+    # A row a day up to today, as the chart has a cell a day.
+    expect(table.locator("tbody tr")).to_have_count(len(days))
+    expect(table.locator(f'tbody tr[data-row="{today}"] td').nth(2)).to_have_text(re.compile(MONEY))
     calendar.get_by_role("button", name="Chart").click()
-    expect(calendar.locator("svg rect[data-day]").first).to_be_visible()
+    expect(cells.first).to_be_visible()
 
 
 def test_the_calendar_puts_each_day_in_the_same_window_as_the_windows_tab(page):
@@ -269,6 +273,15 @@ def test_the_calendar_puts_each_day_in_the_same_window_as_the_windows_tab(page):
     expect(on_windows.locator("rect[data-day]").first).to_be_visible()
     second = columns_of(view_of(panel).locator("[data-part=calendar-group]"))
     assert first == second
+    # `now` sits under the open window's column, the last, on both tabs.
+    for calendar in (on_windows, on_overview):
+        if calendar is on_overview:
+            panel.get_by_role("tab", name="Overview").click()
+        now = calendar.locator("text.now")
+        expect(now).to_have_text("now")
+        last = calendar.locator("rect[data-day]").evaluate_all(
+            "nodes => Math.max(...nodes.map((node) => Number(node.getAttribute('x'))))")
+        assert float(now.get_attribute("x")) == last
 
 
 def test_the_windows_dearest_sessions_each_open_their_tab_and_all_sessions_opens_sessions(page):
@@ -289,9 +302,9 @@ def test_the_windows_dearest_sessions_each_open_their_tab_and_all_sessions_opens
     expect(view_of(panel)).to_have_attribute("data-tab", "sessions")
 
 
-def test_the_range_line_is_not_on_overview(page):
-    """The line that says the range's total is not whole belongs to Sessions, whose
-    filters set that range."""
+def test_the_line_on_a_total_not_whole_is_not_on_overview(page):
+    """The line that says a total is not whole belongs to Sessions, whose filters set what
+    it lists; Overview's own figures mark themselves."""
     panel = overview(page)
     expect(view_of(panel).locator("[data-group=dearest]")).to_be_visible()
-    expect(panel.locator("[data-part=lines]")).not_to_contain_text("This range's total is not whole")
+    expect(panel.locator("[data-part=lines]")).not_to_contain_text("total is not whole")
