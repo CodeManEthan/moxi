@@ -14,8 +14,8 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 
 import type { Cell, Column, Line, Round } from "./feed.ts";
 import {
-  ageWord, foldKey, foldsOf, lineBreak, linesShown, markAttributes, markKey, moreLabel, phraseParts, stageOf,
-  stateWords,
+  ageWord, foldKey, foldsOf, lineBreak, linesShown, markAttributes, markKey, moreLabel, partCode, phraseParts,
+  stageOf, stateWords,
 } from "./model.ts";
 import type { PhrasePart } from "./feed.ts";
 
@@ -76,10 +76,11 @@ export function broken(text: string): TemplateResult | string {
   return lines.length === 1 ? text : html`<span class="two">${lines.map((one) => html`<span>${one}</span>`)}</span>`;
 }
 
-/** A phrase's parts, every one, each in its weight. */
+/** A phrase's parts, every one: each its code, space apart, in its weight, with its
+ * words as its hover title and its accessible name. */
 export function phraseView(phrase: readonly PhrasePart[], { roundLine = true } = {}): TemplateResult {
-  return html`${phraseParts(phrase, { roundLine }).map((part, i) => html`${i ? ", " : ""}<span
-    class="w-${part.weight}">${part.text}</span>`)}`;
+  return html`${phraseParts(phrase, { roundLine }).map((part, i) => html`${i ? " " : ""}<span
+    class="code w-${part.weight}" role="img" title=${part.text} aria-label=${part.text}>${partCode(part)}</span>`)}`;
 }
 
 /** A line's stage cell, beside its rail and never on it: the stage's id and branch, and

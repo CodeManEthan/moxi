@@ -8,7 +8,8 @@ the tip; a build's verdict; a strip card and its stage's tabs, and the card stay
 open with its build when the strip moves; the folds of a many-stage round; a stage's
 name beside its line's rail, never on it; a long name and branch whole on two lines,
 with no ellipsis on the board, strip or phone; a current step's ▼ clear of the line
-above; a round's card and the key; an address that opens its popover; a ruling of a round with no
+above; a round's card and the key; where-it-is codes with their words, and the key's
+list of them; an address that opens its popover; a ruling of a round with no
 docket, under its line; a sent correction whose replacing ruling was read back already,
 recorded with who recorded it; a project's read-back showing a closed round's found ruling;
 a new question without a reload; the strip's way back to a line
@@ -414,6 +415,29 @@ def test_a_rounds_card_and_the_key_open(shell, ui_page):
     expect(pop.locator(".title")).to_have_text("Key")
     expect(pop).to_contain_text("Built in a round of its own.")
     expect(pop.locator("moxi-ui-mark")).to_have_count(8)
+
+
+def test_where_it_is_shows_codes_with_their_words_and_the_key_lists_them(shell, ui_page):
+    panel = open_panel(ui_page)
+    line = panel.locator(".line").filter(
+        has=ui_page.locator(f'moxi-ui-rail[data-round="{BUSY}"][data-line="0"]'))
+    phrase = line.locator(".phrase")
+    questions = phrase.get_by_role("img", name="2 questions", exact=True)
+    expect(questions).to_have_text("2Q")
+    expect(questions).to_have_attribute("title", "2 questions")
+    back = phrase.get_by_role("img", name="B1 sent back", exact=True)
+    expect(back).to_have_text("B1 back")
+    expect(back).to_have_attribute("title", "B1 sent back")
+    # The words are each code's title and name, never its text.
+    expect(phrase).not_to_contain_text("questions")
+    expect(phrase).not_to_contain_text(",")
+    panel.get_by_role("button", name="Key").click()
+    pop = popover(panel)
+    codes = pop.locator(".key-code")
+    expect(codes).to_have_count(16)
+    expect(codes.filter(has_text="21Q")).to_contain_text("21 questions wait on you.")
+    expect(codes.filter(has_text="B7 start L")).to_contain_text("ready to start, by the lead")
+    expect(pop).to_contain_text("Roles: L the lead, B the builder, C the checker")
 
 
 def test_an_address_opens_its_popover_and_one_gone_says_so(shell, ui_page):

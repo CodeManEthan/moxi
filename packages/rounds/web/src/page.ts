@@ -49,7 +49,8 @@ import type { Board, Cell, Line, Recent, RecordRead, RecordValue, Round } from "
 import {
   addressRoute, ageWord, ALL_PROJECTS, arrange, AT_DESK, CANT_READ, cardView, cellAt, chips, CLOSED_FOLD,
   closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdOf, isManyProjects, isOpenNow,
-  isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_COLUMNS, KEY_HERE, KEY_STATES, KEY_TITLE,
+  isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_CODES, KEY_CODES_FOOT, KEY_CODES_HEAD, KEY_COLUMNS,
+  KEY_HERE, KEY_STATES, KEY_TITLE,
   LOCAL, markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
   parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
@@ -212,6 +213,8 @@ export class RoundsPage extends LitElement {
                padding: 0 6px; }
     .key-row { display: flex; gap: 10px; align-items: center; }
     .key-row moxi-ui-rail { --moxi-rail-cell: 32px; }
+    .key-code { display: grid; grid-template-columns: 120px 1fr; gap: 10px; margin: 2px 0; }
+    .key-code .code { font-weight: 600; white-space: nowrap; }
 
     .phone .round { display: block; width: 100%; text-align: left; background: none; border: 0;
                     border-bottom: 1px solid var(--moxi-border); padding: 10px 2px; cursor: pointer; }
@@ -890,7 +893,10 @@ export class RoundsPage extends LitElement {
       head = { title: KEY_TITLE, sub: "", cell: null };
       body = html`${KEY_STATES.map((one) => html`<div class="key-row"><moxi-ui-rail><moxi-ui-mark
         ${attributes({ state: one.state, quiet: "", label: stateWords({ ...DONE, state: one.state }) })}></moxi-ui-mark></moxi-ui-rail>
-        <span>${one.words}</span></div>`)}<p>${KEY_HERE}</p><p class="dim">${KEY_COLUMNS}</p>`;
+        <span>${one.words}</span></div>`)}<p>${KEY_HERE}</p><p class="dim">${KEY_COLUMNS}</p>
+        <div class="sec keycodes"><h3>${KEY_CODES_HEAD}</h3>${KEY_CODES.map((one) => html`<div class="key-code">
+          <span class="code">${one.code}</span><span>${one.words}</span></div>`)}
+          <p class="dim">${KEY_CODES_FOOT}</p></div>`;
     } else if (read?.kind === "record" && (address.kind === "step")) {
       const cell = this.#cellFor(address, value);
       const top = stepHead(read.record, cell);

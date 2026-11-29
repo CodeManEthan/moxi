@@ -163,8 +163,13 @@ export function cellAt(line: Line | Recent, columns: readonly Column[], column: 
 /** A phrase's parts as the board shows them: every part. A round's own line with none
  * reads `nothing owed`; a stage's line with none reads nothing, its markers say it. */
 export function phraseParts(phrase: readonly PhrasePart[], { roundLine = true } = {}): PhrasePart[] {
-  if (phrase.length === 0) return roundLine ? [{ text: "nothing owed", weight: "quiet" }] : [];
+  if (phrase.length === 0) return roundLine ? [{ text: "nothing owed", code: "-", weight: "quiet" }] : [];
   return [...phrase];
+}
+
+/** What a part shows: its code, or its words where it has none. */
+export function partCode(part: PhrasePart): string {
+  return part.code || part.text;
 }
 
 /** How many characters a name or a branch keeps on one line. */
@@ -1130,6 +1135,30 @@ export const KEY_HERE = "▼ marks where a line is: on a build's line, its stage
 export const KEY_COLUMNS = "Columns: the round's own steps, each stage's steps, then ratify, retro and the close. "
   + "One line per build in flight; landed and unstarted stages are folded.";
 export const KEY_TITLE = "Key";
+
+/** The where-it-is codes and their words, as the key lists them. A code's own words are
+ * its hover title on the board. */
+export const KEY_CODES_HEAD = "Where it is";
+export const KEY_CODES: readonly { code: string; words: string }[] = [
+  { code: "21Q", words: "21 questions wait on you." },
+  { code: "8R", words: "8 rulings for you to read back." },
+  { code: "2D", words: "2 decisions for you to accept or reject." },
+  { code: "9J", words: "9 jobs for you." },
+  { code: "design back", words: "The design was sent back." },
+  { code: "design changed", words: "The design changed since the version its builds were cut from." },
+  { code: "B2 CI red", words: "CI is red on B2." },
+  { code: "B2 back", words: "B2's build was sent back." },
+  { code: "B2 check failed", words: "B2's check failed; any other step that failed reads the same way." },
+  { code: "B2 waits", words: "B2's finish waits on something; hover for what." },
+  { code: "B7 start L", words: "B7 is ready to start, by the lead." },
+  { code: "3 start L", words: "3 stages are ready to start, by the lead." },
+  { code: "check B", words: "A check is owed, by the builder." },
+  { code: "B3 verify C", words: "B3's verify is owed, by the checker." },
+  { code: "3 check", words: "3 checks are owed." },
+  { code: "-", words: "Nothing is owed." },
+];
+export const KEY_CODES_FOOT = "Roles: L the lead, B the builder, C the checker; any other role in full. "
+  + "On a stage's own line, its codes leave out its stage id.";
 
 // --- the strip -----------------------------------------------------------------------------
 

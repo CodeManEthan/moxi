@@ -29,7 +29,10 @@ export interface Column {
 
 /** A part of a "where it is" phrase. */
 export interface PhrasePart {
+  /** Its words. */
   text: string;
+  /** Its short code, such as `21Q` or `B2 check failed`, which the board shows. */
+  code: string;
   /** `yours`, `bad`, `waits`, `moves` or `quiet`. */
   weight: string;
 }

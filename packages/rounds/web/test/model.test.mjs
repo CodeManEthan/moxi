@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressRoute, ageWord, arrange, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
+  addressRoute, ageWord, arrange, KEY_CODES, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
   recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
@@ -96,8 +96,21 @@ test("a phrase shows every part, and nothing owed when it has none", () => {
   const phrase = ["15 questions", "1 to read back", "CI linux red on B13", "check owed (builder)"]
     .map((text) => ({ text, weight: "moves" }));
   assert.deepEqual(phraseParts(phrase), phrase);
-  assert.deepEqual(phraseParts([]), [{ text: "nothing owed", weight: "quiet" }]);
+  assert.deepEqual(phraseParts([]), [{ text: "nothing owed", code: "-", weight: "quiet" }]);
   assert.deepEqual(phraseParts([], { roundLine: false }), []);
+});
+
+test("a part shows its code, and its words only where it has no code", () => {
+  assert.equal(partCode({ text: "21 questions", code: "21Q", weight: "yours" }), "21Q");
+  assert.equal(partCode({ text: "check owed (builder)", code: "", weight: "moves" }), "check owed (builder)");
+});
+
+test("the key lists every code with its words", () => {
+  assert.deepEqual(KEY_CODES.map((one) => one.code), [
+    "21Q", "8R", "2D", "9J", "design back", "design changed", "B2 CI red", "B2 back", "B2 check failed", "B2 waits",
+    "B7 start L", "3 start L", "check B", "B3 verify C", "3 check", "-",
+  ]);
+  assert.ok(KEY_CODES.every((one) => one.words.length > 0));
 });
 
 test("a name over forty characters breaks once, after the hyphen nearest its middle", () => {
