@@ -869,6 +869,16 @@ def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(c
     assert "--brief" in lines["brief"]
 
 
+def test_catalog_ends_each_reason_before_the_description(capsys):
+    assert cli.main(["catalog", "grok"]) == codes.OK
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
+             if line.startswith("  ")}
+    assert "Claude and Codex sessions only. The comms name" in lines["identity"]
+    assert "director is not taken by grok launches. " in lines["director"]
+    assert "retired." in lines["limit_at"]
+    assert "needs None" not in lines["limit_at"]
+
+
 @pytest.mark.parametrize("harness", ["claude", "codex"])
 def test_catalog_for_claude_or_codex_lists_the_launcher_rows_as_before(harness, capsys):
     assert cli.main(["catalog", "--json"]) == codes.OK

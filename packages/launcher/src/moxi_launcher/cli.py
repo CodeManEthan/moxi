@@ -696,7 +696,10 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
             elif row["name"] == catalog.EXTRA:
                 where = "the words after --"
             elif not row["offered"]:
-                where = row["unoffered"] or f"needs {row['requires']}"
+                needs = row["requires"]
+                if isinstance(needs, list):
+                    needs = " and ".join(needs)
+                where = (row["unoffered"] or (f"needs {needs}" if needs else "retired")) + "."
             else:
                 where = row["option"] or ""
             modes = f" [{', '.join(row['modes'])}]" if row["modes"] else ""
