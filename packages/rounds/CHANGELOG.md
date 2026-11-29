@@ -80,6 +80,21 @@
   gives them as the build's `kept`. A round's card on the page counts them. Show's
   history and the page's events give a kept folder as the place it names on this
   machine, as the build's lines do; the record and the round's note keep it from `~`.
+- `GET /api/name?name=&since=&until=`: the rounds one agent's name leads or builds in,
+  with the step each is at, their events in the span and the operator's open questions
+  asked in it that are the name's (those it asked, and those of the rounds it leads). The
+  name is matched exactly, in comms' qualified form.
+- The `round` block: one round as the page draws it, its lines, its open questions and
+  the step opened with `Next` folded, placed by `round` and `stage`, live on the topic
+  `rounds`, one vertical rail at 720 px and under. The page draws its own round lines with
+  the same code.
+- The `answers` block: the operator's open questions of one agent's name in a span
+  (`name`, `since`, `until`, read as `/api/name` reads them: ISO 8601, UTC when no zone
+  is named), or one `question`, each with its options, the recommended one marked, and own
+  words. Picks and typing go into the page's tray as they are made; a
+  document's blocks and the page share one tray, so a change shows in each at once.
+  `Send N answers` posts only the block's own drafts, to the name, and shows each
+  receipt. Desk only. The page draws its tray's rows with the same code.
 
 ## 0.1.5 (unreleased)
 
