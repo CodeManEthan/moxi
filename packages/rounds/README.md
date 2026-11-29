@@ -1442,6 +1442,9 @@ the job of the target's full run its failures are compared with
 (`stands_for = { scoped = "linux" }`; a job it leaves out is compared with the job of
 its own name). A build's check and the target's full run are read by the
 workflows not so marked, and at least one must not be. `local` is required: the command, or `"none"` written out where CI does all of it.
+Its words take the build placeholders above. When the lander runs `ci.local`, it also
+fills `{base}` with the candidate's base, or with the new head for a carried candidate.
+A build's own `ci.local` run leaves `{base}` as written.
 `reach`, left out by default, is the command that names the packages a change reaches,
 so a green batch can land on a target that moved without a new CI run (see The merge
 queue). It is `{ command, timeout_s }`, shaped as `local` is: `command` is one string,
