@@ -3,8 +3,9 @@ pause and its reason, a wait on something outside the queue, each running batch 
 CI reading (two or more while a red batch is split) or the CI run it waits on to end,
 each member still in the queue in the order it is taken, the target's last full run
 (and, where a batch was read by it, the candidate's ref), the newest landing and its
-candidate's run, a full run still running at the newest head read, and the messages the
-lander could not send.
+candidate's run (a carried landing names the head it was carried onto), a running
+batch that has been carried and not yet landed (`carrying onto` that head), a full
+run still running at the newest head read, and the messages the lander could not send.
 
 Everything said is read from the queue file (`queue_file.read`); nothing is written.
 """
@@ -33,15 +34,19 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     if queue.waiting_on is not None:
         said.append(f"waiting: {queue.waiting_on.get('reason')}")
     for running in queue.running_batches():
-        run = running.run or {}
-        reading = run.get("reading") or "not read yet"
-        url = f"   {run['url']}" if run.get("url") else ""
         read = next((one for one in reversed(running.runs) if one.get("kind") == "read"),
                     None)
-        if read is not None and read.get("running"):
-            reading = f"still running: {_running(read)}"
+        run = read or {}
+        reading = run.get("reading") or "not read yet"
+        url = f"   {run['url']}" if run.get("url") else ""
+        if run.get("running"):
+            reading = f"still running: {_running(run)}"
+        carry = next((one for one in reversed(running.runs)
+                      if one.get("kind") == "carry" and one.get("carried")), None)
+        carrying = (f", carrying onto {str(carry.get('onto') or '')[:12]}"
+                    if carry is not None else "")
         said.append(f"batch {running.id} on {running.main[:12]}: {len(running.members)} "
-                    f"member(s), CI {reading}{url}")
+                    f"member(s), CI {reading}{carrying}{url}")
     members = queue.queued()
     if not members:
         said.append("members: none waiting")
@@ -114,8 +119,11 @@ def landing_line(queue: queue_file.Queue) -> str | None:
                        for job, stood in (one.get("stands_for") or {}).items())
     named = "; ".join(part for part in (paths, stands) if part)
     runs = ", ".join(map(str, read.get("runs") or [])) or "unknown"
+    carried = landed.get("carried") or {}
+    onto = (f", carried onto {str(carried.get('onto') or '')[:12]}"
+            if carried.get("onto") else "")
     return (f"last landing: {landed.get('round')} {landed.get('stage')} at "
-            f"{str(landed.get('landing') or '')[:12]}, on its candidate's run {runs}"
+            f"{str(landed.get('landing') or '')[:12]}{onto}, on its candidate's run {runs}"
             + (f" ({named})" if named else ""))
 
 
