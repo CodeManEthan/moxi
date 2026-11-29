@@ -1862,10 +1862,15 @@ def _set_keys(table, held, value) -> None:
         body = table.value.body
         at = max((i + 1 for i, (key, item) in enumerate(body)
                   if key is not None and not isinstance(item, (Table, AoT))), default=0)
+        new = _item(v, inline=True)
         if at < len(body):
-            table.value._insert_at(at, k, _item(v, inline=True))
+            table.value._insert_at(at, k, new)
         else:
-            table.append(k, _item(v, inline=True))
+            table.append(k, new)
+        # The new line takes the indent of the key above it. tomlkit's append would give
+        # it the first spaces in the header's own indent, which holds the comment lines
+        # above the header, so a row with a comment above it would gain a stray indent.
+        new.trivia.indent = body[at - 1][1].trivia.indent.rsplit("\n", 1)[-1] if at else ""
 
 
 def _put_after(node, aot, items) -> None:

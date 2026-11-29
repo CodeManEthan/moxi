@@ -328,6 +328,14 @@ def test_a_changed_row_gains_and_loses_keys_in_place(demo):
     assert read("model") == [a2, b2]
 
 
+def test_a_key_added_to_a_row_with_comments_above_it_takes_no_indent(demo):
+    made(demo)
+    b2 = {"id": "b", "price": 2, "n": 1}
+    config.set_many("demo", [("model", [A, b2, C])], by="cli")
+    assert demo.read_text() == ROWS.replace("price = 2\n", "price = 2\nn = 1\n")
+    assert read("model") == [A, b2, C]
+
+
 @pytest.mark.parametrize("value", [[A, {"id": "b", "price": 20}, {"id": "c", "price": 30}],
                                    [A, {"id": "b", "price": 20}, D, C]])
 def test_a_row_not_alone_in_its_place_is_written_anew(demo, value):
