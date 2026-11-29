@@ -138,17 +138,6 @@ is a picture for a card, and a vertical one stacks the steps for a phone.
 [docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/rail.md)
 has every attribute, the line's rule, the event, widths and looks.
 
-## The kind colours
-
-A page that tells up to five kinds of item apart in one list, such as mail, hooks and
-background work in one feed, colours each kind's mark or label with one of the theme's five
-kind colours, `--moxi-kind-1` to `--moxi-kind-5`. They are muted colours in every colour
-set, light and dark, `plain` included, told apart from each other, from the state colours
-(`--moxi-state-*`) and from the text and accent colours, and each holds 4.5:1 on every
-background of the theme, so a kind's label can be written in its colour. Give each kind its
-own shape or word as well, so the list still reads for someone who can't tell the colours
-apart. The page chooses which kind takes which colour.
-
 ## The strip of tabs
 
 `<moxi-ui-tabs>` is a strip of tabs: fixed ones, closable ones after them, an action after
@@ -268,6 +257,17 @@ The switch is one tab stop, the chosen segment, else the first. The arrow keys s
 choice, wrapping at the ends, and Home and End go to the first and the last; each moves
 the focus and sends `moxi-switch-change`, as a radio group's keys do. A setting with a few
 choices (a `choices` control on the Settings page) is drawn as one.
+
+## The kind colours
+
+A page that tells up to five kinds of item apart in one list, such as mail, hooks and
+background work in one feed, colours each kind's mark or label with one of the theme's five
+kind colours, `--moxi-kind-1` to `--moxi-kind-5`. They are muted colours in every colour
+set, light and dark, `plain` included, told apart from each other, from the state colours
+(`--moxi-state-*`) and from the text and accent colours, and each holds 4.5:1 on every
+background of the theme, so a kind's label can be written in its colour. Give each kind its
+own shape or word as well, so the list still reads for someone who can't tell the colours
+apart. The page chooses which kind takes which colour.
 
 ## Confirmed acts in a page
 

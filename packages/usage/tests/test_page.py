@@ -363,15 +363,19 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_5_and_no_other():
+def test_usage_offers_interfaces_1_to_6_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5}
-    for interface in (1, 2, 3, 4, 5):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6}
+    for interface in (1, 2, 3, 4, 5, 6):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=6).ok
+    assert not modules.load("usage", interface=7).ok
+    # what interface 6 adds is there to call: the room answer
+    assert callable(api.room) and callable(api.rule) and callable(api.check_rule)
+    assert api.windows("claude") == ("5h", "7d")
+    assert api.windows("grok") == ()
     # what interface 5 adds is there to call: the page's reads of a window and a session
     assert callable(api.readings) and callable(api.per_percent) and callable(api.periods)
     assert callable(api.session_resume) and "dollars" in api.Resume.__dataclass_fields__
@@ -1452,11 +1456,29 @@ def test_the_summary_takes_the_fresh_main_windows_of_the_harness_read_last():
     assert set(body) == {"now", "limits", "cost"} and body["cost"] is None
     assert body["limits"] == {
         "harness": "claude", "observed_at": limits.iso(now - MINUTE),
+        "seen_at": limits.iso(now - MINUTE),
         "windows": [
             {"window": "5h", "used_percent": 49.0, "resets_at": limits.iso(now + 3600),
              "full_at": None},
             {"window": "7d", "used_percent": 12.0, "resets_at": limits.iso(now + 4 * 86400),
              "full_at": None}]}
+
+
+def test_the_summary_counts_from_the_last_report_of_the_figures():
+    now = time.time()
+    reset = now + 3600
+    result = [{"kind": "five_hour", "percentUsed": 49, "resetsAt": reset}]
+    readings.add_claude(result, observed_at=now - 10 * MINUTE, session_id="s", now=now)
+    readings.add_claude(result, observed_at=now - MINUTE, session_id="s", now=now)
+    put_readings(window_reading("codex", 7.0, ago=5 * MINUTE, now=now))
+    found = get("/api/summary")["limits"]
+    assert found["harness"] == "claude"
+    assert found["observed_at"] == limits.iso(now - 10 * MINUTE)
+    assert found["seen_at"] == limits.iso(now - MINUTE)
+    five = [row for row in get("/api/limits")["rows"]
+            if row["harness"] == "claude" and row["label"] == "5h"][0]
+    assert five["observed_at"] == limits.iso(now - 10 * MINUTE)
+    assert five["seen_at"] == limits.iso(now - MINUTE)
 
 
 def test_a_newer_codex_reading_wins_over_an_older_claude_one():
