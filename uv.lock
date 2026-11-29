@@ -1374,6 +1374,9 @@ comms = [
 notes = [
     { name = "moxi-notes" },
 ]
+repo = [
+    { name = "moxi-repo" },
+]
 turns = [
     { name = "moxi-turns" },
 ]
@@ -1395,11 +1398,12 @@ requires-dist = [
     { name = "moxi-comms", marker = "extra == 'comms'", editable = "packages/comms" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", editable = "packages/projects" },
+    { name = "moxi-repo", marker = "extra == 'repo'", editable = "packages/repo" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
     { name = "psutil", specifier = ">=5.9" },
 ]
-provides-extras = ["notes", "turns", "comms", "ui"]
+provides-extras = ["notes", "turns", "comms", "ui", "repo"]
 
 [package.metadata.requires-dev]
 dev = [
