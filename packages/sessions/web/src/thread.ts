@@ -15,6 +15,8 @@
 // - `Session`: the harness and model (sessions' row), the effort a running launch runs at
 //   (launcher), when it started (sessions), and its cost and context so far (usage).
 // - `Cache`: a running launch's cache fact (launcher), else cache's clock for the session.
+// - beside `Resume`, while that fact says the cache is cold: what resuming costs, usage's
+//   own figure (`context.resume`), never worked out here.
 // - where it runs: a running launch's where (launcher), else the folder's last segment.
 // - `Now`: turns' words for the session's turn, then its open questions (rounds), which
 //   never block it; the foot's `<name> is working…` while a turn is open (turns).
@@ -27,7 +29,7 @@
 import type { SessionAnswer } from "./list-feed.ts";
 import { dayWords, lastSegment, LOCAL } from "./list.ts";
 import type { Zone } from "./list.ts";
-import { clockLine, launchedLine } from "./clocks.ts";
+import { clockLine, isCold, launchedLine, timed } from "./clocks.ts";
 import type { CacheLine, ClockRow } from "./clocks.ts";
 import { runningRead, whereText } from "./running.ts";
 import type { RunningEntry } from "./running.ts";
@@ -91,12 +93,23 @@ export function launchOf(entries: readonly Launch[] | null, harness: string, ses
   return entries?.find((entry) => entry.session_id === session && entry.harness === harness) ?? null;
 }
 
+/** What usage says a cold resume of a session would pay to write its context to the
+ * cache again (`context.resume`): `dollars`, null where usage could not price it; `write`,
+ * the cache-write price it used (`1h` or `5m`); `model`, the model priced. */
+export interface ResumeCost {
+  dollars: number | null;
+  write: string | null;
+  model: string | null;
+}
+
 /** What usage says of one session: its cost so far in dollars (null where nothing in it
- * could be priced) and its context, the tokens in it now and the model's window. */
+ * could be priced), its context, the tokens in it now and the model's window, and what a
+ * cold resume of it would cost (null where usage sends none). */
 export interface UsageFacts {
   cost: number | null;
   tokens: number | null;
   window: number | null;
+  resume: ResumeCost | null;
 }
 
 /** usage's read of one session, relative to usage's page. */
@@ -109,10 +122,16 @@ export function parseUsage(data: unknown): UsageFacts | null {
   if (!isRow(data) || !isRow(data.total)) return null;
   const cost = finite(data.total.cost) ? data.total.cost : null;
   const context = isRow(data.context) ? data.context : null;
+  const resume = context !== null && isRow(context.resume) ? context.resume : null;
   return {
     cost,
     tokens: context !== null && finite(context.tokens) ? context.tokens : null,
     window: context !== null && finite(context.window) ? context.window : null,
+    resume: resume === null ? null : {
+      dollars: finite(resume.dollars) ? resume.dollars : null,
+      write: typeof resume.write === "string" && resume.write !== "" ? resume.write : null,
+      model: typeof resume.model === "string" && resume.model !== "" ? resume.model : null,
+    },
   };
 }
 
@@ -132,6 +151,40 @@ export function usageWords(usage: UsageFacts | null): string | null {
       : `context ${fmtCount(usage.tokens)} tokens`);
   }
   return parts.length ? parts.join(" · ") : null;
+}
+
+/** Whether the session's cache is cold, by the same fact the `Cache` line words: a running
+ * launch's cache (launcher), else cache's clock for the session on cache's clock `now`;
+ * null where neither says. */
+export function coldOf(launch: RunningEntry | null, clock: ClockRow | null, now: number): boolean | null {
+  if (launch !== null && launch.cache !== null) return launch.cache.state !== "warm";
+  return clock !== null && timed(clock) ? isCold(clock, now) : null;
+}
+
+/** The words of a cache-write price usage names, for the cold cost's hover. */
+const WRITE_WORDS: Record<string, string> = { "1h": "1-hour", "5m": "5-minute" };
+
+/** The cold cost beside `Resume`: its words and its hover. */
+export interface ColdCost {
+  /** `cold, about $3.25 to resume`. */
+  text: string;
+  /** `The context written again at the 1-hour cache-write price of claude-opus-5`, as
+   * usage's page words it; null where usage names no price. */
+  title: string | null;
+}
+
+/** What resuming the session costs while its cache is cold: usage's own figure, never
+ * worked out here. Null while the cache is warm or nothing says it is cold, and where
+ * usage sends no figure or could not price it. */
+export function coldCost(cold: boolean | null, usage: UsageFacts | null): ColdCost | null {
+  const resume = usage?.resume ?? null;
+  if (cold !== true || resume === null || resume.dollars === null) return null;
+  const write = resume.write !== null ? WRITE_WORDS[resume.write] : undefined;
+  return {
+    text: `cold, about ${dollars(resume.dollars)} to resume`,
+    title: write === undefined ? null
+      : `The context written again at the ${write} cache-write price${resume.model !== null ? ` of ${resume.model}` : ""}`,
+  };
 }
 
 // -- the head ------------------------------------------------------------------------------

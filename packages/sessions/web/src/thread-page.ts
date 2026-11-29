@@ -10,10 +10,10 @@
 // is on while the session holds it; `Cache`; and `Mail from`, who mailed the name in the
 // newest span, each pressable to its latest message, what it sent and the mail held for
 // it. Then `Details`, which shows and hides the header's other facts, `Copy id`, and, for
-// a session no launch runs now, its `Resume` command with `Copy`. Then the Activity line:
-// a chip per kind with its count and level, `Levels` and `Just the chat`; the `Levels` row
-// under it sets each kind's level with the kit's switch, or shows or hides one kind
-// alone. What each says, and which module it comes from, is `thread.ts`'s and
+// a session no launch runs now, its `Resume` command with `Copy`, and while its cache is
+// cold, what resuming costs (usage's figure). Then the Activity line: a chip per kind with
+// its count and level, `Levels` and `Just the chat`; the `Levels` row under it sets each
+// kind's level with the kit's switch, or shows or hides one kind alone. What each says, and which module it comes from, is `thread.ts`'s and
 // `activity.ts`'s. A module not installed is not read and its fact is left out with no
 // gap; a read that fails drops only its own fact.
 //
@@ -72,7 +72,7 @@ import { BASE, VIEW } from "./styles.ts";
 import { LIVE_PATH, LIVE_TOPIC, parseLive } from "./live.ts";
 import type { Live, LiveSession } from "./live.ts";
 import {
-  busyOf, cacheOf, headOf, heldWords, launchesOf, launchOf, liveOf, nameOfPath, nowWords, parseSenders, parseSpans,
+  busyOf, cacheOf, coldCost, coldOf, headOf, heldWords, launchesOf, launchOf, liveOf, nameOfPath, nowWords, parseSenders, parseSpans,
   parseUsage, risen, ROSTER_PATH, ROSTER_TOPIC, rosteredOf, sendersPath, turnMark, usagePath, workingWords,
 } from "./thread.ts";
 import type { Launch, Sender, Senders, Span, UsageFacts } from "./thread.ts";
@@ -1213,8 +1213,10 @@ export class SessionThread extends SessionView {
       name = head.name;
       where = head.where;
       const clocks = this.#clocks;
-      const cache = cacheOf(launch, clocks !== null ? clockOf(clocks, target) : null,
-                            clocks !== null ? serverNow(clocks, Date.now() / 1000) : Date.now() / 1000, when);
+      const clock = clocks !== null ? clockOf(clocks, target) : null;
+      const clockNow = clocks !== null ? serverNow(clocks, Date.now() / 1000) : Date.now() / 1000;
+      const cache = cacheOf(launch, clock, clockNow, when);
+      const cold = coldCost(coldOf(launch, clock, clockNow), this.#usage);
       const spans = this.#spans;
       const newest = spans?.[0] ?? null;
       const open = newest !== null && newest.until === null;
@@ -1242,7 +1244,8 @@ export class SessionThread extends SessionView {
         ${copy("id", target.session, COPY_ID)}
         ${resume !== null ? html`<span class="resume" data-line="resume"><span>${RESUME}</span><code>${resume.command}</code>${
           resume.folder !== null ? html`<span class="d" data-line="resume-where">run it in ${folderWords(resume.folder, sessionAnswer.home)}</span>`
-          : nothing}${copy("resume", resume.command, COPY)}</span>` : nothing}
+          : nothing}${copy("resume", resume.command, COPY)}${cold !== null
+          ? html`<span class="d" data-line="resume-cost" title=${cold.title ?? nothing}>${cold.text}</span>` : nothing}</span>` : nothing}
       </div>`;
     }
     this.#threading = sessionAnswer !== null && target.agent === null;

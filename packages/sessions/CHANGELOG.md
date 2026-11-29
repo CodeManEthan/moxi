@@ -15,6 +15,9 @@
   desk a dock holds rounds' answers, the busy agents and comms' message box while the
   session holds its name. Each module's pieces are read and drawn only where it is
   installed.
+- On a session's page, `Resume` says what resuming costs while the session's cache is
+  cold: usage's figure for writing the context to the cache again, with the cache-write
+  price it used as its hover. Without usage or cache it is not shown.
 - The Activity line's chips open a `Levels` row: a `Hidden` / `Minimal` / `Shown` switch
   per kind, `Show only` and `Hide only`. It starts open at a desk's width and closed on a
   narrow screen.

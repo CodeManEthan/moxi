@@ -651,7 +651,12 @@ installed and its read worked:
 Then `Details`, which shows and hides the rest of the header (the harness's name, the
 session's id, its title, directory, last activity, version, parent session, entrypoint and
 the file it was read from), `Copy id`, and, for a session no launch runs now, `Resume`
-with the harness's command, the folder to run it in and `Copy`.
+with the harness's command, the folder to run it in and `Copy`. While the `Cache` line's
+fact says the session is cold, `Resume` ends in what resuming it costs (`cold, about $3.25
+to resume`), usage's own figure for writing its context to the cache again
+(`context.resume` on usage's `/api/session`), with the cache-write price it used as its
+hover. It is left out while the cache is warm, where nothing says it is cold, where usage
+sends no figure or could not price it, and without usage or cache.
 
 The Activity line follows: a chip for each kind the page reads (`Agent mail` and `For you`
 with comms, `Rounds` with rounds, and always `Hooks` and `Background`), each with its mark,

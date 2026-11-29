@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  busyOf, cacheOf, dollars, headOf, heldWords, launchesOf, launchOf, liveOf, nameOf, nameOfPath, nowWords, parseSenders,
+  busyOf, cacheOf, coldCost, coldOf, dollars, headOf, heldWords, launchesOf, launchOf, liveOf, nameOf, nameOfPath, nowWords, parseSenders,
   parseSpans, parseUsage, questionsWords, risen, rosteredOf, sendersPath, turnMark, usagePath, usageWords, workingWords,
 } from "../src/thread.ts";
 
@@ -87,8 +87,14 @@ test("usage's words leave out what usage does not say", () => {
   assert.equal(usageWords({ cost: null, tokens: null, window: null }), null);
   assert.equal(dollars(0), "$0.00");
   assert.equal(usagePath("claude", "x"), "api/session?session=x&harness=claude");
-  assert.deepEqual(parseUsage({ total: { cost: 1.5 }, context: { tokens: 5, window: 10 } }), { cost: 1.5, tokens: 5, window: 10 });
-  assert.deepEqual(parseUsage({ total: { cost: null }, context: null }), { cost: null, tokens: null, window: null });
+  assert.deepEqual(parseUsage({ total: { cost: 1.5 }, context: { tokens: 5, window: 10 } }),
+                   { cost: 1.5, tokens: 5, window: 10, resume: null });
+  assert.deepEqual(parseUsage({ total: { cost: null }, context: null }), { cost: null, tokens: null, window: null, resume: null });
+  assert.deepEqual(parseUsage({ total: { cost: 1 }, context: { tokens: 5, window: 10, resume: {
+    dollars: 3.25, write: "1h", model: "model-2", reason: null } } }).resume, { dollars: 3.25, write: "1h", model: "model-2" });
+  assert.deepEqual(parseUsage({ total: { cost: 1 }, context: { tokens: 5, window: 10, resume: {
+    dollars: null, write: "5m", model: null, reason: "the model table does not know x" } } }).resume,
+                   { dollars: null, write: "5m", model: null });
   assert.equal(parseUsage({ rows: [] }), null);
 });
 
@@ -119,6 +125,38 @@ test("the cache line is launcher's fact, else cache's clock", () => {
   assert.equal(cacheOf(null, clock, at("2026-11-08 08:01"), when).value, "warm until 08:05");
   assert.equal(cacheOf(launch(), clock, at("2026-11-08 08:06"), when).value, "cold since 08:05");
   assert.equal(cacheOf(null, null, 0, when), null);
+});
+
+test("the cold cost is usage's figure, only while launcher's fact or cache's clock says cold", () => {
+  const clock = { harness: "claude", session: ID, kind: "warm", last_request: at("2026-11-08 08:00"), ttl: 300,
+                  warn_before: 60, seen_at: at("2026-11-08 08:00"), stale_after: 3600, code: null };
+  assert.equal(coldOf(null, clock, at("2026-11-08 08:04")), false);
+  assert.equal(coldOf(null, clock, at("2026-11-08 08:05")), true);
+  assert.equal(coldOf(null, { ...clock, kind: "unknown" }, at("2026-11-08 09:00")), null);
+  assert.equal(coldOf(null, null, 0), null);
+  // Launcher's fact wins over cache's clock, as on the Cache line.
+  const cold = launch({ cache: { state: "cold", until: "2026-11-08T08:05:00Z", estimated: false } });
+  const warm = launch({ cache: { state: "warm", until: "2026-11-08T09:00:00Z", estimated: false } });
+  assert.equal(coldOf(cold, clock, at("2026-11-08 08:01")), true);
+  assert.equal(coldOf(warm, clock, at("2026-11-08 08:06")), false);
+  assert.equal(coldOf(launch(), clock, at("2026-11-08 08:06")), true);
+
+  const usage = (resume) => ({ cost: 1, tokens: 400000, window: 1000000, resume });
+  assert.deepEqual(coldCost(true, usage({ dollars: 3.254, write: "1h", model: "model-2" })), {
+    text: "cold, about $3.25 to resume",
+    title: "The context written again at the 1-hour cache-write price of model-2",
+  });
+  assert.deepEqual(coldCost(true, usage({ dollars: 0.001, write: "5m", model: null })), {
+    text: "cold, about <$0.01 to resume", title: "The context written again at the 5-minute cache-write price",
+  });
+  assert.equal(coldCost(true, usage({ dollars: 2, write: null, model: "model-2" })).title, null);
+  // Warm, or nothing saying cold: no cost.
+  assert.equal(coldCost(false, usage({ dollars: 3, write: "1h", model: null })), null);
+  assert.equal(coldCost(null, usage({ dollars: 3, write: "1h", model: null })), null);
+  // usage sent no figure, could not price it, or was not read: left out.
+  assert.equal(coldCost(true, usage(null)), null);
+  assert.equal(coldCost(true, usage({ dollars: null, write: "1h", model: "x" })), null);
+  assert.equal(coldCost(true, null), null);
 });
 
 const live = (over = {}, facts = {}) => ({

@@ -199,5 +199,6 @@ def test_a_small_install_reads_no_other_module_and_draws_none_of_their_facts(sma
     expect(top.locator('[data-line="cache"]')).to_have_count(0)
     expect(top.locator('[data-part="state"] > *')).to_have_count(0)
     expect(top.locator('[data-line="resume"]')).to_be_visible()
+    expect(top.locator('[data-line="resume-cost"]')).to_have_count(0)
     at_phone(page, ui_width_check)
     assert not [url for url in asked if any(f"/m/{name}/api/" in url for name in OTHERS)]
