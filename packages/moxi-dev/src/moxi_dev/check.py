@@ -57,24 +57,26 @@ it there, before any step runs. Then, in order:
    `queue.yml` `moxi-dev` (`READ_BY`); the other workflows (`.github/`), `docs/` and
    `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root `pyproject.toml` touches
    `moxi` and `moxi-dev`, the license, the git files and the static steps' allow files
-   `moxi-dev`, and the lock and `SECURITY.md` nothing (`ROOT_READERS`). Any other root
-   path, the web toolchain's files and a root file added later among them, picks every
-   package. No dependent is added.
+   `moxi-dev`, and the lock and `SECURITY.md` nothing (`ROOT_READERS`). A page's
+   generated `build-stamp.txt` picks nothing. Any other root path, the web toolchain's
+   files and a root file added later among them, picks every package. No dependent is
+   added.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
    `packages/moxi-dev/` picks every package, but its rename table, which the renames
    step above reads whatever the pick, picks only `moxi-dev`; a path under `packages/`
    outside every member, and every root path but those `READ_BY` and `PICKS_NOTHING`
-   name, the lock and the root `pyproject.toml` among them, picks every package. Then
-   every package that depends on a picked one, by its declared dependencies, optional
+   name, the lock and the root `pyproject.toml` among them, picks every package. A page's
+   generated `build-stamp.txt` picks its package. Then every
+   package that depends on a picked one, by its declared dependencies, optional
    dependencies or dependency groups, is picked too, and so on until nothing is added: a
    plain path filter would skip a dependent's tests and its contract check. An edge to
    `moxi-dev` is left out of that, since every package lists it in its dev group.
    `--with-dependents` goes with `--base`, `--finding` and `--pick`; with `--full`,
    `--static` or `--only` it is a usage error. `--full` picks every package.
-4. Check the build stamps of the picked packages that have a web page
-   (`moxi-dev stamp`, on the working tree): built files that lag their sources fail here,
-   with no Node.
+4. Check the build stamps of every package that has a web page (`moxi-dev stamp`, on the
+   working tree), whatever the pick: built files that lag their sources fail here, with
+   no Node. Thus a hand-edited stamp still fails when the touched pick picks no package.
    Then, when `node` and `npm` are on PATH and the root's `node_modules` exists,
    `npm run check` compares the built files byte for byte with what the pinned
    toolchain makes from their sources, so a built file edited by hand fails too; without
@@ -432,6 +434,8 @@ def touch(packages: Sequence[Package], path: str) -> Touch:
     if parts[0] == "packages" and len(parts) >= 2:
         if len(parts) >= 3 and parts[1] in by_dir:
             member = frozenset({parts[1]})
+            if path == stamp.stamp_path(parts[1]):
+                return Touch(frozenset(), member)
             if by_dir[parts[1]].dist == CHECK_DIST and path != CHECK_TABLE:
                 return Touch(member, None)
             return Touch(member, member)
@@ -869,14 +873,19 @@ class _Steps:
         if not ok:
             return False
         ok = self.static()
-        if not chosen:
-            result.stamps = result.web = result.sync = "skipped"
-            return ok
         if not ok and not full:
+            if not chosen:
+                result.stamps = result.web = result.sync = "skipped"
+                return False
             print("moxi-dev check: a static step failed, so the check stops before the "
                   "packages' steps", flush=True)
             return False
-        if not (_stamps(root, chosen, result) and _web(root, env, run, result)):
+        if not _stamps(root, chosen, result):
+            return False
+        if not chosen:
+            result.web = result.sync = "skipped"
+            return ok
+        if not _web(root, env, run, result):
             return False
         venv = root / ENV_DIR
         synced = run(["uv", "sync", "--locked", "--all-packages", "--all-extras",
@@ -1210,7 +1219,7 @@ def _renames_scan(root: Path) -> list[rename.Unsettled]:
 
 def _stamps(root: Path, chosen: Sequence[Package], result: Result) -> bool:
     try:
-        checked, problems = stamp.check_stamps(root, only=[package.dir for package in chosen])
+        checked, problems = stamp.check_stamps(root, only=None)
     except stamp.StampError as exc:
         raise CheckError(f"the build stamps could not be checked ({exc})") from exc
     for problem in problems:
@@ -1248,7 +1257,9 @@ def _parser() -> argparse.ArgumentParser:
                     "the release step, the pronoun step and the machine-text step, "
                     "then the import rules and the tests "
                     "of every package the change touches, in an environment of the "
-                    "check's own. Run it from the repository's root.")
+                    "check's own. In the touched pick, a page's build stamp picks "
+                    "nothing; with --with-dependents, it picks its package. Run it "
+                    "from the repository's root.")
     parser.add_argument("--full", action="store_true",
                         help="check every package, whatever changed, and run every "
                              "test tier but live")

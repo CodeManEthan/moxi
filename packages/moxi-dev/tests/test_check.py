@@ -484,6 +484,7 @@ PICK_TABLE = [
     (["packages/moxi/src/moxi/x.py"], ["moxi"], closure_of(["moxi"])),
     (["packages/moxi-dev/src/moxi_dev/x.py"], ["moxi-dev"], EVERY),
     (["packages/moxi-dev/renames.tsv"], ["moxi-dev"], ["moxi-dev"]),
+    (["packages/ui/src/moxi_ui/web/build-stamp.txt"], [], closure_of(["ui"])),
     (["README.md"], ["memory"], closure_of(["memory"])),
     ([".github/workflows/queue.yml"], ["moxi-dev"], ["moxi-dev"]),
     (["packages/memory/src/moxi_memory/x.py", "packages/launcher/src/moxi_launcher/x.py",
@@ -998,7 +999,7 @@ def test_nothing_picked_checks_the_lock_and_passes(repo):
     assert [cmd for cmd, _, _ in runs.calls] == [["uv", "lock", "--check"]]
     assert ("packages: none | lock pass | tags pass | refs pass | names pass | ruff pass | "
             "renames none | release pass | pronouns pass | machine pass "
-            "| stamps skipped | web skipped | sync skipped | lint not run | no suites run") \
+            "| stamps none | web skipped | sync skipped | lint not run | no suites run") \
         in result.line()
 
 
