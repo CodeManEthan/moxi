@@ -403,6 +403,12 @@ Adding `repo/commit-proof` also adds this support piece and starts the record.
 or unproved. It recognizes preserved changes, clean merges, cherry-picks and reverts, and
 prints amend or interactive-rebase commands for commits that need proof.
 
+A commit accepted by its line or by repo's committer is written to the local record in
+the repo's git folder after git makes it; the commit message does not keep the line. The
+record is local to this clone, so the same commit on another machine reads unproved there.
+If an older registration lacks either support piece, run `moxi repo git-hooks add PATH
+repo/commit-proof` again to add them and start the record.
+
 One config key turns it on more widely: `commit_proof.everywhere` (default false) makes
 `git-hooks add` and `refresh` register the piece in each repo they touch that lacks it,
 as `commit_rules.everywhere` does for the commit-rules piece. To keep it off one of those

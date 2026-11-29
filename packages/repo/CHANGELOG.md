@@ -8,6 +8,8 @@
   the proved change, shared by all linked work trees.
 - New `moxi repo proof RANGE [PATH] [--json]` reports local proof for each commit and
   prints the amend or interactive-rebase steps for an unproved commit.
+- Commits accepted by a matching line or repo's committer are added after commit to the
+  local proof record; a failed pending write refuses before the commit is made.
 
 - A `project-facts` component for the Projects page: `a git hook broke at <time>` on
   the row of a project whose repo has a broken hook, and the opened project's `Git

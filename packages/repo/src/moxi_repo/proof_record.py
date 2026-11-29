@@ -29,6 +29,36 @@ def record_path(top: str | os.PathLike) -> Path:
     return common_dir.resolve() / "moxi-repo" / "commit-proof.jsonl"
 
 
+def pending_path(git_dir: str | os.PathLike) -> Path:
+    """The pending commit-proof pass in one work tree's own git dir."""
+    return Path(git_dir) / "moxi-repo" / "commit-proof-pending.json"
+
+
+def write_pending(git_dir: str | os.PathLike, entry: dict) -> None:
+    """Atomically write one work tree's pending pass."""
+    from moxi.files import atomic_write
+
+    atomic_write(pending_path(git_dir), json.dumps(entry, separators=(",", ":")))
+
+
+def take_pending(git_dir: str | os.PathLike) -> dict | None:
+    """Read and remove one work tree's pending pass; malformed content gives None."""
+    path = pending_path(git_dir)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    try:
+        entry = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
 def append(top: str | os.PathLike, entry: dict) -> None:
     """Append one durable JSON line to ``top``'s proof record under its file lock."""
     from moxi.files import append_record, lock
@@ -69,7 +99,7 @@ def read(top: str | os.PathLike) -> Record:
     proved: dict[str, dict] = {}
     try:
         lines = record_path(top).read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
+    except OSError:
         lines = []
     for line in lines:
         try:
@@ -107,4 +137,5 @@ def start(top: str | os.PathLike) -> dict:
     return entry
 
 
-__all__ = ["Record", "append", "read", "record_path", "start"]
+__all__ = ["Record", "append", "pending_path", "read", "record_path", "start",
+           "take_pending", "write_pending"]

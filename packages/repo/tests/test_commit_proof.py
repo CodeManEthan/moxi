@@ -231,7 +231,8 @@ def test_the_config_key_registers_it_in_each_repo_add_and_refresh_touch(demo, ca
     code, out, _ = run(capsys, "git-hooks", "add", str(outside))
     assert code == 0
     assert [line.split()[1] for line in out.splitlines() if line.startswith("added")] == [
-        "repo/commit-rules", PIECE, "repo/commit-proof-replay"]
+        "repo/commit-rules", PIECE, "repo/commit-proof-replay",
+        "repo/commit-proof-record"]
 
 
 # -- through real commits -----------------------------------------------------------------
@@ -468,6 +469,7 @@ def test_a_rebase_conflict_commit_reads_the_line_for_its_resolved_tree(demo):
     done = commit(repo, message=message(line_for(repo)))
     assert done.returncode == 0, done.stderr
     assert "Commit-Check:" not in message_of(repo)
+    assert api.proof(repo, "HEAD").commits[0].how == "line"
     assert git(repo, "-c", "core.editor=true", "rebase", "--continue").returncode == 0
 
 
@@ -481,6 +483,7 @@ def test_a_cherry_pick_conflict_commit_reads_the_line_for_its_resolved_tree(demo
     done = git(repo, "-c", "core.editor=true", "cherry-pick", "--continue", check=False)
     assert done.returncode == 0, done.stderr
     assert "Commit-Check:" not in message_of(repo)
+    assert api.proof(repo, "HEAD").commits[0].how == "line"
 
 
 def test_a_clean_merge_passes_without_a_line(demo):

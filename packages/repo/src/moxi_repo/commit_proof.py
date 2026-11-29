@@ -282,16 +282,24 @@ def commit_msg(ctx) -> Outcome:
     """The piece: pass the commits that need no line, then refuse a message whose line is
     missing, doubled, malformed or not this tree's. A message it passes loses the lines
     it read, as the module's docstring says."""
+    top = ctx.root or os.getcwd()
     if ctx.committer:
-        return Outcome.ok()
+        tree, why = index_tree(top, hook_env=True)
+        if tree is None:
+            return Outcome.refuse(f"commit proof: in {top}, {why}, so the pending pass "
+                                  "cannot be written")
+        problem = _pending(ctx, tree, "committer")
+        return problem or Outcome.ok()
     comment, _, separators = git_settings(ctx)
     text = _message(ctx)
-    top = ctx.root or os.getcwd()
     if ctx.git_dir and replaying(ctx.git_dir):
         tree, _ = index_tree(top, hook_env=True)
         salt = salt_of(ctx.settings)
         want = proof_value(salt, tree) if salt and tree else ""
-        replay_pass(text, want, comment, separators)
+        if replay_pass(text, want, comment, separators) == "line":
+            problem = _pending(ctx, tree, "line")
+            if problem:
+                return problem
         return _passed(ctx, text, comment, separators)
     tree, why = index_tree(top, hook_env=True)
     if tree is None:
@@ -309,7 +317,24 @@ def commit_msg(ctx) -> Outcome:
                              separators=separators)
     if problems:
         return Outcome.refuse(*problems)
+    problem = _pending(ctx, tree, "line")
+    if problem:
+        return problem
     return _passed(ctx, text, comment, separators)
+
+
+def _pending(ctx, tree: str, how: str) -> Outcome | None:
+    """Write the pending pass for ``tree``, or the refusal that leaves the message."""
+    from moxi_repo.proof_record import _now, write_pending
+
+    head = ctx.git("rev-parse", "-q", "--verify", "HEAD^{commit}")
+    before = head.stdout.strip() if head.returncode == 0 else ""
+    entry = {"tree": tree, "how": how, "head": before, "at": _now()}
+    try:
+        write_pending(ctx.git_dir, entry)
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        return Outcome.refuse(f"commit proof: could not write the pending pass: {exc}")
+    return None
 
 
 def _message(ctx) -> str:

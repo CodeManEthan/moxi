@@ -89,6 +89,40 @@ def post_rewrite(ctx) -> Outcome:
 
 def post_commit(ctx) -> Outcome:
     """Record a pending commit proof after git has made its commit."""
+    from moxi_repo.proof_change import change_of
+    from moxi_repo.proof_record import _now, append, take_pending
+
+    if not ctx.git_dir or not ctx.root:
+        return Outcome.ok()
+    try:
+        pending = take_pending(ctx.git_dir)
+    except OSError:
+        return Outcome.ok()
+    if pending is None:
+        return Outcome.ok()
+    head = ctx.git("rev-list", "--parents", "-n", "1", "HEAD")
+    tree = ctx.git("rev-parse", "HEAD^{tree}")
+    if head.returncode != 0 or tree.returncode != 0 or not head.stdout.strip():
+        return Outcome.ok()
+    fields = head.stdout.split()
+    commit, parents = fields[0], fields[1:]
+    before = pending.get("head")
+    matches_parent = (before == "" and not parents) or bool(parents and parents[0] == before)
+    if not matches_parent and isinstance(before, str) and before:
+        old = ctx.git("rev-list", "--parents", "-n", "1", before)
+        if old.returncode == 0 and old.stdout.strip():
+            old_parents = old.stdout.split()[1:]
+            matches_parent = parents[:1] == old_parents[:1]
+    how = pending.get("how")
+    if (not matches_parent or tree.stdout.strip() != pending.get("tree")
+            or how not in ("line", "committer")):
+        return Outcome.ok()
+    try:
+        change = change_of(ctx.root, commit)
+        append(ctx.root, {"commit": commit, "tree": tree.stdout.strip(), "change": change,
+                          "how": how, "at": _now()})
+    except (OSError, RuntimeError, ValueError) as exc:
+        return Outcome.notice(f"could not append commit proof: {exc}")
     return Outcome.ok()
 
 

@@ -1525,7 +1525,7 @@ def proof(path: str | os.PathLike, range_: str, *, within: str | None = None) ->
     top = gitconf.work_tree(path)
     state = _state(repo)
     present = COMMIT_PROOF in state.pieces
-    needed = [COMMIT_PROOF_REPLAY]
+    needed = [COMMIT_PROOF_REPLAY, COMMIT_PROOF_RECORD]
     missing = [pid for pid in needed if pid not in state.pieces]
     problem = None
     if present and missing:
