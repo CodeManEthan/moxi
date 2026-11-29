@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 4, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 5, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -7,7 +7,10 @@ usage with `interface=2`, so an older usage refuses it and does not answer witho
 Interface 3 is interface 2 plus the stop, marked below: the names of its two stamps,
 `cost_multiple`, and `threshold` at a multiple `<k>x`. A caller that stamps a stop loads
 usage with `interface=3`. Interface 4 is interface 3 plus `session_restart_point` and
-its `SessionPoint`; a caller that reads them loads usage with `interface=4`.
+its `SessionPoint`; a caller that reads them loads usage with `interface=4`. Interface 5
+is interface 4 plus the reads usage's page makes of a window and a session, marked below:
+`readings`, `per_percent`, `periods` and `session_resume`. A caller that reads one loads
+usage with `interface=5`.
 
 Model facts (`moxi_usage.models`):
 
@@ -33,6 +36,38 @@ Limits (`moxi_usage.limits`):
   `limits.codex_pull_after_s` is refreshed through turns when turns is installed. Returns
   `Limits`, whose `pull` says what the pull did. What a reading did not say, and every
   fact of a window with no reading, is `UNKNOWN`; the state's reason says which.
+* Under interface 5, `readings(harness, limit_id, minutes, *, now=None, env=None)`: one
+  window's current period, picked as `limits()` picks its row, from the readings store
+  as it is (nothing is created, pruned or pulled), as `Readings`: the newest reading's
+  percent and time, the period's readings, when the window reached the newest percent,
+  three paces (`Pace`: `recent`, the projection above, run from now; `day` and `window`,
+  the rise over the last day and since the window opened, each run forward from the
+  newest reading, since no reading says where the window stands after it), and the
+  percent an hour that would use what is left by the reset. None when the store holds
+  no reading of the window, for Claude without turns, and when the window's row is not
+  `fresh`. Raises ValueError for a harness with no limits.
+
+Spend against a window (`moxi_usage.spend`):
+
+* Under interface 5, `per_percent(harness, limit_id, minutes, *, now=None, env=None)`:
+  what a point of one window cost on this machine, as `PerPercent`: the window so far
+  over its newest percent (`typical`), the climbs (from a reading to the next at least 3
+  points higher, with what the requests between them spent), the climbs that ran at
+  the lowest and the highest output a point, each with its own cost a point (`low`,
+  `high`, which need two climbs), and what the points left buy at each, in output tokens
+  and dollars. Spend is summed only against the harness's main limit, and with an index
+  to read; elsewhere every figure is None and the reasons say why. The plan's percent
+  counts the whole account and the index this machine alone, and the answer says so.
+  None where `readings` answers None.
+* Under interface 5, `periods(harness, limit_id, minutes, *, count=13, now=None,
+  env=None)`: the last `count` (1 to 53) periods of one window, the current first, cut at
+  its start and stepped back by its duration, as `Periods`: each harness's cost, output
+  and requests in each period, whole and up to the same elapsed point as the current
+  one, so an earlier window compares like with like with this one so far; the last
+  percent the store holds of each; each harness's median over the closed periods
+  (`usual`, which needs three); and `projected`, true when a period ended before the
+  window's oldest stored reading. None where `readings` answers None and when the
+  window's start is unknown; ValueError for a `count` outside 1 to 53.
 
 Context (`moxi_usage.context`):
 
@@ -107,6 +142,15 @@ Reports (`moxi_usage.reports`):
   The last kind, `status`, is the index itself: one row per lane with its state, files,
   excluded, held and duplicate counts, and the last pass and schema version in `total`;
   it takes only `harness`.
+* Under interface 5, `session_resume(session, *, harness=None, env=None)`: what a cold
+  resume of a session would pay to write its context to the cache again, as `Resume`:
+  the context's tokens (the whole prompt of the newest request of the session's main
+  file) at the cache-write price of that request's model, at its time and in its tier.
+  `write` is `1h`, the 1-hour price, when the 1-hour part of the main file's cache
+  writes is more than half of them, else `5m`; `dollars` is None with a `reason` when
+  the model has no such price. It reads the index as it is, with no pass. `harness`
+  None finds the one harness that holds the session. None when the index holds no
+  context for the session.
 
 `UNKNOWN` is sessions' sentinel: a fact the table does not know. It is neither None nor
 0, and refuses to be read as true or false, so an unknown price never turns into $0.
@@ -125,9 +169,12 @@ from typing import Any
 _HOMES: dict[str, str] = {
     **dict.fromkeys(("model_facts", "models", "context_window", "table", "summary",
                      "ModelFacts", "Provenance", "Table", "STEPS"), "models"),
-    **dict.fromkeys(("limits", "Limits", "Row", "Pull"), "limits"),
-    **dict.fromkeys(("report", "Report", "ReportError", "KINDS"), "reports"),
+    **dict.fromkeys(("limits", "Limits", "Row", "Pull", "readings", "Readings", "Pace"),
+                    "limits"),
+    **dict.fromkeys(("report", "Report", "ReportError", "KINDS", "session_resume", "Resume"),
+                    "reports"),
     **dict.fromkeys(("context", "Context"), "context"),
+    **dict.fromkeys(("per_percent", "PerPercent", "periods", "Periods"), "spend"),
     **dict.fromkeys(("restart_point", "RestartPoint", "threshold", "Threshold", "stamp",
                      "MARKS"), "thresholds"),
     **dict.fromkeys(("mark", "MarkState", "PurposeState", "session_restart_point",
