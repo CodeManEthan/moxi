@@ -25,8 +25,12 @@
 // clock of the core's time settings, which the shell writes on its document's root.
 //
 // It also defines `<moxi-ui-form>`, the one form renderer, `<moxi-ui-confirm>`, the
-// confirm sheet, `<moxi-ui-row>`, the two-line row of a list, and `<moxi-ui-rail>` with its
-// `<moxi-ui-mark>` cells, a line of step markers, so every page can use them.
+// confirm sheet, `<moxi-ui-row>`, the two-line row of a list, `<moxi-ui-rail>` with its
+// `<moxi-ui-mark>` cells, a line of step markers, `<moxi-ui-tabs>` with its
+// `<moxi-ui-tab>` children, a strip of tabs, `<moxi-ui-meter>`, a small bar with a tick,
+// `<moxi-ui-spark>`, a sparkline, `<moxi-ui-popover>`, a box that hangs beside a control,
+// and `<moxi-ui-switch>` with its `<moxi-ui-segment>` children, a segmented switch, so
+// every page can use them.
 
 import { defineConfirm } from "./confirm.ts";
 import { isConfirmed, mintKey, outcomeOf, pagePath, SIGNED_OUT } from "./confirm-model.ts";
@@ -40,6 +44,11 @@ import { waitedMs } from "./wait-model.ts";
 import { ReadingCount } from "./reading-model.ts";
 import { defineRow } from "./row.ts";
 import { defineRail } from "./rail.ts";
+import { defineTabs } from "./tabs.ts";
+import { defineMeter } from "./meter.ts";
+import { defineSpark } from "./spark.ts";
+import { definePopover } from "./popover.ts";
+import { defineSwitch } from "./switch.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
 import { duration as durationOf, times as timesOf, timesFor as timesForOf } from "./times.ts";
@@ -330,12 +339,136 @@ export interface RailMark {
   key: string | null;
 }
 
+/**
+ * `<moxi-ui-tabs>`, a strip of tabs, defined by this script. Each `<moxi-ui-tab>` child is
+ * one tab, in order, its own children its label. It draws what its tabs carry and decides
+ * nothing:
+ *
+ * - a tab's `key` is opaque and comes back in the events; `label`, when set, is its
+ *   accessible name in place of its text. Its flags: `selected` (the page's shown tab,
+ *   drawn with the accent's underline) and `closable` (a close button after the label;
+ *   a closable tab shrinks to `--moxi-tab-min` (96px) before the strip scrolls, and is at
+ *   most `--moxi-tab-max` (220px) wide, its label cut with an ellipsis). A gap is drawn
+ *   before the first closable tab that follows one that isn't.
+ * - the strip's `label` is the tab list's accessible name. Its `action` slot sits just
+ *   after the tabs and its `end` slot at the right end; neither scrolls.
+ * - a click on a tab, or Enter or Space on it, sends `moxi-tab-select`; a click on its close
+ *   button, or Delete on a closable tab, sends `moxi-tab-close`. Both bubble and cross
+ *   shadow roots, with `{key}`. The page sets `selected`, and removes a closed tab.
+ * - the strip is one tab stop, the selected tab or else the first. The arrow keys move the
+ *   focus, wrapping at the ends, and Home and End go to the first and the last; moving
+ *   selects nothing. Once a tab closed with the focus in it is gone, the focus goes to the
+ *   tab in its place, else the new last one.
+ * - the tabs scroll sideways when they don't fit, the edge with tabs out of sight fades, a
+ *   wheel over them scrolls them, and the strip scrolls to show the selected tab and the
+ *   tab the focus moves to. It is
+ *   `--moxi-tabs-height` (40px) tall.
+ */
+export interface TabsElement extends HTMLElement {}
+
+/** `<moxi-ui-tab>`, one tab of `<moxi-ui-tabs>`; its attributes are listed there. Its
+ * `focus()` focuses the tab. */
+export interface TabElement extends HTMLElement {}
+
+/** The detail of `moxi-tab-select` and `moxi-tab-close`: the tab's `key`, null when it has none. */
+export interface TabEvent {
+  key: string | null;
+}
+
+/**
+ * `<moxi-ui-meter>`, a small bar with its used part, a tick and a label beside it, defined
+ * by this script. It draws what its attributes carry:
+ *
+ * - `value` of `max` (100 when unset) is the used part, held to the bar; unset, the bar is
+ *   empty. `tick` is a mark across the bar on the same scale, such as how much of a
+ *   window's time has passed, in `--moxi-text` edged in `--moxi-bg`; unset, none is drawn.
+ * - `tone`: `warn`, `error` or `faint` draws the used part in `--moxi-warn`,
+ *   `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`.
+ * - its own children are the label, drawn after the bar, dim and small, cut with an
+ *   ellipsis. The bar is a `meter` to assistive tech, named by `label`, else by that text.
+ * - the bar is `--moxi-meter-width` (72px) by `--moxi-meter-height` (6px).
+ */
+export interface MeterElement extends HTMLElement {}
+
+/**
+ * `<moxi-ui-spark>`, a sparkline, defined by this script: `values`, numbers separated by
+ * commas or spaces, drawn evenly from left to right with a dot on the last. An entry that
+ * is not a number is a gap in the line. `min` and `max` fix the scale, else it is the
+ * values' own; a value past either is held to it. `label` names it as an image; without
+ * one it is hidden from assistive tech. It is `--moxi-spark-width` (70px) by
+ * `--moxi-spark-height` (18px).
+ */
+export interface SparkElement extends HTMLElement {}
+
+/**
+ * `<moxi-ui-popover>`, a box of the page's own content that hangs beside a control, defined
+ * by this script. It shows while it is in the document and decides nothing:
+ *
+ * - its children are its content; `label` names it, a `dialog` to assistive tech.
+ * - `anchor` is the element it hangs from, and `line` the box it must not cover, such as
+ *   the anchor's row (the anchor itself when unset). It goes under the line, else over it,
+ *   else beside the anchor, centred on the anchor and kept inside the window, and goes
+ *   again when its size or the window's changes or anything scrolls. With no anchor it is
+ *   out of sight.
+ * - `reveal()` scrolls the window, when the anchor is near its foot or under its top edge,
+ *   so the popover opens under its line at its height now; a page calls it once its content
+ *   is in.
+ * - Escape, or a press outside it and its anchor, sends `moxi-popover-close` with its
+ *   `reason`, bubbling and crossing shadow roots. The page removes it, or keeps it. It
+ *   moves no focus.
+ * - it is `--moxi-popover-width` (460px) wide, at most the window's width, and at most
+ *   `--moxi-popover-height` (`min(70vh, 640px)`) tall, its content scrolling past that.
+ */
+export interface PopoverElement extends HTMLElement {
+  anchor: Element | null;
+  line: Element | null;
+  /** Places it beside its anchor, as the window is now. */
+  place(): void;
+  reveal(): void;
+}
+
+/** The detail of `moxi-popover-close`: Escape, or a press outside the popover and its anchor. */
+export interface PopoverClose {
+  reason: "escape" | "outside";
+}
+
+/**
+ * `<moxi-ui-switch>`, a segmented switch, one choice of a few, defined by this script. Each
+ * `<moxi-ui-segment>` child is one choice, in order, its `value` what it stands for and its
+ * own children its words. It draws what it carries and decides nothing:
+ *
+ * - the segment whose `value` is the switch's `value` is the chosen one, outlined in
+ *   `--moxi-accent`; the others are dim. `label` names the switch, a `radiogroup` to
+ *   assistive tech whose segments are its radios. `disabled` turns the whole switch off.
+ * - a click on another segment, or Space or Enter on it, sends `moxi-switch-change` with
+ *   its `value`, bubbling and crossing shadow roots. The page sets the switch's `value`.
+ * - the switch is one tab stop, the chosen segment, else the first. The arrow keys step the
+ *   choice, wrapping at the ends, and Home and End go to the first and the last: each moves
+ *   the focus and sends the change, as a radio group's keys do.
+ */
+export interface SwitchElement extends HTMLElement {}
+
+/** `<moxi-ui-segment>`, one choice of `<moxi-ui-switch>`; its `value` is listed there. */
+export interface SegmentElement extends HTMLElement {}
+
+/** The detail of `moxi-switch-change`: the picked segment's `value`. */
+export interface SwitchChange {
+  value: string;
+}
+
 declare global {
   interface HTMLElementTagNameMap {
     "moxi-ui-form": FormElement;
     "moxi-ui-row": RowElement;
     "moxi-ui-rail": RailElement;
     "moxi-ui-mark": MarkElement;
+    "moxi-ui-tabs": TabsElement;
+    "moxi-ui-tab": TabElement;
+    "moxi-ui-meter": MeterElement;
+    "moxi-ui-spark": SparkElement;
+    "moxi-ui-popover": PopoverElement;
+    "moxi-ui-switch": SwitchElement;
+    "moxi-ui-segment": SegmentElement;
   }
 }
 
@@ -843,6 +976,11 @@ defineForm(installed);
 defineConfirm();
 defineRow();
 defineRail();
+defineTabs();
+defineMeter();
+defineSpark();
+definePopover();
+defineSwitch();
 push.start();
 if (here.gateway) registerWorker();
 addEventListener("storage", (event) => {

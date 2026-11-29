@@ -2,6 +2,22 @@
 
 ## 0.1.12 (unreleased)
 
+- Codex's built-in skills folder in the harness table is `$CODEX_HOME/skills`, else
+  `~/.codex/skills`, beside its agents folder; it was `~/.agents/skills`, which other
+  harnesses (Antigravity among them) read too. The next `moxi install` places each
+  module's Codex skills in the new folder and removes its own placements from
+  `~/.agents/skills`; a file there that Moxi didn't place is left alone, and a `codex`
+  row whose `skills` folder you set yourself keeps it.
+  A link the ledger held in place there, made before Moxi placed it (as in a project's
+  `.agents/skills`), is dropped from the ledger but stays on disk: remove it by hand if
+  Antigravity should not read it.
+- The placer takes over a link or junction at a target that no owner's ledger names, that
+  git doesn't track, and that already points at the item's source: `plan` reads it `keep`
+  (or `update` when its form or link text differs from the one resolved now) where it
+  read a refused occupant, and `apply` records it as the owner's. So placements moved by
+  hand from `~/.agents/skills` to Codex's folder are taken over at the next install, and
+  their old ledger entries, gone from the disk, are dropped. A link elsewhere, a file
+  and an unmarked folder are refused as before.
 - A module's announcement may name `QUESTIONS_YES`: the `QUESTIONS` keys whose install
   question suggests yes. `moxi install` asks those `[Y/n]`, where an empty answer, `y` or
   `yes` turns the key on and anything else turns it off with the line that turns it on.

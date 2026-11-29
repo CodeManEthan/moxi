@@ -44,7 +44,7 @@ import type { PropertyValues } from "lit";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
 import { api, components, holdLeave, installed, setAddress, setTheme } from "/m/ui/client.js";
-import type { ThemeMode } from "/m/ui/client.js";
+import type { SwitchChange, ThemeMode } from "/m/ui/client.js";
 
 import { accessLine, PHONE_HEAD, REREAD_MS, stateFailed, stateOf } from "./phone-model.ts";
 import type { GatewayState } from "./phone-model.ts";
@@ -154,10 +154,6 @@ const STYLES = css`
   .pick .caret { position: absolute; right: 2px; font-size: 12px; line-height: 1; color: var(--moxi-text-dim);
                  pointer-events: none; }
   .unit { color: var(--moxi-text-dim); font-size: 13px; }
-  .tri { display: inline-flex; flex-wrap: wrap; font-size: 13px; line-height: 1; }
-  .tri button { padding: 5px 7px; border: 1px solid transparent; border-radius: var(--moxi-radius); background: none;
-                color: var(--moxi-text-dim); cursor: pointer; }
-  .tri button[aria-checked="true"] { color: var(--moxi-text); border-color: var(--moxi-border-strong); }
   .sw { display: inline-block; position: relative; width: 26px; height: 14px; padding: 0; border-radius: 7px;
         border: 1px solid var(--moxi-text-dim); background: none; cursor: pointer; vertical-align: -2px; }
   .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%;
@@ -1053,10 +1049,10 @@ export class UiSettings extends LitElement {
         return html`<button type="button" class="sw" role="switch" aria-checked=${String(control.on)} aria-label=${row.label}
           data-control=${name} ?disabled=${locked} @click=${() => this.#edit(module, key, !control.on)}></button>`;
       case "choices":
-        return html`<span class="tri" role="radiogroup" aria-label=${row.label} data-control=${name}>
-          ${control.options.map((option) => html`<button type="button" role="radio" data-value=${option.value}
-            aria-checked=${String(option.value === control.selected)} ?disabled=${locked}
-            @click=${() => this.#edit(module, key, option.value)}>${option.words}</button>`)}</span>`;
+        return html`<moxi-ui-switch label=${row.label} data-control=${name} value=${control.selected} ?disabled=${locked}
+          @moxi-switch-change=${(event: CustomEvent<SwitchChange>) => this.#edit(module, key, event.detail.value)}>
+          ${control.options.map((option) => html`<moxi-ui-segment value=${option.value}>${option.words}</moxi-ui-segment>`)}
+          </moxi-ui-switch>`;
       case "pick":
         return html`<span class="pick"><select class="fld" aria-label=${row.label} data-control=${name} ?disabled=${locked}
           .value=${live(control.selected)} @change=${(event: Event) => this.#edit(module, key,

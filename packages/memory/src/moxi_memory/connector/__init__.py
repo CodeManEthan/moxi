@@ -44,6 +44,10 @@ from .redaction import Gate, sets_missing
 MODULE = "connector"
 INTERFACE = 1
 
+#: Each tool's structured-value render, for the connector contract's provider tests.
+RENDERS = {"search_memory": tool_mod.render_search_memory,
+           "recall": recall_mod.render_recall}
+
 
 def _interface():
     """The host's provider interface. Only the host loads this package, so the host is
@@ -199,4 +203,5 @@ def build(api=None, **kw):
 
 MEMORY, PROVIDER = build()
 
-__all__ = ["INTERFACE", "MEMORY", "MODULE", "PROVIDER", "Memory", "build", "search_row"]
+__all__ = ["INTERFACE", "MEMORY", "MODULE", "PROVIDER", "RENDERS", "Memory", "build",
+           "search_row"]

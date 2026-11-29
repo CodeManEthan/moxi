@@ -37,6 +37,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
                                         "table, and usage's row is checked on Linux")]
 
 SESSIONS, USAGE, HEALTH = "launcher.running", "usage.row", "ui.health"
+#: Home's Launches row, last of its rows, which the seeded launch puts there.
+LAUNCHES = "launcher.launches"
 #: A time of day as a browser's locale writes it.
 HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
 #: Seconds within which a joiner pass reads a change in a session (`JOIN_EVERY` and a pass).
@@ -187,7 +189,7 @@ def test_a_row_that_needs_the_user_rises_above_the_row_ordered_first_usage_or_se
     expect(_line(page, SESSIONS).locator(".fact")).to_have_text("1 running")
     expect(_line(page, SESSIONS).locator(".fact .heavy")).to_have_count(0)
     _expect_needs(page, {"moxi-usage-row": 40, "moxi-launcher-running": 0})
-    _expect_order(page, [USAGE, SESSIONS, HEALTH])
+    _expect_order(page, [USAGE, SESSIONS, HEALTH, LAUNCHES])
 
     # The other way round: the limits are steady, and the session waits on a subagent
     # while its cache is warm and nothing keeps it warm. The Sessions row needs the user
@@ -205,4 +207,4 @@ def test_a_row_that_needs_the_user_rises_above_the_row_ordered_first_usage_or_se
         re.compile(r"^Claude 5-hour 30%, resets .+ · weekly 60%$"))
     expect(_line(page, USAGE).locator(".fact .heavy")).to_have_count(0)
     _expect_needs(page, {"moxi-usage-row": 0, "moxi-launcher-running": 20})
-    _expect_order(page, [SESSIONS, USAGE, HEALTH])
+    _expect_order(page, [SESSIONS, USAGE, HEALTH, LAUNCHES])

@@ -63,6 +63,9 @@ NO_EXIT = ("codex",)
 OUTCOMES = ("exited", "not-exited", "left-running", "left-alone", "failed")
 #: The reason recorded for the session park runs in.
 OWN = "the session running park"
+#: What park says of a plain harness's launch (`catalog.plain`): the launcher knows no
+#: session of it, so restore could not bring one back.
+PLAIN = "a {harness} session, which the launcher doesn't resume; left alone"
 #: What park says of a recall's slot fork: memory ends it, and nothing brings it back.
 RECALL_FORK = "a recall's fork, which memory ends; left alone"
 #: The reason recorded for a session of a harness park leaves running (`NO_EXIT`).
@@ -197,6 +200,11 @@ def _find(conn: sqlite3.Connection, api: Any) -> tuple[list[_Found], list[Parked
             if row is None or row.target != "slot":
                 said.append(Parked(int(slot.number), "left-alone",
                                    "not launched by the launcher; left alone"))
+                continue
+            if catalog.plain(row.harness):
+                said.append(Parked(int(slot.number), "left-alone", PLAIN.format(
+                    harness=row.harness), None, row.request_id, row.harness,
+                    row.identity))
                 continue
             known = store.session_ids(conn, row.request_id)
             sid = known[-1][0] if known else row.session_id
