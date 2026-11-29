@@ -87,6 +87,7 @@ from typing import Any
 from moxi.paths import Layout
 
 from . import config as turns_config
+from . import invocations as turns_invocations
 from . import kept as turns_kept
 from . import listeners as turns_listeners
 from . import protocol
@@ -350,6 +351,8 @@ class Endpoint:
         self.listen_wait_s = max(0, int(settings["listen.wait_ms"])) / 1000
         #: The bound on one tool call's after-tool rows together, and on a floor read.
         self.after_tool_wait_s = max(0, int(settings["after_tool.wait_ms"])) / 1000
+        #: The most an invocation stays in flight (`invocations`).
+        self.flight_s = float(max(0, int(settings[turns_config.FLIGHT])))
         #: The bound on an unsettled delivery or command (`PENDING_TTL_S`).
         self.pending_ttl_s = PENDING_TTL_S
         self.registry = registry if registry is not None \
@@ -411,6 +414,10 @@ class Endpoint:
         #: The live reads a caller asks for, each bounded and joined while out.
         self._live_read = _Joined("turns-live-read", self._live)
         self._agents_read = _Joined("turns-agents-read", self._agents_now)
+        #: The invocations of the children this session fired, one end each.
+        self.invocations = turns_invocations.Invocations(
+            flight_s=self.flight_s, on_end=self._invocation_ended,
+            session=lambda: self.ledger.session_id)
         #: A test's hook: when set, `await answer_hook(method, handed)` runs after a
         #: `deliver` or `steer` is recorded and before its answer is written, so a test
         #: can hold the answer past a caller's read bound. Never set outside tests.
@@ -569,6 +576,7 @@ class Endpoint:
                 for slot in holder.asks.values():
                     slot[0].set()
             self._cond.notify_all()
+        self.invocations.close(reason)
         self._ask(self._event("gone", reason=reason), wait=True)
         self._after_tool.close()
         closed = self._close_server()
@@ -1978,6 +1986,15 @@ class Endpoint:
         return SessionEvent(event=name, harness=self.harness.name,
                             session_id=self.ledger.session_id, env=self.env,
                             cwd=getattr(self.harness, "cwd", None) or None, **extra)
+
+    def _invocation_ended(self, inv: turns_invocations.Invocation) -> None:
+        """An invocation ended: tell the session's listeners, and wake what waits."""
+        with self._lock:
+            self._cond.notify_all()
+            gone = self._gone is not None
+        if not gone:
+            self._ask(self._event("invocation", invocation=inv.id, child=inv.child,
+                                  end=inv.end, reason=inv.reason))
 
     def _rewrite_hello(self) -> None:
         if self._server is None or self._gone is not None:

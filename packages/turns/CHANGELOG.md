@@ -2,6 +2,19 @@
 
 ## 0.2.10 (unreleased)
 
+- A session's endpoint keeps the invocations of the children fired for it: one id per
+  firing, `open`, then `in-flight` from its answer to `report.accepted`, then ended with
+  exactly one end. The first end that reaches an open invocation is its end; one in
+  flight ends only `passed` or `undeliverable`; any other end is logged and changes
+  nothing. Three new calls between endpoints, `report.accepted`, `report.ended` and
+  `launched` (`Session.report_accepted`, `report_ended`, `launched`), and three ends the
+  endpoint decides itself: `undeliverable` past the new `report.flight_s` (default 10 s),
+  `no-word` past a firing's launch bound, and `superseded` for an open invocation of the
+  same child when a newer firing is registered. `launched` with the child's session id
+  makes the endpoint watch the child's, whose end ends the invocation `child-gone`.
+  Every end goes to the listeners as the new `invocation` event (`invocation`, `child`,
+  `end` on `SessionEvent`), and the endpoint's end logs what is still open as
+  `parent-gone` (`invocations`).
 - A launch can limit a session to a tool list, written once in one form (`read`,
   `search`, `edit`, `command:<words>`) and stamped in `MOXI_TURNS_TOOLS`: the new
   `turns.tool-list` guard refuses, on Claude Code, every call the list does not admit,

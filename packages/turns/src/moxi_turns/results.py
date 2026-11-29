@@ -582,9 +582,10 @@ class SessionEvent:
     """What a listener is called with: the event and the session's facts.
 
     `event` is `ready` (observe only), `start` (adds start context), `prompt`, `turn`,
-    `gone`, `after-tool`, `usage`, `codex_limits` or `load` (observe only: a Claude Code
-    endpoint learned its session's id for the first time); `source` is a `ready`'s or a
-    `start`'s source; `turn_id` and `outcome` are a `turn`'s; `reason` is a `gone`'s.
+    `gone`, `after-tool`, `usage`, `codex_limits`, `load` (observe only: a Claude Code
+    endpoint learned its session's id for the first time) or `invocation`; `source` is a
+    `ready`'s or a `start`'s source; `turn_id` and `outcome` are a `turn`'s; `reason` is
+    a `gone`'s or an `invocation`'s.
     `env` is the session's environment, which the endpoint inherited from the session.
 
     The fields after `reason` are optional and None where they don't apply, so a
@@ -612,6 +613,9 @@ class SessionEvent:
       `received_at`, when it arrived (Unix seconds).
     - On `codex_limits`: `payload`, the limits reading as given, unparsed, `received_at`,
       and `kind`, `read` (asked for) or `updated` (pushed).
+    - On `invocation` (an invocation of the session's ended, observe only): `invocation`,
+      its id; `child`, the child it fired; `end`, how it ended (one of
+      `invocations.ENDS`); and `reason`.
     """
 
     event: str
@@ -640,6 +644,9 @@ class SessionEvent:
     delivery_senders: tuple[str, ...] | None = None
     opens: bool | None = None
     deadline: float | None = None
+    invocation: str | None = None
+    child: str | None = None
+    end: str | None = None
 
 
 _KINDS: dict[str, type[_Value]] = {

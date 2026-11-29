@@ -31,6 +31,8 @@ named options. The events:
   it.
 - `usage`: a usage reading from the harness, as given; answers ignored.
 - `codex_limits`: a Codex rate-limits reading, as given; answers ignored.
+- `invocation`: an invocation of the session (a child it fired) ended, with the id, the
+  child, the end and its reason; answers ignored.
 
 The name `tool` is kept for a later turns: a registration naming it is refused whole, so
 no module ships one early.
@@ -132,7 +134,7 @@ log = logging.getLogger("moxi.turns.listeners")
 GROUP = "moxi.turns.listeners"
 #: The events a listener may name.
 EVENTS = ("ready", "start", "prompt", "turn", "gone", "after-tool", "usage", "codex_limits",
-          "load")
+          "load", "invocation")
 #: Event names kept for a later turns; a registration naming one is refused.
 RESERVED = ("tool",)
 #: The options a row's third item may name.

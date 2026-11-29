@@ -21,8 +21,10 @@ reads the endpoint's own copy of the session's environment and answers at once.
 `usage.codex_limits` and `mcp.reload` (a Codex host's) run on a thread of their own: the
 first waits on one app-server request, the second on the host's MCP settle, which its
 deadline bounds. `usage.codex_limits` with `cached` answers from the host's record at once.
-`facts`, `agents` and `watch` await the endpoint's bounded live read, which
-runs on its reader threads, so they answer within the harness's live bound. A `wait` with
+`report.accepted`, `report.ended` and `launched` read and write the endpoint's record of
+its invocations and answer at once. `facts`, `agents` and `watch` await the endpoint's
+bounded live read, which runs on its reader threads, so they answer within the harness's
+live bound. A `wait` with
 a bound or none, and a `command`, which waits for its settle, run on a thread of their
 own, so the loop keeps serving every other connection while they wait.
 """
@@ -40,6 +42,7 @@ from typing import TYPE_CHECKING, Any
 
 from moxi import ipc
 
+from . import invocations
 from .kept import RefKept
 from .results import (CAPABILITIES, COMMAND_WAIT_S, COMMANDS, ENV_MAX_NAMES,
                       ERROR_CAPABILITY, ERROR_GONE, ERROR_STOP_HANDLER_TAKEN, REFUSED_GONE,
@@ -96,6 +99,9 @@ class Rpc:
             "environ": self._env,
             "usage.codex_limits": self._codex_limits,
             "mcp.reload": self._mcp_reload,
+            "report.accepted": self._report_accepted,
+            "report.ended": self._report_ended,
+            "launched": self._launched,
         }
 
     async def __call__(self, conn: ipc.Connection, method: str, params: object) -> Any:
@@ -295,6 +301,22 @@ class Rpc:
             raise invalid("reason is a string, or null to let the turn end")
         return {"taken": self.ep.stop_answer(ask, reason)}
 
+    async def _report_accepted(self, conn, params: dict) -> dict:
+        return self.ep.invocations.accepted(_invocation(params))
+
+    async def _report_ended(self, conn, params: dict) -> dict:
+        invocation = _invocation(params)
+        end = params.get("end")
+        if end not in invocations.ENDS:
+            raise invalid("end is one of " + ", ".join(invocations.ENDS))
+        reason = _opt_str(params, "reason")
+        return self.ep.invocations.ended(invocation, end, reason, by=_opt_str(params, "by"))
+
+    async def _launched(self, conn, params: dict) -> dict:
+        invocation = _invocation(params)
+        return self.ep.invocations.launched(invocation, _opt_str(params, "launch"),
+                                            session_id=_opt_str(params, "session_id"))
+
     async def _env(self, conn, params: dict) -> dict:
         """The named variables in the endpoint's copy of the session's environment, null
         for one that is unset. Only the names asked; no other process is read."""
@@ -395,6 +417,20 @@ def _senders(params: dict) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
         raise invalid("senders is a list of non-empty strings")
     return tuple(value)
+
+
+def _invocation(params: dict) -> str:
+    try:
+        return invocations.check_id(params.get("invocation"))
+    except ValueError as exc:
+        raise invalid(str(exc)) from None
+
+
+def _opt_str(params: dict, key: str) -> str | None:
+    value = params.get(key)
+    if value is not None and (not isinstance(value, str) or len(value) > 4096):
+        raise invalid(f"{key} is a string of at most 4096 characters, or null")
+    return value
 
 
 def _bool(params: dict, key: str) -> bool:

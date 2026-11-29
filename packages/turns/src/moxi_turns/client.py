@@ -471,6 +471,36 @@ class Session:
                              "something turns cannot read")
         return dict(values)
 
+    # -- invocations ------------------------------------------------------------------
+
+    def report_accepted(self, invocation: str) -> dict[str, Any]:
+        """Announce an accepted report for `invocation` to this session, the one that
+        fired it. Answers `{state, end}`: `state` `in-flight` when the report may be
+        posted, `ended` with the end it already had, or `unknown`. Raises `TurnsError`."""
+        return self._invocation_call("report.accepted", {"invocation": invocation})
+
+    def report_ended(self, invocation: str, end: str, reason: str | None = None, *,
+                     by: str | None = None) -> dict[str, Any]:
+        """Tell this session an end of `invocation`. Answers `{taken, state, end}`:
+        `taken` true when this end is its end. Raises `TurnsError`."""
+        return self._invocation_call("report.ended", {
+            "invocation": invocation, "end": end, "reason": reason, "by": by})
+
+    def launched(self, invocation: str, launch: str | None, *,
+                 session_id: str | None = None) -> dict[str, Any]:
+        """Tell this session the child of `invocation` was launched: its launch id and,
+        when known, its session id, which this session's endpoint then watches.
+        Answers `{taken, state, end}`. Raises `TurnsError`."""
+        return self._invocation_call("launched", {
+            "invocation": invocation, "launch": launch, "session_id": session_id})
+
+    def _invocation_call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        raw = self._read(self._short, method, READ_S, params)
+        if not isinstance(raw, dict) or not isinstance(raw.get("state"), str):
+            raise TurnsError(f"the endpoint at {self.address} answered {method} with "
+                             f"{raw!r}", why="unreadable")
+        return raw
+
     def codex_limits(self, *, cached: bool = False,
                      timeout_s: float = READ_S) -> dict[str, Any]:
         """A Codex host's `usage.codex_limits`: `{payload, received_at}` read from its

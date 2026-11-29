@@ -300,6 +300,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   environment's `moxi-turns-endpoint`.
 - `stop_handler.wait_ms`: how long a Stop waits for the session's stop handler, in
   milliseconds. Default 2000.
+- `report.flight_s`: the most a child's accepted report may take, once announced, to
+  reach the session that fired the child, in seconds. Default 10. Past it the report is
+  undeliverable and the firing ends so.
 - `listen.wait_ms`: how long an event waits for the registered listeners, in
   milliseconds. Default 2000. A module's prompt listener can ask for a longer wait on a
   prompt in the sessions it serves; that session's prompt then waits the longer bound,

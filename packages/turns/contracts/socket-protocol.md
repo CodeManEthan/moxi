@@ -413,11 +413,15 @@ Params are an object; a missing optional param takes its default. In short:
 | `environ` | `{names}` | `{values}` |
 | `usage.codex_limits` | `{cached?}` | `{payload, received_at}` |
 | `mcp.reload` | `{}` | `{reloaded, servers}` |
+| `report.accepted` | `{invocation}` | `{state, end}` |
+| `report.ended` | `{invocation, end, reason?, by?}` | `{taken, state, end}` |
+| `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
 
 `text` is a non-empty string. `ref` is a string of at most 256 bytes as UTF-8, or absent
 or null.
 
-**No answer waits on the harness.** `session`, `deliver`, `steer`, `fork`, `fork.continue`, `environ` and a `wait`
+**No answer waits on the harness.** `session`, `deliver`, `steer`, `fork`, `fork.continue`, `environ`,
+`report.accepted`, `report.ended`, `launched` and a `wait`
 with `timeout_ms` 0 answer from the endpoint's own record, at once, and `ack` from its
 record and turns' state folder. `facts` and `agents` answer
 within the harness's live bound (above) whatever the harness is doing. Only `wait` with a
@@ -757,6 +761,48 @@ One settle runs at a time. A call that comes before the running settle's first l
 joins it; one that comes later waits for it and then for one more settle, which every call
 until then joins. So a call answers within 10 s, or within 20 s when it waited; a caller's
 request timeout is above 20 s (the library's `Session.mcp_reload` uses 22 s).
+
+### `report.accepted`, `report.ended` and `launched`
+
+The calls between endpoints that keep a child's invocation. A session that fires a child
+(a launcher's child preset at a prompt) holds an **invocation** for each firing: an id
+minted once per firing, which the child's report duty, its announcement, the post and
+every end carry. These calls reach the endpoint of the session that fired it, the
+parent, from the child's endpoint and from the process that launched the child. Each
+answers at once from the endpoint's record, needs no capability, and answers the
+invocation's `state`: `open`, `in-flight`, `ended` or `unknown` (an id this endpoint does
+not hold), with its `end` once ended (null before). `invocation` is a string of 1 to 128
+characters with no white space; `reason`, `by`, `launch` and `session_id` are strings or
+null.
+
+An invocation is `open` from its firing, `in-flight` from the answer to its
+`report.accepted` until its report is placed or its flight fails, then ended with one end:
+`passed`, `nothing-found`, `failed`, `undeliverable`, `declined`, `launch-failed`,
+`child-gone`, `capped`, `superseded` or `no-word`. The first end that reaches an `open`
+invocation is its end. One in flight ends only `passed` or `undeliverable`. Every other
+end, an end for an invocation already ended, and one for an unknown id is logged and
+changes nothing.
+
+- `report.accepted {invocation}`: the child's report passed its check. An `open`
+  invocation goes in flight and answers `in-flight`, and the child may post its report;
+  one already in flight answers `in-flight` again; one ended answers `ended` with its end
+  (the report is late and goes nowhere).
+- `report.ended {invocation, end, reason?, by?}`: an end, `by` naming who sends it for the
+  log. `taken` is true when this end became the invocation's end. An `end` not in the
+  list above is invalid params.
+- `launched {invocation, launch?, session_id?}`: the child's launch has its id. With the
+  child's `session_id`, the endpoint finds the child's endpoint and watches it, and its
+  `session.gone` ends the invocation `child-gone`. `taken` is false for an invocation
+  already ended, whose launcher then ends the child it launched, and for a second
+  `launched`.
+
+The endpoint decides three ends itself. `undeliverable` comes when an invocation stays in
+flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes when an
+`open` invocation gets no `launched`, no `report.accepted` and no end within the launch
+bound its firing named. `superseded` comes when a newer firing of the same child that
+lives until its report is registered while the earlier one is `open`. Each end is logged
+for the session and told to its listeners as an `invocation` event. When the endpoint
+ends, every invocation still open or in flight is logged `parent-gone`.
 
 ## Notifications
 
