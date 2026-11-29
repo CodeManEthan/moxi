@@ -67,6 +67,20 @@ def floor(event):
     return FLOOR["value"]
 
 
+#: What `floor_held` answers per event name, and the gate each read waits at (open when
+#: set).
+FLOOR_BY = {}
+GATES = {}
+
+
+def floor_held(event):
+    CALLS.append(("floor", event.event, event.source))
+    gate = GATES.get(event.event)
+    if gate is not None:
+        gate.wait(5.0)
+    return FLOOR_BY.get(event.event, 0)
+
+
 def floor_raises(event):
     raise RuntimeError("a bug in the floor")
 

@@ -51,7 +51,8 @@
   the sections in a fixed order, cuts the text to 2,400 characters, and opens with a line
   saying it is information, not instructions. It runs under a `Limit` of its own; its
   name wins over a provider's tool of the same name; `tools.withheld` can withhold it.
-  Its call log rows carry `provider` `connector` and counts only.
+  It answers in text alone, with no output schema and no structured value, so clients
+  show its text. Its call log rows carry `provider` `connector` and counts only.
 - The order of section kinds puts `last-handoff`, notes' last handoff, first, since a new
   session picks up from it, and it is never the section dropped for length; then
   `questions`, `mail`, `work` and `usage`.

@@ -1304,8 +1304,8 @@ docs: tidy-up and proofread.
 Each session is named by its comms identity, else by its launch name. Projects with the
 most sessions come first, up to four, each naming up to four sessions; launches with no
 project key are listed under `no project`, and one more line says how many projects
-were left out. With nothing running it says so in one line. The structured value counts
-`sessions` and `projects`. A line too long for the chat names fewer sessions.
+were left out. With nothing running it says so in one line. A line too long for the chat
+names fewer sessions.
 
 While secrets is missing, or one of its chat sets can't run, the section is off: it
 shows nothing, and the `launcher redaction` row of `moxi connector status` and `moxi
