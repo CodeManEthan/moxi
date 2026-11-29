@@ -49,6 +49,11 @@ It is refused, with nothing written, when:
 The new session's id is printed once the launch knows it: at once for Claude Code, whose
 id is minted, and for a Codex fork into a slot once its host is ready.
 
+**A child session** is a fork a child preset fired (`firing.launch_child`): `start`
+with `child`, an `api.ChildMark`, gives it the child preset's rows, its session name,
+turns' report duty among its stamps, and a brief as its first turn, and its row records
+`child_of`, `child` and `lifetime` (`child_launch`).
+
 **A recall's slot fork** (`recall_fork`) is a launch whose recorded environment carries
 memory's fork stamp (`SUBCONSCIOUS_FORK_ENV`, read from memory's API): memory forked it
 to answer one recall and ends it when the recall ends. Park leaves it running, crash
@@ -137,12 +142,14 @@ def start(session_id: str, *, target: str = "terminal",
           launch: Callable[..., Any] | None = None,
           warn: Callable[[str], None] | None = None,
           conn: sqlite3.Connection | None = None,
-          sessions: Any = pin.LOOK) -> tuple[Any, str]:
+          sessions: Any = pin.LOOK, child: Any = None,
+          brief: str | None = None) -> tuple[Any, str]:
     """Launch the fork of `session_id`; return the launch's `api.LaunchResult`, with the
     new session's id once the launch log knows it, and the id of the session forked (the
     one its launch was last known by). Raises a refusal with nothing written. `launch`
     stands in for `api.launch`, `sessions` for sessions' API, which the model pin reads
-    through (None: not installed)."""
+    through (None: not installed). `child` (`api.ChildMark`) makes the fork a child
+    session, whose first turn is `brief`."""
     from . import api
 
     if target not in TARGETS:
@@ -167,7 +174,8 @@ def start(session_id: str, *, target: str = "terminal",
                                 model_pin=chosen.model if chosen.pinned else None,
                                 stamps=dict(stamps or {}),
                                 request_id=request_id or str(uuid.uuid4()),
-                                actor=first.actor(env))
+                                actor=first.actor(env), child=child,
+                                brief=brief if child is not None else None)
     result = (launch or api.launch)(request, env=caller_env, warn=warn)
     if result.session_id is None and not result.duplicate:
         result = _learned(result, conn)

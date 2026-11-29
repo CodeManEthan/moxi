@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A fired child launches: the firing forks the parent's session into a slot, its brief
+  as the first turn, its child preset's rows over the copied ones and its session name
+  `<name>-<parent's session name>`. A child that reports to its parent is first granted
+  its sender by comms for the new launch, and the launch stamps turns' report duty with
+  the firing's invocation and the grant; a refused grant or a failed launch ends the
+  firing `launch-failed`, the grant revoked. A fork no longer takes the parent's
+  children. Library: `api.ChildMark`, `ReplayRequest.child`, and `fork.start`'s `child`
+  and `brief`.
 - A child with `trigger = "prompt-submit"` fires at its parent's prompts: the launcher's
   `prompt` row mints an invocation per firing, answers turns a `Fired` for it, raises the
   prompt bound to the longest hold (`wait_ms`), and starts a detached `moxi launcher fire`

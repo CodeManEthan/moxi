@@ -614,12 +614,20 @@ scratch = true
 """
 
 
-def test_presets_list_with_no_file(capsys):
+@pytest.fixture
+def none_shipped(monkeypatch):
+    """No installed module ships a child preset, whatever is installed here."""
+    from moxi_launcher import children
+
+    monkeypatch.setattr(children, "shipped", lambda entries=None: ({}, {}))
+
+
+def test_presets_list_with_no_file(capsys, none_shipped):
     code, out, err = run(["presets"], capsys)
     assert code == codes.OK and out == "" and "no presets in" in err
 
 
-def test_presets_list_names_each_preset_its_harness_and_place(capsys):
+def test_presets_list_names_each_preset_its_harness_and_place(capsys, none_shipped):
     write_presets(PRESETS)
     code, out, _ = run(["presets", "list"], capsys)
     assert code == codes.OK

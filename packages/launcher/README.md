@@ -439,7 +439,17 @@ parent's prompt bound grows to cover the longest hold: an `until-report` child's
 `hold_cap_s` plus turns' flight bound. What only the running session can tell (it has no
 comms name for a report, or slots don't run here) launches nothing and adds one line,
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
-the reason changes. On Codex, a hold whose cap plus turns' flight bound plus 1 s reaches
+the reason changes.
+
+The child itself is a fork of its parent's session into a slot, named as above, whose
+first turn is the brief. It takes its child preset's rows over the rows a fork copies,
+and none of the parent's children. A child that reports to its parent is first granted
+its sender by comms (`<parent's local name>-<name>@<domain>`) for the new launch,
+unclaimed at most the firing's launch bound, and turns' report duty
+(`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A
+grant comms refuses, or a launch that fails, ends the firing `launch-failed` with the
+reason, and a grant already made is revoked. A plain fork takes none of the parent's
+children either. On Codex, a hold whose cap plus turns' flight bound plus 1 s reaches
 Codex's own limit on a hook (600 s) is refused at check (`child-key`), since Codex would
 cut the held prompt.
 

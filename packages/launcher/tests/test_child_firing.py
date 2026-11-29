@@ -13,7 +13,7 @@ import pytest
 
 from moxi_launcher import children, firing, fork, listen_children, listeners, live, store
 
-pytest.importorskip("moxi_turns")
+moxi_turns = pytest.importorskip("moxi_turns")
 
 PARENT_SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 CHILD_SID = "9a8b7c6d-1111-4222-8333-444455556666"
@@ -252,6 +252,7 @@ class FakeSession:
 
 class FakeTurns:
     REPORT_ENV = REPORT_ENV
+    Duty = moxi_turns.Duty
 
     def __init__(self, *, gone=False, unknown=0, state="open"):
         self.calls: list = []
@@ -311,13 +312,16 @@ def test_the_firing_launches_and_tells_launched(conn):
     assert turns.calls == [("launched", "inv-9", "c9", CHILD_SID)]
 
 
-def test_with_no_launch_the_firing_ends_launch_failed(conn):
+def test_a_grant_comms_refuses_ends_the_firing_launch_failed(conn, monkeypatch):
     parent(conn)
+    comms = FakeComms(refuse="builder-sub@acme can't be granted: a binding holds it")
+    monkeypatch.setattr(firing, "_comms", lambda given: comms)
     turns = FakeTurns()
     assert run(turns, job()) == 0
     [call] = turns.calls
-    assert call[:3] == ("ended", "inv-9", "launch-failed")
-    assert "can't launch a child session" in call[3]
+    assert call == ("ended", "inv-9", "launch-failed",
+                    "builder-sub@acme can't be granted: a binding holds it")
+    assert comms.calls == [("grant", "builder@acme", "sub", comms.calls[0][3], 30.0)]
 
 
 def test_a_declining_builder_ends_declined(conn, monkeypatch):
@@ -369,6 +373,110 @@ def test_an_earlier_child_in_flight_is_waited_out_then_ended(conn, monkeypatch):
         ending=lambda row: order.append(("end", row.request_id)))
     assert [c for c in turns.calls if c[0] == "state"] == [("state", "inv-1")] * 3
     assert order == [("end", "c1"), "launch"]
+
+
+# -- launching a child ---------------------------------------------------------------------
+
+
+class FakeComms:
+    """comms' granted senders, recorded: `refuse` makes the grant raise."""
+
+    def __init__(self, refuse=None):
+        self.refuse = refuse
+        self.calls: list = []
+
+    def grant_sender(self, recipient, word, launch, *, unclaimed_s):
+        self.calls.append(("grant", recipient, word, launch, unclaimed_s))
+        if self.refuse:
+            raise ValueError(self.refuse)
+        return "g-new"
+
+    def revoke_grant(self, grant):
+        self.calls.append(("revoke", grant))
+
+
+class Started:
+    """`fork.start`, recorded: answers a launch `outcome`, or raises `error`."""
+
+    def __init__(self, exit_code=0, error=None, reason=None):
+        self.exit_code, self.error, self.reason = exit_code, error, reason
+        self.calls: list = []
+
+    def __call__(self, session_id, **kw):
+        self.calls.append((session_id, kw))
+        if self.error is not None:
+            raise self.error
+        result = type("Result", (), {"exit_code": self.exit_code,
+                                     "request_id": kw["request_id"],
+                                     "session_id": CHILD_SID, "reason": self.reason,
+                                     "line": "launch failed"})()
+        return result, session_id
+
+
+def named_parent(conn):
+    return store.insert(conn, request_id="p1", by="someone", harness="claude",
+                        target="slot", cwd="/work",
+                        values={"mode": "interactive", "name": "lead", "children": []},
+                        argv=["claude"], env={listeners.REQUEST_ENV: "p1"},
+                        posture="operator", session_id=PARENT_SID,
+                        identity="builder@acme").row
+
+
+def test_a_child_is_granted_its_sender_then_forked_into_a_slot_with_its_duty(conn):
+    named_parent(conn)
+    comms, start = FakeComms(), Started()
+    the_job = job(child=child("sub", report={"fields": ["Found"], "tries": 2},
+                              rows={"tool_limit": "read-only"}))
+    got = firing.launch_child(the_job, "the brief", turns=FakeTurns(), comms=comms,
+                              start=start)
+    [(sid, kw)] = start.calls
+    assert sid == PARENT_SID and kw["target"] == "slot" and kw["brief"] == "the brief"
+    assert got == firing.Launched(kw["request_id"], CHILD_SID)
+    assert comms.calls == [("grant", "builder@acme", "sub", kw["request_id"], 30.0)]
+    mark = kw["child"]
+    assert (mark.of, mark.name, mark.lifetime, mark.session_name) == (
+        PARENT_SID, "sub", "until-report", "sub-lead")
+    assert mark.rows["tool_limit"] == "listed"
+    assert "command:moxi turns report" in mark.rows["tool_limit_list"]
+    duty = json.loads(mark.stamps[REPORT_ENV])
+    assert (duty["invocation"], duty["grant"], duty["child"], duty["parent"]) == (
+        "inv-9", "g-new", "sub", PARENT_SID)
+    assert (duty["fields"], duty["tries"], duty["target"]) == (["Found"], 2, "parent")
+
+
+def test_a_child_that_reports_to_no_one_is_granted_nothing_and_stamped_no_duty(conn):
+    named_parent(conn)
+    comms, start = FakeComms(), Started()
+    firing.launch_child(job(child=child("sub", report={"to": "none"})), "b",
+                        turns=FakeTurns(), comms=comms, start=start)
+    assert comms.calls == [] and dict(start.calls[0][1]["child"].stamps) == {}
+
+
+@pytest.mark.parametrize("start", [Started(error=RuntimeError("slot 3 is held")),
+                                   Started(exit_code=1, reason="the harness did not start")])
+def test_a_launch_that_fails_revokes_the_grant_it_was_given(conn, start):
+    named_parent(conn)
+    comms = FakeComms()
+    with pytest.raises(firing.LaunchFailed) as caught:
+        firing.launch_child(job(), "b", turns=FakeTurns(), comms=comms, start=start)
+    assert str(caught.value) in ("slot 3 is held", "the harness did not start")
+    assert comms.calls[-1] == ("revoke", "g-new")
+
+
+def test_a_child_this_launcher_cant_launch_is_refused_before_any_grant(conn):
+    named_parent(conn)
+    comms = FakeComms()
+    with pytest.raises(firing.LaunchFailed, match="target headless"):
+        firing.launch_child(job(child=child("sub", target=["headless"])), "b",
+                            turns=FakeTurns(), comms=comms, start=Started())
+    assert comms.calls == []
+
+
+def test_a_comms_that_grants_nothing_fails_the_launch(conn):
+    named_parent(conn)
+    with pytest.raises(firing.LaunchFailed, match="grants no senders"):
+        firing.launch_child(job(), "b", turns=FakeTurns(), comms=object(),
+                            start=Started())
 
 
 # -- ending a child -----------------------------------------------------------------------

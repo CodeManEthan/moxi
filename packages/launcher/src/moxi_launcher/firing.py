@@ -18,8 +18,12 @@ turns at once. The process, its output appended to `STATE/runs/<invocation>.log`
    granted sender before this firing's launch asks for its own;
 3. builds the brief (`children.build_brief`): a builder's None tells the parent
    `declined`, a builder that raises or overruns `launch-failed`;
-4. launches the child (`launch_child`), and tells the parent `launched` with the launch's
-   request id and the child's session id; a launch that raises tells `launch-failed`;
+4. launches the child (`launch_child`): a child reporting to its parent is granted its
+   sender by comms for the new launch, and the fork of the parent goes into a slot with
+   the brief as its first turn, turns' report duty (the invocation and the grant) among
+   its stamps and the child mark on its row. It tells the parent `launched` with the
+   launch's request id and the child's session id; a launch that raises tells
+   `launch-failed`, its grant revoked;
 5. ends what it launched when the parent has gone or the invocation had already ended by
    then.
 
@@ -43,6 +47,7 @@ import json
 import logging
 import os
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -64,6 +69,8 @@ STEP_S = 0.1
 DECLINED, LAUNCH_FAILED = "declined", "launch-failed"
 #: Who this process says it is in the parent's log.
 BY = "launcher"
+#: comms' interface that grants senders.
+GRANTS_INTERFACE = 4
 
 
 @dataclass(frozen=True)
@@ -231,12 +238,7 @@ def revoke_grant(row: store.LaunchRow, *, turns: Any = None,
     grant = duty_of(row, turns).get("grant")
     if not grant:
         return False
-    if comms is None:
-        from moxi import modules
-
-        found = modules.load("comms", interface=2)
-        comms = found.api if found.ok else None
-    revoke = getattr(comms, "revoke_grant", None)
+    revoke = getattr(_comms(comms), "revoke_grant", None)
     if revoke is None:
         log.warning("firing.revoke-unavailable launch=%s grant=%s: comms offers no "
                     "revoke_grant; its sweep revokes the grant", row.request_id, grant)
@@ -280,10 +282,107 @@ def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
     return str((getattr(result, "data", None) or {}).get("outcome") or "exited")
 
 
-def launch_child(job: Job, brief: str) -> Launched:
-    """The launch of the fired child. This launcher has none: it raises `LaunchFailed`,
-    and the firing tells its parent `launch-failed`."""
-    raise LaunchFailed("this launcher can't launch a child session")
+def _comms(comms: Any) -> Any:
+    """comms' API with granted senders, or None when comms can't be loaded here."""
+    if comms is not None:
+        return comms
+    from moxi import modules
+
+    found = modules.load("comms", interface=GRANTS_INTERFACE)
+    return found.api if found.ok else None
+
+
+def _grant(job: Job, parent_row: store.LaunchRow, request_id: str, comms: Any) -> str:
+    """Ask comms for the child's granted sender: the parent's comms name may receive
+    from it, under the child's name, for the launch `request_id`, unclaimed at most the
+    launch bound. Raises `LaunchFailed` with comms' reason."""
+    api = _comms(comms)
+    grant_sender = getattr(api, "grant_sender", None)
+    if grant_sender is None:
+        raise LaunchFailed("comms here grants no senders, so the report can't reach "
+                           "its parent")
+    if not parent_row.identity:
+        raise LaunchFailed("the session has no comms name for its report to reach")
+    try:
+        return str(grant_sender(parent_row.identity, job.name, request_id,
+                                unclaimed_s=job.launch_s))
+    except Exception as exc:  # noqa: BLE001 -- comms' refusal is the launch's reason
+        raise LaunchFailed(str(exc) or type(exc).__name__) from exc
+
+
+def _revoke(grant: str | None, comms: Any) -> None:
+    """Revoke a grant made for a launch that then failed; logged, never raises."""
+    if not grant:
+        return
+    revoke = getattr(_comms(comms), "revoke_grant", None)
+    try:
+        if revoke is not None:
+            revoke(grant)
+    except Exception as exc:  # noqa: BLE001 -- comms' sweep revokes it
+        log.warning("firing.revoke-failed grant=%s: %s", grant, exc)
+
+
+def _duty(turns: Any, job: Job, grant: str | None) -> dict[str, str]:
+    """The child's stamps: turns' report duty (`REPORT_ENV`) when it reports to its
+    parent, naming the first invocation and the grant; else none."""
+    report = job.child.get("report") or {}
+    if report.get("to") != "parent":
+        return {}
+    duty = turns.Duty(child=job.name, parent=job.parent, invocation=job.invocation,
+                      target="parent", grant=grant,
+                      fields=tuple(str(f) for f in report.get("fields") or ()),
+                      references=tuple(str(r) for r in report.get("references") or ()),
+                      tries=int(report.get("tries") or 1),
+                      nothing_found=str(report.get("nothing_found") or ""),
+                      deliver_nothing_found=bool(report.get("deliver_nothing_found")))
+    return {str(turns.REPORT_ENV): duty.stamp()}
+
+
+def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
+                 start: Callable[..., Any] | None = None) -> Launched:
+    """Launch the fired child: a fork of the parent session into a slot, its first turn
+    `brief`. A child that reports to its parent through comms is granted its sender
+    first, for the new launch's request id; the grant goes in turns' report duty with
+    the firing's invocation, which the launch stamps on the child. Its row records
+    `child_of`, `child` and `lifetime`. Raises `LaunchFailed` with the reason, the grant
+    revoked, when anything refuses. `start` stands in for `fork.start`."""
+    from . import api, fork
+
+    settings = job.child
+    route = str(settings.get("route") or "session")
+    target = str((settings.get("target") or ["slot"])[0])
+    if settings.get("start", "fork") != "fork" or route != "session" or target != "slot":
+        raise LaunchFailed(f"this launcher launches a child as a fork into a slot, not "
+                           f"start {settings.get('start')}, route {route}, target "
+                           f"{target}")
+    with contextlib.closing(store.connect(create=False)) as conn:
+        parent_row = store.get(conn, job.parent_request)
+    if parent_row is None:
+        raise LaunchFailed(f"the parent's launch {job.parent_request} is not in the "
+                           "launch log")
+    turns = _turns(turns)
+    report = settings.get("report") or {}
+    request_id = str(uuid.uuid4())
+    grant = (_grant(job, parent_row, request_id, comms)
+             if report.get("to") == "parent" else None)
+    try:
+        stamps = _duty(turns, job, grant)
+        rows = {**dict(settings.get("rows") or {}), **children.tool_rows(settings)}
+        mark = api.ChildMark(
+            of=job.parent, name=job.name, lifetime=str(settings.get("lifetime") or ""),
+            session_name=children.session_name(
+                job.name, str(parent_row.values.get("name") or "")),
+            rows=rows, stamps=stamps)
+        result, _ = (start or fork.start)(job.parent, target=target, request_id=request_id,
+                                          child=mark, brief=brief)
+    except Exception as exc:  # noqa: BLE001 -- every refusal fails this one launch
+        _revoke(grant, comms)
+        raise LaunchFailed(str(exc) or type(exc).__name__) from exc
+    if getattr(result, "exit_code", 1) != 0:
+        _revoke(grant, comms)
+        raise LaunchFailed(str(getattr(result, "reason", None)
+                               or getattr(result, "line", None) or "the launch failed"))
+    return Launched(str(result.request_id), getattr(result, "session_id", None))
 
 
 def _earlier(job: Job) -> list[store.LaunchRow]:
@@ -360,7 +459,8 @@ def fire(invocation: str, *, turns: Any = None,
                   sleep=sleep)
         return 0
     try:
-        launched = (launch or launch_child)(job, brief.text or "")
+        launched = (launch or (lambda j, text: launch_child(j, text, turns=turns)))(
+            job, brief.text or "")
     except Exception as exc:  # noqa: BLE001 -- every failure is the firing's end
         _end_word(turns, job, LAUNCH_FAILED, str(exc) or type(exc).__name__,
                   deadline=deadline, clock=clock, sleep=sleep)
@@ -392,7 +492,7 @@ def end(request_id: str) -> int:
     return 0
 
 
-__all__ = ["BY", "DECLINED", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
+__all__ = ["BY", "DECLINED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
            "STEP_S", "duty_of", "end", "end_child", "fire", "job_path", "launch_child",
            "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",
            "tell", "write_job"]
