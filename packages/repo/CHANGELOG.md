@@ -2,6 +2,10 @@
 
 ## 0.1.3 (unreleased)
 
+- A refused commit's line says `repo:` once (`repo: demo/snap refused: pre-commit refused
+  by demo/gate: ...`); `Result.detail` no longer repeats the piece's `repo: ` lead.
+  `git-hooks list` heads an indexed repo it can't open with `gone` or `git can't read
+  it`, in place of `git unknown, none yet mode`.
 - A `project-facts` component for the Projects page: `a git hook broke at <time>` on
   the row of a project whose repo has a broken hook, and the opened project's `Git
   hooks` row, linking to the page at `project/<key>`. A refused commit is not counted

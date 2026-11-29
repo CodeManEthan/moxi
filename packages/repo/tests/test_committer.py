@@ -349,6 +349,8 @@ def test_a_refusing_pre_commit_piece_gives_refused_and_a_clean_index(demo):
     write(repo, "notes/a.md")
     result = moxi_repo.commit(spec(repo))
     assert result.status == "refused" and result.exit_code == 3
+    assert result.detail == "pre-commit refused by demo/gate: gate says no"
+    assert result.line().count("repo:") == 1
     assert any("gate says no" in x for x in result.hook_lines)
     assert "gate says no" in result.line()
     assert staged(repo) == [] and "notes/a.md" not in in_head(repo)
