@@ -451,16 +451,16 @@ def test_snapshot_reads_project_names_in_the_scope_their_launch_binds_them_in(mo
 
 # -- a preset that names no project ---------------------------------------------------------
 
-def test_a_preset_naming_no_project_keeps_its_own_names_inside_a_projects_folder(monkeypatch):
+def test_a_preset_naming_no_project_keeps_its_own_names_under_a_projects_root(monkeypatch):
     kestrel = _project("kestrel", lead="kestrel-lead", root="/work/kestrel")
     monkeypatch.setattr(presets, "projects_api", lambda what="this", avail=None: SimpleNamespace(
         list_projects=lambda: [kestrel], get=lambda key: kestrel,
         for_path=lambda path: kestrel))
-    folder = _project_preset("folderish", cwd="/work/kestrel/sub")
+    inside = _project_preset("folderish", cwd="/work/kestrel/sub")
     comms = _comms_of({})
-    assert agent_names.next_name(folder, comms=comms,
+    assert agent_names.next_name(inside, comms=comms,
                                  available=lambda m: True) == ("folderish-lead", True)
-    seq = agent_names.for_preset(folder, comms=comms, available=lambda m: True)
+    seq = agent_names.for_preset(inside, comms=comms, available=lambda m: True)
     assert seq is not None and seq.next_name == "folderish-lead"
 
     def roster(*, timeout_s: float = 10.0):
@@ -468,7 +468,7 @@ def test_a_preset_naming_no_project_keeps_its_own_names_inside_a_projects_folder
 
     found = presets.Presets(
         path=presets.path(), defaults=MappingProxyType({}), seats=MappingProxyType({}),
-        projects=MappingProxyType({"folderish": folder}))
+        projects=MappingProxyType({"folderish": inside}))
     snap = agent_names.snapshot(found, available=lambda m: True,
                                 comms=SimpleNamespace(roster=roster))
     assert dict(snap.projects)["folderish"].next_name == "folderish-lead"

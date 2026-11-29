@@ -103,7 +103,7 @@ def test_resolve_respects_typed_identity_preset_identity_and_leave_out(with_comm
     assert left.sources["identity"] == presets.LEFT_OUT
 
 
-def test_resolve_gives_a_preset_naming_no_project_its_own_names_in_a_projects_folder(
+def test_resolve_gives_a_preset_naming_no_project_its_own_names_under_a_projects_root(
         with_comms, work, monkeypatch):
     kestrel = presets.projects_api().get("kestrel")
     monkeypatch.setattr(presets, "projects_api", lambda what="this", avail=None: SimpleNamespace(
@@ -116,7 +116,7 @@ def test_resolve_gives_a_preset_naming_no_project_its_own_names_in_a_projects_fo
     assert resolved.sources["identity"] == presets.FILLED
 
 
-def test_resolve_takes_the_presets_own_names_in_a_folder_picked_elsewhere(
+def test_resolve_takes_the_presets_own_names_in_a_place_picked_elsewhere(
         with_comms, work, monkeypatch, tmp_path):
     kestrel = presets.projects_api().get("kestrel")
     elsewhere = tmp_path / "atlas"
