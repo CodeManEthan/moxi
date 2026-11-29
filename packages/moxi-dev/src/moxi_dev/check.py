@@ -71,8 +71,9 @@ package name stops it there, before any step runs. Then, in order:
    dependencies or dependency groups, is picked too, and so on until nothing is added: a
    plain path filter would skip a dependent's tests and its contract check. An edge to
    `moxi-dev` is left out of that, since every package lists it in its dev group.
-   `--with-dependents` goes with `--base`, `--finding` and `--pick`; with `--full`,
-   `--static` or `--only` it is a usage error. `--full` picks every package.
+   `--with-dependents` goes with `--base`, `--finding`, `--pick` and `--leave-out`;
+   with `--full`, `--static`, `--only` or `--package` it is a usage error. `--full`
+   picks every package.
 
    `--package NAME` and `--leave-out NAME` select packages by hand, each given once for
    each package it names; a NAME is a package's folder under `packages/` or its
@@ -219,7 +220,8 @@ only the picked packages' jobs. It exits 0, or 2 with the reason on stderr and n
 on stdout when the workspace or the base can't be read.
 
 `--package` and `--leave-out` refuse each other, `--static`, `--only` and `--pick` (a
-usage error, exit 2); they combine with `--full`, `--base` and `--finding`.
+usage error, exit 2); they combine with `--full`, `--base` and `--finding`. `--package`
+refuses `--with-dependents` too, since it adds no dependent; `--leave-out` takes it.
 """
 
 from __future__ import annotations
@@ -1382,6 +1384,10 @@ def main(argv: list[str]) -> int:
     selecting = "--package" if args.package else "--leave-out" if args.leave_out else None
     if selecting and (args.static or args.only or args.pick):
         _parser().error(f"{selecting} cannot be combined with --static, --only or --pick")
+    if args.package and args.with_dependents:
+        _parser().error("--package cannot be combined with --with-dependents: --package "
+                        "checks exactly the packages it names; give a dependent its own "
+                        "--package, or leave --package out for the wider pick")
     if args.only and (args.full or args.base or args.finding):
         _parser().error("--only cannot be combined with --full, --base or --finding")
     if args.static and (args.only or args.full or args.base or args.finding):

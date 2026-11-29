@@ -1645,6 +1645,18 @@ def test_a_selection_takes_no_other_selection_or_mode(repo, monkeypatch, capsys,
     assert "cannot be combined with" in capsys.readouterr().err
 
 
+def test_package_takes_no_dependents_and_the_refusal_names_the_fix(repo, monkeypatch,
+                                                                     capsys):
+    monkeypatch.setattr(check, "check", lambda *a, **kw: pytest.fail("the check ran"))
+    monkeypatch.chdir(repo)
+    with pytest.raises(SystemExit) as stop:
+        check.main(["--package", "cache", "--with-dependents"])
+    assert stop.value.code == 2
+    err = capsys.readouterr().err
+    assert "--package cannot be combined with --with-dependents" in err
+    assert "give a dependent its own --package" in err
+
+
 def test_main_reads_each_selection_with_full_base_and_finding(repo, monkeypatch):
     seen = []
     monkeypatch.setattr(check, "check", lambda root, **kw: seen.append(kw) or check.Result())
