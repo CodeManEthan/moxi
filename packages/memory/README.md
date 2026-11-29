@@ -83,8 +83,8 @@ line. A search for one word is a single search.
 - `--forks`: search sessions launched as forks of another session too (below).
 - `--limit N`: how many hits, 10 by default.
 
-Each hit is two lines: its number, harness, session id, time (local, to the minute),
-project label and what the row is (`user`, `assistant`, `tool`, or `result` for the end
+Each hit is two lines: its number, harness, session id, time (to the minute, in the
+zone and clock of Moxi's time settings, `time.zone` and `time.clock`), project label and what the row is (`user`, `assistant`, `tool`, or `result` for the end
 of a tool result, with `failed` when the tool failed and `subagent <id>` on a subagent's
 row; a delivered message shows who delivered it in place of `user`: `hook` for a plugin's,
 comms mail among them, or `channel`, `peer`, `coordinator` or `task`), then the matching part of the text with each match marked `«...»`. Under the hits
@@ -252,7 +252,8 @@ recent sessions in <label>:
 - Both leave out this session, subagents, sessions launched as scratch or as forks, and
   sessions memory hasn't read a model answer of yet (below). An empty list is left out with its
   heading.
-- The time is the newest record memory read of that session, in local time.
+- The time is the newest record memory read of that session, in the zone and clock of
+  Moxi's time settings.
 - `moxi sessions read <session>` opens a listed session, whichever harness ran it.
 
 The lists come from memory's session table alone, never from the index, and work to a

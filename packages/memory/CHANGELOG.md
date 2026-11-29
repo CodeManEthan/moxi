@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Every time memory shows a person follows the core's time settings, `time.zone` and
+  `time.clock`: search's hit lines and its "rebuild running since" line, `status`, the
+  doctor's rows, the start lists and a recall's lines, as `2026-11-08 19:12` or
+  `2026-11-08 7:12 PM` in the setting's zone, where they were the process's local time in
+  24 hours. `clock.show` hands each to `moxi.times.moment`. `--json` and stored times
+  keep their form. memory now requires `moxi>=0.1.12`.
 - `moxi memory search` looks for rows holding every word first. When fewer than the
   limit do, it fills the list with rows holding any of the words, in their own order,
   and prints `fewer than N hits had every word; the rest have any word` where those
