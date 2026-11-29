@@ -248,7 +248,9 @@ OWNED_HINTS = {
 #: An override with one of these keys, passed on or as a `config` item, is refused like
 #: the row, in every mode. A key ending in `*` is a prefix, compared case-blind: Muse
 #: documents its permission profiles under `permissions.` and no key for its approval
-#: mode or sandbox, so every key that starts like those flags is fenced.
+#: mode or sandbox, so every key that starts like those flags is fenced. A key ending in
+#: `.*` is also the bare table name (`permissions`), since Muse reads a bare
+#: `permissions={...}` as its whole permissions table.
 POSTURE_KEYS = {
     "claude": ((), {}),
     "codex": (("-c", "--config", "--option"),
@@ -1814,9 +1816,8 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     no row that sets what a posture row sets (`POSTURE_FLAGS`), `HeldFlag` when it is a
     host flag no launch passes on (`HELD_FLAGS`), `HeldValue` when a token is a held
     value of a flag or a config override with a held key (`HELD_VALUES`, `HELD_KEYS`),
-    and `PostureKey` when it
-    is a config override or a settings string whose key does (`POSTURE_KEYS`,
-    `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
+    and `PostureKey` when it is a config override or a settings string whose key does
+    (`POSTURE_KEYS`, `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
     check_for_update_on_startup=false`) matches only when the value's key does. `mode`
     is the launch's mode when it is known, for the refusal's hint. A harness that
     passes nothing on (`passes_on`) refuses any token, `NoPassthrough`."""
@@ -1856,7 +1857,10 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
 
 def key_matches(pattern: str, key: str) -> bool:
     """Whether a config override's `key` is the `pattern`: the same key, or, for a
-    pattern ending in `*`, a key that starts with the rest, compared case-blind."""
+    pattern ending in `*`, a key that starts with the rest, compared case-blind; a
+    pattern ending in `.*` also matches the bare name before the dot, case-blind."""
+    if pattern.endswith(".*") and key.casefold() == pattern[:-2].casefold():
+        return True
     if pattern.endswith("*"):
         return key.casefold().startswith(pattern[:-1].casefold())
     return key == pattern
@@ -1867,7 +1871,7 @@ def refuse_posture_keys(harness: str, items: Iterable[object],
     """Raise `PostureKey` when a `key=value` config override of `items` has a key that
     sets what a posture row of `harness` sets (`POSTURE_KEYS`). A key that only starts
     with one is another key, unless the pattern ends in `*`: then it is a prefix,
-    compared case-blind."""
+    compared case-blind (a `.*` pattern also takes the bare name, `permissions`)."""
     _, keys = POSTURE_KEYS.get(harness, ((), {}))
     for item in items:
         key = str(item).partition("=")[0].strip()

@@ -252,6 +252,9 @@ def test_a_config_key_starting_contributor_is_refused(tokens):
 @pytest.mark.parametrize(("tokens", "row"), [
     (["-c", "permissions.x=1"], "permission_profile"),
     (["--config", 'Permissions.default_profile="p"'], "permission_profile"),
+    (["-c", "permissions={default_profile=\"p\"}"], "permission_profile"),
+    (["--config=Permissions=1"], "permission_profile"),
+    (["-c", "PERMISSIONS.x=1"], "permission_profile"),
     (["-c", "approval_x=1"], "approval_mode"),
     (["-c", "sandbox.x=1"], "disable_sandbox"),
 ])
@@ -278,6 +281,9 @@ def test_codex_posture_keys_still_match_whole_keys_only():
 def test_key_matches():
     assert catalog.key_matches("approval*", "Approval_X")
     assert not catalog.key_matches("approval*", "xapproval")
+    assert catalog.key_matches("permissions.*", "Permissions")
+    assert catalog.key_matches("permissions.*", "permissions.x")
+    assert not catalog.key_matches("permissions.*", "permissionsx")
     assert catalog.key_matches("sandbox_mode", "sandbox_mode")
     assert not catalog.key_matches("sandbox_mode", "SANDBOX_MODE")
 
