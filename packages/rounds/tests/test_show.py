@@ -9,7 +9,7 @@ import pytest
 from moxi import cli
 
 from moxi_rounds import (asking, dropping, index, leads, log, moving, numbers, opening,
-                         options, paths, preparing, ruling, showing, shown)
+                         options, paths, preparing, ruling, showing, state)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadName, NoRound, Refused
 
@@ -284,39 +284,30 @@ def test_a_question_moved_away_is_shown_as_moved_with_where_it_went(rounds, caps
     assert "moved from: P1" in printed(capsys, B)
 
 
-def test_rulings_are_shown_with_their_pointers_and_whether_each_was_shown(
-        rounds, capsys):
+def test_rulings_are_shown_with_their_pointers(rounds, capsys):
     rule(text=RULED, at=T2, reason="it is only a display")
     rule(text=RULED + " Again.", at=T3, record="https://example.test/said")
     rule(text=RULED + " Thrice.", at=T5)
-    shown.mark(A, "C2", record="comms:20", by="planner")
-    rule("proj-a", item=f"readback={T2}", record="comms:90", at=T6)
 
     assert f"""\
 rulings: 3
   C1: {RULED}
-    record: comms:12   kind: substance   by: planner   at: {T2}   stages: all   \
-shown: read back through {T2}
+    record: comms:12   kind: substance   by: planner   at: {T2}   stages: all
     reason: it is only a display
   C2: {RULED} Again.
-    record: https://example.test/said   kind: substance   by: planner   at: {T3}   \
-stages: all   shown: comms:20
+    record: https://example.test/said   kind: substance   by: planner   at: {T3}   stages: all
   C3: {RULED} Thrice.
-    record: comms:12   kind: substance   by: planner   at: {T5}   stages: all   \
-not shown
+    record: comms:12   kind: substance   by: planner   at: {T5}   stages: all
 """ in printed(capsys, A)
     found = data(capsys)["rulings"]
-    assert [(one["id"], one["record"], one["shown"], one["shown_record"],
-             one["read_back"]) for one in found] == [
-        ("C1", "comms:12", True, None, T2),
-        ("C2", "https://example.test/said", True, "comms:20", None),
-        ("C3", "comms:12", False, None, None)]
+    assert [(one["id"], one["record"]) for one in found] == [
+        ("C1", "comms:12"), ("C2", "https://example.test/said"),
+        ("C3", "comms:12")]
     assert found[0] == {
         "id": "C1", "text": RULED, "record": "comms:12",
         "reason": "it is only a display", "kind": "substance", "rules": None,
         "stages": "all", "chose": None, "by": "planner", "at": T2, "supersedes": None,
-        "revokes": None, "replaced_by": None, "revoked_by": None, "shown": True,
-        "shown_record": None, "read_back": T2}
+        "revokes": None, "replaced_by": None, "revoked_by": None}
 
 
 def test_a_ruling_replaced_or_taken_back_says_by_which(rounds, capsys):
@@ -334,19 +325,32 @@ def test_a_ruling_replaced_or_taken_back_says_by_which(rounds, capsys):
     assert "  C3: revoke:C2\n" in out and "takes back: C2" in out
 
 
-def test_the_history_is_every_event_oldest_first(rounds, capsys):
+def test_old_showing_records_stay_in_the_history_and_take_ids(rounds, capsys):
     ask()
     rule(item="Q1", text=ANSWER, at=T3)
-    shown.mark(A, "C1", record="comms:20", by="curator", at=T4)
+    path = log.round_log(rounds / "a-round")
+    log.append(path, "ruling.shown", {"ids": ["C1"], "record": "comms:20"},
+               by="curator", at=T4)
+    log.append(path, "ruling.recorded",
+               {"id": "C2", "record": "comms:90", "kind": "process",
+                "rules": f"readback={T3}"}, by="planner", at=T5)
 
-    assert printed(capsys, A).endswith(f"""\
-history: 4 events
+    folded = state.fold(log.read(path))
+    assert [one.rules for one in folded.rulings] == ["Q1", f"readback={T3}"]
+    assert ruling.next_id("C", folded.rulings) == "C3"
+    output = printed(capsys, A)
+    assert f"C2: readback={T3}" in output
+    assert "shown:" not in output and "not shown" not in output
+
+    assert output.endswith(f"""\
+history: 5 events
   1  {T1}  planner  round.opened
   2  {T2}  scout  question.asked  Q1
   3  {T3}  planner  ruling.recorded  C1
   4  {T4}  curator  ruling.shown  C1
+  5  {T5}  planner  ruling.recorded  C2
 """)
-    assert data(capsys)["history"] == log.read(log.round_log(rounds / "a-round"))
+    assert data(capsys)["history"] == log.read(path)
 
 
 def test_a_round_is_shown_alone(rounds, capsys):
@@ -498,19 +502,18 @@ def test_a_log_changed_outside_this_machine_is_shown_with_the_notice(rounds, cap
     assert data(capsys)["notice"] is None
 
 
-def test_with_the_projects_log_unreadable_a_ruling_is_not_said_to_be_unshown(
+def test_with_the_projects_log_unreadable_the_error_is_said_without_showing(
         rounds, capsys):
     rule(text=RULED, at=T2)
-    rule(text=RULED + " Again.", at=T3)
-    shown.mark(A, "C1", record="comms:20", by="planner")
+    rule("proj-a", text=RULED + " Again.", at=T3)
     with log.project_log(rounds).open("ab") as fh:
         fh.write(b"not an event\n")
 
     found = data(capsys)
-    assert [one["shown"] for one in found["rulings"]] == [True, None]
     assert str(log.project_log(rounds)) in found["register_unreadable"]
     out = printed(capsys, A)
-    assert "what the operator has read back is not known: " in out and "shown: not known" in out
+    assert "the project's log cannot be read, so its standing rulings and " in out
+    assert "shown:" not in out and "not shown" not in out
 
 
 # -- what is not shown -------------------------------------------------------------------

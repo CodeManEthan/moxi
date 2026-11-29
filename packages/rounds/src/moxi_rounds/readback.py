@@ -20,11 +20,10 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Mapping
 
-from . import corrections
 from . import state as states
 
 #: What starts the item of a read-back; the time the list was read through follows.
-READBACK = corrections.READBACK
+READBACK = "readback="
 
 #: A time as a log writes one: UTC, to the second.
 TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
@@ -54,7 +53,7 @@ def unmarked(state: states.State) -> Iterator[tuple[str, Mapping]]:
     said it, the ruling it replaces and the one it takes back, and when it was recorded.
     Whether a read-back of the project covers that time is not in this log."""
     for ruling in state.rulings:
-        if ruling.id is None or ruling.shown is not None or read_back(ruling):
+        if ruling.id is None or getattr(ruling, "shown", None) is not None or read_back(ruling):
             continue
         yield ruling.id, {"text": ruling.text, "rules": ruling.rules,
                           "record": ruling.record, "supersedes": ruling.supersedes,

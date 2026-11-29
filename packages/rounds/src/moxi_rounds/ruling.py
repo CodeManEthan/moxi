@@ -73,13 +73,8 @@ second ruling of it replaces the first and names it, and one taken back leaves t
 decision open. A ruling of a decision the lead settled replaces the settlement and
 names its line (`settlement`).
 
-**Shown.** A ruling is recorded by someone else than the operator, so what is returned
-holds the sentence as the appended event has it, and the sentence of the question it
-answers, for whoever recorded it to put in front of the operator; `shown` has the mark
-that says the operator saw it. `readback=TIME`, on a project, is the operator's word of
-having read the project's list of rulings not yet shown through `TIME`. Each read-back
-is a ruling of its own, an act on the process: any number is recorded, the same time
-included, none names an earlier one, and none is taken back.
+The returned ruling holds the sentence as the appended event has it and the sentence
+of the question it answers.
 """
 
 from __future__ import annotations
@@ -88,8 +83,8 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
-from . import (builds, corrections, decisions, ending, folders, log, open_builds,
-               pointers, questions, shown, skips, stages, stepping, write)
+from . import (builds, corrections, decisions, ending, folders, open_builds,
+               pointers, questions, skips, stages, stepping, write)
 from . import options as choices
 from . import settings as own
 from . import state as states
@@ -183,15 +178,6 @@ class Ruled:
         it: the project for a standing ruling, wherever it was recorded from."""
         return self.name.partition("/")[0] if self.standing else self.name
 
-    @property
-    def read_back(self) -> str | None:
-        """The time a read-back says the list was read through; None for any other
-        ruling. A read-back is the operator's own word and is never itself shown to the
-        operator."""
-        rules = self.event.get("rules") or ""
-        return rules[len(shown.READBACK):] if rules.startswith(shown.READBACK) else None
-
-
 def rule(target: str, *, by: str, record: str | None = None, text: str | None = None,
          reason: str | None = None, standing: bool = False, scope: str | None = None,
          stages: str | None = None, item: str | None = None,
@@ -216,9 +202,7 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
       the id of a ruling, to take that ruling back; `skip:` and a step, with `:` and
       a stage for a step of one stage; `flow:` and a flow's name, to move the round
       to that flow; `unstage:` and a stage, to take it out of the plan; `unafter:`,
-      a stage, `=` and a stage it waits for, to take that wait off; on a project,
-      `readback=` and a time, the operator's word of having read the list of rulings
-      not yet shown through then.
+      a stage, `=` and a stage it waits for, to take that wait off.
     - `until`: with `park:`, what the question waits for: a stage of the round, `B2`,
       or another round, `round:<project>/<slug>`.
     - `chose`: with a question's id, the key of the option the operator chose. With no
@@ -242,8 +226,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     key the
     question does not offer, a second ruling of a thing that does not name the first,
     a correction of a ruling that is of the other log, that the log does not hold,
-    that no longer stands, or that rules another thing, or a read-back through a time
-    that is no ruling's or is not yet past. A refusal leaves both logs as they were.
+    that no longer stands, or that rules another thing. A refusal leaves both logs as
+    they were.
     """
     if not isinstance(target, str) or not target.strip():
         raise BadArgument("nothing says what the ruling is on",
@@ -285,11 +269,6 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
                 "PTR")])
     scoped = None if scope is None else parse_scope(scope)
     staged = None if stages is None else parse_stages(stages)
-    if at is None and (item or "").startswith(shown.READBACK):
-        # A read-back is held to a time before the second it is recorded in, so that
-        # second is fixed here, where the gate and the event both read it.
-        at = log.stamp()
-
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = home.project if slug is None else f"{home.project}/{slug}"
@@ -884,43 +863,10 @@ def _unafter(item: str, asked: Asked) -> Form | None:
                 gates=tuple(stages.unafter_gates(*parsed, name=asked.name)))
 
 
-# -- the operator's word of having read the list ------------------------------------------
-
-def _readback(item: str, asked: Asked) -> Form | None:
-    """A read-back: the operator's word of having read the project's list of rulings
-    not yet shown through a time. An act on the process, and a ruling of its own each
-    time: it names no earlier one."""
-    if not item.startswith(shown.READBACK):
-        return None
-    time = item[len(shown.READBACK):]
-    project = asked.name.partition("/")[0]
-    if asked.slug is not None:
-        raise BadArgument("a read-back is of a project's whole list, its rounds' "
-                          "rulings and its register's together",
-                          f"record it on the project: moxi rounds rule {project} "
-                          f"{shown.READBACK}TIME --record PTR")
-    if not shown.TIME.fullmatch(time):
-        raise BadArgument(f"{time!r} is not a time a list is shown through",
-                          "give the time the list the operator read was headed with, as "
-                          f"{shown.READBACK}2026-01-02T03:04:05Z")
-    if asked.supersedes is not None:
-        raise BadArgument("a read-back replaces none before it: each is a ruling of "
-                          "its own, and the newest covers every earlier one",
-                          "leave --supersedes out")
-    if asked.scoped:
-        raise BadArgument("--scope is for a ruling that says what is built",
-                          "leave --scope out")
-    if asked.text is not None and not asked.text.strip():
-        raise BadArgument("--text says nothing", "give the sentence, or leave --text "
-                                                 "out")
-    return Form(kind=PROCESS, rules=item, fields=_said(asked),
-                gates=(shown.ends_a_list(time, name=asked.name, at=asked.at),))
-
-
 #: The builders of the forms that rule an item, each `fn(item, asked) -> Form | None`,
 #: None when the item is not its own. The first that knows the item builds the form.
 _ITEM_FORMS: tuple[Callable[[str, Asked], Form | None], ...] = (
-    _answer, _park, _narrow, _withdraw, _revoke, _readback, _skip, _skip_action, _flow,
+    _answer, _park, _narrow, _withdraw, _revoke, _skip, _skip_action, _flow,
     _credit, _unstage, _unafter, _decide)
 
 

@@ -36,13 +36,9 @@ def run(target, *argv, text=SAID, record="comms:12"):
 
 
 def printed(ruling_id, said, holder="proj-a/a-round", *, question=None):
-    """What `rule` prints for one ruling: the sentence as recorded, the question it
-    answers, and how whoever recorded it says the operator was shown it."""
+    """What `rule` prints for one ruling and the question it answers."""
     answers = "" if question is None else f"in answer to {question[0]}: {question[1]}\n"
-    return (f"Recorded as {ruling_id}: {said}\n{answers}"
-            'show the operator this under "Recorded as" in your next message, then:\n'
-            f"  moxi rounds mark {holder} {ruling_id} --shown --record "
-            "<pointer to that message>\n")
+    return f"Recorded as {ruling_id}: {said}\n{answers}"
 
 
 def round_log(rounds, slug="a-round"):
@@ -71,6 +67,23 @@ def test_a_plain_ruling_is_recorded_in_the_rounds_log(rounds, capsys):
     assert not log.exists(log.project_log(rounds))
     out, err = capsys.readouterr()
     assert out == printed("C1", SAID) and err == ""
+
+
+def test_a_readback_item_is_no_longer_a_ruling_form(rounds, capsys):
+    assert main(["rule", "proj-a", f"readback={AT}", "--record", "comms:12"]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert f"'readback={AT}' is nothing a ruling can be on" in captured.err
+    assert not log.exists(log.project_log(rounds))
+
+
+def test_mark_has_no_shown_form(rounds, capsys):
+    assert main(["mark", "proj-a/a-round", "C1", "--shown", "--record",
+                 "comms:20"]) == 2
+
+    assert "--shown" not in capsys.readouterr().err
+    assert rulings(round_log(rounds)) == []
 
 
 def declare(rounds, *stages):

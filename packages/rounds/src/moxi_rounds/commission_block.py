@@ -20,10 +20,8 @@ design step, or a skipped one, they are the round's own rulings that say what is
 one. Nothing else from the register is in the block.
 
 **What the lead is told** after the block, by the same call that commissioned the
-build, so neither is a gate: each of the block's rulings the operator has not been
-shown, named with the round or project that holds it, with the `mark --shown` line for
-each holder; and each standing ruling that stands, names the stage's repo in its scope
-and is cited by no row, for the lead to check.
+build, is each standing ruling that stands, names the stage's repo in its scope and is
+cited by no row, for the lead to check. It is not a gate.
 
 **What changed since the block.** `changed(...)` gives, for a stage with an open build,
 each ruling recorded after the block was printed that is among the rulings the build
@@ -41,7 +39,6 @@ from pathlib import Path
 
 from . import checklist, corrections, flows, rebuilding, ruling, skips, stages, tracing
 from . import settings as own
-from . import shown as showings
 from . import state as states
 
 #: The steps the block speaks of.
@@ -54,44 +51,18 @@ FINISH = "finish"
 BUILDER = "builder"
 
 _NUMBERS = {1: "one", 2: "two", 3: "three", 4: "four"}
-_ROUND = "C"
-_STANDING = "S"
-
-
-@dataclass(frozen=True)
-class Unshown:
-    """One of the block's rulings the operator has not been shown: the `holder`, the
-    round or project whose log has it, and the `ruling`."""
-
-    holder: str
-    ruling: states.Ruling
-
-
 @dataclass(frozen=True)
 class Block:
-    """A build's commission block: its `lines`, the rulings it `gives`, and for the
-    lead the ones of those not yet `unshown` to the operator and the standing rulings
-    in the repo's scope no row cites (`uncited`)."""
+    """A build's commission block: its `lines`, the rulings it `gives`, and the
+    standing rulings in the repo's scope no row cites (`uncited`)."""
 
     lines: tuple[str, ...]
     gives: tuple[tracing.Given, ...]
-    unshown: tuple[Unshown, ...]
     uncited: tuple[states.Ruling, ...]
 
     def lead_lines(self) -> list[str]:
         """What is printed to the lead after the block."""
-        said = []
-        if self.unshown:
-            listed = showings.one_line(f"{one.holder} {one.ruling.id} {_text(one.ruling)}"
-                                       for one in self.unshown)
-            said.append(f"not yet shown to the operator: {listed}")
-            holders: dict[str, list[str]] = {}
-            for one in self.unshown:
-                holders.setdefault(one.holder, []).append(one.ruling.id)
-            said += [f"  then: moxi rounds mark {holder} {','.join(ids)} --shown "
-                     "--record PTR" for holder, ids in holders.items()]
-        said += [f"not cited, check: {one.id} {_text(one)}" for one in self.uncited]
-        return said
+        return [f"not cited, check: {one.id} {_text(one)}" for one in self.uncited]
 
 
 def _text(one: states.Ruling) -> str:
@@ -222,13 +193,9 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
         *_checklist_lines(state, settings, project=project, repo=repo),
         *(str(line) for line in own.build_setting(settings, repo, "brief")),
     ]
-    unshown = tuple(
-        Unshown(holder=name if one.ruling.id.startswith(_ROUND) else project,
-                ruling=one.ruling)
-        for one in gives if not showings.is_shown(one.ruling, register))
     uncited = (() if planned is None or planned.repo is None
                else _uncited(state, register, planned, gives))
-    return Block(lines=tuple(lines), gives=gives, unshown=unshown, uncited=uncited)
+    return Block(lines=tuple(lines), gives=gives, uncited=uncited)
 
 
 def _checklist_lines(state: states.State, settings, *, project: str,
@@ -322,5 +289,5 @@ def changed(state: states.State, register: states.State | None,
     return tuple(said)
 
 
-__all__ = ["BUILD", "CHECK", "VERIFY_BUILD", "FINISH", "BUILDER", "Unshown", "Block",
+__all__ = ["BUILD", "CHECK", "VERIFY_BUILD", "FINISH", "BUILDER", "Block",
            "block", "Change", "changed", "line"]

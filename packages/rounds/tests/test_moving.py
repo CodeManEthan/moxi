@@ -88,13 +88,9 @@ def count(path):
     return len(log.read(path)) if log.exists(path) else 0
 
 
-def recorded_as(ruling_id, rules, holder):
-    """What is printed for a move that is the operator's ruling: the ruling as
-    recorded, and how whoever recorded it says the operator was shown it."""
-    return (f"Recorded as {ruling_id}: {rules}\n"
-            'show the operator this under "Recorded as" in your next message, then:\n'
-            f"  moxi rounds mark {holder} {ruling_id} --shown --record "
-            "<pointer to that message>\n")
+def recorded_as(ruling_id, rules):
+    """What is printed for a move that is the operator's ruling."""
+    return f"Recorded as {ruling_id}: {rules}\n"
 
 
 def from_a_round(rounds, blocks=None):
@@ -329,8 +325,7 @@ def test_a_list_with_the_operators_pointer_is_taken_and_the_adoption_is_the_oper
     assert (gone.state, gone.ruling, gone.moved_to) == ("moved", "S1", f"{B}:Q1")
 
 
-def test_an_adoption_that_is_the_operators_ruling_is_printed_with_the_mark_that_says_the_operator_saw_it(
-        rounds, capsys):
+def test_an_adoption_that_is_the_operators_ruling_is_printed_as_recorded(rounds, capsys):
     from_a_round(rounds)
 
     assert main(["ask", B, "--adopt", "P1", "--blocks", "B2", "--record",
@@ -338,10 +333,8 @@ def test_an_adoption_that_is_the_operators_ruling_is_printed_with_the_mark_that_
 
     out, err = capsys.readouterr()
     assert out == (f"Q1: {SAID}\nblocks: B2   from: comms:11\nmoved from: P1\n"
-                   + recorded_as("S1", "move:P1", "proj-a"))
+                   + recorded_as("S1", "move:P1"))
     assert err == ""
-    # The id printed is the one a mark takes.
-    assert main(["mark", "proj-a", "S1", "--shown", "--record", "comms:30"]) == 0
 
 
 def test_a_move_that_is_not_the_operators_ruling_prints_no_ruling(rounds, capsys):
@@ -388,7 +381,7 @@ def test_the_operators_move_puts_a_rounds_question_on_the_projects_list(rounds, 
     out, err = capsys.readouterr()
     assert out == (f"P1: {SAID}\nblocks: none   from: comms:11\n"
                    f"moved from: {A}:Q1, where it held up B1,B2\n"
-                   + recorded_as("C1", "move:Q1", A))
+                   + recorded_as("C1", "move:Q1"))
     assert err == ""
 
 

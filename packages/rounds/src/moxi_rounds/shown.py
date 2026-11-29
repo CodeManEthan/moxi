@@ -59,7 +59,7 @@ def is_shown(ruling: states.Ruling, project_state: states.State) -> bool:
     shown: a mark names it, or a read-back of the project covers the time it was
     recorded. `project_state` is the state of the project's own log, which holds the
     read-backs."""
-    if ruling.shown is not None:
+    if getattr(ruling, "shown", None) is not None:
         return True
     read = through(project_state)
     return read is not None and ruling.at <= read

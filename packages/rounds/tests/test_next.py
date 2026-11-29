@@ -329,10 +329,9 @@ def test_a_version_whose_trace_rows_fail_is_waited_for_with_the_pass_named(
     printed = lines(capsys)
 
     assert printed[1] == "pass:  full of v1: no full pass over the design is recorded"
-    assert printed[-4:-2] == [
-        "waits: trace: v1 fails: no row for C1; a version whose rows pass is waited "
-        "for",
-        f"  fix: give design.md the rows, then moxi rounds fold {ROUND}"]
+    assert ("waits: trace: v1 fails: no row for C1; a version whose rows pass is "
+            "waited for") in printed
+    assert f"  fix: give design.md the rows, then moxi rounds fold {ROUND}" in printed
 
 
 def test_a_flow_with_no_questions_step_prints_the_hold_on_each_stage(opened, capsys):
@@ -487,7 +486,6 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
     fold(round_dir, stage("B1"))
     verdict(round_dir)
     fold(round_dir, stage("B1"))
-    made = rule()
 
     found = json.loads(run(capsys, "next", ROUND, "--json"))
 
@@ -513,10 +511,7 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
              "waits": [{"reason": "the design is not verified: it stands at none",
                         "fix": f"moxi rounds next {ROUND}"}]}],
         "close": {"waits": list(closing.waits(showing.show(ROUND).state))},
-        "warnings": [
-            {"what": "not-shown",
-             "text": f"not yet shown to the operator: {ROUND} {made} {SAID}",
-             "fix": f"moxi rounds mark {ROUND} {made} --shown --record PTR"}]}
+        "warnings": []}
 
 
 # -- the model of a tier -----------------------------------------------------------------
@@ -638,19 +633,6 @@ def test_a_newest_report_by_a_model_below_its_tier_is_warned_of(opened, capsys):
     assert warned(capsys, "model-below-tier") == []
 
 
-def test_a_ruling_not_yet_shown_is_warned_of_until_the_printed_mark_is_run(
-        round_dir, capsys):
-    first, second = rule(), rule(text="Times are shown in UTC.")
-
-    printed = lines(capsys)
-
-    assert said(printed, "warning:") == [
-        f"not yet shown to the operator: {ROUND} {first} {SAID} {ROUND} {second} "
-        "Times are shown in UTC."]
-    do(capsys, said(printed, "  fix:")[0], PTR="comms:7654321")
-    assert warned(capsys, "not-shown") == []
-
-
 def test_a_row_gone_stale_is_warned_of_and_waits_for_nothing(round_dir, capsys):
     first = rule()
     fold(round_dir, row(first))
@@ -662,6 +644,21 @@ def test_a_row_gone_stale_is_warned_of_and_waits_for_nothing(round_dir, capsys):
         "the design's row cites a ruling that stands no longer: "
         f"{first}, replaced by {second}"]
     assert said(lines(capsys), "waits:") == ["nothing"]
+
+
+def test_an_unreadable_project_log_names_what_cannot_be_checked(round_dir, capsys):
+    ruling.rule("proj-a", text=SAID, record=PTR, by="planner")
+    project_log = log.project_log(round_dir.parent)
+    with project_log.open("ab") as fh:
+        fh.write(b"not an event\n")
+
+    [found] = warned(capsys, "project-log-unreadable")
+
+    assert found["fix"] is None
+    assert found["text"].startswith(
+        "the project's log cannot be read, so its standing rulings and the round's "
+        "trace cannot be checked: ")
+    assert str(project_log) in found["text"]
 
 
 def test_a_ruling_no_row_cites_is_warned_of_for_each_stage_it_holds(opened, capsys):

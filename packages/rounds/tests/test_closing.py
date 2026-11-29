@@ -8,14 +8,13 @@ import json
 import pytest
 
 from moxi_rounds import (api, asking, closing, dropping, freezing, holds, log, numbers,
-                         opening, rendering, ruling, settling, state, verdicts)
+                         opening, rendering, ruling, settling, state, verdicts, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
 
 ROUND = "proj-a/a-round"
 ASKED = "Do agent-read times follow the settings?"
 PTR = "comms:1234567"
-SHOWN = "comms:1234599"
 
 FLOWS = """\
     [flows.paper]
@@ -672,9 +671,9 @@ def test_a_close_that_failed_is_reported_and_made_by_the_next_write(
     assert ("close waits for: nothing; the next write to the round closes it\n"
             in run(capsys, "show", ROUND))
 
-    run(capsys, "mark", ROUND, made.id, "--shown", "--record", SHOWN)
+    rule(text="Another ruling.")
 
-    assert types(round_dir)[-3:] == ["ruling.recorded", "ruling.shown", "round.closed"]
+    assert types(round_dir)[-3:] == ["ruling.recorded", "ruling.recorded", "round.closed"]
     assert status(round_dir) == "closed"
 
 
@@ -689,7 +688,7 @@ def test_a_verb_stopped_before_the_close_leaves_it_to_the_next_write(
             rule("skip:verify-design")
     assert types(round_dir)[-1] == "ruling.recorded" and status(round_dir) == "open"
 
-    run(capsys, "mark", ROUND, "C1", "--shown", "--record", SHOWN)
+    rule(text="Another ruling.")
 
     assert types(round_dir)[-1] == "round.closed"
 
@@ -702,16 +701,14 @@ def test_a_write_that_appends_nothing_still_makes_a_close_that_stopped_short(
             raise OSError("no room")
         patched.setattr(closing, "entry", fails)
         rule("skip:verify-design")
-        run(capsys, "mark", ROUND, "C1", "--shown", "--record", SHOWN)
-    assert types(round_dir)[-1] == "ruling.shown" and status(round_dir) == "open"
+        rule(text="Another ruling.")
+    assert types(round_dir)[-1] == "ruling.recorded" and status(round_dir) == "open"
     before = len(events(round_dir))
 
-    # The ruling is marked as shown already, so this verb has nothing of its own to
-    # record.
-    printed = run(capsys, "mark", ROUND, "C1", "--shown", "--record", SHOWN)
+    where = write.Where("proj-a", round_dir.parent, "a-round")
+    write.record(where, by="planner", event=lambda view, result: None)
 
     assert types(round_dir)[before:] == ["round.closed"]
-    assert printed.splitlines()[-1] == CLOSED_LINE
 
 
 def test_every_step_of_the_flow_keeps_a_round_open_not_only_the_design_s(
@@ -750,10 +747,10 @@ def test_a_closed_round_takes_no_new_work(closed):
 
 
 def test_a_write_to_a_closed_round_does_not_close_it_again(closed, capsys):
-    run(capsys, "mark", ROUND, "C1", "--shown", "--record", SHOWN)
+    rule("revoke:C1")
 
     assert types(closed).count("round.closed") == 1
-    assert types(closed)[-1] == "ruling.shown"
+    assert types(closed)[-1] == "ruling.recorded"
     assert status(closed) == "closed"
 
 
@@ -764,7 +761,7 @@ def test_a_dropped_round_is_not_closed_by_a_later_write(round_dir, monkeypatch, 
         rule("skip:verify-design")
         dropping.drop(ROUND, by="operator", record=PTR, run_by="planner")
 
-    run(capsys, "mark", ROUND, "C1", "--shown", "--record", SHOWN)
+    rule("revoke:C1")
 
     assert "round.closed" not in types(round_dir)
     assert status(round_dir) == "dropped"

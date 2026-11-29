@@ -132,8 +132,7 @@ TYPES = _types(
                "revokes", "moved_to", "was", "flow", "steps", "build", "head",
                "settlement"),
               required=("id", "record", "kind")),
-    # Rulings of this log were put in front of the operator: their ids, and the pointer
-    # to where the operator was shown them.
+    # An old event kept so logs that recorded it still load. Nothing writes one now.
     EventType("ruling.shown", ("ids", "record"), required=("ids", "record")),
     # A build began: its stage, repo, branch, the commit it was cut from, the branch it
     # is headed for, its worktree and scratch folder, its builder, the go pointer, the
