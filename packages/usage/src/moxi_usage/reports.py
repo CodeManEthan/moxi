@@ -1089,40 +1089,84 @@ def reader_calls(harness: str, session_id: str, *, agent: str = "main",
     reader. Raises `moxi.store.StoreTooNew` for an index a newer usage wrote. One read,
     nothing written."""
     from . import store
-    from .thresholds import Call
 
     if not session_id or not readable(env):
         return None
     conn = store.connect(env=env, create=False)
     try:
-        cursor = conn.cursor()
-        cursor.row_factory = None
-        files = cursor.execute(
-            f"SELECT f.id FROM files f WHERE {_SESSION_SQL} = ? AND {_AGENT_SQL} = ?"
-            " AND f.harness = ? ORDER BY f.first_ts IS NULL, f.first_ts, f.id",
-            (session_id, agent, harness)).fetchall()
-        if not files:
-            return None
-        calls = []
-        seen: set[int] = set()
-        for (file_id,) in files:
-            for key, context, read, written, one_hour, model, sidechain in cursor.execute(
-                    "SELECT r.key, r.input, r.cache_read, r.cache_write, r.cache_write_1h,"
-                    " COALESCE(NULLIF(r.model, ''), r.response_model), r.sidechain"
-                    " FROM requests r"
-                    " WHERE r.file_id = ? AND r.synthetic = 0 ORDER BY r.seq, r.key",
-                    (file_id,)).fetchall():
-                if key in seen or agent == "main" and sidechain:
-                    continue
-                seen.add(key)
-                if not context or context < 0:
-                    continue
-                five_minutes = (written - one_hour
-                                if written is not None and one_hour is not None else None)
-                calls.append(Call(context, read, five_minutes, one_hour, model or None))
-        return calls
+        return _reader_calls(conn, harness, session_id, agent)
     finally:
         conn.close()
+
+
+def _reader_calls(conn: sqlite3.Connection, harness: str, session_id: str,
+                  agent: str) -> list | None:
+    """`reader_calls` over an open index."""
+    from .thresholds import Call
+
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    files = cursor.execute(
+        f"SELECT f.id FROM files f WHERE {_SESSION_SQL} = ? AND {_AGENT_SQL} = ?"
+        " AND f.harness = ? ORDER BY f.first_ts IS NULL, f.first_ts, f.id",
+        (session_id, agent, harness)).fetchall()
+    if not files:
+        return None
+    calls = []
+    seen: set[int] = set()
+    for (file_id,) in files:
+        for key, context, read, written, one_hour, model, sidechain in cursor.execute(
+                "SELECT r.key, r.input, r.cache_read, r.cache_write, r.cache_write_1h,"
+                " COALESCE(NULLIF(r.model, ''), r.response_model), r.sidechain"
+                " FROM requests r"
+                " WHERE r.file_id = ? AND r.synthetic = 0 ORDER BY r.seq, r.key",
+                (file_id,)).fetchall():
+            if key in seen or agent == "main" and sidechain:
+                continue
+            seen.add(key)
+            if not context or context < 0:
+                continue
+            five_minutes = (written - one_hour
+                            if written is not None and one_hour is not None else None)
+            calls.append(Call(context, read, five_minutes, one_hour, model or None))
+    return calls
+
+
+def session_points(keys: Iterable[tuple[str, str]], *,
+                   env: Mapping[str, str] | None = None, table: Table | None = None,
+                   ) -> dict[tuple[str, str], Any]:
+    """Each `(harness, session id)` of `keys`'s main reader's live restart point
+    (`moxi_usage.thresholds.point` over `reader_calls`' calls), from the index as it is:
+    one connection, one read per key, no pass, and nothing written. A key is None when
+    the index holds no main file of that session; every key is None when there is no
+    index or it is at another version. `table` is the model table the points are priced
+    with; left out, the table in effect, read once. Raises `moxi.store.StoreTooNew` for
+    an index a newer usage wrote."""
+    from . import store, thresholds
+
+    wanted = list(dict.fromkeys(keys))
+    out: dict[tuple[str, str], Any] = dict.fromkeys(wanted)
+    if not wanted or not readable(env):
+        return out
+    if table is None:
+        from moxi.config import ConfigError
+
+        from . import models
+
+        try:
+            table = models.table(env)
+        except ConfigError:
+            table = None            # each point says why, as the route's does
+    conn = store.connect(env=env, create=False)
+    try:
+        for harness, session_id in wanted:
+            calls = _reader_calls(conn, harness, session_id, "main") if session_id else None
+            if calls is not None:
+                out[harness, session_id] = thresholds.point(thresholds.fold(calls),
+                                                            table=table, env=env)
+    finally:
+        conn.close()
+    return out
 
 
 def session(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,

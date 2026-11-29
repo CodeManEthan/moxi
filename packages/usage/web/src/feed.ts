@@ -94,6 +94,17 @@ export interface SessionRow extends RowSums, SessionRef {
   subagent_share: number | null;
   /** The newest request's whole prompt against its window; null when it was not read. */
   context: Context | null;
+  /** The session's own restart-point marks, `1x`, `1.5x` and `2x` in that order; empty
+   * when its point gives none, and then `marks_reason` says why (null for a row with no
+   * session id). */
+  marks: SessionMark[];
+  marks_reason: string | null;
+}
+
+/** One mark of a session's own restart point: the context size, in tokens, it sits at. */
+export interface SessionMark {
+  mark: string;
+  tokens: number;
 }
 
 /** A row of `/api/session`: one agent's use of one model. */
@@ -319,6 +330,9 @@ export interface Report<R, T extends Sums = Sums> {
   home?: string | null;
   /** `/api/session`'s context, as a sessions row carries it. */
   context?: Context | null;
+  /** `/api/session`'s marks and why it has none, as a sessions row carries them. */
+  marks?: SessionMark[];
+  marks_reason?: string | null;
   /** `/api/session`'s session; null when no one harness holds a session of that id. */
   ref?: SessionRef | null;
 }

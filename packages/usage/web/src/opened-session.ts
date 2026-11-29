@@ -353,6 +353,7 @@ export function placedRow(report: Report<AgentRow> | null, requests: RequestRow[
     cwd: ref.folder, project: null, models,
     first_ts: firsts.length ? Math.min(...firsts) : null, last_ts: lasts.length ? Math.max(...lasts) : null,
     turns: 0, subagent_share: null, context: report.context ?? null,
+    marks: report.marks ?? [], marks_reason: report.marks_reason ?? null,
   };
 }
 

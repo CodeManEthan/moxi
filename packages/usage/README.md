@@ -872,8 +872,8 @@ The page server's reads, each a `GET` under `/api`:
 | `per-percent` | `harness`, `limit_id`, `minutes` | what a point of one fresh window cost on this machine: typical, and the climbs that ran at the lowest and the highest output a point, each with its own cost a point, and what the points left buy at each, in output tokens and dollars |
 | `periods` | `harness`, `limit_id`, `minutes`, `count` (1 to 53, 13 unless asked) | the last periods of one fresh window, the current first: each harness's cost, output and requests over each, whole and up to the point the current one has reached, the last percent of each, and each harness's usual |
 | `daily` | `by` (`day`, `month`), filters | tokens and cost by day or month and model |
-| `sessions` | `top` (1 to 500, 200 unless asked), `skip`, `sort`, `order` (`asc`, `desc`), `q`, filters | sessions, dearest first unless `sort` names another column: the `top` after `skip`, `count` of them all, `more` after those sent, each with its `context`, `turns`, `subagent_share` and what names it |
-| `session` | `session`, filters | one session by agent and model, with its `context` and what names it (`ref`) |
+| `sessions` | `top` (1 to 500, 200 unless asked), `skip`, `sort`, `order` (`asc`, `desc`), `q`, filters | sessions, dearest first unless `sort` names another column: the `top` after `skip`, `count` of them all, `more` after those sent, each with its `context`, `marks`, `turns`, `subagent_share` and what names it |
+| `session` | `session`, filters | one session by agent and model, with its `context`, its `marks` and what names it (`ref`) |
 | `projects` | `by` (`project`, `folder`), filters | tokens and cost by project, or by folder alone, with the account's `home` folder |
 | `models` | filters | tokens and cost by model, with where each price came from |
 | `terms` | `by` (`model`, `day`, `month`, `agent`), `session`, filters | every term of each cost, and `saving` on the total |
@@ -905,7 +905,11 @@ a cold resume would pay to write that context to the cache again: `{dollars, wri
 reason}`, the tokens at the cache-write price of the newest request's model, at that
 request's time and in its tier. `write` is `1h`, the 1-hour price, when more than half
 of the main file's cache writes were at the hour, else `5m`; `dollars` is null with a
-`reason` when the model has no such price. Its `turns` is how
+`reason` when the model has no such price. A session's `marks` are its own restart
+point's marks, worked out as `restart-point` works out its main agent's: a `{mark,
+tokens}` for each of `1x`, `1.5x` and `2x` it gives, or none, and then `marks_reason`
+says why (too few calls, no cache reads stated, a model the table can't price). They are
+read for the rows sent only, one read a row. Its `turns` is how
 many distinct turns its main file's requests carry, whatever the range, 0 when none
 says its turn; its `subagent_share` is the part of its cost in the range that its
 subagents ran up, from 0 to 1. `window`'s sessions

@@ -331,8 +331,8 @@ def test_every_path_carries_the_path_mark_and_every_title_the_redact_mark():
     assert marked("/api/restart-point", "redact") == {
         "reason", "marks[].reason"}
     assert marked("/api/sessions", "redact") == {"filters[].value", "index.note",
-                                                 "rows[].name"}
-    assert {"rows[].title", "ref.name"} <= marked("/api/session", "redact")
+                                                 "rows[].name", "rows[].marks_reason"}
+    assert {"rows[].title", "ref.name", "marks_reason"} <= marked("/api/session", "redact")
     assert marked("/api/window", "redact") == {"readings.last.session.name",
                                                "used.rows[].name"}
 
@@ -499,7 +499,8 @@ def test_sessions_send_the_top_by_cost_and_how_many_more(seeded):
     first = body["rows"][0]
     assert set(first) == {"harness", "session_id", "name", "folder", "started", "known",
                           "cwd", "project", "models", "first_ts", "last_ts", "turns",
-                          "subagent_share", "context", *ROW_KEYS}
+                          "subagent_share", "context", "marks", "marks_reason",
+                          *ROW_KEYS}
     s1 = next(row for row in body["rows"] if row["session_id"] == "s1")
     assert (s1["cwd"], s1["harness"]) == ("/w/app", "claude")
     assert s1["models"] == ["m-a", "m-b", "mystery-9"]
@@ -641,6 +642,7 @@ def test_a_file_with_no_session_id_is_a_row_with_a_null_id_and_no_context(many):
     assert [(row["harness"], row["cwd"], row["requests"]) for row in loose] == [
         ("claude", "/w/loose-a", 1), ("claude", "/w/loose-b", 1)]
     assert all(row["context"] is None for row in loose)
+    assert all(row["marks"] == [] and row["marks_reason"] is None for row in loose)
     assert not any("title" in row for row in body["rows"])
     # nothing reads such a row by an id: the report's own key for it finds no session
     assert get("/api/session", session="file:1")["context"] is None
@@ -1310,6 +1312,64 @@ def test_the_restart_point_says_why_there_is_none(priced_point):
     assert body["model"] == "claude-unpriced-1" and body["reason"]
     assert {mark["reason"] for mark in body["marks"]} == {body["reason"]}
     assert all(mark["tokens"] is None for mark in body["marks"])
+
+
+def test_each_session_row_sent_carries_the_marks_its_restart_point_gives(priced_point):
+    parent_and_fork()
+    body = get("/api/sessions", utc="true")
+    rows = {row["session_id"]: row for row in body["rows"]}
+    for sid in (PARENT, FORK):
+        point = get("/api/restart-point", harness="claude", session=sid)
+        assert rows[sid]["marks"] == [{"mark": mark["mark"], "tokens": mark["tokens"]}
+                                      for mark in point["marks"]]
+        assert [mark["mark"] for mark in rows[sid]["marks"]] == ["1x", "1.5x", "2x"]
+        assert rows[sid]["marks_reason"] is None
+        # one session's answer carries the marks its row does, whatever the range
+        one = get("/api/session", session=sid, harness="claude", until="2000-01-01")
+        assert (one["marks"], one["marks_reason"]) == (rows[sid]["marks"], None)
+        assert get("/api/session", session=sid)["marks"] == rows[sid]["marks"]
+
+
+def test_a_session_whose_point_gives_no_marks_carries_none_and_why(priced_point):
+    parent_and_fork()
+    unpriced = ClaudeTranscript(Path(sessions.root("claude")), session_id=FORK[:-2] + "ff")
+    unpriced.user("go")
+    unpriced.assistant("ok", usage=usage(input_tokens=1_000, cache_read=20_000),
+                       model="claude-unpriced-1")
+    unpriced.write()
+    index.pass_(projects=None, workers=1)
+    row = next(row for row in get("/api/sessions", utc="true")["rows"]
+               if row["session_id"] == unpriced.session_id)
+    point = get("/api/restart-point", harness="claude", session=unpriced.session_id)
+    assert row["marks"] == [] and row["marks_reason"] == point["reason"]
+    assert row["marks_reason"]
+    one = get("/api/session", session=unpriced.session_id, harness="claude")
+    assert (one["marks"], one["marks_reason"]) == ([], point["reason"])
+    # a session the index doesn't hold under the harness asked
+    assert get("/api/session", session=PARENT, harness="codex")["marks_reason"] == (
+        pagehandlers.NO_READER)
+    # no harness holds a session of that id: no marks and no reason
+    nobody = get("/api/session", session="nobody")
+    assert (nobody["marks"], nobody["marks_reason"]) == ([], None)
+
+
+def test_one_marks_read_is_made_per_row_sent(priced_point, monkeypatch):
+    parent_and_fork()
+    asked = []
+    real = reports._reader_calls
+
+    def counted(conn, harness, session_id, agent):
+        asked.append((harness, session_id, agent))
+        return real(conn, harness, session_id, agent)
+
+    monkeypatch.setattr(reports, "_reader_calls", counted)
+    body = get("/api/sessions", utc="true", top="1", skip="1")
+    assert len(body["rows"]) == 1 and body["count"] == 2
+    row = body["rows"][0]
+    assert asked == [("claude", row["session_id"], "main")]
+    asked.clear()
+    get("/api/sessions", utc="true", sort="context", top="1")
+    assert len(asked) == 1, "the context sort reads every context but only the marks sent"
 
 
 def test_the_restart_point_needs_a_harness_and_a_session():

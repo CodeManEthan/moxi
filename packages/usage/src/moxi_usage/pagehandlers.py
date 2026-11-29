@@ -7,7 +7,10 @@ context and what resuming it would cost come from `moxi_usage.reports.session_co
 one read per session sent (per session of the range when `/api/sessions` sorts by
 context), and
 one opened window from `moxi_usage.limits.window`, which writes nothing. The restart
-point is worked out live from one reader's calls as the index holds them.
+point is worked out live from one reader's calls as the index holds them: one reader's
+for `/api/restart-point`, and each session's main reader's for the `marks` of the rows
+`/api/sessions` sends and of `/api/session` (`moxi_usage.reports.session_points`, one
+read per session).
 
 **Names.** An answer that names sessions asks the sessions module what names them, once,
 for the sessions it sends (for every session of the range when `/api/sessions` finds by
@@ -332,7 +335,8 @@ def _session_row(row: Mapping[str, Any]) -> dict[str, Any]:
             "cwd": _str(row.get("cwd")), "project": _str(row.get("project")),
             "models": _words(row.get("models")), "first_ts": _num(row.get("first_ts")),
             "last_ts": _num(row.get("last_ts")), "turns": _int(row.get("turns")) or 0,
-            "subagent_share": _share(row), "context": None, **_row_sums(row)}
+            "subagent_share": _share(row), "context": None, "marks": [],
+            "marks_reason": None, **_row_sums(row)}
 
 
 def _share(row: Mapping[str, Any]) -> float | None:
@@ -413,6 +417,46 @@ def _put_contexts(rows: list[dict[str, Any]]) -> None:
         row["context"] = _context(found.get((row["harness"], row["session_id"])))
 
 
+def _marks(found: Any) -> tuple[list[dict[str, Any]], str | None]:
+    """A session's marks from its restart point (`thresholds.Point`), as a row carries
+    them: each mark the point gives, `{mark, tokens}` in `thresholds.MARKS`' order, and
+    None; or none and why, the point's own reason (`NO_READER` when the index holds no
+    requests of the session's main reader)."""
+    from . import thresholds
+
+    if found is None:
+        return [], NO_READER
+    out = []
+    for name in thresholds.MARKS:
+        each = found.marks.get(name)
+        tokens = None if each is None else _int(each.tokens)
+        if tokens is not None:
+            out.append({"mark": name, "tokens": tokens})
+    if out:
+        return out, None
+    reasons = [_str(each.reason) for each in found.marks.values()]
+    return [], _str(found.reason) or next(filter(None, reasons), None) or thresholds.NO_POINT
+
+
+def _points(keys: list[tuple[str, str]]) -> dict[tuple[str, str], Any]:
+    try:
+        return reports.session_points(keys)
+    except _OWN_WORDS as exc:
+        raise lb.Refused(str(exc)) from None
+
+
+def _put_marks(rows: list[dict[str, Any]]) -> None:
+    """Sets each row's `marks` and `marks_reason` from its session's own restart point,
+    read in one index connection, one read per row with a session id; a row with none
+    has no marks and no reason."""
+    found = _points([(row["harness"], row["session_id"]) for row in rows
+                     if row["session_id"] is not None])
+    for row in rows:
+        if row["session_id"] is not None:
+            row["marks"], row["marks_reason"] = _marks(found.get((row["harness"],
+                                                                  row["session_id"])))
+
+
 def _finds(row: Mapping[str, Any], needle: str, items: Mapping[_Key, Any]) -> bool:
     """Whether the session's typed name, its folder or its project key holds `needle`
     (already casefolded), whatever the case. The folder is the one the row shows, the
@@ -446,9 +490,12 @@ def sessions(call: Any) -> dict[str, Any]:
     most 500) after the first `skip` (none unless asked); `count` is how many there are
     and `more` how many come after the rows sent. `skip` is a place in the order as the
     index stood at this call, so a pass between two calls can move a row. Each row sent
-    carries its session's `context` and what names the session, asked of the sessions
-    module for all the rows sent at once; a row with no session id has no context and is
-    named by its folder alone.
+    carries its session's `context`, its `marks` and what names the session, asked of the
+    sessions module for all the rows sent at once; a row with no session id has no
+    context and no marks and is named by its folder alone. `marks` are the 1x, 1.5x and
+    2x marks of the session's own restart point, worked out live from its main reader's
+    calls as `/api/restart-point` works them out, one read per row sent; with none,
+    `marks_reason` says why.
 
     `q` (2 to 200 characters) keeps the sessions whose typed name, folder or project key
     holds it, whatever the case; the total, the unpriced models and the rules are then
@@ -483,6 +530,7 @@ def sessions(call: Any) -> dict[str, Any]:
     sent = rows[skip:skip + top]
     if sort != "context":
         _put_contexts(sent)
+    _put_marks(sent)
     ref = _refs(((row["harness"], row["session_id"]) for row in sent), named=named)
     for row in sent:
         row.update(ref(row["harness"], row["session_id"], row["cwd"]))
@@ -499,9 +547,10 @@ def sessions(call: Any) -> dict[str, Any]:
 def session(call: Any) -> dict[str, Any]:
     """`GET /api/session?session=ID`: one session by agent and model, over the same
     filters, so it sums to that session's row of `/api/sessions`, and the session's
-    `context` as that row carries it, whatever the range, and `ref`, what names the
-    session. Without `harness`, the context and the reference are those of the one
-    harness holding a session of that id, null when none or two do."""
+    `context` and `marks` as that row carries them, whatever the range, and `ref`, what
+    names the session. Without `harness`, the context, the marks and the reference are
+    those of the one harness holding a session of that id: null, and no marks and no
+    reason, when none or two do."""
     key = (call.query.get("harness"), call.query["session"])
     answer = _read("session", call.query, session=key[1])
     rows = [{"agent": str(row.get("agent")), "kind": str(row.get("kind")),
@@ -510,10 +559,12 @@ def session(call: Any) -> dict[str, Any]:
              **_row_sums(row)} for row in answer["rows"]]
     harness = key[0] or (_origins([key]).get(key) or {}).get("harness")
     named = None
+    marks: tuple[list[dict[str, Any]], str | None] = ([], None)
     if harness is not None:
         named = _refs([(harness, key[1])], work_dirs=[(harness, key[1])])(harness, key[1])
+        marks = _marks(_points([(harness, key[1])]).get((harness, key[1])))
     return {**_report(answer, rows), "context": _context(_contexts([key]).get(key)),
-            "ref": named}
+            "marks": marks[0], "marks_reason": marks[1], "ref": named}
 
 
 def projects(call: Any) -> dict[str, Any]:
