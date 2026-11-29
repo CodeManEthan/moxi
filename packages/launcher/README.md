@@ -369,7 +369,13 @@ other name is substituted. A relaunch, recycle or resume keeps the name its row 
 returns every project preset's sequence through one free name past `next` (`running`,
 `taken`, `next`, `then`, with each entry's source `lead`, `associated` or `pattern`) and
 each seat preset's held state (`running`, `taken`, `free`), reading comms once per call
-for at most 2 seconds.
+for at most 2 seconds. Asked with `project=KEY`, `name=NAME` or both, it answers instead
+`asked`: the names of a project preset not saved yet that names that project (or, naming
+none, is called that name), or of the saved preset `NAME` naming that project in place
+of its own. They run through the first name and every associated agent, the pattern's
+first name after them, and on through `then`; a free name past `then` reads `free`.
+`asked.project` is the key of the project the names come from, null when the
+preset names none or projects doesn't know it; `projects` and `seats` are then empty.
 
 ## The launch log
 
@@ -1255,7 +1261,31 @@ its kind has a preset, one of its kind is applied, or the presets file has a pro
 own. Each opens a palette: typing finds by a preset's name, its project and what it sets;
 the arrow keys move, Enter picks and Shift+Enter launches. A row's `Launch` picks the
 preset and launches at once with no first turn; the text in the box and a brief file stay
-for the next launch. A seat that a running launch holds, one launched from the seat or
+for the next launch. `Edit` on the row the keys have reached, and `e` while the find
+field is empty, open that preset in a side sheet; any other `e` is typed into the find
+field. `+ New project preset` and `+ New seat preset`, at the foot, open the sheet for a
+preset that does not exist yet. The sheet is the same form as Options, opened for the
+preset. A Preset group comes first: the name, the project, a seat's home and its comms
+identity, and, for a new preset, `Start from`, which copies your defaults or another
+preset of the same kind into the new one. Then every row of the preset's harness,
+including the place, the brief and the handoff. A row your defaults or the preset set
+says so under the row, and a row the preset sets offers `Clear`. Where projects is
+installed, a project preset shows its agent names on a line with no field to edit: the
+names `/api/agent-names` gives the preset as the sheet has it, the ones its launches
+would take (see "Project preset agent names"). The line lists the project's lead and
+every associated agent and the pattern's next name, marks each `(running)`, `(taken)` or
+`(next)`, and ends with `…`. It reads `from the project` when the names come from a
+project projects knows; a project it doesn't know gives the preset's own pattern, without
+those words. The line follows a Project or a name changed and not yet saved, and shows
+on a new preset once it has a name or a project. It is absent without comms and for a
+preset that sets `identity`.
+`Save preset` and `Create preset` write the preset. A refusal
+sits under the row it names. When the preset has changed in the file since the sheet
+opened, the sheet says so and offers `Reopen`, which reads it again. `Remove`, on a
+preset that exists, asks once and then takes it out; if that preset is the one the
+launch is using, it comes off. Opening the sheet closes the palette and Options, and
+opening Options closes the sheet. On a phone the sheet fills the screen. A seat that a
+running launch holds, one launched from the seat or
 under the seat's identity, reads `running`, and its `Open` (and Shift+Enter) goes where the
 Sessions row's `Open` goes. A preset with a problem at level `error` reads `needs a fix`,
 and the presets file's own problems show at the palette's foot. On a phone a palette fills

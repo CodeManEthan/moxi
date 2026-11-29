@@ -23,7 +23,11 @@ live. Numbers named here are in `src/moxi_comms/constants.py`.
   speaking through voice, which binds the operator's name as it. Both are person kinds,
   so their mail is never held and their cache is never read.
   A send-only name is one a module or a registered program sends under and nobody binds
-  or mails ([adapters.md](adapters.md#send-only-names)). A scoped sender is a send-only
+  or mails ([adapters.md](adapters.md#send-only-names)). A module that tells something
+  once per key sends under its reserved name through the teller (`api.tell`), which
+  records each try before its send and its outcome after, in `STATE/comms/told/`, and
+  tries a send again while comms can't be reached; it uses the same send path and adds
+  no method. A scoped sender is a send-only
   name comms forms from one parent name and a word a module declares, which reaches that
   parent alone ([adapters.md](adapters.md#scoped-senders)).
 - **The CLI**, `moxi comms`, sends and reads through the daemon. With the daemon down
@@ -756,6 +760,7 @@ binding's `handed`.
 | `STATE/comms/comms.db` | the daemon; provisioning, the reserved-names listener and `moxi comms send-only` their own tables | messages, rooms, the queue, digests, cursors, the binding history, identities, operators, send-only names (a module's or a registered program's, by `reserved.holder`), the words modules declare for scoped senders (`scoped`), dropped mail and the hashes of the tools' tokens (0600, WAL) |
 | `DATA/comms/cards/<identity>` | each identity | the card `moxi comms whois` reads |
 | `STATE/comms/tokens/` | provisioning, the reserved-names listener, `moxi comms send-only` | the credential chain's token store (0600) |
+| `STATE/comms/told/` | the teller, in each module's process that tells (`api.tell`, `api.retry_told`) | one JSON-lines file per module, `<module>.jsonl`, with its lock `<module>.lock`: each told key, its recipients, each try and its outcome; a key kept for its `keep_days` after its last line (0600) |
 | `STATE/comms/codex/`, `STATE/comms/opencode/` | the Codex and OpenCode adapters | thread and session ids per identity |
 | `RUNTIME/comms/daemon.sock` | the daemon | the daemon socket |
 | `RUNTIME/comms/claim-<key>.sock` | each adapter | its session's claim socket (Moxi's short socket path when this one is too long) |
