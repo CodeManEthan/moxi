@@ -399,6 +399,10 @@ The replay support piece keeps proof when amend or rebase preserves a commit's c
 stores the local record in the repo's common git folder, shared by linked work trees.
 Adding `repo/commit-proof` also adds this support piece and starts the record.
 
+`moxi repo proof RANGE [PATH]` reads that local record and reports each commit as proved
+or unproved. It recognizes preserved changes, clean merges, cherry-picks and reverts, and
+prints amend or interactive-rebase commands for commits that need proof.
+
 One config key turns it on more widely: `commit_proof.everywhere` (default false) makes
 `git-hooks add` and `refresh` register the piece in each repo they touch that lacks it,
 as `commit_rules.everywhere` does for the commit-rules piece. To keep it off one of those

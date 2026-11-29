@@ -1519,6 +1519,27 @@ def rules(path: str | os.PathLike, *, proof: bool = True) -> list[str]:
     return [f"commit rules for {top}", *rule_lines_of(repo, state, top=top, proof=proof)]
 
 
+def proof(path: str | os.PathLike, range_: str, *, within: str | None = None) -> "Proof":
+    """The commit proof of ``range_``, oldest commit first, in the repo holding ``path``."""
+    repo = _resolve(path, within)
+    top = gitconf.work_tree(path)
+    state = _state(repo)
+    present = COMMIT_PROOF in state.pieces
+    needed = [COMMIT_PROOF_REPLAY]
+    missing = [pid for pid in needed if pid not in state.pieces]
+    problem = None
+    if present and missing:
+        names = ", ".join(missing)
+        problem = (f"commit proof needs {names}; add it with: moxi repo git-hooks add "
+                   f"{_arg(top)} {COMMIT_PROOF}")
+    from moxi_repo.proof_read import read
+
+    try:
+        return read(top, range_, present=present, problem=problem)
+    except (RuntimeError, ValueError) as exc:
+        raise Usage(str(exc)) from None
+
+
 def rule_lines_of(repo: Repo, state: State, *, top: Path, proof: bool = True) -> list[str]:
     """The lines `rules` prints under its heading, from a repo and the `State` already
     read from it: each registered piece's of `RULE_LINES`, for the work tree `top`. With
@@ -1789,7 +1810,8 @@ REEXPORTS = {**_PACKAGE_EXPORTS, "SpecError": "moxi_repo.committer",
              "resolve_project": "moxi_repo.projects",
              "ProjectUnavailable": "moxi_repo.projects", "resolve_repo": "moxi_repo.gitconf",
              "NotARepo": "moxi_repo.gitconf", "comment_prefix": "moxi_repo.commit_rules",
-             "quote_arg": "moxi_repo.run"}
+             "quote_arg": "moxi_repo.run", "CommitProof": "moxi_repo.proof_read",
+             "Proof": "moxi_repo.proof_read"}
 
 
 def __getattr__(name):
@@ -1807,7 +1829,7 @@ def __dir__():
 
 __all__ = ["Failure", "Usage", "Refused", "Busy", "Changed", "IndexUnreadable", "Report", "Problem", "PROBLEM_CODES", "REFUSAL_CODES", "SEEDS", "SETTING_CHECKS",
            "RULE_LINES", "EVERYWHERE", "available", "add", "plan_add", "remove", "enable", "plan_enable", "disable",
-           "refresh", "plan_refresh", "rules", "rule_lines_of", "own_hooks", "status",
+           "refresh", "plan_refresh", "rules", "proof", "rule_lines_of", "own_hooks", "status",
            "indexed", "indexed_repos", "open_indexed", "default_mode", "everywhere", "specs",
            "forget_spec", "module_of", "install_module", "uninstall_module",
            "chain_holders", "teardown", "Teardown", *sorted(REEXPORTS)]
