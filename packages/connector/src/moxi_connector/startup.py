@@ -25,8 +25,7 @@ fixed from the declarations, so a late or failed section keeps its place. Each s
 its title and at most `SECTION_MAX_LINES` lines, each cut to `LINE_MAX_CHARS` characters
 with `…` added. Past `TEXT_MAX_CHARS`, whole sections are dropped from the end and the last
 line names them by their declared titles. An `off` reading shows nothing in the text. The
-structured value holds no line: `as_of`, and each section shown or off with its kind,
-module, state, counts (empty unless `ok`) and, for `off`, its why.
+tool declares no output schema, and its text is the whole answer.
 
 Calls run under a `Limit` of their own, shared with no provider. The call's log row
 carries `provider` `connector` and the counts `sections`, `late`, `failed`, `off`, `cut`,
@@ -85,24 +84,6 @@ DESCRIPTION = (
 ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
                "openWorldHint": False}
 INPUT_SCHEMA = {"type": "object", "properties": {}, "additionalProperties": False}
-OUTPUT_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "as_of": {"type": "string"},
-        "sections": {"type": "array", "items": {
-            "type": "object",
-            "properties": {
-                "kind": {"type": "string"},
-                "module": {"type": "string"},
-                "state": {"type": "string", "enum": ["ok", "off", "late", "failed"]},
-                "counts": {"type": "object", "additionalProperties": {"type": "integer"}},
-                "why": {"type": "string"},
-            },
-            "required": ["kind", "module", "state", "counts"],
-        }},
-    },
-    "required": ["as_of", "sections"],
-}
 
 
 def ordered(declared: Sequence[tuple[str, Section]]) -> list[tuple[str, Section]]:
@@ -207,7 +188,7 @@ class Startup:
         #: Two calls at once; a third waits 5 s, then `busy`.
         self.limit = Limit()
         self.tool = Tool(TOOL_NAME, DESCRIPTION, INPUT_SCHEMA, self.call,
-                         output_schema=OUTPUT_SCHEMA, annotations=ANNOTATIONS, title=TITLE)
+                         annotations=ANNOTATIONS, title=TITLE)
 
     async def call(self, args: Mapping[str, Any], ctx) -> Result:
         started, at, fields = time.monotonic(), self.clock(), {}
@@ -227,22 +208,17 @@ class Startup:
         remaining = max(0.0, started + self.wait_s - time.monotonic())
         concurrent.futures.wait([future for _, _, future in joined], timeout=remaining)
 
-        # Each section shown: its place, its declared title, its text lines and its
-        # structured entry. Each off section: its place and its entry.
-        shown: list[tuple[int, str, list[str], dict[str, Any]]] = []
-        off: list[tuple[int, dict[str, Any]]] = []
+        # Each section shown: its declared title and its text lines.
+        shown: list[tuple[str, list[str]]] = []
         counts = {"late": 0, "failed": 0, "off": 0, "unscanned": 0}
-        for place, (module, section, future) in enumerate(joined):
-            entry: dict[str, Any] = {"kind": section.kind, "module": module, "counts": {}}
+        for _, section, future in joined:
             if not future.done():
                 counts["late"] += 1
-                shown.append((place, section.title, [LATE.format(title=section.title)],
-                              {**entry, "state": "late"}))
+                shown.append((section.title, [LATE.format(title=section.title)]))
                 continue
             if future.exception() is not None:
                 counts["failed"] += 1
-                shown.append((place, section.title, [FAILED.format(title=section.title)],
-                              {**entry, "state": "failed"}))
+                shown.append((section.title, [FAILED.format(title=section.title)]))
                 continue
             reading: Reading | None = future.result()
             if reading is None:
@@ -250,32 +226,23 @@ class Startup:
             counts["unscanned"] += reading.unscanned
             if reading.state == "off":
                 counts["off"] += 1
-                entry["state"] = "off"
-                if reading.why:
-                    entry["why"] = reading.why
-                off.append((place, entry))
                 continue
             lines = [section.title, *(_line(x) for x in reading.lines[:SECTION_MAX_LINES])]
-            shown.append((place, section.title, lines,
-                          {**entry, "state": "ok", "counts": dict(reading.counts)}))
+            shown.append((section.title, lines))
 
         source = SOURCE.format(time=at.strftime("%H:%M"))
         keep = len(shown)
         while True:
-            text = _render(source, [lines for _, _, lines, _ in shown[:keep]],
-                           [title for _, title, _, _ in shown[keep:]])
+            text = _render(source, [lines for _, lines in shown[:keep]],
+                           [title for title, _ in shown[keep:]])
             if len(text) <= TEXT_MAX_CHARS or keep == 0:
                 break
             keep -= 1
 
-        listed = sorted([(place, entry) for place, _, _, entry in shown[:keep]] + off,
-                        key=lambda pair: pair[0])
-        structured = {"as_of": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                      "sections": [entry for _, entry in listed]}
         fields.update(sections=len(declared), late=counts["late"], failed=counts["failed"],
                       off=counts["off"], cut=len(shown) - keep,
                       unscanned=counts["unscanned"], chars=len(text))
-        return Result(text, structured)
+        return Result(text, None)
 
 
 __all__ = ["DESCRIPTION", "HUNG_READ_S", "LINE_MAX_CHARS", "MEMORY_LINE", "OWNER", "Reads",
