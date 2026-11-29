@@ -464,3 +464,56 @@ def test_the_installed_projects_with_no_store_holds_no_work_dir(roots):
     assert answer["state"] == "up"
     assert answer["projects"] == []
     assert [(f["folder"], f["week"]) for f in answer["folders"]] == [("/work/moxi", 1)]
+
+
+# -- the project filter on the list routes -------------------------------------------------
+
+def _seed_projects(roots):
+    now = time.time()
+    claude(roots, 1, now - 600, cwd="/work/moxi")
+    claude(roots, 2, now - 2 * HOUR, cwd="/work/moxi/packages/ui")
+    claude(roots, 3, now - 3 * DAY, cwd="/work/notes")
+    claude(roots, 4, now - 4 * DAY, cwd="/work/loose")
+    return now
+
+
+def test_the_project_filter_keeps_the_sessions_the_project_holds(roots, stand_in):
+    now = _seed_projects(roots)
+    projects = stand_in(Projects({"/work/moxi": "moxi", "/work/moxi/packages/ui": "moxi",
+                                  "/work/notes": "notes"}))
+
+    moxi = read("/api/list", "project=moxi")
+    assert moxi["total"] == 2 and moxi["all"] == 4
+    assert [r["session"] for r in moxi["groups"][0]["rows"]] == [sid(1)]
+    days = [r["session"] for g in moxi["groups"][1:] for r in g.get("rows", [])]
+    assert days == [sid(2)]
+    assert projects.calls[-1] == ["/work/loose", "/work/moxi", "/work/moxi/packages/ui",
+                                  "/work/notes"]
+
+    listed = read("/api/folders", "project=moxi")["folders"]
+    assert [f["folder"] for f in listed] == ["/work/moxi", "/work/moxi/packages/ui"]
+
+    day = lists.local_day(now - 3 * DAY)
+    more = read("/api/more", f"group={day}&project=notes&now={now}")
+    assert [r["session"] for r in more["rows"]] == [sid(3)]
+    assert read("/api/list", "project=nobody")["total"] == 0
+
+
+def test_the_project_filter_is_refused_without_projects(roots, stand_in):
+    _seed_projects(roots)
+    stand_in(None)
+    for route, query in (("/api/list", "project=moxi"), ("/api/folders", "project=moxi"),
+                         ("/api/more", "group=recent&project=moxi")):
+        assert refused(route, query) == pagehandlers.PROJECTS_OFF
+    stand_in(Projects(offers=(1,)))
+    assert refused("/api/list", "project=moxi") == pagehandlers.PROJECTS_OFF
+    assert read("/api/list", "")["total"] == 4          # no filter asks for no projects
+
+
+def test_the_project_filter_is_refused_with_a_fixed_sentence_when_projects_fails(
+        roots, stand_in):
+    _seed_projects(roots)
+    secret = "/home/someone/.local/share/moxi/projects/projects.db is not a database"
+    stand_in(Projects(raises=RuntimeError(secret)))
+    pagehandlers._logged.clear()
+    assert refused("/api/list", "project=moxi") == pagehandlers.PROJECTS_UNREADABLE

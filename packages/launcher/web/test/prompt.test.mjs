@@ -6,7 +6,7 @@ import {
   briefFileOf, buttonWords, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, copied, edited, FIRST_TURN, RESUMING, resumeSent, followed, following, HOME_REFUSALS, IDLE, inFlight, launched, LAUNCHED, launchRequest, notesOf, NO_TARGETS,
   afterNoAnswer, aroundPage, parseTargets, PRESSED, UNREAD_TARGETS, previewed, runMenu, runOf, slotWords, startedWords, stopped,
   chipFace, chipMenu, firstOpen, folderFace, formValues, harnessName, hasEffort, HOME, openWhere, parsePlaces, pickOf, pickValues, placed, placeRows,
-  placeTime, projectKeys, samePick, SCRATCH_PICK, takesScratch, tilde, typedFolder, valueOf, whereFace, withProjects,
+  formUnread, NO_PLACE, notLaunched, placeTime, projectKeys, samePick, SCRATCH_PICK, takesScratch, tilde, typedFolder, valueOf, whereFace, withProjects,
 } from "../src/prompt-model.ts";
 
 const place = (project_key, cwd, at = "2026-11-10T18:45:00Z") => ({ project_key, cwd, at });
@@ -752,6 +752,14 @@ test("a headless launch from an empty box is refused in Home's own words, others
   assert.equal(/--|handoff|brief/.test(HOME_REFUSALS["no-brief"]), false);
   const sent = launched(ok({ refused: empty, command: null }), { target: "headless" }, []);
   assert.deepEqual(texts(sent.flight), [HOME_REFUSALS["no-brief"]]);
+});
+
+test("a launch that never leaves the page ends with the line that says why", () => {
+  const flight = notLaunched(NO_PLACE);
+  assert.equal(inFlight(flight), false);
+  assert.deepEqual(flight.lines, [{ name: "refused", tone: "problem", text: NO_PLACE }]);
+  assert.equal(formUnread("no answer from the shell"), "The launch form can't be read: no answer from the shell.");
+  assert.equal(formUnread(""), "The launch form for this preset can't be read.");
 });
 
 test("a preview that can't be read ends the launch and says why", () => {
