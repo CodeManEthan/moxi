@@ -21,11 +21,6 @@ LONE_FLAGS = {
 #: `moxi launcher run` takes its catalog's flags as well as its own, and its help says
 #: `moxi launcher catalog` lists them.
 CATALOG_OF = {("launcher", "run"): ("launcher", "catalog")}
-#: The commands that wait on `moxi launcher declare` and run's `--declaration`, which this
-#: tree doesn't have. The mark is strict: once both are here the case passes, the run
-#: fails, and the mark comes off.
-WAITING = {("launcher", "declare"), ("launcher", "run")}
-WAITING_WHY = "waits on moxi launcher declare and run's --declaration, not in this tree"
 
 
 def full_text() -> str:
@@ -76,9 +71,7 @@ def test_the_text_names_the_commands_it_should():
     assert ("doctor",) in COMMANDS and ("help",) in COMMANDS
 
 
-@pytest.mark.parametrize("words", [
-    pytest.param(w, marks=pytest.mark.xfail(strict=True, reason=WAITING_WHY))
-    if w in WAITING else w for w in sorted(COMMANDS)], ids=" ".join)
+@pytest.mark.parametrize("words", sorted(COMMANDS), ids=" ".join)
 def test_each_command_takes_help_and_its_flags(words, capsys):
     missing = sorted(m for m in role.tagged() if not modules.present(m))
     if missing:
