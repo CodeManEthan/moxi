@@ -6,6 +6,10 @@
   a test, probe or other moved home cannot replace the installed comms tokens. Renewing
   a reserved name or scoped sender word also removes old copies from every reachable
   credential step before writing the new token.
+- If your comms home was already moved for good, upgrading can leave its tokens in a
+  keychain that comms no longer reads. Run `moxi comms reserved renew NAME` once for
+  each reserved name, `moxi comms reserved renew --word NAME` for each word, and
+  `moxi comms send-only renew NAME` for each program name.
 - Rings. With the connector 0.1.2, when a verified agent's mail reaches comms' name in the
   Claude apps and a chat has passed its session id to `startup`, comms starts a turn in
   that chat with the mail: one `claude -p --cloud` run, at most one a minute per chat,

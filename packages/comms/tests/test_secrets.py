@@ -346,6 +346,8 @@ def test_the_account_default_home_keeps_the_keychain(profile, monkeypatch, tmp_p
         os.name == "nt", reason="XDG_STATE_HOME does not place Windows roots")),
     pytest.param("HOME", marks=pytest.mark.skipif(
         os.name == "nt", reason="HOME does not place Windows roots")),
+    pytest.param("WIN_PD_OVERRIDE_LOCAL_APPDATA", marks=pytest.mark.skipif(
+        os.name != "nt", reason="WIN_PD_OVERRIDE_LOCAL_APPDATA is Windows-only")),
 ])
 def test_a_moved_comms_home_skips_the_keychain(
         variable, profile, monkeypatch, tmp_path):

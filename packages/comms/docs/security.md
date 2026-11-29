@@ -66,8 +66,11 @@ environment first, then the user's keychain, then the token store. A token copie
 credential for this same-user trust boundary, not a new identity system.
 
 The keychain step runs only from the account's default comms home. Any other home,
-including a test or probe home and one moved by `MOXI_HOME` or the XDG variables, uses
-the chain's other steps.
+including a test or probe home, uses the chain's other steps. The state directory is
+moved by `MOXI_COMMS_HOME`, `MOXI_COMMS_STATE_HOME`, `MOXI_HOME` or `XDG_STATE_HOME`,
+by a different `HOME` on Linux or macOS, or by
+`WIN_PD_OVERRIDE_LOCAL_APPDATA` on Windows. Moving only `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `XDG_CACHE_HOME` or `XDG_RUNTIME_DIR` leaves the keychain available.
 
 Files from the 0.1.x posting-key layout that remain in a store outside comms' own
 store are not accepted by the 0.2.0 posting path. The migration removes the retired
