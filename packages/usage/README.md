@@ -45,8 +45,9 @@ the `moxi` command.
 ## Where its files live
 
 usage writes under Moxi's per-module directories, named here by their root. On Linux and
-macOS, `CONFIG/` is `$XDG_CONFIG_HOME` or `~/.config/moxi/`, `DATA/` is `$XDG_DATA_HOME`
-or `~/.local/share/moxi/` and `STATE/` is `$XDG_STATE_HOME` or `~/.local/state/moxi/`.
+macOS, `CONFIG/` is `$XDG_CONFIG_HOME/moxi/` or `~/.config/moxi/`, `DATA/` is
+`$XDG_DATA_HOME/moxi/` or `~/.local/share/moxi/` and `STATE/` is `$XDG_STATE_HOME/moxi/`
+or `~/.local/state/moxi/`.
 On Windows, config is under the roaming application data folder
 (`<Roaming>\moxi\config\`) and data and state under the local one
 (`<Local>\moxi\data\`, `<Local>\moxi\state\`). With `MOXI_HOME` set, all three are
@@ -201,7 +202,8 @@ from `room_at`.
 
 `check_rule(harness, rule)` lists every problem with the rule's shape, then a harness
 with no reader or a main window that reader does not give. It reads no reading.
-`rule(rule)` reads the same shape and raises `RuleError` at the first problem.
+`rule(rule)` reads the same shape and raises `RuleError` at the first problem. `room()`
+checks a rule the same way whether it gets a mapping or a `Rule`.
 
 `moxi usage room` prints the answer. See Commands.
 
@@ -872,8 +874,10 @@ snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
   app-server, the warn-at mark and the worker ceiling need it; else the events usage
   registers with turns, and its worker-ceiling guard.
 - `windows`: each main window a reader gives, and whether the readings store has read it
-  within `limits.history_days`. A warning when any has not, when there is no store yet,
-  or when the store cannot be read. It does not create the store.
+  within `limits.history_days`. It is ok whichever have been read, and with no store
+  yet, since a harness you don't run or a window your account never reports is no
+  fault. A warning only when the config or the store cannot be read. It does not create
+  the store.
 
 ## From Python
 

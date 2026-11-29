@@ -104,7 +104,7 @@ def _reading(harness, limit_id, minutes, observed):
 
 def test_no_readings_store_names_every_main_window_and_creates_nothing():
     found = row("windows")
-    assert found.state == "warn" and found.detail == _UNREAD
+    assert found.state == "ok" and found.detail == _UNREAD
     assert found.fix is None
     assert not readings.path().exists()
 
@@ -112,7 +112,7 @@ def test_no_readings_store_names_every_main_window_and_creates_nothing():
 def test_the_history_cap_comes_from_limits_history_days():
     write_config("[limits]\nhistory_days = 3\n")
     found = row("windows")
-    assert found.state == "warn"
+    assert found.state == "ok"
     assert found.detail.startswith("no readings store yet. ")
     assert "not read in the last 3 days" in found.detail
     assert "8 days" not in found.detail
@@ -126,10 +126,12 @@ def test_a_config_that_cannot_be_read_warns_and_creates_no_store():
     assert not readings.path().exists()
 
 
-def test_one_main_window_read_leaves_the_others_named():
+def test_one_main_window_read_leaves_the_others_named_and_is_ok():
+    # a harness the user does not run, or a window the account never reports, is
+    # named in the detail and is no fault
     _keep(_reading("claude", "plan", 300, NOW - 60))
     found = row("windows")
-    assert found.state == "warn"
+    assert found.state == "ok"
     assert found.detail == (
         "claude 5h: read; "
         "claude 7d: not read in the last 8 days; "
@@ -214,7 +216,7 @@ def test_an_older_readings_store_still_says_which_windows_were_read():
     finally:
         conn.close()
     found = row("windows")
-    assert found.state == "warn" and "claude 5h: read" in found.detail
+    assert found.state == "ok" and "claude 5h: read" in found.detail
     assert "claude 7d: not read in the last 8 days" in found.detail
     conn = moxi.store.connect(path, create=False)
     try:

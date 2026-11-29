@@ -686,6 +686,20 @@ def iso(epoch: Any) -> Any:
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def format_reset(epoch: Any, now: float) -> str:
+    """Local wall time, as coarse as the distance allows: `18:20` today, `Fri 09:00`
+    within the week, `Nov 06 09:00` beyond it; `unknown` for None or `UNKNOWN`."""
+    if epoch is None or epoch is UNKNOWN:
+        return "unknown"
+    when = datetime.fromtimestamp(epoch)
+    today = datetime.fromtimestamp(now)
+    if when.date() == today.date():
+        return when.strftime("%H:%M")
+    if abs((when - today).days) < 7:
+        return when.strftime("%a %H:%M")
+    return when.strftime("%b %d %H:%M")
+
+
 # --- a limit rule ---------------------------------------------------------------------
 
 class RuleError(ValueError):
@@ -993,10 +1007,10 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
     """Whether `harness` has room under `rule` at `now`.
 
     `rule` is a limit-rule mapping or a `Rule`. None, or a rule with no marks and no
-    wrap marks, is no rule: room, and no wrap. A mapping whose shape `rule()` refuses
-    raises `RuleError`. A harness with no reader, or a main window (`5h` or `7d`) its
-    reader does not give, answers `no-reader` and is not an error. Any other harness
-    name is not an error either.
+    wrap marks, is no rule: room, and no wrap. A mapping or a `Rule` whose shape
+    `rule()` refuses raises `RuleError`. A harness with no reader, or a main window
+    (`5h` or `7d`) its reader does not give, answers `no-reader` and is not an error.
+    Any other harness name is not an error either.
 
     A mark is over, under or cannot be told by `_mark_over`, and the wrap marks use
     that same test. The first match decides room: no marks; no reader; some mark over
@@ -1032,7 +1046,7 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
     return _room_answer(harness, has_room=has_room, reason=reason, deciding=deciding,
                         wrap=wrap, built=built, now=now,
                         why=_why(harness, deciding, reason=reason, has_room=has_room,
-                                 days=days))
+                                 days=days, now=now))
 
 
 def _no_rule_why(harness: str, *, wrap: bool = False) -> str:
@@ -1046,8 +1060,32 @@ def _as_rule(value: Mapping[str, Any] | Rule | None) -> Rule:
     if value is None:
         return Rule()
     if isinstance(value, Rule):
-        return value
+        return rule(_rule_mapping(value))
     return rule(value)
+
+
+def _rule_mapping(value: Rule) -> dict[str, Any]:
+    """A `Rule` as the mapping `rule()` reads, so a hand-built one is checked by the
+    same shape rules. A field that is not what a `Rule` holds is passed as it is, for
+    the check to name."""
+    return {"marks": _marks_mapping(value.marks),
+            "wrap_marks": _marks_mapping(value.wrap_marks),
+            "when_unknown": value.when_unknown}
+
+
+def _marks_mapping(marks: Any) -> Any:
+    if isinstance(marks, (str, bytes)) or not isinstance(marks, (list, tuple)):
+        return marks
+    return [_mark_mapping(mark) if isinstance(mark, LimitMark) else mark for mark in marks]
+
+
+def _mark_mapping(mark: LimitMark) -> dict[str, Any]:
+    found: dict[str, Any] = {"window": mark.window}
+    if mark.percent is not None:
+        found["percent"] = mark.percent
+    if mark.pace is not None:
+        found["pace"] = mark.pace
+    return found
 
 
 def _limit_settings(env: Mapping[str, str] | None) -> tuple[float, float]:
@@ -1248,15 +1286,18 @@ def _headroom(item: WindowRoom) -> float:
 
 
 def _why(harness: str, deciding: WindowRoom, *, reason: str, has_room: bool,
-         days: float) -> str:
+         days: float, now: float) -> str:
+    """The answer in one line. A time in it is the machine's local time; the fields
+    keep UTC."""
     window = deciding.window
     if reason == "at-mark":
         return (f"{harness} {window} is at {_num(deciding.used_percent)}%, "
-                f"at or past {_num(deciding.percent)}%. Room at {iso(deciding.room_at)}.")
+                f"at or past {_num(deciding.percent)}%. "
+                f"Room at {format_reset(deciding.room_at, now)}.")
     if reason == "pace":
         return (f"{harness} {window} is at {_num(deciding.used_percent)}%, above its "
                 f"pace line of {_num(deciding.line_percent)}% (pace {_num(deciding.pace)}). "
-                f"Room at {iso(deciding.room_at)}.")
+                f"Room at {format_reset(deciding.room_at, now)}.")
     if reason == _STALE:
         tail = ("The rule says go, so it has room." if has_room
                 else "There is no room until a newer reading.")

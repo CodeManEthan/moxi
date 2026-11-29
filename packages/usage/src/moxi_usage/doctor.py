@@ -30,8 +30,10 @@ at what usage's answers rest on:
   the events usage registers with turns and what each is for, and its two guards, the
   worker ceiling's and the stop's.
 * `windows`: each main window a reader gives, and whether the readings store has read
-  it within `limits.history_days`. `warn` when any has not, when there is no store
-  yet, or when the store cannot be read. It does not create the store.
+  it within `limits.history_days`. `ok` whichever have been read, and with no store
+  yet: a harness the user does not run, or a window an account never reports, is no
+  fault. `warn` only when the config or the store cannot be read. It does not create
+  the store.
 
 Every other check only reads: the index is opened as it is, and no pass runs.
 """
@@ -579,8 +581,9 @@ def windows_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
     """Each main window a reader gives, and whether the store has read it.
 
     A window counts as read when the store holds a reading of that harness's main
-    limit and that duration inside `limits.history_days`. A missing store is named
-    and not created. A store newer than this usage is not guessed at. An older store
+    limit and that duration inside `limits.history_days`. The row is `ok` whichever
+    windows have been read: the detail names each unread one, per harness. A missing
+    store is named and not created. A store newer than this usage is not guessed at. An older store
     is read as it is when it still has the columns a reading needs.
     """
     from . import readings
@@ -593,13 +596,12 @@ def windows_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
                    f"checked: {exc}", _CONFIG)
     path = readings.path(env)
     if not path.exists():
-        detail = _windows_said(set(), days)[1]
-        return Row(MODULE, "windows", "warn", f"no readings store yet. {detail}")
+        return Row(MODULE, "windows", "ok",
+                   f"no readings store yet. {_windows_said(set(), days)}")
     found, problem = _windows_found(path, now=now, days=days)
     if problem is not None:
         return problem
-    state, detail = _windows_said(found, days)
-    return Row(MODULE, "windows", state, detail)
+    return Row(MODULE, "windows", "ok", _windows_said(found, days))
 
 
 def _windows_found(path: Any, *, now: float,
@@ -648,22 +650,20 @@ def _windows_found(path: Any, *, now: float,
     return read, None
 
 
-def _windows_said(read: set[tuple[str, str, int]], days: float) -> tuple[str, str]:
-    """`(state, detail)` naming every main window and whether `read` holds it."""
+def _windows_said(read: set[tuple[str, str, int]], days: float) -> str:
+    """The detail naming every main window and whether `read` holds it."""
     from .windows import FIVE_HOUR, MAIN_LIMIT, READERS, SEVEN_DAY
 
     minutes_of = {"5h": FIVE_HOUR, "7d": SEVEN_DAY}
     parts: list[str] = []
-    unread = False
     for harness, keys in READERS.items():
         limit_id = MAIN_LIMIT[harness]
         for key in keys:
             if (harness, limit_id, minutes_of[key]) in read:
                 parts.append(f"{harness} {key}: read")
             else:
-                unread = True
                 parts.append(f"{harness} {key}: not read in the last {days:g} days")
-    return ("warn" if unread else "ok"), "; ".join(parts)
+    return "; ".join(parts)
 
 
 # --- text -------------------------------------------------------------------------------

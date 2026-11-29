@@ -351,7 +351,7 @@ def _cell(row: Any, now: float) -> str:
     # The percent is the percent USED, and the word says so: the harnesses' own apps
     # show what is left, and a bare number reads as that.
     # Of what else the reading said, only a spend limit's dollars are worth the line.
-    from .limits import dollars
+    from .limits import dollars, format_reset
 
     shown = dollars(row.extra)
     extra = ""
@@ -379,24 +379,6 @@ def format_age(seconds: float) -> str:
     if seconds < 86400:
         return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m"
     return f"{seconds // 86400}d{(seconds % 86400) // 3600:02d}h"
-
-
-def format_reset(epoch: Any, now: float) -> str:
-    """Local wall time, as coarse as the distance allows: `18:20` today, `Fri 09:00`
-    within the week, `Nov 06 09:00` beyond it; `unknown` for None or `UNKNOWN`."""
-    from datetime import datetime
-
-    from moxi_sessions.api import UNKNOWN
-
-    if epoch is None or epoch is UNKNOWN:
-        return "unknown"
-    when = datetime.fromtimestamp(epoch)
-    today = datetime.fromtimestamp(now)
-    if when.date() == today.date():
-        return when.strftime("%H:%M")
-    if abs((when - today).days) < 7:
-        return when.strftime("%a %H:%M")
-    return when.strftime("%b %d %H:%M")
 
 
 # --- room -----------------------------------------------------------------------------

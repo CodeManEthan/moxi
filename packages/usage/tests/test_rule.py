@@ -90,6 +90,31 @@ def test_a_wrap_mark_takes_a_percent_only():
     limits.rule({"wrap_marks": [{"window": "5h", "percent": 92}]})
 
 
+def test_a_rule_object_is_checked_by_the_same_shape_rules():
+    # a Rule built by hand gets no pass that its mapping would not
+    with pytest.raises(RuleError, match="marks\\[0\\].percent: give percent or pace"):
+        limits.room("claude", Rule(marks=(LimitMark("5h"),)), now=1.0, pull=False)
+    with pytest.raises(RuleError, match="wrap_marks\\[0\\].pace"):
+        limits.room("claude", Rule(wrap_marks=(LimitMark("5h", pace=2.0),)), now=1.0,
+                    pull=False)
+    with pytest.raises(RuleError, match="marks\\[0\\].percent: a percent"):
+        limits.room("claude", Rule(marks=(LimitMark("5h", percent=True),)), now=1.0,
+                    pull=False)
+    with pytest.raises(RuleError, match="when_unknown"):
+        limits.room("claude", Rule(when_unknown="later"), now=1.0, pull=False)
+    assert not readings.path().exists()
+
+
+def test_a_rule_object_of_good_shape_is_judged_as_its_mapping():
+    built = Rule(marks=(LimitMark("7d", 80),), wrap_marks=(LimitMark("5h", 92.0),))
+    mapping = {"marks": [{"window": "7d", "percent": 80}],
+               "wrap_marks": [{"window": "5h", "percent": 92}]}
+    by_rule = limits.room("grok", built, now=1.0, pull=False)
+    by_mapping = limits.room("grok", mapping, now=1.0, pull=False)
+    assert by_rule.as_dict() == by_mapping.as_dict()
+    assert by_rule.reason == "no-reader"
+
+
 def test_an_unknown_field_is_named():
     with pytest.raises(RuleError, match="spend"):
         limits.rule({"spend": 1})

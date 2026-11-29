@@ -3,6 +3,8 @@
 No test starts Codex. A pull through turns is the fake `turns` fixture.
 """
 
+import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -58,6 +60,25 @@ def put(*found, now=NOW):
         return readings.store(conn, found, now=now, days=8)
     finally:
         conn.close()
+
+
+@pytest.fixture
+def india():
+    """The machine's zone pinned to UTC+05:30 for one test, so a local time reads the
+    same on every machine and differs from UTC by more than whole hours."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("the process's zone can be pinned only where time.tzset exists")
+    before = os.environ.get("TZ")
+    os.environ["TZ"] = "Asia/Kolkata"
+    time.tzset()
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = before
+        time.tzset()
 
 
 def ask(harness, rule, now=NOW):
@@ -148,7 +169,7 @@ def test_a_rule_whose_shape_is_refused_raises_and_reads_no_store():
 
 # --- the one over test ----------------------------------------------------------------
 
-def test_a_percent_mark_is_over_at_the_mark_and_under_below_it():
+def test_a_percent_mark_is_over_at_the_mark_and_under_below_it(india):
     reset = NOW + HOUR
     put(claude(90.0, 300, reset, NOW - MIN))
     answer = ask("claude", {"marks": [percent("5h", 90)]})
@@ -156,8 +177,9 @@ def test_a_percent_mark_is_over_at_the_mark_and_under_below_it():
     assert answer.window == "5h" and answer.used_percent == 90.0
     assert answer.room_at == reset and answer.age_s == MIN
     assert answer.windows[0].over is True and answer.windows[0].state == "fresh"
-    assert limits.iso(reset) in answer.why
-    assert "at or past 90%" in answer.why
+    # the line shows the local time (05:10 at UTC+05:30); the fields keep UTC
+    assert answer.why.endswith("at or past 90%. Room at 05:10.")
+    assert limits.iso(reset) not in answer.why
     body = answer.as_dict()
     assert body["room_at"] == limits.iso(reset) and "unknown" not in body
     assert body["has_room"] is False and body["windows"][0]["over"] is True
@@ -244,7 +266,7 @@ def test_a_pace_mark_is_over_only_strictly_above_its_line():
     assert on_line.windows[0].over is False
 
 
-def test_a_pace_mark_above_its_line_names_when_the_line_catches_the_percent():
+def test_a_pace_mark_above_its_line_names_when_the_line_catches_the_percent(india):
     length = 300 * 60.0
     reset = NOW + length / 2
     start = reset - length
@@ -253,7 +275,8 @@ def test_a_pace_mark_above_its_line_names_when_the_line_catches_the_percent():
     assert answer.has_room is False and answer.reason == "pace"
     assert answer.room_at == pytest.approx(start + 0.501 * length)
     assert answer.room_at < reset
-    assert "pace 1" in answer.why and limits.iso(answer.room_at) in answer.why
+    assert "pace 1" in answer.why and answer.why.endswith("Room at 04:10.")
+    assert answer.as_dict()["room_at"] == limits.iso(answer.room_at)
 
 
 def test_a_pace_room_at_is_never_later_than_the_reset():
