@@ -289,7 +289,7 @@ def test_a_seat_a_session_the_launcher_did_not_start_holds_runs_and_opens_that_s
         planner.click()
         expect(palette(piece, "seat")).to_have_count(0)
         line = piece.locator('[data-line="seat"]')
-        expect(line).to_have_text(f"Seatplanner · running · {HELD} · Open")
+        expect(line).to_have_text(f"Seat planner · running · {HELD} · Open")
         expect(line.get_by_role("link", name="Open")).to_have_attribute("href", there)
         ui_width_check(page, width=size["width"], height=size["height"])
         # Shift+Enter on the held seat opens that session.
@@ -320,7 +320,7 @@ def test_a_seat_held_outside_with_no_session_named_runs_with_no_open(page, size)
     # Picked, its seat line says who holds it, with no Open.
     find.press("Enter")
     line = piece.locator('[data-line="seat"]')
-    expect(line).to_have_text(f"Seatplanner · running · {HELD}")
+    expect(line).to_have_text(f"Seat planner · running · {HELD}")
     expect(line.locator("a")).to_have_count(0)
     assert previews == [], previews
 
