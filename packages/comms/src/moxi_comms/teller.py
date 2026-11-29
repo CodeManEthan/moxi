@@ -1067,3 +1067,166 @@ def _told_lines(told: Told) -> tuple[str, ...]:
             parts.append(f"{one.state} for {names} ({one.why})" if one.why
                          else f"{one.state} for {names}")
     return (f"{lead} {words} at {_when(told.first_at)}: {'; '.join(parts)}",)
+
+
+# --------------------------------------------------------------------------- the doctor
+
+#: The window the doctor's `told` rows count over, in seconds.
+DOCTOR_WINDOW_S = 24 * 3600.0
+#: Each fix of a `told` row's waiting sends, by the newest outcome; `{module}` is the
+#: record's module.
+WAITING_FIXES = {
+    "cache-unread": "comms can't read the recipient's cache: see moxi doctor's cache rows",
+    NAME_RESERVED: "sent from inside a session: {module} tries again from outside one",
+    "no-try": "{module} stopped before its first try; its next call resumes it",
+}
+
+
+def doctor_rows(env=None, *, restart=None) -> list:
+    """One `told: <module>` row per module with a record file, read from the record
+    alone: `ok` (what was told in `DOCTOR_WINDOW_S`, all posted), `warn` (sends waiting,
+    sends past their bound that no call ended, sends ended without a post in the window)
+    or `fail` (the file can't be read). `restart()` gives the fix of an `offline` wait
+    (`checks.restart`)."""
+    told_dir = paths.told_dir(env)
+    try:
+        found = sorted(told_dir.glob("*.jsonl"))
+    except OSError:
+        found = []
+    rows = []
+    for path in found:
+        module = path.stem
+        try:
+            check_module(module)
+        except ValueError:
+            continue
+        rows.append(_module_row(module, path, env, restart))
+    return rows
+
+
+def _module_row(module: str, path: Path, env, restart):
+    from moxi.doctor import Row
+
+    from .release import MODULE as COMMS
+
+    name = f"told: {module}"
+    try:
+        records = files.read_records(path)
+    except OSError as exc:
+        return Row(COMMS, name, "fail", f"{path} can't be read: {_words(exc)}",
+                   f"check that {path} is readable by this account")
+    now = _clock()
+    waiting: dict = {}          # reason -> [count, since]
+    lapsed: list = []           # times since which nothing was tried
+    ended: list = []            # (at, state, code, why, sender name)
+    posted = 0
+    for gen in _generations(records).values():
+        if not _kept(gen, now):
+            continue
+        fold = _fold_lines(gen)
+        sender = str(fold.head.get("name") or "")
+        if fold.sends is None:
+            units = [(fold.recipient_tries, fold.recipient_end, fold.first, None)]
+        else:
+            resolved_at = _epoch(fold.resolved["at"])
+            units = [(one.tries, one.ended, resolved_at, one) for one in fold.sends]
+        all_sent = fold.sends is not None and bool(fold.sends)
+        for tries, end, since, one in units:
+            kind, at, detail = _unit(fold, tries, end, since, one, now)
+            all_sent = all_sent and kind == "posted"
+            if kind == "waiting":
+                count = waiting.setdefault(detail[0], [0, at])
+                count[0] += 1
+                count[1] = min(count[1], at)
+            elif kind == "lapsed":
+                lapsed.append(at)
+            elif kind == "ended" and now - at < DOCTOR_WINDOW_S:
+                ended.append((at, *detail, sender))
+        if all_sent and now - fold.first < DOCTOR_WINDOW_S:
+            posted += 1
+    details, fixes = [], []
+    for reason, (count, since) in sorted(waiting.items()):
+        details.append(f"{count} send(s) waiting since {_at_words(since)} ({reason})")
+        fix = (restart or _restart)() if reason == "offline" else WAITING_FIXES.get(
+            reason, "").format(module=module)
+        if fix and fix not in fixes:
+            fixes.append(fix)
+    if lapsed:
+        details.append(f"{module} has not tried again since {_at_words(max(lapsed))}; "
+                       f"{len(lapsed)} send(s) unsent")
+        fixes.append(f"check that {module}'s timer or service runs")
+    if ended:
+        ended.sort()
+        by_state = _counts(each[1] for each in ended)
+        by_code = _counts(each[2] for each in ended if each[2])
+        newest = ended[-1]
+        said = f"{len(ended)} ended without a post in 24 h: {by_state}"
+        if by_code:
+            said += f"; codes: {by_code}"
+        details.append(f"{said}; newest: {newest[3] or newest[1]}")
+        for _at, _state, code, _why, sender in ended:
+            fix = (f"moxi comms reserved renew {sender}" if code == "credential" else
+                   "reinstall the module that names it" if code == "not-reserved" else None)
+            if fix and fix not in fixes:
+                fixes.append(fix)
+    if details:
+        return Row(COMMS, name, "warn", "; ".join(details), "; ".join(fixes) or None)
+    if posted:
+        return Row(COMMS, name, "ok", f"{posted} told in 24 h, all posted")
+    return Row(COMMS, name, "ok", "nothing told in 24 h")
+
+
+def _unit(fold: _Fold, tries: list, end, since: float, one, now: float):
+    """What the doctor reads of one send (or the recipients' read): `posted`,
+    `waiting` (with its reason), `lapsed`, `ended` (state, code, why) or `busy`, and
+    the time it counts from."""
+    if end is not None:
+        last = (tries[-1]["outcome"] or {}) if tries else {}
+        return "ended", _epoch(end["at"]), ("unsent", last.get("code"),
+                                            str(end.get("why") or ""))
+    if not tries:
+        if now - since < SENDING_S:
+            return "busy", since, None
+        if _past_bound(fold, now):
+            return "lapsed", since, None
+        return "waiting", since, ("no-try",)
+    last = tries[-1]
+    outcome = last["outcome"]
+    if outcome is None:
+        if now - last["at"] < SENDING_S:
+            return "busy", last["at"], None
+        if one is None:             # a recipients' read: resumed by the next call
+            if _past_bound(fold, now):
+                return "lapsed", last["at"], None
+            return "waiting", last["at"], ("no-try",)
+        return "ended", last["at"], ("unknown", None,
+                                     f"try {last['n']} has no outcome recorded")
+    at = _epoch(outcome["at"])
+    word, code = outcome.get("outcome"), outcome.get("code")
+    if word == "sent":
+        return "posted", at, None
+    if (word in RETRIED) if one is None else _retried(fold, outcome):
+        if _past_bound(fold, now):
+            return "lapsed", at, None
+        reason = NAME_RESERVED if word in _REFUSED_OUTCOMES else word
+        return "waiting", at, (reason,)
+    state = ("unknown" if word == "unknown" else "refused" if word in _REFUSED_OUTCOMES
+             else "error")
+    return "ended", at, (state, code, str(outcome.get("why") or ""))
+
+
+def _counts(values) -> str:
+    counted: dict = {}
+    for value in values:
+        counted[value] = counted.get(value, 0) + 1
+    return ", ".join(f"{count} {value}" for value, count in sorted(counted.items()))
+
+
+def _at_words(when: float) -> str:
+    return _when(datetime.fromtimestamp(when, UTC))
+
+
+def _restart() -> str:
+    from . import checks
+
+    return checks.restart()
