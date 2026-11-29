@@ -9,7 +9,8 @@
                         launch of that harness composes in each place it may run
     GET  /api/launches  the launch log, newest first, paged by `limit` and `before`; with
                         `request`, the one launch a page launch's 202 points to
-    GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it
+    GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it;
+                        with `session`, asked alone, the one entry that id belongs to
     GET  /api/state     a session's state, or the state of every live launch
     GET  /api/runs      runs and their events: one run, one launch's, or the newest
     GET  /api/places    where this user last launched: a project or a folder each, newest
@@ -249,6 +250,8 @@ PAST = _table(
     resume_of=_text(nullable=True), relaunch_of=_text(nullable=True),
     parked=Out("int", nullable=True),
 )
+#: With `session`, asked alone, `sessions` holds the one entry that id belongs to, the
+#: newest launch that holds it, or nothing when no launch does.
 SESSIONS = {**STANDING, "sessions": Out("list", items=PAST)}
 
 #: A run as a session's state shows it.
@@ -496,7 +499,8 @@ PAGE = lb.Page(
         lb.Route("/api/launches", "read", _target("read_launches"),
                  query={**_PAGED, "request": Field("string", required=False, max=QUERY_MAX)},
                  returns=LAUNCHES),
-        lb.Route("/api/sessions", "read", _target("read_sessions"), query=_PAGED,
+        lb.Route("/api/sessions", "read", _target("read_sessions"),
+                 query={**_PAGED, "session": Field("string", required=False, max=QUERY_MAX)},
                  returns=SESSIONS),
         lb.Route("/api/state", "read", _target("read_state"),
                  query={"session": Field("string", required=False, max=QUERY_MAX)},

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { bandEntries, bandTab, isCurrent, loadPanel, pageName, settingsShown, topName, where } from "../src/shell.ts";
+import { bandEntries, bandTab, isCurrent, isHomeRoute, loadPanel, pageName, settingsShown, topName, where } from "../src/shell.ts";
 
 test("the URL names the module and the route", () => {
   assert.deepEqual(where("/m/ui/"), { module: "ui", route: "" });
@@ -77,6 +77,9 @@ test("the current entry: the module's page, and on the shell's own routes Home o
   const current = (path) => [home, modules, alpha].filter((entry) => isCurrent(entry, where(path)))
     .map((entry) => `${entry.module}/${entry.route}`);
   assert.deepEqual(current("/m/ui/"), ["ui/"]);
+  assert.deepEqual(current("/m/ui/box/resume/sess-1"), ["ui/"]);
+  assert.deepEqual(current("/m/ui/box/name/planner/"), ["ui/"]);
+  assert.deepEqual(current("/m/ui/box/project/billing-export"), ["ui/"]);
   assert.deepEqual(current("/m/ui/modules"), ["ui/modules"]);
   assert.deepEqual(current("/m/ui/settings"), []);
   assert.deepEqual(current("/m/ui/settings/alpha"), []);
@@ -90,11 +93,20 @@ test("the page's name on every route, and none where the shell shows a message",
                 { name: "nopage", page: null, refused: null }];
   const name = (path) => pageName(where(path), mods);
   assert.equal(name("/m/ui/"), "Home");
+  assert.equal(name("/m/ui/box/resume/sess-1"), "Home");
+  assert.equal(name("/m/ui/box/name/a%2Fb"), "Home");
+  assert.equal(name("/m/ui/box/project/billing-export/"), "Home");
   assert.equal(name("/m/ui/modules"), "Modules");
   assert.equal(name("/m/ui/settings"), "Settings");
   assert.equal(name("/m/ui/settings/alpha"), "Settings");
   assert.equal(name("/m/ui/settingsx"), null);
+  assert.equal(name("/m/ui/box/resume"), null);
+  assert.equal(name("/m/ui/box/other/sess-1"), null);
+  assert.equal(name("/m/ui/box/resume/a/b"), null);
   assert.equal(name("/m/ui/elsewhere"), null);
+  assert.equal(isHomeRoute(""), true);
+  assert.equal(isHomeRoute("box/resume/sess-1"), true);
+  assert.equal(isHomeRoute("box/nope/sess-1"), false);
   assert.equal(name("/m/alpha/"), "Alpha");
   assert.equal(name("/m/alpha/a/b"), "Alpha");
   assert.equal(name("/m/nopage/"), null);
@@ -108,14 +120,14 @@ test("on the phone the top line names Home on a settings route, and every other 
   assert.equal(top("/m/ui/settings", true), "Home");
   assert.equal(top("/m/ui/settings/alpha", true), "Home");
   assert.equal(top("/m/ui/settings", false), "Settings");
-  for (const path of ["/m/ui/", "/m/ui/modules", "/m/alpha/", "/m/ui/settingsx", "/elsewhere"]) {
+  for (const path of ["/m/ui/", "/m/ui/box/resume/sess-1", "/m/ui/modules", "/m/alpha/", "/m/ui/settingsx", "/elsewhere"]) {
     assert.equal(top(path, true), pageName(where(path), mods), path);
   }
 });
 
 test("the top line's Settings is hidden on the Settings page and on the phone, and shown elsewhere", () => {
   const shown = (path, gateway = false) => settingsShown(gateway, where(path));
-  for (const path of ["/m/ui/", "/m/ui/modules", "/m/alpha/", "/m/ui/settingsx", "/elsewhere"]) {
+  for (const path of ["/m/ui/", "/m/ui/box/name/planner", "/m/ui/modules", "/m/alpha/", "/m/ui/settingsx", "/elsewhere"]) {
     assert.equal(shown(path), true, path);
     assert.equal(shown(path, true), false, path);
   }

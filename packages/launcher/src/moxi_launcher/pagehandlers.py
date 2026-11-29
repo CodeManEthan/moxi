@@ -4,8 +4,9 @@ The reads answer from the launcher's own calls: the catalog (`catalog.offered`'s
 the UI shell's form reads them), the presets file checked (`presets.check`), the launch
 form's values (`presets.layered`), the launch
 log (`store.log`), the runs with their events (`store.runs`, `store.run_events`), the
-past-sessions list (`resume.sessions`), a session's state (`state.state`, or
-`state.of_launch` for every live launch), the places the page server's own actor last
+past-sessions list (`resume.sessions`, or one entry of it by session id), a session's
+state (`state.state`, or `state.of_launch` for every live launch), the places the page
+server's own actor last
 launched in (`store.places`), where a launch may run now (slots' `list_slots`, joined
 with the launch log, its park entries and read-only crash discovery) and the session name a launch would take (`names`). Each holds `busy("read")` for its own length only.
 
@@ -163,7 +164,8 @@ A handler cuts each answer to its route's declared keys, and turns any failure i
 expect into `state` `error` with a fixed `detail` naming only the exception's class, so no
 message text, which may hold a path, reaches the browser. The class and its traceback are
 logged once. A query the read can't take (a `before` that is not a time, a `limit` under
-1, `request` with paging) is refused (422) with what to send instead.
+1, `request` with paging, `session` with anything else) is refused (422) with what to
+send instead.
 
 Like `page`, this module reaches loopback only through `moxi.modules.load`.
 """
@@ -976,10 +978,32 @@ def read_state(call: Any) -> dict[str, Any]:
             return _failed(exc, "reading the state failed", sessions=[], refused=None)
 
 
+def _one_session(conn: sqlite3.Connection, session: str) -> list[dict[str, Any]]:
+    """The one past-sessions entry `session` belongs to: the newest launch that holds it,
+    as the list would give that launch, or none when no launch holds the id."""
+    row = store.resolve(conn, session)
+    if row is None:
+        return []
+    return [resuming.entry(conn, row, first.turns_api(quiet=True)).as_json()]
+
+
 def read_sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the past-sessions list, newest first, paged, each entry's
-    liveness read now. A read of one entry that fails marks only that entry."""
-    limit, before = _paging(call.query)
+    liveness read now. With `session`, asked alone, the one entry that id belongs to, or
+    none when no launch holds it. A read of one entry that fails marks only that entry."""
+    query = call.query
+    if "session" in query:
+        _alone(query, "session")
+        session = query.get("session")
+        session = session.strip() if isinstance(session, str) else ""
+        with call.busy("read"):
+            try:
+                with _store() as conn:
+                    found = [] if conn is None or session == "" else _one_session(conn, session)
+                return _up(sessions=found)
+            except Exception as exc:
+                return _failed(exc, "reading the past sessions failed", sessions=[])
+    limit, before = _paging(query)
     with call.busy("read"):
         try:
             with _store() as conn:

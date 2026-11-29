@@ -50,6 +50,14 @@
 // when the tab is shown again, and before a press when the last read is over five seconds
 // old.
 //
+// An address under Home opens the box in one state and applies no preset. The piece reads
+// the path when it connects: `resume` is the box on that one past session, its text the
+// brief a press sends (empty until it is typed, which sends no first turn), and the button
+// resumes it where it ran, with no caret and nothing sent until the press; `name` fills
+// the comms name and launches; `project` puts the line on that project. The piece brings
+// itself into view. A resume address reads that one session and skips the fill from the
+// last launch, so the box stays the brief.
+//
 // A press sends the whole form to `/api/preview` and, with its ticket, to `/api/launch`,
 // as the launcher's panel does, then reads the 202's status path until the launch's row
 // has started or failed. The button is off from the press to the first end; every end
@@ -162,6 +170,8 @@
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
 import { api, components, installed, navigate, place, subscribe } from "/m/ui/client.js";
+import { boxAddress, NOTHING_TO_RESUME, resumePlace, resumeWords, sessionRead } from "./address-model.ts";
+import type { BoxAddress } from "./address-model.ts";
 import type { ApiResult, FieldDescriptor, FormChange, FormValue } from "/m/ui/client.js";
 
 import {
@@ -197,7 +207,7 @@ import {
   handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, hasEffort, IDLE,
   inFlight, launched, notesOf,
   LAUNCHER_PAGE, launchRequest, NO_PLACE, notLaunched, openWhere, parsePlaces, parseTargets, pickValues, placed, placeRows, PRESSED, previewed, runMenu,
-  placeTime, resumeSent, runOf, SCRATCH, SCRATCH_PICK, SCRATCH_SAYS, SLOTS_UNREAD, STARTING, stopped, takesScratch,
+  placeTime, RESUMING, resumeSent, runOf, SCRATCH, SCRATCH_PICK, SCRATCH_SAYS, SLOTS_UNREAD, STARTING, stopped, takesScratch,
   TARGETS_FRESH_MS, tilde, typedFolder, valueOf, whereFace,
 } from "./prompt-model.ts";
 import {
@@ -739,6 +749,14 @@ export class LauncherPrompt extends LitElement {
   #formIn = false;
   /** The comms name the latest `/api/form` read was asked under; "" for none. */
   #identityAsked = "";
+  /** The address this piece was opened through; null on Home itself. Read once, when it connects. */
+  #address: BoxAddress | null = null;
+  /** The past session a resume address names, once that read has answered; null when it names none. */
+  #resume: Past | null = null;
+  /** Whether that read has answered. The resume button stays off until it has. */
+  #resumeRead = false;
+  /** The name address's identity has been set, so an edit of it stands. */
+  #nameHeld = false;
   /** Whether projects is there, worked out once when the piece connects. */
   #withProjects = false;
   /** The user's home folder as the page server names it, drawn as `~`. */
@@ -797,6 +815,10 @@ export class LauncherPrompt extends LitElement {
     // Which seats run follows the launches running now.
     this.#stops.push(subscribe("launcher", "running", (data) => this.#takeRunning(data)));
     this.#lastQuery = undefined;
+    this.#address = boxAddress(location.pathname);
+    // A project address sets the place before the read returns, so the one opened on is
+    // that project, and no preset is applied. A name address leaves the place to the read.
+    if (this.#address?.state === "project") this.pick = { kind: "project", key: this.#address.id };
     void this.#open();
     void this.#readCatalog();
     void this.#readForm("");
@@ -852,6 +874,7 @@ export class LauncherPrompt extends LitElement {
   protected updated(changed: Map<string, unknown>): void {
     if (this.menu !== "") this.#clampMenu();
     this.#launchPicked();
+    this.#holdName();
     if (changed.has("panel") && changed.get("panel") !== undefined) this.#side(this.panel ? PANEL_WIDTH_PX : 0);
     // The modes of a launch under a comms name are not those of one under none.
     if (this.#form !== null && this.fields.length > 0 && this.#identity !== this.#identityAsked) {
@@ -885,6 +908,24 @@ export class LauncherPrompt extends LitElement {
 
   protected firstUpdated(): void {
     this.#box()?.focus();
+    this.#intoView();
+  }
+
+  /** Brings the box into view when an address opened it. */
+  #intoView(): void {
+    if (this.#address !== null) this.scrollIntoView({ block: "nearest" });
+  }
+
+  /** Sets the name address's comms name once the form draws that row, and once only, so an
+   * edit of it stands. */
+  #holdName(): void {
+    if (this.#address?.state !== "name" || this.#nameHeld || this.fields.length === 0) return;
+    const fields = this.fields as PanelField[];
+    const field = fields.find((row) => row.name === "identity");
+    if (field === undefined) return;
+    this.#nameHeld = true;
+    this.#edited("identity");
+    this.options = withOption(this.options, field, this.#address.id, fields);
   }
 
   #box(): HTMLTextAreaElement | null {
@@ -1012,6 +1053,15 @@ export class LauncherPrompt extends LitElement {
   #readLast(query: string | null): void {
     const asked = (this.#lastAsked += 1);
     this.#lastQuery = query;
+    // A resume address's box is the brief, so nothing fills from the last launch.
+    if (this.#address?.state === "resume") {
+      this.filled = {};
+      this.last = null;
+      this.#waiting = null;
+      this.#fillHarness = "";
+      this.#lastRead = true;
+      return;
+    }
     // A harness the last key's launch gave goes with it: the layers' is read again.
     if (Object.hasOwn(this.filled, HARNESS_ROW)) void this.#readForm("");
     this.filled = {};
@@ -1062,7 +1112,9 @@ export class LauncherPrompt extends LitElement {
 
   /** The rows the user set here, which nothing fills over. */
   #held(): Set<string> {
-    return new Set([...Object.keys(this.options), ...Object.keys(this.chosen), this.pending?.name ?? ""]);
+    const held = new Set([...Object.keys(this.options), ...Object.keys(this.chosen), this.pending?.name ?? ""]);
+    if (this.#address?.state === "name") held.add("identity");
+    return held;
   }
 
   /** The last launch waiting fills nothing; its comms identities stay for a harness picked
@@ -1145,10 +1197,32 @@ export class LauncherPrompt extends LitElement {
     this.#home = where.home;
     this.#actor = where.actor;
     this.places = where.places;
-    // A place the user picked while the read was under way stands. The one opened on applies
-    // no preset, as a place picked applies none.
+    // A resume address sets its own place once that one session is read, and applies no
+    // preset. A place the user picked while the read was under way stands, as does a
+    // project address's place, set before this read. The one opened on applies no preset.
+    if (this.#address?.state === "resume") {
+      await this.#takeResume(mine);
+      return;
+    }
     if (this.pick !== null) return;
     this.pick = where.pick;
+  }
+
+  /** Reads the one past session a resume address names and puts the line on its place.
+   * The button stays off until the read answers, and off when the session is not there
+   * or cannot be resumed. Nothing is sent until the button is pressed. */
+  async #takeResume(mine: number): Promise<void> {
+    const id = this.#address?.state === "resume" ? this.#address.id : "";
+    const answer = await api("launcher", sessionRead(id));
+    if (mine !== this.#opened) return;
+    const read = answer.status === 200 ? parsePasts(answer.data) : null;
+    const found = read !== null && read.state === "up" ? read.sessions[0] ?? null : null;
+    const past = found !== null && found.session_id === id ? found : null;
+    this.#resume = past;
+    this.#resumeRead = true;
+    if (past !== null) this.pick = resumePlace(past, this.#withProjects);
+    this.requestUpdate();
+    void this.updateComplete.then(() => this.#intoView());
   }
 
   #toggleChip(): void {
@@ -1262,7 +1336,7 @@ export class LauncherPrompt extends LitElement {
   }
 
   render() {
-    return html`<div class="piece" @keydown=${this.#keys}>
+    return html`<div class="piece" data-box=${this.#address === null ? nothing : this.#address.state} @keydown=${this.#keys}>
       ${this.pick === null ? nothing : this.#where(this.pick)}
       <div class="box">
         <textarea aria-label="What should the agent do?" placeholder="What should the agent do?"
@@ -1270,6 +1344,7 @@ export class LauncherPrompt extends LitElement {
           @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>
         <div class="boxrow"><div class="left">${this.#plus()}${this.#chip()}${this.#optionsWord()}</div>${this.#button()}</div>
       </div>
+      ${this.#resumeNote()}
       ${this.#seatLine()}
       ${this.#fileLine()}
       ${this.#handoffLine()}
@@ -2427,9 +2502,21 @@ export class LauncherPrompt extends LitElement {
     }
   }
 
+  /** The line under the box while a resume address has nothing it can resume. */
+  #resumeNote() {
+    if (this.#address?.state !== "resume" || !this.#resumeRead) return nothing;
+    const past = this.#resume;
+    if (past === null) return html`<p class="nref" data-line="resume">${NOTHING_TO_RESUME}</p>`;
+    if (past.resumable) return nothing;
+    const why = [past.why, past.hint].filter((part) => part).join(". ");
+    return why === "" ? nothing : html`<p class="nref" data-line="resume">${why}</p>`;
+  }
+
   /** The split button at the right of the box's last line: the act, and a caret that opens
-   * where it runs. Until the listing is read it says `Launch` and is off. */
+   * where it runs. Until the listing is read it says `Launch` and is off. On a resume
+   * address it resumes that session and has no caret: the resume runs where the session ran. */
   #button() {
+    if (this.#address?.state === "resume") return this.#resumeButton();
     const busy = inFlight(this.flight);
     const run = this.targets === null ? null : runOf(this.targets, this.picked);
     const open = this.menu === "run" && this.targets !== null && run !== null;
@@ -2440,6 +2527,18 @@ export class LauncherPrompt extends LitElement {
         aria-haspopup="true" aria-expanded=${open ? "true" : "false"} ?disabled=${busy || this.targets === null}
         @click=${this.#toggleRun}><span aria-hidden="true">▾</span></button>${
         open ? this.#runMenu(this.targets as Targets, run as Run) : nothing}</span></span>`;
+  }
+
+  /** The resume address's button. Off until that session is read and can be resumed, and
+   * nothing is sent until it is pressed. */
+  #resumeButton() {
+    const past = this.#resume;
+    const busy = inFlight(this.flight);
+    const words = past === null ? "Resume" : resumeWords(past.target, past.slot);
+    const able = this.#resumeRead && past !== null && past.resumable && !busy;
+    return html`<span class="split"><button type="button" class="go" data-act="resume"
+      ?disabled=${!able} @click=${() => { if (past !== null) void this.#continue(past); }}>${
+      busy ? RESUMING : words}</button></span>`;
   }
 
   #runMenu(targets: Targets, run: Run) {
