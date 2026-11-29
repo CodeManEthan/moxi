@@ -1137,8 +1137,8 @@ def start_slot_waiter(request_id: str, *, env: Mapping[str, str] | None = None,
 
 def slot_server_answers(row: store.LaunchRow) -> bool:
     """Whether the tmux server of launch `row`'s slot still answers: slots lists its
-    slots and the run's slot does not read crashed. False without slots, or when slots
-    can't list them."""
+    slots, the run's slot among them, and it does not read crashed. False without slots,
+    when slots can't list them, or when the run's slot is not listed."""
     from . import slots
 
     try:
@@ -1152,7 +1152,7 @@ def slot_server_answers(row: store.LaunchRow) -> bool:
     for slot in getattr(listing, "slots", ()):
         if str(getattr(slot, "number", "")) == str(number):
             return not getattr(slot, "crashed", False)
-    return True
+    return False
 
 
 def follow_slot(request_id: str, *, db: str,

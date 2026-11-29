@@ -1170,3 +1170,19 @@ def test_a_run_gone_with_no_end_and_no_live_waiter_is_lost_slot_included(
         conn.close()
     run_tick(usage, Launcher())
     assert find("j").runs[0]["end"]["outcome"] == ("done" if seen else "lost")
+
+
+def test_a_slots_server_answers_only_when_its_slot_is_listed_and_not_crashed(monkeypatch):
+    from moxi_launcher import slots
+
+    row = SimpleNamespace(slot=2)
+    for listing, answers in (
+            (SimpleNamespace(ok=True, slots=[SimpleNamespace(number=2, crashed=False)]), True),
+            (SimpleNamespace(ok=True, slots=[SimpleNamespace(number=2, crashed=True)]), False),
+            (SimpleNamespace(ok=True, slots=[SimpleNamespace(number=1, crashed=False)]), False),
+            (SimpleNamespace(ok=False, slots=[]), False)):
+        monkeypatch.setattr(slots, "api", lambda listing=listing: SimpleNamespace(
+            list_slots=lambda: listing))
+        assert tick.slot_server_answers(row) is answers
+    monkeypatch.setattr(slots, "api", lambda: None)
+    assert tick.slot_server_answers(row) is False
