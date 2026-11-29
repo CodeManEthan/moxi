@@ -8,6 +8,7 @@
 // when no read carries its fact: the view places what it is given and decides nothing.
 
 import type { ChartBar, DrawnBar } from "./chart-model.ts";
+import { MODEL_MARKS, OTHER_KEY } from "./chart-model.ts";
 import { countWords, sumRows } from "./cost-model.ts";
 import { atWords, dayPart, LOCAL, seconds, spanShort, weekday, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
@@ -601,9 +602,8 @@ export const ALL_SESSIONS = "All sessions";
 export const RESETS_DASHED = "Dashed: where a window reset";
 export const NOT_WHOLE_MARK = "+? not whole";
 /** The projects (or folders) the chart by project draws each in a part of its own; the
- * rest are one part. */
-export const PROJECT_MARKS = 5;
-export const EVERYTHING_ELSE = "everything else";
+ * rest are one part, `Other`, as the chart by model draws its models. */
+export const PROJECT_MARKS = MODEL_MARKS;
 
 export const NEEDS_LOOK = "Needs a look";
 export const BUYS_LABEL = "What the rest buys";
@@ -720,7 +720,8 @@ const ZERO = { requests: 0, input: 0, fresh_input: 0, cache_read: 0, cache_write
 /**
  * A daily report whose rows are the projects' in place of the models', for the chart by
  * model to stack: each of `projects`' own daily rows under its label, and per day the
- * rest of `all` (every project's) as `EVERYTHING_ELSE`. Null until every read is in.
+ * rest of `all` (every project's) under `OTHER_KEY`, which the chart draws as `Other`.
+ * Null until every read is in.
  */
 export function projectReport(all: Report<DayRow> | null,
                               projects: { label: string; report: Report<DayRow> | null }[]): Report<DayRow> | null {
@@ -740,7 +741,7 @@ export function projectReport(all: Report<DayRow> | null,
     const sum = sumRows(dayRows);
     const rest = (sum.cost ?? 0) - (shown.get(period) ?? 0);
     if (rest > 0.005) {
-      rows.push({ ...ZERO, period, model: EVERYTHING_ELSE, requests: 1, cost: rest, complete: sum.complete });
+      rows.push({ ...ZERO, period, model: OTHER_KEY, requests: 1, cost: rest, complete: sum.complete });
     }
   }
   return { ...all, rows };

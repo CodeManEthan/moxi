@@ -3,9 +3,10 @@ import test from "node:test";
 
 import {
   basesOffered, basisLabel, basisShown, buysModel, chartKey, chartProjects, costFigure,
-  curveDraw, dearestModel, EVEN_AT, EVEN_WORDS, dearestPath, EVERYTHING_ELSE, headModel, historySwitches, otherLines, otherRows, paceWords, perPercentPath,
-  projectReport, readingsPath, resetMarks, unpricedLooks,
+  curveDraw, dearestModel, EVEN_AT, EVEN_WORDS, dearestPath, headModel, historySwitches, otherLines, otherRows, paceWords, perPercentPath,
+  PROJECT_MARKS, projectReport, readingsPath, resetMarks, unpricedLooks,
 } from "../src/overview-model.ts";
+import { modelSeries, OTHER_KEY, OTHER_MODELS } from "../src/chart-model.ts";
 
 const UTC = {
   time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
@@ -270,18 +271,25 @@ test("a reset is marked where its time falls across its day's bar", () => {
 const project = (key, cost) => sumsOf({ project: key, cwd: `/work/${key}`, models: [], cost });
 const day = (period, cost, extra = {}) => sumsOf({ period, model: null, cost, ...extra });
 
-test("the chart by project: the five dearest, then everything else per day", () => {
+test("the chart by project: the six dearest, then Other per day", () => {
   const places = report([project("a", 5), project("b", 50), project("c", 1), project("d", 9), project("e", 3),
-                         project("f", 7), sumsOf({ project: null, cwd: null, cost: 99 })], { home: "/work" });
-  assert.deepEqual(chartProjects(places, false).map((one) => one.key), ["b", "d", "f", "a", "e"]);
+                         project("f", 7), project("g", 2), sumsOf({ project: null, cwd: null, cost: 99 })], { home: "/work" });
+  assert.equal(PROJECT_MARKS, 6);
+  assert.deepEqual(chartProjects(places, false).map((one) => one.key), ["b", "d", "f", "a", "e", "g"]);
   assert.deepEqual(chartProjects(places, true).slice(0, 2), [{ key: "/work/b", label: "~/b" }, { key: "/work/d", label: "~/d" }]);
   assert.deepEqual(chartProjects(null, false), []);
   const all = report([day("2026-11-19", 10), day("2026-11-19", 5), day("2026-11-20", 4, { complete: false })]);
   const joined = projectReport(all, [{ label: "b", report: report([day("2026-11-19", 12)]) },
                                      { label: "d", report: report([day("2026-11-20", 4)]) }]);
   assert.deepEqual(joined.rows.map((row) => [row.period, row.model, row.cost]),
-                   [["2026-11-19", "b", 12], ["2026-11-20", "d", 4], ["2026-11-19", EVERYTHING_ELSE, 3]]);
+                   [["2026-11-19", "b", 12], ["2026-11-20", "d", 4], ["2026-11-19", OTHER_KEY, 3]]);
   assert.equal(projectReport(all, [{ label: "b", report: null }]), null, "not drawn until every read is in");
+  // Six projects stack each in a part of its own and the rest in `Other`, last, even where
+  // the rest costs more than a project.
+  const six = ["b", "d", "f", "a", "e", "g"].map((label, i) => ({ label, report: report([day("2026-11-19", 10 - i)]) }));
+  const series = modelSeries(projectReport(report([day("2026-11-19", 200)]), six).rows);
+  assert.deepEqual(series.map((one) => one.label), ["b", "d", "f", "a", "e", "g", OTHER_MODELS]);
+  assert.equal(series[6].key, OTHER_KEY);
 });
 
 test("the history's switches, the split off under tokens, and the chart's key", () => {
