@@ -308,7 +308,7 @@ def why(row: limits_mod.Row, *, state: str | None = None) -> str | None:
 def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
     """One window as it goes out: `used_percent` only on a fresh row, `resets_at`
     whenever the reading gives one and `resets_in_s` only while it is to come, `full_at`
-    only on a fresh row and before the reset, and the reading's time and age.
+    only on a fresh row and before the reset, and when the figures were last reported.
 
     A percent that is not a finite number, or a reset time that is not a time, goes out
     as none, and a fresh row with either is given the state usage's `row_state` gives
@@ -326,8 +326,12 @@ def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
     full = number(row.full_at) if fresh and utc(row.full_at) is not None else None
     if full is not None and resets is not None and full >= resets:
         full = None
+    seen = number(row.seen_at)
     observed = number(row.observed_at) if utc(row.observed_at) is not None else None
-    age = None if observed is None else whole_s(now - observed)
+    read = seen if seen is not None else observed
+    aged = number(row.age_s)
+    age = (whole_s(aged) if aged is not None
+           else None if read is None else whole_s(now - read))
     return {
         "harness": row.harness,
         "limit": limit_id(row.limit_id),
@@ -341,7 +345,7 @@ def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
                         else None),
         "full_at": utc(full),
         "full_in_s": None if full is None else whole_s(full - now),
-        "read_at": utc(observed),
+        "read_at": utc(read),
         "read_age_s": age,
         "stale": age is not None and age > STALE_S,
     }

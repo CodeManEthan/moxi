@@ -35,7 +35,8 @@ import type { Launches, Refusal, States } from "./feed.ts";
 import { copyView, PREVIEW_STYLES, previewView } from "./preview.ts";
 import {
   choiceKey, choiceOf, dropsShown, chosenPreset, emptyGroups, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS,
-  followedOf, formPath, HARNESS, keepLabel, launchBody, launchesView, NO_PRESET, olderPath, outcomeOf,
+  followedOf, formPath, HARNESS, keepLabel, launchBody, launchBodyForPreview, launchesView, NO_PRESET, olderPath,
+  outcomeOf,
   parseCatalog, parseForm, parsePasts, parsePresets, parsePreview, pastView, presetLines, presetProblems,
   presetsOf, refusalLine, requestOf, resumeBody, slotMadeWords,
 } from "./panel.ts";
@@ -424,7 +425,7 @@ export class LauncherPage extends LitElement {
     if (this.#launching || preview?.ticket == null || body === null) return;
     this.#launching = true;
     this.requestUpdate();
-    const result = await api("launcher", "api/launch", { ...body, ticket: preview.ticket });
+    const result = await api("launcher", "api/launch", { ...launchBodyForPreview(body, preview), ticket: preview.ticket });
     this.#launching = false;
     const outcome = outcomeOf(result);
     this.#outcome = outcome;
