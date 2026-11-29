@@ -616,7 +616,7 @@ export function firstLine(text: string | null, n = 160): string {
   return line.length > n ? `${line.slice(0, n - 1)}…` : line;
 }
 
-/** A round event's words: `moxi/ui-pages B26 · commissioned`. */
+/** A round event's words: `atlas/tooltips B1 · commissioned`. */
 export function roundWords(event: RoundEvent): string {
   const where = event.stage !== null ? `${event.round} ${event.stage}` : event.round;
   return event.words !== "" ? `${where} · ${event.words}` : where;
