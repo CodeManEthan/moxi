@@ -64,7 +64,7 @@ def test_xai_near_misses_stay_quiet_in_default_mode(engine_name):
         XAI + "YOUR_API_KEY_HERE",
         corpus.xai_key(r, 79),
         corpus.xai_key(r, 81),
-        XAI + "word-" * 20,
+        XAI + "word-" * 16,
         XAI + "x" * 80,
     ]
     for text in quiet:
@@ -75,7 +75,9 @@ def test_meta_near_misses_stay_quiet_in_default_mode(engine_name):
     r = corpus.rng(44)
     quiet = [
         META + " in prose",
-        "| LLM | app id | token |",
+        "".join(("| ", "LL", "M", " | ",
+                 corpus.chars(r, 16, "0123456789"), " | ",
+                 corpus.chars(r, 27, corpus.URLSAFE), " |")),
         corpus.meta_key(r).replace(META, "".join(("ll", "m|")), 1),
         corpus.meta_key(r, digits=14),
         corpus.meta_key(r, digits=17),
