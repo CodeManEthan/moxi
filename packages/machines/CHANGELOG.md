@@ -36,3 +36,7 @@ The first version.
   installs and upgrades leave the list alone. A marker in machines' state directory (the
   `start-list` store) says the step has run. With turns' config not reading, the list is
   left alone and the next install tries again.
+- `moxi doctor machines`: a `record` row naming the machines, an `ssh client` row warning
+  for a machine whose ssh client isn't found here, and a `start line` row warning, with
+  `moxi config set turns start.order --add machines`, when turns is installed and
+  machines isn't on its start list. No row reaches a machine.

@@ -4,7 +4,8 @@ machines keeps the user's record of their machines: each one's name, how Moxi re
 from here (over ssh, or not at all), how Moxi runs there, its system, its shell and path
 form, and its roles. Its verb is `moxi machines` and its library is
 `moxi_machines.api`. With turns installed, every session's start reads one line naming
-the machines. turns is its one optional link.
+the machines. turns is its one optional link. Its doctor rows (`DOCTOR`) read the
+record and turns' start plan, and reach no machine.
 """
 
 INTERFACES = frozenset({1})
@@ -26,6 +27,9 @@ CONFIG_CHECK = "moxi_machines.settings:check_text"
 #: Run at every install, upgrade and `--setup-only`: the first install in a home puts
 #: machines on a turns start list the user set.
 SETUP = "moxi_machines.setup:setup"
+#: `moxi doctor machines`' rows: the record, the ssh client here, and whether machines is
+#: on turns' start list. None of them reaches a machine.
+DOCTOR = "moxi_machines.doctor:rows"
 #: The marker that the first install's start-list step has run in this home. Nothing
 #: else holds what it says, so it is kept and can't be rebuilt.
 STORES = {

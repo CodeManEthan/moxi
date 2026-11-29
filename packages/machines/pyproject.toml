@@ -29,7 +29,8 @@ dependencies = ["moxi>=0.1.12,<0.2"]
 [project.optional-dependencies]
 # The start line every session reads, and the doctor's start line row, which reads
 # turns' start plan (the release whose default start order names machines). machines
-# reaches turns only through moxi.modules and the moxi.turns.listeners group.
+# reaches turns through moxi.modules and the moxi.turns.listeners group, and imports
+# moxi_turns only in that row, once moxi.modules finds turns installed.
 turns = ["moxi-turns>=0.2.10,<0.3"]
 
 [project.urls]
