@@ -218,12 +218,11 @@ def pick_place(piece, key: str) -> None:
 
 
 def expect_seat_line(piece, name: str, rest: str):
-    """The seat line under the box reads `Seat <name> · <rest>`; returns the line. Its
-    label's gap is a margin, as on every line under the box, so the text runs on."""
+    """The seat line under the box reads `Seat <name> · <rest>`; returns the line."""
     line = piece.locator('[data-line="seat"]')
     expect(line.locator(".k")).to_have_text("Seat")
     expect(line.locator("b")).to_have_text(name)
-    expect(line).to_have_text(f"Seat{name} · {rest}")
+    expect(line).to_have_text(f"Seat {name} · {rest}")
     return line
 
 

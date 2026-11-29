@@ -1617,7 +1617,7 @@ export class LauncherPrompt extends LitElement {
     if (seat === null) return nothing;
     const line = seatLine(seat, this.running);
     const holder = line.holder;
-    return html`<div class="changed" data-line="seat"><span><span class="k">${SEAT}</span><b>${line.name}</b> · ${
+    return html`<div class="changed" data-line="seat"><span><span class="k">${SEAT}</span> <b>${line.name}</b> · ${
       line.state}${holder !== null ? html` · <a href=${hrefOf(this.#openPlace(holder))} data-act="open"
         @click=${(event: MouseEvent) => this.#openHolder(event, holder)}>${OPEN}</a>`
         : line.tail === "" ? nothing : ` · ${line.tail}`}</span></div>`;
@@ -1785,7 +1785,7 @@ export class LauncherPrompt extends LitElement {
   #handoffLine() {
     const path = takesHandoff(this.fields) ? handoffOf(this.fields, this.set) : null;
     if (path === null) return nothing;
-    return html`<div class="changed" data-handoff><span><span class="k">${HANDOFF_FROM_FILE}</span><b
+    return html`<div class="changed" data-handoff><span><span class="k">${HANDOFF_FROM_FILE}</span> <b
       class="file">${tilde(path, this.#home)}</b></span><button type="button" aria-label=${`${CLEAR_FILE} the handoff`}
       @click=${() => {
         this.#setHandoff("");
@@ -1808,7 +1808,7 @@ export class LauncherPrompt extends LitElement {
   /** The dim line under the box while a brief file is set: the file, and `Clear`. */
   #fileLine() {
     if (this.briefFile === "") return nothing;
-    return html`<div class="changed" data-brief-file><span><span class="k">${BRIEF_FROM_FILE}</span><b
+    return html`<div class="changed" data-brief-file><span><span class="k">${BRIEF_FROM_FILE}</span> <b
       class="file">${this.briefFile}</b></span><button type="button" aria-label=${`${CLEAR_FILE} the brief file`}
       @click=${() => {
         this.#setFile("");
@@ -1918,7 +1918,7 @@ export class LauncherPrompt extends LitElement {
   #changed() {
     const rows = this.#changes;
     if (rows.length === 0) return nothing;
-    return html`<div class="changed" data-line="changed"><span><span class="k">${CHANGED}</span>${rows.map((row, at) =>
+    return html`<div class="changed" data-line="changed"><span><span class="k">${CHANGED}</span> ${rows.map((row, at) =>
       html`${at === 0 ? nothing : html`<span class="sep" aria-hidden="true">·</span>`}<b class=${row.danger ? "dg" : ""}
         data-change=${row.name}>${row.label}</b>`)}</span><button type="button" @click=${this.#reset}>${RESET}</button></div>`;
   }
@@ -2681,7 +2681,7 @@ export class LauncherPrompt extends LitElement {
   #recentLine() {
     if (this.recents.length === 0) return nothing;
     const now = new Date();
-    return html`<div class="again" data-recents><span class="k">${RUN_AGAIN}</span><span class="items">${
+    return html`<div class="again" data-recents><span class="k">${RUN_AGAIN}</span> <span class="items">${
       this.recents.map((recent) => this.#recent(recent, now))}</span></div>`;
   }
 
@@ -2715,7 +2715,7 @@ export class LauncherPrompt extends LitElement {
     const place = placeWords(shows, this.pick, this.#home);
     const left = leftOutWords(shows, fields);
     const words = (lead: string, name: string, list: Word[]): TemplateResult | typeof nothing => list.length === 0 ? nothing
-      : html`<p class="l" data-posture=${name}><span class="k">${lead}</span>${list.map((word, at) =>
+      : html`<p class="l" data-posture=${name}><span class="k">${lead}</span> ${list.map((word, at) =>
         html`${at === 0 ? "" : ", "}<b class=${word.danger ? "dg" : ""}>${word.text}</b>`)}</p>`;
     return html`${shows.prompt === null ? nothing : html`<p class="q" data-prompt>${shows.prompt}</p>`}
       <div class="r"><span data-runs>${runsWith(shows)}</span><span data-preset>${presetWords(request)}</span></div>
