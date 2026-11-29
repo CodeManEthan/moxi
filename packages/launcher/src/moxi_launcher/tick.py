@@ -106,10 +106,9 @@ WALL_CLOCK_CUTOFFS_DEFAULT = 3
 #: How many ended jobs `queue list` shows.
 LIST_ENDED = 10
 GIT_WAIT_S = 10.0
-#: comms' interface that offers the shared teller (`tell`, `retry_told`): the number
-#: comms takes for it when the teller lands. None: no teller is named, so every notice is
-#: kept in the queue's events, `not-sent`.
-TELLER_INTERFACE: int | None = None
+#: comms' interface that offers the shared teller (`tell`, `retry_told`). None: no teller
+#: is named, so every notice is kept in the queue's events, `not-sent`.
+TELLER_INTERFACE: int | None = 4
 #: The teller's record, the send-only name, the first segment of the queue's keys, and
 #: the send states that end without a post.
 MODULE, SENDER, KEY_SEGMENT = "launcher", "console", "queue"

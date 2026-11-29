@@ -880,8 +880,11 @@ def test_without_a_teller_notices_are_kept_not_sent(usage, brief, tmp_path):
     assert teller.calls == []
 
 
-def test_the_teller_seam_names_no_interface_until_the_teller_lands():
-    assert tick.TELLER_INTERFACE is None and tick.teller_api() is None
+def test_the_teller_seam_loads_comms_teller_interface():
+    assert tick.TELLER_INTERFACE == 4
+    found = tick.teller_api()
+    assert found is not None
+    assert callable(found.tell) and callable(found.retry_told)
 
 
 def test_one_bad_name_does_not_drop_the_notice_for_the_rest(usage, brief, tmp_path):
