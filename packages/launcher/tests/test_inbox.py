@@ -64,18 +64,24 @@ def row(rid: str = "r1") -> store.LaunchRow | None:
 
 # --- the slug rule the box and notes share ------------------------------------------------
 
-def test_the_shared_slug_cases_hold_under_notes_rule():
-    from moxi_notes.errors import BadSlug
-    from moxi_notes.inbox import check_slug
+def notes_api():
+    """notes' public api, reached as launcher reaches it; the test skips without notes."""
+    found = modules.load("notes", interface=1)
+    if found.state != modules.PRESENT:
+        pytest.skip(f"notes is not installed: {found.reason}")
+    return found.api
 
+
+def test_the_shared_slug_cases_hold_under_notes_rule(inbox):
+    notes = notes_api()
     cases = json.loads(SLUG_CASES.read_text(encoding="utf-8"))
     for slug in cases["valid"]:
-        assert check_slug(slug) == slug
+        assert notes.inbox_dir(slug) == inbox / slug
     for slug in cases["invalid"]:
-        with pytest.raises(BadSlug):
-            check_slug(slug)
+        with pytest.raises(notes.BadSlug):
+            notes.inbox_dir(slug)
     for one in cases["made"]:
-        assert check_slug(one["slug"]) == one["slug"], one["brief"]
+        assert notes.inbox_dir(one["slug"]) == inbox / one["slug"], one["brief"]
         assert one["slug"] not in one["taken"]
 
 
@@ -110,13 +116,15 @@ def test_without_notes_the_inbox_row_is_refused(tmp_path, monkeypatch):
 
 
 def test_a_bad_slug_is_refused_at_preview_in_notes_words(tmp_path, inbox):
-    from moxi_notes.inbox import SLUG_RULE
+    notes = notes_api()
+    with pytest.raises(notes.BadSlug) as said:
+        notes.inbox_dir("Tax Forms")
 
     with pytest.raises(catalog.BadValue) as caught:
         api.preview(request(tmp_path, inbox="Tax Forms"))
     assert caught.value.row == "inbox"
-    assert caught.value.problem == "'Tax Forms' is not an inbox slug"
-    assert caught.value.hint == SLUG_RULE
+    assert caught.value.problem == "'Tax Forms' is not an inbox slug" == said.value.reason
+    assert caught.value.hint == said.value.fix and said.value.fix
     with pytest.raises(catalog.BadValue):
         api.launch(request(tmp_path, inbox="Tax Forms"))
     assert row() is None and not inbox.exists()

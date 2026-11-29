@@ -879,11 +879,20 @@ def test_places_list_every_projects_row_with_its_kind_and_root(modules_there):
     assert said["unread"] is None
 
 
-def test_places_list_notes_inbox_one_offs(modules_there):
-    from moxi_notes.inbox import Inbox
+@pytest.fixture
+def notes_inbox():
+    """notes' own `Inbox`, loaded before `modules_there` stands in for notes; the test
+    skips without notes."""
+    found = modules.load("notes", interface=1)
+    if found.state != modules.PRESENT:
+        pytest.skip(f"notes is not installed: {found.reason}")
+    return found.api.Inbox
 
-    modules_there["notes"] = [Inbox("2026-11-26-tax-forms", Path("/notes/inbox/2026-11-26-tax-forms"),
-                                    "2026-11-26T10:00:00Z")]
+
+def test_places_list_notes_inbox_one_offs(notes_inbox, modules_there):
+    modules_there["notes"] = [notes_inbox("2026-11-26-tax-forms",
+                                          Path("/notes/inbox/2026-11-26-tax-forms"),
+                                          "2026-11-26T10:00:00Z")]
     said = get("/api/places")[1]
     assert said["inbox"] == [{"slug": "2026-11-26-tax-forms",
                               "path": "/notes/inbox/2026-11-26-tax-forms",
