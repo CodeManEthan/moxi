@@ -1899,15 +1899,16 @@ def _settle_identity_and_mode(
         env: Mapping[str, str] | None, available: Callable[[str], bool],
 ) -> tuple[str, bool, list[str]]:
     """Fill the next free comms name for a fresh project preset launch that sets none,
-    then compute `mode_of`. When `mode_of` refuses a launch under that sequence name
+    checked in the scope the launch binds it in, then compute `mode_of`. When `mode_of` refuses a launch under that sequence name
     (Codex without comms' Codex wrapper or turns' host; headless for a harness comms'
     headless wrapper doesn't take), no name is filled and a warning says why."""
     from . import agent_names
 
     if (identity is None and preset is not None and agent_names.has_sequence(preset)
             and sources.get("identity") != LEFT_OUT and available("comms")):
+        scope = str(values.get("scope") or "") or None
         candidate, _ = agent_names.next_name(preset, project=project, env=env,
-                                             available=available)
+                                             available=available, scope=scope)
         if candidate is not None:
             try:
                 mode, turns, more = mode_of(harness, target, identity=candidate,

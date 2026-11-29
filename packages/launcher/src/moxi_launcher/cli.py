@@ -225,20 +225,28 @@ def command_line(argv: Sequence[str]) -> str:
     return shlex.join(argv)
 
 
+def _identity_of(composition) -> tuple[str | None, str | None]:
+    """The comms name a composition binds and its scope (None for the global scope), or
+    `(None, None)` when it binds none."""
+    ident = composition.values.get("identity")
+    if not ident:
+        return None, None
+    scope = str(composition.values.get("scope") or "")
+    return str(ident), (scope if scope not in ("", "global") else None)
+
+
 def _shown_identity(composition) -> str | None:
     from . import identity
 
-    ident = composition.values.get("identity")
-    if not ident:
-        return None
-    scope = str(composition.values.get("scope") or "") or None
-    return identity.shown(str(ident), scope)
+    ident, scope = _identity_of(composition)
+    return None if ident is None else identity.shown(ident, scope)
 
 
 def preview_json(composition) -> dict:
     """What `preview --json` prints for one composition."""
+    ident, scope = _identity_of(composition)
     return {"harness": composition.harness, "mode": composition.mode,
-            "target": composition.target, "identity": _shown_identity(composition),
+            "target": composition.target, "identity": ident, "scope": scope,
             "argv": list(composition.argv),
             "env": dict(composition.env), "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
@@ -447,7 +455,8 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         shown = [p for p in found.all() if p.name == args.name]
     if not shown:
         raise NoPreset(args.name)
-    sequences = {p.where: agent_names.for_preset(p)
+    sequences = {p.where: agent_names.for_preset(
+                     p, scope=agent_names.launch_scope(p, found.defaults))
                  for p in shown if p.kind == "project"}
     if args.json:
         out = []

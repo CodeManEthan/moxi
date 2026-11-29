@@ -45,9 +45,11 @@ export function previewEntry(_run: Run): PreviewEntry {
   return { lead: PREVIEW, words: PREVIEW_SAYS, able: true };
 }
 
-/** The resolved comms identity `preview` names, or null when the launch binds none. */
+/** The comms name `preview` binds as it is shown, `name@scope` outside the global scope, or
+ * null when the launch binds none. */
 export function previewIdentity(preview: Preview): string | null {
-  return preview.identity !== null && preview.identity !== "" ? preview.identity : null;
+  if (preview.identity === null || preview.identity === "") return null;
+  return preview.scope !== null && preview.scope !== "" ? `${preview.identity}@${preview.scope}` : preview.identity;
 }
 
 // --- a brief the preset writes inline --------------------------------------------------------

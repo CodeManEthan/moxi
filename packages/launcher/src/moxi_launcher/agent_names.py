@@ -19,7 +19,8 @@ Without comms installed there is no sequence: the session-name template names th
 as usual.
 
 With comms installed, a single-preset read (`next_name`, `for_preset`) asks comms through
-`identity.check` at the global scope: a name held by a live session is `running`, one comms
+`identity.check` in the scope the launch binds the name in (`launch_scope`: the preset's
+own `scope`, else `[defaults]`'s, else the global scope): a name held by a live session is `running`, one comms
 refuses otherwise (reserved, retired, or not a valid launch name) is `taken`, and one comms
 lets through (`free` or `standing`) is free. A page-wide read (`snapshot`, for
 `/api/agent-names`) reads comms once per call (`roster`, bounded at `COMMS_TIMEOUT_S`),
@@ -185,6 +186,15 @@ def candidates(preset: Any, project: Any | None = None) -> Iterator[Candidate]:
             yield Candidate(name, SOURCE_PATTERN)
 
 
+def launch_scope(preset: Any, defaults: Mapping[str, object] | None = None) -> str | None:
+    """The comms scope a launch of `preset` binds its name in: the preset's own `scope`,
+    else `[defaults]`'s, None for the global scope. A scope typed for one launch is the
+    caller's to pass instead."""
+    values = getattr(preset, "values", {}) or {}
+    raw = values.get("scope") if "scope" in values else (defaults or {}).get("scope")
+    return str(raw) if isinstance(raw, str) and raw not in ("", "global") else None
+
+
 def _qualified(name: str, scope: str | None) -> str:
     """`name` with its scope, bare when the scope is empty or `global`."""
     if "@" in name:
@@ -323,9 +333,10 @@ def _walk_sequence(preset: Any, project: Any | None,
     return None
 
 
-def _fallback_classify(held: frozenset[str]) -> Callable[[str], str]:
+def _fallback_classify(held: frozenset[str],
+                       scope: str | None = None) -> Callable[[str], str]:
     def classify(name: str) -> str:
-        return RUNNING if name in held else FREE
+        return RUNNING if _qualified(name, scope) in held else FREE
 
     return classify
 
@@ -335,11 +346,13 @@ def next_name(preset: Any, *, project: Any | None = _UNSET,
               available: Callable[[str], bool] | None = None,
               comms: Any = _UNSET,
               running: Iterable[str] | None = None,
+              scope: str | None = None,
               timeout_s: float = COMMS_TIMEOUT_S) -> tuple[str | None, bool]:
     """The next free comms name for a project preset, and whether comms answered.
 
-    Returns `(None, False)` when `preset` has no sequence (seat preset, or project preset
-    that sets `identity`) or when comms is not installed. When comms does not answer,
+    Each name is checked in `scope` (None for the global scope), the scope the launch
+    binds it in. Returns `(None, False)` when `preset` has no sequence (seat preset, or
+    project preset that sets `identity`) or when comms is not installed. When comms does not answer,
     falls back to the launcher's own running launches (`running`, else read from the launch
     log) with `checked = False`."""
     if not has_sequence(preset):
@@ -353,12 +366,12 @@ def next_name(preset: Any, *, project: Any | None = _UNSET,
     if identity.asks(comms_mod):
         found, ok = _walk_next(
             preset, resolved_project,
-            lambda name: _comms_state(name, None, comms_mod, timeout_s=timeout_s))
+            lambda name: _comms_state(name, scope, comms_mod, timeout_s=timeout_s))
         if ok:
             return found, True
     held = (frozenset(running) if running is not None
             else running_identities(env=env))
-    found, _ = _walk_next(preset, resolved_project, _fallback_classify(held))
+    found, _ = _walk_next(preset, resolved_project, _fallback_classify(held, scope))
     return found, False
 
 
@@ -367,10 +380,12 @@ def for_preset(preset: Any, *, project: Any | None = _UNSET,
                available: Callable[[str], bool] | None = None,
                comms: Any = _UNSET,
                running: Iterable[str] | None = None,
+               scope: str | None = None,
                timeout_s: float = COMMS_TIMEOUT_S) -> Sequence | None:
     """One project preset's sequence in order through one free name past `next` (`then`).
 
-    Returns None when `preset` has no sequence or comms is not installed. Falls back to
+    Each name is checked in `scope` (None for the global scope). Returns None when
+    `preset` has no sequence or comms is not installed. Falls back to
     the launcher's own running launches with `checked = False` when comms does not answer."""
     if not has_sequence(preset):
         return None
@@ -383,13 +398,13 @@ def for_preset(preset: Any, *, project: Any | None = _UNSET,
     if identity.asks(comms_mod):
         seq = _walk_sequence(
             preset, resolved_project,
-            lambda name: _comms_state(name, None, comms_mod, timeout_s=timeout_s),
+            lambda name: _comms_state(name, scope, comms_mod, timeout_s=timeout_s),
             checked=True)
         if seq is not None:
             return seq
     held = (frozenset(running) if running is not None
             else running_identities(env=env))
-    return _walk_sequence(preset, resolved_project, _fallback_classify(held),
+    return _walk_sequence(preset, resolved_project, _fallback_classify(held, scope),
                           checked=False)
 
 
@@ -469,7 +484,8 @@ def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
              running: Iterable[str] | None = None,
              timeout_s: float = COMMS_TIMEOUT_S) -> Snapshot:
     """Every project preset's sequence and every seat preset's held state, reading comms
-    at most once (bounded at `timeout_s`). Without comms installed, returns no names."""
+    at most once (bounded at `timeout_s`), each name in the scope its launch binds it in
+    (`launch_scope`). Without comms installed, returns no names."""
     avail = _avail(available)
     comms_mod = _resolve_comms(comms, avail)
     if comms_mod is None:
@@ -522,6 +538,7 @@ def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
         classify_seat = _fallback_classify(held)
 
     projects_by_key, projects_api = _load_projects(avail)
+    defaults = getattr(found, "defaults", None) or {}
 
     def _build(cls_global: Callable[[str], str | None],
                cls_seat: Callable[[str], str | None],
@@ -532,7 +549,10 @@ def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
             if not has_sequence(preset):
                 continue
             project = _project_for_preset(preset, avail, projects_by_key, projects_api)
-            seq = _walk_sequence(preset, project, cls_global, checked=is_checked)
+            scope = launch_scope(preset, defaults)
+            seq = _walk_sequence(preset, project,
+                                 lambda name, scope=scope: cls_global(_qualified(name, scope)),
+                                 checked=is_checked)
             if seq is None:
                 return None
             proj_out.append((preset.name, seq))
@@ -542,9 +562,7 @@ def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
             raw = seat.values.get("identity")
             if not isinstance(raw, str) or not raw:
                 continue
-            raw_scope = seat.values.get("scope")
-            scope = str(raw_scope) if isinstance(raw_scope, str) and raw_scope else None
-            qualified = _qualified(raw, scope)
+            qualified = _qualified(raw, launch_scope(seat, defaults))
             state = cls_seat(qualified)
             if state is None:
                 return None
@@ -566,4 +584,4 @@ def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
 __all__ = ["AGENT_KIND", "COMMS_TIMEOUT_S", "FREE", "NEXT", "RUNNING", "SOURCE_ASSOCIATED",
            "SOURCE_LEAD", "SOURCE_PATTERN", "TAKEN", "THEN", "Candidate", "Entry",
            "SeatState", "Sequence", "Snapshot", "candidates", "for_preset", "has_sequence",
-           "next_name", "running_identities", "snapshot", "stem_of"]
+           "launch_scope", "next_name", "running_identities", "snapshot", "stem_of"]

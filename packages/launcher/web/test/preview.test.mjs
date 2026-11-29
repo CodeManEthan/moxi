@@ -112,3 +112,10 @@ test("previewIdentity returns the resolved comms identity when set and null when
   const unnamed = parsePreview({ refused: [], argv: ["claude"], identity: null, identity_filled: false });
   assert.equal(previewIdentity(unnamed), null);
 });
+
+test("previewIdentity shows a name bound in a scope as name@scope", () => {
+  const scoped = parsePreview({ refused: [], argv: ["claude"], identity: "kestrel-lead", scope: "kestrel",
+                                identity_filled: true });
+  assert.equal(scoped.identity, "kestrel-lead");
+  assert.equal(previewIdentity(scoped), "kestrel-lead@kestrel");
+});

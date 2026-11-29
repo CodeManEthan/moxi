@@ -379,3 +379,71 @@ def test_snapshot_falls_back_when_roster_fails():
     assert snap.checked is False
     assert dict(snap.projects)["sandbox"].next_name == "sandbox-helper"
     assert [(s.preset, s.state) for s in snap.seats] == [("planner", "running")]
+
+
+# -- the scope a launch binds its name in ---------------------------------------------------
+
+def test_launch_scope_is_the_presets_own_else_the_defaults_else_global():
+    assert agent_names.launch_scope(_project_preset("k", scope="kestrel")) == "kestrel"
+    assert agent_names.launch_scope(_project_preset("k"), {"scope": "atlas"}) == "atlas"
+    assert agent_names.launch_scope(_project_preset("k", scope="kestrel"),
+                                    {"scope": "atlas"}) == "kestrel"
+    assert agent_names.launch_scope(_project_preset("k", scope="global")) is None
+    assert agent_names.launch_scope(_project_preset("k")) is None
+
+
+def test_next_name_checks_each_name_in_the_scope_given():
+    preset = _project_preset("kestrel", project="kestrel")
+    proj = _project("kestrel", lead="kestrel-lead")
+    calls: list[tuple] = []
+    comms = _comms_of({"kestrel-lead": "held"}, calls=calls)
+    # The fake answers by bare name, so a held lead stays held in any scope: what matters
+    # here is the scope each name is asked in.
+    assert agent_names.next_name(preset, project=proj, comms=comms,
+                                 scope="kestrel") == ("kestrel-helper", True)
+    assert calls and all(scope == "kestrel" for _, scope, _ in calls)
+
+
+def test_next_name_without_a_comms_answer_reads_running_launches_in_the_scope():
+    def down(name, scope=None, *, timeout_s=2.0):
+        raise FakeDaemonError("down")
+
+    preset = _project_preset("kestrel", project="kestrel")
+    proj = _project("kestrel", lead="kestrel-lead")
+    comms = SimpleNamespace(identity_state=down, DaemonError=FakeDaemonError)
+    held = ("kestrel-lead",)
+    assert agent_names.next_name(preset, project=proj, comms=comms, running=held,
+                                 scope="kestrel") == ("kestrel-lead", False)
+    assert agent_names.next_name(preset, project=proj, comms=comms,
+                                 running=("kestrel-lead@kestrel",),
+                                 scope="kestrel") == ("kestrel-helper", False)
+
+
+def test_snapshot_reads_project_names_in_the_scope_their_launch_binds_them_in(monkeypatch):
+    def roster(*, timeout_s: float = 10.0):
+        return SimpleNamespace(
+            bound=(SimpleNamespace(qualified="kestrel-lead", name="kestrel-lead",
+                                   scope="global"),
+                   SimpleNamespace(qualified="atlas-lead@atlas", name="atlas-lead",
+                                   scope="atlas")),
+            standing=(), waiting=())
+
+    comms = SimpleNamespace(roster=roster, SEND_ONLY="send-only")
+    kestrel, atlas = _project("kestrel", lead="kestrel-lead"), _project("atlas", lead="atlas-lead")
+    by_key = {"kestrel": kestrel, "atlas": atlas}
+    monkeypatch.setattr(presets, "projects_api", lambda what="this", avail=None: SimpleNamespace(
+        list_projects=lambda: list(by_key.values()), get=by_key.__getitem__,
+        for_path=lambda p: None))
+    found = presets.Presets(
+        path=presets.path(), defaults=MappingProxyType({"scope": "atlas"}),
+        seats=MappingProxyType({}),
+        projects=MappingProxyType({
+            "kestrel": _project_preset("kestrel", project="kestrel", scope="kestrel"),
+            "atlas": _project_preset("atlas", project="atlas"),
+        }),
+    )
+    by_proj = dict(agent_names.snapshot(found, available=lambda m: True, comms=comms).projects)
+    # The lead held at the global scope is free in kestrel's own scope.
+    assert by_proj["kestrel"].next_name == "kestrel-lead"
+    # `[defaults]` puts atlas's launches in the atlas scope, where its lead is held.
+    assert by_proj["atlas"].next_name == "atlas-helper"

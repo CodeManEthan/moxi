@@ -512,8 +512,10 @@ export interface Preview {
   harness: string | null;
   mode: string | null;
   target: string | null;
-  /** The resolved comms identity, null when the launch binds none. */
+  /** The comms name the launch binds, as the ticket signs it, null when it binds none. */
   identity: string | null;
+  /** The comms scope it binds `identity` in, null for the global scope. */
+  scope: string | null;
   /** True when a project preset's name sequence filled `identity`. */
   identity_filled: boolean;
   argv: string[];
@@ -538,7 +540,7 @@ export function parsePreview(data: unknown): Preview | null {
   return {
     refused: data.refused.filter(isRefusal).map(refusal),
     harness: text(data.harness), mode: text(data.mode), target: text(data.target),
-    identity: text(data.identity), identity_filled: data.identity_filled === true,
+    identity: text(data.identity), scope: text(data.scope), identity_filled: data.identity_filled === true,
     argv: texts(data.argv), stamps, first_turn: text(data.first_turn),
     not_applied: texts(data.not_applied), warnings: texts(data.warnings), left_out: texts(data.left_out),
     command: text(data.command), request_id: text(data.request_id), ticket: text(data.ticket),

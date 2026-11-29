@@ -12,21 +12,25 @@
   Without comms installed there is no sequence and the session-name template names the
   session as before.
 - `presets.resolve` fills the sequence's next free name into `identity` (recorded as
-  `filled`) after checking comms at the global scope (`identity.check`), falling back to
+  `filled`) after checking comms (`identity.check`) in the scope the launch binds it in
+  (the scope typed, else the preset's, else `[defaults]`'s, else global), falling back to
   the launcher's own live launches when comms does not answer. When `mode_of` refuses a
   launch under that name (such as Codex without turns' Codex host or a headless Claude
   launch), no name is filled and the preview carries a warning saying why. Replays
   (relaunch, recycle and resume) keep the name their row bound.
-- `POST /api/preview` now returns `identity` and `identity_filled`, signs a sequence-filled
+- `POST /api/preview` now returns `identity` (the bare name the ticket signs), `scope` (the
+  comms scope it binds in, null for global) and `identity_filled`, signs a sequence-filled
   identity into the launch ticket (sent back in `values` and `filled`), and appends
   `--identity <name>` to copied terminal commands. A bind that meets a taken name since the
   preview refuses with comms' words and the hint `preview again for the next free name`
-  without substituting another name. `moxi launcher preview` prints the resolved identity,
+  without substituting another name. `moxi launcher preview` prints the resolved identity
+  (`name@scope` outside the global scope; `--json` gives `identity` and `scope` apart),
   and `moxi launcher presets show` prints a project preset's names.
 - New `GET /api/agent-names` route returning each project preset's sequence in order
   through one free name past the next (`running`, `taken`, `next`, `then`) with each
   entry's source (`lead`, `associated`, `pattern`), and each seat preset's held state
-  (`running`, `taken`, `free`), from one comms read bounded at 2 s (falling back to the
+  (`running`, `taken`, `free`), each name read in the scope its launch binds it in (the
+  preset's, else `[defaults]`'s), from one comms read bounded at 2 s (falling back to the
   launcher's own live launches with `checked: false` when comms does not answer, and
   answering no names without comms).
 - Home's launch button labels itself from `/api/agent-names` when a project preset is

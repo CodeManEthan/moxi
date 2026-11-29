@@ -1014,3 +1014,11 @@ test("launchBodyForPreview sends a sequence-filled identity in values and filled
   const unfiledPreview = parsePreview({ ...PREVIEW, identity: "planner", identity_filled: false });
   assert.deepEqual(launchBodyForPreview(base, unfiledPreview), base);
 });
+
+test("a name filled in a scope is sent back and compared bare, as the ticket signs it", () => {
+  const choice = { kind: "project", name: "kestrel" };
+  const scoped = parsePreview({ ...PREVIEW, identity: "kestrel-lead", scope: "kestrel", identity_filled: true });
+  const base = { project_preset: "kestrel", values: { target: "slot" }, leave_out: ["identity"] };
+  assert.equal(launchBodyForPreview(base, scoped).values.identity, "kestrel-lead");
+  assert.equal(relabelOf("kestrel-lead", scoped, choice), null);
+});

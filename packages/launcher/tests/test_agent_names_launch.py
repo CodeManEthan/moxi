@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,7 +21,9 @@ from moxi_launcher import (api, cli, first, identity, job, pagehandlers, presets
 
 def _fake_comms(states: dict[str, str]):
     def identity_state(name: str, scope: str | None = None, *, timeout_s: float = 2.0):
-        state = states.get(name, "free")
+        # A name outside the global scope is keyed `name@scope`.
+        key = f"{name}@{scope}" if scope not in (None, "", "global") else name
+        state = states.get(key, "free")
         holder = SimpleNamespace(adapter="claude", session_id="sess-9") if state == "held" else None
         return SimpleNamespace(
             qualified=name, state=state, holder=holder,
@@ -205,6 +209,67 @@ def test_preview_returns_resolved_identity_signs_it_and_copies_with_flag(
     assert spawned == [said["request_id"]]
 
 
+# -- the page's launch body against the real ticket, in a scope -------------------------------
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+REPO = Path(__file__).resolve().parents[3]
+
+#: Reads `{"body": ..., "preview": ...}` on stdin and prints the body the page sends to
+#: `/api/launch` for that preview, through the page's own `parsePreview` and
+#: `launchBodyForPreview`.
+PAGE_LAUNCH_BODY = """
+import { pathToFileURL } from "node:url";
+const { parsePreview, launchBodyForPreview } = await import(pathToFileURL(process.argv[1]).href);
+let raw = "";
+for await (const chunk of process.stdin) raw += chunk;
+const { body, preview } = JSON.parse(raw);
+process.stdout.write(JSON.stringify(launchBodyForPreview(body, parsePreview(preview))));
+"""
+
+
+def page_launch_body(body: dict, preview: dict) -> dict:
+    node = shutil.which("node")
+    assert node is not None
+    done = subprocess.run(
+        [node, "--input-type=module", "-e", PAGE_LAUNCH_BODY, "--",
+         str(WEB / "src" / "panel.ts")],
+        input=json.dumps({"body": body, "preview": preview}), capture_output=True,
+        text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None or not (REPO / "node_modules").is_dir(),
+                    reason="needs node and the root npm ci")
+def test_page_launch_body_for_a_name_filled_in_a_scope_passes_the_ticket(
+        with_comms, work, monkeypatch, tmp_path):
+    Harness.on_path(tmp_path, monkeypatch)
+    monkeypatch.setattr(pagehandlers, "_logged", set())
+    monkeypatch.setattr(slots, "api", lambda: None)
+    monkeypatch.setattr(slots, "links",
+                        lambda name: name in ("comms", "projects", "slots"))
+    monkeypatch.setattr(pagehandlers.targets, "get", lambda name: SimpleNamespace(
+        check=lambda resolved: [],
+        prepare=lambda comp, env: "claude",
+    ))
+    write_presets('[project.kestrel]\nproject = "kestrel"\nharness = "claude"\n'
+                  'scope = "kestrel"\n')
+    body = {"project_preset": "kestrel", "values": {"target": "slot"},
+            "leave_out": ["identity"]}
+    status, said = post("/api/preview", body)
+    assert status == 200 and said["refused"] == [], said
+    assert said["identity_filled"] is True and said["ticket"] is not None
+
+    spawned: list[str] = []
+    monkeypatch.setattr(pagehandlers, "_spawn", lambda argv, **kw: spawned.append(argv[-1]))
+    sent = page_launch_body(body, said)
+    status, launched = post("/api/launch", {**sent, "ticket": said["ticket"]})
+    assert status == 202, launched
+    assert spawned == [said["request_id"]]
+    assert sent["values"]["identity"] == "kestrel-lead"
+    assert (said["identity"], said["scope"]) == ("kestrel-lead", "kestrel")
+
+
 # -- bind refusal when name taken since preview ---------------------------------------------
 
 @pytest.mark.parametrize("state", ["held", "reserved", "retired"])
@@ -278,6 +343,21 @@ def test_cli_preview_shows_resolved_identity(with_comms, work, capsys):
     assert code == codes.OK
     data = json.loads(out)
     assert data["identity"] == "kestrel-helper"
+    assert data["scope"] is None
+
+
+def test_cli_preview_checks_and_shows_the_name_in_the_presets_scope(with_comms, work, capsys):
+    with_comms["kestrel-lead"] = "held"
+    write_presets('[project.kestrel]\nproject = "kestrel"\nharness = "claude"\n'
+                  'scope = "kestrel"\n')
+    code = cli.main(["preview", "--project-preset", "kestrel"])
+    assert code == codes.OK
+    assert "identity: kestrel-lead@kestrel" in capsys.readouterr().out
+
+    code = cli.main(["preview", "--project-preset", "kestrel", "--json"])
+    data = json.loads(capsys.readouterr().out)
+    assert code == codes.OK
+    assert (data["identity"], data["scope"]) == ("kestrel-lead", "kestrel")
 
 
 def test_cli_presets_show_prints_project_preset_names(with_comms, work, capsys):

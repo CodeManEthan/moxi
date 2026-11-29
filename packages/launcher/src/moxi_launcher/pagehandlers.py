@@ -1855,7 +1855,7 @@ NOT_ON_PATH_HINT = ("install it in a folder on that PATH, or give the UI shell a
 
 def _previewed(**answer: Any) -> dict[str, Any]:
     empty = {"refused": [], "harness": None, "mode": None, "target": None,
-             "identity": None, "identity_filled": False, "argv": [],
+             "identity": None, "scope": None, "identity_filled": False, "argv": [],
              "stamps": [], "first_turn": None, "not_applied": [], "warnings": [],
              "left_out": [], "command": None, "request_id": None, "ticket": None, "expires_at": None}
     return {**empty, **answer}
@@ -1942,14 +1942,15 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
         return _previewed(refused=[_refusal(exc)])
     terminal = composition.target == "terminal"
     refused = _refusals(checked, composition)
-    shown_identity = (identity.shown(resolved.identity, resolved.scope)
-                      if resolved.identity else None)
+    bound = resolved.identity or None
+    scope = (resolved.scope if bound and resolved.scope not in (None, "", "global")
+             else None)
     signed = (_with_filled_identity(body, resolved.identity)
               if identity_filled and resolved.identity else body)
     issued, expires_at = (None, None) if refused or terminal else ticket(signed, request_id)
     return _previewed(
         refused=refused, harness=composition.harness, mode=composition.mode,
-        target=composition.target, identity=shown_identity,
+        target=composition.target, identity=bound, scope=scope,
         identity_filled=identity_filled, argv=list(composition.argv),
         stamps=[{"name": str(k), "value": str(v)} for k, v in composition.env.items()],
         first_turn=composition.first, not_applied=list(composition.not_applied),
