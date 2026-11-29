@@ -2,8 +2,9 @@
 real page server: no index, and one an older usage wrote, giving the command to copy; an
 index with no request, saying what usage reads and offering a pass that brings sessions in;
 an index whose last pass could not read a harness, said in the band with `Read again` while
-the limits stay current and a window filling early moves into Overview; and a pass running,
-said on the status line in the act's place.
+the limits stay current and a window filling early moves into Overview; a pass running,
+said on the status line in the act's place; and an index older than its newest session
+read while a pass holds its lock, which the page draws as it stands, waiting on no pass.
 
 Each test writes what it needs in its shell's own environment, as `test_browser_frame.py`
 does, so the tests hold under pytest-xdist in any order.
@@ -14,11 +15,12 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 from playwright.sync_api import expect
 
-from test_browser_frame import (DAY, HOLD, LATER, SESSIONS, TIME, WHAT_USAGE_DOES, band_of,
+from test_browser_frame import (DAY, FIRST, HOLD, LATER, SESSIONS, TIME, WHAT_USAGE_DOES, band_of,
                                 build_index, open_page, run, seed, seed_readings, status_of,
                                 tab)
 
@@ -156,3 +158,32 @@ def test_while_a_pass_runs_the_status_line_says_so_in_the_acts_place(own_shell):
     expect(status).to_have_attribute("data-state", "up", timeout=30_000)
     expect(status.locator(".last")).to_have_text(re.compile(rf"^Sessions read today {TIME}, 2 files$"))
     expect(status.get_by_role("button", name="Read new sessions")).to_be_visible()
+
+
+def test_a_stale_index_is_read_as_it_stands_while_a_pass_holds_its_lock(own_shell):
+    shell, page = own_shell
+    seed(shell, SESSIONS[0])
+    build_index(shell)
+    seed(shell, {"session": LATER, "project": "proj-b", "hours_ago": 1})
+    holder = subprocess.Popen([sys.executable, "-c", HOLD], env=shell.env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        no_wait = subprocess.run([sys.executable, "-m", "moxi", "usage", "index", "--no-wait"],
+                                 env=shell.env, capture_output=True, text=True, timeout=60)
+        assert no_wait.returncode == 75, no_wait.stderr     # the lock a pass takes is held
+        http = shell.session()
+        assert http.get("/m/usage/api/status")[0] == 200     # starts the page server
+        started = time.monotonic()
+        status, body = http.get("/m/usage/api/sessions")
+        took = time.monotonic() - started
+        # A read that ran a pass first would wait on the held lock for 30 s.
+        assert status == 200 and took < 5, (status, took)
+        assert [row["session_id"] for row in body["rows"]] == [FIRST]
+        assert body["index"]["passed"] is False
+        panel = open_page(page, "sessions")
+        expect(panel.locator("[data-part=sessions-tab] tbody tr[data-row]")).to_have_count(1)
+        expect(panel.locator(f'[data-part=sessions-tab] tr[data-row="claude/{FIRST}"]')).to_be_visible()
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=30)
