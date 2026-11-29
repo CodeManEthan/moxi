@@ -363,6 +363,26 @@ def test_a_conflict_is_aborted_and_refused_with_the_way_through(ready, repo, con
     assert repo.git("status", "--porcelain") == "" and lock_ref(repo) is None
 
 
+def test_in_a_repo_with_generated_files_a_conflict_names_merge_target_and_rebuilds_nothing(
+        ready, repo, configure):
+    path, tree = ready
+    configure('check_on = "tip"\n'
+              'generated_files = { paths = ["work.txt"], commands = ["no-such-tool"] }')
+    assert main(["rule", ROUND, "skip:verify-build:B1", "--record", POINTER,
+                 "--as", "planner"]) == 0
+    repo.commit("work.txt", "the target's own text")
+    main_before = repo.rev("main")
+
+    with pytest.raises(Refused) as refused:
+        finishing.finish(ROUND, "B1", by="coder")
+
+    (unmet,) = refused.value.unmet
+    assert "conflicts; the merge was aborted" in unmet.reason
+    assert unmet.fix.startswith("moxi rounds merge-target in the build's worktree, run "
+                                "moxi rounds check, then")
+    assert repo.rev("main") == main_before and repo.git("status", "--porcelain") == ""
+
+
 def test_a_target_checkout_with_changes_is_refused_and_kept(ready, repo):
     path, _tree = ready
     (repo.root / "README").write_text("changed by hand\n", encoding="utf-8")

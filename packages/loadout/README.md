@@ -15,8 +15,11 @@ and `moxi loadout status` says what has drifted.
    folder's place, how many backups to keep and each harness's project folders.
 3. `moxi loadout install` plans the whole manifest through the core's one placer and
    applies what is in scope (`--user`, `--project P`, or one item's verb). Skills and
-   agent files go to each harness; a project's own copies are placed from where they
-   are; Codex and OpenCode agent files are generated from the Markdown one, and a hand
+   agent files go to each harness: at user scope to each row of the core's harness
+   table, in a project to the folders `project_folders` names (Codex's are
+   `.codex/skills` and `.codex/agents`, not `.agents/skills`, which other harnesses read
+   too); a project's own copies are placed from where they are; Codex and OpenCode agent
+   files are generated from the Markdown one, and a hand
    edit to a generated file is kept and reported. An agent can instead be a Codex agent's
    own file, `agents/<name>.toml`, or a project's own `.codex/agents/<name>.toml`: Codex
    gets it as it is, and no other harness gets it, since none of them reads a `.toml`

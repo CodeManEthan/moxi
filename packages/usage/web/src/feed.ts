@@ -360,6 +360,8 @@ export interface Window {
   /** ISO 8601 times in UTC. */
   resets_at: string | null;
   observed_at: string | null;
+  /** When the figures were last reported; absent on an older answer. */
+  seen_at?: string | null;
   full_at: string | null;
   /** When the window opened; null when the readings do not say. */
   opened?: string | null;
@@ -413,10 +415,20 @@ export interface OpenedWindow {
           rows: UsedRow[] } | null;
 }
 
-/** `/api/restart-point`: exactly one of `tokens` and `reason` is null. */
-export interface RestartPoint {
-  model: string;
+/** One mark of `/api/restart-point`: exactly one of `tokens` and `reason` is null. */
+export interface RestartMark {
+  mark: string;
   tokens: number | null;
+  reason: string | null;
+}
+
+/** `/api/restart-point`: one session's restart point, worked out from its own calls.
+ * `marks` are its 1x, 1.5x and 2x marks in that order; `reason` says why it has none. */
+export interface RestartPoint {
+  harness: string;
+  session: string;
+  model: string | null;
+  marks: RestartMark[];
   reason: string | null;
 }
 
@@ -492,11 +504,20 @@ export function parseWindow(data: unknown): OpenedWindow | null {
 
 /** `/api/restart-point`'s value, or null. */
 export function parseRestartPoint(data: unknown): RestartPoint | null {
-  if (!isRow(data) || typeof data.model !== "string") return null;
-  const tokens = data.tokens ?? null;
+  if (!isRow(data) || typeof data.harness !== "string" || typeof data.session !== "string") return null;
+  const model = data.model ?? null;
   const reason = data.reason ?? null;
-  if (!isNumOrNull(tokens) || (reason !== null && typeof reason !== "string")) return null;
-  return { model: data.model, tokens: tokens as number | null, reason };
+  if ((model !== null && typeof model !== "string") || (reason !== null && typeof reason !== "string")) return null;
+  if (!isList(data.marks)) return null;
+  const marks: RestartMark[] = [];
+  for (const mark of data.marks) {
+    if (!isRow(mark) || typeof mark.mark !== "string") return null;
+    const tokens = mark.tokens ?? null;
+    const why = mark.reason ?? null;
+    if (!isNumOrNull(tokens) || (why !== null && typeof why !== "string")) return null;
+    marks.push({ mark: mark.mark, tokens: tokens as number | null, reason: why });
+  }
+  return { harness: data.harness, session: data.session, model, marks, reason };
 }
 
 /** The topic `index`'s value, or null. */

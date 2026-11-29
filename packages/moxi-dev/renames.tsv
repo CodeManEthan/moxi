@@ -791,6 +791,7 @@ comms	packages/comms/tests/test_books.py	test_the_books_serve_many_threads_on_on
 comms	packages/comms/tests/test_browser_page.py	self.answer: dict = {"refused": None}	keep	refused	refused
 comms	packages/comms/tests/test_browser_page.py	stub.answer = {"refused": None}	keep	refused	refused
 comms	packages/comms/tests/test_browser_page.py	stub.answer = {"refused": {"code": "gone", "row": None, "problem": "the launch has ended",	keep	refused	refused
+comms	packages/comms/tests/test_browser_page.py	route.fulfill(status=200, content_type="application/json", body=json.dumps({"refused": None}))	keep	refused	refused
 comms	packages/comms/tests/test_browser_roster.py	shell	name	directory	clock_dir
 comms	packages/comms/tests/test_cache_clock.py	-	name	test_cache_source_is_the_sessions_directory_under_codex_home	test_cache_source_is_the_sessions_dir_under_codex_home
 comms	packages/comms/tests/test_cache_clock.py	OcDb.conn	name	c	conn
@@ -5869,6 +5870,7 @@ sessions	packages/sessions/tests/test_browser_questions.py	codex	name	folder	wor
 sessions	packages/sessions/tests/test_browser_questions.py	on_both.run	name	failed	exc
 sessions	packages/sessions/tests/test_browser_questions.py	s = db.session(title="a title the harness made", directory=f"{home}/scratch")	use	directory=	work_dir=
 sessions	packages/sessions/tests/test_browser_running.py	"where": {"target": "slot", "slot": slot, "project_key": project, "folder": project},	keep	folder	folder
+sessions	packages/sessions/tests/test_browser_running.py	route.fulfill(status=200, content_type="application/json", body=json.dumps({"refused": None}))	keep	refused	refused
 sessions	packages/sessions/tests/test_browser_transcript.py	-	name	test_a_folder_under_the_home_folder_is_written_with_a_tilde_in_the_list	test_a_dir_under_the_home_dir_is_written_with_a_tilde_in_the_list
 sessions	packages/sessions/tests/test_browser_transcript.py	-	name	test_an_unnamed_session_is_named_by_its_folder_and_when_it_started	test_an_unnamed_session_is_named_by_its_dir_and_when_it_started
 sessions	packages/sessions/tests/test_catalog.py	-	name	test_a_codex_session_gives_its_folder_start_and_model_and_no_name	test_a_codex_session_gives_its_work_dir_start_and_model_and_no_name
@@ -7157,13 +7159,12 @@ usage	packages/usage/src/moxi_usage/mark.py	-	name	WARN_AT	WARN_AT_ENV
 usage	packages/usage/src/moxi_usage/marks.py	fired	name	directory	marks_dir
 usage	packages/usage/src/moxi_usage/marks.py	return session.environ([listener.WARN_AT_ENV, listener.CROSSING_AT_ENV])	use	environ	env
 usage	packages/usage/src/moxi_usage/marks.py	sweep	name	directory	marks_dir
-usage	packages/usage/src/moxi_usage/measure.py	_row	name	P	p
-usage	packages/usage/src/moxi_usage/measure.py	_row	name	S	s
 usage	packages/usage/src/moxi_usage/module.py	#: Interface 2 is interface 1 plus `report`'s `folder` filter, the `projects` report by	use	`folder`	`work_dir`
 usage	packages/usage/src/moxi_usage/page.py	"folder": _MAYBE_PATH,	keep	folder	folder
 usage	packages/usage/src/moxi_usage/page.py	#: * `folder`: the folder the session's record gives, else the `cwd` the index stored.	keep	folder	folder
 usage	packages/usage/src/moxi_usage/page.py	#: `folder` and `started`, never by its id.	keep	folder	folder
 usage	packages/usage/src/moxi_usage/page.py	`harness`, `project`, `folder` (a folder's whole path: the files	keep	folder	folder
+usage	packages/usage/src/moxi_usage/page.py	`since=<opened>&until=<resets_at>` is one window's period), `harness`, `project`, `folder` (a folder's whole path: the files	keep	folder	folder
 usage	packages/usage/src/moxi_usage/page.py	hold a path carries the mark `path` (a `cwd`, a session's `folder`, the `home` folder),	keep	folder	folder
 usage	packages/usage/src/moxi_usage/page.py	values=("project", "folder")), **FILTERS},	keep	folder	folder
 usage	packages/usage/src/moxi_usage/page.py	`folder` each take one key or several, one to a line, and keep the files any of them	keep	folder	folder
@@ -7180,6 +7181,7 @@ usage	packages/usage/src/moxi_usage/pagehandlers.py	_refs.ref	name	folder	work_d
 usage	packages/usage/src/moxi_usage/pagehandlers.py	await self.snapshot.changed()	use	changed	on_changed
 usage	packages/usage/src/moxi_usage/pagehandlers.py	if isinstance(item.get("folder"), str):	keep	folder	folder
 usage	packages/usage/src/moxi_usage/pagehandlers.py	work_dir = item["folder"]	keep	folder	folder
+usage	packages/usage/src/moxi_usage/pagehandlers.py	name, work_dir = item.get("name"), item.get("folder")	keep	folder	folder
 usage	packages/usage/src/moxi_usage/pagehandlers.py	# A `project` or `folder` the page sends: one key, or several on lines of their own.	keep	folder	folder
 usage	packages/usage/src/moxi_usage/pagehandlers.py	"work_dir": _places(query.get("folder")), "model": query.get("model"),	keep	folder	folder
 usage	packages/usage/src/moxi_usage/reports.py	"""The `folder` filter as files hold a `cwd`: a whole path, with no slash after it."""	use	`folder`	`work_dir`
@@ -7211,16 +7213,12 @@ usage	packages/usage/src/moxi_usage/reports.py	terms	name	folder	work_dir
 usage	packages/usage/src/moxi_usage/reports.py	"""The filters set, by the report's own keys: `work_dir` goes out as `folder`,	keep	folder	folder
 usage	packages/usage/src/moxi_usage/reports.py	("folder", ", ".join(self.work_dir) or None),	keep	folder	folder
 usage	packages/usage/src/moxi_usage/segment.py	"WARN", "ALERT", "WARN_AT", "ALERT_AT"]	keep	WARN_AT	WARN_AT
-usage	packages/usage/src/moxi_usage/thresholds.py	context), `P` (the prefix a fresh session reads from cache), `g` (the growth per	use	P	p
-usage	packages/usage/src/moxi_usage/thresholds.py	dollar figure enters anywhere. For one population's measured parameters `S` (the settled	use	S	s
 usage	packages/usage/src/moxi_usage/thresholds.py	mark_exact	name	P	p
 usage	packages/usage/src/moxi_usage/thresholds.py	mark_exact	name	S	s
 usage	packages/usage/src/moxi_usage/thresholds.py	mark_exact	name	W	restart
 usage	packages/usage/src/moxi_usage/thresholds.py	optimum_calls	name	W	restart
 usage	packages/usage/src/moxi_usage/thresholds.py	restart_cost	name	P	p
 usage	packages/usage/src/moxi_usage/thresholds.py	restart_cost	name	S	s
-usage	packages/usage/src/moxi_usage/thresholds.py	threshold	name	P	p
-usage	packages/usage/src/moxi_usage/thresholds.py	threshold	name	S	s
 usage	packages/usage/tests/test_allowlist.py	table	name	ALLOWED_FORMS	allowed_forms
 usage	packages/usage/tests/test_allowlist.py	table	name	CHANGE	change
 usage	packages/usage/tests/test_allowlist.py	table	name	CWD	current_dir
@@ -7294,7 +7292,6 @@ usage	packages/usage/tests/test_context.py	r.request(token_usage(input=50_000, c
 usage	packages/usage/tests/test_context.py	t.assistant("ok", usage=usage(input=330, cache_read=400_000, cache_write=12_000))	use	input=	input_tokens=
 usage	packages/usage/tests/test_context.py	t.assistant("ok", usage=usage(input=330, cache_read=410_000, cache_write=2_000))	use	input=	input_tokens=
 usage	packages/usage/tests/test_doctor.py	test_the_marks_row_sweeps_old_files_and_counts	name	directory	marks_dir
-usage	packages/usage/tests/test_doctor.py	usage=usage(input=2, cache_read=1000 * k, cache_write=1000,	use	input=	input_tokens=
 usage	packages/usage/tests/test_index.py	-	name	test_a_source_under_an_unreadable_directory_keeps_its_row	test_a_source_under_an_unreadable_dir_keeps_its_row
 usage	packages/usage/tests/test_index.py	answer.step(input=100, output=7)	use	input=	input_tokens=
 usage	packages/usage/tests/test_index.py	child = parent.child(title="look", directory="/work/project")	use	directory=	work_dir=
@@ -7305,16 +7302,9 @@ usage	packages/usage/tests/test_limits.py	assert five.age_seconds == 40 * MIN	us
 usage	packages/usage/tests/test_live.py	env.update({k: _STARTED_IN[k] for k in ("HOME", "USER", "LOGNAME", "CLAUDE_CONFIG_DIR")	keep	HOME	HOME
 usage	packages/usage/tests/test_live.py	environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_DATA_HOME`, `HOME`), and nothing	keep	HOME	HOME
 usage	packages/usage/tests/test_live.py	if "HOME" not in _STARTED_IN:	keep	HOME	HOME
-usage	packages/usage/tests/test_mark.py	`SessionEvent`; transcripts are sessions' builders; the measure and the model rows are	keep	SessionEvent	SessionEvent
-usage	packages/usage/tests/test_mark.py	child.assistant("found", usage=usage(input=tokens - 10, cache_read=10,	use	input=	input_tokens=
 usage	packages/usage/tests/test_mark.py	reply.step(input=tokens - 1000, cache_read=1000, output=10)	use	input=	input_tokens=
 usage	packages/usage/tests/test_mark.py	reply.step_finish(input=125_000)	use	input=	input_tokens=
-usage	packages/usage/tests/test_mark.py	self.t.assistant("ok", usage=usage(input=tokens - 1000, cache_read=1000,	use	input=	input_tokens=
 usage	packages/usage/tests/test_mark.py	test_the_floor_and_the_listener_take_turns_own_event	name	SessionEvent	session_event_type
-usage	packages/usage/tests/test_measure.py	reply.step(input=context_of(k) - read, cache_read=read, output=10)	use	input=	input_tokens=
-usage	packages/usage/tests/test_measure.py	t.assistant("ok", request_id=f"req_{n}_{k}", usage=usage(input=2, cache_read=read,	use	input=	input_tokens=
-usage	packages/usage/tests/test_measure.py	usage=usage(input=2, cache_read=read,	use	input=	input_tokens=
-usage	packages/usage/tests/test_measure.py	usage=usage(input=2, cache_read=read, cache_write=write,	use	input=	input_tokens=
 usage	packages/usage/tests/test_page.py	"folder": None, "started": None,	keep	folder	folder
 usage	packages/usage/tests/test_page.py	("/api/projects", {}), ("/api/projects", {"by": "folder"}),	keep	folder	folder
 usage	packages/usage/tests/test_page.py	("claude", "plain"): {"folder": "/w/app", "started": T0 + 50},	keep	folder	folder
@@ -7365,6 +7355,9 @@ usage	packages/usage/tests/test_page.py	source(conn, "/p/s3.jsonl", [request("v1
 usage	packages/usage/tests/test_page.py	source(conn, "/p/typed.jsonl", [request("n1", T0, input=9000)],	use	input=	input_tokens=
 usage	packages/usage/tests/test_page.py	source(conn, f"/p/s{n:03d}.jsonl", [request(f"r{n}", T0 + n, input=1000 + n)],	use	input=	input_tokens=
 usage	packages/usage/tests/test_page.py	assert body["filters"] == [{"name": "folder", "value": "/w/tool, /w/app"}]	keep	folder	folder
+usage	packages/usage/tests/test_page_reads.py	names.held = {("claude", "a"): {"name": "Fix the LEDGER", "folder": "/w/one",	keep	folder	folder
+usage	packages/usage/tests/test_page_reads.py	found.held[("claude", "b")] = {"folder": "/visible/Shown-Here", "started": T0 + 60}	keep	folder	folder
+usage	packages/usage/tests/test_page_reads.py	assert [(row["session_id"], row["folder"], row["cwd"]) for row in body["rows"]] == [	keep	folder	folder
 usage	packages/usage/tests/test_reports.py	"folder": "/w/app"}	keep	folder	folder
 usage	packages/usage/tests/test_reports.py	-	name	test_a_folder_on_no_index_is_still_checked_and_named	test_a_dir_on_no_index_is_still_checked_and_named
 usage	packages/usage/tests/test_reports.py	-	name	test_a_sessions_origin_is_its_folder_and_its_earliest_request_whatever_the_range	test_a_sessions_origin_is_its_dir_and_its_earliest_request_whatever_the_range
@@ -7406,8 +7399,6 @@ usage	packages/usage/tests/test_reports.py	source(conn, db, [request("o1", t, ha
 usage	packages/usage/tests/test_reports.py	source(conn, db, [request("o2", t + 99, harness="opencode", input=9)],	use	input=	input_tokens=
 usage	packages/usage/tests/test_reports.py	assert found.filters == {"project": "key-app, /w/app", "folder": "/w/app, /w/app-wt"}	keep	folder	folder
 usage	packages/usage/tests/test_store.py	t.assistant("one", usage=usage(input=3, cache_read=900, cache_write=50,	use	input=	input_tokens=
-usage	packages/usage/tests/test_thresholds.py	test_the_exact_equations_on_the_measured_rows	name	P	p
-usage	packages/usage/tests/test_thresholds.py	test_the_exact_equations_on_the_measured_rows	name	S	s
 usage	packages/usage/tests/test_thresholds.py	test_the_rounded_coefficients_sit_a_few_tokens_under_the_exact_ones	name	P	p
 usage	packages/usage/tests/test_thresholds.py	test_the_rounded_coefficients_sit_a_few_tokens_under_the_exact_ones	name	S	s
 rounds	packages/rounds/src/moxi_rounds/cli.py	parser.add_argument("--lead", metavar="NAME",	keep	NAME	NAME
@@ -7530,6 +7521,7 @@ rounds	packages/rounds/tests/test_doctor.py	"pid": dead.pid, "created": time.tim
 rounds	packages/rounds/tests/test_queue_local.py	VALUES = {"round": "queue/proj-a", "stage": "b7", "repo": "proj-a"}	keep	round	round
 rounds	packages/rounds/tests/test_queue_local.py	assert (record["round"], record["stage"], record["step"], record["repo"]) == (	keep	round	round
 rounds	packages/rounds/tests/test_queue_local.py	earlier = check_line.take(lock, {**check_line.me(), "round": "proj-a/earlier",	keep	round	round
+cache	packages/cache/tests/test_browser_others.py	route.fulfill(status=200, content_type="application/json", body=json.dumps({"refused": None}))	keep	refused	refused
 rounds	packages/rounds/src/moxi_rounds/serving.py	given, unless `disarm` ran first. `closed` says whether stdin has ended."""	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/serving.py	self.closed = threading.Event()	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/serving.py	self.closed.set()	keep	closed	closed
@@ -7633,6 +7625,32 @@ comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"ident
 comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": shim.session_id})	keep	_client	_client
 comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P})	keep	_client	_client
 comms	packages/comms/tests/test_spans.py	shim._client.notify("activity", {"identity": P, "session_id": later})	keep	_client	_client
+turns	packages/turns/tests/test_listeners.py	began.set()	keep	set	set
+turns	packages/turns/tests/test_listeners.py	gates["after-tool"].set()	keep	set	set
+turns	packages/turns/tests/test_listeners.py	gates["after-tool"].set()                          # the older read finishes later	keep	set	set
+turns	packages/turns/tests/test_listeners.py	gates["ready"].set()	keep	set	set
+usage	packages/usage/src/moxi_usage/cli.py	"restart-point", help="print a session's restart point and its warn-at marks",	keep	help	help
+usage	packages/usage/src/moxi_usage/cli.py	restart.add_argument("--agent", metavar="ID", help="one of the session's agents")	keep	help	help
+usage	packages/usage/src/moxi_usage/mark.py	for key in batch.closed:	keep	closed	closed
+usage	packages/usage/src/moxi_usage/marks.py	return str(round(value, 3))	keep	round	round
+usage	packages/usage/src/moxi_usage/page.py	"agent": lb.Field("string", required=False, max=512)},	keep	required	required
+usage	packages/usage/src/moxi_usage/reports.py	seen: set[int] = set()	keep	set	set
+usage	packages/usage/tests/test_doctor.py	"marks", "turns"} <= set(names)	keep	set	set
+usage	packages/usage/tests/test_mark.py	`SessionEvent`; transcripts are sessions' builders; the model rows are written into the	keep	SessionEvent	SessionEvent
+usage	packages/usage/tests/test_mark.py	assert agent.available and set(agent.marks) == {"1x", "1.5x", "2x"}	keep	set	set
+usage	packages/usage/tests/test_mark.py	assert set(doc["marks"]) == {"1x", "1.5x", "2x"}	keep	set	set
+usage	packages/usage/tests/test_mark.py	assert set(found.marks) == {"1x", "1.5x", "2x"} and found.available	keep	set	set
+usage	packages/usage/tests/test_mark.py	first = set(state.open_ids)	keep	set	set
+usage	packages/usage/tests/test_mark.py	go.set()	keep	set	set
+usage	packages/usage/tests/test_mark.py	inside.set()	keep	set	set
+usage	packages/usage/tests/test_restart_point.py	assert found.reason == reason and not any(t.available for t in found.marks.values())	keep	any	any
+usage	packages/usage/tests/test_thresholds.py	old.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+usage	packages/usage/tests/test_thresholds.py	test_the_exact_equations	name	P	p
+usage	packages/usage/tests/test_thresholds.py	test_the_exact_equations	name	S	s
+usage	packages/usage/src/moxi_usage/mark.py	if any((p := main.purposes.get(name)) is not None and p.mark == mark	keep	any	any
+usage	packages/usage/src/moxi_usage/mark.py	if any(mark not in main.floors for mark in lowest):	keep	any	any
+usage	packages/usage/src/moxi_usage/mark.py	reader.fold, reader.open_ids, reader.at = Fold(), set(), None	keep	set	set
+usage	packages/usage/src/moxi_usage/mark.py	self.open_ids: set[str] = set()	keep	set	set
 sessions	packages/sessions/src/moxi_sessions/catalog.py	read. A list's `find` asks it for the name of every Claude Code session its id and	keep	find	find
 sessions	packages/sessions/src/moxi_sessions/lists.py	names that folder) and `find` (the session's id starts with the text, or the last	keep	find	find
 sessions	packages/sessions/src/moxi_sessions/lists.py	yet, once for the catalog's life. For its names, `find` also asks the catalog for the	keep	find	find
@@ -7877,3 +7895,11 @@ moxi	packages/moxi/tools/cldr.py	parser.add_argument("tag", help="a cldr-json re
 moxi	packages/moxi/tools/cldr.py	parser.add_argument("--from", dest="from_dir", type=Path,	keep	type	type
 moxi	packages/moxi/tools/cldr.py	help="read the three JSON files and backward from this folder")	keep	help	help
 launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale
+launcher	packages/launcher/tests/test_browser_home_launches.py	return lambda data: any(row["request_id"] == request_id for row in data["sessions"])	keep	any	any
+launcher	packages/launcher/tests/test_browser_home_launches.py	assert any(url.endswith("/m/launcher/api/launches") for url in check.requests), check.requests	keep	any	any
+launcher	packages/launcher/tests/test_page.py	assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "sessions",	keep	set	set
+launcher	packages/launcher/tests/test_page.py	assert found.ok and set(found.components) == {"page", "prompt", "running", "launches",	keep	set	set
+launcher	packages/launcher/tests/test_browser_home_launches.py	running = seed(ui_shell, "opened", live=True, identity="kestrel-lead")	keep	opened	opened
+comms	packages/comms/src/moxi_comms/connector/tools.py	return self.on_refused("refused", f"comms refused the read: {reason}")	keep	refused	refused
+comms	packages/comms/tests/test_connector_tools.py	assert got.is_error and got.refusal == "refused"	keep	refused	refused

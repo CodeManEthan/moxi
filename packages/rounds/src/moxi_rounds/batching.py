@@ -19,6 +19,17 @@ merge is aborted and the rest go on. Members are batched only with members of th
 target. The batch is recorded `batch` (state `built`) with its candidate, and each
 member's round log gets `queue.batch`.
 
+In a repo with `generated_files`, a merge whose every unmerged path is generated is
+rebuilt (`rebuilding.rebuild`): the commands remake the generated files on the merged
+sources and the merge is committed with them, and its `queue.batch` names every path the
+rebuild staged as `rebuilt`. A later member's rebuild runs on the candidate with the
+earlier members in it. A rebuild that fails gives the conflict's outcome: the merge is
+aborted, the worktree cleaned of what git doesn't ignore (`git clean -fdq`), and the
+member ejected for the conflict, the reason naming the failure and the record holding the
+failing step's output. Before the worktree is reset for a batch, every process a killed
+lander's rebuild left there is ended (`rebuilding.end_leftovers`); one that can't be
+ended holds the build until a later pass, which says so.
+
 **Check**: push the candidate to the ref the repo's `ci.ref` gives the branch (the
 branch's own name with no `ref`), so each batch has a ref of its own and the ref carries
 a local branch of the same name. A push the publishing scan refuses ejects each member
@@ -154,7 +165,8 @@ it is no longer tried, unsent) goes to the project's director once, naming who i
 not reach and why. When a member
 ends, each member ejected for a conflict with it is told too, with what to do now: after
 a landing, merge the target and finish again; after an ejection or a leave, finish again
-as it is. A pause, and a
+as it is. In a repo with `generated_files`, each text that tells a builder to merge the
+target names `moxi rounds merge-target` to do it. A pause, and a
 wait on the target's checkout, go to the project's director (`director`), and "no
 director set" is recorded where none is. Each message is recorded once, as `told`, and
 one comms could not take is tried again at each pass for `telling.UNSENT_S`.
@@ -168,8 +180,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import (builds, checking, ci, drift, finish_gates, finish_lock, finishing,
-               folders, leads, places, queue_ci, queue_file, queue_log, removal, telling,
-               write)
+               folders, leads, places, queue_ci, queue_file, queue_log, rebuilding,
+               removal, telling, write)
 from . import failures as failing
 from . import settings as own
 from . import state as states
@@ -371,23 +383,43 @@ class _Pass:
         n = max((one.n for one in queue.batches), default=0) + 1
         batch_id = f"{main[:12]}-{n}"
         branch = BRANCH_PREFIX + batch_id
-        self.ready_place(branch, main)
+        if not self.ready_place(branch, main):
+            return
         there = QueueGit(self.place)
+        generated_files = own.generated_files(self.settings, self.repo)
         merged: list[tuple[queue_file.Member, builds.Build]] = []
+        rebuilt: dict[str, tuple[str, ...]] = {}
         for member, build in ready:
-            code, output = there.merge(member.tip, f"Merge branch '{build.branch}'")
+            message = f"Merge branch '{build.branch}'"
+            code, output = there.merge(member.tip, message)
             if code == 0:
                 merged.append((member, build))
                 continue
             conflicts = there.conflict_paths()
+            failed = None
+            if conflicts and generated_files is not None and there.merging():
+                done = rebuilding.rebuild(self.place, generated_files, message)
+                if done.ok:
+                    merged.append((member, build))
+                    if done.staged:
+                        rebuilt[member.line] = done.staged
+                    continue
+                if done.state == rebuilding.FAILED:
+                    failed = done
             if there.merging():
                 there.abort()
+            if failed is not None:
+                # Nothing the failed commands wrote may be staged into the next merge.
+                there.run_git("clean", "-fdq")
             if conflicts:
                 blocker = self.blocker(conflicts, merged, main, str(target))
                 self.end_member(member, queue_file.EJECTED, reason=(
-                    f"conflict with {blocker}: once that has landed or left, merge "
-                    f"{target} into the branch, run moxi rounds check, make any drift "
-                    "re-check owed, and finish again"), blocker=blocker)
+                    f"conflict with {blocker}: once that has landed or left, "
+                    f"{self.merge_line(str(target))}, run moxi rounds check, make any "
+                    "drift re-check owed, and finish again"
+                    + ("" if failed is None else
+                       f"; the rebuild of the generated files failed: {failed.failure}")),
+                    blocker=blocker, output=None if failed is None else failed.output)
             else:
                 self.end_member(member, queue_file.EJECTED,
                                 reason="a commit hook refused its merge", output=output)
@@ -402,28 +434,44 @@ class _Pass:
                         for one, _build in merged],
             **({} if source is None else {"source": list(source)})}, self.env)
         for member, _build in merged:
+            paths = rebuilt.get(member.line)
             self.mirror(member.name, member.stage, queue_log.BATCHED,
                         {"tip": member.tip, "batch": batch_id, "main": main,
-                         "candidate": candidate})
+                         "candidate": candidate,
+                         **({"rebuilt": list(paths)} if paths else {})})
         self.say(f"lander of {self.repo}: batch {batch_id} built with "
                  f"{len(merged)} member(s)")
         batch = queue_file.read(self.repo, self.env).batch(batch_id)
         if batch is not None:
             self.check(batch)
 
-    def ready_place(self, branch: str, main: str) -> None:
+    def ready_place(self, branch: str, main: str) -> bool:
         """The lander's worktree, made when missing, on a new branch `branch` at
-        `main`, holding nothing else."""
+        `main`, holding nothing else; False, with nothing done there, while a process of
+        an earlier rebuild there can't be ended."""
         git = QueueGit(self.root)
         if places.worktree_git_dir(self.place) is None:
             git.run_git("worktree", "prune")
             self.place.parent.mkdir(parents=True, exist_ok=True)
             git.run_git("worktree", "add", "--quiet", "--detach", str(self.place), main)
+        left = rebuilding.end_leftovers(self.place)
+        if left:
+            self.say(f"lander of {self.repo}: {rebuilding.leftovers_line(left)}; the "
+                     "batch is built at the next pass")
+            return False
         there = QueueGit(self.place)
         if there.merging():
             there.abort()
         there.run_git("checkout", "--quiet", "--force", "-B", branch, main)
         there.run_git("clean", "-fdq")
+        return True
+
+    def merge_line(self, target: str) -> str:
+        """How a builder is told to merge `target` into the branch."""
+        has_generated_files = own.generated_files(self.settings, self.repo) is not None
+        way = rebuilding.merge_way(target, has_generated_files=has_generated_files)
+        return (f"merge {target} into the branch ({way})" if has_generated_files
+                else f"merge {target} into the branch")
 
     def blocker(self, conflicts: frozenset[str], merged, main: str, target: str) -> str:
         """The member merged before whose change a conflict on `conflicts` meets, by its
@@ -1786,8 +1834,8 @@ class _Pass:
         for blocked in queue.members.values():
             if blocked.state != queue_file.EJECTED or blocked.blocker != who:
                 continue
-            what = ("merge its target into the branch, run moxi rounds check, make any "
-                    "drift re-check owed, and finish again"
+            what = (f"{self.merge_line('its target')}, run moxi rounds check, make "
+                    "any drift re-check owed, and finish again"
                     if kind == queue_file.LANDED else
                     "finish again as it is: the conflict may not come back")
             self.tell_member(
@@ -1900,9 +1948,9 @@ class QueueGit(finishing.MergeGit):
         return self._run(*args, ok=ok)
 
     def conflict_paths(self) -> frozenset[str]:
-        """The paths a stopped merge left unmerged."""
-        _code, out = self._run("diff", "--name-only", "--diff-filter=U")
-        return frozenset(line for line in out.splitlines() if line.strip())
+        """The paths a stopped merge left unmerged, read with `-z`, so a path is named
+        as `changed_paths` names it whatever bytes it holds."""
+        return frozenset(rebuilding.unmerged(self))
 
 
 __all__ = ["LANDER", "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",

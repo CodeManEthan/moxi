@@ -34,8 +34,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 BRIEF = "say the word ready"
 PREVIEW = "/m/launcher/api/preview"
 LAUNCH = "/m/launcher/api/launch"
-LATE = "Not started yet, and it should have been by now. The Launcher page lists it."
-STOPPED = "Stopped watching this launch. The Launcher page lists it."
+LATE = "Not started yet, and it should have been by now. Launches, below, lists it."
+STOPPED = "Stopped watching this launch. Launches, below, lists it."
 COPIED = "Copied. Paste it in your terminal."
 #: The line for a headless launch from an empty box.
 NOTHING_TO_DO = "A headless launch needs something to do. Type what the agent should do, then launch."
@@ -573,7 +573,7 @@ def test_a_ticket_used_already_shows_the_answers_words_and_keeps_the_box(fake, u
     expect(go).to_have_text(re.compile("^Launch in slot"))
 
 
-def test_a_launch_followed_to_the_end_of_its_watch_says_it_stopped_watching(fake, ui_page):
+def test_a_launch_followed_to_the_end_of_its_watch_says_it_stopped_watching(fake, ui_page, ui_shell):
     fake.script(placed=2, slots=kit.free(2, 3), start_wait_s=3)
     ui_page.clock.install()
     piece = kit.open_home(ui_page)
@@ -596,9 +596,18 @@ def test_a_launch_followed_to_the_end_of_its_watch_says_it_stopped_watching(fake
     ui_page.clock.fast_forward("00:10")
     expect(said(piece, "stopped")).to_have_text(STOPPED)
     expect(said(piece, "started")).to_have_count(0)
-    # The line names the launcher's page, and the name opens it.
-    said(piece, "stopped").get_by_role("link", name="Launcher page").click()
-    expect(ui_page.locator("#moxi-panel > moxi-launcher-page")).to_be_visible()
+    # The line names Home's Launches list, and the name opens the launch's row there, in
+    # place: Home is not drawn again, so the box keeps what it holds.
+    request = kit.newest_launch(ui_shell).request_id
+    said(piece, "stopped").get_by_role("link", name="Launches").click()
+    expect(ui_page).to_have_url(re.compile(f"/m/ui/#launch-{request}$"))
+    launches = ui_page.locator("#moxi-panel moxi-ui-home .entry[data-row='launcher.launches'] "
+                               "moxi-launcher-launches")
+    row = launches.locator(f"li[data-request='{request}']")
+    expect(row).to_have_attribute("data-open", "true")
+    expect(row.locator("[data-field='request']")).to_have_text(f"launch {request}")
+    expect(row.locator("button.line")).to_be_focused()
+    expect(box).to_have_value(BRIEF)
 
 
 # --- the terminal ---------------------------------------------------------------------------
@@ -886,8 +895,9 @@ def test_a_launch_that_stays_starting_gives_the_button_back_and_is_followed_unti
     go.click()
     late = said(piece, "late")
     expect(late).to_have_text(LATE)
-    expect(late.get_by_role("link", name="Launcher page")).to_have_attribute(
-        "href", "/m/launcher/")
+    request = kit.newest_launch(shell).request_id
+    expect(late.get_by_role("link", name="Launches")).to_have_attribute(
+        "href", f"#launch-{request}")
     expect(said(piece, "starting")).to_have_count(0)
     expect(go).to_be_enabled()
     expect(go).to_have_text("Launch in slot 2")
