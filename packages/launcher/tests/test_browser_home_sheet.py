@@ -352,6 +352,8 @@ def test_e_edits_the_active_preset_and_any_other_e_is_typed(page):
     sheet = piece.locator("[data-sheet]")
     expect(sheet.locator(".ph b")).to_have_text("Project preset proj-a")
     expect(menu).to_have_count(0)
+    # The sheet takes the caret once its form is read; an Escape before that is not Home's.
+    expect(sheet.locator('[data-row="name"] input')).to_be_focused()
     page.keyboard.press("Escape")
     expect(sheet).to_have_count(0)
 
