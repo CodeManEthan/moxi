@@ -5,11 +5,14 @@ edit of the file changes nothing) and the launch settings passed beside it. `add
 every setting before it writes anything:
 
 - the brief: given and not empty (`no-brief`);
+- the harnesses: an ordered list of names the catalog has, none twice, or `any` alone;
+  never one only a person may start (`person-only`);
 - each typed row (`model`, `effort`, `add_dir`, `max_budget_usd`) by the catalog's own
-  check of that row; `model` needs a harness (`model-needs-harness`), and a row only some
-  harnesses offer needs one too (`needs-harness`);
-- the harness: one the catalog has, or `any`; never one only a person may start
-  (`person-only`);
+  check of that row, on every harness the job may run on: each of its list, or for `any`
+  each harness with an entry in rotation that takes the job's work (none checked when no
+  entry does). A row one of them lacks or refuses is refused naming that harness, even
+  when another offers it. `--model` and `--preset` take a one-harness list
+  (`needs-one-harness`);
 - the target: `headless` or `slot`; `terminal` is refused (`no-terminal`), since a tick
   has no terminal;
 - the preset: one that exists and launches the job's harness; one whose posture rows
@@ -23,8 +26,9 @@ every setting before it writes anything:
 
 `--after ID` binds at add to the job that holds that id then: the one not yet ended, else
 the newest ended one. An id no job holds is kept unbound and read again at each tick.
-`--again JOB` copies an ended job's brief and settings and lays the flags given over them;
-its `after` bindings and declaration are not copied.
+`--again JOB` copies an ended job's brief and settings, its harness list in its order
+included, and lays the flags given over them (a `--harness` given replaces the whole
+list); its `after` bindings and declaration are not copied.
 
 `hold` holds a waiting or continuing job by hand and `release` lets it go back to what it
 was. `remove` takes out a job that has no run going; `remove --end` first ends a running
@@ -123,29 +127,33 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         brief = _brief(asked.brief_file, here, base)
         settings = {k: v for k, v in (base.settings if base else {}).items()
                     if k not in NOT_COPIED}
-        harness = _harness(asked.harness if asked.harness is not None
-                           else (base.harness if base else None))
-        settings["harness"] = harness
+        harnesses = harness_list(asked.harness if asked.harness is not None
+                                 else (base.harnesses if base else None))
+        settings["harness"] = harnesses
+        work = asked.work or (base.work if base else rotation.WORKS[0])
+        _name_ok("work", work)
         for name in TYPED_ROWS:
             value = getattr(asked, name)
             if name == "add_dir":
                 value = [_absolute(p, here) for p in value] if value else None
             if value is not None:
                 settings[name] = value
-        if settings.get("model") and harness is None:
-            raise QueueRefused("model-needs-harness",
-                               "a job that names a model names its harness too",
-                               "give --harness with --model", row="model",
-                               exit_code=codes.USAGE)
+        preset = asked.preset if asked.preset is not None else settings.get("preset")
+        for name, flag in (("model", "--model"), ("preset", "--preset")):
+            if (preset if name == "preset" else settings.get(name)) and (
+                    harnesses is None or len(harnesses) != 1):
+                raise QueueRefused("needs-one-harness", f"{flag} belongs to one harness, "
+                                   f"and the job names {_harness_words(harnesses)}",
+                                   f"give --harness with one harness beside {flag}",
+                                   row=name, exit_code=codes.USAGE)
+        may_run_on = harnesses if harnesses is not None else _rotation_harnesses(work, env)
         for name in TYPED_ROWS:
             if settings.get(name) is not None:
-                settings[name] = _typed(harness, name, settings[name])
+                settings[name] = check_row(may_run_on, name, settings[name])
         target = asked.target if asked.target is not None else settings.get("target")
         settings["target"] = _target(target)
         if asked.keep_open is not None:
             settings["keep_open"] = bool(asked.keep_open)
-        work = asked.work or (base.work if base else rotation.WORKS[0])
-        _name_ok("work", work)
         one_per = asked.one_per or settings.get("one_per") or ONE_PER[0]
         if one_per not in ONE_PER:
             raise QueueRefused("bad-value", f"--one-per is {one_per!r}",
@@ -157,9 +165,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         elif settings.get("cwd"):
             settings["cwd"] = _cwd_dir(str(settings["cwd"]), here)
         settings["caller_cwd"] = here
-        preset = asked.preset if asked.preset is not None else settings.get("preset")
         if preset is not None:
-            _preset_ok(preset, harness, env)
+            _preset_ok(preset, harnesses[0], env)
             settings["preset"] = preset
         notify = asked.notify or (base.notify if base else None) or notify_default
         if notify is None:
@@ -179,15 +186,15 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
         job_dir = str(settings.get("cwd") or here)
         job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env),
-                              work=work, harness=harness or _ANY,
+                              work=work, harness=harness_column(harnesses),
                               chain=asked.chain or job_id, notify=notify or None,
                               cwd=job_dir, brief=brief, settings=settings)
         ahead = sum(1 for other in queue_store.jobs(conn, ("waiting", "held", "continuing"))
                     if other.seq < job.seq)
     finally:
         conn.close()
-    shown = f"{harness} harness" if harness else "any harness"
-    line = f"queued {job.job_id} (work {work}, {shown}); {ahead} ahead of it"
+    line = f"queued {job.job_id} (work {work}, {_harness_words(harnesses)}); " \
+           f"{ahead} ahead of it"
     return Said((line,), {"outcome": "queued", "job": job.as_json(), "ahead": ahead})
 
 
@@ -218,36 +225,84 @@ def _brief(path: str | None, here: str, base: queue_store.Job | None) -> str:
     return text
 
 
-def _harness(value: str | None) -> str | None:
-    if value in (None, "", _ANY):
+def harness_list(value: str | Sequence[str] | None) -> list[str] | None:
+    """The harnesses a job may run on, in its order, from `--harness`'s text (`a,b`, or
+    `any`) or a stored list; None for `any`. Refuses a name the catalog lacks, a name
+    twice and `any` beside a name (`bad-value`), and a harness only a person may start
+    (`person-only`)."""
+    if value is None:
         return None
-    if value not in catalog.HARNESSES:
-        raise QueueRefused("bad-value", f"no harness the catalog has is named {value!r}",
-                           f"give one of {', '.join(catalog.HARNESSES)}, or any",
-                           row="harness", exit_code=codes.USAGE)
-    if rotation.person_only(value):
-        raise rotation.PersonOnly(value)
-    return value
+    names = ([n.strip() for n in value.split(",")] if isinstance(value, str)
+             else [str(n) for n in value])
+    if names in ([], [""], [_ANY]):
+        return None
+    if _ANY in names:
+        raise QueueRefused("bad-value", "any stands alone: it is every rotation entry",
+                           "give any, or a list of harnesses", row="harness",
+                           exit_code=codes.USAGE)
+    for name in names:
+        if name not in catalog.HARNESSES:
+            raise QueueRefused("bad-value", f"no harness the catalog has is named {name!r}",
+                               f"give one or more of {', '.join(catalog.HARNESSES)}, "
+                               "comma-separated, or any", row="harness",
+                               exit_code=codes.USAGE)
+        if names.count(name) > 1:
+            raise QueueRefused("bad-value", f"the harness {name} is named twice",
+                               "name each harness once, in the order you prefer them",
+                               row="harness", exit_code=codes.USAGE)
+    for name in names:
+        if rotation.person_only(name):
+            raise rotation.PersonOnly(name)
+    return names
 
 
-def _typed(harness: str | None, name: str, value: object) -> object:
-    """`value` checked by the catalog's row `name` of `harness`, or of every harness when
-    the job names none (`needs-harness` when one of them lacks the row)."""
-    harnesses = [harness] if harness else list(catalog.HARNESSES)
+def harness_column(harnesses: Sequence[str] | None) -> str:
+    """The job store's `harness` column: the list comma-joined in its order, or `any`."""
+    return ",".join(harnesses) if harnesses else _ANY
+
+
+def _harness_words(harnesses: Sequence[str] | None) -> str:
+    if not harnesses:
+        return "any harness"
+    return "harness " + ", then ".join(harnesses)
+
+
+def _rotation_harnesses(work: str, env: Mapping[str, str] | None) -> list[str]:
+    """The harnesses an `any` job may run on: each with an entry in rotation that takes
+    `work`, in rotation order, once each."""
+    from . import presets
+
+    try:
+        found = presets.read(env=env)
+    except Exception:  # noqa: BLE001 -- a presets file add can't read: no entry
+        return []
+    out: list[str] = []
+    for item in rotation.entries(found):
+        if item.in_rotation and item.takes(work) and item.harness in catalog.HARNESSES \
+                and item.harness not in out:
+            out.append(item.harness)
+    return out
+
+
+def check_row(harnesses: Sequence[str], name: str, value: object) -> object:
+    """`value` checked by the catalog's row `name` of each harness of `harnesses`, the
+    harnesses a job may run on. A harness that lacks the row, or refuses the value, refuses
+    it naming that harness; no harness checks nothing."""
     checked = value
     for one in harnesses:
         row = catalog.row(one, name)
         if row is None:
-            if harness:
-                raise QueueRefused("bad-value", f"{harness} takes no {name}",
-                                   f"leave out --{name.replace('_', '-')}", row=name,
-                                   exit_code=codes.USAGE)
-            raise QueueRefused("needs-harness", f"{name} is a row only some harnesses "
-                               f"take, and the job names no harness",
-                               "give --harness too", row=name, exit_code=codes.USAGE)
-        checked = row.check(value)
+            raise QueueRefused("bad-value", f"{one} takes no {name}, and the job may run "
+                               f"on {one}", f"leave out --{name.replace('_', '-')}, give "
+                               "--harness without " + one + ", or set the row in the "
+                               "entry's preset", row=name, exit_code=codes.USAGE)
+        try:
+            checked = row.check(value)
+        except catalog.Refused as exc:
+            raise QueueRefused(exc.code, f"{one}'s {name}: {exc.problem}", exc.hint,
+                               row=name, exit_code=exc.exit_code) from None
     if name == "max_budget_usd" and not (isinstance(checked, (int, float))
-                                         and checked > 0):
+                                         and not isinstance(checked, bool) and checked > 0):
         raise QueueRefused("bad-value", f"--max-budget-usd is {value!r}, not above 0",
                            "give a number of dollars above 0", row=name,
                            exit_code=codes.USAGE)
@@ -416,7 +471,7 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
     finally:
         conn.close()
     lines = [f"{job.job_id}  {job.state}" + (f"  ({job.reason})" if job.reason else ""),
-             f"  work {job.work}, harness {job.harness}, chain {job.chain}, "
+             f"  work {job.work}, {_harness_words(job.harnesses)}, chain {job.chain}, "
              f"notify {job.notify or '-'}",
              f"  folder {job.cwd}, added {job.created_at[:19]}Z by {job.actor}"]
     shown = {k: v for k, v in job.settings.items()
@@ -551,4 +606,5 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
 
 
 __all__ = ["NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked", "QueueRefused", "Said", "add",
-           "end_run", "hold", "off_posture", "release", "remove", "show"]
+           "check_row", "end_run", "harness_column", "harness_list", "hold", "off_posture",
+           "release", "remove", "show"]

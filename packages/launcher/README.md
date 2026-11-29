@@ -1051,8 +1051,8 @@ settings, each a flag of `queue add`:
 |---|---|---|
 | `--brief-file FILE` | required | the brief |
 | `--id ID` | the brief's file stem, then `-<n>` | the job's name: letters, digits, `.`, `_`, `-` |
-| `--harness H` | `any` | which harness; one only a person may start is refused (`person-only`) |
-| `--model M`, `--effort E` | the preset's | checked by the catalog's rows; `--model` needs `--harness`, and so does a row only some harnesses take |
+| `--harness H[,H...]` | `any` | the harnesses it may run on, in the order you prefer them; `any` is every rotation entry in rotation order, and one harness pins the job to it. Each is one the catalog has, named once; one only a person may start is refused (`person-only`) |
+| `--model M`, `--effort E` | the preset's | checked by the catalog's rows on every harness the job may run on (below); `--model` takes a one-harness list (`needs-one-harness`) |
 | `--cwd DIR`, `--add-dir DIR` | the preset's place, none | the working folder, and more folders the session may reach |
 | `--target headless\|slot` | the rotation entry's | `terminal` is refused (`no-terminal`): the tick that starts a job has none |
 | `--work W` | `build` | a label: `build`, `check`, `recheck`, `draft`, `bookkeeping`, `trial`, or a name of your own; a rotation entry takes only the work it accepts |
@@ -1063,8 +1063,17 @@ settings, each a flag of `queue add`:
 | `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; one whose posture rows differ from `[defaults]` only as an entry's own preset with `off_posture` (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
 | `--keep-open` | off | a slot run stays open after its first turn |
-| `--again JOB` | none | copy an ended job's brief and settings, then lay the flags given over them |
+| `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list |
 | `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
+
+A job's settings hold on every harness it may run on: each harness of its list, or, for
+`any`, each harness with a rotation entry in rotation that takes its work. A row one of
+them lacks, or a value one refuses, is refused naming that harness, even when another
+harness of the list offers it; the way round is a shorter list, or the row in the entry's
+preset. `--preset` names one harness's preset, so it too takes a one-harness list.
+
+    moxi launcher queue add --brief-file flake-hunt.md --harness claude,codex
+    queued flake-hunt-1 (work build, harness claude, then codex); 3 ahead of it
 
 `--pre-merge REF` and the run limit (`--run-limit-s`, `--run-limit-calls`) are refused for
 now (`not-yet`). A refusal writes nothing.

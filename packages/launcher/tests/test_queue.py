@@ -90,9 +90,7 @@ def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
     assert {k: job["settings"][k] for k in ("model", "effort", "target", "keep_open")} == {
         "model": "opus", "effort": "high", "target": "slot", "keep_open": True}
     refused(capsys, "add", "--brief-file", str(brief), "--model", "opus",
-            code="model-needs-harness", exit_code=codes.USAGE)
-    refused(capsys, "add", "--brief-file", str(brief), "--effort", "high",
-            code="needs-harness", exit_code=codes.USAGE)
+            code="needs-one-harness", exit_code=codes.USAGE)
     refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex", "--effort",
             "high", code="bad-value", exit_code=codes.USAGE)
     refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude", "--effort",
@@ -109,7 +107,8 @@ def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
     (["--cwd", "no-such-folder-here"], "no-cwd", codes.REFUSED),
     (["--id", "has space"], "bad-value", codes.USAGE),
     (["--one-per", "machine"], "bad-value", codes.USAGE),
-    (["--preset", "project.missing"], "no-preset", codes.REFUSED),
+    (["--harness", "claude", "--preset", "project.missing"], "no-preset", codes.REFUSED),
+    (["--preset", "project.plain"], "needs-one-harness", codes.USAGE),
     (["--harness", "claude", "--preset", "project.codex-queue"], "preset-harness",
      codes.REFUSED),
 ])
@@ -145,10 +144,11 @@ def test_a_person_only_harness_is_refused(brief, capsys, monkeypatch):
 
 def test_an_off_posture_preset_is_refused_unless_an_entry_owns_it(brief, capsys):
     write_presets()
-    refused(capsys, "add", "--brief-file", str(brief), "--preset", "project.codex-queue",
-            code="off-posture-preset")
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex", "--preset",
+            "project.codex-queue", code="off-posture-preset")
     rotation.save("codex", {"preset": "project.codex-queue", "off_posture": True})
-    job = added(capsys, "--brief-file", str(brief), "--preset", "project.codex-queue")
+    job = added(capsys, "--brief-file", str(brief), "--harness", "codex", "--preset",
+                "project.codex-queue")
     assert job["settings"]["preset"] == "project.codex-queue"
 
 
@@ -175,7 +175,7 @@ def test_a_declaration_is_checked_at_add(brief, capsys):
     job = added(capsys, "--brief-file", str(brief), "--declaration", mark)
     assert job["settings"]["declaration"] == mark
     refused(capsys, "add", "--brief-file", str(brief), "--declaration", mark,
-            "--preset", "seat.helper", code="declaration-other-name")
+            "--harness", "claude", "--preset", "seat.helper", code="declaration-other-name")
 
 
 def test_after_binds_to_the_job_holding_the_id_then(brief, capsys):
@@ -237,3 +237,88 @@ def test_a_running_job_is_removed_only_with_end(brief, capsys, monkeypatch):
     assert (job.state, job.runs[-1]["ended_by_hand"]) == ("removed", True)
     assert "removed j" in capsys.readouterr().out
     refused(capsys, "remove", "j", code="ended")
+
+
+def test_a_job_names_its_harnesses_in_the_order_it_prefers_them(brief, capsys):
+    assert run("add", "--brief-file", str(brief), "--harness", "claude,codex",
+               "--id", "two") == codes.OK
+    assert capsys.readouterr().out == "queued two (work build, harness claude, then " \
+                                      "codex); 0 ahead of it\n"
+    [job] = jobs()
+    assert (job.harness, job.settings["harness"], job.harnesses) == (
+        "claude,codex", ["claude", "codex"], ["claude", "codex"])
+    one = added(capsys, "--brief-file", str(brief), "--harness", "codex")
+    assert (one["harness"], one["settings"]["harness"]) == ("codex", ["codex"])
+    anyone = added(capsys, "--brief-file", str(brief), "--harness", "any")
+    assert (anyone["harness"], anyone["settings"]["harness"]) == ("any", None)
+    assert run("show", "two") == codes.OK
+    assert "work build, harness claude, then codex, chain two" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("harness", ["claude,nope", "claude,claude", "any,codex",
+                                     "codex,any", "claude,"])
+def test_a_bad_harness_list_is_refused(brief, capsys, harness):
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", harness,
+            code="bad-value", exit_code=codes.USAGE)
+
+
+def test_a_list_naming_a_person_only_harness_is_refused(brief, capsys, monkeypatch):
+    monkeypatch.setattr(rotation, "launched_by",
+                        lambda harness: "person" if harness == "codex" else "anyone")
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
+                  code="person-only")
+    assert "codex" in err
+
+
+def test_a_model_or_a_preset_takes_one_harness(brief, capsys):
+    write_presets()
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
+            "--model", "opus", code="needs-one-harness", exit_code=codes.USAGE)
+    refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
+            "--preset", "project.plain", code="needs-one-harness", exit_code=codes.USAGE)
+    job = added(capsys, "--brief-file", str(brief), "--harness", "claude", "--preset",
+                "project.plain")
+    assert job["settings"]["preset"] == "project.plain"
+
+
+def test_a_row_must_hold_on_every_harness_of_the_list(brief, capsys):
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
+                  "--max-budget-usd", "5", code="bad-value", exit_code=codes.USAGE)
+    assert "codex takes no max_budget_usd" in err
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "codex,claude",
+                  "--effort", "high", code="bad-value", exit_code=codes.USAGE)
+    assert "codex takes no effort" in err
+    err = refused(capsys, "add", "--brief-file", str(brief), "--harness", "claude,codex",
+                  "--model", "opus", code="needs-one-harness", exit_code=codes.USAGE)
+    job = added(capsys, "--brief-file", str(brief), "--harness", "claude",
+                "--max-budget-usd", "5")
+    assert job["settings"]["max_budget_usd"] == 5.0
+
+
+def test_an_any_job_is_checked_on_the_harnesses_rotation_gives_its_work(brief, capsys):
+    write_presets()
+    job = added(capsys, "--brief-file", str(brief), "--effort", "high")
+    assert job["settings"]["effort"] == "high"
+    rotation.save("codex", {"accepts": ["check"]})
+    rotation.save("claude", {})
+    job = added(capsys, "--brief-file", str(brief), "--effort", "high")
+    assert job["settings"]["effort"] == "high"
+    err = refused(capsys, "add", "--brief-file", str(brief), "--effort", "high",
+                  "--work", "check", code="bad-value", exit_code=codes.USAGE)
+    assert "codex takes no effort" in err
+    rotation.save("codex", {"in_rotation": False})
+    job = added(capsys, "--brief-file", str(brief), "--effort", "high", "--work", "check")
+    assert job["settings"]["effort"] == "high"
+    refused(capsys, "add", "--brief-file", str(brief), "--effort", "loud",
+            code="bad-value", exit_code=codes.USAGE)
+
+
+def test_again_copies_the_list_and_a_harness_given_replaces_it(brief, capsys):
+    added(capsys, "--brief-file", str(brief), "--harness", "codex,claude", "--id", "t-1")
+    assert run("remove", "t-1") == codes.OK
+    capsys.readouterr()
+    job = added(capsys, "--again", "t-1")
+    assert (job["harness"], job["settings"]["harness"]) == (
+        "codex,claude", ["codex", "claude"])
+    job = added(capsys, "--again", "t-1", "--harness", "claude", "--effort", "high")
+    assert (job["harness"], job["settings"]["harness"]) == ("claude", ["claude"])

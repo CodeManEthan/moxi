@@ -37,11 +37,11 @@ launched.
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
     moxi launcher show [SESSION_ID] [--json]
-    moxi launcher queue add --brief-file FILE [--id ID] [--harness H|any] [--model M]
-                      [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T] [--work W]
-                      [--after ID ...] [--one-per repo|folder] [--chain C] [--notify NAME]
-                      [--preset P] [--max-budget-usd N] [--keep-open] [--again JOB]
-                      [--declaration ID] [--json]
+    moxi launcher queue add --brief-file FILE [--id ID] [--harness H[,H...]|any]
+                      [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
+                      [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
+                      [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
+                      [--again JOB] [--declaration ID] [--json]
     moxi launcher queue show JOB [--json]
     moxi launcher queue hold JOB [--reason TEXT] [--json]
     moxi launcher queue release JOB [--json]
@@ -1313,8 +1313,10 @@ def _queue_parsers(verbs) -> None:
                      "--again copies one)")
     add.add_argument("--id", metavar="ID", help="the job's id: letters, digits, '.', '_' "
                      "and '-'; default the brief's file stem, then -<n>")
-    add.add_argument("--harness", metavar="H", help="the harness, or any (the default)")
-    add.add_argument("--model", metavar="M", help="the model; needs --harness")
+    add.add_argument("--harness", metavar="H[,H...]",
+                     help="the harnesses it may run on, in the order you prefer them, "
+                          "comma-separated; or any (the default), every rotation entry")
+    add.add_argument("--model", metavar="M", help="the model; needs a one-harness --harness")
     add.add_argument("--effort", metavar="E", help="reasoning effort, as the catalog takes it")
     add.add_argument("--cwd", metavar="DIR", help="the working folder; default the "
                      "preset's place")

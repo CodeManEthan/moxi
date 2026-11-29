@@ -15,8 +15,13 @@
   settings beside it (`--harness`, `--model`, `--effort`, `--cwd`, `--add-dir`,
   `--target`, `--work`, `--after`, `--one-per`, `--chain`, `--notify`, `--preset`,
   `--max-budget-usd`, `--keep-open`, `--again`, `--declaration`), each checked at add
-  with nothing written on a refusal. `--after` binds to the job holding the id then;
-  `--again` copies an ended job under the flags given. `--pre-merge` and the run limit
+  with nothing written on a refusal. `--harness` takes the harnesses a job may run on in
+  the order it prefers them (`claude,codex`), or `any`; each typed row is checked on every
+  harness the job may run on (for `any`, each with an entry in rotation that takes its
+  work) and refused naming the harness that lacks or refuses it; `--model` and `--preset`
+  take a one-harness list (`needs-one-harness`). `--after` binds to the job holding the
+  id then; `--again` copies an ended job under the flags given, its harness list
+  included. `--pre-merge` and the run limit
   are refused for now (`not-yet`). `queue show`, `hold`, `release` and `remove` (with
   `--end` for a running job) act on one job.
 - The declare guard covers a queued launch too: an agent's `moxi launcher queue add` (or

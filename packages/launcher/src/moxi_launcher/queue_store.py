@@ -1,6 +1,7 @@
 """The run queue's store: queued jobs and their events, two tables of the launch log.
 
-`queue_jobs` holds one row per job: its id, who added it, its work, harness, chain,
+`queue_jobs` holds one row per job: its id, who added it, its work, its harnesses (the
+list comma-joined in the job's order, or `any`), chain,
 notify name and folder, its state, the brief text copied at add, the rest of its settings
 as JSON (`settings`), and its runs (`runs`, one mapping per run, oldest first: the run's
 number, the request id minted for it before its launch, its rotation entry, its hand-off
@@ -93,6 +94,17 @@ class Job:
     @property
     def ended(self) -> bool:
         return self.state in ENDED
+
+    @property
+    def harnesses(self) -> list[str] | None:
+        """The harnesses the job may run on, in its order; None for `any`. Read from its
+        settings, else from the `harness` column (the list comma-joined, or `any`)."""
+        held = self.settings.get("harness")
+        if isinstance(held, list):
+            return [str(h) for h in held] or None
+        text = held if isinstance(held, str) and held else self.harness
+        names = [n.strip() for n in str(text or "").split(",") if n.strip()]
+        return None if names in ([], ["any"]) else names
 
     @property
     def last_run(self) -> Mapping[str, Any] | None:
