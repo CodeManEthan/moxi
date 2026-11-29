@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The connector's `list_sessions` and `read_session` answers now carry every displayed
+  fact in their structured values and render their text from those values. Times carry
+  the shown zone's offset and a settings-formatted display string; transcript reads also
+  carry their requested time and turn count. Source framing and withheld unscannable
+  strings are explicit, and the connector dependencies now require the releases that
+  provide these time and answer-contract APIs.
 - A new record kind, `hook`, reads what Claude Code records of its hooks: text a hook
   added, a Stop hook's block, a denied permission request, and a tool call a hook
   refused, whose error result stays a `tool_result` too. `moxi sessions read` prints
