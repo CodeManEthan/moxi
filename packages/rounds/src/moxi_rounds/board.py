@@ -573,8 +573,20 @@ def _plural(count: int, word: str, many: str | None = None) -> str:
     return f"{count} {word if count == 1 else many or word + 's'}"
 
 
-def _part(text: str, weight: str) -> dict:
-    return {"text": text, "weight": weight}
+def _part(text: str, code: str, weight: str) -> dict:
+    return {"text": text, "code": code, "weight": weight}
+
+
+def _role_code(role: str | None) -> str:
+    return {LEAD: "L", BUILDER: "B", "checker": "C"}.get(role, role or "")
+
+
+def _step_code(step: str) -> str:
+    return "verify" if step in (steps.VERIFIES, steps.VERIFY_BUILD) else step
+
+
+def _code(*parts: str | None) -> str:
+    return " ".join(part for part in parts if part)
 
 
 def _ci_red_name(part_: Part, stage: str) -> str:
@@ -595,16 +607,17 @@ def phrase(part_: Part, found: Mapping, items: Items, *,
     `stage`, made from that stage alone."""
     made: list[dict] = []
     if stage is None:
-        for count, word, many in ((len(items.questions), "question", None),
-                                  (len(items.not_shown), "to read back", "to read back"),
-                                  (len(items.decisions), "decision", None),
-                                  (len(items.jobs), "job for you", "jobs for you")):
+        for count, word, many, suffix in (
+                (len(items.questions), "question", None, "Q"),
+                (len(items.not_shown), "to read back", "to read back", "R"),
+                (len(items.decisions), "decision", None, "D"),
+                (len(items.jobs), "job for you", "jobs for you", "J")):
             if count:
-                made.append(_part(_plural(count, word, many), YOURS))
+                made.append(_part(_plural(count, word, many), f"{count}{suffix}", YOURS))
     stage_ids = ([stage] if stage is not None
                  else [one.id for one in stages.in_plan(part_.state)])
     if stage is None and found.get((steps.VERIFIES, None), {}).get("state") == FAILED:
-        made.append(_part("design sent back", BAD))
+        made.append(_part("design sent back", "design back", BAD))
     for one in stage_ids:
         for column in [one_step.step for one_step in part_.every if one_step.stage == one]:
             got = found.get((column, one))
@@ -612,20 +625,26 @@ def phrase(part_: Part, found: Mapping, items: Items, *,
                 continue
             if got["word"] == "red":
                 name = _ci_red_name(part_, one)
-                made.append(_part(f"CI {name + ' ' if name else ''}red on {one}", BAD))
+                code = _code(None if stage is not None else one, "CI", "red")
+                made.append(_part(f"CI {name + ' ' if name else ''}red on {one}",
+                                  code, BAD))
             elif got["word"] == "back":
-                made.append(_part(f"{one} sent back", BAD))
+                made.append(_part(f"{one} sent back",
+                                  _code(None if stage is not None else one, "back"), BAD))
             else:
-                made.append(_part(f"{column} failed on {one}", BAD))
+                code = _code(None if stage is not None else one, _step_code(column),
+                             "failed")
+                made.append(_part(f"{column} failed on {one}", code, BAD))
     for step in _held_at_finish(part_):
         if step.stage in stage_ids and step.waits:
+            code = _code(None if stage is not None else step.stage, "waits")
             made.append(_part(f"{step.step} of {step.stage} waits: "
-                              f"{step.waits[0].reason}", WAITS))
+                              f"{step.waits[0].reason}", code, WAITS))
     moved = design_moved(part_)
     if moved is not None and stage is None:
-        made.append(_part(moved.reason, WAITS))
+        made.append(_part(moved.reason, "design changed", WAITS))
     made += _moving(part_, found, stage_ids, round_too=stage is None)
-    return made or [_part("nothing owed", QUIET)]
+    return made or [_part("nothing owed", "-", QUIET)]
 
 
 def _moving(part_: Part, found: Mapping, stage_ids: Sequence[str], *,
@@ -649,16 +668,23 @@ def _moving(part_: Part, found: Mapping, stage_ids: Sequence[str], *,
         these = [(step, got) for step, got in owed if step.step == name]
         role = these[0][1]["by"]
         said = f" ({role})" if role else ""
+        role_code = _role_code(role)
+        stage_code = these[0][0].stage if round_too else None
         if name == steps.COMMISSION:
             text = (f"{these[0][0].stage} ready to start{said}" if len(these) == 1
                     else f"{len(these)} stages ready to start{said}")
+            code = (_code(stage_code, "start", role_code) if len(these) == 1
+                    else _code(str(len(these)), "start", role_code))
         elif len(these) > 1:
             text = f"{len(these)} {name}s owed"
+            code = _code(str(len(these)), _step_code(name))
         elif these[0][0].stage is not None and name != steps.CHECK:
             text = f"{name} of {these[0][0].stage} owed{said}"
+            code = _code(stage_code, _step_code(name), role_code)
         else:
             text = f"{name} owed{said}"
-        made.append(_part(text, MOVES))
+            code = _code(_step_code(name), role_code)
+        made.append(_part(text, code, MOVES))
     return made
 
 

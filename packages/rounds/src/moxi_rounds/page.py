@@ -72,9 +72,10 @@ CELL = lb.Out("table", nullable=True, items={
     "settled": BOOL, "here": BOOL, "step_state": _s(), "by": _s(), "who": _s(),
 })
 
-#: A "where it is" phrase: its parts in order, each with its weight (`yours`, `bad`,
-#: `waits`, `moves` or `quiet`).
+#: A "where it is" phrase: its parts in order, each with its words, short code and
+#: weight (`yours`, `bad`, `waits`, `moves` or `quiet`).
 PHRASE = _list(lb.Out("table", items={"text": lb.Out("string", mark="scrub"),
+                                       "code": TEXT,
                                        "weight": TEXT}))
 
 COLUMN = lb.Out("table", items={"id": TEXT, "label": TEXT, "part": TEXT})

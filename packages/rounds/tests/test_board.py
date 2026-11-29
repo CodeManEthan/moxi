@@ -281,9 +281,11 @@ def test_a_check_whose_newest_ci_read_at_the_tip_is_red_is_failed(kit):
                        "jobs": [{"name": "linux", "reading": "red"}]}])
     made = part(seen=seen_of("B1"))
     assert cell_of(made, "check", "B1")["word"] == "red"
-    texts = [one["text"] for one in board.phrase(made, board.cells(made, board.Items()),
-                                                 board.Items())]
-    assert "CI linux red on B1" in texts
+    phrase = board.phrase(made, board.cells(made, board.Items()), board.Items())
+    assert ("CI linux red on B1", "B1 CI red") in [
+        (one["text"], one["code"]) for one in phrase]
+    assert "CI red" in [one["code"] for one in board.phrase(
+        made, board.cells(made, board.Items()), board.Items(), stage="B1")]
 
 
 def test_a_build_sent_back_is_failed_at_its_verification(kit):
@@ -291,8 +293,13 @@ def test_a_build_sent_back_is_failed_at_its_verification(kit):
     verified(round_dir, stage("B1"))
     commission(round_dir)
     build_verdict(round_dir, "fold-first")
-    made = cell_of(part(seen=seen_of("B1")), "verify-build", "B1")
-    assert (made["state"], made["word"]) == ("failed", "back")
+    made = part(seen=seen_of("B1"))
+    failed = cell_of(made, "verify-build", "B1")
+    assert (failed["state"], failed["word"]) == ("failed", "back")
+    found = board.cells(made, board.Items())
+    assert "B1 back" in [one["code"] for one in board.phrase(made, found, board.Items())]
+    assert "back" in [one["code"] for one in board.phrase(
+        made, found, board.Items(), stage="B1")]
 
 
 def test_a_command_step_whose_run_failed_is_failed_and_says_who_does_it(kit):
@@ -460,9 +467,12 @@ def test_a_build_checked_and_verified_whose_finish_waits_is_stuck(kit):
     first = [one for one in made.every if one.stage == "B1" and not one.settled][0]
     assert (first.step, first.state) == ("finish", "waiting")
     assert group_of(made) == "stuck"
-    texts = [one["text"] for one in board.phrase(made, board.cells(made, board.Items()),
-                                                 board.Items())]
-    assert any(text.startswith("finish of B1 waits: ") for text in texts)
+    found = board.cells(made, board.Items())
+    phrase = board.phrase(made, found, board.Items())
+    assert any(one["text"].startswith("finish of B1 waits: ") for one in phrase)
+    assert "B1 waits" in [one["code"] for one in phrase]
+    assert "waits" in [one["code"] for one in board.phrase(
+        made, found, board.Items(), stage="B1")]
 
 
 def test_a_failed_cell_is_stuck(kit):
@@ -484,6 +494,8 @@ def test_a_design_changed_since_its_version_was_frozen_is_stuck(kit):
     # B1's commission is still to come, and the moved design holds it.
     assert board.design_holds(made)
     assert group_of(made) == "stuck"
+    phrase = board.phrase(made, board.cells(made, board.Items()), board.Items())
+    assert "design changed" in [one["code"] for one in phrase]
 
 
 def test_a_design_changed_after_every_stage_was_commissioned_is_not_stuck_for_it(kit):
@@ -530,10 +542,80 @@ def test_the_phrase_puts_the_operators_items_then_what_went_wrong_then_what_move
     made = part(seen=seen_of("B1"))
     items = board.Items(questions=("Q1", "Q2"), not_shown=("C1",), jobs=("B1.W1",))
     found = board.phrase(made, board.cells(made, items), items)
-    assert [(one["text"], one["weight"]) for one in found] == [
-        ("2 questions", "yours"), ("1 to read back", "yours"),
-        ("1 job for you", "yours"), ("check failed on B1", "bad"),
-        ("B2 ready to start (lead)", "moves")]
+    assert [(one["text"], one["code"], one["weight"]) for one in found] == [
+        ("2 questions", "2Q", "yours"), ("1 to read back", "1R", "yours"),
+        ("1 job for you", "1J", "yours"), ("check failed on B1", "B1 check failed", "bad"),
+        ("B2 ready to start (lead)", "B2 start L", "moves")]
+
+
+def test_a_design_sent_back_has_its_short_code(kit):
+    round_dir = kit()
+    fold(round_dir, stage("B1"))
+    verdict(round_dir, "fold-first", kind='"design"', design=1)
+    made = part()
+    phrase = board.phrase(made, board.cells(made, board.Items()), board.Items())
+    assert "design back" in [one["code"] for one in phrase]
+
+
+def test_stage_lines_leave_the_stage_out_of_start_and_check_codes(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"), stage("B2"))
+    made = part()
+    found = board.cells(made, board.Items())
+    assert [one["code"] for one in board.phrase(
+        made, found, board.Items(), stage="B1")] == ["start L"]
+    commission(round_dir, "B1")
+    made = part(seen=seen_of("B1"))
+    found = board.cells(made, board.Items())
+    assert [one["code"] for one in board.phrase(
+        made, found, board.Items(), stage="B1")] == ["check B"]
+
+
+def test_several_stages_ready_or_owing_checks_have_count_codes(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"), stage("B2"), stage("B3"))
+    made = part()
+    assert "3 start L" in [one["code"] for one in board.phrase(
+        made, board.cells(made, board.Items()), board.Items())]
+    for stage_id in ("B1", "B2", "B3"):
+        commission(round_dir, stage_id)
+    made = part(seen=seen_of("B1", "B2", "B3"))
+    assert "3 check" in [one["code"] for one in board.phrase(
+        made, board.cells(made, board.Items()), board.Items())]
+
+
+def test_a_build_verification_owed_uses_the_checker_letter(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    ran(round_dir)
+    made = part(seen=seen_of("B1"))
+    found = board.cells(made, board.Items())
+    assert [one["code"] for one in board.phrase(
+        made, found, board.Items())] == ["B1 verify C"]
+    assert [one["code"] for one in board.phrase(
+        made, found, board.Items(), stage="B1")] == ["verify C"]
+
+
+def test_every_operator_item_has_its_short_code(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1", round_="kestrel/a-child"))
+    made = part()
+    items = board.Items(questions=tuple(f"Q{n}" for n in range(21)),
+                        not_shown=tuple(f"C{n}" for n in range(8)),
+                        decisions=("B1.M1", "B1.M2"),
+                        jobs=tuple(f"B1.W{n}" for n in range(9)))
+    found = board.phrase(made, board.cells(made, items), items)
+    assert [(one["text"], one["code"]) for one in found] == [
+        ("21 questions", "21Q"), ("8 to read back", "8R"),
+        ("2 decisions", "2D"), ("9 jobs for you", "9J")]
+
+
+@pytest.mark.parametrize(("role", "code"), [
+    ("lead", "L"), ("builder", "B"), ("checker", "C"), ("worker", "worker"),
+])
+def test_phrase_role_codes_use_letters_only_for_the_three_named_roles(role, code):
+    assert board._role_code(role) == code
 
 
 def test_a_round_with_nothing_owed_says_so(kit):
@@ -541,7 +623,7 @@ def test_a_round_with_nothing_owed_says_so(kit):
     verified(round_dir, stage("B1", round_="kestrel/a-child"))
     made = part()
     found = board.phrase(made, board.cells(made, board.Items()), board.Items())
-    assert found == [{"text": "nothing owed", "weight": "quiet"}]
+    assert found == [{"text": "nothing owed", "code": "-", "weight": "quiet"}]
 
 
 # -- records -----------------------------------------------------------------------------
