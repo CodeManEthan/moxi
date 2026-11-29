@@ -1,6 +1,6 @@
 """`moxi launcher exit-session` and the exit log.
 
-    exit_session(session_id)       # exit-session SESSION_ID: exit one launched session
+    exit_session(session_id)       # exit-session SESSION_ID|REQUEST_ID: exit one launch
     exits()                        # exits: the exit log, newest first
 
 Anyone with a shell may exit a session the launcher launched. A session whose turns
@@ -8,7 +8,9 @@ session offers `exit` (Claude Code's) is exited through turns, and the consent i
 launch's own, the commands it granted turns (`MOXI_TURNS_COMMANDS`), which turns checks at
 the exit. A Codex session under turns' Codex host offers no `exit`: it is ended by
 stopping its host, the process its turns claim names, which ends its session on SIGTERM.
-Any other session is refused `no-exit`, and a plain harness's launch `plain-harness`.
+Any other session is refused `no-exit`. A plain harness's launch is ended at once by
+its process tree (`end_plain`), with no quiet read. A launch with no session id that is
+not plain is refused `no-session-id`.
 
 The steps, in this process (no job: the exit is over before the verb returns):
 
@@ -74,7 +76,8 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc
 
-from . import catalog, first, fork, job, quiet, recycle, relaunch, slots, store, target
+from . import (catalog, first, fork, headless, job, quiet, recycle, relaunch, slots,
+               store, target)
 
 #: What each verdict exits with.
 EXIT_CODES = {"exited": codes.OK, "held": codes.TEMPFAIL, "at-dialog": codes.ERROR,
@@ -110,21 +113,29 @@ def exit_session(session_id: str, *, dry_run: bool = False,
                  wall: Callable[[], float] = time.time,
                  sleep: Callable[[float], None] = time.sleep, mode: str = "verb",
                  deadline: float | None = None) -> Result:
-    """Exit the launched session `session_id`. Raises a refusal (logged as `exc` once
-    the launch is found); returns the verdict otherwise. A dry run takes the checks and
-    the quiet read and writes nothing. `mode` is the run's (`verb`, or `park` for park's
-    exit, which waits for quiet until `deadline` on `clock`). `cache` stands in for
-    cache's API and `read_shells` for `background_shells`."""
+    """Exit the launch named by session id or request id. Raises a refusal (logged as
+    `exc` once the launch is found); returns the verdict otherwise. A dry run takes the
+    checks and the quiet read and writes nothing. `mode` is the run's (`verb`, or `park`
+    for park's exit, which waits for quiet until `deadline` on `clock`). `cache` stands
+    in for cache's API and `read_shells` for `background_shells`."""
     env = dict(os.environ if caller_env is None else caller_env)
     current = settings if settings is not None else relaunch._settings()
     with relaunch._store(conn) as c:
-        row = target.resolve(c, session_id, turns=turns)
+        row = target.resolve_launch(c, session_id, turns=turns)
         if row is None:
             raise target.NotLaunched()
+        if catalog.plain(row.harness):
+            return end_plain(c, row, dry_run=dry_run)
+        name = row.newest_session_id if row.request_id == session_id else session_id
         try:
-            catalog.refuse_plain(row.harness, "exit")
+            if not name:
+                raise Refused("no-session-id",
+                              f"launch {row.request_id} has no session id, so turns "
+                              "can't be asked to exit it",
+                              "a headless run ends by itself; exit any other in its "
+                              "own terminal")
             api = _slots(slots_api)
-            found = target.find(session_id, conn=c, turns=turns, slots_api=api)
+            found = target.find(name, conn=c, turns=turns, slots_api=api)
         except (catalog.Refused, store.RunOpen) as exc:
             _on_refused(c, row, exc, dry_run=dry_run)
             raise
@@ -137,6 +148,50 @@ def exit_session(session_id: str, *, dry_run: bool = False,
             raise
         finally:
             found.close()
+
+
+def end_plain(conn: sqlite3.Connection, row: store.LaunchRow, *,
+              dry_run: bool = False) -> Result:
+    """End a plain harness's recorded process tree at once with `headless.end_tree`, on
+    any target. A plain launch has no turns session, so nothing reads whether it is
+    mid-turn."""
+    rid = row.request_id
+    sid = row.newest_session_id or row.session_id or ""
+    data = {"session_id": sid or None, "request_id": rid, "slot": row.slot,
+            "pid": row.pid}
+    if row.pid is None or row.pid_started is None:
+        refused = Refused("no-process", f"launch {rid} recorded no process to end",
+                          "end it where it runs")
+        _on_refused(conn, row, refused, dry_run=dry_run)
+        raise refused
+    root = proc.ProcId(int(row.pid), float(row.pid_started))
+    if not proc.alive(root):
+        refused = Refused("not-live", f"launch {rid} is not live", "nothing to exit")
+        _on_refused(conn, row, refused, dry_run=dry_run)
+        raise refused
+    if dry_run:
+        return Result(
+            codes.OK,
+            (f"would end launch {rid}'s process tree (pid {root.pid}) now: a "
+             f"{row.harness} launch has no turns session, so whether it is mid-turn "
+             "can't be read",),
+            data={**data, "outcome": "dry-run"})
+    try:
+        headless.end_tree(root)
+    except Exception as exc:  # noqa: BLE001 - an end failure is the result
+        error = str(exc)
+    else:
+        error = "it still runs" if proc.alive(root) else None
+    if error is None:
+        verdict, word = "exited", "ended"
+        detail = f"its process tree (pid {root.pid}) was ended"
+    else:
+        verdict, word = "not-exited", "failed"
+        detail = f"its process tree (pid {root.pid}) could not be ended: {error}"
+    store.add_exit(conn, request_id=rid, session_id=sid, verdict=verdict, word=word,
+                   detail=detail, slot=row.slot, pane_id=row.pane_id)
+    return Result(EXIT_CODES[verdict], (f"launch {rid}: {verdict}: {detail}",),
+                  data={**data, "outcome": verdict, "word": word, "detail": detail})
 
 
 def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping[str, str],
@@ -530,7 +585,8 @@ def exit_line(row: store.ExitRow) -> str:
     said = f"{row.at} {row.verdict}"
     if row.word:
         said += f" ({row.word})"
-    said += f" session {row.session_id}, launch {row.request_id}"
+    said += (f" session {row.session_id}, launch {row.request_id}"
+             if row.session_id else f" launch {row.request_id}")
     if row.slot:
         said += f", slot {row.slot}"
     if row.run_id:
@@ -542,5 +598,5 @@ def exit_line(row: store.ExitRow) -> str:
 
 __all__ = ["EXIT_CODES", "HOST_STOP_S", "OUTCOMES", "PARK_POLL_S", "SHELL_SNAPSHOTS",
            "VERDICT_OF", "ExitRun", "Refused", "Result", "Shells",
-           "background_shells", "codex_host", "exit_line", "exit_session", "exits",
-           "held_next", "is_tool_shell", "own_job", "park_exit"]
+           "background_shells", "codex_host", "end_plain", "exit_line", "exit_session",
+           "exits", "held_next", "is_tool_shell", "own_job", "park_exit"]

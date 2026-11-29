@@ -1155,9 +1155,10 @@ def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = 
 
 def exit_session(session_id: str, *, dry_run: bool = False,
                  env: Mapping[str, str] | None = None):
-    """Interface 3: exit the launched session `session_id` once it is quiet (`moxi
-    launcher exit-session`): Claude Code through turns' `exit`, Codex under turns' Codex
-    host by stopping its host. Returns the verdict (`relaunch.Result`, its
+    """Interface 3: exit the launch named by session id or request id (`moxi launcher
+    exit-session`). A plain harness's launch is ended at once by its process tree;
+    Claude Code exits through turns once quiet, and Codex under turns' Codex host exits
+    by stopping its host. Returns the verdict (`relaunch.Result`, its
     `data["outcome"]` `exited`, `held`, `at-dialog` or `not-exited`, its `exit_code` the
     verb's); raises a refusal (`catalog.Refused`, `target.NotLaunched` for a session no
     launch holds). A dry run takes the checks and the quiet read and writes nothing."""

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `show` and `exit-session` take a launch's request id. `exit-session` ends a plain
+  harness's launch by its process tree at once, where it was refused `plain-harness`, and
+  refuses a non-plain launch with no session id `no-session-id`. `log` and `log --json`
+  (`end`) say how a launch's process ended, including the waiter's status or signal.
+  `catalog` ends each reason with a full stop and calls a retired row `retired`.
 - Every queued run has a wall-clock bound: a rotation entry's `wall_clock_s` (seconds, 60
   to 86400, default 14400) or the job's `queue add --wall-clock-s`, copied by `--again`.
   The tick passes it on the launch (`LaunchRequest.wall_clock_s`, kept in the row's values
@@ -97,7 +102,7 @@
   instructions (`not-carried`), mints no session id, and starts no turns host.
   `Composition` gains `unset_env` (the catalog's `env_remove`, dropped from the child's
   environment after the scrub and shown on `preview`'s new `removes:` line and in
-  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`, exit-session,
+  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`,
   keep-warm and clear-expired refuse a plain launch (`plain-harness`), and park leaves
   one alone. A first turn on the command line of a command found as a `.cmd` or `.bat`
   file is refused (`batch-prompt`). Grok shares Claude's `permission_mode`;

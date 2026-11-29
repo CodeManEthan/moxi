@@ -408,7 +408,7 @@ class NoPassthrough(Refused):
 
 class PlainHarness(Refused):
     """An act on a plain harness's launch (`plain`): the launcher knows no session of
-    one, so it can't resume, fork, relaunch, continue, exit, keep warm or recycle it.
+    one, so it can't resume, fork, relaunch, continue, keep warm or recycle it.
     `act` is the act's words, after "the launcher doesn't"."""
 
     code = "plain-harness"

@@ -5,10 +5,15 @@ leave it out."""
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import launcher_plain_kit as kit
 import pytest
+from moxi import proc
+from moxi_dev.testing import PROC_WAIT_S
 
 from moxi_launcher import (catalog, defaults, doctor, exits, first, fork, headless,
                            joiner, keepwarm, park, pagehandlers, recycle, relaunch, resume,
@@ -77,11 +82,55 @@ def test_continue_headless_refuses_a_plain_launch(monkeypatch, conn):
     assert plain_refused(caught.value, "continue") and not launched
 
 
-def test_exit_session_refuses_a_plain_launch(monkeypatch, conn):
-    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None: toy_row())
-    with pytest.raises(catalog.PlainHarness) as caught:
-        exits.exit_session(SID, conn=conn, turns=None, slots_api=None, settings={})
-    assert plain_refused(caught.value, "exit")
+def test_exit_session_ends_a_plain_launch_by_its_request_id(conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        ident = proc.identity(child.pid)
+        store.set_state(conn, "r1", "started", pid=child.pid, pid_started=ident.started)
+        result = exits.exit_session(
+            "r1", conn=conn, turns=SimpleNamespace(find=lambda **kw: None), slots_api=None,
+            settings={})
+        assert result.exit_code == 0 and result.data["outcome"] == "exited"
+        assert child.wait(timeout=PROC_WAIT_S) is not None
+        [row] = store.exits_log(conn)
+        assert (row.verdict, row.word, row.session_id, row.run_id) == (
+            "exited", "ended", "", None)
+        assert store.runs(conn) == []
+    finally:
+        if child.poll() is None:
+            child.kill()
+
+
+def test_a_dry_run_of_a_plain_exit_ends_nothing(conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        ident = proc.identity(child.pid)
+        store.set_state(conn, "r1", "started", pid=child.pid, pid_started=ident.started)
+        result = exits.exit_session(
+            "r1", dry_run=True, conn=conn,
+            turns=SimpleNamespace(find=lambda **kw: None), slots_api=None, settings={})
+        assert result.exit_code == 0 and "would end launch r1" in result.lines[0]
+        assert child.poll() is None and store.exits_log(conn) == []
+    finally:
+        if child.poll() is None:
+            child.kill()
+
+
+def test_a_plain_launch_whose_process_is_gone_is_refused_not_live(conn):
+    store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
+                 cwd="/work", values={}, argv=["toy"], env={}, posture="")
+    store.set_state(conn, "r1", "started", pid=os.getpid(), pid_started=1.0)
+    with pytest.raises(exits.Refused) as caught:
+        exits.exit_session(
+            "r1", conn=conn, turns=SimpleNamespace(find=lambda **kw: None), slots_api=None,
+            settings={})
+    assert caught.value.code == "not-live"
+    [row] = store.exits_log(conn)
+    assert (row.verdict, row.word) == ("refused", "not-live")
 
 
 def test_keep_warm_refuses_a_plain_launch(monkeypatch, conn):
