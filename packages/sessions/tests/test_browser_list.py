@@ -9,7 +9,9 @@ the page has no view for; the 360 px width check, and the filter line wrapped at
 with no line starting with a separator.
 
 Three shells, each over roots of its own written with `moxi_sessions.testing`: one with
-sessions of every kind, one with none, and one whose Codex root cannot be listed. Every
+sessions of every kind, one with none, and one whose Codex root cannot be listed. The first
+leaves projects out, so its filter line shows `Folder`; `test_browser_project_filter.py`
+checks `Project` in its place. Every
 session is timed from the moment the test runs; a past day's sessions are set at that
 day's local noon, so no test depends on the hour it runs at.
 """
@@ -137,7 +139,7 @@ def seed(env: dict[str, str]) -> None:
 
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory) -> dict:
-    return env_of(tmp_path_factory.mktemp("harnesses"))
+    return {**env_of(tmp_path_factory.mktemp("harnesses")), "leave_out": ["projects"]}
 
 
 @pytest.fixture(scope="module")

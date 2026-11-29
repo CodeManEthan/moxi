@@ -1,16 +1,19 @@
 // <moxi-sessions-list>: the list of sessions, which sessions' page shows at its own
-// address. From top to bottom: the find field; the filter line (`Folder`, `Harness`,
-// `When`, each with a menu, and the count); the groups (`Active recently`, a group per
-// day, `Earlier`), each a dim label beside its rows; then a dim line for each harness
-// whose sessions were not all read. A list with no session draws its empty state in the
-// groups' place.
+// address. From top to bottom: the find field; the filter line (`Folder`, or `Project` in
+// its place with projects installed, `Harness`, `When`, each with a menu, and the count);
+// the groups (`Active recently`, a group per day, `Earlier`), each a dim label beside its
+// rows; then a dim line for each harness whose sessions were not all read. A list with no
+// session draws its empty state in the groups' place. A row names where it runs by the
+// project that holds its folder where the row names one (`project`, which sessions' page
+// server asks projects for), else by the folder.
 //
 // It places what the list's model (`list.ts`) returns and decides nothing about what is
 // shown: a piece the model gives as null is not drawn, and every word comes from there.
 // It makes the requests: `/api/list` when it opens, when its tab is shown again and every
 // 30 seconds while the tab is visible; `/api/more` for a group's `Show`, a day's program
 // line, `Earlier`, and for each read the model asks for after a newer list; `/api/folders`
-// when the Folder menu opens. The find field sends its text 250 ms after the last key.
+// when the Folder or the Project menu opens. The find field sends its text 250 ms after
+// the last key.
 //
 // A row is a `<moxi-ui-row>` with `toggles`: a click on its lines, Enter or Space on its
 // first line, or its `Open` act opens it in place, and the list keeps which rows are
@@ -71,8 +74,8 @@ import { parseFolders, parseSession } from "./list-feed.ts";
 import type { FoldersAnswer, SessionAnswer } from "./list-feed.ts";
 import {
   CLEAR, filterLine, FIND_LABEL, FIND_PLACEHOLDER, FIND_WAIT_MS, folderMenu, foldersPath, harnessMenu, listPath,
-  listView, LOCAL, NARROW_FOLDERS, NO_FILTERS, RANGE_FROM, RANGE_TO, REFRESH_MS, sessionPath, shownRow, statusLine, toggleOpen,
-  whenMenu, whenOf,
+  listView, LOCAL, NARROW_FOLDERS, NARROW_PROJECTS, NO_FILTERS, projectMenu, projectsPath, RANGE_FROM, RANGE_TO,
+  REFRESH_MS, sessionPath, shownRow, statusLine, toggleOpen, whenMenu, whenOf,
 } from "./list.ts";
 import type {
   EmptyView, FilterKey, FilterLine, Filters, GroupView, LineView, MenuItem, RowView, RunningGroupView, RunningRowView,
@@ -127,8 +130,9 @@ const STYLES = css`
   .filt .n .x { color: var(--moxi-text); }
   .filt { position: relative; }
   .anchor { position: relative; display: inline-block; }
-  /* The Folder menu drops under its button. The other two drop at the line's right end,
-     so no menu reaches past the list's width whatever the filters are set to. */
+  /* The Folder and Project menus drop under their button. The other two drop at the
+     line's right end, so no menu reaches past the list's width whatever the filters are
+     set to. */
   .anchor[data-filter="harness"], .anchor[data-filter="when"] { position: static; }
   .anchor[data-filter="harness"] .menu, .anchor[data-filter="when"] .menu { left: auto; right: 0; width: 280px; }
   .menu { position: absolute; z-index: 2; left: 0; top: calc(100% + 8px); width: 400px; max-height: 420px; overflow-y: auto;
@@ -307,7 +311,7 @@ export class SessionsList extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.#placed = location.pathname === LIST_PATH;
-    const address = readAddress(this.#placed ? location.search : "");
+    const address = readAddress(this.#placed ? location.search : "", { projects: this.#projects() });
     const memory = this.#placed ? memoryOf(history.state) : { opened: [], y: null };
     this.#typed = address.filters.find;
     this.#dropped = address.dropped;
@@ -388,6 +392,11 @@ export class SessionsList extends LitElement {
     void this.#readRunning();
     void this.#readTurns();
     void this.#readRoster();
+  }
+
+  /** Whether the filter line shows `Project` in `Folder`'s place: with projects installed. */
+  #projects(): boolean {
+    return installed("projects");
   }
 
   /** Whether the list reads comms' roster: with comms installed, at the desk. */
@@ -686,7 +695,9 @@ export class SessionsList extends LitElement {
     if (reader === null) return;
     const before = listPath(reader.query());
     reader.setFilters(next);
-    if (listPath(reader.query()) !== before && this.#menu === "folder") void this.#folders?.refresh();
+    if (listPath(reader.query()) !== before && (this.#menu === "folder" || this.#menu === "project")) {
+      void this.#folders?.refresh();
+    }
     this.requestUpdate();
   }
 
@@ -716,8 +727,9 @@ export class SessionsList extends LitElement {
     this.#folders = null;
     this.#narrow = "";
     const reader = this.#reader;
-    if (key === "folder" && reader !== null) {
-      this.#folders = new Feed<FoldersAnswer>(() => api("sessions", foldersPath(reader.query())), parseFolders,
+    if ((key === "folder" || key === "project") && reader !== null) {
+      const path = key === "folder" ? foldersPath : projectsPath;
+      this.#folders = new Feed<FoldersAnswer>(() => api("sessions", path(reader.query())), parseFolders,
                                               () => this.requestUpdate());
       void this.#folders.refresh();
     }
@@ -853,7 +865,7 @@ export class SessionsList extends LitElement {
     const view = listView(state, { launcher: installed("launcher"), running: this.#running,
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null });
-    const filters = filterLine(state, this.#filters());
+    const filters = filterLine(state, this.#filters(), { projects: this.#projects() });
     return html`${address}
       ${filters !== null ? html`${this.#find()}${this.#filt(filters, view.count, turnsTitle)}` : alone}
       ${status !== null ? this.#status(status) : nothing}
@@ -895,7 +907,8 @@ export class SessionsList extends LitElement {
             ${this.#menu === filter.key ? this.#menuOf(filter.key) : nothing}</span>${
             at < line.filters.length - 1 || line.clear !== null ? html`<span class="sep">·</span>` : nothing}</span>`)}
         ${line.clear !== null ? html`<span class="f"><button type="button" data-action="clear"
-          @click=${() => this.#pick({ folder: null, harness: null, when: { kind: "any" } })}>${line.clear}</button></span>` : nothing}
+          @click=${() => this.#pick({ folder: null, project: null, harness: null, when: { kind: "any" } })}>${
+            line.clear}</button></span>` : nothing}
       </span>
       ${count !== null || turnsLink !== null ? html`<span class="n">${turnsLink !== null ? this.#turnsLink(turnsLink)
         : nothing}${turnsLink !== null && count !== null ? html`<span class="sep">·</span>` : nothing}${count !== null
@@ -948,6 +961,7 @@ export class SessionsList extends LitElement {
             @change=${(event: Event) => this.#range("to", (event.target as HTMLInputElement).value)}></label>
         </div></div>`;
     }
+    if (key === "project") return this.#projectMenu(state.today);
     const feed = this.#folders;
     const menu = folderMenu(feed?.value ?? null, this.#filters(), this.#narrow, state.today, LOCAL, state.home);
     const status = statusLine(feed ?? NOT_READ, "the folders");
@@ -960,6 +974,22 @@ export class SessionsList extends LitElement {
       ${status !== null ? html`<p class="say" data-line=${status.state} role="status">${status.line}</p>` : nothing}
       ${menu.items.map((item) => this.#item(item, () => this.#pick({ folder: item.value })))}
       ${menu.line !== null ? html`<p class="say" data-line="folders">${menu.line}</p>` : nothing}</div>`;
+  }
+
+  /** The Project menu: the projects from `/api/folders`, narrowed by what is typed. */
+  #projectMenu(today: string) {
+    const feed = this.#folders;
+    const menu = projectMenu(feed?.value ?? null, this.#filters(), this.#narrow, today, LOCAL);
+    const status = statusLine(feed ?? NOT_READ, "the projects");
+    return html`<div class="menu" role="menu" data-menu="project">
+      <input type="text" class="narrow" aria-label=${NARROW_PROJECTS} placeholder=${NARROW_PROJECTS} autocomplete="off"
+        spellcheck="false" .value=${live(this.#narrow)}
+        @input=${(event: Event) => { this.#narrow = (event.target as HTMLInputElement).value; this.requestUpdate(); }}>
+      ${this.#item(menu.all, () => this.#pick({ project: null }))}
+      <hr>
+      ${status !== null ? html`<p class="say" data-line=${status.state} role="status">${status.line}</p>` : nothing}
+      ${menu.items.map((item) => this.#item(item, () => this.#pick({ project: item.value })))}
+      ${menu.line !== null ? html`<p class="say" data-line="projects">${menu.line}</p>` : nothing}</div>`;
   }
 
   #empty(empty: EmptyView) {

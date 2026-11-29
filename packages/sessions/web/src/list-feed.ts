@@ -45,6 +45,9 @@ export interface ListRow {
   prompt: Message | null;
   /** A session not started by a program that changed within the recent setting of `now`. */
   recent: boolean;
+  /** The key of the project that holds the session's folder; null where none does, the
+   * folder was not read, or projects did not answer. Absent from an older server. */
+  project?: string | null;
 }
 
 /** One group of a list. Every group has `key`, `count` and `before`; `recent`, a day and
@@ -133,12 +136,24 @@ export interface SessionAnswer extends Omit<ListRow, "subagents"> {
   home: string | null;
 }
 
-/** `/api/folders`: the folders the listed sessions ran in, newest change first. */
+/** One project the listed sessions ran in, as `/api/folders` gives it. */
+export interface ProjectCount {
+  key: string;
+  count: number;
+  changed: number | null;
+}
+
+/** `/api/folders`: the folders the listed sessions ran in, newest change first, and the
+ * projects that hold them. */
 export interface FoldersAnswer {
   shape: number;
   folders: { folder: string; count: number; changed: number | null }[];
   /** How many folders were left off. */
   more: number;
+  /** Every project that holds one of those folders, newest change first; null when
+   * projects did not answer, `projects_detail` then saying why. */
+  projects: ProjectCount[] | null;
+  projects_detail: string | null;
 }
 
 const isList = (value: unknown): value is unknown[] => Array.isArray(value);
@@ -158,7 +173,8 @@ function isMessage(value: unknown): boolean {
 function isRow(value: unknown): boolean {
   if (!isTable(value) || !isText(value.harness) || !isText(value.session)) return false;
   return orNull(value.changed, isNumber) && orNull(value.started, isNumber) && orNull(value.subagents, isNumber)
-    && orNull(value.folder, isText) && orNull(value.name, isText) && orNull(value.prompt, isMessage);
+    && orNull(value.folder, isText) && orNull(value.name, isText) && orNull(value.prompt, isMessage)
+    && orNull(value.project, isText);
 }
 
 function isGroup(value: unknown): boolean {
@@ -221,5 +237,14 @@ export function parseFolders(data: unknown): FoldersAnswer | null {
   if (!isShape(data) || !isList(data.folders) || !isNumber(data.more)) return null;
   if (!data.folders.every((row) => isTable(row) && isText(row.folder) && isNumber(row.count)
                           && orNull(row.changed, isNumber))) return null;
-  return data as unknown as FoldersAnswer;
+  if (!orNull(data.projects, (value) => isList(value) && value.every((row) => isTable(row) && isText(row.key)
+                                                                       && isNumber(row.count) && orNull(row.changed, isNumber)))) {
+    return null;
+  }
+  if (!orNull(data.projects_detail, isText)) return null;
+  return {
+    ...(data as unknown as FoldersAnswer),
+    projects: (data.projects ?? null) as ProjectCount[] | null,
+    projects_detail: (data.projects_detail ?? null) as string | null,
+  };
 }

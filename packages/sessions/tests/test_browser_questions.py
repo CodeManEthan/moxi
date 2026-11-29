@@ -10,7 +10,9 @@ server:
 
 Each walk starts at the page's own address and reads only what the page shows. Each runs
 twice: on a small install, which holds the core, ui and sessions and nothing else, and on
-a full one, which holds every module of this environment. The two shells read the same
+a full one, which holds every module of this environment but projects, whose `Project`
+filter stands in `Folder`'s place (`test_browser_project_filter.py` walks it). The two
+shells read the same
 records, written with `moxi_sessions.testing` under each shell's own home, and a walk
 keeps what the page showed at each step: the two installs must show the same, piece for
 piece, but for the list's link to turns' page, which the full install shows on every step
@@ -247,9 +249,9 @@ def moment() -> float:
 @pytest.fixture(scope="module")
 def installs(ui_shells, tmp_path_factory, moment) -> dict:
     """The two shells, each over the same records under a home of its own: `small` leaves
-    out every module but ui and sessions, `full` leaves out none."""
+    out every module but ui and sessions, `full` leaves out projects alone."""
     made = {}
-    for name, leave_out in (("small", others()), ("full", [])):
+    for name, leave_out in (("small", others()), ("full", ["projects"])):
         shell = ui_shells(leave_out=leave_out, **env_of(tmp_path_factory.mktemp(name)))
         shell.opencode = seed(shell.env, moment)
         made[name] = shell
@@ -482,7 +484,7 @@ def test_last_weeks_session_is_found_by_day_filter_and_id_but_not_by_a_project(o
         expect(group(view, "earlier")).to_have_count(0)
         steps.append(shown(page))
         clear(view)
-        # There are three filters, and none is by project.
+        # There are three filters; without projects the first is by folder.
         expect(view.locator("[data-filter]")).to_have_count(3)
         expect(view.locator('[data-part="filters"]')).to_have_text(
             re.compile(rf"^\s*Folder\s*all.*Harness\s*all.*When\s*any time.*{ALL} sessions\s*$", re.S))

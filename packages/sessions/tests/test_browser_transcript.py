@@ -90,7 +90,8 @@ def seed(env: dict[str, str]) -> None:
 
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory) -> dict:
-    return env_of(tmp_path_factory.mktemp("harnesses"))
+    # Without projects, so the list's filter line shows the Folder menu this file reads.
+    return {**env_of(tmp_path_factory.mktemp("harnesses")), "leave_out": ["projects"]}
 
 
 @pytest.fixture(scope="module")

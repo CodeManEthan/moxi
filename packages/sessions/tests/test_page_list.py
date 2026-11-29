@@ -189,7 +189,7 @@ def every_leaf() -> dict[str, str | None]:
 
 #: Within one row: the string leaves that are an id, a word of a fixed set or a model's
 #: name, and so carry no mark; the ones a person or a model wrote; and the paths.
-ROW_PLAIN = {"harness", "session", "model", "activity.who"}
+ROW_PLAIN = {"harness", "session", "model", "activity.who", "project"}
 ROW_REDACT = {"name", "activity.text", "prompt.text"}
 ROW_PATH = {"path", "folder"}
 #: Where a row sits in the four answers.
@@ -211,7 +211,8 @@ def test_every_string_leaf_is_plain_only_for_an_id_a_key_or_a_word():
         "/api/more groups[].key", "/api/more groups[].before",
         "/api/session subagents[].agent_type", "/api/session resume.command",
         "/api/session start_hooks[].event", "/api/session start_hooks[].label",
-        "/api/session start_hooks[].outcome", "/api/session start_hooks[].unknown[]"}
+        "/api/session start_hooks[].outcome", "/api/session start_hooks[].unknown[]",
+        "/api/folders projects[].key", "/api/folders projects_detail"}
     assert {k for k, v in every_leaf().items() if v is None} == plain
 
 
@@ -327,7 +328,10 @@ def test_a_machine_with_no_harness_answers_the_empty_list(tmp_path, monkeypatch)
     assert (answer["all"], answer["total"]) == (0, 0)
     assert answer["roots"] == [] and answer["harnesses"] == []
     assert [(g["key"], g["count"]) for g in answer["groups"]] == [("recent", 0)]
-    assert read("/api/folders") == {"shape": answer["shape"], "folders": [], "more": 0}
+    folders = read("/api/folders")
+    assert (folders["shape"], folders["folders"], folders["more"]) == (answer["shape"], [], 0)
+    # No folder is in a project, whether or not projects is installed here.
+    assert not folders["projects"]
 
 
 def test_a_default_root_that_exists_and_cannot_be_read_is_named(roots):
