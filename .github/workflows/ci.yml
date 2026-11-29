@@ -122,10 +122,10 @@ jobs:
       - name: keep the temp root short
         if: runner.os == 'macOS'
         run: echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
-      - run: uv sync --locked --package moxi${{ matrix.part == 'moxi' && '' || format('-{0}', matrix.part) }}
+      - run: uv sync --locked --package ${{ matrix.part == 'moxi' && 'moxi' || format('moxi-{0}', matrix.part) }}
       - name: the package tests
         working-directory: packages/${{ matrix.part }}
-        run: uv run --locked --package moxi${{ matrix.part == 'moxi' && '' || format('-{0}', matrix.part) }} pytest -n auto
+        run: uv run --locked --package ${{ matrix.part == 'moxi' && 'moxi' || format('moxi-{0}', matrix.part) }} pytest -n auto
 
   web:
     if: ${{ !github.event.deleted }}
