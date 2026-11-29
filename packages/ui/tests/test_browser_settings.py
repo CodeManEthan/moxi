@@ -1629,6 +1629,34 @@ _REVIEW = "/m/ui/api/settings/review"
 _TWO_FRAMES = "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))"
 
 
+class _Holder:
+    """A route's handler that holds each request it is handed until `release`, then lets
+    each go on as it comes until `hold` holds again. Playwright calls a handler as it reads
+    its events, which can be after `expect_request` has returned, so a request handed after
+    `release` goes on by itself, and `handed` is read only once a response has come: a held
+    request has none before its handler has run."""
+
+    def __init__(self):
+        self.handed = []
+        self._waiting = []
+        self._is_open = False
+
+    def __call__(self, route):
+        self.handed.append(route)
+        if self._is_open:
+            route.continue_()
+        else:
+            self._waiting.append(route)
+
+    def release(self):
+        self._is_open = True
+        while self._waiting:
+            self._waiting.pop(0).continue_()
+
+    def hold(self):
+        self._is_open = False
+
+
 @pytest.mark.parametrize("left", [True, False], ids=["choices-left", "none-left"])
 def test_home_never_moves_when_the_install_choices_line_comes_or_stays_away(
         ui_shells, ui_contexts, asked_site, left):
@@ -1638,23 +1666,21 @@ def test_home_never_moves_when_the_install_choices_line_comes_or_stays_away(
     page.add_init_script(_PANEL_TOPS)
     # The review answers late, as it does when its reads are slow. Home's script would be
     # asked for in the task that sends the review, were Home drawn before the line.
-    held = []
+    reads = _Holder()
     scripts = []
-    page.route(f"**{_REVIEW}", lambda route: held.append(route))
+    page.route(f"**{_REVIEW}", reads)
     page.on("request", lambda request: scripts.append(request.url)
             if request.resource_type == "script" else None)
     with page.expect_request(lambda request: request.url.endswith(_REVIEW)):
         page.goto("/m/ui/")
     page.wait_for_function(_TWO_FRAMES)
-    assert held, "the shell's review read was not held"
     # Nothing of the page is there while the review is out, to be seen, pressed or measured.
     expect(page.locator("#moxi-panel")).to_be_empty()
     assert not [url for url in scripts if "/m/ui/page" in url], scripts
+    # The reads held go on, and a read sent since goes on as it comes.
     with page.expect_response(lambda answer: answer.url.endswith(_REVIEW)):
-        for route in list(held):
-            route.continue_()
-        # A read sent since goes on as it comes.
-        page.unroute(f"**{_REVIEW}")
+        reads.release()
+    assert reads.handed, "the shell's review read was not held"
     line = page.locator("#moxi-review")
     expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_attached()
     if left:
@@ -1676,9 +1702,9 @@ def test_a_page_opened_from_the_shell_while_the_review_is_out_waits_for_the_line
     _answer_all_but_the_fixtures(shell, "fixture")
     page = ui_contexts(shell).pages[0]
     page.add_init_script(_PANEL_TOPS)
-    held = []
+    reads = _Holder()
     scripts = []
-    page.route(f"**{_REVIEW}", lambda route: held.append(route))
+    page.route(f"**{_REVIEW}", reads)
     page.on("request", lambda request: scripts.append(request.url)
             if request.resource_type == "script" else None)
     with page.expect_request(lambda request: request.url.endswith(_REVIEW)):
@@ -1703,26 +1729,24 @@ def test_a_page_opened_from_the_shell_while_the_review_is_out_waits_for_the_line
     page.go_back()
     expect(page).to_have_url(re.compile(r"/m/ui/settings$"))
     nothing_drawn()
-    assert held, "the shell's review read was not held"
     with page.expect_response(lambda answer: answer.url.endswith(_REVIEW)):
-        for route in list(held):
-            route.continue_()
-        held.clear()
+        reads.release()
+    assert reads.handed, "the shell's review read was not held"
     # The page at the address is drawn below the line, where it stays.
     expect(_view(page).locator("[data-part=foot]")).to_be_visible()
     expect(page.locator("#moxi-review")).to_have_text("3 install choices to review")
     # A move made while a later review is out waits for that one too.
+    reads.hold()
+    handed = len(reads.handed)
     with page.expect_request(lambda request: request.url.endswith(_REVIEW)):
         page.evaluate("() => dispatchEvent(new CustomEvent('moxi-install-choices'))")
-    assert held, "the shell's second review read was not held"
     page.locator(".moxi-brand").click()
     expect(page).to_have_url(re.compile(r"/m/ui/$"))
     page.wait_for_function(_TWO_FRAMES)
     expect(panel).to_be_empty()
     with page.expect_response(lambda answer: answer.url.endswith(_REVIEW)):
-        for route in list(held):
-            route.continue_()
-        page.unroute(f"**{_REVIEW}")
+        reads.release()
+    assert len(reads.handed) > handed, "the shell's second review read was not held"
     expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_attached()
     page.wait_for_function(_TWO_FRAMES)
     tops = page.evaluate("window.panelTops")
