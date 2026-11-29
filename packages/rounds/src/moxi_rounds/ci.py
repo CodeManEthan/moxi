@@ -256,6 +256,32 @@ def _reach_of(found: Mapping) -> tuple[tuple[str, ...] | None, float | None]:
     return words, float(raw)
 
 
+def run_reach(declared: Declared, *, cwd, base: str) -> tuple[list[str] | None, str | None]:
+    """Run the project's `reach` command at the commit checked out in `cwd`, `{base}`
+    filled with `base`. The packages it printed, or None and why it failed."""
+    if declared.reach is None:
+        return None, "the project declares no reach"
+    limit = declared.reach_timeout_s if declared.reach_timeout_s is not None else 300
+    argv = [word.replace("{base}", base) for word in declared.reach]
+    try:
+        done = proc.run(argv, timeout_s=limit, env=gitreads.git_env(), cwd=cwd,
+                        stdin_data="")
+    except subprocess.TimeoutExpired:
+        return None, f"ran past its limit of {limit:g} s"
+    except OSError as exc:
+        return None, f"could not run: {exc}"
+    if done.returncode != 0:
+        return None, f"exited {done.returncode}"
+    try:
+        found = json.loads(done.stdout or "")
+    except json.JSONDecodeError:
+        return None, "printed no JSON object"
+    packages = found.get("packages") if isinstance(found, dict) else None
+    if (not isinstance(packages, list) or not all(isinstance(one, str) for one in packages)):
+        return None, "printed no packages list"
+    return list(packages), None
+
+
 # -- the ref -----------------------------------------------------------------------------
 
 #: What a part of a branch name may not hold, as git reads one.
@@ -700,6 +726,6 @@ __all__ = ["READ", "LOCAL", "NONE", "STATUS", "IDS", "JOBS", "BRANCH", "STATUS_T
            "declared", "matches", "JOB", "PICK_LOG", "picks_in", "gh_repo",
            "ref_problem", "overlap_problem", "prefix_of", "ref_for", "RUN", "Now", "now_of",
            "ReadFailed", "Reading", "run_of", "reading", "read", "read_runs", "run_jobs",
-           "newest",
+           "newest", "run_reach",
            "why_not", "met",
            "LOCAL_JOB", "candidate_why_not"]

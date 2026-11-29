@@ -10,6 +10,18 @@
   and must be a number above 0. With no `reach`, a moved target ends a batch as
   before. A carry also reads `shared_paths` and the path of every workflow `ci`
   names, and does not read `drift_ignore`.
+- A green batch whose target moved is carried onto the new head and landed with
+  no new CI run when `ci.reach` is set and the batch's change is disjoint from
+  main's: no shared path, no path in both, and no package in both reaches. The
+  merges are git's own, on `<branch>-carry`, and any conflict or a hook that
+  refuses a merge ends the carry. So does a reach that fails, a rewritten
+  target, or a `ci.local` that fails at the merge. The batch then ends because
+  the target moved and is built again. A red batch is never carried. The
+  landing records the head it was carried onto and the candidate whose run was
+  read; the member's check records keep naming that candidate. `moxi rounds
+  queue` says `carrying onto` while that landing is still to do, and `carried
+  onto` on the landing line. A red spell's notice names each carried landing
+  first, with the two reaches.
 - The lander no longer pushes the target's head for a full run after every landing. It
   pushes a head to the target's `ci` ref only when a red candidate, still red after its
   rerun, needs the target's own failures at its base, or when main is known red and the

@@ -13,7 +13,8 @@ off it). `read` takes those with `T`, the tip being finished, and `P` as they re
 - The **target's paths** are the paths that differ between `B0` and `P`.
 - The **shared paths** are the paths the target changed that match a glob of
   `shared_globs`: the common lockfiles and the repo's own `shared_paths`. An ignored
-  path is not one, a lockfile included: the ignore list wins.
+  path is not one, a lockfile included: the ignore list wins. A carry reads the same
+  globs and does not apply the ignore list.
 
 A glob of either list with no `/` is matched against a path's last part, so a lockfile
 in a subfolder is one too; a glob with a `/` is matched against the whole path.
@@ -123,7 +124,9 @@ class Drift:
 
 def shared_globs(settings, repo: str) -> tuple[str, ...]:
     """The shared globs of builds in `repo`: the lockfiles, then the repo's own
-    `shared_paths`."""
+    `shared_paths`. The drift gate reads them, and so does a carry. The carry does not
+    apply `drift_ignore`. The path of a workflow the repo's `ci` names is shared for a
+    carry too, and this list does not hold it."""
     return tuple(dict.fromkeys(
         (*LOCKFILES, *own.build_setting(settings, repo, "shared_paths"))))
 
