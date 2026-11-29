@@ -43,7 +43,8 @@ started by the first call to the stream route and run for the page server's life
 stops an idle server once nothing is open, and a Codex pull stays bounded by
 `limits.codex_pull_after_s`. It gathers at once and then every `PERIOD` seconds, and its
 `Snapshot` publishes only when the windows changed; a window's age is left to the page,
-worked out from `observed_at`, so time passing alone changes nothing. The poller survives
+worked out from `seen_at` (or `observed_at` when the reading was not reported again),
+so time passing alone changes nothing. The poller survives
 every exception: a failed gather is logged once per class and the next period gathers
 again.
 
@@ -845,6 +846,7 @@ def _window(row: Mapping[str, Any]) -> dict[str, Any]:
         "state": str(row.get("state")), "reason": _str(row.get("reason")),
         "slot": _str(row.get("slot")), "used_percent": _num(row.get("used_percent")),
         "resets_at": _str(row.get("resets_at")), "observed_at": _str(row.get("observed_at")),
+        "seen_at": _str(row.get("seen_at")),
         "source": _str(row.get("source")), "session_id": _str(row.get("session_id")),
         "plan_type": _str(row.get("plan_type")), "full_at": _str(row.get("full_at")),
         "projection": _str(row.get("projection")), "fit": _int(row.get("fit")) or 0,
@@ -909,20 +911,33 @@ def _moment(text: str) -> dt.datetime:
     return dt.datetime.fromisoformat(text)
 
 
+def _reported(row: Mapping[str, Any]) -> str:
+    """When the row's figures were last reported: `seen_at`, else the first read."""
+    seen = row.get("seen_at")
+    if isinstance(seen, str) and seen:
+        return seen
+    return row["observed_at"]
+
+
 def _summary_limits(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """The main windows of the harness whose taken rows hold the newest reading; None
-    when no harness has a taken row."""
+    """The main windows of the harness whose taken rows were reported last.
+
+    `observed_at` is when the winning window's figures were first read; `seen_at` is
+    when they were last reported. None when no harness has a taken row.
+    """
     by: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
         if _taken(row):
             by.setdefault(row["harness"], []).append(row)
     if not by:
         return None
-    newest = {harness: max(found, key=lambda row: _moment(row["observed_at"]))
+    newest = {harness: max(found, key=lambda row: _moment(_reported(row)))
               for harness, found in by.items()}
-    harness = max(newest, key=lambda name: _moment(newest[name]["observed_at"]))
+    harness = max(newest, key=lambda name: _moment(_reported(newest[name])))
+    winner = newest[harness]
     found = sorted(by[harness], key=lambda row: row["window_minutes"])
-    return {"harness": harness, "observed_at": newest[harness]["observed_at"],
+    return {"harness": harness, "observed_at": winner["observed_at"],
+            "seen_at": _reported(winner),
             "windows": [{"window": _SUMMARY_WINDOWS[row["window_minutes"]],
                          "used_percent": row["used_percent"],
                          "resets_at": row["resets_at"], "full_at": row["full_at"]}

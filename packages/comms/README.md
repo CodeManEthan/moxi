@@ -375,7 +375,7 @@ claude`); else nothing. Line two says what kind of waiting it is:
 |---|---|---|---|
 | it asked you for one reply | `waiting for your reply` | `wrote to you <time>, wants one reply` | `Reply`, `Message` |
 | mail no session takes | `3 messages waiting` | `not running · since <time>, from <names>` | `Message` |
-| with launcher: warm, waiting on other agents (or subagents, or open holds), nothing keeping it warm | `goes cold at <time>` | `waiting on <n> agents` (`subagents`, `open holds`) | `Keep warm`, `Message` |
+| with launcher: warm, waiting on other agents (or subagents, or open holds), nothing keeping it warm | `goes cold at <time>` | `waiting on <n> agents` (`subagents`, `open holds`) | `Message` |
 | running, mail held for its next turn | the cache fact | `2 messages held until its next turn · from <names> <time>` | `Message` |
 | running, waiting on another's reply | the cache fact | `waiting on <name>'s reply since <time> · <name> hasn't read it yet` | `Message` |
 | running, nothing waiting | the cache fact | `no mail waiting · last message <time>` | `Message` |
@@ -482,12 +482,10 @@ reads adds to it when installed:
   `Session` line with the model and effort the launch was started with, launcher's cache
   words, the next keep-alive at the end of a warm `Cache` line where launcher gives one
   (`kept warm while 1 agent works, next keep-alive 19:49`, or `next keep-alive due` once
-  that time has come), the row for a warm session waiting on other agents with nothing
-  keeping it warm, and `Keep warm` on it when launcher can keep it warm. A press is
-  disabled until launcher answers and its next reading comes, or for 20 s; a refusal leads
-  line three with `Not kept warm: <why>` until then. Without launcher, or while its read
-  fails: none of these, the cache fact from comms alone, and the empty state gives the
-  command instead of `Launch one from Home`.
+  that time has come), and the row for a warm session waiting on other agents with nothing
+  keeping it warm, a warning with nothing to press: keep-warm is set at launch. Without
+  launcher, or while its read fails: none of these, the cache fact from comms alone, and
+  the empty state gives the command instead of `Launch one from Home`.
 - **connector**: the words `Claude's apps, through the connector` as the where of the
   name the connector's binding holds. Without it, that row has no where.
 - **cache**: the cache fact, `Deliver`, the `held until its next turn` words and the
