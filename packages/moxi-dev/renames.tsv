@@ -7979,3 +7979,4 @@ sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"title": title
 sessions	packages/sessions/src/moxi_sessions/connector/tools.py	"changed_shown", "name", "folder"],	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	"changed_shown", "folder"}	keep	folder	folder
 sessions	packages/sessions/tests/test_connector.py	newest, _ = fake_newest([{**ROW, "name": "deploy this", "folder": None}])	keep	folder	folder
+machines	packages/machines/src/moxi_machines/cli.py	NAME_METAVAR = "NAME"	keep	NAME	NAME

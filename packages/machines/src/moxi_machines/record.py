@@ -87,6 +87,36 @@ class Machine:
         """Whether Moxi reaches the machine over ssh."""
         return self.reach == SSH
 
+    def as_dict(self) -> dict:
+        """The fields, as `--json` prints them, `defaults` as a sorted list."""
+        return {"name": self.name, "reach": self.reach, "host": self.host,
+                "ssh": None if self.ssh is None else list(self.ssh),
+                "connect_timeout_s": self.connect_timeout_s, "moxi": self.moxi,
+                "os": self.os, "shell": self.shell, "path_form": self.path_form,
+                "roles": list(self.roles), "is_test": self.is_test,
+                "by_ssh": self.by_ssh, "defaults": sorted(self.defaults)}
+
+
+def command_line(machine: Machine) -> str | None:
+    """The ssh command that reaches `machine`, as a person types it: its `ssh` words then
+    its `host`, joined with spaces, a word holding a space or a quote put in double
+    quotes. None for a machine with `reach = "none"`."""
+    if not machine.by_ssh:
+        return None
+    return words_line((*machine.ssh, machine.host))
+
+
+def words_line(words) -> str:
+    """`words` joined with spaces, a word holding a space or a quote put in double
+    quotes."""
+    return " ".join(_quoted(word) for word in words)
+
+
+def _quoted(word: str) -> str:
+    if any(c in word for c in " \t\"'"):
+        return '"' + word.replace('"', '\\"') + '"'
+    return word
+
 
 def default_shell(os_name: str) -> str:
     """The shell an ssh session lands in on a system by default."""
@@ -225,5 +255,5 @@ def machines(file, value: object) -> list[Machine]:
 __all__ = ["MACHINE_KEYS", "SSH_KEYS", "SSH", "NONE", "REACHES", "LINUX", "MACOS",
            "WINDOWS", "SYSTEMS", "POSIX", "POWERSHELL", "CMD", "SHELLS", "PATH_FORMS",
            "TEST", "NAME_MAX_CHARS", "DEFAULT_SSH", "DEFAULT_TIMEOUT_S", "DEFAULT_MOXI",
-           "RecordError", "Machine", "default_shell", "default_path_form", "check_name",
+           "RecordError", "Machine", "command_line", "words_line", "default_shell", "default_path_form", "check_name",
            "machine", "machines"]

@@ -7,6 +7,13 @@ machines is optional for them. Every function here reads; none writes. The write
 - `Machine`: one machine, each default filled in, with `is_test` and `by_ssh`.
 - `machines(env=None)`: every machine, in the record's order.
 - `machine(name, env=None)`: one machine by name, ignoring case, or None.
+- `ssh_argv(machine, command, options=())`: the words of one ssh session to a machine;
+  `ValueError` for a machine with `reach = "none"`.
+- `unreached(machine, stderr=, error=)`: why a session failed, as an `Unreached` holding
+  `reason` and `fix`.
+- `client_found(machine)`: whether the machine's ssh client is here.
+- `check(machine)`: ask one machine whether it answers, as a `Checked`; never raises for
+  one that doesn't.
 - `RecordError`: a `moxi.config.ConfigError`, raised by every read when the record can't
   be read, naming the file, the key and the fix.
 """
@@ -15,6 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from .probe import Checked, Unreached, check, client_found, ssh_argv, unreached
 from .record import Machine, RecordError
 
 
@@ -31,4 +39,5 @@ def machine(name: str, env: Mapping[str, str] | None = None) -> Machine | None:
     return next((m for m in machines(env) if m.name.casefold() == wanted), None)
 
 
-__all__ = ["Machine", "RecordError", "machines", "machine"]
+__all__ = ["Machine", "RecordError", "Checked", "Unreached", "machines", "machine",
+           "ssh_argv", "unreached", "client_found", "check"]
