@@ -26,6 +26,37 @@
   with projects), `inbox`, notes' inbox one-offs as `{slug, path, modified}` (present
   with notes), and `unread`, null or why either list could not be read, that list then
   empty. `root` and `path` are marked paths.
+- The launcher launches Grok (`--harness grok`), the first plain harness: one catalog
+  file, `grok.toml`, read by a general composer (`compose.plain`) that any harness whose
+  `[catalog]` says `composer = "plain"` uses. A plain launch picks its mode by target,
+  puts its first turn on the command line or in a run file, `<id>.brief.md` (0600, swept
+  with the run log), refuses a comms name, director, scope, start posture and standing
+  instructions (`not-carried`), mints no session id, and starts no turns host.
+  `Composition` gains `unset_env` (the catalog's `env_remove`, dropped from the child's
+  environment after the scrub and shown on `preview`'s new `removes:` line and in
+  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`, exit-session,
+  keep-warm and clear-expired refuse a plain launch (`plain-harness`), and park leaves
+  one alone. A first turn on the command line of a command found as a `.cmd` or `.bat`
+  file is refused (`batch-prompt`). Grok shares Claude's `permission_mode`;
+  `--always-approve`, `--yolo` and its allow-rule flags are refused when passed on, and
+  `GROK_SANDBOX` is taken out of a Grok launch's environment. Grok's `subagents` row is
+  on by default; `--no-subagents` turns it off and composes Grok's `--no-subagents`. A
+  catalog row may name its `unset` value (an int or a float row, or `true` on a bool row
+  whose flag turns a thing off), which composes no flag. The doctor's `off` line names
+  the command, its help runs leave out the catalog's `env_remove` names, and its warn
+  hint says an unknown flag is refused for a harness that passes nothing on. `moxi
+  launcher catalog grok` marks the launcher rows a Grok launch doesn't take, each with
+  why, and `moxi launcher catalog` names them under `grok`; `catalog.describe` takes a
+  `harness`. `pagehandlers.DEFAULT_HARNESSES` is now `default_harnesses()`, and
+  `defaults.BOTH` is `defaults.read_by(harnesses)`.
+
+- Changed for users: a `[defaults] permission_mode` that Grok's row refuses, such as
+  `manual`, now refuses every launch of every harness, Claude and Codex included, until
+  it is changed, and `moxi config set` refuses it, as any `[defaults]` value a harness's
+  row refuses does. A `[defaults] model` or `effort` now reaches Grok launches by the
+  shared row name: `model = "opus"` composes `-m opus`, and `effort` is passed on as
+  `--reasoning-effort` unchecked.
+
 - Home draws a project preset's names with comms installed: the Project palette's new
   `Next name` column says `next <name>` on each row, and while a project preset is applied
   and the button names its name, a Names line under the box lists the preset's names in

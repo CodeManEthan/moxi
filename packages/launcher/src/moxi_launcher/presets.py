@@ -518,8 +518,10 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     `_value_rules` lays them, each keyed by the row its rule names; and, for a relaunch
     those rules let through, the first item of the self-relaunch test that needs no
     launch folder (`selfrecycle.missing`), keyed `recycle_at_limit`. The handoff folder's
-    item needs the launch's folder, so the launch tells it. One met on every harness says
-    "a launch with no preset"; one met on some names the harness."""
+    item needs the launch's folder, so the launch tells it. A harness that is not offered
+    the key (its catalog's `links` leave the row's module out) leaves it out of its
+    launches, so meets nothing. One met on every harness offered the key says "a launch
+    with no preset"; one met on some names the harness."""
     from . import selfrecycle
 
     met: dict[tuple, list[str]] = {}
@@ -531,7 +533,8 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
             met.setdefault((found.key, True, found.problem, found.hint, found.code),
                            []).append(harness)
             continue
-        if defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch"):
+        if (defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch")
+                or RECYCLE_AT_LIMIT not in catalog.offered(harness, avail)):
             continue
         target = str(defaults.get("target") or catalog.launcher()["target"].default)
         missing = selfrecycle.missing(
@@ -543,7 +546,8 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
                             "relaunch-" + missing.item), []).append(harness)
     out = []
     for (key, is_refused, problem, hint, code), harnesses in met.items():
-        who = ("a launch with no preset" if len(harnesses) == len(catalog.HARNESSES)
+        takers = [h for h in catalog.HARNESSES if key in catalog.offered(h, avail)]
+        who = ("a launch with no preset" if len(harnesses) == len(takers)
                else f"a {harnesses[0].capitalize()} launch with no preset")
         words = (f"{who} is refused: {problem}" if is_refused else
                  f"recycle_at_limit relaunch does nothing on {who}: it {problem}")
@@ -580,9 +584,12 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
                 break
             values[key] = _checked(row, value)
         if problem is None and key in values:
-            # A default reaches every launch of each harness that takes the row.
+            # A default reaches every launch of each harness that takes the row; a
+            # harness that passes nothing on leaves `extra_flags` out of its launches.
             problem = _passed_on_problem(where, key, values[key],
-                                         catalog.HARNESSES if key == catalog.EXTRA
+                                         [h for h in catalog.HARNESSES
+                                          if catalog.passes_on(h)]
+                                         if key == catalog.EXTRA
                                          else [h for h in catalog.HARNESSES
                                                if key in catalog.load(h)])
         if problem is not None:
@@ -605,7 +612,7 @@ def _passed_on_problem(where: str, key: str, value: object,
                 catalog.refuse_passthrough(harness, value)
             elif key == CONFIG:
                 catalog.refuse_posture_keys(harness, value)
-        except Owned as exc:
+        except (Owned, catalog.NoPassthrough) as exc:
             return Problem.of(where, key, exc)
     return None
 
@@ -1709,6 +1716,10 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     if harness not in catalog.HARNESSES:
         raise BadValue("harness", f"harness cannot be {harness!r}",
                        "set it to one of " + ", ".join(map(repr, catalog.HARNESSES)))
+    if not catalog.passes_on(harness):
+        # `[defaults]` serves every harness: one that passes nothing on leaves its
+        # `extra_flags` out, and the others still take it.
+        from_defaults.pop(catalog.EXTRA, None)
 
     chosen_preset: dict = {}
     warnings: list[str] = [left_out_words(p.problem, p.hint) for p in retired]
@@ -2125,7 +2136,13 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     turns' host, so it is `host` and refused where the host can't start or comms has no
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
-    for a harness comms' `HEADLESS` doesn't name (`comms_headless`)."""
+    for a harness comms' `HEADLESS` doesn't name (`comms_headless`). A plain harness
+    (`catalog.plain`): the mode whose targets hold `target`, never with turns, read first;
+    `compose.plain.NoMode` when none does."""
+    if catalog.plain(harness):
+        from .compose import plain
+
+        return plain.mode_of(harness, target).name, False, []
     avail = _avail(available)
     turns = avail("turns")
     headless = target == "headless"
