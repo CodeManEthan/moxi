@@ -218,7 +218,7 @@ import {
 } from "./prompt-model.ts";
 import { addressOf as launchAddress } from "./launches-model.ts";
 import {
-  countWords, EMPTY_WORDS, FIND_WORDS, inboxSlug, MENU_TITLE, menuRows, missLine, nextTab, placeLine, slugDate, TAB_WORDS,
+  countWords, emptyLine, FIND_WORDS, inboxSlug, MENU_TITLE, menuRows, missLine, nextTab, placeLine, slugDate, TAB_WORDS,
   tabCounts, tabOfPick, tabRows, tabsShown,
 } from "./place-model.ts";
 import type { MenuRow, Miss, Tab } from "./place-model.ts";
@@ -1681,7 +1681,7 @@ export class LauncherPrompt extends LitElement {
     const miss = missLine(tab, counts, shown, this.finding);
     const active = Math.min(this.active, rows.length - 1);
     const searching = this.finding.trim() !== "";
-    const empty = !searching && rows.length === 0 ? EMPTY_WORDS[tab] : undefined;
+    const empty = emptyLine(tab, rows.length, this.finding, this.#unread);
     return html`<div class=${shown.length > 1 ? "menu placem tabbed" : "menu placem"} data-menu="where" role="dialog"
         aria-label=${MENU_TITLE}>
       <div class="mh"><b>${MENU_TITLE}</b><button type="button" class="tb close" @click=${this.#closePalette}>${CLOSE}</button></div>

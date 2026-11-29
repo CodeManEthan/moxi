@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  countWords, EMPTY_WORDS, INBOX_SLUG, inboxSlug, menuRows, missLine, newInboxWords, nextTab, placeLine, slugDate, tabCounts,
+  countWords, EMPTY_WORDS, emptyLine, INBOX_SLUG, inboxSlug, menuRows, missLine, newInboxWords, nextTab, placeLine, slugDate, tabCounts,
   tabOf, tabOfPick, tabRows, tabsShown,
 } from "../src/place-model.ts";
 
@@ -151,6 +151,18 @@ test("a search with no match on the open tab names the tabs that have one", () =
 test("an empty Topics or Agents tab names how to add one", () => {
   assert.match(EMPTY_WORDS.topic, /moxi projects add KEY --kind topic --create/);
   assert.match(EMPTY_WORDS.agent, /moxi projects add KEY --kind agent/);
+});
+
+test("an empty tab of projects rows says only that they can't be read, when they can't", () => {
+  const why = "projects can't be read: the projects store is locked";
+  for (const tab of ["project", "topic", "agent"]) {
+    assert.equal(emptyLine(tab, 0, "", ""), EMPTY_WORDS[tab]);
+    assert.equal(emptyLine(tab, 0, "", why), undefined);
+    assert.equal(emptyLine(tab, 0, "", `${why}; notes' inbox can't be read: gone`), undefined);
+    assert.equal(emptyLine(tab, 0, "", "notes' inbox can't be read: gone"), EMPTY_WORDS[tab]);
+    assert.equal(emptyLine(tab, 2, "", ""), undefined);
+    assert.equal(emptyLine(tab, 0, "zzz", ""), undefined);
+  }
 });
 
 // --- a new inbox folder's slug -----------------------------------------------------------------

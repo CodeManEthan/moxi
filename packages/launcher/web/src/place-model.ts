@@ -53,6 +53,18 @@ export const EMPTY_WORDS: Readonly<Partial<Record<Tab, string>>> = {
   project: "No projects yet. moxi projects add KEY adds one.",
 };
 
+/** How `/api/places`' `unread` starts when the projects rows could not be read. */
+export const PROJECTS_UNREAD = "projects can't be read";
+
+/** The line an empty tab draws with no search, or undefined: none while the tab has rows or a
+ * search is typed, and none on a tab of projects rows while those could not be read, where
+ * the read failure is the whole story. */
+export function emptyLine(tab: Tab, rows: number, query: string, unread: string): string | undefined {
+  if (rows > 0 || query.trim() !== "") return undefined;
+  if (tab !== "oneoff" && unread.startsWith(PROJECTS_UNREAD)) return undefined;
+  return EMPTY_WORDS[tab];
+}
+
 /** The `+ New inbox folder` row, what a scratch folder is in the menu, and a typed folder. */
 export const NEW_INBOX_ROW = "+ New inbox folder";
 export const TYPED_SAYS = "a folder, as typed";
