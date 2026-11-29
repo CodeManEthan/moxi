@@ -19,9 +19,10 @@ classifiers = [
 ]
 # The launcher requires the core, and psutil, which reads a session's background shells
 # before exit-session ends it. Every other module it works with (turns, comms, slots,
-# projects, notes, cache, usage, ui, sessions, memory) is an optional link it reaches
-# through moxi.modules.load where a feature needs it, and never imports.
-dependencies = ["moxi>=0.1.11,<0.2", "psutil>=5.9"]
+# projects, notes, cache, usage, ui, sessions, memory, connector, secrets, fleet) is an
+# optional link it reaches through moxi.modules.load where a feature needs it, and never
+# imports.
+dependencies = ["moxi>=0.1.12,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
 # The first turn, readiness, Codex ids, the start listeners and the wake guard.
@@ -31,9 +32,9 @@ comms = ["moxi-comms>=0.3,<0.4"]
 # Project keys for a launch's place, a directory's key on its row, and a project's agents.
 projects = ["moxi-projects>=0.1,<0.2"]
 # The tmux slot target, and the startup screens answered there.
-slots = ["moxi-slots>=0.1.1,<0.2"]
+slots = ["moxi-slots>=0.1.2,<0.2"]
 # The browser UI shell: with it, the launcher's page shows there.
-ui = ["moxi-ui>=0.2.8,<0.3"]
+ui = ["moxi-ui>=0.2.9,<0.3"]
 # notes' handoff folder, which a launch's handoff pointer and a relaunch's handoff use.
 notes = ["moxi-notes>=0.1,<0.2"]
 # cache's timer, for keep-warm and recycle on expiry; its reads turn the wake guard on.
@@ -44,6 +45,17 @@ usage = ["moxi-usage>=0.2,<0.3"]
 sessions = ["moxi-sessions>=0.2.8,<0.3"]
 # memory's subconscious: the subconscious row stamps its mode.
 memory = ["moxi-memory>=0.1,<0.2"]
+# The `work` section of the connector's `startup` tool in the Claude apps: the host's
+# provider interface 2, and python-stdnum for the chat redaction. The redaction itself is
+# secrets', which this extra brings through the launcher's own `secrets` extra, so
+# `--with connector` alone gives a working section. The launcher reaches the host only
+# through moxi.modules.load("connector", interface=2).
+connector = ["moxi-connector>=0.1.1,<0.2", "python-stdnum>=2.2", "moxi-launcher[secrets]"]
+# secrets' chat redaction with its personal-data set, which the work section's lines pass
+# through.
+secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
+# fleet's lead: the lead_fleet row stamps the variable that makes a session the fleet lead.
+fleet = ["moxi-fleet>=0.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -74,13 +86,24 @@ launcher = "moxi_launcher.cachetimers"
 [project.entry-points."moxi.usage.crossings"]
 launcher = "moxi_launcher.recycle:on_crossing"
 
+# The `work` section of the connector's `startup` tool, which only the host loads (the
+# `connector` extra).
+[project.entry-points."moxi.connector.providers"]
+launcher = "moxi_launcher.connector:PROVIDER"
+
+# The relaunch line under comms' hold line, called by comms where a send is planned when
+# the sender directs a cold recipient's launch.
+[project.entry-points."moxi.comms.hold_lines"]
+launcher = "moxi_launcher.notices:hold_line"
+
 # The launcher's commands run as `moxi launcher <verb>` (only the core declares `moxi`),
-# the detached first-turn sender (`moxi launcher deliver`) among them. One console script
-# of its own: the detached runs (a relaunch, a repair, an expiry or keep-warm ask, and the
-# retired limit compact's stub), spawned and never typed, found through
-# `moxi.paths.script`.
+# the detached first-turn sender (`moxi launcher deliver`) among them. Two console
+# scripts of its own: the detached runs (a relaunch, a repair, an expiry or keep-warm ask,
+# and the retired limit compact's stub), spawned and never typed, found through
+# `moxi.paths.script`; and the run queue's timer command, one tick.
 [project.scripts]
 moxi-launcher-job = "moxi_launcher.job:main"
+moxi-launcher-queue = "moxi_launcher.tick:main"
 
 [dependency-groups]
 # moxi-ui's pytest plugin runs the launcher's page in a real shell; its testing extra brings

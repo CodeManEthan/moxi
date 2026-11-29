@@ -51,8 +51,9 @@ handed delivery waits in the host and goes in once it is; the core's `PENDING_TT
 bounds the wait. A post the server refuses in a way a retry cannot fix (a 4xx) refuses
 that delivery `gone` and ends the endpoint with the server's answer.
 
-**After a tool.** OpenCode lets turns act at no tool call (`tool_points` has neither
-point), so the host only observes: a tool part of the session's or a subagent's (a child
+**After a tool.** The host acts at no tool call (`tool_points` has neither point; turns'
+guards run in the plugin `opencode_plugin` places, in every OpenCode run), so the host
+only observes: a tool part of the session's or a subagent's (a child
 session the stream announced) that reaches `completed` or `error` in the server's
 `message.part.updated` events asks the `after-tool` rows once per `callID`, with `point`
 `after`, the part's `callID` as `tool_use_id`, the child session's id as `agent_id` (None
@@ -512,8 +513,10 @@ class OpenCodeHarness(Harness):
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
-        """None: OpenCode runs no turns code at a tool call, and has no channel for text
-        after one. The host observes a finished call (`_tool_part`)."""
+        """None: the host runs no code at a tool call, and OpenCode has no channel for
+        text after one. The host observes a finished call (`_tool_part`). turns' guards
+        reach OpenCode's calls through the plugin in the user's plugin folder
+        (`opencode_plugin`), not through the host."""
         return {"pre": False, "after": False}
 
     def on_event(self, event: dict) -> None:
@@ -1019,11 +1022,15 @@ def _run(harness: OpenCodeHarness):
 
 
 def rows() -> list[moxi_doctor.Row]:
-    """The OpenCode host's doctor row: experimental and optional, so no binary is `off`."""
+    """OpenCode's doctor rows: the host's binary, experimental and optional, so no binary
+    is `off`; and turns' guards plugin in the user's plugin folder
+    (`opencode_plugin.row`)."""
+    from .opencode_plugin import row
+
     binary = resolve_binary()
     return [moxi_doctor.Row(
         MODULE, "OpenCode binary (experimental host)", "ok" if binary else "off",
-        binary or "opencode is not on PATH or in the installer's directory")]
+        binary or "opencode is not on PATH or in the installer's directory"), row()]
 
 
 def _close_hosts() -> None:

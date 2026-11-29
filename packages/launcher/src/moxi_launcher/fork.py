@@ -41,6 +41,8 @@ It is refused, with nothing written, when:
 - the launch has no session id (`no-session-id`): a Codex launch made without turns'
   host never learned its thread id;
 - its harness is no longer one the launcher launches (`not-catalogued`);
+- its harness is a plain one, whose sessions the launcher doesn't know
+  (`plain-harness`);
 - it is a Codex session and turns' Codex host can't start here (`not-yet`), or the host
   found has no `--fork` (`not-yet`, naming the turns version it needs);
 - a stamp is not one a module owns and lists, or is the launcher's or turns'
@@ -121,7 +123,8 @@ def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = 
         "outcome": "forked" if result.exit_code == codes.OK else "failed",
         "state": result.state, "reason": result.reason, "request_id": result.request_id,
         "session_id": result.session_id, "fork_of": parent, "target": result.target,
-        "slot": result.slot, "duplicate": result.duplicate})
+        "slot": result.slot, "slot_made": bool(getattr(result, "slot_made", False)),
+        "duplicate": result.duplicate})
 
 
 def start(session_id: str, *, target: str = "terminal",
@@ -167,11 +170,13 @@ def start(session_id: str, *, target: str = "terminal",
     return result, str(parent)
 
 
-def refusal(row: store.LaunchRow, session_id: str | None) -> Refused | None:
+def refusal(row: store.LaunchRow, session_id: str | None) -> catalog.Refused | None:
     """The refusal a fork of `row`'s session meets, or None."""
     if row.harness not in catalog.HARNESSES:
         return Refused("not-catalogued", f"the launcher no longer launches {row.harness}",
                        f"fork it with {row.harness} itself")
+    if catalog.plain(row.harness):
+        return catalog.PlainHarness(row.harness, "fork")
     if not session_id:
         return Refused("no-session-id", f"launch {row.request_id} has no session id to "
                                         "fork",

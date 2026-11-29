@@ -21,6 +21,8 @@ nothing of this user holds.
 | mint gate | a gate is loaded | | none loaded |
 | grants | the count | a stale grant | |
 | each provider's own | from its `status()` | | |
+| startup | the section kinds it reads | not served (no section given), withheld, or a read running past 60 s | |
+| a provider's section or tool `startup` | | a section refused, or a tool `startup` left out | |
 
 A provider's rows come through the control socket, so they show only while the process
 answers; the process row covers the rest.
@@ -28,6 +30,7 @@ answers; the process row covers the rest.
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -237,10 +240,12 @@ def _count(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
-def _with_withheld(parts: list[str], withheld: list[str], entries: list[dict]) -> str:
-    """`parts` joined, then each withheld tool with the provider that declares it."""
+def _with_withheld(parts: list[str], withheld: list[str], entries: list[dict],
+                   *, has_sections: bool = False) -> str:
+    """`parts` joined, then each withheld tool with the provider that declares it, the
+    connector itself for `startup` while a provider gives a section."""
     if withheld:
-        owners: dict[str, str] = {}
+        owners: dict[str, str] = {"startup": "the connector"} if has_sections else {}
         for entry in entries:
             for tool in entry.get("tools") or ():
                 owners.setdefault(str(tool), str(entry.get("module")))
@@ -255,19 +260,21 @@ def _provider_rows(answer: dict[str, Any]) -> list[Row]:
     entries = [e for e in answer.get("providers") or () if isinstance(e, dict)]
     clashes = answer.get("clashes") or {}
     withheld = [str(name) for name in answer.get("withheld") or ()]
+    with_withheld = functools.partial(_with_withheld,
+                                      has_sections=bool(answer.get("sections")))
     bad = [e for e in entries if e.get("state") in ("failed", "refused")]
     started = [e for e in entries if e.get("state") == "started"]
     if bad or clashes:
         parts = [f"{e.get('module')}: {e.get('why') or e.get('state')}" for e in bad]
         parts += [f"the tool {name} is declared by {' and '.join(mods)}, so neither serves it"
                   for name, mods in sorted(clashes.items())]
-        rows.append(Row(MODULE, "providers", "fail", _with_withheld(parts, withheld,
-                                                                     entries)))
+        rows.append(Row(MODULE, "providers", "fail", with_withheld(parts, withheld,
+                                                                    entries)))
     elif not started:
-        rows.append(Row(MODULE, "providers", "warn", _with_withheld([NO_PROVIDER], withheld,
-                                                                     entries)))
+        rows.append(Row(MODULE, "providers", "warn", with_withheld([NO_PROVIDER], withheld,
+                                                                    entries)))
     else:
-        rows.append(Row(MODULE, "providers", "ok", _with_withheld([
+        rows.append(Row(MODULE, "providers", "ok", with_withheld([
             f"{e.get('module')}, "
             f"{_count(len([t for t in e.get('tools') or () if t not in withheld]), 'tool')}"
             for e in started], withheld, entries)))

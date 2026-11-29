@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { parseRates } from "../src/cost.ts";
-import { KEEP_WARM_HOLDS_TAIL, KEEP_WARM_OFF_TAIL, keepWarmTitle, NO_PRESSES, OtherRead, parseKeepWarms, parseLaunched,
-         UNLESS_KEPT } from "../src/launched.ts";
+import { KEEP_WARM_HOLDS_TAIL, KEEP_WARM_OFF_TAIL, OtherRead, parseKeepWarms, parseLaunched, UNLESS_KEPT }
+  from "../src/launched.ts";
 import { Arrivals, isLoud, keep, NO_OTHERS, openedModel, pageModel, rowModel } from "../src/model.ts";
 
 const iso = (at) => new Date(at * 1000).toISOString();
@@ -62,27 +62,49 @@ test("launcher's case wins while cache's clock counts the row warm", () => {
   ]), usage: usageOf({ "claude/s1": 412_000, "claude/s2": 655_000, "claude/s4": 100_000 }) });
   const draw = (session, ago) => rowModel(row(session, ago), NOW, new Map(), TODAY, false, UTC, facts);
   const covered = draw("s1", 600);
-  assert.deepEqual([covered.fact, covered.factHeavy, covered.lead, covered.rest, covered.tail, covered.keepWarm],
-                   ["kept warm while 1 agent works", false, null, "last request 18:59", null, null]);
+  assert.deepEqual([covered.fact, covered.factHeavy, covered.lead, covered.rest, covered.tail],
+                   ["kept warm while 1 agent works", false, null, "last request 18:59", null]);
   const loud = draw("s2", 600);
-  assert.deepEqual([loud.fact, loud.factHeavy, loud.lead, loud.rest, loud.tail, loud.keepWarm, loud.pressing],
-                   ["goes cold at 19:59", true, "waiting on 2 agents", null, "about $3.93 to re-read if cold", keepWarmTitle(3), false]);
+  assert.deepEqual([loud.fact, loud.factHeavy, loud.lead, loud.rest, loud.tail],
+                   ["goes cold at 19:59", true, "waiting on 2 agents", null, "about $3.93 to re-read if cold"]);
+  // a plain warning: nothing of a press, though launcher says one would cover it
+  for (const field of ["keepWarm", "pressing", "note"]) assert.equal(field in loud, false, field);
   const est = draw("s3", 600);
   assert.deepEqual([est.fact, est.factHeavy, est.tail], ["warm until 19:59, est.", false, null]);
   // cold by cache's clock: no case of launcher's, its own words and the cost of the next turn
   const cold = draw("s4", 4000);
-  assert.deepEqual([cold.fact, cold.factHeavy, cold.lead, cold.keepWarm, cold.tail],
-                   ["cold since 19:02", false, null, null, "about $0.60 to re-read on its next turn"]);
-  // away from the desk, no act
-  const phone = rowModel(row("s2", 600), NOW, new Map(), TODAY, false, UTC, { ...facts, desk: false });
-  assert.equal(phone.keepWarm, null);
-  // a press waiting and its note
-  const waiting = rowModel(row("s2", 600), NOW, new Map(), TODAY, false, UTC,
-                           { ...facts, presses: { waiting: { "r-2": false }, notes: { "r-2": "Not kept warm: no" } } });
-  assert.deepEqual([waiting.pressing, waiting.note], [true, "Not kept warm: no"]);
+  assert.deepEqual([cold.fact, cold.factHeavy, cold.lead, cold.tail],
+                   ["cold since 19:02", false, null, "about $0.60 to re-read on its next turn"]);
   assert.equal(isLoud(row("s2", 600), NOW, facts.launched), true);
   assert.equal(isLoud(row("s4", 4000), NOW, facts.launched), false);
   assert.equal(isLoud(row("s2", 600), NOW, null), false);
+});
+
+test("a warm row ends in its next keep-alive where launcher gives one, and in nothing stale", () => {
+  const covered = { waits: { kind: "agents", count: 1 }, covered: true };
+  const usage = usageOf({ "claude/s1": 412_000, "claude/s2": 412_000 });
+  const draw = (entries, session = "s1", ago = 600, now = NOW) =>
+    rowModel(row(session, ago), now, new Map(), TODAY, false, UTC, others({ launched: launched(entries), usage }));
+  const later = draw([entry("r-1", "s1", 600, { ...covered, next_keep_alive_at: iso(NOW + 2400) })]);
+  assert.deepEqual([later.fact, later.rest, later.tail],
+                   ["kept warm while 1 agent works", "last request 18:59", "next keep-alive 19:49"]);
+  // a time already come: the nudge goes at the next ask
+  const due = draw([entry("r-1", "s1", 600, { ...covered, next_keep_alive_at: iso(NOW - 60) })]);
+  assert.equal(due.tail, "next keep-alive due");
+  // the same time once the clock passes it
+  assert.equal(draw([entry("r-1", "s1", 600, { ...covered, next_keep_alive_at: iso(NOW + 2400) })], "s1", 600, NOW + 2400).tail,
+               "next keep-alive due");
+  // null, missing and no launcher: the row as before, with no piece and no cost on a covered row
+  assert.equal(draw([entry("r-1", "s1", 600, { ...covered, next_keep_alive_at: null })]).tail, null);
+  assert.equal(draw([entry("r-1", "s1", 600, covered)]).tail, null);
+  assert.equal(draw([]).tail, "about $2.47 to re-read if cold");
+  // a covered launch the page words as ordinary (it waits on holds): the time in place of the cost
+  const holds = draw([entry("r-1", "s1", 600, { waits: { kind: "holds", count: 1 }, covered: true,
+                                                    next_keep_alive_at: iso(NOW + 2400) })]);
+  assert.deepEqual([holds.fact, holds.tail], ["warm until 19:59", "next keep-alive 19:49"]);
+  // cold by cache's clock: its own words and the cost, never a keep-alive
+  const cold = draw([entry("r-1", "s1", 4000, { ...covered, next_keep_alive_at: iso(NOW - 1500) })], "s1", 4000);
+  assert.deepEqual([cold.fact, cold.tail], ["cold since 19:02", "about $2.47 to re-read on its next turn"]);
 });
 
 test("the loud row leads the warm group; the rest keep their order", () => {
@@ -132,7 +154,6 @@ test("an opened launched row: Keep warm, If cold with its Usage link, and the ef
   // usage's cost on a session started by hand
   const byHand = open("s1", 600, others({ usage: usageOf({ "claude/s1": 412_000 }) }));
   assert.deepEqual(byHand.lines.slice(2), [ifCold]);
-  assert.deepEqual(NO_OTHERS.presses, NO_PRESSES);
 });
 
 test("a topic value of launcher's whose state is not up leaves no piece of its last good answer", async () => {
@@ -145,15 +166,15 @@ test("a topic value of launcher's whose state is not up leaves no piece of its l
   const stateRead = new OtherRead(async () => ({ status: 200, data: { state: "up", detail: null, refused: null,
     sessions: [{ session_id: "s1", request_id: "r-1", keep_warm: { on: false, holds: [], nudges: 0 } }] } }), parseKeepWarms, changed);
   await Promise.all([runningRead.refresh(), stateRead.refresh()]);
-  const facts = () => others({ desk: true, launched: runningRead.value, keepWarms: stateRead.value });
+  const facts = () => others({ launched: runningRead.value, keepWarms: stateRead.value });
   const drawn = () => rowModel(row("s1", 600), NOW, new Map(), TODAY, false, UTC, facts());
   const opened = () => openedModel(row("s1", 600), NOW, new Map(), null, { state: "read", model: SONNET }, TODAY, UTC, facts());
-  const withoutLauncher = [rowModel(row("s1", 600), NOW, new Map(), TODAY, false, UTC, others({ desk: true })),
+  const withoutLauncher = [rowModel(row("s1", 600), NOW, new Map(), TODAY, false, UTC, others({})),
                            openedModel(row("s1", 600), NOW, new Map(), null, { state: "read", model: SONNET }, TODAY, UTC,
-                                       others({ desk: true }))];
+                                       others({}))];
   const good = drawn();
-  assert.deepEqual([good.name, good.where, good.lead, good.factHeavy, good.request, good.keepWarm],
-                   ["r-1-name", "slot 4 · atlas-api", "waiting on 2 agents", true, "r-1", keepWarmTitle(3)]);
+  assert.deepEqual([good.name, good.where, good.lead, good.factHeavy, good.request],
+                   ["r-1-name", "slot 4 · atlas-api", "waiting on 2 agents", true, "r-1"]);
   assert.ok(opened().lines.some((one) => one.label === "Keep warm"));
   assert.notDeepEqual([drawn(), opened()], withoutLauncher);
 

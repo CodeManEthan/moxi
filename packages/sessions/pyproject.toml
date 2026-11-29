@@ -17,7 +17,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development",
 ]
-dependencies = ["moxi>=0.1.9,<0.2"]
+dependencies = ["moxi>=0.1.12,<0.2"]
 
 [project.optional-dependencies]
 # The browser UI shell: with it, the sessions page and its window block show there.
@@ -38,7 +38,7 @@ projects = ["moxi-projects>=0.1.4,<0.2"]
 # not yet out: the host with `Limit`, and secrets with `chat_redact` and its `between`
 # step. sessions reaches the host only through moxi.modules.load("connector",
 # interface=1).
-connector = ["moxi-connector>=0.1,<0.2", "python-stdnum>=2.2", "moxi-sessions[secrets]"]
+connector = ["moxi-connector>=0.1.1,<0.2", "python-stdnum>=2.2", "moxi-sessions[secrets]"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

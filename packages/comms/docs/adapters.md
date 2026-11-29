@@ -30,7 +30,8 @@ The Claude wrapper also runs as `moxi comms claude`.
 A kind decides two things. One is the **wire**: how the adapter talks to its CLI, and so
 how mail gets into a turn and how the adapter learns the turn ended. The other is the
 **cache clock keyed to the kind's name**: how `moxi comms send` and the daemon read the
-recipient's prompt cache, or that the kind has none, and then its mail goes live. Every
+recipient's prompt cache, or that the kind has none, and then its mail goes at once and a
+send reports it `unchecked`. Every
 kind takes held mail, `--held` included. A new kind brings its own clock, or none.
 
 The four above are comms' own. Another package adds a kind by an entry point in the
@@ -161,6 +162,23 @@ a harness.
 10. **The daemon hears about deliveries.** The adapter reports `injected`, with the
    digest's text, and `activity`, with the digest's id when a turn takes it, so
    `moxi comms explain` works for every kind.
+11. **The adapter says what its session owes.** Its claim socket answers `mail` to any
+   local caller: the replies the session owes, from its ledger (each message id, its
+   author, when it was delivered and why it owes), and the daemon's words for the last
+   refusal the adapter was given, with its time. It carries no message body and never
+   the token. `moxi comms status` shows it with the mail queued for the name: for this
+   process's own session, or with `--session ID` for the session whose claim file
+   records that launch or harness session id. A gone adapter's two lines read
+   `unknown: the adapter is gone`, and a stopped daemon's queue `unknown: the comms
+   daemon is not running`; an adapter with no `mail` method (one started by an older
+   comms) reads older than this comms, and one whose `mail` answer fails says so.
+   Either way the verb exits 0 once it has shown the session, and 3 when no adapter is
+   known for it (an empty `--session` finds none). `--json` prints `name`, `state`,
+   `kind`, `queued` (`count`, `oldest`; null while the daemon is down), `owed` (null
+   when the holder keeps no ledger or its mail is unknown), `last_refusal` (`words`,
+   `at`, or null), `mail_known` (whether `owed` and `last_refusal` came from the
+   adapter), `adapter_note` (why not, or null), `adapter_gone` and `daemon_running`.
+   Times are epoch seconds.
 
 ## The base
 
@@ -216,7 +234,7 @@ A harness is a port on the base, in a kind of its own, plus the cache clock for 
 kind's name, if it has one. Every kind's cache is checked: the daemon delivers nothing
 live to a binding whose cache reads cold, and holds that mail for its next session
 start, /clear, compaction or turn. A kind comms has no cache clock for reads
-`no-cache`, and its mail goes live. Before writing
+`no-cache`, and its mail goes at once; a send reports it `unchecked`. Before writing
 one, answer these for your CLI:
 
 1. **Does the CLI's shell inherit the environment it was launched with, and can it reach
@@ -251,8 +269,9 @@ request in its rollout, under the sessions root its wrapper reports; an OpenCode
 session's is the start of its last request in `opencode.db`, at the path the wrapper
 asks OpenCode for. Each counts the lifetime its harness, provider and model have in the
 cache module's lifetime table (comms reads both clocks through the cache module; without
-it every agent's mail goes live); a model or provider with no
-row has no clock to count by, and its mail goes live. A message to a cold one is posted
+it every agent's mail goes at once, and a send reports it `unchecked`); a model or
+provider with no row has no clock to count by, and its mail goes at once, reported
+`unchecked` too. A message to a cold one is posted
 and held, as for a cold Claude session. A Codex agent is reached while its cache counts
 warm: 30 minutes after its last request on `gpt-5.6-terra` and `gpt-5.6-luna`, and on
 the models a longer probe measured, the measured number, lowered by the daemon when it
@@ -502,7 +521,9 @@ more mail goes in.
 
 **Your configuration.** The session loads your own OpenCode setup, as it does when you
 run OpenCode yourself: your OpenCode config and sign-in, your `~/.claude/CLAUDE.md`, and
-the skills under `~/.claude/skills` and `~/.agents/skills`. With no git root above the
+the skills under `~/.claude/skills` and `~/.agents/skills`. Moxi places no skills in
+`~/.agents/skills` (Codex's go to `$CODEX_HOME/skills`, else `~/.codex/skills`), so what
+OpenCode finds there is your own. With no git root above the
 roster's `cwd`, OpenCode treats a `.opencode/` directory in a parent as project config
 and writes into it. `scripts/opencode-home-check.py` shows what a session would load
 from your HOME, without running a model.

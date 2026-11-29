@@ -223,7 +223,7 @@ def test_a_tracked_occupant_has_no_replace_to_preview(lo, tmp_path):
               f'[skill.other]\nharnesses = ["codex"]\n')
     kit.skill(lo / "skills", "more")
     kit.skill(lo / "skills", "other")
-    skill_dir = root / ".agents" / "skills" / "review"
+    skill_dir = root / ".codex" / "skills" / "review"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("theirs\n")
     git(root, "add", ".")

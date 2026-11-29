@@ -14,7 +14,12 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: Interface 3 adds `fork`, a new session from a copy of another's conversation, with the
 #: caller's own `SESSION_ENV` stamps set on it; `exit_session`, which exits a quiet
 #: launched session; and `slots_here`, whether tmux slots run on this machine.
-INTERFACES = frozenset({1, 2, 3})
+#: Interface 4 adds a launch request's `stamps`, under the same rule as a fork's;
+#: `continue_headless`, a headless resume with the stored values and stamps; `run_log`, a
+#: launch's run log; `end_headless`, which ends a headless launch's whole process tree;
+#: and two reads that start nothing, `child_env` (the environment a launch's harness would
+#: get) and `settable_rows` (every row a request may type or leave out).
+INTERFACES = frozenset({1, 2, 3, 4})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -60,6 +65,16 @@ OPTIONAL = {
               "one), each stamped where memory reads it. A recall's slot fork is left "
               "to memory to end: park, crash discovery and restore leave it out. "
               "Without it those rows aren't offered.",
+    "connector": "The work section of the connector's startup tool: a new chat in the "
+                 "Claude apps is told which agent sessions run now, in which projects, "
+                 "each line through secrets' chat redaction; it brings the secrets "
+                 "extra with it, and while secrets can't redact the section is off.",
+    "secrets": "secrets' chat redaction with its personal-data set, which the work "
+               "section of the connector's startup tool needs. Without it that section "
+               "is off.",
+    "fleet": "The fleet lead: the lead_fleet row stamps the variable that makes a launch "
+             "the fleet lead, whose start text gives its role, its task paths and the "
+             "Moxi modules installed. A fork drops it. Without it the row isn't offered.",
 }
 GATED = {}
 #: Each Moxi variable the launcher reads outside moxi.paths and moxi.config, and why: the
@@ -94,7 +109,8 @@ SEGMENT = None
 #: Only that server and loopback's export import it.
 PAGE = "moxi_launcher.page:PAGE"
 #: What the launcher offers the browser UI shell: its panel, the piece for Home's main spot
-#: that starts a session, Home's Sessions row with the launches running now, a block for
+#: that starts a session, Home's Sessions row with the launches running now, Home's
+#: Launches row, last of Home's rows, with the launch log, a block for
 #: the modules view with each launched session's state, one session's state that any host
 #: may place, and its facts for the Projects page.
 #: Each script is a file the page's web build writes beside the page's assets.
@@ -110,6 +126,12 @@ COMPONENTS = {
                 "doc": "The sessions running now: how many, and opened, the first four",
                 "attributes": {"open": {"type": "bool",
                                         "doc": "set by Home while the row is shown opened"}}},
+    "launches": {"script": "launches.js", "title": "Launches", "contract": 1,
+                 "place": "block", "home": True, "home_as": "row", "order": 999,
+                 "doc": "The launch log: each launch's state, why one failed, its folder "
+                        "and its live state, newest first, older pages in place",
+                 "attributes": {"open": {"type": "bool",
+                                         "doc": "set by Home while the row is shown opened"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
@@ -127,8 +149,14 @@ COMPONENTS = {
                                               "doc": "the key of the opened project"}}},
 }
 
-# The announcement's version, and the optional names it declares.
-ANNOUNCES = 1
+# The announcement's version, and the optional names it declares. Schema 3 brings a
+# timer's `stop`.
+ANNOUNCES = 3
+#: The run queue's tick, every minute behind its switch. What a tick starts (a run's
+#: waiter and the harness under it) outlives the tick: `stop = "process"`.
+TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
+                    "switch": "queue.enabled", "stop": "process",
+                    "doc": "run the next queued jobs that have room"}}
 #: The launch log, the per-launch run files (prompt files and headless logs) and the
 #: handoff folder used when notes is absent. Each is made at its first write. The run
 #: files' age is the shipped default of the `runs.keep_days` setting; the sweep that

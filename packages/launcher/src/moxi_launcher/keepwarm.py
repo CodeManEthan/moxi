@@ -198,6 +198,9 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
     row = target.resolve(conn, session_id, turns=turns)
     if row is None:
         return Verdict(None, "not-launched", f"no launch holds session {session_id}")
+    if catalog.plain(row.harness):
+        plain = catalog.PlainHarness(row.harness, "keep warm")
+        return Verdict(None, plain.code, plain.problem)
     if not on(conn, row, session_id):
         return Verdict(None, "off", f"launch {row.request_id} does not keep warm")
     api = slots.api() if slots_api is LOOK else slots_api

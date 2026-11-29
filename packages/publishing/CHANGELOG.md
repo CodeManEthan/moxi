@@ -121,3 +121,30 @@ The first version.
   approval on, whatever the answer or the `project_add.*` preset, and says so with the
   command that turns each on by hand. `moxi publishing list` shows the mark (`left_out` in
   `--json`) and `moxi doctor publishing` gives it an `ok` row.
+- A full scan when the private names change. The push piece reads only what a push makes
+  public for the first time, so a name added to secrets' list later would stay unseen in a
+  file already public. Now, once a push passes its other checks, the piece compares
+  secrets' `names_fingerprint()` with each pushed branch's record in the repo's git
+  config (`moxi-publishing.<branch>.names-scanned`), the fingerprint that branch's last
+  passing whole-tree scan used. For each branch the push creates or moves whose record
+  differs, or which has none, it scans the whole tree at the new tip, as `moxi
+  publishing scan` does; the record is per branch, since a push scans only the branches
+  it carries. A hit refuses the push, naming each
+  hit and the ways on (take the text out in a new commit, or allow it), and records
+  nothing, so the next push scans again; when every tree passes, the fingerprint is
+  recorded for each branch scanned. A push that only deletes, or only pushes tags, scans
+  no whole tree, and a branch it deletes has its record dropped. The
+  record holds no name. `moxi publishing list` (`full_scan_owed` in `--json`) and `moxi
+  doctor publishing` (an `ok` row, `repo <root> full scan`) show a public repo whose next
+  push owes the full scan, reading only the records of branches the repo still has, as
+  its own or as a remote's, so the old record of a branch deleted outside a push no
+  longer keeps the scan owed once the branch is gone from both. publishing needs
+  moxi-secrets 0.1.1, the first with `names_fingerprint()`.
+- The site check `moxi publishing ci siblings` runs declares its names variable,
+  `MOXI_PUBLISHING_SITE_CHECK_NAMES`, in `RUN_INPUT_ENV`, so a test kit that clears an
+  agent session's variables when a run starts keeps it and the check reads the wheel's
+  names.
+- A merge can leave a CHANGELOG heading twice. `moxi publishing bump` refuses, changing
+  nothing, a CHANGELOG with more than one `## Unreleased` heading, naming their lines,
+  and the tag gate's check 2 refuses one with a second heading for the release's
+  version, since the notes would carry only the first.

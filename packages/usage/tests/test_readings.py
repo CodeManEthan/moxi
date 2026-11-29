@@ -206,6 +206,27 @@ def test_a_claude_result_is_stored_with_its_receive_time_and_session():
     assert json.loads(spend.extra) == {"usedDollars": 4.5, "limitDollars": 50}
 
 
+def test_a_repeated_claude_result_moves_the_last_report_time_forward():
+    assert readings.add_claude(CLAUDE_RESULT, observed_at=NOW - 30, session_id="s1",
+                               now=NOW) == 4
+    assert readings.add_claude(CLAUDE_RESULT, observed_at=NOW - 20, session_id="s1",
+                               now=NOW) == 0
+    newest = [reading for reading in as_readings() if reading.session_id == "s1"]
+    assert len(newest) == 4
+    assert all(reading.observed_at == NOW - 30 and reading.seen_at == NOW - 20
+               for reading in newest)
+    # an earlier repeat does not move the time back
+    assert readings.add_claude(CLAUDE_RESULT, observed_at=NOW - 25, session_id="s1",
+                               now=NOW) == 0
+    held = [reading for reading in as_readings() if reading.session_id == "s1"]
+    assert all(reading.seen_at == NOW - 20 for reading in held)
+    assert readings.add_claude(CLAUDE_RESULT, observed_at=NOW - 5, session_id="s1",
+                               now=NOW) == 0
+    later = [reading for reading in as_readings() if reading.session_id == "s1"]
+    assert all(reading.observed_at == NOW - 30 and reading.seen_at == NOW - 5
+               for reading in later)
+
+
 def test_a_claude_result_identical_to_the_sessions_previous_one_is_not_stored():
     assert readings.add_claude(CLAUDE_RESULT, observed_at=NOW - 30, session_id="s1",
                                now=NOW) == 4

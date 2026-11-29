@@ -21,6 +21,9 @@ of the stale set, so a doubt keeps Claude Code's status: a transcript that is mi
 cannot be read, a record whose shape the reader does not know, and an entry the judgment
 had no time for. Teammates and forks of the main loop are never judged.
 
+With no record to judge by, a list that holds a `waiting` subagent comes back with
+`judged` False, so a reader can tell "not stale" from "not judged".
+
 Where the files are: under the session's record (Claude Code's own `transcript_path`)
 without its `.jsonl`, in `subagents/`: `agent-<id>.jsonl`, or, for an agent a workflow
 started, `workflows/<run>/agent-<id>.jsonl`. The meta file's `finished` flag is never
@@ -100,12 +103,15 @@ def judge(listed: Agents, record_path: str | None, *, now: float | None = None,
     """`listed` with each stale `waiting` subagent read `idle`, and `last_write_at` set on
     each `waiting` subagent judged. `now` is the wall-clock time the ages are read
     against (Unix seconds); `clock` the monotonic clock the deadline runs on. With no
-    record path, nothing is judged."""
+    record path nothing is judged, and a list that holds a `waiting` subagent comes back
+    marked so (`judged` False)."""
     entries = list(listed.entries)
     waiting = [i for i, e in enumerate(entries)
                if e.kind == "subagent" and e.state == "waiting" and not e.is_fork]
-    if record_path is None or not waiting:
+    if not waiting:
         return listed
+    if record_path is None:
+        return replace(listed, judged=False)
     now = time.time() if now is None else now
     deadline = clock() + JUDGE_BUDGET_S
     sub_dir = subagents_dir(record_path)

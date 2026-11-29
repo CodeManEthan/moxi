@@ -3,13 +3,13 @@
 It holds the record (rooms, messages), the delivery books (queue, digests, cursors,
 dropped), the binding history (bindings), the directory (identities, operators), the
 send-only names (reserved: the names modules reserve and the names programs register),
-the hashes of comms' per-session tool tokens (mcp_tokens), and
-`meta`. `schema.py` has the tables.
+the hashes of comms' per-session tool tokens (mcp_tokens), the session ids each binding
+served (spans), and `meta`. `schema.py` has the tables.
 
 Who writes what:
 
   * the daemon is the only message writer: `messages`, `queue`, `digests`, `cursors`,
-    `bindings`, `dropped`, `mcp_tokens` and `meta.next_id`;
+    `bindings`, `dropped`, `mcp_tokens`, `spans` and `meta.next_id`;
   * provisioning writes `identities`, `operators` and `rooms`;
   * the reserved-names listener and the `send-only` verbs write `reserved`, with the
     `bindings` row of kind `reserved` that goes with each send-only name;

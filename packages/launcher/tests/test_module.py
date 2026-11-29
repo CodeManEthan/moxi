@@ -24,12 +24,13 @@ def test_the_launcher_loads_present(found):
     assert found.state == modules.PRESENT, found.reason
     assert found.cli == "moxi_launcher.cli:main"
     assert found.settings == "settings.toml"
-    assert found.announces == 1
+    assert found.announces == 3
 
 
 def test_it_declares_its_optional_links_as_extras(found):
     assert set(found.optional) == {"turns", "comms", "slots", "projects", "ui", "notes",
-                                   "cache", "usage", "sessions", "memory"}
+                                   "cache", "usage", "sessions", "memory", "connector",
+                                   "secrets", "fleet"}
     extras = set(metadata.distribution("moxi-launcher").metadata.get_all("Provides-Extra"))
     assert set(found.optional) == extras
 
@@ -49,7 +50,8 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
     monkeypatch.setattr(joiner, "cache_api", lambda: None)
     rows = list(doctor.rows(read=lambda argv: None))
     assert [(row.name, row.state) for row in rows] == [("catalog.claude", "off"),
-                                                       ("catalog.codex", "off")]
+                                                       ("catalog.codex", "off"),
+                                                       ("catalog.grok", "off")]
 
 
 def test_session_env_names_the_exact_stamps_not_the_prefix(found):

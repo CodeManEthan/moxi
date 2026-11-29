@@ -192,8 +192,8 @@ def test_the_page_declares_its_reads_and_acts():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
     assert list(routes) == ["/api/roster", "/api/mail", "/api/events", "/api/messages",
-                           "/api/mail-state", "/api/queue", "/api/thread", "/api/check",
-                           "/api/send", "/api/take-back"]
+                           "/api/mail-state", "/api/queue", "/api/thread", "/api/name-of",
+                           "/api/senders", "/api/check", "/api/send", "/api/take-back"]
     acts = {path for path, r in routes.items() if r["kind"] == "act"}
     assert acts == {"/api/check", "/api/send", "/api/take-back"}
     assert all(r["kind"] == "read" for path, r in routes.items() if path not in acts)
@@ -201,7 +201,7 @@ def test_the_page_declares_its_reads_and_acts():
     assert not routes["/api/mail"]["query"] and not routes["/api/mail"]["stream"]
     assert routes["/api/events"]["stream"] and list(routes["/api/events"]["topics"]) == ["roster"]
     assert exported["assets"] == ["build-stamp.txt", "mail.js", "page.js", "project-facts.js",
-                                  "roster.js"]
+                                  "roster.js", "send.js"]
     assert exported["budget"] == {"rss": "120M", "fds": 64}
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
 
@@ -826,7 +826,7 @@ def test_the_announcement_names_the_page_and_its_components():
     assert module.PAGE == "moxi_comms.page:PAGE"
     assert module.OPTIONAL["ui"] == ("The comms panel, its roster of agents and its row "
                                      "on Home, in the browser UI shell.")
-    assert set(module.COMPONENTS) == {"page", "roster", "mail", "project-facts"}
+    assert set(module.COMPONENTS) == {"page", "roster", "mail", "project-facts", "send"}
     assert module.COMPONENTS["roster"] == {
         "script": "roster.js", "title": "Agents", "contract": 1, "place": "block",
         "home": True, "doc": "Names held by live sessions, and standing names"}
@@ -834,10 +834,23 @@ def test_the_announcement_names_the_page_and_its_components():
     modules.reset()
     found = modules.load("comms", interface=2)
     assert found.ok and found.page == module.PAGE
-    assert set(found.components) == {"page", "roster", "mail", "project-facts"}
+    assert set(found.components) == {"page", "roster", "mail", "project-facts", "send"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["place"] == "inline" and set(facts["attributes"]) == {"projects", "open"}
     assert all(spec["type"] == "string" for spec in facts["attributes"].values())
+
+
+def test_the_send_box_is_a_block_any_page_places_with_its_address():
+    from moxi_comms import module
+
+    send = module.COMPONENTS["send"]
+    assert (send["script"], send["place"], send["contract"]) == ("send.js", "block", 1)
+    assert "home" not in send
+    assert set(send["attributes"]) == {"to", "session"}
+    assert send["attributes"]["to"]["required"] is True
+    assert not send["attributes"]["session"].get("required", False)
+    built = ROOT / "src" / "moxi_comms" / "web" / "send.js"
+    assert '"moxi-comms-send"' in built.read_text()
 
 
 def test_the_mail_row_is_a_link_row_on_home_at_order_200():

@@ -2,10 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  answered, caseOf, expired, factOf, KEEP_WARM, KEEP_WARM_HOLDS_TAIL, KEEP_WARM_OFF_TAIL, KEEP_WARM_PATH, keepWarmLine,
-  keepWarmOf, keepWarmStateOf, keepWarmTitle, launchOf, leadOf, NO_PRESSES, NOT_KEPT, OtherRead, parseKeepWarms,
-  parseLaunched, PRESS_WAIT_MS, pressBody, pressed, pressNote, RUNNING_PATH, RUNNING_TOPIC, STATE_PATH, STATE_TOPIC,
-  valueCame, whereText,
+  caseOf, factOf, KEEP_ALIVE_DUE, keepAliveOf, KEEP_WARM_HOLDS_TAIL, KEEP_WARM_OFF_TAIL, keepWarmLine, keepWarmStateOf,
+  launchOf, leadOf, NEXT_KEEP_ALIVE, OtherRead, parseKeepWarms, parseLaunched, RUNNING_PATH, RUNNING_TOPIC, STATE_PATH,
+  STATE_TOPIC, whereText,
 } from "../src/launched.ts";
 import * as sessions from "../../../sessions/web/src/running.ts";
 
@@ -29,10 +28,6 @@ const one = (extra = {}) => parseLaunched(running([entry("r-1", "s-1", extra)]))
 test("the routes and topics are launcher's own, as the Sessions page reads them", () => {
   assert.equal(RUNNING_PATH, sessions.RUNNING_PATH);
   assert.equal(RUNNING_TOPIC, sessions.RUNNING_TOPIC);
-  assert.equal(KEEP_WARM_PATH, sessions.KEEP_WARM_PATH);
-  assert.equal(KEEP_WARM, sessions.KEEP_WARM);
-  assert.equal(PRESS_WAIT_MS, sessions.PRESS_WAIT_MS);
-  assert.equal(NOT_KEPT, sessions.NOT_KEPT);
   assert.equal(STATE_PATH, "api/state");
   assert.equal(STATE_TOPIC, "sessions");
 });
@@ -114,14 +109,30 @@ test("the three cases, their facts and the heavy lead are the Sessions page's wo
   ]);
 });
 
-test("Keep warm is offered at the desk on an uncovered session a press would cover", () => {
+test("the next keep-alive: its time, due once the time has come, and nothing where launcher gives none", () => {
+  const due = iso(NOW - 120);
+  const later = iso(NOW + 2400);
+  const covered = { waits: { kind: "agents", count: 1 }, covered: true };
+  assert.equal(one({ ...covered, next_keep_alive_at: later }).next_keep_alive_at, later);
+  assert.equal(keepAliveOf(one({ ...covered, next_keep_alive_at: later }), NOW, hhmm), "next keep-alive 19:49");
+  assert.equal(keepAliveOf(one({ ...covered, next_keep_alive_at: due }), NOW, hhmm), "next keep-alive due");
+  // the moment itself is due: the next ask nudges
+  assert.equal(keepAliveOf(one({ ...covered, next_keep_alive_at: iso(NOW) }), NOW, hhmm), "next keep-alive due");
+  assert.equal(keepAliveOf(one({ ...covered, next_keep_alive_at: later }), NOW + 2399, hhmm), "next keep-alive 19:49");
+  // null, missing (an older launcher), and a value that is no time draw nothing
+  assert.equal(keepAliveOf(one({ ...covered, next_keep_alive_at: null }), NOW, hhmm), null);
+  assert.equal(keepAliveOf(one(covered), NOW, hhmm), null);
+  assert.equal(one(covered).next_keep_alive_at, null);
+  assert.equal(keepAliveOf(one({ ...covered, next_keep_alive_at: "soon" }), NOW, hhmm), null);
+  assert.equal(keepAliveOf(one({ ...covered, next_keep_alive_at: 1_790_000_000 }), NOW, hhmm), null);
+  assert.deepEqual([NEXT_KEEP_ALIVE, KEEP_ALIVE_DUE], ["next keep-alive", "due"]);
+});
+
+test("what launcher says a press would do is not read: the loud launch is the same without it", () => {
   const loud = one({ waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } });
-  assert.equal(keepWarmOf(loud, true), keepWarmTitle(3));
-  assert.equal(keepWarmTitle(3), sessions.keepWarmTitle(3));
-  assert.equal(keepWarmOf(loud, false), null);
-  assert.equal(keepWarmOf(one({ waits: { kind: "agents", count: 2 } }), true), null);
-  assert.equal(keepWarmOf(one({ waits: { kind: "agents", count: 2 }, covered: true, coverable: { cap: 3 } }), true), null);
-  assert.equal(keepWarmOf(one({ coverable: { cap: 3 } }), true), null);
+  assert.equal("coverable" in loud, false);
+  assert.deepEqual(loud, one({ waits: { kind: "agents", count: 2 } }));
+  assert.equal(caseOf(loud), "uncovered");
 });
 
 test("launcher's state of each launch: its keep-warm by request and session", () => {
@@ -157,33 +168,6 @@ test("the opened Keep warm line: on with its holds, off while waiting uncovered,
                    { value: "off, and it waits on 2 agents", tails: [KEEP_WARM_HOLDS_TAIL] });
   assert.deepEqual(keepWarmLine(plain, { on: false, holds: [], window: null }), { value: "off", tails: [KEEP_WARM_OFF_TAIL] });
   assert.equal(keepWarmLine(plain, null), null);
-});
-
-test("a press: its body, its notes, and when it stops waiting, as the Sessions page has them", () => {
-  assert.deepEqual(pressBody("r-1"), sessions.pressBody("r-1"));
-  const answers = [
-    { status: 200, data: { refused: null } },
-    { status: 200, data: { refused: { code: "covered", problem: "it is already covered" } } },
-    { status: 200, data: { refused: {} } },
-    { status: 0, data: null },
-    { status: 502, data: null },
-    { status: 200, data: "nonsense" },
-  ];
-  for (const answer of answers) assert.equal(pressNote(answer), sessions.pressNote(answer));
-  assert.equal(pressNote(answers[1]), "Not kept warm: it is already covered");
-
-  let presses = pressed(NO_PRESSES, "r-1");
-  assert.deepEqual(presses, { waiting: { "r-1": false }, notes: {} });
-  presses = answered(presses, "r-1", "Not kept warm: no");
-  assert.deepEqual(presses, { waiting: { "r-1": true }, notes: { "r-1": "Not kept warm: no" } });
-  const loud = parseLaunched(running([entry("r-1", "s-1", { waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } }),
-                                      entry("r-2", "s-2", { waits: { kind: "agents", count: 2 }, coverable: { cap: 3 } })]));
-  assert.deepEqual(valueCame(presses, loud), { waiting: {}, notes: {} });
-  const out = pressed(pressed(NO_PRESSES, "r-1"), "r-2");
-  assert.deepEqual(valueCame(out, loud).waiting, { "r-1": false, "r-2": false });
-  const covered = parseLaunched(running([entry("r-1", "s-1", { waits: { kind: "agents", count: 2 }, covered: true })]));
-  assert.deepEqual(valueCame(out, covered).waiting, {});
-  assert.deepEqual(expired(answered(out, "r-1", "x"), "r-1"), { waiting: { "r-2": false }, notes: { "r-1": "x" } });
 });
 
 test("another module's read: one at a time, and a failed read leaves nothing of the last answer", async () => {

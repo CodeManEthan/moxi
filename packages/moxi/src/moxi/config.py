@@ -117,7 +117,9 @@ the value is coerced to the key's type, and the file is edited through
 `moxi.files.edit_toml` under its lock, keeping comments and order. Before anything is
 written, the whole new text is checked twice, each check given the text alone: first by
 `check_text`, then by the module's own loader when its announcement names a
-`CONFIG_CHECK` (`fn(text: str) -> None`). A refusal from either leaves the file as it was,
+`CONFIG_CHECK` (`fn(text: str) -> None`); the core's own is `moxi.times.check_config`, and
+`_check_target` names the one check both a change and `moxi config <module> check` run.
+A refusal from either leaves the file as it was,
 so the file never turns invalid and never holds what the module would refuse. A
 `ConfigError` the module's check raises keeps its key and reason; any other exception
 becomes one whose reason is `<module> refuses the file: <its first line>`. Either way the
@@ -1169,14 +1171,26 @@ def _history_file():
     return core().state_dir() / HISTORY
 
 
+#: The core's own `CONFIG_CHECK` target.
+CORE_CHECK = "moxi.times:check_config"
+
+
+def _check_target(module: str, found) -> str | None:
+    """The `CONFIG_CHECK` target a change and a check of module `module`'s file both run:
+    the core's own for `moxi`, else the one `found`'s announcement names, or None."""
+    from . import names
+
+    return CORE_CHECK if module == names.HARNESS else found.config_check
+
+
 def _schema_of(module: str) -> tuple:
-    """The schema a change of module `module` is checked against, with the module's
-    `CONFIG_CHECK` target or None: the core's schema for `moxi`, else the module's own,
-    read through `moxi.modules.load`."""
+    """The schema a change of module `module` is checked against, with its `CONFIG_CHECK`
+    target (`_check_target`) or None: the core's schema for `moxi`, else the module's
+    own, read through `moxi.modules.load`."""
     from . import modules, names
 
     if module == names.HARNESS:
-        return _core_schema(), None
+        return _core_schema(), _check_target(module, None)
     if not names.is_module_name(module):
         raise _refused(module, f"{module!r} is not a module name",
                        "name a module that `moxi modules` lists", 2)
@@ -1192,7 +1206,7 @@ def _schema_of(module: str) -> tuple:
         raise
     if schema is None:
         raise _refused(module, "declares no settings", "nothing to set", 3)
-    return schema, found.config_check
+    return schema, _check_target(module, found)
 
 
 def _refused(where, problem, fix, code, key=None) -> ConfigError:
@@ -1575,21 +1589,9 @@ def _edit_list(doc, parts, target, op, item, path, module, key) -> None:
 
 def _item(value, *, inline=False):
     """A tomlkit item for `value`: a table inside a list is written inline."""
-    from ._vendor import tomlkit
+    from .files import toml_item
 
-    if isinstance(value, list):
-        array = tomlkit.array()
-        for v in value:
-            array.append(_item(v, inline=True))
-        if any(isinstance(v, dict) for v in value):
-            array.multiline(multiline=True)
-        return array
-    if isinstance(value, dict) and inline:
-        table = tomlkit.inline_table()
-        for k, v in value.items():
-            table[k] = _item(v, inline=True)
-        return table
-    return tomlkit.item(value)
+    return toml_item(value, inline=inline)
 
 
 def _check_file(module, schema, check, text, path, key) -> Settings:
