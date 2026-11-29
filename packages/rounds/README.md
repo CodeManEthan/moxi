@@ -2285,7 +2285,7 @@ its command prints with `--json`:
 | `waiting()` | what waits on the operator: `moxi rounds list --waiting --json` |
 | `questions(name, view=None)` | the questions of a round or a project: `moxi rounds list NAME --questions --json` |
 | `builds(repo=None)` | the open builds of every project or of one repo, each with its state read from git now, whether it is idle, and the builds it shares commits with; no command prints it |
-| `operator_items()` | what waits on the operator's answer, read with no git: the open questions and the unruled major decisions as items, each with its project, round, id, text and time, and the open waiting items, rulings not yet shown and logs that can't be read as counts; no command prints it |
+| `operator_items()` | what waits on the operator's answer, read with no git: open questions (with rulings made since and any unpaired reply), unruled major decisions, jobs and answered questions as items; open waits, agents' owed work, rulings not yet shown and unreadable logs as counts; no command prints it |
 
 A call never writes, the index included. A round whose log can't be read is returned as
 unreadable, with the file and the line, and is never left out. What a command refuses,
@@ -2296,13 +2296,13 @@ its call raises as a `moxi_rounds.errors.RoundsError`, with `reason`, `fix` and
 
 With the `connector` extra, which brings rounds' `secrets` and `sessions` extras with it,
 rounds gives the connector's `startup` tool its `questions` section: what waits on your answer, for a new chat in the Claude apps to
-read first. rounds serves no tool of its own there. The section is titled `Questions and
-decisions for you` and holds at most six lines:
+read first. It also serves the read-only `open_questions` tool. The section is titled
+`Questions and decisions for you` and holds at most six lines:
 
 ```text
 Questions and decisions for you
 5 questions and 2 decisions wait on you.
-Also 4 waits, which may include agents' own work, and 1 ruling not yet shown to you.
+Also 4 waits, which may include agents' own work (2 marked as such), and 1 ruling not yet shown to you.
 Questions: search 3, page-filters 2.
 Decisions: search 2.
 search B1.M2, 2 hours ago: Keep the old flag for one release?
@@ -2310,8 +2310,9 @@ page-filters Q2, 1 day ago: Should the page keep its filter after a reload?
 ```
 
 It counts the open questions and the major decisions not yet ruled; in one more line,
-the open waiting items and the rulings not yet shown to you, saying the waits may be
-agents' own work filed as yours (the line is left out when there are neither). Then it
+the open waiting items and the rulings not yet shown to you. The wait part says how many
+are marked as agents' own work; when all are marked, it says that instead of saying they
+may include agents' work. The line is left out when there are neither. Then it
 names the rounds the questions and decisions are in, most first, says when a round log
 couldn't be read, and fills the rest with the newest items. A round is named by its
 slug, with its project when more than one project has items. It reads
@@ -2319,9 +2320,19 @@ slug, with its project when more than one project has items. It reads
 seconds. Parked questions and builds are not in it, and the waits and rulings are only
 counted.
 
+`open_questions` lists questions, decisions and jobs from the same read, with their ids.
+Questions that hold stages come first, most stages first, then the other questions,
+decisions and jobs; each group is oldest first. A question carries its choices, current
+prepared lean, any unpaired reply, and the ids of rulings made since it was asked. The
+optional `project`, `round` and `message` inputs narrow the list; `limit` returns 8 items
+by default and at most 30, and the answer counts the rest. It never lists a ruling as an
+item. Its source line says the question text was written by agents, and the answer is at
+most 6,000 characters.
+
 Every line passes secrets' chat redaction, and each local path in a question is cut to
-its last segment by sessions. While either can't run the section is off, and
-`moxi connector status` has a `rounds questions` row saying why.
+its last segment by sessions. While either can't run the section is off and the tool
+refuses `redaction-off`; `moxi connector status` has a `rounds questions` row saying
+why.
 
 ## Doctor
 
