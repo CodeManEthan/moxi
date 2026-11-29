@@ -170,7 +170,100 @@ def command_line(argv: list[str], shell: HookShell | str) -> str:
     return _form(argv, kind)
 
 
+def _split_powershell(command: str) -> list[str]:
+    if not command.startswith("& "):
+        return []
+    words = []
+    position = 2
+    while position < len(command):
+        if command[position] != "'":
+            return []
+        position += 1
+        word = []
+        while position < len(command):
+            char = command[position]
+            if char in PS_QUOTES:
+                if position + 1 < len(command) and command[position + 1] == char:
+                    word.append(char)
+                    position += 2
+                    continue
+                if char != "'":
+                    return []
+                position += 1
+                break
+            word.append(char)
+            position += 1
+        else:
+            return []
+        words.append("".join(word))
+        if position == len(command):
+            return words
+        if command[position] != " " or position + 1 == len(command) \
+                or command[position + 1] == " ":
+            return []
+        position += 1
+    return []
+
+
+def _split_cmd(command: str) -> list[str]:
+    words = []
+    position = 0
+    while position < len(command):
+        while position < len(command) and command[position].isspace():
+            position += 1
+        if position == len(command):
+            break
+        word = []
+        quoted = False
+        while position < len(command):
+            if command[position].isspace() and not quoted:
+                break
+            slashes = 0
+            while position < len(command) and command[position] == "\\":
+                slashes += 1
+                position += 1
+            if position < len(command) and command[position] == '"':
+                word.extend("\\" * (slashes // 2))
+                if slashes % 2:
+                    word.append('"')
+                else:
+                    quoted = not quoted
+                position += 1
+            else:
+                word.extend("\\" * slashes)
+                if position < len(command) and not (
+                    command[position].isspace() and not quoted
+                ):
+                    word.append(command[position])
+                    position += 1
+        if quoted:
+            return []
+        words.append("".join(word))
+    return words
+
+
+def split_command(command: str, *, windows: bool | None = None) -> list[str]:
+    """Read exactly one command form turns writes, or return no words."""
+    windows = os.name == "nt" if windows is None else windows
+    if command.startswith("& "):
+        kind = POWERSHELL
+        words = _split_powershell(command)
+    elif windows:
+        kind = CMD
+        words = _split_cmd(command)
+    else:
+        kind = POSIX
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            return []
+    if not words or _form(words, kind) != command:
+        return []
+    return words
+
+
 __all__ = [
     "ARGS", "CMD", "POSIX", "POSIX_FALLBACKS", "POWERSHELL", "PS_QUOTES",
     "WINDOWS_FALLBACKS", "CommandFormError", "HookShell", "command_line", "hook_shell",
+    "split_command",
 ]

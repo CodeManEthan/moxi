@@ -21,7 +21,7 @@ import pytest
 
 import fake_codex
 from conftest import write_config
-from moxi_turns import codex_hooks, codex_user, guards_ping, harness_setup
+from moxi_turns import codex_hooks, codex_shell, codex_user, guards_ping, harness_setup
 from moxi_turns.codex_user import CONFIG_FILE, HOOKS_FILE
 
 PING = ["/opt/moxi/bin/moxi-turns-ping", "--guards-only", "--harness", "codex"]
@@ -144,6 +144,38 @@ def test_the_matcher_names_every_available_guards_codex_patterns_and_the_stand_i
     # Codex's timeout is above the ping's own wall, so the ping answers first.
     assert one["timeout"] > guards_ping.WAIT_S
     assert codex_user.is_ours(group)
+
+
+@pytest.mark.parametrize("kind", [
+    codex_shell.POWERSHELL,
+    codex_shell.CMD if os.name == "nt" else codex_shell.POSIX,
+])
+def test_turns_group_is_found_in_each_form_it_writes(kind, tmp_path):
+    suffix = ".exe" if os.name == "nt" else ""
+    path = tmp_path / "it's dir ü" / f"moxi-turns-ping{suffix}"
+    argv = [str(path), "--guards-only", "--harness", "codex"]
+    group = {"matcher": "Bash", "hooks": [
+        codex_hooks.handler(codex_shell.command_line(argv, kind), 30)
+    ]}
+    assert codex_user.is_ours(group)
+    assert not codex_user.ping_present(group)
+    path.parent.mkdir(parents=True)
+    path.touch()
+    assert codex_user.ping_present(group)
+
+
+@pytest.mark.parametrize("kind", [
+    codex_shell.POWERSHELL,
+    codex_shell.CMD if os.name == "nt" else codex_shell.POSIX,
+])
+def test_a_users_group_that_names_the_ping_as_an_argument_is_not_turns(kind, tmp_path):
+    suffix = ".exe" if os.name == "nt" else ""
+    path = tmp_path / "it's dir ü" / f"moxi-turns-ping{suffix}"
+    argv = ["/usr/bin/env", str(path), "--guards-only", "--harness", "codex"]
+    group = {"matcher": "Bash", "hooks": [
+        codex_hooks.handler(codex_shell.command_line(argv, kind), 30)
+    ]}
+    assert not codex_user.is_ours(group)
 
 
 def test_a_guard_file_on_the_list_adds_its_codex_patterns(turns_env, tmp_path):

@@ -33,6 +33,42 @@ def test_the_cmd_form_is_list2cmdline():
     assert codex_shell.command_line(argv, codex_shell.CMD) == subprocess.list2cmdline(argv)
 
 
+def test_split_command_reads_each_form_back():
+    posix = ["/p/a b/ping", "it's", 'say "hi"', "$HOME", "`x`", "a;b", "a&b",
+             "50%", "[1]", "(c)", "Zoë ünï 名前"]
+    assert codex_shell.split_command(
+        codex_shell.command_line(posix, codex_shell.POSIX), windows=False
+    ) == posix
+    powershell = ["/p/it's ‘a’ ‚b‛ $x `t/moxi-turns-ping", "--guards-only"]
+    command = codex_shell.command_line(powershell, codex_shell.POWERSHELL)
+    assert codex_shell.split_command(command, windows=False) == powershell
+    assert codex_shell.split_command(command, windows=True) == powershell
+    cmd = ["C:\\a b\\ping.exe", "it's", "Zoë", "a&b", "back\\\\slash"]
+    assert codex_shell.split_command(
+        codex_shell.command_line(cmd, codex_shell.CMD), windows=True
+    ) == cmd
+
+
+def test_split_command_reads_the_list2cmdline_form_already_on_machines():
+    argv = ["C:\\Program Files\\moxi\\moxi-turns-ping.exe", "--guards-only",
+            "--harness", "codex"]
+    assert codex_shell.split_command(subprocess.list2cmdline(argv), windows=True) == argv
+
+
+@pytest.mark.parametrize(("command", "windows"), [
+    ("& 'a' b", False),
+    ("& 'a'  'b'", False),
+    ("& 'a’b'", False),
+    ("& 'a", False),
+    ("'a", False),
+    ('"a', True),
+    ("a  b", False),
+    ('"a" b', False),
+])
+def test_split_command_gives_nothing_for_a_command_turns_didnt_write(command, windows):
+    assert codex_shell.split_command(command, windows=windows) == []
+
+
 @pytest.mark.parametrize(("kind", "word"), [
     (codex_shell.POWERSHELL, 'a"b'),
     (codex_shell.CMD, "50%"),

@@ -55,7 +55,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import codex_hooks
+from . import codex_hooks, codex_shell
 
 #: Codex's own variable naming its config folder.
 CODEX_HOME_ENV = "CODEX_HOME"
@@ -135,8 +135,9 @@ def command_line(argv: list[str]) -> str:
 
 
 def command_words(group) -> list[str]:
-    """The words of a one-handler group's command, split as `command_line` joins them, the
-    first unquoted; [] when the group isn't one handler with a command that splits."""
+    """The words of a one-handler group's command, read by
+    `codex_shell.split_command` in any form turns writes; [] when the group isn't one
+    handler with such a command."""
     if not isinstance(group, Mapping):
         return []
     hooks = group.get("hooks")
@@ -145,13 +146,7 @@ def command_words(group) -> list[str]:
     command = hooks[0].get("command")
     if not isinstance(command, str):
         return []
-    try:
-        words = shlex.split(command, posix=os.name != "nt")
-    except ValueError:
-        return []
-    if words:
-        words[0] = words[0].strip('"')
-    return words
+    return codex_shell.split_command(command)
 
 
 def is_ours(group) -> bool:
