@@ -44,6 +44,7 @@ launched.
                       [--wall-clock-s N] [--again JOB] [--declaration ID] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
+    moxi launcher queue first JOB [JOB...] [--clear] [--json]
     moxi launcher queue show JOB [--json]
     moxi launcher queue hold JOB [--reason TEXT] [--json]
     moxi launcher queue release JOB [--json]
@@ -90,8 +91,10 @@ and list this session's named holds. `show` shows a launched session's relaunch,
 and keep-warm state, and whether it needs a look.
 
 `queue add` queues a launch to wait its turn: a brief, copied in, and the launch's settings
-beside it. `queue show` shows one job, `queue hold` and `release` hold a waiting job by hand
-and let it go, and `queue remove` takes a job out (`--end` ends a running job's run first).
+beside it. `queue first` puts the jobs named ahead of the others that wait, in that order,
+and `--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
+`release` hold a waiting job by hand and let it go, and `queue remove` takes a job out
+(`--end` ends a running job's run first).
 
 `run` and `preview` keep what this parser does not know as `rest`, and read it again
 against the catalog of the harness the launch starts: the one `--harness` names, else the
@@ -990,6 +993,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
         from . import tick
 
         return _said(tick.listing(), args, shown=True)
+    if args.action == "first":
+        return _said(queue.move_first(args.jobs, clear=args.clear), args)
     if args.action == "show":
         return _said(queue.show(args.job), args, shown=True)
     if args.action == "hold":
@@ -1380,7 +1385,7 @@ def _queue_parsers(verbs) -> None:
     from . import rotation
 
     queue = verbs.add_parser(
-        "queue", help="queue a launch, or show, hold, release or remove a queued job",
+        "queue", help="queue a launch, or show, order, hold, release or remove a queued job",
         allow_abbrev=False,
         description="The run queue: launches waiting their turn, started by the queue's "
                     "timer on a rotation entry with room.")
@@ -1445,6 +1450,15 @@ def _queue_parsers(verbs) -> None:
         one = actions.add_parser(action, help=what, allow_abbrev=False,
                                  description=what[0].upper() + what[1:] + ".")
         one.add_argument("--json", action="store_true", help="print one JSON object")
+    first = actions.add_parser(
+        "first", help="put the jobs named ahead of every other job that waits, in the "
+                      "order given; --clear puts them back in added order",
+        allow_abbrev=False)
+    first.add_argument("jobs", metavar="JOB", nargs="+",
+                       help="the jobs' ids, in the order you want them")
+    first.add_argument("--clear", action="store_true",
+                       help="put each job named back in added order")
+    first.add_argument("--json", action="store_true", help="print one JSON object")
     for action, what in (("show", "show one job: settings, state, runs and events"),
                          ("hold", "hold a waiting job by hand"),
                          ("release", "let a held job go"),

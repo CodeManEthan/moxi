@@ -372,6 +372,95 @@ def test_a_continuing_job_is_picked_first_and_walks_the_same_way(usage, brief, t
     assert find("early").state == "waiting"
 
 
+def test_jobs_moved_first_are_walked_first_by_their_rank(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("a", "b", "c", "d"):
+        add(brief, tmp_path, "--id", job_id)
+    queue.move_first(["c", "a"])
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("c").state == "running"
+    assert launcher.requests[0].request_id == find("c").request_id
+    assert all(find(job_id).state == "waiting" for job_id in ("a", "b", "d"))
+
+
+def test_a_held_moved_job_is_passed_over_and_goes_first_once_released(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("a", "b", "c", "d"):
+        add(brief, tmp_path, "--id", job_id)
+    queue.hold("c")
+    queue.move_first(["c"])
+    assert (find("c").state, find("c").reason) == ("held", "held by hand")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    a = find("a")
+    assert a.state == "running"
+    queue.release("c")
+    end_row(a.request_id, 0)
+    run_tick(usage, launcher)
+    assert find("a").state == "done" and find("c").state == "running"
+    assert all(find(job_id).state == "waiting" for job_id in ("b", "d"))
+    queue.move_first(["b"])
+    rank = find("b").first_rank
+    queue.hold("b")
+    assert find("b").first_rank == rank
+    queue.release("b")
+    assert find("b").first_rank == rank
+
+
+def test_a_moved_job_waiting_on_after_is_passed_over_until_its_job_ends_done(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("x", "a", "b"):
+        add(brief, tmp_path, "--id", job_id)
+    add(brief, tmp_path, "--id", "c", "--after", "x")
+    queue.move_first(["c"])
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("c").reason == "after x" and find("x").state == "running"
+    end_row(find("x").request_id, 0)
+    run_tick(usage, launcher)
+    assert find("c").state == "running"
+    assert all(find(job_id).state == "waiting" for job_id in ("a", "b"))
+
+
+def test_a_continuation_goes_before_a_moved_job_at_the_pick(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    a = add(brief, tmp_path, "--id", "a")
+    add(brief, tmp_path, "--id", "b")
+    queue.move_first(["b"])
+    conn = store.connect()
+    try:
+        queue_store.update(conn, a.seq, state="continuing")
+    finally:
+        conn.close()
+    run_tick(usage)
+    assert find("a").state == "running" and find("b").state == "waiting"
+
+
+def test_a_ticks_settings_write_from_before_a_move_keeps_the_rank(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    usage.full = {HARNESS_A}
+    add(brief, tmp_path, "--id", "a")
+    add(brief, tmp_path, "--id", "b")
+    real_waits = tick._Tick._waits
+    moved = False
+
+    def waits(self, job, reasons):
+        nonlocal moved
+        if job.job_id == "b" and not moved:
+            queue_store.write_first_ranks(self.conn, ["b"])
+            moved = True
+        return real_waits(self, job, reasons)
+
+    monkeypatch.setattr(tick._Tick, "_waits", waits)
+    run_tick(usage)
+    b = find("b")
+    assert b.first_rank is not None and b.settings.get("waits_since")
+
+
 # -- holds before the walk ----------------------------------------------------------------
 
 
@@ -939,8 +1028,8 @@ def test_queue_list_shows_entries_then_jobs(usage, brief, tmp_path, capsys):
     assert "  a1  claude, in rotation, running 1 of 1, room" in out
     assert "  b1  codex, in rotation, running 0 of 1, no room: 5h at 93%, room " \
            "expected 14:20" in out
-    assert "  j  on a1" in out and "  k  waiting, work build, harness codex: no-room b1" \
-        in out
+    assert "  j  on a1" in out and "  k  waiting, position 1 of 1, work build, " \
+        "harness codex: no-room b1" in out
     assert cli.main(["queue", "list", "--json"]) == codes.OK
     data = json.loads(capsys.readouterr().out)
     assert [e["name"] for e in data["entries"]] == ["a1", "b1"]

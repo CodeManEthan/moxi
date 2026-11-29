@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi launcher queue first JOB [JOB...]` puts waiting, held or continuing jobs ahead
+  of the others in their group, in the order named; `--clear` puts them back in added
+  order. The integer `first_rank` key lives in a job's settings with no schema step. The
+  pick walks continuations first and then waiting jobs, each by rank and added order.
+  `queue list` and `queue show` print positions and whether a job was moved. Their JSON
+  includes `position`, `walked` and `moved_first`.
 - The launcher has a general `handoff_to` row. Its first turn tells the session where to
   write a hand-off and that the first line is `state: left`, `state: blocked: <why>`, or
   `state: done`. Every queued run gets a distinct file. `blocked` fails and is told;

@@ -1151,6 +1151,32 @@ preset. `--preset` names one harness's preset, so it too takes a one-harness lis
     moxi launcher queue add --brief-file flake-hunt.md --harness claude,codex
     queued flake-hunt-1 (work build, harness claude, then codex); 3 ahead of it
 
+**Moving jobs to the front.** `queue first` puts the named waiting, held or continuing
+jobs ahead of the others in their group, in the order named. A continuation still comes
+before every waiting job. In this example `cont-1` is continuing, `a`, `fix-typo-1`, `b`
+and `flake-hunt-1` are waiting in added order, and `docs-pass-1` is held:
+
+```console
+$ moxi launcher queue first flake-hunt-1 fix-typo-1 docs-pass-1
+moved first: flake-hunt-1 (position 2 of 5), fix-typo-1 (position 3 of 5), docs-pass-1 (held, no position)
+$ moxi launcher queue first --clear fix-typo-1
+fix-typo-1 back in added order (position 4 of 5)
+```
+
+The move writes an integer rank in the job's `first_rank` setting. A lower rank comes
+first, and each later move gets ranks below the ones already stored. The move changes no
+other setting and reserves no entry or folder. A reason can still hold a moved job while
+the pick walks on to the jobs behind it. A held job keeps its rank but has no position;
+after release, it returns where its rank puts it. `--clear` removes a job's rank and puts
+it back in added order. `--again` copies no rank.
+
+The command refuses an unknown id (`no-job`), an id named twice (`named-twice`), a
+launching or running job on a move (`not-waiting`), and an ended job (`ended`). A refusal
+writes nothing for any job named. The rank needs no schema change. During an upgrade,
+old and new launcher code can run side by side and lose, ignore or copy a rank, but it
+cannot lose or duplicate a run. Running `queue first` or `--clear` writes the intended
+order again.
+
 The run limit (`--run-limit-s`, `--run-limit-calls`) and `--keep-open`
 are refused for now (`not-yet`). A refusal writes nothing. A queued slot run stays open
 until someone ends it (the person or the agent in it, `moxi launcher exit-session`, or
@@ -1197,8 +1223,9 @@ without waiting, so a slow tick never runs twice, then:
 1. settles each run that ended and was not settled by its waiter, and, with the switch
    on, launches again, with the same request id, a job whose launch never got its row;
 2. sweeps ended jobs past `queue.keep_days` and sends the notices not yet sent;
-3. with the switch on, picks: `continuing` jobs first, then waiting ones in the order
-   added. A job waits, before the walk, on `after <id>`, `after-failed <id>`,
+3. with the switch on, picks: `continuing` jobs first, then waiting ones. Within each
+   group, ranked jobs come first by rank, then unranked jobs in added order. A job waits,
+   before the walk, on `after <id>`, `after-failed <id>`,
    `after-unknown <id>`, `folder-busy <id>` (one unfinished job per repository, or per
    folder with `--one-per folder`; a job with no `--cwd` is checked once the walk gives it
    an entry, against the folder its preset resolves to), `person-only <h>`, `harness-not-in-rotation <h>...`
@@ -1243,10 +1270,12 @@ teller's held sends are tried at every tick, the switch on or off.
 
 `queue tick` runs one tick now (with the switch off it settles and tells, and launches
 nothing). `queue list` shows each rotation entry (running `n of max`, its last room
-answer), then the jobs running, waiting (with the reasons they wait, in walk order) and
-the last ended.
+answer), then the jobs running, waiting (with their walk positions and reasons, ranked
+jobs marked `first`, and held jobs with no position) and the last ended.
 
-`queue show JOB` shows a job's settings, state, why it waits, its runs and its events.
+`queue show JOB` shows a job's settings, state, why it waits, its walk position and
+whether it was moved first, its runs and its events. Launching, running and ended jobs
+have no position.
 `queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
 it go. `queue remove JOB` takes out a job with no run going; a running one is refused
 (`running`) unless `--end` is given, which ends its run first (the launcher's exit for a
@@ -1636,8 +1665,9 @@ and the `launcher section` row says so.
 | `moxi launcher show [SESSION_ID] [--json]` | a launched session's state, and whether it needs a look |
 | `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
 | `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |
-| `moxi launcher queue list [--json]` | the rotation entries, then the jobs running, waiting and last ended |
-| `moxi launcher queue show JOB [--json]` | one queued job: settings, state, runs and events |
+| `moxi launcher queue list [--json]` | the rotation entries, then the jobs running, waiting in walk order with positions, and last ended |
+| `moxi launcher queue first JOB [JOB...] [--clear] [--json]` | put waiting jobs ahead of the rest in the order given; `--clear` puts them back in added order |
+| `moxi launcher queue show JOB [--json]` | one queued job: settings, state, walk position, runs and events |
 | `moxi launcher queue hold JOB [--reason TEXT]`, `release JOB` | hold a waiting job by hand, and let it go |
 | `moxi launcher queue remove JOB [--end]` | take a job out; `--end` ends a running job's run first |
 

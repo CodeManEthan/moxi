@@ -7958,6 +7958,11 @@ moxi	packages/moxi/tools/cldr.py	help="read the three JSON files and backward fr
 launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 launcher	packages/launcher/src/moxi_launcher/cli.py	add.add_argument("--notify", metavar="NAME", help="the comms name told of its failure, "	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/queue.py	ONE_PER = ("repo", "folder")	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/queue.py	"walked": r.walked, "changed": r.changed}	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/queue.py	if r.changed and r.position is not None else	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/queue.py	if r.changed else	keep	changed	changed
+launcher	packages/launcher/tests/test_queue_first.py	assert all({"first_rank", "position", "walked", "changed"} <= item.keys()	keep	changed	changed
+launcher	packages/launcher/tests/test_queue_store.py	assert [(one.job.job_id, one.changed) for one in ranked] == [("a", True), ("b", False)]	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": [], "changed": False, "preset": None,	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": ["model"], "changed": False, "preset": None, "problems": [],	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale

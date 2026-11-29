@@ -1,4 +1,5 @@
-"""The run queue's verbs on jobs: add one, show it, hold and release it, take it out.
+"""The run queue's verbs on jobs: add one, order or show it, hold and release it, take
+it out.
 
 A queued job is a launch waiting its turn: a brief (its text copied in at add, so a later
 edit of the file changes nothing) and the launch settings passed beside it. `add` checks
@@ -35,7 +36,11 @@ every setting before it writes anything:
 the newest ended one. An id no job holds is kept unbound and read again at each tick.
 `--again JOB` copies an ended job's brief and settings, its harness list in its order
 included, and lays the flags given over them (a `--harness` given replaces the whole
-list); its `after` bindings and declaration are not copied.
+list); its `after` bindings, declaration and walk rank are not copied.
+
+`move_first` gives waiting, held or continuing jobs ranks that put them ahead of the
+other jobs in their walk group, in the order named. With `clear`, it removes their ranks
+and puts them back in added order.
 
 `hold` holds a waiting or continuing job by hand and `release` lets it go back to what it
 was. `remove` takes out a job that has no run going; `remove --end` first ends a running
@@ -66,7 +71,7 @@ TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd")
 NOT_YET = {"run_limit_s": "--run-limit-s",
            "run_limit_calls": "--run-limit-calls", "keep_open": "--keep-open"}
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to.
-NOT_COPIED = ("after", "declaration", "again_of", "held_from")
+NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
 _ANY = "any"
 
@@ -516,7 +521,7 @@ def _actor(env: Mapping[str, str] | None) -> str:
     return first.actor(env)
 
 
-# -- show, hold, release, remove ----------------------------------------------------------
+# -- order, show, hold, release, remove ---------------------------------------------------
 
 
 def _no_job(job_id: str) -> QueueRefused:
@@ -531,12 +536,50 @@ def _found(conn, job_id: str) -> queue_store.Job:
     return found
 
 
+def move_first(job_ids: Sequence[str], *, clear: bool = False,
+               env: Mapping[str, str] | None = None) -> Said:
+    """Move the jobs named to the front of their walk groups, or clear their ranks."""
+    conn = store.connect(env=env)
+    try:
+        try:
+            ranked = queue_store.write_first_ranks(conn, job_ids, clear=clear)
+        except queue_store.FirstRefused as exc:
+            raise QueueRefused(exc.code, exc.problem, exc.hint,
+                               exit_code=exc.exit_code) from None
+    finally:
+        conn.close()
+
+    def item(r: queue_store.Ranked) -> dict[str, Any]:
+        return {"job_id": r.job.job_id, "state": r.job.state,
+                "first_rank": r.job.first_rank, "position": r.position,
+                "walked": r.walked, "changed": r.changed}
+
+    if clear:
+        lines = tuple(
+            (f"{r.job.job_id} back in added order (position {r.position} of {r.walked})"
+             if r.changed and r.position is not None else
+             f"{r.job.job_id} back in added order ({r.job.state}, no position)"
+             if r.changed else
+             f"{r.job.job_id} has no rank: left in added order")
+            for r in ranked)
+        return Said(lines, {"outcome": "first-cleared",
+                            "jobs": [item(r) for r in ranked]})
+    words = []
+    for r in ranked:
+        where = (f"position {r.position} of {r.walked}" if r.position is not None
+                 else f"{r.job.state}, no position")
+        words.append(f"{r.job.job_id} ({where})")
+    return Said(("moved first: " + ", ".join(words),),
+                {"outcome": "moved-first", "jobs": [item(r) for r in ranked]})
+
+
 def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
     """One job: its settings, state, why it waits, its runs and its events."""
     conn = store.connect(env=env)
     try:
         job = _found(conn, job_id)
         events = queue_store.events(conn, job.seq)
+        walked = queue_store.positions(queue_store.jobs(conn, queue_store.PICKABLE))
     finally:
         conn.close()
     by_hand = job.state == "running" and (job.last_run or {}).get("ended_by_hand")
@@ -545,9 +588,20 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
              f"  work {job.work}, {_harness_words(job.harnesses)}, chain {job.chain}, "
              f"notify {job.notify or '-'}",
              f"  folder {job.cwd}, added {job.created_at[:19]}Z by {job.actor}"]
+    position = walked.get(job.seq)
+    if job.state in queue_store.PICKABLE:
+        order = f"  order: position {position} of {len(walked)}"
+    elif job.state == "held":
+        order = "  order: held, no position"
+    else:
+        order = None
+    if order is not None:
+        order += (f", moved first (rank {job.first_rank})" if job.first_rank is not None
+                  else ", added order")
+        lines.append(order)
     shown = {k: v for k, v in job.settings.items()
              if v not in (None, [], "") and k not in ("caller_cwd", "harness",
-                                                      "wall_clock_s")}
+                                                      "first_rank", "wall_clock_s")}
     if shown:
         lines.append("  settings: " + ", ".join(f"{k} {_word(v)}"
                                                 for k, v in sorted(shown.items())))
@@ -563,7 +617,8 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
     lines += ["    " + queue_store.event_line(event) for event in events]
     first_line = job.brief.strip().splitlines()[0] if job.brief.strip() else ""
     lines.append(f"  brief: {first_line}")
-    data = {"outcome": "shown", "job": job.as_json(),
+    data = {"outcome": "shown", "job": job.as_json(), "position": position,
+            "walked": len(walked), "moved_first": job.first_rank is not None,
             "events": [event.as_json() for event in events]}
     return Said(tuple(lines), data)
 
@@ -717,6 +772,8 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
     return ended.outcome + (f": {ended.error}" if ended.error else "")
 
 
-__all__ = ["BOUND_KEYS", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked", "QueueRefused", "Said",
+__all__ = ["BOUND_KEYS", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
+           "QueueRefused", "Said",
            "add", "bound_words", "check_row", "end_run", "harness_column", "harness_list",
-           "hold", "off_posture", "release", "remove", "run_still_runs", "show"]
+           "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
+           "show"]

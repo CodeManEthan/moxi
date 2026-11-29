@@ -13,8 +13,9 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    queue's sends it still holds, and tells the notices not yet told; this runs at every
    tick, the switch on or off, so a send held over the switch-off is tried on;
 4. stops here while the switch is off;
-5. picks: `continuing` jobs first, then waiting ones in the order added. A job is held,
-   before the walk, by `after <id>`, `after-failed <id>`, `after-unknown <id>`,
+5. picks: `continuing` jobs first, then waiting ones, each by rank and then added order.
+   Those places are the positions `queue list` prints. A job is held, before the walk,
+   by `after <id>`, `after-failed <id>`, `after-unknown <id>`,
    `folder-busy <id>`, `person-only <h>`, `harness-not-in-rotation <h>...` (only when no
    harness of its list has an entry in rotation) and `no-entry-accepts <work>`. Otherwise
    the walk: a list's harnesses in its order, each harness's entries in rotation order
@@ -323,9 +324,7 @@ class _Tick:
             if job.place:
                 held_places[job.place] = job.job_id
         self.held_places = held_places
-        pickable = queue_store.jobs(self.conn, queue_store.PICKABLE)
-        order = ([j for j in pickable if j.state == "continuing"]
-                 + [j for j in pickable if j.state == "waiting"])
+        order = queue_store.walk_order(queue_store.jobs(self.conn, queue_store.PICKABLE))
         stalled: list[tuple[queue_store.Job, list[str]]] = []
         for job in order:
             holds = self._holds(job, held_places)
@@ -1403,7 +1402,8 @@ def read_room(env: Mapping[str, str] | None = None) -> dict[str, Any]:
 
 def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
     """`queue list`: each rotation entry, then the jobs running, waiting in pick order
-    with their reasons, and the last ended. Writes nothing."""
+    with their reasons and positions, and the last ended. Continuations come first, then
+    waiting jobs, each by rank and added order. Writes nothing."""
     lines: list[str] = ["entries:"]
     entries_data: list[dict[str, Any]] = []
     try:
@@ -1440,8 +1440,14 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
     if not items:
         lines.append("  none: no job is launched until presets.toml has a rotation entry")
     running = [j for j in jobs if j.state in ("launching", "running")]
-    waiting = ([j for j in jobs if j.state == "continuing"]
-               + [j for j in jobs if j.state in ("waiting", "held")])
+    waiting = []
+    for group in ("continuing", "waiting"):
+        waiting += sorted(
+            (j for j in jobs if j.state == group or (
+                j.state == "held"
+                and (j.settings.get("held_from") or "waiting") == group)),
+            key=queue_store.walk_key)
+    pos = queue_store.positions(jobs)
     ended = sorted((j for j in jobs if j.ended), key=lambda j: j.ended_at or "",
                    reverse=True)[:LIST_ENDED]
     lines.append("running:")
@@ -1450,7 +1456,11 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
                  if (j.last_run or {}).get("ends_by") else "")
               for j in running] or ["  none"]
     lines.append("waiting:")
-    lines += [f"  {j.job_id}  {j.state}, work {j.work}, "
+    lines += [f"  {j.job_id}  {j.state}"
+              + (", first" if j.first_rank is not None else "")
+              + (f", position {pos[j.seq]} of {len(pos)}" if j.seq in pos
+                 else ", no position")
+              + f", work {j.work}, "
               f"{queue._harness_words(j.harnesses)}"
               + (f": {j.reason}" if j.reason else "") for j in waiting] or ["  none"]
     lines.append("ended:")
@@ -1458,7 +1468,9 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
               + f" at {(j.ended_at or '')[:19]}Z" for j in ended] or ["  none"]
     data = {"outcome": "listed", "entries": entries_data,
             "running": [j.as_json() for j in running],
-            "waiting": [j.as_json() for j in waiting],
+            "waiting": [{**j.as_json(), "position": pos.get(j.seq),
+                         "moved_first": j.first_rank is not None} for j in waiting],
+            "walked": len(pos),
             "ended": [j.as_json() for j in ended]}
     return queue.Said(tuple(lines), data)
 
