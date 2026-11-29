@@ -198,6 +198,126 @@ attribute, a margin at the right lists the headings of levels 1 to 3, above what
 puts in the `margin` slot; at 720 px and under the margin moves above the document without
 the list. `reader.contents` gives those headings.
 
+## The strip of tabs
+
+`<moxi-ui-tabs>` is a strip of tabs: fixed ones, closable ones after them, an action after
+the tabs and a slot at the right end. `/m/ui/client.js` defines it, with its tabs
+`<moxi-ui-tab>`, so a page places it with attributes and bundles nothing. It draws what its
+tabs carry and decides nothing: the page says which tab is selected and removes a tab it
+closes.
+
+```html
+<moxi-ui-tabs label="Usage views">
+  <moxi-ui-tab key="overview" selected>Overview</moxi-ui-tab>
+  <moxi-ui-tab key="prices" label="Prices, one model has no price">Prices ●</moxi-ui-tab>
+  <moxi-ui-tab key="s:6557229d" closable title="billing-export, Nov 26 09:12">billing-export</moxi-ui-tab>
+  <button slot="action" type="button">+ Open…</button>
+  <span slot="end">Claude 38% left</span>
+</moxi-ui-tabs>
+```
+
+- **A tab.** Its children are its label, as text or elements. `key` is opaque and comes
+  back in the events. `label`, when set, is its accessible name in place of its text.
+  `selected` (a flag) draws it in the text colour at weight 600 over the accent's
+  underline. `closable` (a flag) adds a close button named `Close <name>`; a closable tab
+  is at most `--moxi-tab-max` (220px) wide, its label cut with an ellipsis, and shrinks to
+  `--moxi-tab-min` (96px) before the strip scrolls. A gap is drawn before the first
+  closable tab that follows one that isn't. A tab with `hidden` is not drawn, and a child
+  that is no tab and has no slot is not drawn either.
+- **The strip.** `label` is the tab list's accessible name. The `action` slot sits just
+  after the tabs and the `end` slot at the right end; neither scrolls. The strip is
+  `--moxi-tabs-height` (40px) tall, over a line in `--moxi-border`.
+- **Events.** A click on a tab, or Enter or Space on it, sends `moxi-tab-select`; a click
+  on its close button, or Delete on a closable tab, sends `moxi-tab-close`. Each bubbles
+  and crosses shadow roots, with `{key}` (null for a tab with none). A key held down or
+  held with a modifier sends nothing.
+- **Keys.** The strip is one tab stop: the selected tab, else the first, of the tabs
+  drawn, so hiding or showing a tab moves it. The left and right arrows move the focus
+  along the tabs drawn, wrapping at the ends, and Home and End go to the first and the
+  last; moving the focus selects nothing. Once a tab closed with the
+  focus in it is gone, the focus goes to the tab in its place, else the new last one.
+- **Overflow.** Tabs that don't fit scroll sideways, and the edge with tabs out of sight
+  fades. The strip scrolls to show the selected tab and the tab the focus moves to, and a
+  wheel turned over the tabs scrolls them.
+
+## The meter and the spark
+
+`<moxi-ui-meter>` is a small bar: its used part, a tick across it and a label beside it.
+`<moxi-ui-spark>` is a sparkline: a small line of values over time with a dot on the last.
+`/m/ui/client.js` defines both, so a page places them with attributes and bundles nothing.
+Each draws what its attributes carry and reads nothing, in the theme's colours only.
+
+```html
+<moxi-ui-meter value="62" tick="70" label="62% used, 70% of the week gone">62% used</moxi-ui-meter>
+<moxi-ui-spark values="3120 2890 3410 4178" label="Cost by window, last four"></moxi-ui-spark>
+```
+
+| `<moxi-ui-meter>` | draws |
+|---|---|
+| `value` | The used part, `value` of `max`, held to the bar. Unset or not a number, the bar is empty and reports no value. |
+| `max` | The bar's whole: 100 when unset, not a number or not above 0. |
+| `tick` | A mark across the bar on the same scale, such as how much of a window's time has gone, in `--moxi-text` edged in `--moxi-bg`. Unset, none is drawn. |
+| `tone` | `warn`, `error` or `faint` draws the used part in `--moxi-warn`, `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`. The bar's ground is `--moxi-border`. |
+| `label` | The bar's accessible name. Unset, the label's text names it. |
+| its children | The label, after the bar: small, dim, cut with an ellipsis. |
+
+The bar is a `meter` to assistive tech, from 0 to `max`, and `--moxi-meter-width` (72px)
+by `--moxi-meter-height` (6px).
+
+| `<moxi-ui-spark>` | draws |
+|---|---|
+| `values` | Numbers separated by commas or spaces, spread evenly from the left edge to the right, with a dot in `--moxi-text` on the last number. An entry that is not a number (`-`) is a gap in the line; a value alone between gaps is a small dot. One value alone sits at the right. |
+| `min`, `max` | The scale's bottom and top, each the values' own when unset; a value past either is held to it. With the two the same, the line sits halfway up. |
+| `label` | Its accessible name, as an image. Unset, it is hidden from assistive tech. |
+
+The line is `--moxi-text-dim`, and the spark is `--moxi-spark-width` (70px) by
+`--moxi-spark-height` (18px).
+
+## The popover and the switch
+
+`<moxi-ui-popover>` is a box of the page's own content that hangs beside a control, such as
+an `Open…` button's list or a figure's working. `<moxi-ui-switch>` is a segmented switch, one
+choice of a few, each `<moxi-ui-segment>` child one choice. `/m/ui/client.js` defines them,
+so a page places them and bundles nothing. Each draws what it carries and decides nothing:
+the page sets what shows and answers their events.
+
+```html
+<moxi-ui-popover label="Open a session">…the page's content…</moxi-ui-popover>
+<moxi-ui-switch label="Chart shows" value="cost">
+  <moxi-ui-segment value="cost">Cost</moxi-ui-segment>
+  <moxi-ui-segment value="tokens">Tokens</moxi-ui-segment>
+</moxi-ui-switch>
+```
+
+| `<moxi-ui-popover>` | does |
+|---|---|
+| its children | Its content. It shows while it is in the document; the page removes it to close it. |
+| `label` | Its accessible name, as a `dialog`. |
+| `anchor` (property) | The element it hangs from. It goes under the anchor, else over it, else beside it, centred on the anchor and kept inside the window, and goes again when its size or the window's changes or anything scrolls. With no anchor it is out of sight. |
+| `line` (property) | The box it must not cover, such as the anchor's row; unset, the anchor itself. |
+| `reveal()` | Scrolls the window, when the anchor is near the foot or under the top edge, so the popover opens under its line at its height now. Call it once the content is in. |
+| `place()` | Places it again, as the window is now. |
+| `moxi-popover-close` | Sent for Escape, or a press outside it and its anchor, with `{reason}`: `escape` or `outside`. It bubbles and crosses shadow roots. The page removes the popover, or keeps it open. |
+
+It moves no focus; where the focus goes on close is the page's. It is
+`--moxi-popover-width` (460px) wide, at most the window's width, and at most
+`--moxi-popover-height` (`min(70vh, 640px)`) tall, its content scrolling past that, on
+`--moxi-bg-raised` with a `--moxi-border-strong` edge. A page sets
+`--moxi-popover-width` on it in its own styles for a wider one.
+
+| `<moxi-ui-switch>` | does |
+|---|---|
+| `<moxi-ui-segment value>` children | The choices, in order; each one's children are its words. |
+| `value` | The chosen segment's value, outlined in `--moxi-accent`, its words in `--moxi-text`; the others are dim. Unset, none is chosen. |
+| `label` | Its accessible name, as a `radiogroup`; the segments are its radios. |
+| `disabled` | Turns the whole switch off: no segment is a tab stop and none sends. |
+| `moxi-switch-change` | Sent with `{value}` for a click on a segment other than the chosen one, or Space or Enter on it. It bubbles and crosses shadow roots. The page sets the switch's `value`. |
+
+The switch is one tab stop, the chosen segment, else the first. The arrow keys step the
+choice, wrapping at the ends, and Home and End go to the first and the last; each moves
+the focus and sends `moxi-switch-change`, as a radio group's keys do. A setting with a few
+choices (a `choices` control on the Settings page) is drawn as one.
+
 ## The kind colours
 
 A page that tells up to five kinds of item apart in one list, such as mail, hooks and

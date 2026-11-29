@@ -17,6 +17,7 @@ import sys
 import textwrap
 import threading
 import time
+import zoneinfo
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ import pytest
 import moxi.store
 from moxi import modules
 from moxi.config import ConfigError
+from moxi_dev.testing import pin_machine_time
 from moxi_sessions import api as sessions
 from moxi_usage import index, limits, models, readings, reports, store
 from moxi_usage import connector
@@ -594,10 +596,85 @@ def test_the_texts_times_follow_the_zone_handed_in_and_the_value_stays_utc(env):
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)
 
 
-def test_the_machines_zone_is_named_by_default(env):
-    first = answer.build(env, now=NOW).text.splitlines()[0]
-    offset = answer.offset_text(dt.datetime.fromtimestamp(NOW).astimezone().utcoffset())
+@pytest.fixture
+def machine(monkeypatch):
+    """`machine(zone, fell_back=False)` pins the zone the core reads for the machine."""
+    def pin(zone, *, fell_back=False):
+        pin_machine_time(monkeypatch, zone, "24-hour", fell_back=fell_back)
+
+    return pin
+
+
+@pytest.mark.parametrize("zone, offset, reset", [
+    ("America/Chicago", "-05:00", "11:05"),
+    ("Asia/Kolkata", "+05:30", "21:35"),
+])
+def test_the_machines_zone_is_named_by_its_iana_name_by_default(env, machine, zone,
+                                                                 offset, reset):
+    machine(zone)
+    example_readings()
+    example_index()
+    found = answer.build(env, now=NOW)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    value = found.structured
+    assert (value["zone"], value["utc_offset"]) == (zone, offset)
+    assert value["today"]["utc_offset"] == offset
+    first = found.text.splitlines()[0]
     assert first.endswith(f"Times are this machine's, UTC{offset}.")
+    assert f"resets {reset}" in found.text
+
+
+def test_a_time_past_a_daylight_saving_change_prints_at_its_own_offset(env, machine):
+    machine("America/Chicago")
+    now = at("2026-10-30T12:00:00")
+    put(claude(20.0, 10080, at("2026-11-02T16:05:00"), now - 90), now=now)
+    found = answer.build(env, now=now)
+    assert (found.structured["zone"], found.structured["utc_offset"]) == (
+        "America/Chicago", "-05:00")
+    assert "resets Mon 2 Nov 10:05" in found.text
+
+
+def test_where_the_core_has_only_a_fixed_offset_the_machines_own_zone_is_named(
+        env, machine):
+    machine("Etc/GMT+6", fell_back=True)
+    assert answer.machine_zone() is None
+    found = answer.build(env, now=NOW)
+    local = dt.datetime.fromtimestamp(NOW).astimezone()
+    offset = answer.offset_text(local.utcoffset())
+    assert found.text.splitlines()[0].endswith(f"Times are this machine's, UTC{offset}.")
+    assert found.structured["utc_offset"] == offset
+    assert found.structured["zone"] == local.tzname()
+
+
+@pytest.mark.parametrize("tz, zone, offset", [
+    (zoneinfo.ZoneInfo("America/Chicago"), "America/Chicago", "-05:00"),
+    (dt.timezone(dt.timedelta(hours=5, minutes=30)), "UTC+05:30", "+05:30"),
+    (UTC, "UTC", "+00:00"),
+])
+def test_the_value_names_the_zone_the_text_gives_its_times_in(env, tz, zone, offset):
+    example_readings()
+    example_index()
+    found = answer.build(env, now=NOW, tz=tz)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    value = found.structured
+    assert (value["zone"], value["utc_offset"]) == (zone, offset)
+    assert value["today"]["utc_offset"] == offset
+    assert found.text.splitlines()[0].endswith(f"Times are UTC{value['utc_offset']}.")
+
+
+def test_a_zone_with_no_key_or_name_is_named_by_its_offset():
+    class Unnamed(dt.tzinfo):
+        def utcoffset(self, when):
+            return dt.timedelta(hours=-3)
+
+        def dst(self, when):
+            return dt.timedelta(0)
+
+        def tzname(self, when):
+            return None
+
+    moment = answer.local_moment(NOW, Unnamed())
+    assert answer.zone_name(moment) == "UTC-03:00"
 
 
 # --- the strings rule -----------------------------------------------------------------
@@ -616,6 +693,8 @@ PATTERNS = [re.compile(p) for p in (
 
 #: The fields that hold redacted text from records, which the sessions tests check.
 REDACTED_FIELDS = {"name", "folder"}
+#: The fields that hold the zone's name, which the zone tests check.
+ZONE_FIELDS = {"zone"}
 
 
 def _strings(value):
@@ -624,7 +703,7 @@ def _strings(value):
     elif isinstance(value, dict):
         for key, inner in value.items():
             yield key
-            if key not in REDACTED_FIELDS:
+            if key not in REDACTED_FIELDS | ZONE_FIELDS:
                 yield from _strings(inner)
     elif isinstance(value, list):
         for inner in value:
