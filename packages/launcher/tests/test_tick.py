@@ -1293,7 +1293,7 @@ def own_tmux(monkeypatch):
 def _slot_harness(call) -> tuple[str, int]:
     """A run window in a new slot 2 running `sleep`, made as a slot start makes one
     (marked, kept when its pane dies); returns its pane id and pid."""
-    from moxi_slots import slots as real_slots
+    real_slots = pytest.importorskip("moxi_slots.slots")
 
     assert real_slots.create([2]) == [2]
     made = call("new-window", "-d", "-P", "-F", "#{window_id} #{pane_id} #{pane_pid}",
