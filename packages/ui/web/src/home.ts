@@ -18,8 +18,9 @@
 // the row, so every row looks the same: the component's title, the parts of the fact, the
 // time. Home listens for as long as it is open, so a row shows from its first report
 // however late that comes, and goes when the component reports null. A row that opens
-// shows its component's host under it. A component whose script does not load shows
-// nothing here.
+// shows its component's host under it. A row held open `bare` has no line: its host takes
+// the row's full width and the component draws its own heading. A component whose script
+// does not load shows nothing here.
 
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import type { PropertyValues } from "lit";
@@ -90,6 +91,7 @@ export class UiHome extends LitElement {
     .heavy { font-weight: 600; }
     .entry.open .row { border-bottom: 0; padding-bottom: 5px; }
     .seat { padding: 0 2px 7px 98px; border-bottom: 1px solid var(--moxi-border); }
+    .seat.bare { padding: 0; border-bottom: 0; }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: -2px; }
     [hidden] { display: none; }
     @media (min-width: ${unsafeCSS(SIDE_FROM_PX)}px) {
@@ -209,10 +211,12 @@ export class UiHome extends LitElement {
     this.requestUpdate();
   }
 
-  /** Shows or hides a row's component and tells it so with the attribute `open`. */
+  /** Shows or hides a row's component, at the row's full width when it is bare, and tells
+   * it so with the attribute `open`. */
   #show(row: Row): void {
     const open = rowOpen(row.report, row.clicked);
     row.host.hidden = !open;
+    row.host.classList.toggle("bare", row.report?.bare === true);
     row.host.firstElementChild?.toggleAttribute("open", open);
   }
 
@@ -256,7 +260,7 @@ export class UiHome extends LitElement {
         ${repeat(inOrder(this.rows), (row) => row.key, (row) => html`<div
           class=${rowOpen(row.report, row.clicked) ? "entry open" : "entry"} data-row=${row.key}
           ?hidden=${row.report === null}>
-          ${row.report === null ? nothing : this.#line(row, row.report)}${row.host}</div>`)}
+          ${row.report === null || row.report.bare ? nothing : this.#line(row, row.report)}${row.host}</div>`)}
       </nav>`;
   }
 
