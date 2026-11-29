@@ -436,6 +436,80 @@ def test_floors_read_at_refresh_and_after_a_call_and_are_sent_on_change_only():
     assert len(sent) == 2
 
 
+def _wait_for(call):
+    deadline = time.monotonic() + PROC_WAIT_S
+    while call not in listener_targets.CALLS:
+        assert time.monotonic() < deadline, f"no {call} in {listener_targets.CALLS}"
+        time.sleep(0.005)
+
+
+@pytest.mark.parametrize("source", ["compact", "clear"])
+def test_a_compact_or_clear_ready_reads_the_floor_of_its_own_and_keeps_the_newest(source):
+    import threading
+
+    gates = listener_targets.GATES
+    gates.clear()
+    listener_targets.FLOOR_BY.clear()
+    listener_targets.FLOOR_BY.update({"ready": 50_000, "after-tool": 70_000})
+    fl, sent = _floors("listener_targets:floor_held", wait=PROC_WAIT_S)
+    row = "listener_targets:after"
+    fl.refresh(event("ready", source="startup"))
+    assert fl.values() == {row: 50_000}
+    gates["after-tool"] = threading.Event()            # an after-tool read held open
+    after = threading.Thread(target=fl.after_call,
+                             args=(fl.rows[row], event("after-tool", tool="Bash")))
+    after.start()
+    _wait_for(("floor", "after-tool", None))
+    gates["ready"] = threading.Event()                 # the ready's own read held too
+    listener_targets.FLOOR_BY["ready"] = 30_000
+    ready = threading.Thread(target=fl.refresh, args=(event("ready", source=source),))
+    ready.start()
+    _wait_for(("floor", "ready", source))              # its own read, with its own event
+    assert fl.values() == {row: 0} and sent[-1] == {row: 0}   # 0 until that read answers
+    gates["ready"].set()
+    ready.join(PROC_WAIT_S)
+    assert fl.values() == {row: 30_000}
+    gates["after-tool"].set()                          # the older read finishes later
+    after.join(PROC_WAIT_S)
+    assert fl.values() == {row: 30_000}
+    assert [v[row] for v in sent] == [50_000, 0, 30_000]
+    fl.after_call(fl.rows[row], event("after-tool", tool="Bash"))
+    assert fl.values() == {row: 70_000}                # a later read is the newest again
+
+
+def test_another_ready_shares_a_running_read():
+    import threading
+
+    gates = listener_targets.GATES
+    gates.clear()
+    listener_targets.FLOOR_BY.clear()
+    listener_targets.FLOOR_BY.update({"ready": 50_000, "after-tool": 70_000})
+    fl, sent = _floors("listener_targets:floor_held", wait=PROC_WAIT_S)
+    row = "listener_targets:after"
+    gates["after-tool"] = threading.Event()
+    after = threading.Thread(target=fl.after_call,
+                             args=(fl.rows[row], event("after-tool", tool="Bash")))
+    after.start()
+    _wait_for(("floor", "after-tool", None))
+    began = threading.Event()
+    begin = fl._begin
+
+    def _begin(*args):
+        found = begin(*args)
+        began.set()
+        return found
+
+    fl._begin = _begin
+    ready = threading.Thread(target=fl.refresh, args=(event("ready", source="resume"),))
+    ready.start()
+    assert began.wait(PROC_WAIT_S)
+    gates["after-tool"].set()
+    after.join(PROC_WAIT_S)
+    ready.join(PROC_WAIT_S)
+    assert ("floor", "ready", "resume") not in listener_targets.CALLS
+    assert fl.values() == {row: 70_000} and sent == [{row: 70_000}]
+
+
 @pytest.mark.parametrize("target", ["listener_targets:floor_raises",
                                     "listener_targets:floor_text",
                                     "listener_targets:floor_slow",

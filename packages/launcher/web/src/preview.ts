@@ -12,6 +12,7 @@ import type { TemplateResult } from "lit";
 
 import { commandLine, refusalLine } from "./panel.ts";
 import type { Preview } from "./panel.ts";
+import { previewIdentity } from "./preview-model.ts";
 import { when } from "./views.ts";
 
 export const PREVIEW_STYLES = css`
@@ -67,11 +68,13 @@ function whereWords(target: string | null): string {
 
 /** A preview's whole answer. */
 export function previewView(preview: Preview, draw: PreviewDraw): TemplateResult {
+  const resolvedName = previewIdentity(preview);
   return html`<div class="preview" data-part="preview" data-target=${preview.target ?? nothing}>
     <h3>Preview</h3>
     ${preview.refused.length ? html`<p class="problem">This launch is refused:</p>
       <ul class="refused">${preview.refused.map((found) => html`<li data-code=${found.code}>${refusalLine(found)}</li>`)}</ul>` : nothing}
     ${preview.harness ? html`<p>${preview.harness}${preview.mode ? ` (${preview.mode})` : ""}${whereWords(preview.target)}</p>` : nothing}
+    ${resolvedName !== null ? html`<p data-field="identity"><span class="dim">Comms identity:</span> <code>${resolvedName}</code></p>` : nothing}
     ${preview.argv.length ? html`<p class="dim">It runs:</p><code class="block" data-field="argv">${commandLine(preview.argv)}</code>` : nothing}
     ${preview.stamps.length ? html`<p class="dim">With these in its environment:</p>
       <ul class="stamps">${preview.stamps.map((stamp) => html`<li><code>${stamp.name}=${stamp.value}</code></li>`)}</ul>` : nothing}

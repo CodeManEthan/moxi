@@ -13,10 +13,10 @@ environment (`rig_env`), so the shell's comms page server opens the rig's `comms
 token store and its daemon's socket, all under the test's tmp. The first test proves the
 page server reads the rig's record: a message the rig posted is on the page.
 
-Launcher's `/api/running` and `/api/keep-warm` are answered by a route stub in the browser
-(`LauncherStub`) in launcher's declared shape, its entries joined to the rig's session
-ids; so is turns' `/api/sessions` (`TurnsStub`), each session's facts read under a rig
-session id. The small install leaves out every module but the core, ui and comms, and comms'
+Launcher's `/api/running` is answered by a route stub in the browser (`LauncherStub`) in
+launcher's declared shape, its entries joined to the rig's session ids, and the stub also
+records any post to launcher's `/api/keep-warm`; so is turns' `/api/sessions`
+(`TurnsStub`), each session's facts read under a rig session id. The small install leaves out every module but the core, ui and comms, and comms'
 seam finds no cache.
 """
 
@@ -134,16 +134,13 @@ def running_entry(request_id: str, session_id: str, name: str, *, slot_number: s
 
 
 class LauncherStub:
-    """Launcher's `running` and `keep-warm` routes, answered in the browser: `sessions` is
-    what `running` lists, `presses` each body `keep-warm` was posted, `answer` its reply,
-    and `pressed`, when set, the sessions `running` lists from the next press on. Between
-    `hold()` and `release()` a read of `running` waits unanswered."""
+    """Launcher's `running` route, answered in the browser: `sessions` is what `running`
+    lists. Between `hold()` and `release()` a read of `running` waits unanswered. `posts`
+    holds each body posted to launcher's `keep-warm` route, which the page never calls."""
 
     def __init__(self, page: Any, sessions: list[dict]) -> None:
         self.sessions = sessions
-        self.presses: list[dict] = []
-        self.answer: dict = {"refused": None}
-        self.pressed: list[dict] | None = None
+        self.posts: list[dict] = []
         self.held: list[Any] | None = None
         page.route("**/m/launcher/api/running", self._running)
         page.route("**/m/launcher/api/keep-warm", self._keep_warm)
@@ -166,10 +163,8 @@ class LauncherStub:
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
     def _keep_warm(self, route: Any) -> None:
-        self.presses.append(route.request.post_data_json)
-        if self.pressed is not None:
-            self.sessions = self.pressed
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(self.answer))
+        self.posts.append(route.request.post_data_json)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"refused": None}))
 
 
 def turns_session(session_id: str, *, turn_open: bool) -> dict:
@@ -433,50 +428,33 @@ def test_which_names_need_launching_one_row_per_name_with_its_address_line(
     expect(opened.locator('[data-line="waiting"]')).to_contain_text("Pick up the parser.")
 
 
-# --- Keep warm, through the stub --------------------------------------------------------------
+# --- the loud row, through the stub ---------------------------------------------------------
 
 @needs_launcher
-def test_keep_warm_presses_launcher_and_a_refusal_leads_line_three(page_shell, rig, ui_contexts):
+def test_a_loud_row_is_a_plain_warning_with_message_alone_and_posts_nothing(page_shell, rig, ui_contexts):
     planner = rig.shim(**PLANNER)
     bound(rig, P)
     shell = page_shell()
     roster_kit.current(shell, holding([P]))
+    # Launcher says keep-warm could cover it; the row draws nothing for that.
     loud = running_entry("r-planner", planner.session_id, "planner's session", slot_number="3",
                          project="atlas-api", waits=2, coverable=True)
     page, root, stub = open_page(shell, ui_contexts, [loud])
     row = agent(root, P)
     expect(row).to_have_attribute("fact", re.compile(r"^goes cold at \S+"))
+    expect(row).to_have_attribute("fact-heavy", "")
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
-    press = row.locator('[data-action="keep-warm"]')
-    expect(press).to_have_attribute("title", re.compile(r"at most 3 in a row"))
-    stub.answer = {"refused": {"code": "gone", "row": None, "problem": "the launch has ended",
-                               "hint": "Launch it again."}}
-    # The page also reads `running` on its own: on the roster stream's first value, which
-    # can come late, and on its timer. Any value after the answer takes the note, so no
-    # read is answered until the note has been seen.
-    stub.hold()
-    # The press also comes back on its own once it has waited `PRESS_WAIT_MS` (20 s), inside
-    # a wait below, so the page's clock stops before the press: from here only a value of
-    # `running` brings the act back. It runs a minute behind until it stops at the real time.
-    held_at = time.time()
-    page.clock.install(time=held_at - 60)
-    page.clock.pause_at(held_at)
-    press.click()
-    expect(row).to_have_attribute("note", re.compile(r"^Not kept warm: the launch has ended"))
-    expect(press).to_be_disabled()
-    assert stub.presses == [{"request_id": "r-planner"}]
-    # The next value of `running` takes the note away and lets the act be pressed again.
-    stub.release()
-    roster_kit.show_tab(page)
     expect(row).not_to_have_attribute("note", re.compile(r"Not kept warm"))
-    expect(press).to_be_enabled()
-    # A press that goes reads the next value at once; covered, the act is gone.
-    stub.answer = {"refused": None}
-    stub.pressed = [{**loud, "covered": True}]
-    press.click()
-    expect(row).to_have_attribute("fact", "kept warm while 2 agents work")
+    acts = row.locator('[slot~="acts"]')
+    expect(acts).to_have_count(1)
+    expect(acts).to_have_attribute("data-action", "message")
     expect(row.locator('[data-action="keep-warm"]')).to_have_count(0)
-    assert stub.presses == [{"request_id": "r-planner"}] * 2
+    expect(row.get_by_role("button", name="Keep warm")).to_have_count(0)
+    # A read of `running` again changes nothing, and nothing was posted.
+    roster_kit.show_tab(page)
+    expect(row).to_have_attribute("lead", "waiting on 2 agents")
+    expect(row.locator('[slot~="acts"]')).to_have_count(1)
+    assert stub.posts == []
 
 
 # --- M4: who owes a reply, to him and between agents -----------------------------------------

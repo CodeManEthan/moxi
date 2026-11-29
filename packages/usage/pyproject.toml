@@ -1,7 +1,7 @@
 [project]
 name = "moxi-usage"
 version = "0.2.1"
-description = "How much of each plan window is used, how full a session's context is, and what the tokens cost, from each harness's own records."
+description = "How much of each plan window is used, whether a harness has room under a limit rule, how full a session's context is, and what the tokens cost, from each harness's own records."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -18,11 +18,11 @@ classifiers = [
     "Topic :: Software Development",
 ]
 # Windows has no IANA time zone database of its own: zoneinfo reads it from tzdata there.
-dependencies = ["moxi>=0.1.9,<0.2", "moxi-sessions>=0.2.10,<0.3",
+dependencies = ["moxi>=0.1.12,<0.2", "moxi-sessions>=0.2.10,<0.3",
                 "tzdata>=2025.2; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
-turns = ["moxi-turns>=0.2.8,<0.3"]
+turns = ["moxi-turns>=0.2.10,<0.3"]
 projects = ["moxi-projects>=0.1,<0.2"]
 # The browser UI shell: with it, the usage page and its limits and cost blocks show there.
 ui = ["moxi-ui>=0.2.8,<0.3"]
@@ -41,10 +41,6 @@ secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
-
-# The weekly restart-point measure, the command of the announcement's TIMERS.
-[project.scripts]
-moxi-usage-measure = "moxi_usage.measure:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]
