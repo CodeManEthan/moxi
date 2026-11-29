@@ -162,6 +162,9 @@ import {
 } from "./subagents.ts";
 import type { AgentLine, AgentMap } from "./subagents.ts";
 import type { OpenedLimit } from "./window-model.ts";
+import { WINDOWS_STYLES, WindowsReads, windowsView } from "./windows.ts";
+import type { WindowsActs } from "./windows.ts";
+import { mapSentence, periodsWindow } from "./windows-model.ts";
 
 const TAG = "moxi-usage-page";
 const TICK_MS = 15_000;
@@ -507,7 +510,7 @@ class HeightPx extends Directive {
 const heightPx = directive(HeightPx);
 
 export class UsagePage extends LitElement {
-  static styles = STYLES;
+  static styles = [STYLES, WINDOWS_STYLES];
 
   static properties = {
     route: { type: String },
@@ -590,6 +593,8 @@ export class UsagePage extends LitElement {
   #chartTerms: Feed<Report<TermsRow, TermsTotal>> | null = null;
   /** The heat map's days: the 53 weeks to today under every filter but the range. */
   #heat: Feed<Report<DayRow>> | null = null;
+  /** The Windows tab's reads, while it shows. */
+  #windowsReads: WindowsReads | null = null;
   #figures: Feed<Report<DayRow>> | null = null;
   #allTime: Feed<Report<DayRow>> | null = null;
   #places: Feed<Report<ProjectRow>> | null = null;
@@ -747,6 +752,8 @@ export class UsagePage extends LitElement {
     this.#projectCheck?.close();
     this.#projectCheck = null;
     this.#closeWindow();
+    this.#windowsReads?.close();
+    this.#windowsReads = null;
     this.#closeBelow();
     for (const stop of this.#stops) stop();
     this.#stops = [];
@@ -1044,6 +1051,7 @@ export class UsagePage extends LitElement {
     }
     this.#followFrame();
     this.#followWindow();
+    this.#followWindows();
     const drawnFor = JSON.stringify([this.#at, heldState()]);
     if (drawnFor !== this.#drawnFor) {
       if (this.#drawnFor !== null) this.#showCharts();
@@ -1162,6 +1170,18 @@ export class UsagePage extends LitElement {
     this.#followFinder(today);
   }
 
+  /** The Windows tab's reads, made while the tab shows and closed when it is left. */
+  #followWindows(): void {
+    const status = this.#status;
+    if (tabOf(this.#at) !== "windows" || status === null || !hasBelow(status)) {
+      this.#windowsReads?.close();
+      this.#windowsReads = null;
+      return;
+    }
+    this.#windowsReads ??= new WindowsReads((path) => api("usage", path), () => this.requestUpdate());
+    this.#windowsReads.follow(periodsWindow(this.#limits?.value ?? null), this.#today());
+  }
+
   /** The Sessions table is read while the section is open, again in a new order or
    * under new filters, and closed with the section. */
   #followBoard(state: PageState, today: string): void {
@@ -1265,6 +1285,7 @@ export class UsagePage extends LitElement {
       void this.#daily?.refresh();
       for (const feed of [...this.#belowFeeds(), this.#window, this.#mostToday, this.#board, this.#unpriced,
                           ...this.#openedFeeds()]) void feed?.refresh();
+      this.#windowsReads?.refresh();
     }
     this.requestUpdate();
   }
@@ -1357,6 +1378,7 @@ export class UsagePage extends LitElement {
     };
     if (this.#unpriced !== null) others.push({ what: "The unpriced models", read: this.#unpriced, report: true });
     if (this.#readings !== null) others.push({ what: "The leading window's readings", read: this.#readings, report: false });
+    for (const one of this.#windowsReads?.named() ?? []) others.push({ ...one, report: false });
     const tab = tabOf(at);
     this.#nameTabs(today);
     const frame = frameModel({
@@ -1386,6 +1408,7 @@ export class UsagePage extends LitElement {
         ${frame.cost === null ? nothing : this.#cost(frame.cost)}
       </div>` : nothing;
     if (frame.nothing !== null) return html`<div class="old">${limitsTop}${this.#nothing(frame.nothing)}</div>`;
+    if (tab === "windows") return this.#windowsTab(frame, today);
     const status = this.#status;
     const line = !frame.below ? null : filterLine({
       state, today, figures: this.#figures === null ? this.#daily?.value ?? null : this.#figures.value,
@@ -1709,15 +1732,39 @@ export class UsagePage extends LitElement {
       ${part.table === null ? nothing : this.#table(part.table)}`;
   }
 
+  /** What the Windows tab's figures call back to the page for. */
+  #windowsActs: WindowsActs = {
+    update: () => this.requestUpdate(),
+    openSession: (harness, id, event) => this.#follow(event, sessionAddress(harness, id)),
+    sessionHref: (harness, id) => addressPath(sessionAddress(harness, id)),
+    name: (ref) => sessionName(ref, this.#today(), LOCAL, launchOf(this.#running(), ref)),
+  };
+
+  /** The Windows tab. Its 53-week map is under no filter, and a day on it opens Sessions
+   * over that day. */
+  #windowsTab(frame: ReturnType<typeof frameModel>, today: string) {
+    const reads = this.#windowsReads;
+    if (reads === null || !frame.below) return frame.cost === null ? nothing : html`<div class="old">${this.#cost(frame.cost)}</div>`;
+    const report = reads.heat?.value ?? null;
+    const map = report === null ? nothing : this.#heatGroup({ ...heatModel(report, today), sentence: mapSentence(report.tz) },
+                                                            report, (day) => {
+      const range = customRange(day, day);
+      if (range !== null) holdState({ range });
+      this.open(SESSIONS);
+    });
+    return windowsView({ reads, row: periodsWindow(this.#limits?.value ?? null), today, cost: frame.cost, map },
+                       this.#windowsActs);
+  }
+
   /** The heat map's group: its name, its sentence and the map, or its table in the
    * map's place. The map is drawn anew for each report, so a cell's focus does not
    * outlast the read it came from. */
-  #heatGroup(model: HeatModel, report: Report<DayRow>) {
+  #heatGroup(model: HeatModel, report: Report<DayRow>, picked: ((day: string) => void) | null = null) {
     const draw = heatDraw(model);
-    const pick = (day: string) => {
+    const pick = picked ?? ((day: string) => {
       const range = customRange(day, day);
       if (range !== null) holdState({ range });
-    };
+    });
     const pickByKey = (event: KeyboardEvent, day: string) => {
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
