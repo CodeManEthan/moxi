@@ -122,7 +122,7 @@ import type { Launched } from "./launched-model.ts";
 import type { HeatModel } from "./heat-model.ts";
 import {
   COPIED, COPY, costPath, FIND_MIN, FINDER_FIND, FINDER_FOOT, FINDER_FOOT_DAYS, FINDER_NONE, FINDER_TITLE, finderItems,
-  finderPath, frameModel, hasBelow, leading, newestDay, passLine, READING, shouldPass, unpricedOf, unpricedPath,
+  finderPath, frameModel, hasBelow, leading, meterBeside, newestDay, passLine, READING, shouldPass, unpricedOf, unpricedPath,
 } from "./frame-model.ts";
 import type { Band, Cost, FootLine, Nothing, OtherRead, StatusLine, Strip, StripMeter } from "./frame-model.ts";
 import type { LimitGroup, LimitRow } from "./limits-model.ts";
@@ -236,6 +236,9 @@ const STYLES = css`
   .rider { display: flex; align-items: center; gap: 8px; padding-left: 12px; font-size: var(--moxi-font-size-sm);
            line-height: 18px; color: var(--moxi-text-dim); white-space: nowrap; }
   .rider b { font-weight: 600; color: var(--moxi-text); }
+  /* On a page too narrow for the meter beside the tabs, it takes a line under the strip. */
+  .meterline { display: flex; margin: -6px 0 12px; }
+  .meterline .rider { flex-wrap: wrap; row-gap: 2px; padding-left: 2px; }
   .mark { margin-left: 4px; color: var(--moxi-warn); }
   .view { min-width: 0; }
   .old { max-width: ${COLUMN_PX}px; }
@@ -256,6 +259,12 @@ const STYLES = css`
   .finder li .d, .finder .foot { color: var(--moxi-text-dim); }
   .finder .foot { margin: 6px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; }
   * { box-sizing: border-box; }
+  /* A field or a select takes the theme's colours, not the browser's; a check box takes
+     the accent, as an act. A part's own rule for one wins over these. */
+  :where(select, input:not([type=checkbox], [type=radio])) {
+    font: inherit; color: var(--moxi-text); background-color: var(--moxi-bg);
+    border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
+  :where(input[type=checkbox], input[type=radio]) { accent-color: var(--moxi-accent); }
   p { margin: 0; }
   a, button.act { color: var(--moxi-text); text-decoration: none; cursor: pointer; }
   button.act { padding: 0; border: 0; background: none; font: inherit; }
@@ -563,6 +572,9 @@ const STYLES = css`
     .capl, .note { display: block; }
     .capl span, .note span { display: block; }
     .quietline { padding-top: 56px; white-space: normal; }
+    .shead { flex-direction: column; gap: 8px; }
+    .shead .right { text-align: left; }
+    .sacts { justify-content: flex-start; }
   }
 `;
 
@@ -1652,6 +1664,15 @@ export class UsagePage extends LitElement {
     }
   }
 
+  /** A chart drawn oldest first in a box narrower than it (`.scroll.from-end`) opens
+   * scrolled to its right end, the newest, once for each box drawn. */
+  protected updated(): void {
+    for (const box of this.renderRoot.querySelectorAll<HTMLElement>(".scroll.from-end:not([data-ended])")) {
+      box.dataset.ended = "";
+      box.scrollLeft = box.scrollWidth;
+    }
+  }
+
   render() {
     const limits = this.#limits;
     const status = this.#status;
@@ -1712,7 +1733,8 @@ export class UsagePage extends LitElement {
     this.#frameCounted = frame.nothing === null;
     return html`
       ${frame.band === null ? nothing : this.#band(frame.band)}
-      ${this.#strip(frame.strip, frame.meter, tab)}
+      ${this.#strip(frame.strip, meterBeside(this.width) ? frame.meter : null, tab)}
+      ${frame.meter === null || meterBeside(this.width) ? nothing : html`<div class="meterline">${this.#meter(frame.meter, "")}</div>`}
       ${frame.reading === null ? nothing : html`<p class="reading dim" data-part="reading">${frame.reading}</p>`}
       <div class="view" data-part="view" data-tab=${tab}>${this.#view(tab, frame, opened, state, today)}</div>
       ${frame.lines.length ? this.#lines(frame.lines) : nothing}
@@ -1814,11 +1836,17 @@ export class UsagePage extends LitElement {
       ${strip.open === null ? nothing : html`<button slot="action" type="button" class="tabs-act" data-part="open-session"
         aria-haspopup="dialog" aria-expanded=${String(this.finder)} title="Open a session (/)"
         @click=${() => { if (this.finder) this.#closeFinder(); else this.#openFinder(); }}>${strip.open}</button>`}
-      ${meter === null ? nothing : html`<span slot="end" class="rider" data-part="meter" title=${meter.title ?? nothing}>
+      ${meter === null ? nothing : this.#meter(meter, "end")}
+    </moxi-ui-tabs>`;
+  }
+
+  /** The leading window's meter: in the strip's `end` slot, or with no slot on a line of
+   * its own under the strip. */
+  #meter(meter: StripMeter, slot: string) {
+    return html`<span slot=${slot || nothing} class="rider" data-part="meter" title=${meter.title ?? nothing}>
         <span>${meter.name} <b>${meter.left}</b></span>
         <moxi-ui-meter value=${meter.value} tick=${meter.tick ?? nothing} tone=${meter.tone ?? nothing}
-          label=${meter.label}></moxi-ui-meter>${meter.resets === null ? nothing : html`<span>${meter.resets}</span>`}</span>`}
-    </moxi-ui-tabs>`;
+          label=${meter.label}></moxi-ui-meter>${meter.resets === null ? nothing : html`<span>${meter.resets}</span>`}</span>`;
   }
 
   /** `+ Open…`: a search, then the running sessions and the dearest, each opening its tab. */
@@ -2087,7 +2115,7 @@ export class UsagePage extends LitElement {
         <div class="chartl"><span data-part="sentence">${model.sentence}</span>
           <button type="button" class="act" data-part="table-toggle"
             @click=${() => { this.heatTable = !this.heatTable; }}>${this.heatTable ? CHART : TABLE}</button></div>
-        ${this.heatTable ? this.#table(model.table) : keyed(report, html`<div class="scroll heat">
+        ${this.heatTable ? this.#table(model.table) : keyed(report, html`<div class="scroll heat from-end">
           <svg class="ch hm" data-part="heat" role="group" aria-label=${model.aria} width=${draw.width}
             height=${draw.height} viewBox="0 0 ${draw.width} ${draw.height}">${svg`
             ${draw.months.map((month) => svg`<text x=${month.x} y=${HEAT_SIZE.months - 3}>${month.text}</text>`)}

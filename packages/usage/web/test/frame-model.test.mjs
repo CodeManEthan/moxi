@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   costPath, filesByHarness, fillLine, finderItems, finderPath, frameModel, INDEX_COMMAND, leading, leftOf, newestDay,
-  passLine, shouldPass, stripMeter, stripModel, unpricedPath,
+  meterBeside, METER_BESIDE_MIN_PX, passLine, shouldPass, stripMeter, stripModel, unpricedPath,
 } from "../src/frame-model.ts";
 import { spanShort } from "../src/days.ts";
 
@@ -420,4 +420,12 @@ test("a span is said short and never more than it is", () => {
   assert.deepEqual([spanShort(30), spanShort(40 * 60 + 59), spanShort(3600 * 16 + 51 * 60), spanShort(7200),
                     spanShort(86400 * 2 + 3600 * 3), spanShort(86400)],
                    ["under a minute", "40 m", "16 h 51 m", "2 h", "2 d 3 h", "1 d"]);
+});
+
+test("the meter sits beside the tabs only on a page wide enough for both", () => {
+  assert.equal(meterBeside(1200), true);
+  assert.equal(meterBeside(METER_BESIDE_MIN_PX), true);
+  assert.equal(meterBeside(METER_BESIDE_MIN_PX - 1), false);
+  // A phone: the meter takes a line under the strip.
+  assert.equal(meterBeside(358), false);
 });
