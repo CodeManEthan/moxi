@@ -158,12 +158,13 @@ export interface Where {
 /**
  * Reads the places and works out the line: the newest place when there is one, else the
  * first open, from the projects rows the answer lists. A places read that fails opens on
- * the home folder, with no projects.
+ * the home folder, with no projects. `shown` says whether the shell lists projects too:
+ * without it the line has no projects, whatever the answer says.
  */
-export async function openWhere(read: Read): Promise<Where> {
+export async function openWhere(read: Read, shown = true): Promise<Where> {
   const answer = await read("launcher", "api/places");
   const places = answer.status === 200 ? parsePlaces(answer.data) : null;
-  const projects = withProjects(places);
+  const projects = shown && withProjects(places);
   const rows = places?.places ?? [];
   const home = places?.home ?? "";
   const actor = places?.actor ?? "";

@@ -137,7 +137,8 @@ function folded(a: string, b: string): number {
 
 /** The preset applied once `pick` is picked on the line above the box, `applied` being the
  * one applied before. A seat stays. A project takes a project preset off: no preset is
- * applied by picking a place. A folder or Scratch leaves the preset as it was. */
+ * applied by picking a place, and an agent home applies no seat. A folder, Scratch or a
+ * new inbox folder leaves the preset as it was. */
 export function afterPick(applied: Choice, pick: Pick): Choice {
   return applied.kind === "project" && pick.kind === "project" ? NO_PRESET : applied;
 }

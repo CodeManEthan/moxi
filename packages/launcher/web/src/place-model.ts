@@ -21,7 +21,7 @@ import {
   typedFolder,
 } from "./prompt-model.ts";
 import type { Clock, InboxOne, Listed, Pick, Place } from "./prompt-model.ts";
-import { nameHolders } from "./preset-model.ts";
+import { nameHolders, runningWords } from "./preset-model.ts";
 import type { RunningEntry } from "./running-model.ts";
 
 /** A tab of the menu. */
@@ -178,6 +178,33 @@ export function menuRows(facts: MenuFacts, pick: Pick, now: Date, hour: Clock = 
 /** What `+ New inbox folder` says it makes. */
 export function newInboxWords(slug: string): string {
   return `notes makes ${INBOX_DIM}${slug} at launch`;
+}
+
+/** The word the line under the box starts with for a new inbox folder. */
+export const INBOX_WORD = "Inbox";
+
+/** The line under the box for the place picked, where it has one: `word`, the row's
+ * `name` in bold (none for a new inbox folder), what `said`, and the launch `holder`
+ * that `Open` goes to. */
+export interface PlaceLine {
+  word: string;
+  name: string;
+  said: string;
+  holder: RunningEntry | null;
+}
+
+/**
+ * The line under the box for `pick`: for a new inbox folder, `Inbox · notes makes
+ * inbox/<slug> at launch`, following the box as the slug does; for an agent home a launch
+ * running now holds by its key, `Agent <key> · running in slot 3 · Open`, read by the same
+ * name match as the Seat palette, the button staying a launch. Null for any other place.
+ */
+export function placeLine(pick: Pick, listed: readonly Listed[] | null, running: readonly RunningEntry[],
+                          slug: string): PlaceLine | null {
+  if (pick.kind === "inbox") return { word: INBOX_WORD, name: "", said: newInboxWords(slug), holder: null };
+  if (pick.kind !== "project" || listed?.find((row) => row.key === pick.key)?.kind !== "agent") return null;
+  const holder = nameHolders(pick.key, running)[0] ?? null;
+  return holder === null ? null : { word: kindWord("agent"), name: pick.key, said: runningWords(holder), holder };
 }
 
 /** The row a typed folder path offers on One-offs, or null when `query` is not a path. */

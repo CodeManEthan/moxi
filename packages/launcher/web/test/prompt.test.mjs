@@ -131,6 +131,13 @@ test("without the projects rows the newest place is its folder, though the page 
   assert.deepEqual(where.pick, { kind: "folder", path: "/home/alice/code/proj-a/web" });
 });
 
+test("with projects not listed by the shell the newest place is its folder", async () => {
+  const { read } = reads({ "launcher api/places": { status: 200, data: PLACES } });
+  const where = await openWhere(read, false);
+  assert.equal(where.withProjects, false);
+  assert.deepEqual(where.pick, { kind: "folder", path: "/home/alice/code/proj-a/web" });
+});
+
 test("a Home that never launched opens by how many projects rows the places list", async () => {
   const opened = async (listed) => {
     const { read, asked } = reads({ "launcher api/places": { status: 200, data: { ...PLACES, places: [], listed } } });

@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  countWords, EMPTY_WORDS, INBOX_SLUG, inboxSlug, menuRows, missLine, newInboxWords, nextTab, slugDate, tabCounts, tabOf,
-  tabOfPick, tabRows, tabsShown,
+  countWords, EMPTY_WORDS, INBOX_SLUG, inboxSlug, menuRows, missLine, newInboxWords, nextTab, placeLine, slugDate, tabCounts,
+  tabOf, tabOfPick, tabRows, tabsShown,
 } from "../src/place-model.ts";
 
 const HOME = "/home/alice";
@@ -174,4 +174,28 @@ test("a new inbox folder is named from the date and the brief's first three word
 test("a slug's date is the browser's day", () => {
   assert.equal(slugDate(new Date(2026, 0, 5, 23, 59)), "2026-01-05");
   assert.equal(slugDate(new Date(2026, 11, 31, 0, 0)), "2026-12-31");
+});
+
+// --- the line under the box for the place picked ----------------------------------------------
+
+test("a new inbox folder's line names the slug notes makes at launch", () => {
+  const line = placeLine({ kind: "inbox" }, LISTED, [], "2026-11-26-paint-the-fence");
+  assert.deepEqual(line, { word: "Inbox", name: "", said: "notes makes inbox/2026-11-26-paint-the-fence at launch",
+                           holder: null });
+});
+
+test("a running agent home's line says where it runs and holds the launch Open goes to", () => {
+  const holder = running("desk-agent@moxi");
+  const line = placeLine({ kind: "project", key: "desk-agent" }, LISTED, [running("other"), holder], "");
+  assert.deepEqual(line, { word: "Agent", name: "desk-agent", said: "running in slot 2", holder });
+});
+
+test("no line for an agent home not running, a project, a topic, a folder or scratch", () => {
+  const held = [running("desk-agent"), running("atlas"), running("gardening")];
+  for (const pick of [{ kind: "project", key: "career-strategist" }, { kind: "project", key: "atlas" },
+                      { kind: "project", key: "gardening" }, { kind: "project", key: "unknown" },
+                      { kind: "folder", path: "/srv/atlas" }, { kind: "scratch" }]) {
+    assert.equal(placeLine(pick, LISTED, held, "x"), null, JSON.stringify(pick));
+  }
+  assert.equal(placeLine({ kind: "project", key: "desk-agent" }, null, held, ""), null);
 });

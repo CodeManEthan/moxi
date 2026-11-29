@@ -24,6 +24,11 @@
 // Seat palette's `Open` goes. On a narrow page the menu fills the screen, with its title and
 // `Close`. A launch names the one place the line names: Scratch sends `scratch` and nothing
 // else, a new inbox folder sends `inbox`, and a folder or a projects row sends `scratch` off.
+// A new inbox folder's slug is the date and the box's first three words, so a line under the
+// box, `Inbox notes makes inbox/<slug> at launch`, follows the box as it is typed in. An
+// agent home a launch running now holds keeps the button a launch, with a line under the box,
+// `Agent <key> running in slot 3 · Open`. A pick sets the place only: an agent home applies
+// no seat, and the `Seat preset` trigger shows what it showed before.
 //
 // The chip reads `/api/catalog` and `/api/form`: its face is the harness, the model and
 // the effort the form is filled with, until one is set in its menu. A read of either that
@@ -211,8 +216,8 @@ import {
   TARGETS_FRESH_MS, tilde, typedFolder, valueOf, whereFace,
 } from "./prompt-model.ts";
 import {
-  countWords, EMPTY_WORDS, FIND_WORDS, inboxSlug, MENU_TITLE, menuRows, missLine, nextTab, slugDate, TAB_WORDS, tabCounts,
-  tabOfPick, tabRows, tabsShown,
+  countWords, EMPTY_WORDS, FIND_WORDS, inboxSlug, MENU_TITLE, menuRows, missLine, nextTab, placeLine, slugDate, TAB_WORDS,
+  tabCounts, tabOfPick, tabRows, tabsShown,
 } from "./place-model.ts";
 import type { MenuRow, Miss, Tab } from "./place-model.ts";
 import {
@@ -238,6 +243,10 @@ import type { InlineBrief } from "./preview-model.ts";
 const TAG = "moxi-launcher-prompt";
 /** The id of the card under a recent, which names the recent it is for. */
 const CARD_ID = "recent-card";
+/** The optional modules whose places the line's menu lists, each while the shell lists it
+ * and `/api/places` answers for it. */
+const PROJECTS = "projects";
+const NOTES = "notes";
 
 /** `/api/recent`'s answer for one recent, read with the button's default `run`, at `at` by the
  * page's clock. */
@@ -1179,7 +1188,7 @@ export class LauncherPrompt extends LitElement {
   /** Reads the places and sets the line, once for each time the piece is connected. */
   async #open(): Promise<void> {
     const mine = (this.#opened += 1);
-    const [where] = await Promise.all([openWhere(api), this.#readPresets(), this.#readRunning()]);
+    const [where] = await Promise.all([openWhere(api, installed(PROJECTS)), this.#readPresets(), this.#readRunning()]);
     if (mine !== this.#opened) return;
     this.#withProjects = where.withProjects;
     this.#home = where.home;
@@ -1246,9 +1255,10 @@ export class LauncherPrompt extends LitElement {
     this.#take(read);
   }
 
-  /** Keeps what a places read lists of the projects rows and the inbox. */
+  /** Keeps what a places read lists of the projects rows and the inbox, each while the
+   * shell lists its module too. */
   #take(read: Places): void {
-    this.#known = { listed: this.#withProjects ? read.listed : null, inbox: read.inbox };
+    this.#known = { listed: this.#withProjects ? read.listed : null, inbox: installed(NOTES) ? read.inbox : null };
     this.#unread = read.unread;
     this.requestUpdate();
   }
@@ -1376,6 +1386,7 @@ export class LauncherPrompt extends LitElement {
           @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>
         <div class="boxrow"><div class="left">${this.#plus()}${this.#chip()}${this.#optionsWord()}</div>${this.#button()}</div>
       </div>
+      ${this.#placeLine()}
       ${this.#seatLine()}
       ${this.#fileLine()}
       ${this.#handoffLine()}
@@ -1601,6 +1612,18 @@ export class LauncherPrompt extends LitElement {
       line.state}${holder !== null ? html` · <a href=${hrefOf(this.#openPlace(holder))} data-act="open"
         @click=${(event: MouseEvent) => this.#openHolder(event, holder)}>${OPEN}</a>`
         : line.tail === "" ? nothing : ` · ${line.tail}`}</span></div>`;
+  }
+
+  /** The line under the box for the place picked: a new inbox folder's slug, following the
+   * box, or an agent home a launch runs under now, with `Open`; absent for any other. */
+  #placeLine() {
+    const line = this.pick === null ? null : placeLine(this.pick, this.#known.listed, this.running, this.#slug);
+    if (line === null) return nothing;
+    const holder = line.holder;
+    return html`<div class="changed" data-line="place"><span><span class="k">${line.word}</span>${
+      line.name === "" ? nothing : html`<b>${line.name}</b> · `}${line.said}${holder === null ? nothing : html` · <a
+        href=${hrefOf(this.#openPlace(holder))} data-act="open"
+        @click=${(event: MouseEvent) => this.#openHolder(event, holder)}>${OPEN}</a>`}</span></div>`;
   }
 
   #folder(dim: string, name: string) {
