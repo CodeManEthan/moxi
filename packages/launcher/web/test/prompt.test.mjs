@@ -4,9 +4,9 @@ import test from "node:test";
 import { fieldsFor, filledFields, NO_PRESET, parseCatalog, parseForm, parsePreview } from "../src/panel.ts";
 import {
   briefFileOf, buttonWords, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, copied, edited, FIRST_TURN, RESUMING, resumeSent, followed, following, HOME_REFUSALS, IDLE, inFlight, launched, LAUNCHED, launchRequest, notesOf, NO_TARGETS,
-  afterNoAnswer, aroundPage, parseTargets, PRESSED, UNREAD_TARGETS, previewed, runMenu, runOf, slotWords, startedWords, stopped,
+  afterNoAnswer, aroundLaunches, parseTargets, PRESSED, UNREAD_TARGETS, previewed, runMenu, runOf, slotWords, startedWords, stopped,
   chipFace, chipMenu, firstOpen, folderFace, formValues, harnessName, hasEffort, HOME, openWhere, parsePlaces, pickOf, pickValues, placed, placeRows,
-  placeTime, projectKeys, samePick, SCRATCH_PICK, takesScratch, tilde, typedFolder, valueOf, whereFace, withProjects,
+  formUnread, NO_PLACE, notLaunched, placeTime, projectKeys, samePick, SCRATCH_PICK, takesScratch, tilde, typedFolder, valueOf, whereFace, withProjects,
 } from "../src/prompt-model.ts";
 
 const place = (project_key, cwd, at = "2026-11-10T18:45:00Z") => ({ project_key, cwd, at });
@@ -754,6 +754,14 @@ test("a headless launch from an empty box is refused in Home's own words, others
   assert.deepEqual(texts(sent.flight), [HOME_REFUSALS["no-brief"]]);
 });
 
+test("a launch that never leaves the page ends with the line that says why", () => {
+  const flight = notLaunched(NO_PLACE);
+  assert.equal(inFlight(flight), false);
+  assert.deepEqual(flight.lines, [{ name: "refused", tone: "problem", text: NO_PLACE }]);
+  assert.equal(formUnread("no answer from the shell"), "The launch form can't be read: no answer from the shell.");
+  assert.equal(formUnread(""), "The launch form for this preset can't be read.");
+});
+
 test("a preview that can't be read ends the launch and says why", () => {
   assert.deepEqual(texts(previewed({ status: 0, data: null }).flight), ["The launch failed: no answer from the shell"]);
   assert.deepEqual(texts(previewed({ status: 503, data: { error: "busy" } }).flight),
@@ -845,13 +853,17 @@ test("a failed row shows the sentence recorded for it, and its reason word where
   assert.deepEqual(texts(followed(flight, status(row))), ["The launch failed: occupied"]);
 });
 
-test("the two lines that send the user to the launcher's page are cut around its name", () => {
+test("the two lines that send the user to Home's Launches list name the launch and are cut around the list's name", () => {
   const flight = launched(STARTED, SLOT_2, []).flight;
   const late = followed(flight, status(launch("spawning", { stale: true })));
-  assert.deepEqual(aroundPage(late.lines[0]), ["Not started yet, and it should have been by now. The ", " lists it."]);
-  assert.deepEqual(aroundPage(stopped(flight).lines[0]), ["Stopped watching this launch. The ", " lists it."]);
-  assert.equal(aroundPage(flight.lines[0]), null);
-  assert.equal(aroundPage({ name: "warning", tone: "dim", text: "The Launcher page is elsewhere" }), null);
+  assert.equal(late.lines[0].request, "r1");
+  assert.deepEqual(aroundLaunches(late.lines[0]), ["Not started yet, and it should have been by now. ", ", below, lists it."]);
+  // A launch whose row never came is still named by the request id its status path holds.
+  assert.equal(stopped(flight).lines[0].request, "r1");
+  assert.deepEqual(aroundLaunches(stopped(flight).lines[0]), ["Stopped watching this launch. ", ", below, lists it."]);
+  assert.equal(aroundLaunches(flight.lines[0]), null);
+  assert.equal(aroundLaunches({ name: "warning", tone: "dim", text: "Launches are elsewhere", request: "r1" }), null);
+  assert.equal(aroundLaunches({ name: "late", tone: "plain", text: "Launches, below, lists it." }), null);
 });
 
 test("no row yet, a row still starting, and a read that failed change nothing", () => {
@@ -866,7 +878,7 @@ test("a row that should have started gives the button back and is followed on to
   const { flight } = launched(STARTED, SLOT_2, []);
   const late = followed(flight, status(launch("spawning", { stale: true })));
   assert.deepEqual([late.phase, back(late), following(late), late.started, texts(late)],
-                   ["late", true, true, false, ["Not started yet, and it should have been by now. The Launcher page lists it."]]);
+                   ["late", true, true, false, ["Not started yet, and it should have been by now. Launches, below, lists it."]]);
   assert.equal(followed(late, status(launch("spawning", { stale: true }))), late);
   assert.deepEqual(texts(followed(late, status(launch("started")), clock)), ["Started in slot 2 · 20:42"]);
   assert.deepEqual(texts(followed(late, status(launch("failed", { reason: "tmux is gone" })))), ["The launch failed: tmux is gone"]);
@@ -878,7 +890,7 @@ test("the end of the follow gives the button back, with no row or a row still st
   for (const open of [flight, late]) {
     const done = stopped(open);
     assert.deepEqual([back(done), following(done), done.started, texts(done)],
-                     [true, false, false, ["Stopped watching this launch. The Launcher page lists it."]]);
+                     [true, false, false, ["Stopped watching this launch. Launches, below, lists it."]]);
   }
   assert.equal(stopped(IDLE), IDLE);
 });
@@ -913,9 +925,9 @@ test("a resume that goes stale, or is watched to the end, has the launch's two l
   const { flight } = resumeSent(STARTED);
   const late = followed(flight, status(launch("spawning", { stale: true })));
   assert.deepEqual([late.phase, back(late), texts(late)],
-                   ["late", true, ["Not started yet, and it should have been by now. The Launcher page lists it."]]);
+                   ["late", true, ["Not started yet, and it should have been by now. Launches, below, lists it."]]);
   assert.deepEqual(texts(followed(late, status(launch("started", { slot: "3" })), clock)), ["Resumed in slot 3 · 20:42"]);
-  assert.deepEqual(texts(stopped(flight)), ["Stopped watching this launch. The Launcher page lists it."]);
+  assert.deepEqual(texts(stopped(flight)), ["Stopped watching this launch. Launches, below, lists it."]);
 });
 
 test("a resume refused, used already, copied as a command or unanswered gives the button back", () => {

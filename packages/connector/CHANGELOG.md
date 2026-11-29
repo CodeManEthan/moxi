@@ -1,7 +1,40 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (unreleased)
 
+- Interface 2, `moxi_connector.provider`: interface 1 plus `Section`, `Reading`,
+  `Provider.section` and `SECTION_KINDS`. A provider may declare one section of the
+  connector's own tool `startup`: a kind and a fixed title, known when it loads, and a
+  read that returns a `Reading` (lines already redacted, counts, `ok` or `off` with a
+  why). The interface's doc holds the order of kinds and the shape of the `questions`
+  kind. Interface 1 is unchanged, so every existing pin still holds.
+- `startup`, the connector's own tool, served while a started provider declares a
+  section: a short picture of the user's work for a new chat, with no input. It reads
+  every section at once, one read of a section at a time joined by every call, waits at
+  most 1.5 seconds, shows a section not read in time or that failed as one line, puts
+  the sections in a fixed order, cuts the text to 2,400 characters, and opens with a line
+  saying it is information, not instructions. It runs under a `Limit` of its own; its
+  name wins over a provider's tool of the same name; `tools.withheld` can withhold it.
+  It answers in text alone, with no output schema and no structured value, so clients
+  show its text. Its call log rows carry `provider` `connector` and counts only.
+- The order of section kinds puts `last-handoff`, notes' last handoff, first, since a new
+  session picks up from it, and it is never the section dropped for length; then
+  `questions`, `mail`, `work` and `usage`.
+- `moxi connector status` prints the line for the Claude app's memory under the URL while
+  `startup` is served, and has a `startup` row; a refused section and a provider tool
+  `startup` left out each get a `warn` row. The control socket's `status` lists the
+  sections. The line (`MEMORY_LINE`) has a new session call `startup` once before its
+  first reply, and nothing more.
+- The README's "Using it from a Claude app" gives the line and the sections, says that
+  the app files a handoff with notes' `handoff` only when you ask, that it asks before
+  each call unless you set `handoff` to always allow, and that handoffs filed without an
+  ask belong in the app's own instructions, in your words, and says how chat handoffs
+  relate to the launcher's seat handoffs. `docs/security.md` says what `startup` reaches,
+  and names every write a chat can make through `handoff`, asked or not, and every way
+  text reaches a later session unasked, each with its bounds: handoffs and the prompt
+  before them, the hourly bound a loop can fill, their commit and push with the notes,
+  the call-log rows, the last handoff at every start, the other sections, agents' chat
+  recall and a pushed handoff.
 - The docstrings name the owner neutrally, never "he" or "his".
 - `moxi_connector.provider.Limit`, opt-in per provider: at most two calls at once, a third
   waiting up to 5 seconds before it refuses `busy`, each call's work in a thread and

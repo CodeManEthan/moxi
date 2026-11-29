@@ -23,7 +23,7 @@ from moxi.doctor import Row, _run
 from moxi.units import _backend, _state
 from moxi.units._launchd import LaunchdBackend
 from moxi.units._types import UnitChange, UnitState, Wrapped
-from moxi_dev.testing import console_script
+from moxi_dev.testing import console_script, time_settings
 
 from fake_backend import FakeBackend, FakeSupervisor
 
@@ -416,13 +416,14 @@ def test_a_failing_units_from_and_a_bad_health_key_are_reported(d):
 
 
 def test_a_timer_s_newest_run_line_is_its_row(d):
+    time_settings("UTC", "24-hour")
     d.installed(TIMERS=TIMER)
     runs = d.state_dir() / "runs.jsonl"
     for result, code in (("ran", 0), ("ran", 2)):
         files.append_record(runs, {"unit": "demo/snapshot", "at": "2026-10-30T10:00:00Z",
                                    "seconds": 1.5, "result": result, "exit": code})
     row = d.rows("demo")[("demo", "timer snapshot last run")]
-    assert (row.state, row.detail) == ("warn", "ran at 2026-10-30T10:00:00Z, exit 2")
+    assert (row.state, row.detail) == ("warn", "ran at 2026-10-30 10:00, exit 2")
     assert row.fix == "journalctl --user -u moxi-demo-snapshot.timer"
     files.append_record(runs, {"unit": "demo/snapshot", "at": "2026-10-30T11:00:00Z",
                                "seconds": 0.0, "result": "unreadable", "exit": 3})
@@ -500,6 +501,7 @@ def test_a_failed_supervisor_read_makes_every_unit_row_warn_unknown(d):
 
 
 def test_an_armed_timer_whose_last_run_failed_is_ok_and_its_run_line_warns(d):
+    time_settings("UTC", "24-hour")
     d.installed(TIMERS=TIMER)
     d.sup.props["moxi-demo-snapshot.service"] = {"ActiveState": "failed",
                                                  "Result": "exit-code", "ExecMainStatus": 2}
@@ -510,7 +512,7 @@ def test_an_armed_timer_whose_last_run_failed_is_ok_and_its_run_line_warns(d):
     unit = got[("demo", "timer snapshot")]
     assert unit.state == "ok" and unit.detail.startswith("up to date; active")
     last = got[("demo", "timer snapshot last run")]
-    assert (last.state, last.detail) == ("warn", "ran at 2026-10-30T10:00:00Z, exit 2")
+    assert (last.state, last.detail) == ("warn", "ran at 2026-10-30 10:00, exit 2")
 
 
 RUN_LINE = {"unit": "demo/snap", "at": "t", "seconds": 1.0, "result": "ran", "exit": 2}
@@ -871,6 +873,7 @@ def test_health_reaches_a_daemon_units_from_declares(d, tmp_path):
 # -- the wrap of a foreign timer ---------------------------------------------------------------
 
 def test_a_wrap_shows_the_timer_s_state_its_key_and_its_last_run(d):
+    time_settings("UTC", "24-hour")
     d.installed(DAEMONS=DAEMON)
     d.sup.extra |= {"backup.timer", "backup-run.service"}
     d.sup.triggers["backup.timer"] = "backup-run.service"
@@ -889,7 +892,7 @@ def test_a_wrap_shows_the_timer_s_state_its_key_and_its_last_run(d):
     got = d.rows("demo")
     assert got[("demo", "wrap backup.timer switch")].state == "ok"
     assert got[("demo", "wrap backup.timer last run")].detail == (
-        "ran at 2026-10-30T10:00:00Z, exit 0 in 3 s")
+        "ran at 2026-10-30 10:00, exit 0 in 3 s")
     d.sup.state("backup.timer").update(active=False)
     assert d.rows("demo")[("demo", "wrap backup.timer")].state == "warn"
 

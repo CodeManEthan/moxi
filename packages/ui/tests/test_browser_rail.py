@@ -1,8 +1,8 @@
-"""`<moxi-ui-rail>` in a browser: each state's marker, its word, count and `here`, the line
-solid through what is settled and dashed after, the cell widths, a wide mark's children,
-the `moxi-rail-mark` event for a click, Enter and Space, a quiet mark, `open`, the small
-and vertical rails, the plain marks of an engine below the floor, and the three state
-colours in every colour set.
+"""`<moxi-ui-rail>` in a browser: each state's marker, its word, count and `here`, a count of
+several digits on one line at desk and phone widths, the line solid through what is settled
+and dashed after, the cell widths, a wide mark's children, the `moxi-rail-mark` event for
+a click, Enter and Space, a quiet mark, `open`, the small and vertical rails, the plain
+marks of an engine below the floor, and the three state colours in every colour set.
 
 The rails are put in the shell's panel by the test: the element is the client's, so no
 module's page is needed to draw one."""
@@ -162,6 +162,22 @@ def test_word_count_label_and_here_are_drawn_and_text_stays_text(ui_page):
     expect(ui_page.get_by_role("button", name="done, v9")).to_be_visible()
     ui_page.locator("#r-1").evaluate("(node) => node.removeAttribute('count')")
     expect(_cell(ui_page, "r-1").locator(".count")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_count_of_two_or_three_digits_stays_on_one_line(ui_page, width):
+    ui_page.set_viewport_size({"width": width, "height": 800})
+    _place(ui_page, [("r", {}, [
+        ({"state": "done", "settled": ""}, None),
+        ({"state": "yours", "count": "21", "here": ""}, None),
+        ({"state": "yours", "count": "121"}, None),
+        ({"state": "todo"}, None),
+    ])])
+    for i, digits in ((1, "21"), (2, "121")):
+        count = _cell(ui_page, f"r-{i}").locator(".count")
+        expect(count).to_have_text(digits)
+        # One line is the count's line height; a wrapped count is two or three of them.
+        assert _box(count)["height"] == 11, (width, digits, _box(count))
 
 
 def test_the_line_is_solid_through_settled_marks_to_the_first_not_settled_and_dashed_after(ui_page):

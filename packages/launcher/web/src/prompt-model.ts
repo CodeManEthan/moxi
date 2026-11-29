@@ -631,12 +631,15 @@ export const BUILT_IN_TOOLS = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", 
  * with. It says it starts off the user's usual permissions exactly when one of its
  * permission rows does, against `base` (see `offPosture`): the same harness's form read
  * with no preset, which is `fields` when none is applied. `filled` names the rows of `set`
- * filled from the last launch, which the request names in its own `filled`.
+ * filled from the last launch, which the request names in its own `filled`. `send` names
+ * the withheld first-turn rows the user chose to send (`Send it too`): such a row left
+ * empty goes in neither list, so the launch takes the text the layers give it; a brief
+ * file set through the `+` still leaves the brief out.
  */
 export function launchRequest(fields: readonly FieldDescriptor[], form: Form | null,
                               set: Readonly<Record<string, FormValue>>, run: Run,
                               base: readonly FieldDescriptor[] = fields, choice: Choice = NO_PRESET,
-                              filled: readonly string[] = []): LaunchBody {
+                              filled: readonly string[] = [], send: readonly string[] = []): LaunchBody {
   const values = formValues(fields, set);
   const slotted = "slot" in values;
   for (const name of PLACED) delete values[name];
@@ -645,7 +648,8 @@ export function launchRequest(fields: readonly FieldDescriptor[], form: Form | n
   const turn: Record<string, string | null> = { brief: box, brief_file: file, handoff: handoffOf(fields, set) };
   for (const name of FIRST_TURN) if (name in values) values[name] = turn[name] ?? null;
   const withheld = new Set((form?.rows ?? []).filter((row) => row.withheld).map((row) => row.name));
-  const kept = new Set([...withheld].filter((name) => !(FIRST_TURN as readonly string[]).includes(name)));
+  const kept = new Set([...withheld].filter((name) => !(FIRST_TURN as readonly string[]).includes(name)
+    || (name === "brief" && file === null && send.includes(name))));
   const request = requestOf(fields, values, withheld, kept);
   request.values.target = run.target;
   if (run.target === "slot" && run.named && run.slot !== null) request.values.slot = String(run.slot);
@@ -707,13 +711,15 @@ export function dangerSentences(field: FieldDescriptor, value: string): [string,
 
 /** One line under the box. `name` says which line it is, for the page to mark it; `dim`
  * is a note, `problem` what stopped the launch. `command` is a command drawn under the
- * line for the user to copy by hand. */
+ * line for the user to copy by hand. `request` is the launch the line links to in Home's
+ * Launches list. */
 export interface Line {
   name: "starting" | "started" | "failed" | "refused" | "used" | "late" | "stopped" | "copied" | "not-copied"
     | "warning" | "left-out";
   tone: "plain" | "dim" | "problem";
   text: string;
   command?: string;
+  request?: string;
 }
 
 /**
@@ -775,6 +781,20 @@ export const HOME_REFUSALS: Readonly<Record<string, string>> = {
 export function refusalWords(found: { code?: string; problem: string; hint: string }): string {
   if (found.code !== undefined && Object.hasOwn(HOME_REFUSALS, found.code)) return HOME_REFUSALS[found.code];
   return sentence(found.problem, found.hint);
+}
+
+/** Home's line for a preset row's `Launch` while the line above the box names no place yet. */
+export const NO_PLACE = "Choose where the agent starts on the line above the box, then launch.";
+
+/** Home's line for a preset row's `Launch` when the launch form for the preset could not be
+ * read; `why` is what the read met, "" when it said nothing. */
+export function formUnread(why: string): string {
+  return why === "" ? "The launch form for this preset can't be read." : `The launch form can't be read: ${why}.`;
+}
+
+/** A launch that never left the page, with the line that says why. */
+export function notLaunched(text: string): Flight {
+  return ended([{ name: "refused", tone: "problem", text }]);
 }
 
 export const FAILED = "The launch failed: ";
@@ -861,17 +881,17 @@ export function launched(result: ApiResult, run: Run, notes: Line[]):
 /** The launch states that mean the session started. */
 export const LAUNCHED: readonly string[] = ["started", "ready", "sending", "first-sent"];
 
-export const LATE = "Not started yet, and it should have been by now. The Launcher page lists it.";
-export const STOPPED = "Stopped watching this launch. The Launcher page lists it.";
+export const LATE = "Not started yet, and it should have been by now. Launches, below, lists it.";
+export const STOPPED = "Stopped watching this launch. Launches, below, lists it.";
 
-/** The launcher's page as those two lines name it. */
-export const LAUNCHER_PAGE = "Launcher page";
+/** Home's Launches list as those two lines name it. */
+export const LAUNCHES_LIST = "Launches";
 
-/** A line's text around the launcher's page's name, for the page to make the name a link;
- * null for a line that does not send the user there. */
-export function aroundPage(line: Line): [string, string] | null {
-  const at = line.name === "late" || line.name === "stopped" ? line.text.indexOf(LAUNCHER_PAGE) : -1;
-  return at < 0 ? null : [line.text.slice(0, at), line.text.slice(at + LAUNCHER_PAGE.length)];
+/** A line's text around the Launches list's name, for the box to make the name a link to
+ * the launch's row; null for a line that does not send the user there. */
+export function aroundLaunches(line: Line): [string, string] | null {
+  const at = (line.name === "late" || line.name === "stopped") && line.request ? line.text.indexOf(LAUNCHES_LIST) : -1;
+  return at < 0 ? null : [line.text.slice(0, at), line.text.slice(at + LAUNCHES_LIST.length)];
 }
 
 /** `Started in slot 2 · 19:06`, or `Started headless · 19:06`, from what the row records;
@@ -909,14 +929,15 @@ export function followed(flight: Flight, result: ApiResult, hour: Clock = HOUR):
     return fail(read.why || row.reason || "the launcher gave no reason");
   }
   if (row.stale === true && flight.phase === "starting") {
-    return { ...flight, phase: "late", lines: [{ name: "late", tone: "plain", text: LATE }] };
+    return { ...flight, phase: "late", lines: [{ name: "late", tone: "plain", text: LATE, request: row.request_id }] };
   }
   return flight;
 }
 
 /** The end of the follow: the row never came, or never left its first state. */
 export function stopped(flight: Flight): Flight {
-  return following(flight) ? ended([{ name: "stopped", tone: "plain", text: STOPPED }], flight.notes) : flight;
+  if (!following(flight)) return flight;
+  return ended([{ name: "stopped", tone: "plain", text: STOPPED, request: flight.status?.request }], flight.notes);
 }
 
 /** An edit of the box: the lines of a launch that has ended go, and a late launch is no

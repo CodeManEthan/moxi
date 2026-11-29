@@ -13,7 +13,8 @@ import pytest
 from conftest import write_config
 from moxi import doctor as moxi_doctor
 from moxi import modules
-from moxi_turns import claude_leg, client, codex_hooks, doctor, hooktimes, listeners, module
+from moxi_turns import (claude_leg, client, codex, codex_hooks, codex_user, doctor, hooktimes,
+                        listeners, module, opencode, opencode_plugin)
 
 
 class Entry:
@@ -33,6 +34,19 @@ def rows_by_name():
         assert isinstance(row, moxi_doctor.Row) and row.module == "turns"
         out[row.name] = row
     return out
+
+
+@pytest.fixture
+def harnesses_here(monkeypatch):
+    """Codex and OpenCode both found here; nothing runs either."""
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: "/x/codex")
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: "/x/opencode")
+
+
+@pytest.fixture
+def no_harnesses(monkeypatch):
+    """Neither Codex nor OpenCode found here (Codex is already absent by the conftest)."""
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: None)
 
 
 @pytest.fixture
@@ -333,7 +347,8 @@ def test_with_no_guard_on_the_shipped_guards_read_off_with_their_switch(
         assert row.fix == f"moxi config set turns {key} true"
 
 
-def test_a_guard_on_names_its_source_and_where_it_runs(turns_env, registry, guard_group):
+def test_a_guard_on_names_its_source_and_where_it_runs(turns_env, registry, guard_group,
+                                                       harnesses_here):
     guard_group["entries"] = [GuardEntry("mod", [
         a_guard("both"), a_guard("claude-only", calls={"claude": ("Bash",)}),
         a_guard("by-switch", switch="mod.switch"), a_guard("idle", doc="Idle guard.")])]
@@ -350,11 +365,79 @@ def test_a_guard_on_names_its_source_and_where_it_runs(turns_env, registry, guar
     assert "guard mod.both: codex" not in rows and "guard mod.both: claude" not in rows
     for gid in ("mod.both", "mod.claude-only", "mod.by-switch"):
         row = rows[f"guard {gid}: opencode"]
-        assert row.state == "ok" and "no pre-tool point" in row.detail
+        assert row.state == "ok" and "plugin isn't in place for opencode" in row.detail
     idle = rows["guard mod.idle"]
     assert (idle.state, idle.detail) == ("off", "Idle guard.")
     assert idle.fix == "moxi config set turns guards.run --add mod.idle"
     assert not any(r.state in ("fail", "warn") for r in rows.values())
+
+
+@pytest.mark.parametrize("left", [False, True], ids=["nothing placed", "left from before"])
+def test_a_guard_on_runs_nowhere_on_a_harness_not_installed_here(
+        turns_env, registry, guard_group, no_harnesses, left):
+    if left:
+        codex_user.place(ping=["/opt/moxi/bin/moxi-turns-ping", "--guards-only", "--harness",
+                               "codex"])
+        opencode_plugin.place(ping=["/opt/moxi/bin/moxi-turns-ping", "--guards-only",
+                                    "--harness", "opencode"])
+    guard_group["entries"] = [GuardEntry("mod", [
+        a_guard("all", calls={"claude": ("Bash",), "codex": ("shell",),
+                              "opencode": ("bash",)})])]
+    write_config(turns_env, "[guards]\nrun = ['mod.all']\n")
+    rows = rows_by_name()
+    assert rows["guards"].detail == ("mod.all (call step, on by guards.run): runs claude in "
+                                     "the runner")
+    for harness, said in [("codex", codex_user.NOT_INSTALLED),
+                          ("opencode", opencode_plugin.NOT_INSTALLED)]:
+        row = rows[f"guard mod.all: {harness}"]
+        assert (row.state, row.detail) == ("ok", f"on, but {said}, so it runs nowhere there")
+    # The hook and plugin rows say the same of each harness.
+    assert rows[codex_user.ROW].state == "off"
+    assert rows[codex_user.ROW].detail.startswith(codex_user.NOT_INSTALLED)
+    assert rows[opencode_plugin.ROW].state == "off"
+    assert rows[opencode_plugin.ROW].detail.startswith(opencode_plugin.NOT_INSTALLED)
+    command = rows["Codex hook command"]
+    assert (command.state, command.fix) == ("off", None)
+    assert command.detail == f"{codex_user.NOT_INSTALLED}, so turns places no hook for it"
+    assert not any(r.state in ("fail", "warn") for name, r in rows.items()
+                   if name.startswith(("guard", "Codex hook", "OpenCode plugin")))
+
+
+@pytest.mark.parametrize("left", [False, True], ids=["nothing placed", "left from before"])
+def test_a_guard_on_runs_nowhere_on_claude_not_installed_here(
+        turns_env, registry, guard_group, harnesses_here, monkeypatch, left):
+    from moxi_turns import claude_setup
+
+    if left:
+        claude_setup.place_copy()
+        claude_setup.write_endpoint_file()
+    monkeypatch.setattr(claude_setup, "_claude", lambda: None)
+    guard_group["entries"] = [GuardEntry("mod", [
+        a_guard("all", calls={"claude": ("Bash",), "codex": ("shell",),
+                              "opencode": ("bash",)})])]
+    write_config(turns_env, "[guards]\nrun = ['mod.all']\n")
+    opencode_plugin.place(ping=["/opt/moxi/bin/moxi-turns-ping", "--guards-only",
+                                "--harness", "opencode"])
+    rows = rows_by_name()
+    assert rows["guards"].detail == ("mod.all (call step, on by guards.run): runs codex "
+                                     "behind the hook, opencode in the plugin")
+    said = claude_setup.NOT_INSTALLED
+    row = rows["guard mod.all: claude"]
+    assert (row.state, row.detail) == ("ok", f"on, but {said}, so it runs nowhere there")
+    # The plugin, placed copy and endpoint.json rows say the same, with no fix.
+    for name in ("claude plugin moxi-turns", "claude plugin moxi-turns-gate",
+                 claude_setup.PLACED_ROW, claude_setup.ENDPOINT_ROW):
+        assert (rows[name].state, rows[name].fix) == ("off", None), rows[name]
+        assert rows[name].detail.startswith(said)
+        assert ("from before" in rows[name].detail) is left
+    assert "claude installed runner" not in rows
+    assert not any(r.state in ("fail", "warn") for name, r in rows.items()
+                   if name.startswith(("guard", "claude")))
+
+
+def test_the_codex_hook_command_row_names_the_ping_where_codex_is(harnesses_here):
+    row = next(r for r in codex.rows() if r.name == "Codex hook command")
+    assert row.state == "ok" and "moxi-turns-ping" in row.detail, row
 
 
 def test_guards_on_the_list_that_do_not_load_fail(turns_env, registry, guard_group):

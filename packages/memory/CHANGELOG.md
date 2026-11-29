@@ -8,7 +8,7 @@
   begin. With no row holding every word the list is the any-word one, with no line. A
   one-word search is unchanged. `--json` adds `widened` and, on each hit, `every_word`;
   the library's `Result` gains `widened` and `Hit` gains `every_word`. The chat's
-  `search_memory` is unchanged.
+  `search_memory` now follows the same order and carries the same flags and line.
 - Delivered messages are indexed again: what a plugin (every comms message), a channel,
   a peer, a coordinator or a background task put into a session enters tier 1 with its
   writer (`hook`, `channel`, `peer`, `coordinator`, `task`), also when Claude Code

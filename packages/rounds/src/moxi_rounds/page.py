@@ -11,6 +11,10 @@
                       state, with the newest ruling that replaces it
     GET /api/events   the stream; its one topic, `rounds`, is the board without `now`, so
                       time passing alone publishes nothing
+    GET /api/name     `?name=&since=&until=`: the rounds one agent's name leads or
+                      builds in, their step, their events from `since` to `until` (left
+                      out: to now) and the operator's open questions asked in that span
+                      that the name asked or that its rounds hold
     GET /api/agents   the names comms gives as bound, for the To picker; none, with
                       comms' reason, when comms is not installed or can't be read; and
                       whether comms is installed
@@ -313,6 +317,39 @@ DROP_FACTS = {
     "refs": _list(lb.Out("string", mark="scrub")),
 }
 
+#: One round an agent's name is on: whether the name leads it, the stages whose build
+#: the name holds, the step it is at (null once it has ended) and how and when it ended.
+NAMED_ROUND = lb.Out("table", items={
+    "round": TEXT, "project": TEXT, "leads": BOOL, "stages": WORDS,
+    "step": lb.Out("table", nullable=True, items={"step": _s("scrub"), "stage": _s(),
+                                                  "state": _s("scrub")}),
+    "ended": lb.Out("table", nullable=True, items={"how": _s(), "at": _s()}),
+})
+
+#: One event of such a round in the span: its round, stage and step, its line in the
+#: log, when, and what it did in words.
+NAMED_EVENT = lb.Out("table", items={
+    "round": TEXT, "stage": _s(), "step": _s(), "n": lb.Out("int", nullable=True),
+    "at": _s(), "words": lb.Out("string", mark="scrub"),
+})
+
+#: The name read's answer: the name and span asked, the rounds the name is on, their
+#: events in the span (the newest, oldest first, with `older` counting those left
+#: out) and the operator's open questions asked in the span that are the name's.
+#: `state` is `up`, or `error` with the failure in `detail` and nothing listed.
+NAMED = {
+    "name": TEXT, "since": TEXT, "until": _s(), "state": TEXT, "detail": _s("scrub"),
+    "rounds": _list(NAMED_ROUND), "events": _list(NAMED_EVENT), "older": INT,
+    "questions": _list(ENTRY),
+}
+
+#: The name read's query: a name as comms qualifies it (`name@scope`, bare for a
+#: global name), and the span, `since` to `until` (left out: to now), each an ISO time,
+#: read as UTC when it names no zone.
+NAMED_QUERY = {"name": lb.Field("string", max=QUERY_MAX),
+               "since": lb.Field("string", max=QUERY_MAX),
+               "until": lb.Field("string", required=False, max=QUERY_MAX)}
+
 #: The most drafts one send carries.
 DRAFTS_MAX = 200
 #: The longest words one draft carries, in characters.
@@ -350,6 +387,8 @@ PAGE = lb.Page(
                  query=RECORD_QUERY, returns={"gone": BOOL, "record": RECORD}),
         lb.Route("/api/events", "read", "moxi_rounds.pagehandlers:events", stream=True,
                  topics={"rounds": lb.Out("table", items=BOARD)}),
+        lb.Route("/api/name", "read", "moxi_rounds.pagehandlers:name",
+                 query=NAMED_QUERY, returns=NAMED),
         lb.Route("/api/agents", "read", "moxi_rounds.pagehandlers:agents",
                  returns={"agents": WORDS, "reason": _s("scrub"), "comms": BOOL}),
         lb.Route("/api/drop", "read", "moxi_rounds.pagehandlers:drop_confirm",
@@ -367,4 +406,5 @@ PAGE = lb.Page(
 )
 
 __all__ = ["ANSWERS_BODY", "BOARD", "CELL", "DRAFTS_MAX", "DRAFT_TEXT_MAX", "DROP_FACTS",
-           "MESSAGE", "PAGE", "QUERY_MAX", "RECEIPT", "RECORD", "RECORD_QUERY"]
+           "MESSAGE", "NAMED", "NAMED_QUERY", "PAGE", "QUERY_MAX", "RECEIPT", "RECORD",
+           "RECORD_QUERY"]

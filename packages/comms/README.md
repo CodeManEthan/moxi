@@ -500,6 +500,20 @@ started by hand, and only Moxi's launches count as running. The component reads
 While comms' daemon is down the roster can't say who holds a name, so nothing is said, as
 when the read fails; the next good read puts the words back.
 
+**On other pages.** Any page in the shell can place comms' `send` block with `to`, an
+address: the page's send box for that one address, with `Reply wanted`, `Deliver` with
+cache, the check before `Send`, its refusal words and the receipt; the Comms page draws
+its own box with the same block. `Take back` stays on the Comms page, so the block's
+receipt doesn't offer it. With `session`, the session id that holds the address,
+and turns installed, its check says when that session is working. It is desk only: on
+the phone it shows nothing. Two reads serve a page about one session.
+`/api/name-of?session=` gives the names comms bound to a session id, one per span of time
+it held one (from the bind, or the moment the session id became the binding's, to the
+release or the next change), newest first, even after the binding has ended.
+`/api/senders?name=&since=&until=` gives who mailed an address over that span, with a
+count each, and how many messages it wrote. comms keeps a session's spans for 90 days
+after they end, at most 10,000 of them; past that a session reads as never bound.
+
 Not on the page yet: launching an agent from a name with mail (`Launch`), and whether a
 session's turn is open.
 
@@ -523,6 +537,31 @@ weekday when it came on an earlier day this week, its date before that. The row 
 shows a message's text. `/api/mail` is the one route of comms the phone's gateway serves,
 so the row shows on the phone too, and nothing else of the page does.
 
+## In the Claude apps
+
+With its `connector` extra, comms serves four tools to the Claude apps
+through the connector, Moxi's public MCP host: `agents`, `send`, `check_messages` and
+`send_and_wait`, sending and reading as one name of their own, `[connector] identity`
+(`claude-app` by default).
+
+```sh
+moxi install comms --with connector
+```
+
+That installs `moxi-comms[connector]`, which brings the host, comms' own `secrets` extra
+(secrets with its personal-data set) and python-stdnum, the validators that set runs
+with.
+
+comms also gives the connector's `startup` tool, which a new chat calls first, its
+`mail` section, titled `Mail for you`: one line naming that name, how many messages wait
+for it, how old the oldest is and who sent them (`You are claude-app in comms. 2 messages
+wait, the oldest 14 minutes old, from planner and reviewer.`), or `No mail waits.` It
+holds no message text and no id, and marks nothing read, so `check_messages` still
+returns the mail. The line goes through secrets' chat redaction; while that can't run
+(secrets removed, say) the section is off and the `comms mail section` row of
+`moxi connector status` says why. A connector older than 0.1.1 gets the four tools and no
+section.
+
 ## Security
 
 A name is a claim made by a process running as your user. comms keeps agents from
@@ -534,9 +573,9 @@ and the OpenCode adapter's server.
 
 ## Who the page's send box trusts
 
-The page's send box acts as you: `Check` asks whether a message would go and how it
-would be delivered, `Send` posts it under the operator's name, and `Take back` withdraws
-a message you sent. Each runs in comms' page server, which the shell starts for you.
+The page's send box, and the `send` block another page places, act as you: `Check` asks
+whether a message would go and how it would be delivered, `Send` posts it under the
+operator's name, and `Take back` withdraws a message you sent. Each runs in comms' page server, which the shell starts for you.
 
 **The rule.** The three acts trust any process that holds the page server's runtime
 token. That token is no stronger than your own comms token: a process that can read one
