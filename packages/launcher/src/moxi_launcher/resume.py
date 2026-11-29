@@ -345,7 +345,8 @@ def resume(session_id: str, *, slot: int | str | None = None,
         "outcome": "resumed" if result.exit_code == codes.OK else "failed",
         "state": result.state, "reason": result.reason, "request_id": result.request_id,
         "session_id": result.session_id, "resume_of": row.request_id,
-        "target": result.target, "slot": result.slot, "duplicate": result.duplicate})
+        "target": result.target, "slot": result.slot,
+        "slot_made": bool(getattr(result, "slot_made", False)), "duplicate": result.duplicate})
 
 
 def checked_brief(row: store.LaunchRow, brief: str | None, brief_file: str | None, *,

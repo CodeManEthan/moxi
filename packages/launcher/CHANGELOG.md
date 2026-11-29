@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- A launched session's identity lines are reordered so its system prompt caches across
+  launches. The session id and the start posture, which change at each launch, moved out
+  of the identity block into new closing lines, `--- THIS LAUNCH (new at each launch)
+  ---`: in Claude's prompt file they now come after the seat's instructions, so two
+  launches of one seat share every byte before them. A Codex seat's start context puts
+  them right after the identity block, ahead of the instructions, where turns' cut can't
+  drop them. `identity_block` no longer takes `session_id` or `posture`; the new
+  `launch_lines` builds the closing lines, and `seat_text` takes them third.
+- A slot launch that names no slot, when slots made a new slot for it because none was
+  free, says so on its line ("made slot N: no slot was free"), even when the launch
+  then fails in it, records a `slot-made`
+  event with the number, and carries `slot_made: true` (false otherwise) on
+  `LaunchResult`, in `resume --json` and `fork --json`, and in the page's answer for
+  that launch; the page's follow line and Home's started line say it too. The `slots`
+  extra needs moxi-slots 0.1.2, whose `Placed.made_new` this reads.
+- comms' send to a cold session now names the call that reaches it: the launcher answers
+  comms' new `moxi.comms.hold_lines` group (`notices.hold_line`) with "To reach it now,
+  relaunch it fresh from its handoff: moxi launcher relaunch <name>." when the sender is
+  one of the directors (the launch's own or the box's policy directors) of the live
+  launch holding the cold session, and with nothing otherwise. It reads the launch log
+  once per cold recipient and writes nothing.
+- Every launcher module imports on its own, in any order: `parks` reaches `fork` only when
+  it reads a launch, which ends the import cycle that made `import moxi_launcher.keepwarm`
+  or `moxi_launcher.relaunch` fail when imported first.
 - Opening the launch log only to read it (`store.connect(create=False)`) no longer
   creates its tables in an empty file: a file that holds no launch log yet raises
   `StoreError`, as a missing one does, and is left as it was. Every reader treats that as
@@ -9,6 +33,73 @@
 - `moxi config set` and the launch defaults writer no longer crash on a valid
   `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
   written under `[defaults]`, and the file keeps its order and comments.
+- New `moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
+  [--json]`, the step an agent runs before it launches another agent. It prints the
+  name's comms state, whether a seat of that name is in `presets.toml` and whether any
+  launch has used it, an owner line (hand the work over when the owner runs and is not
+  NAME), the kind, the lines of the new setting `declare.rules`, and the mark,
+  `--declaration ID`. It refuses, recording nothing, a held, reserved or retired name and
+  an owner no one knows (exit 3), and a comms daemon that can't be asked (exit 75). Each
+  declaration is a row of the new `declarations` table, listed by `moxi launcher log
+  --table declarations`; `records.keep_days` prunes the ones no launch used.
+- New `moxi launcher run --declaration ID`. A launch given one checks it before its row is
+  written and refuses `declaration-unknown`, `declaration-used` or
+  `declaration-other-name` (exit 3, nothing written); a good one is used in the same write
+  as the launch's row, so one declaration makes one launch.
+- New setting `declare.new_name` (`note`, the default, or `approval`): what `declare`
+  does with a name no launch has used. `note` gives the mark with a `note:` line;
+  `approval` gives it only with `--approved POINTER` (`comms:<id>` or `<session>@<UTC
+  time>`) and refuses the name without one. The step checks only the pointer's shape and
+  keeps it on the declaration; it doesn't check that anyone agreed. A pointer of another
+  shape exits 2.
+- A second turns guard, `launcher.declare`: with the new setting `declare_guard.enabled`
+  (off by default), an agent's `moxi launcher run` or `launcher run` without
+  `--declaration` is refused, naming `moxi launcher declare`. Where comms isn't installed
+  it lets every call through.
+- The launch log moves to schema version 6: the `declarations` table, and a launch row's
+  `declaration`.
+- Home's box has two preset triggers in place of the one `Preset` menu: `Project preset`
+  opens a palette of the project presets, sorted by project and then by name, and `Seat
+  preset` a palette of the seats, each running seat marked with an `Open`. A palette
+  finds as you type, moves with the arrow keys, picks with Enter and launches a row with
+  Shift+Enter or its `Launch`; a preset with an error reads `needs a fix`, and the presets
+  file's problems show at its foot. A picked seat gets a line under the box saying whether
+  and where it runs. On a phone a palette fills the screen.
+- A preset applies only when picked: picking a project on Home's line, or opening Home on
+  one, no longer applies that project's preset. The Projects page's `Launch` line now
+  names the project's presets by name (`presets atlas-api, atlas-api-review`) and no
+  longer reads `/api/catalog`.
+- `/api/running` gives each entry `seat`, the name of the seat preset the launch was made
+  from, or null.
+- A relaunch goes past a subagent turns judged stale, with no flag: such an entry is
+  listed `idle` with its last write, and holds nothing. The run records each one it went
+  past as a `passed-stale` event (`id`, `description`, `last_write_at`, `why`), at a
+  director's call and in a self relaunch's wait, once per entry per run; `--status` and
+  `show` list them with the run's other events. New `quiet.passed_stale`,
+  `quiet.passed_detail` and `Reading.passed_stale`.
+- A director's call held only by waiting subagents that turns' endpoint offers to judge
+  but could not (`Agents.judged` false: it knows no transcript for the session) is
+  refused `unjudged`, exit 3, since trying again won't help; `old-endpoint` stays for an
+  endpoint with no judgment. A list turns could not judge holds with words that say so,
+  and never with the keep-warm line. The refusal and the held words count the same
+  entries: the waiting subagents turns could not judge, never a fork
+  (`quiet.unjudged_waiting`). `quiet.Hold` gains `case` (`incomplete`, `unjudged`), and
+  `quiet.judged(agents)` reads the mark, true from an older turns.
+- Every relaunch refusal and held call names a next step, and none is to wake the
+  session or ask anyone to. A director's held call reads `held: <word>: <detail>;
+  nothing was done. Next: <step>` (it used to end "try again later"), with the step by
+  the hold's word and case (`relaunch.held_next`, `HELD_NEXT`), and `--json` carries
+  `next`. A run that ended `held` or `not-exited` says its next step on its `--status`
+  line (`relaunch.run_next`). Where the caller can't fix it (`old-endpoint`,
+  `unjudged`, `no-slots`, `no-exit`, a launch never claimed or served by another
+  endpoint, a read that keeps failing), the step is to send the words, with the session
+  or run id, to the launcher's owner (`relaunch.OWNER`; `OWNER_DOCTOR` adds `moxi
+  doctor`'s output). `not-director` says to ask a director. The step for subagents at
+  work says "Don't message the session or end its shells: either wakes it", and their
+  held words no longer say it too; the step for a list read only in part says it as
+  well. An exit-session held by subagents ends its line with the relaunch's step for the
+  same list, with the exit to run again (`relaunch.subagents_next`, `exits.held_next`,
+  `next` in `--json`).
 - Interface 4, for a caller that runs its own headless agents: a `LaunchRequest`'s
   `stamps` (a fork's rule), kept in the launch's values; `continue_headless`, a headless
   resume that replays the stored values and stamps, launched by `by` (the caller's

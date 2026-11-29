@@ -95,8 +95,9 @@ already have in this conversation, and hand them over.
 Answer from these hits if they hold what is needed. Only if they don't, you may look
 further:
 - Past sessions: moxi memory search "<a few keywords>"{scope_args}
-  It matches any keyword, so search with the distinctive words, not a sentence; add
-  --results to search tool output too. To read around a hit, run the moxi sessions read
+  Hits with every keyword come first, then hits with any keyword, best match first
+  within each, so search with the distinctive words, not a sentence; add --results to
+  search tool output too. To read around a hit, run the moxi sessions read
   line printed under the hits. Skip any hit from session {session_id}: it is this
   conversation, which you already have.
 {notes}{project_line}
