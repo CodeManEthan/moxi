@@ -1749,7 +1749,7 @@ export class LauncherPrompt extends LitElement {
   #namesLine() {
     const names = this.#buttonAgentName === null ? null : namesLine(this.agentNames, this.preset);
     if (names === null) return nothing;
-    return html`<div class="changed names" data-line="names"><span><span class="k">${NAMES}</span>${names.map((entry, n) => {
+    return html`<div class="changed names" data-line="names"><span><span class="k">${NAMES}</span> ${names.map((entry, n) => {
       const words = nameWords(entry);
       return html`${n === 0 ? "" : " · "}<span class="nw" data-name=${entry.name} data-state=${entry.state}>${
         words.before === "" ? "" : `${words.before} `}${entry.state === "next" ? html`<b>${entry.name}</b>` : entry.name}${

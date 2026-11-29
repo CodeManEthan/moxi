@@ -229,13 +229,13 @@ def test_a_picked_project_preset_names_its_names_under_the_box(page, ui_width_ch
     pick(piece, "project", "project:kestrel")
     expect(piece.locator(".split .go")).to_have_text("Launch kestrel-helper")
     line = piece.locator('[data-line="names"]')
-    expect(line).to_have_text("Nameskestrel-lead running · kestrel-helper next · then kestrel-worker-1")
+    expect(line).to_have_text("Names kestrel-lead running · kestrel-helper next · then kestrel-worker-1")
     expect(line.locator("b")).to_have_text("kestrel-helper")
     expect(line.locator('[data-state="next"]')).to_have_attribute("data-name", "kestrel-helper")
     ui_width_check(page, width=size["width"], height=size["height"])
     # Another preset's names, then none: the line follows, then goes.
     pick(piece, "project", "project:atlas")
-    expect(line).to_have_text("Namesatlas-lead next · then atlas-helper")
+    expect(line).to_have_text("Names atlas-lead next · then atlas-helper")
     pick(piece, "project", "")
     expect(piece.locator('[data-line="names"]')).to_have_count(0)
 
