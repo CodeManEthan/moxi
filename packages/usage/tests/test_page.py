@@ -2011,6 +2011,20 @@ def test_the_page_asks_for_sessions_names_through_interface_5():
     assert tuple(int(part) for part in metadata.version("moxi-sessions").split(".")[:3]) >= least
 
 
+def test_the_ui_extra_asks_for_the_kit_the_page_draws_with():
+    # The page draws the context bar's several mark ticks with the kit's meter, and its
+    # strip, harness switch, popovers and sparklines with the kit's tabs, switch, popover and
+    # spark: 0.2.9 is the first moxi-ui with them all, and an older meter reads several
+    # ticks as no number.
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    [needed] = [line for line in project["optional-dependencies"]["ui"] if line.startswith("moxi-ui")]
+    floor = re.fullmatch(r"moxi-ui>=(\d+)\.(\d+)\.(\d+),<0\.3", needed)
+    assert floor is not None, needed
+    least = tuple(int(part) for part in floor.groups())
+    assert least >= (0, 2, 9)
+    assert tuple(int(part) for part in metadata.version("moxi-ui").split(".")[:3]) >= least
+
+
 def test_an_answer_of_200_rows_asks_the_sessions_module_once(monkeypatch, names):
     monkeypatch.setattr(models, "table", lambda *a, **k: table())
     conn = store.open_index()

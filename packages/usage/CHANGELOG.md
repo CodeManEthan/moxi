@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The page needs moxi-ui 0.2.9, the first whose meter draws several ticks and the first
+  with the kit's tabs, switch, popover and spark it is built from, so the `ui` extra asks
+  for moxi-ui 0.2.9 or later. An older meter drew no mark ticks on Sessions.
 - The page is rebuilt as tabs: Overview, Windows, Sessions, Projects (Folders without
   projects) and Prices, a tab for each session you open (`+ Open…` or `/`), and Compare
   for two of them. The one-column page, its filter line, its chart and its sections that
