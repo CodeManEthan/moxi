@@ -1,8 +1,9 @@
 # moxi-usage
 
-Moxi's usage module answers four questions about the coding-agent sessions on a machine:
+Moxi's usage module answers five questions about the coding-agent sessions on a machine:
 
 - how much of each plan window is used, and when it will run out (limits);
+- whether a harness has room under a limit rule (room);
 - how full a session's context is, and whether it has passed its mark (context and marks);
 - whether a subagent should stop (the worker ceiling), and whether a session is past the
   stop mark its launch set (the stop);
@@ -29,7 +30,10 @@ the `moxi` command.
 
 ## Requirements
 
-- Linux and Python 3.12 or later, with [uv](https://docs.astral.sh/uv/) to install.
+- Python 3.12 or later, with [uv](https://docs.astral.sh/uv/) to install, on Windows, macOS
+  and Linux. usage keeps times in UTC and shows them in the machine's zone. A live
+  reading comes through sessions and turns, which find the harness's files on that
+  system. The core's README treats macOS and Windows as untested.
 - `moxi`, Moxi's core, 0.1.6 or later, and `moxi-sessions` 0.2.8 or later.
 - The live parts need turns and the harness it reaches: Claude limits, the warn-at mark
   and the worker ceiling need Claude Code (or Codex) sessions running under turns, and a
@@ -40,11 +44,14 @@ the `moxi` command.
 
 ## Where its files live
 
-usage writes under Moxi's per-module directories, named here by their root: `CONFIG/` is
-`~/.config/moxi/`, `DATA/` is `~/.local/share/moxi/` and `STATE/` is
-`~/.local/state/moxi/` on Linux (each follows `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and
-`XDG_STATE_HOME`), or `$MOXI_HOME/config/`, `$MOXI_HOME/data/` and `$MOXI_HOME/state/`
-with `MOXI_HOME` set. So `STATE/usage/index.db` is `~/.local/state/moxi/usage/index.db` by
+usage writes under Moxi's per-module directories, named here by their root. On Linux and
+macOS, `CONFIG/` is `$XDG_CONFIG_HOME` or `~/.config/moxi/`, `DATA/` is `$XDG_DATA_HOME`
+or `~/.local/share/moxi/` and `STATE/` is `$XDG_STATE_HOME` or `~/.local/state/moxi/`.
+On Windows, config is under the roaming application data folder
+(`<Roaming>\moxi\config\`) and data and state under the local one
+(`<Local>\moxi\data\`, `<Local>\moxi\state\`). With `MOXI_HOME` set, all three are
+`$MOXI_HOME/config/`, `$MOXI_HOME/data/` and `$MOXI_HOME/state/` on every system. So
+`STATE/usage/index.db` is `~/.local/state/moxi/usage/index.db` on Linux and macOS by
 default. `moxi paths usage` prints the real paths.
 
 ## Model facts
@@ -147,6 +154,11 @@ not earlier than the first reading of the period, and for a window at 0% with on
 reading: a window is not said to have opened at a time it had already been read at, nor
 from one reading that shows no use.
 
+A reading's age counts from the last report of its figures. The store keeps that time
+on the row (`seen_at`). The same Claude figures reported again leave the row in place
+and move that time to the later report. Codex stores each report as its own row, so
+the newest one's time is the last report.
+
 usage also offers a Claude status line segment, `moxi_usage.segment`. It reads the
 `rate_limits` that Claude Code hands its status line command and shows each window by the
 same rules, such as `5h:42% 7d:61%`: green under 50%, yellow from 50%, red from 80%,
@@ -154,6 +166,44 @@ same rules, such as `5h:42% 7d:61%`: green under 50%, yellow from 50%, red from 
 limit shows as `spend_limit:<percent>`, which can pass 100%. It reads no file and records
 nothing, so with no `rate_limits` (an API key, or before Claude's first reply) it shows
 nothing.
+
+## Room
+
+`room()` says whether a harness has room under a limit rule. You keep the rule. usage
+checks its shape.
+
+A mark names a window and either a percent or a pace. A percent mark is over when the
+used percent is at or past the mark. A pace mark is over when the used percent is
+strictly above its line, `pace` times the fraction of the window already passed, times
+100. A window that has reset counts as 0% used, however old the reading, so it is under
+either mark. A wrap mark is a percent mark judged by that same test. It sets `wrap` on
+the answer when it is over, and the room decision stays with the marks.
+
+`when_unknown` is `wait` or `go`. Left out, it is `wait`. It decides only when a mark
+cannot be told. That is a reading older than `limits.max_age_s` (900 seconds) that was
+under its mark, a window with no reading in the last `limits.history_days`, or a window
+with no percent. A reading at or over its mark, with the reset still ahead, is no room
+however old it is.
+
+No marks is room. The reason is `no-rule`. A harness with no reader, or a main window
+(`5h` or `7d`) its reader does not give, is no room. The reason is `no-reader`. A window
+such as `7d opus` or `60m` is read from the store, and with no reading the answer says
+the harness has not reported it in the history it keeps. `windows(harness)` names the
+main windows a reader gives. Claude and Codex each give `5h` and `7d`.
+
+The first match decides. A mark that is over means no room, and `room_at` is when that
+mark stops being over if only the clock moves. Two marks over take the later `room_at`,
+and a tie takes the first mark in the rule. A mark that cannot be told leaves the
+reason as its state (`stale`, `unread` or `unavailable`), and room follows
+`when_unknown`. Otherwise there is room, and the deciding mark is the one with the least
+left under it. A known no beats a window that cannot be told. usage schedules nothing
+from `room_at`.
+
+`check_rule(harness, rule)` lists every problem with the rule's shape, then a harness
+with no reader or a main window that reader does not give. It reads no reading.
+`rule(rule)` reads the same shape and raises `RuleError` at the first problem.
+
+`moxi usage room` prints the answer. See Commands.
 
 ## The token index
 
@@ -421,6 +471,8 @@ way. If a later Codex passes the directory, the guard holds it to the same rule.
 ## Commands
 
     moxi usage limits [--harness claude|codex] [--no-pull] [--json]
+    moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
+        [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
     moxi usage restart-point [--measure [--days N]] [--json]
     moxi usage marks [SESSION] [--harness H] [--json]
@@ -430,7 +482,14 @@ way. If a later Codex passes the directory, the guard holds it to the same rule.
 
 `limits` prints one line per harness: each window's percent used (used, not left), when
 it resets, when it fills at the recent rate, and the age of the oldest reading on the line.
+The age counts from the last report of that reading's figures.
 `--no-pull` never asks Codex for a new reading.
+
+`room HARNESS` prints whether that harness has room under the marks you give, and `wrap`
+on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there is
+not, and 2 when the rule's shape is refused. No marks is room. `--json` prints the answer
+as one object and exits the same way. `--no-pull` answers from the store as it is. The
+rule's fields are under Room.
 
 `prices` with a model prints its facts and where each came from; without one, it prints the
 layers in effect. `prices update` is the only thing in usage that fetches from the web, and
@@ -467,7 +526,8 @@ sessions module. Top to bottom:
 
 - **Limits.** A group per harness with a plan window read, Claude then Codex, the one that
   fills soonest first. A row per window says how much is used in words, in whole percents
-  rounded down, so it never says more is used than is; a thin line, with a tick at how
+  rounded down, so it never says more is used than is, and how long ago those figures were
+  last reported; a thin line, with a tick at how
   much of the window has passed when its start is known; when it resets; and when it
   fills, if the readings say it runs out first. Such a row sits first in its group, and a
   warning line above the page names it. A window whose last reading is from a period that
@@ -657,13 +717,14 @@ usage has one row on the shell's Home, `Usage`, which is a link to the page. It 
 | today's cost, no window read | `today $19.54` |
 | neither | no row |
 
-The windows are the main 5-hour and weekly ones of the harness read last, each only while
-its reading is fresh; a window with no fresh reading is left out with its ` · `. With both
-windows filling early, the one that fills first leads and the other follows it
+The windows are the main 5-hour and weekly ones of the harness reported last, each only
+while its reading is fresh; a window with no fresh reading is left out with its ` · `.
+With both windows filling early, the one that fills first leads and the other follows it
 (`, 5-hour fills 20:40`). `today $19.54+` means a model of today's has no price, so the sum
 is short. A time today is the time alone, on the next day `tomorrow 17:51`, and later
-the weekday (`Wed 23:58`), in the browser's zone and its way of writing a time. Without
-turns there are no Claude readings, so the row shows Codex's, or the cost alone.
+the weekday (`Wed 23:58`), in the browser's zone and its way of writing a time. `read
+19:08` is when those figures were last reported. Without turns there are no Claude
+readings, so the row shows Codex's, or the cost alone.
 
 The row shows on the phone as at the desk: `summary` is the one route of usage the
 gateway serves.
@@ -685,7 +746,7 @@ The page server's reads, each a `GET` under `/api`:
 | `restart-point` | `model` | `{model, tokens, reason}`: the context size past which carrying on with a main session of that model costs more than restarting it, or null with the reason |
 | `status` | none | the index: its lanes, held rows and last pass |
 | `cost` | none | today and the six days before it, by day and model |
-| `summary` | none | Home's row: `{now, limits, cost}`, the main windows of the harness read last (`harness`, `observed_at`, `windows` of `window`, `used_percent`, `resets_at`, `full_at`) and today's cost (`day`, `dollars`, `complete`), each null when there is none |
+| `summary` | none | Home's row: `{now, limits, cost}`, the main windows of the harness reported last (`harness`, `observed_at` the first read, `seen_at` the last report, `windows` of `window`, `used_percent`, `resets_at`, `full_at`) and today's cost (`day`, `dollars`, `complete`), each null when there is none |
 
 The filters are `since`, `until` (dates, both included), `harness`, `project`, `folder`,
 `model` and `utc`. `folder` is a folder's whole path and keeps the sessions run in it,
@@ -732,7 +793,7 @@ answers from usage's own records on this machine:
 
 - each plan window of Claude and Codex, as `moxi usage limits --no-pull` shows it: the
   percent used, when it resets, when it fills at the recent rate if that comes first,
-  and when it was read. A reading over 10 minutes old is marked stale, and a window that
+  and when those figures were last reported. A reading over 10 minutes old is marked stale, and a window that
   has reset since its reading says so;
 - today's estimated cost at API prices, as the `daily` report gives it, with the day's
   bounds, whether every model in it was priced, and how long ago the index behind it was
@@ -784,7 +845,7 @@ neither writes a file. The connector's `docs/security.md` covers the door itself
 usage keeps its files in Moxi's roots (see "Where its files live"), each made by its first
 write and readable only by you: the token index `STATE/usage/index.db` and the lock a pass holds on it,
 `STATE/usage/index.lock`, the limits readings `STATE/usage/readings.db`
-(kept 8 days), the restart-point measure `STATE/usage/restart-point.json` and the model
+(kept 8 days, a row's age counted from its last report), the restart-point measure `STATE/usage/restart-point.json` and the model
 snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
 `STATE/usage/marks/`, and the worker ceiling's markers `STATE/usage/ceiling/`.
 `moxi paths usage` lists them all.
@@ -810,6 +871,9 @@ snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
 - `turns`: off when turns is not installed, since Claude limits, Codex limits from the
   app-server, the warn-at mark and the worker ceiling need it; else the events usage
   registers with turns, and its worker-ceiling guard.
+- `windows`: each main window a reader gives, and whether the readings store has read it
+  within `limits.history_days`. A warning when any has not, when there is no store yet,
+  or when the store cannot be read. It does not create the store.
 
 ## From Python
 
@@ -825,7 +889,15 @@ api.models()                                   # every row, with provenance
 now = api.limits()                             # api.limits(harness="codex", pull=False)
 for row in now.rows:
     row.label, row.state, row.used_percent, row.resets_at   # api.UNKNOWN when not read
+    row.age_s, row.seen_at                     # age from the last report of the figures
     row.full_at                                # None when there is no projection
+
+# interface 4: modules.load("usage", interface=4)
+answer = api.room("codex", {"marks": [{"window": "5h", "percent": 90}],
+                            "wrap_marks": [{"window": "5h", "percent": 92}]})
+answer.has_room, answer.reason, answer.room_at, answer.wrap, answer.why
+api.windows("claude")                         # ("5h", "7d"); () with no reader
+api.check_rule("claude", {"marks": [{"window": "5h", "percent": 90}]})
 report = api.report("daily", since="2026-10-01", tz="UTC")
 for row in report.rows:
     row["day"], row["model"], row["tokens"], row["cost"]   # cost may be api.UNKNOWN
@@ -845,9 +917,13 @@ api.report("projects", by="folder")            # by folder alone, whatever the p
 api.report("terms").total["saving"]            # what caching saved, or None
 ```
 
-usage offers interfaces 1 and 2. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 4. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
-on a `terms` total. A module that needs one of them loads usage with `interface=2`.
+on a `terms` total. Interface 3 is interface 2 plus the stop: the names of its two
+stamps, `cost_multiple`, and `threshold` at a multiple `<k>x`. Interface 4 is interface 3
+plus the room answer: `room`, `rule`, `check_rule`, `windows`, and the types `Room`,
+`WindowRoom`, `Rule`, `LimitMark` and `RuleError`. A caller that needs one of them loads
+usage with that interface. A caller written against an earlier interface still loads.
 
 Every result has `as_dict()` for JSON: an unknown fact is left out and named in the
 object's `"unknown"` list.

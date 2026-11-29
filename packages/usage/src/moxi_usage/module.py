@@ -9,8 +9,9 @@
 INTERFACES = frozenset({1, 2, 3, 4})
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
-SUMMARY = ("How much of each plan window is used, how full a session's context is, and "
-           "what the tokens cost, from each harness's own records.")
+SUMMARY = ("How much of each plan window is used, whether a harness has room under a "
+           "limit rule, how full a session's context is, and what the tokens cost, from "
+           "each harness's own records.")
 OPTIONAL = {
     "turns": "Claude limits, Codex limits from the app-server, the warn-at mark, the "
              "worker ceiling and the stop",
