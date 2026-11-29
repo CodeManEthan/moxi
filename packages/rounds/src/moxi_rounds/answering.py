@@ -16,7 +16,6 @@ import re
 from collections.abc import Mapping
 
 from . import decisions, questions
-from . import options as choices
 from . import state as states
 
 _QUESTION = re.compile(r"[QP][1-9][0-9]*")
@@ -41,7 +40,7 @@ def of_item(rules: str | None, chose: str | None, state: states.State) -> dict |
         if question is None:
             return None
         return {"id": question.id, "text": question.text, "chose": chose,
-                "line": None if chose is None else choices.text_of(question, chose)}
+                "line": None if chose is None else dict(question.options).get(chose)}
     key = decisions.item(rules)
     if key is not None:
         decision = decisions.find(state, key)
