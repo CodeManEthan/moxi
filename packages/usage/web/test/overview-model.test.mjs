@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  basesOffered, basisLabel, basisShown, buysModel, calendarModel, calendarPath, chartProjects, costFigure, curveDraw,
-  dearestModel, dearestPath, EVERYTHING_ELSE, headModel, otherLines, otherRows, paceWords, periodsPath, perPercentPath,
+  basesOffered, basisLabel, basisShown, buysModel, calendarModel, calendarPath, chartKey, chartProjects, costFigure,
+  curveDraw, dearestModel, dearestPath, EVERYTHING_ELSE, headModel, historySwitches, otherLines, otherRows, paceWords, periodsPath, perPercentPath,
   projectReport, readingsPath, resetMarks, unpricedLooks,
 } from "../src/overview-model.ts";
 
@@ -250,4 +250,16 @@ test("the calendar: a column a window, a day in the window that holds its noon",
   assert.deepEqual(cal.table.map((row) => [row.day, row.window]),
                    [["Nov 20", "this window"], ["Nov 14", "this window"], ["Nov 13", "1 window back"]]);
   assert.equal(calendarModel(periods({ window_minutes: 300 }), daily, TODAY, UTC_DAY.noon), null, "a 5-hour window has none");
+});
+
+test("the history's switches, the split off under tokens, and the chart's key", () => {
+  const cost = historySwitches("cost", "project", true);
+  assert.deepEqual(cost.splits.map((one) => one.label), ["By kind", "By model", "By folder"]);
+  assert.equal(cost.off, null);
+  assert.equal(historySwitches("tokens", "class", false).off, "Token mode always splits by class");
+  assert.equal(historySwitches("cost", "class", false).splits[2].label, "By project");
+  const bars = [{ period: "2026-11-13", whole: true, empty: false }, { period: "2026-11-14", whole: false, empty: false }];
+  assert.equal(chartKey(periods(), bars, UTC), "Dashed: where a window reset · +? not whole");
+  assert.equal(chartKey(periods(), [{ period: "2026-11-20", whole: false, empty: true }], UTC), null,
+               "no reset on its days, and an empty day is no bar");
 });

@@ -12,21 +12,38 @@
 //                               window at the same point, and the spark of each window's
 //                               cost to that point
 //
+//   section[data-group=looks]   what needs a look: a model with no price
+//   section[data-group=buys]    what the rest of the window buys, `how this is worked out`
+//                               opening its working (ul[data-part=working])
+//   div[data-part=history-top]  over the daily chart: the dearest session since the
+//                               window opened, and the Cost / Tokens and split switches
+//   section[data-group=calendar]  the last windows, a column each, or its table
+//   section[data-group=dearest] the window's dearest sessions, their count and cost, and
+//                               `All sessions`
+//
 // The view words nothing itself; the acts it offers come back through `OverviewActs`.
-// The basis picked is Overview's own state, kept for the document's life.
+// The basis, the chart's measure and split, and what is opened are Overview's own state,
+// kept for the document's life.
 
 import { css, html, nothing, svg } from "lit";
 import type { TemplateResult } from "lit";
 import type { SwitchChange } from "/m/ui/client.js";
 
-import { addressPath, limitAddress, NOTHING_OPEN } from "./address-model.ts";
+import { addressPath, limitAddress, NOTHING_OPEN, sessionAddress, SESSIONS } from "./address-model.ts";
 import type { Address } from "./address-model.ts";
 import type { FillLine } from "./frame-model.ts";
-import { basisLabel, DEFAULT_BASIS, HOW_WORKED } from "./overview-model.ts";
-import type { Basis, CostFigure, CurveDraw, Head, OtherLine, PaceWords } from "./overview-model.ts";
+import {
+  ALL_SESSIONS, basisLabel, BUYS_LABEL, CALENDAR_LABEL, CHART_SHOWS, DEAREST_SESSION, DEAREST_WINDOW, DEFAULT_BASIS,
+  HOW_WORKED, NEEDS_LOOK, SPLIT_BY,
+} from "./overview-model.ts";
+import type {
+  Basis, Buys, Calendar, CostFigure, CurveDraw, Dearest, Head, historySwitches, HistorySplit, Look, OtherLine, PaceWords,
+} from "./overview-model.ts";
 
 /** Overview's own state, held for the document's life as the filters are. */
-export const overviewState: { basis: Basis } = { basis: DEFAULT_BASIS };
+export const overviewState: {
+  basis: Basis; measure: "cost" | "tokens"; split: HistorySplit; buysOpen: boolean; calendarTable: boolean;
+} = { basis: DEFAULT_BASIS, measure: "cost", split: "class", buysOpen: false, calendarTable: false };
 
 export const CLOSE_HOW = "Close";
 export const PACE_FROM = "Pace from";
@@ -39,6 +56,8 @@ export interface OverviewActs {
   pickBasis(basis: Basis): void;
   /** The lines of a window's working, opened under its line; nothing when it is closed. */
   working(key: string): TemplateResult | typeof nothing;
+  /** Overview's own state was changed: draw again. */
+  changed(): void;
 }
 
 export const OVERVIEW_STYLES = css`
@@ -91,6 +110,27 @@ export const OVERVIEW_STYLES = css`
   .ov-cost .fig { font-size: 20px; line-height: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .ov-cost .tr { color: var(--moxi-text-dim); }
   .ov-cost moxi-ui-spark { align-self: center; }
+  .ov-look, .ov-buys { margin: 0; }
+  .ov-look b, .ov-buys b { font-weight: 600; }
+  .ov-work { margin: 6px 0 0; padding-left: 18px; color: var(--moxi-text-dim); }
+  .ov-note { margin: 6px 0 0; color: var(--moxi-text-faint); }
+  .ov-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px;
+            margin: 0 0 6px; }
+  .ov-top a, .ov-dear a { color: var(--moxi-text); text-decoration: none; }
+  .ov-top .sw { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+  .ov-key { margin: 2px 0 0; font-size: var(--moxi-font-size-sm); color: var(--moxi-text-faint); }
+  svg.ch .rst { stroke: var(--moxi-text-dim); stroke-width: 1; stroke-dasharray: 3 3; }
+  svg.ch text.nw { fill: var(--moxi-text-dim); font-size: 10px; }
+  svg.ov-cal text { fill: var(--moxi-text-faint); font-size: 10px; font-family: var(--moxi-font-sans); }
+  svg.ov-cal text.now { fill: var(--moxi-text); font-weight: 600; }
+  svg.ov-cal rect.today { stroke: var(--moxi-text); stroke-width: 1.5; }
+  table.ov-tab { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  table.ov-tab th, table.ov-tab td { padding: 2px 16px 2px 0; text-align: left; font-weight: normal; }
+  table.ov-tab th { color: var(--moxi-text-dim); }
+  table.ov-tab td.n { text-align: right; }
+  .ov-dear { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
+  .ov-dear .n { text-align: right; font-variant-numeric: tabular-nums; }
+  .ov-dear .foot { grid-column: 1 / -1; color: var(--moxi-text-dim); }
   @media (max-width: 720px) {
     .ov-head { grid-template-columns: minmax(0, 1fr); }
     .ov-big { font-size: 32px; line-height: 38px; }
@@ -201,5 +241,103 @@ export function costFigureView(cost: CostFigure, notWhole: (why: string | null) 
     ${cost.trend === null ? nothing : html`<span class="tr" data-part="trend" title=${cost.trend.title}>${cost.trend.words}</span>`}
     ${cost.spark === null ? nothing : html`<moxi-ui-spark values=${cost.spark.values} label=${cost.spark.label}
       title=${cost.spark.title ?? nothing}></moxi-ui-spark>`}
+  </section>`;
+}
+
+/** What needs a look: each row's heavy start and the rest of its sentence. */
+export function looksView(looks: Look[]) {
+  return html`<section class="grp" data-group="looks">
+    <div class="gk">${NEEDS_LOOK}</div>
+    <div class="gl">${looks.map((look) => html`<p class="ov-look" data-look=${look.key}><b>${look.lead}</b>${look.rest}</p>`)}</div>
+  </section>`;
+}
+
+/** What the rest of the window buys, and its working opened under it. */
+export function buysView(buys: Buys, acts: OverviewActs) {
+  const open = overviewState.buysOpen;
+  const flip = () => { overviewState.buysOpen = !open; acts.changed(); };
+  return html`<section class=${open ? "grp is-open" : "grp"} data-group="buys">
+    <div class="gk">${BUYS_LABEL}</div>
+    <div class="gl">
+      <p class="ov-buys" data-part="buys"><b>${buys.lead}</b>${buys.rest}<button type="button" class="ov-act"
+        data-part="how" aria-expanded=${String(open)} @click=${flip}>${open ? CLOSE_HOW : HOW_WORKED}</button></p>
+      ${open ? html`<ul class="ov-work" data-part="working">${buys.working.map((line) => html`<li>${line}</li>`)}</ul>
+        <p class="ov-note">${buys.note}</p>` : nothing}
+    </div>
+  </section>`;
+}
+
+/** Over the daily chart: the dearest session since the window opened, and the switches. */
+export function historyTop(dearest: Dearest | null, switches: ReturnType<typeof historySwitches>, acts: OverviewActs) {
+  const top = dearest?.rows[0] ?? null;
+  const target = top === null ? null : sessionAddress(top.harness, top.session);
+  const pick = <K extends string>(keys: readonly K[], set: (value: K) => void) => (event: CustomEvent<SwitchChange>) => {
+    const value = event.detail?.value as K | undefined;
+    if (value !== undefined && keys.includes(value)) {
+      set(value);
+      acts.changed();
+    }
+  };
+  return html`<div class="ov-top" data-part="history-top">
+    ${top === null || target === null ? html`<span></span>` : html`<span data-part="dearest-session">${DEAREST_SESSION}
+      <a href=${addressPath(target)} @click=${(event: MouseEvent) => acts.follow(event, target)}>${top.name}</a>
+      ${top.cost}</span>`}
+    <span class="sw">
+      <moxi-ui-switch label=${CHART_SHOWS} value=${switches.measure} data-part="measure"
+        @moxi-switch-change=${pick(["cost", "tokens"] as const, (value) => { overviewState.measure = value; })}>${
+        switches.measures.map((one) => html`<moxi-ui-segment value=${one.key}>${one.label}</moxi-ui-segment>`)}</moxi-ui-switch>
+      <moxi-ui-switch label=${SPLIT_BY} value=${switches.split} data-part="split" ?disabled=${switches.off !== null}
+        title=${switches.off ?? nothing}
+        @moxi-switch-change=${pick(["class", "model", "project"] as const, (value) => { overviewState.split = value; })}>${
+        switches.splits.map((one) => html`<moxi-ui-segment value=${one.key}>${one.label}</moxi-ui-segment>`)}</moxi-ui-switch>
+    </span>
+  </div>`;
+}
+
+const CELL = 14;
+const STEP = 18;
+const LEFT = 30;
+const TOP = 14;
+
+/** The last windows, a column each and a cell a day, or the table in its place. */
+export function calendarView(cal: Calendar, acts: OverviewActs) {
+  const tabled = overviewState.calendarTable;
+  const flip = () => { overviewState.calendarTable = !tabled; acts.changed(); };
+  const width = LEFT + cal.columns.length * STEP;
+  const height = TOP + cal.rows.length * STEP;
+  return html`<section class="grp" data-group="calendar">
+    <div class="gk">${CALENDAR_LABEL}</div>
+    <div class="gl">
+      <div class="chartl"><span></span><button type="button" class="act" data-part="table-toggle"
+        @click=${flip}>${tabled ? "Chart" : "Table"}</button></div>
+      ${tabled ? html`<table class="ov-tab" data-part="calendar-table"><thead><tr><th>Day</th><th>Window</th>
+          <th class="n">Cost</th></tr></thead><tbody>${cal.table.map((row) => html`<tr><td>${row.day}</td>
+          <td>${row.window}</td><td class="n">${row.cost}</td></tr>`)}</tbody></table>`
+        : html`<div class="scroll"><svg class="ov-cal" data-part="calendar" role="img" aria-label=${cal.aria} width=${width}
+          height=${height} viewBox="0 0 ${width} ${height}">${svg`
+          ${cal.heads.map((head, i) => head === null ? nothing : svg`<text class=${head === "now" ? "now" : ""}
+            x=${LEFT + i * STEP} y="10">${head}</text>`)}
+          ${cal.rows.map((row, i) => row === null ? nothing : svg`<text x="0" y=${TOP + i * STEP + CELL - 3}>${row}</text>`)}
+          ${cal.columns.map((column, i) => column.map((cell, j) => cell === null ? nothing
+            : svg`<rect class=${`hc h${cell.step}${cell.today ? " today" : ""}`} data-day=${cell.day} x=${LEFT + i * STEP}
+              y=${TOP + j * STEP} width=${CELL} height=${CELL} rx="2"><title>${cell.hover}</title></rect>`))}`}</svg></div>`}
+    </div>
+  </section>`;
+}
+
+/** The window's dearest sessions, each opening its tab, their count and cost, and the
+ * way to every session. */
+export function dearestView(dearest: Dearest, acts: OverviewActs) {
+  return html`<section class="grp" data-group="dearest">
+    <div class="gk">${DEAREST_WINDOW}</div>
+    <div class="gl"><div class="ov-dear" data-part="dearest">
+      ${dearest.rows.map((row) => {
+        const target = sessionAddress(row.harness, row.session);
+        return html`<a href=${addressPath(target)} data-session=${row.session}
+          @click=${(event: MouseEvent) => acts.follow(event, target)}>${row.name}</a><span class="n">${row.cost}</span>`;
+      })}
+      <span class="foot">${dearest.foot ?? nothing} <a href=${addressPath(SESSIONS)} data-part="all-sessions"
+        @click=${(event: MouseEvent) => acts.follow(event, SESSIONS)}>${ALL_SESSIONS}</a></span>
+    </div></div>
   </section>`;
 }

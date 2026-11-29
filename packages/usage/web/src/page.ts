@@ -169,8 +169,21 @@ import {
 } from "./overview-model.ts";
 import { costFigureView, fillView, headView, OVERVIEW_STYLES, overviewState } from "./overview.ts";
 import type { OverviewActs } from "./overview.ts";
+import { parsePerPercent } from "./feed.ts";
+import type { PerPercent } from "./feed.ts";
+import {
+  buysModel, calendarModel, calendarPath, chartKey, chartProjects, dearestModel, dearestPath, EACH_DAY, historySwitches,
+  LOCAL_DAY, perPercentPath, PROJECT_MARKS, projectReport, resetMarks, unpricedLooks,
+} from "./overview-model.ts";
+import { buysView, calendarView, dearestView, historyTop, looksView } from "./overview.ts";
 
 const TAG = "moxi-usage-page";
+/** What each of Overview's reads under its head is, where one fails. */
+const OVERVIEW_READS: Record<string, string> = {
+  perPercent: "What a point of the leading window cost", dearest: "The leading window's dearest sessions",
+  chart: "Overview's daily chart", chartTerms: "Overview's daily chart's token classes", terms: "Overview's token kinds",
+  places: "Overview's chart by project", project: "Overview's chart by project", calendar: "Overview's calendar",
+};
 const TICK_MS = 15_000;
 /** The thin line beside a percent, in px: its length and its height. */
 const METER = { width: 96, height: 9 };
@@ -646,6 +659,8 @@ export class UsagePage extends LitElement {
   #periodsPath: string | null = null;
   #overviewKey: string | null = null;
   #otherReadings = new Map<string, Feed<Readings>>();
+  /** Overview's reads under its head, each by its name with the path it was asked with. */
+  #ovReads = new Map<string, { path: string; feed: Feed<unknown> }>();
   /** `+ Open…`'s list, and the path it was read with. */
   #finderRead: Feed<Report<SessionRow>> | null = null;
   #finderPath: string | null = null;
@@ -1230,6 +1245,59 @@ export class UsagePage extends LitElement {
         void held.refresh();
       }
     }
+    this.#followOverviewBelow(lead, again);
+  }
+
+  /** The reads under Overview's head, made only while something is counted: what a point
+   * of the leading window cost, its dearest sessions, the daily chart's own 30 days with
+   * no filter (so Sessions' filters don't move it), its token classes, the projects and
+   * one daily read each while it is split by project, and the calendar's days. The
+   * window's reads are asked again with its reading. */
+  #followOverviewBelow(lead: ReturnType<typeof leading>["lead"], again: boolean): void {
+    const status = this.#status;
+    const below = status !== null && hasBelow(status);
+    const today = this.#today();
+    const folders = this.#folders();
+    const read = <V>(name: string, path: string | null, parse: (data: unknown) => V | null, fresh = false) =>
+      this.#ovRead(name, below ? path : null, parse, fresh);
+    read("perPercent", lead === null ? null : perPercentPath(lead), parsePerPercent, again);
+    const opened = lead === null ? null : lead.opened ?? this.#readings?.value?.opened ?? null;
+    read("dearest", opened === null ? null : dearestPath(opened), parseReport, again);
+    read("chart", chartPath(START, today), parseReport);
+    read("chartTerms", chartTermsPath(START, today), parseReport);
+    read("terms", termsSectionPath(START, today), parseReport);
+    const byProject = overviewState.measure === "cost" && overviewState.split === "project";
+    const places = read("places", byProject ? placesSectionPath(START, today, folders) : null, parseReport);
+    const projects = byProject ? chartProjects((places?.value ?? null) as Report<ProjectRow> | null, folders) : [];
+    for (let i = 0; i < PROJECT_MARKS; i++) {
+      const one = projects[i];
+      const state = one === undefined ? null : { ...START, ...(folders ? { paths: [one.key] } : { projects: [one.key] }) };
+      read(`project${i}`, state === null ? null : chartPath(state, today), parseReport);
+    }
+    const periods = this.#periods?.value ?? null;
+    read("calendar", periods === null ? null : calendarPath(periods, today), parseReport, again);
+  }
+
+  /** One of Overview's reads by its name: asked when its path changes, again when `fresh`,
+   * closed with no path. */
+  #ovRead<V>(name: string, path: string | null, parse: (data: unknown) => V | null, fresh: boolean): Feed<V> | null {
+    const held = this.#ovReads.get(name);
+    if (held !== undefined && held.path === path) {
+      if (fresh) void held.feed.refresh();
+      return held.feed as Feed<V>;
+    }
+    held?.feed.close();
+    this.#ovReads.delete(name);
+    if (path === null) return null;
+    const feed = new Feed<V>(() => api("usage", path), parse, () => this.requestUpdate());
+    this.#ovReads.set(name, { path, feed: feed as Feed<unknown> });
+    void feed.refresh();
+    return feed;
+  }
+
+  /** The value of one of Overview's reads; null before it answers. */
+  #ov<V>(name: string): V | null {
+    return (this.#ovReads.get(name)?.feed.value ?? null) as V | null;
   }
 
   #otherSeen = new Map<string, string>();
@@ -1242,6 +1310,8 @@ export class UsagePage extends LitElement {
     this.#otherSeen.clear();
     this.#leadWindow = this.#periods = null;
     this.#leadWindowPath = this.#periodsPath = this.#overviewKey = null;
+    for (const one of this.#ovReads.values()) one.feed.close();
+    this.#ovReads.clear();
   }
 
   /** Overview's head: the leading window with its curve, pace and other windows, the fill
@@ -1269,6 +1339,7 @@ export class UsagePage extends LitElement {
       follow: (event, address) => this.#follow(event, address),
       pickBasis: (picked) => { overviewState.basis = picked; this.requestUpdate(); },
       working: (key) => (opened !== null && opened.key === key ? this.#opened(opened.model) : nothing),
+      changed: () => this.requestUpdate(),
     };
     const width = Math.max(280, (this.width > 760 ? this.width - 392 : this.width) - 4);
     const cost = costFigure(this.#periods?.value ?? null);
@@ -1281,6 +1352,59 @@ export class UsagePage extends LitElement {
     }, acts)}
       ${fill === null ? nothing : fillView(fill)}
       ${cost === null ? nothing : costFigureView(cost, (why) => this.#notWhole(why))}`;
+  }
+
+  /** Overview under its head: what needs a look, what the rest of the window buys, then
+   * the history: the daily chart of the last 30 days with its switches, each reset dashed
+   * and `+?` over a day not whole, Token kinds, the calendar, and the window's dearest
+   * sessions. */
+  #overviewBelow(frame: ReturnType<typeof frameModel>, today: string) {
+    const acts: OverviewActs = {
+      follow: (event, address) => this.#follow(event, address),
+      pickBasis: (picked) => { overviewState.basis = picked; this.requestUpdate(); },
+      working: () => nothing,
+      changed: () => this.requestUpdate(),
+    };
+    const folders = this.#folders();
+    const looks = unpricedLooks(this.#unpriced?.value ?? null);
+    const buys = buysModel(this.#ov<PerPercent>("perPercent"), frame.today);
+    const dearest = dearestModel(this.#ov<Report<SessionRow>>("dearest"),
+                                 (row) => sessionName(row, today, LOCAL, launchOf(this.#running(), row)).name);
+    const { measure, split } = overviewState;
+    const daily = this.#ov<Report<DayRow>>("chart");
+    let report = daily;
+    let terms = this.#ov<Report<TermsRow, TermsTotal>>("chartTerms");
+    if (measure === "cost" && split === "project") {
+      const projects = chartProjects(this.#ov<Report<ProjectRow>>("places"), folders);
+      report = this.#ov("places") === null ? null
+        : projectReport(daily, projects.map((one, i) => ({ label: one.label, report: this.#ov<Report<DayRow>>(`project${i}`) })));
+      terms = null;
+    }
+    const drawn = report === null ? null
+      : chartGroup(report, START.range, measure, today, this.tabled, terms, split === "class" ? "class" : "model");
+    const group = drawn === null ? null : { ...drawn, label: EACH_DAY };
+    const periods = this.#periods?.value ?? null;
+    const bars = group?.parts.find((part) => part.chart !== null)?.chart?.bars ?? [];
+    const key = chartKey(periods, bars);
+    const marks = (draw: ChartDraw) => svg`${resetMarks(periods, draw.bars, LOCAL_DAY.start).map((x) =>
+      svg`<line class="rst" data-part="reset" x1=${x} x2=${x} y1="0" y2=${draw.axis}></line>`)}${draw.bars
+      .filter((bar) => bar.outline !== null).map((bar) => svg`<text class="nw" data-part="not-whole"
+        x=${bar.x + bar.width / 2} y=${Math.max(9, bar.y - 3)} text-anchor="middle">+?</text>`)}`;
+    const top = historyTop(dearest, historySwitches(measure, split, folders), acts);
+    const calendar = calendarModel(periods, this.#ov<Report<DayRow>>("calendar"), today);
+    const stale = [...this.#ovReads.values()].some((one) => one.feed.stale);
+    const kinds = this.#kinds(kindsSection(this.#ov<Report<TermsRow, TermsTotal>>("terms")),
+                              (this.#ovReads.get("terms")?.feed ?? null) as Feed<unknown> | null);
+    return html`<div class=${stale ? "grps below stale" : "grps below"} data-part="below">
+      ${looks.length === 0 ? nothing : looksView(looks)}
+      ${buys === null ? nothing : buysView(buys, acts)}
+      ${group !== null ? this.#chartGroup(group, { top, marks, key }) : measure === "cost" && split === "project"
+        ? html`<section class="grp" data-group="chart"><div class="gk">${EACH_DAY}</div>
+          <div class="gl">${top}<p class="none" data-part="reading">${READING}</p></div></section>` : nothing}
+      ${kinds}
+      ${calendar === null ? nothing : calendarView(calendar, acts)}
+      ${dearest === null || dearest.rows.length === 0 ? nothing : dearestView(dearest, acts)}
+    </div>`;
   }
 
   /** The Sessions table is read while the section is open, again in a new order or
@@ -1387,6 +1511,7 @@ export class UsagePage extends LitElement {
       for (const feed of [...this.#belowFeeds(), this.#window, this.#mostToday, this.#board, this.#unpriced,
                           ...this.#openedFeeds()]) void feed?.refresh();
       void this.#periods?.refresh();
+      for (const one of this.#ovReads.values()) void one.feed.refresh();
     }
     this.requestUpdate();
   }
@@ -1481,6 +1606,10 @@ export class UsagePage extends LitElement {
     if (this.#readings !== null) others.push({ what: "The leading window's readings", read: this.#readings, report: false });
     if (this.#leadWindow !== null) others.push({ what: "The leading window", read: this.#leadWindow, report: false });
     if (this.#periods !== null) others.push({ what: "The leading window's cost by window", read: this.#periods, report: false });
+    for (const [name, one] of this.#ovReads) {
+      others.push({ what: OVERVIEW_READS[name.replace(/\d+$/, "")] ?? "Overview's history", read: one.feed,
+                    report: name !== "perPercent" });
+    }
     const tab = tabOf(at);
     this.#nameTabs(today);
     const frame = frameModel({
@@ -1511,6 +1640,10 @@ export class UsagePage extends LitElement {
         ${frame.cost === null ? nothing : this.#cost(frame.cost)}
       </div>` : nothing;
     if (frame.nothing !== null) return html`<div class="old">${limitsTop}${this.#nothing(frame.nothing)}</div>`;
+    // Overview draws its own history under its head, with no filter line.
+    if (tab === "overview") {
+      return html`${head ?? nothing}<div class="old">${limitsTop}${frame.below ? this.#overviewBelow(frame, today) : nothing}</div>`;
+    }
     const status = this.#status;
     const line = !frame.below ? null : filterLine({
       state, today, figures: this.#figures === null ? this.#daily?.value ?? null : this.#figures.value,
@@ -1801,7 +1934,8 @@ export class UsagePage extends LitElement {
 
   /** The chart's group: its sentence and its charts, each under its name with its own
    * Table or Chart, or the sentence that nothing was used. */
-  #chartGroup(group: ChartGroup) {
+  #chartGroup(group: ChartGroup,
+              extra: { top?: unknown; marks?: (draw: ChartDraw) => unknown; key?: string | null } = {}) {
     // The group's label column is beside the chart only on a wide page.
     const wide = !window.matchMedia("(max-width: 720px)").matches;
     const width = Math.max(120, this.width - (wide ? 100 : 0));
@@ -1810,16 +1944,18 @@ export class UsagePage extends LitElement {
     return html`<section class="grp" data-group="chart">
       <div class="gk">${group.label}</div>
       <div class="gl">
+        ${extra.top ?? nothing}
         ${group.nothing === null ? nothing : html`<p class="none" data-part="none">${group.nothing}</p>`}
         ${group.sentence === null ? nothing : html`<div class="chartl"><span data-part="sentence">${group.sentence}</span></div>`}
-        ${group.parts.map((part) => this.#chartPart(part, width, hang))}
+        ${group.parts.map((part) => this.#chartPart(part, width, hang, extra.marks))}
+        ${extra.key ? html`<p class="ov-key" data-part="chart-key">${extra.key}</p>` : nothing}
       </div>
     </section>`;
   }
 
   /** One chart of the group: its name and its Table or Chart, which switches it alone,
    * then the chart or its table. */
-  #chartPart(part: ChartPart, width: number, hang: number) {
+  #chartPart(part: ChartPart, width: number, hang: number, marks?: (draw: ChartDraw) => unknown) {
     const flip = () => {
       const tabled = new Set(this.tabled);
       if (!tabled.delete(part.key)) tabled.add(part.key);
@@ -1830,7 +1966,7 @@ export class UsagePage extends LitElement {
         : html`<p class="chartn" data-part="chart-name">${part.name}</p>`}${part.toggle === null ? nothing
         : html`<button type="button" class="act" data-part="table-toggle" @click=${flip}>${part.toggle}</button>`}</div>`;
     return html`${head}
-      ${part.chart === null ? nothing : this.#oneChart(part.chart, width, hang)}
+      ${part.chart === null ? nothing : this.#oneChart(part.chart, width, hang, marks)}
       ${part.table === null ? nothing : this.#table(part.table)}`;
   }
 
@@ -1872,8 +2008,8 @@ export class UsagePage extends LitElement {
 
   /** One chart of the group: the chart, its caption where it has one, and the legend of
    * what its bars are stacked by. */
-  #oneChart(chart: ChartModel, width: number, hang: number) {
-    return html`${this.#chartSvg(chartDraw(chart, width, hang), chart.aria)}
+  #oneChart(chart: ChartModel, width: number, hang: number, marks?: (draw: ChartDraw) => unknown) {
+    return html`${this.#chartSvg(chartDraw(chart, width, hang), chart.aria, marks)}
       ${chart.caption === null ? nothing : html`<p class="chartc" data-part="caption">${chart.caption}</p>`}
       ${chart.series.length === 0 ? nothing : this.#legend(chart.series)}`;
   }
@@ -1884,7 +2020,7 @@ export class UsagePage extends LitElement {
         rx="1"></rect></svg>${item.label}</li>`)}</ul>`;
   }
 
-  #chartSvg(draw: ChartDraw, aria: string) {
+  #chartSvg(draw: ChartDraw, aria: string, marks?: (draw: ChartDraw) => unknown) {
     return html`<svg class="ch" data-part="chart" role="img" aria-label=${aria} width=${draw.width} height=${draw.height}
       viewBox="0 0 ${draw.width} ${draw.height}">${svg`${SEG_LINES}
       ${draw.grid === null ? nothing : svg`<line class="gr" x1="0" x2=${draw.width} y1=${draw.grid.y} y2=${draw.grid.y}></line>
@@ -1903,7 +2039,8 @@ export class UsagePage extends LitElement {
       ${draw.labels.map((label) => svg`<text class=${label.now ? "v" : ""} x=${label.x} y=${draw.labelY}
         text-anchor=${label.anchor}>${label.text}</text>`)}
       ${draw.value === null ? nothing : svg`<text class="v" data-part="value" x=${draw.value.x} y=${draw.value.y}
-        text-anchor=${draw.value.anchor}>${draw.value.text}</text>`}`}</svg>`;
+        text-anchor=${draw.value.anchor}>${draw.value.text}</text>`}
+      ${marks === undefined ? nothing : marks(draw)}`}</svg>`;
   }
 
   #table(table: Table) {
@@ -2362,8 +2499,8 @@ export class UsagePage extends LitElement {
 
   /** Token kinds: the input read from cache and the dearest classes; opened, the four
    * classes with their tokens and cost, then what caching saved. */
-  #kinds(model: Kinds | null) {
-    if (model === null) return this.#sectionReading("kinds", KINDS_LABEL, this.#terms);
+  #kinds(model: Kinds | null, feed: Feed<unknown> | null = this.#terms) {
+    if (model === null) return this.#sectionReading("kinds", KINDS_LABEL, feed);
     const open = this.#at.piece === "kinds";
     const closed = html`${model.lead ?? nothing}${model.lead !== null && model.dearest !== null ? " " : nothing}${
       model.dearest === null ? nothing : html`<span class="d">${model.lead === null ? "" : "· "}${model.dearest}</span>`}`;

@@ -7,13 +7,14 @@
 // the page shows, or null when no read carries its fact: the view places what it is given
 // and decides nothing.
 
-import type { DrawnBar } from "./chart-model.ts";
+import type { ChartBar, DrawnBar } from "./chart-model.ts";
 import { countWords, sumRows } from "./cost-model.ts";
 import { addDays, atWords, dateWord, dayPart, daysOf, LOCAL, seconds, spanShort, weekday, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type {
   DayRow, ModelRow, Pace, Periods, PeriodSums, PerPercent, PointRate, ProjectRow, Readings, Report, SessionRow, Window,
 } from "./feed.ts";
+import { SPLIT_OFF } from "./filter-model.ts";
 import { leftOf, recentWords, windowWord } from "./frame-model.ts";
 import { heatStep, heatThresholds } from "./heat-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
@@ -568,6 +569,41 @@ export const NOT_WHOLE_MARK = "+? not whole";
  * rest are one part. */
 export const PROJECT_MARKS = 5;
 export const EVERYTHING_ELSE = "everything else";
+
+export const NEEDS_LOOK = "Needs a look";
+export const BUYS_LABEL = "What the rest buys";
+export const CHART_SHOWS = "Chart shows";
+export const SPLIT_BY = "Split";
+
+/** What the daily chart's bars by cost are stacked by. */
+export type HistorySplit = "class" | "model" | "project";
+
+/** The history's two switches: Cost or Tokens, and what the bars by cost are stacked
+ * by, the second off under Tokens (which always splits by class), with why. */
+export function historySwitches(measure: "cost" | "tokens", split: HistorySplit, folders: boolean) {
+  return {
+    measures: [{ key: "cost", label: "Cost" }, { key: "tokens", label: "Tokens" }],
+    measure,
+    splits: (["class", "model", "project"] as const).map((key) => ({
+      key, label: key === "class" ? "By kind" : key === "model" ? "By model" : folders ? "By folder" : "By project" })),
+    split,
+    off: measure === "tokens" ? SPLIT_OFF : null,
+  };
+}
+
+/** The chart's key under it: what the dashes and the `+?` mean, each only where the chart
+ * draws one: a window that opened on one of its days, a bar that is not whole. */
+export function chartKey(periods: Periods | null, bars: Pick<ChartBar, "period" | "whole" | "empty">[],
+                         clock: Clock = LOCAL): string | null {
+  const days = new Set(bars.map((bar) => bar.period));
+  const resets = (periods?.periods ?? []).some((period) => {
+    const at = seconds(period.opened);
+    return at !== null && days.has(clock.day(at));
+  });
+  const notWhole = bars.some((bar) => !bar.empty && !bar.whole);
+  const words = [resets ? RESETS_DASHED : null, notWhole ? NOT_WHOLE_MARK : null].filter((one) => one !== null);
+  return words.length ? words.join(" · ") : null;
+}
 
 /** The path of the window's dearest sessions since it opened (ISO 8601). */
 export function dearestPath(opened: string): string {
