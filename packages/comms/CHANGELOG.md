@@ -12,6 +12,8 @@
   call left. `api.told_records` reads the record, a dry run checks each send through
   comms' own check path and records nothing, and `moxi doctor` gains a `told: <module>`
   row per module. No schema step, setting or verb.
+- `docs/adapters.md` says Moxi places no skills in `~/.agents/skills`, so the skills an
+  OpenCode session finds there are the person's own.
 - The connector's message tools answer a read comms refuses with the code `refused` again,
   not `on_refused`, which a rename of callback names had put there by mistake.
 - With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
