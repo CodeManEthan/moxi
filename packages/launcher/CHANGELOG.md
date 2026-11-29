@@ -33,6 +33,12 @@
   shared row name: `model = "opus"` composes `-m opus`, and `effort` is passed on as
   `--reasoning-effort` unchecked.
 
+- New `connector` extra: the launcher gives the `work` section of the connector's
+  `startup` tool, which tells a new chat in the Claude apps which agent sessions run now,
+  in which projects, each line through secrets' chat redaction. It serves no tools. The
+  extra brings the new `secrets` extra with it; while secrets can't redact the section
+  is off and the provider's `redaction` row says why. See "In the Claude apps" in the
+  README.
 - A seat or project preset can be written without editing `presets.toml` by hand. `moxi
   launcher presets set seat|project NAME ROW=VALUE ... [--unset ROW ...]` writes the rows
   given to one preset, making it when the file lacks it, and removes the rows `--unset`

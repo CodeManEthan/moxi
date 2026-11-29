@@ -11,7 +11,7 @@ import re
 
 import pytest
 from moxi import modules
-from moxi_ui.testing.browser import settled
+from moxi_ui.testing.browser import press, settled
 from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
@@ -41,8 +41,9 @@ def _band(page):
 
 
 def _pick(page, module: str, route: str = "") -> None:
-    """Open the band and pick `module`'s page there."""
-    _button(page).click()
+    """Open the band once the page has settled and pick `module`'s page there: a main
+    piece still arriving on Home takes the focus, which closes the band under the pick."""
+    press(_button(page))
     page.locator(f"#moxi-pages a[data-module={module}][data-route='{route}']").click()
     expect(_band(page)).to_be_hidden()
 
