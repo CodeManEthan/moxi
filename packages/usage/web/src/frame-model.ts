@@ -328,7 +328,8 @@ export interface Leading {
 /**
  * The leading window: the harness whose taken rows hold the newest reading leads, with
  * its 7-day window when that is fresh, else its 5-hour. No harness is named first: a
- * reading's time alone decides, so whichever harness was read last leads. With no taken
+ * reading's time alone decides (when its figures were last reported), so whichever harness
+ * reported last leads. With no taken
  * row there is none, and the page leads with cost.
  */
 export function leading(limits: Limits | null): Leading {
@@ -336,7 +337,7 @@ export function leading(limits: Limits | null): Leading {
   if (taken.length === 0) return { lead: null, others: [] };
   const newest = new Map<string, number>();
   for (const row of taken) {
-    const at = seconds(row.observed_at) as number;
+    const at = (seconds(row.seen_at) ?? seconds(row.observed_at)) as number;
     newest.set(row.harness, Math.max(newest.get(row.harness) ?? -Infinity, at));
   }
   const harnesses = [...newest.keys()].sort((a, b) => (newest.get(b) as number) - (newest.get(a) as number));

@@ -100,7 +100,7 @@ export function headModel(facts: HeadFacts, clock: Clock = LOCAL): Head {
   const used = lead.used_percent ?? 0;
   const resets = seconds(lead.resets_at);
   const full = seconds(lead.full_at);
-  const observed = seconds(lead.observed_at);
+  const observed = seconds(lead.seen_at) ?? seconds(lead.observed_at);
   const parts: string[] = [];
   if (resets !== null) {
     parts.push(`Resets ${dayPart(resets, today, clock) ?? "today"} at ${clock.time(resets)}, in ${spanShort(resets - now)}.`);

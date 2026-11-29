@@ -47,6 +47,12 @@ test("the head says what is left, when it resets and fills, and whose reading it
   assert.equal(plain.sub, "Resets today at 23:00, in 16 h 51 m. Read today 06:06.", "no fill clause without a fill time");
 });
 
+test("the head's read time is the last report of the figures", () => {
+  const head = headModel({ lead: window({ seen_at: "2026-11-20T06:40:00Z" }), recentMinutes: null, reader: null,
+                           now: NOW, today: TODAY }, UTC);
+  assert.match(head.sub, /Read today 06:40\.$/);
+});
+
 test("the switch offers the day basis only when a reading a day old starts it", () => {
   assert.deepEqual(basesOffered(readings()), ["recent", "day", "window"]);
   const young = readings({ paces: [pace("recent", { per_hour: null }), pace("day", { since: "2026-11-13T23:00:00Z" }),

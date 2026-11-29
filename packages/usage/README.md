@@ -596,7 +596,8 @@ limits' own pieces.
 
 - The head names the leading window, `38% left of Claude's week`, then `Resets today at
   11:00 PM, in 16 h 51 m. Fills at 6:20 PM at the last hour's pace. Read today 6:06 AM from
-  <session>.` (the fill clause only when its row has a fill time before the reset), and
+  <session>.` (the fill clause only when its row has a fill time before the reset; `Read`
+  is when those figures were last reported), and
   `how this is worked out`, which opens the window's working under it: its start and
   reset, its readings and the session the last one came from, why it has no fill time,
   and, on a harness's main limit, this machine's sessions that used it (the ten dearest,

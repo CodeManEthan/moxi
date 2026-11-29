@@ -326,6 +326,8 @@ test("the harness read most recently leads, with its week when fresh, else its 5
   const older = leading(limits([claude(), window({ observed_at: "2026-11-02T10:00:00Z" })]));
   assert.equal(older.lead.harness, "claude", "Claude leads when its reading is the newest");
   assert.equal(leading(limits([claudeFive])).lead, claudeFive, "with no fresh week the 5-hour leads");
+  const reported = leading(limits([claude({ seen_at: "2026-11-08T19:00:00Z" }), codexWeek]));
+  assert.equal(reported.lead.harness, "claude", "the last report decides, not the first read");
   // A per-model cap, a stale row and a row with no percent lead nothing.
   const none = leading(limits([claude({ limit_id: "opus" }), claude({ state: "reset" }), claude({ used_percent: null })]));
   assert.deepEqual(none, { lead: null, others: [] });
