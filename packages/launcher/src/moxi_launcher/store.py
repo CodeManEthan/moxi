@@ -40,6 +40,11 @@ Schema version 6 adds `declarations`, one row per `moxi launcher declare` (`decl
 every row made before version 6. A declaration names the launch that used it, so one
 declaration is used by one launch at most.
 
+Schema version 7 adds the run queue's two tables (`queue_store`): `queue_jobs`, one row
+per queued job with its settings, brief, state and runs, at most one job not yet ended per
+`job_id`; and `queue_events`, what happened to a job, its notices among them, each notice
+kept once by its `once_key` and marked `sent_at` when comms took it.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -340,8 +345,50 @@ CREATE INDEX declarations_created_at ON declarations(created_at);
 ALTER TABLE launches ADD COLUMN declaration TEXT;
 """
 
+SCHEMA_7 = """
+CREATE TABLE queue_jobs (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  work TEXT NOT NULL,
+  harness TEXT NOT NULL,
+  chain TEXT NOT NULL,
+  notify TEXT,
+  cwd TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('waiting','held','launching','running','continuing',
+                                       'done','failed','removed')),
+  reason TEXT,
+  brief TEXT NOT NULL,
+  settings_json TEXT NOT NULL,
+  runs_json TEXT NOT NULL,
+  entry TEXT,
+  request_id TEXT,
+  place TEXT,
+  updated_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE UNIQUE INDEX queue_jobs_unended ON queue_jobs(job_id)
+  WHERE state NOT IN ('done','failed','removed');
+CREATE INDEX queue_jobs_state ON queue_jobs(state, seq);
+CREATE INDEX queue_jobs_request ON queue_jobs(request_id);
+CREATE TABLE queue_events (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  job_seq INTEGER,
+  job_id TEXT,
+  kind TEXT NOT NULL,
+  detail_json TEXT NOT NULL,
+  once_key TEXT UNIQUE,
+  sent_at TEXT
+);
+CREATE INDEX queue_events_job ON queue_events(job_seq, at);
+CREATE INDEX queue_events_at ON queue_events(at);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
-STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6)
+STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
+                          SCHEMA_7)
 
 
 class TooLarge(store.StoreError):
@@ -2163,7 +2210,7 @@ def log_lines(*, limit: int | None = None, before: str | datetime | None = None,
 
 
 #: The tables `log --table` reads besides the launches.
-TABLES = ("runs", "exits", "holds", "declarations")
+TABLES = ("runs", "exits", "holds", "declarations", "queue")
 
 
 def table(conn: sqlite3.Connection, name: str, *, limit: int | None = None,
@@ -2179,6 +2226,10 @@ def table(conn: sqlite3.Connection, name: str, *, limit: int | None = None,
         return holds_log(conn, limit=limit, before=before)
     if name == "declarations":
         return declarations_log(conn, limit=limit, before=before)
+    if name == "queue":
+        from . import queue_store
+
+        return queue_store.events_log(conn, limit=limit, before=before)
     raise ValueError(f"not a table log reads: {name!r}")
 
 

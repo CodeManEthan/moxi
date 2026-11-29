@@ -7734,6 +7734,8 @@ launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_ACTIONS = ("list", "s
 launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_WRITES = ("set", "remove")	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	if args.action == "set":	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/cli.py	"file": str(_presets_path()), "set": list(values), "unset": unset,	keep	set	set
+launcher	packages/launcher/src/moxi_launcher/cli.py	elif not saved.changed:	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/cli.py	"file": str(presets.path()), "set": list(values), "unset": unset,	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	if not saved.changed:	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/cli.py	print(f"{where}: {'made' if saved.is_new else 'changed'}"	keep	changed	changed

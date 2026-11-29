@@ -52,20 +52,21 @@ def count(conn, table):
 # -- schema ------------------------------------------------------------------------------
 
 
-def test_a_new_store_is_version_six_in_wal_and_private(tmp_path):
+def test_a_new_store_is_version_seven_in_wal_and_private(tmp_path):
     db = tmp_path / "state" / "launcher.db"
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         tables = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert tables == {"launches", "session_ids", "events", "picks", "runs", "run_events",
                           "pending_compacts", "warm_holds", "exits", "park_entries",
-                          "declarations"}
+                          "declarations", "queue_jobs", "queue_events",
+                          "sqlite_sequence"}
         indexes = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")}
-        assert len(indexes) == 19
+        assert len(indexes) == 24
     finally:
         conn.close()
     if os.name == "posix":
@@ -84,7 +85,7 @@ def test_opening_again_runs_no_step(tmp_path):
     store.connect(db).close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
     finally:
         conn.close()
 

@@ -7,11 +7,12 @@ launched.
                           [catalog flags] [--json]
     moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
                           [--json]
-    moxi launcher log [--table runs|exits|holds|declarations] [--limit N] [--before TIME]
-                      [--json]
+    moxi launcher log [--table runs|exits|holds|declarations|queue] [--limit N]
+                      [--before TIME] [--json]
     moxi launcher presets [list | show NAME | check] [--project KEY] [--json]
     moxi launcher presets set seat|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]
-    moxi launcher presets remove seat|project NAME [--json]
+    moxi launcher presets set rotation NAME [KEY=VALUE ...] [--unset KEY ...] [--json]
+    moxi launcher presets remove seat|project|rotation NAME [--json]
     moxi launcher catalog [HARNESS] [--json]
     moxi launcher handoff dir [--json]
     moxi launcher handoff take [FILE] [--key KEY] [--json]
@@ -41,8 +42,8 @@ nothing. `declare` is the step an agent runs before it launches another agent: i
 the name the launch takes, checks who owns the work, records the answers and prints the
 mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
 launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
-launches, newest first, or with `--table` the runs, the exits, the holds or the
-declarations. `presets` lists, shows or checks the seats and project presets, and with
+launches, newest first, or with `--table` the runs, the exits, the holds, the
+declarations or the run queue's events. `presets` lists, shows or checks the seats and project presets, and with
 `--project KEY` lists a project's agents beside the seat of each. `presets set` writes the
 rows it is given to one seat or project preset, making it when the file lacks it, and
 removes the rows `--unset` names, keeping every other byte of the file; each value is read
@@ -106,7 +107,7 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 
 #: The tables `log --table` lists besides the launches.
-TABLES = ("runs", "exits", "holds", "declarations")
+TABLES = ("runs", "exits", "holds", "declarations", "queue")
 #: The verbs that take the catalog's flags. Their parser is the launcher's rows plus the
 #: chosen harness's catalog, read with `parse_known_args`, so an unknown flag passes on.
 LAUNCH_VERBS = ("run", "preview")
@@ -320,7 +321,8 @@ def _log_rows(limit: int | None, before: str | None) -> list:
 
 
 def _log_table(args: argparse.Namespace) -> int:
-    """`log --table runs|exits|holds|declarations`: that table's rows, newest first."""
+    """`log --table runs|exits|holds|declarations|queue`: that table's rows, newest
+    first."""
     from . import store
 
     if args.json:
@@ -349,9 +351,12 @@ def _log_table(args: argparse.Namespace) -> int:
 def table_line(table: str, row) -> str:
     """One row of `log --table` as it prints: a run with when it was made, an exit as
     `exits` prints it, a hold with when it was opened and whether it is still open, a
-    declaration with its name, kind, owner and the launch that used it."""
-    from . import exits, relaunch
+    declaration with its name, kind, owner and the launch that used it, a queue event with
+    its job, kind and words."""
+    from . import exits, queue_store, relaunch
 
+    if table == "queue":
+        return queue_store.event_line(row)
     if table == "declarations":
         used = f"used by {row.request_id}" if row.request_id else "unused"
         new = ", new" if row.new else ""
@@ -390,22 +395,82 @@ def _presets(args: argparse.Namespace, prog: str) -> int:
     if args.action == "check":
         return _presets_check(args, presets)
     if args.action == "set":
+        if args.kind == "rotation":
+            return _rotation_set(args)
         return _presets_set(args, presets)
     if args.action == "remove":
+        if args.kind == "rotation":
+            return _rotation_remove(args)
         return _presets_remove(args, presets)
     found = presets.read()
     if args.action == "show":
         return _presets_show(args, found)
+    from . import rotation
+
+    entries = rotation.entries(found)
     if args.json:
         print(_dump({"file": str(found.path), "defaults": dict(found.defaults),
-                     "presets": [_preset_json(p) for p in found.all()]}))
+                     "presets": [_preset_json(p) for p in found.all()],
+                     "rotation": [e.as_json() for e in entries]}))
         return codes.OK
-    if not found.all():
+    if not found.all() and not entries:
         print(f"no presets in {found.path}", file=sys.stderr)
         return codes.OK
     for preset in found.all():
         print(f"{preset.where:<28} {str(preset.harness or '-'):<8} {_place(preset)}")
+    if entries:
+        problems = _rotation_problems(found)
+        for item in entries:
+            print(rotation.line(item, [p for p in problems if p.where == item.where]))
     return codes.OK
+
+
+def _rotation_problems(found) -> list:
+    """Every rotation entry's problems, the limit rules checked by usage where it loads."""
+    from . import room, rotation
+
+    return rotation.check(found, check_rule=room.rule_checker())
+
+
+def _rotation_set(args: argparse.Namespace) -> int:
+    from . import room, rotation
+
+    values = {key: rotation.parse_value(key, value)
+              for key, value in (row.split("=", 1) for row in args.rows)}
+    unset = list(dict.fromkeys(args.unset or ()))
+    _set_rows_ok({k: "x" for k in values}, unset)
+    saved = rotation.save(args.name, values, unset, check_rule=room.rule_checker())
+    outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"
+    if args.json:
+        print(_dump({"outcome": outcome, "kind": "rotation", "name": args.name,
+                     "file": str(_presets_path()), "set": list(values), "unset": unset,
+                     "entry": saved.entry.as_json(),
+                     "warnings": [p.as_json() for p in saved.warnings]}))
+    elif not saved.changed:
+        print(f"{saved.entry.where}: unchanged, already as given")
+    else:
+        print(f"{saved.entry.where}: {outcome}")
+    for problem in saved.warnings:
+        print(f"{problem} [{problem.code}]", file=sys.stderr)
+    return codes.OK
+
+
+def _rotation_remove(args: argparse.Namespace) -> int:
+    from . import rotation
+
+    removed = rotation.remove(args.name)
+    if args.json:
+        print(_dump({"outcome": "removed", "file": str(_presets_path()),
+                     "kind": "rotation", **removed.as_json()}))
+    else:
+        print(f"{removed.where}: removed")
+    return codes.OK
+
+
+def _presets_path():
+    from . import presets
+
+    return presets.path()
 
 
 def _preset_json(preset) -> dict:
@@ -427,6 +492,8 @@ def _presets_show(args: argparse.Namespace, found) -> int:
     from . import catalog, presets
 
     kind, _, name = args.name.partition(".")
+    if kind == "rotation" and name:
+        return _rotation_show(args, found, name)
     if kind in presets.KINDS and name:
         shown = [found.get(kind, name)]
     else:
@@ -445,8 +512,25 @@ def _presets_show(args: argparse.Namespace, found) -> int:
     return codes.OK
 
 
+def _rotation_show(args: argparse.Namespace, found, name: str) -> int:
+    from . import catalog, rotation
+
+    values = found.rotation.get(name)
+    if values is None:
+        raise rotation.NoEntry(name)
+    item = rotation.entry(name, values)
+    if args.json:
+        print(_dump([{"kind": "rotation", **item.as_json()}]))
+        return codes.OK
+    print(f"[{item.where}]")
+    for key, value in values.items():
+        print(f"{key} = {catalog.toml_literal(value)}")
+    return codes.OK
+
+
 def _presets_check(args: argparse.Namespace, presets) -> int:
     problems = presets.check()
+    problems += _rotation_problems(presets.read())
     errors = [p for p in problems if p.level == presets.ERROR]
     if args.json:
         print(_dump({"file": str(presets.path()), "ok": not errors,
@@ -894,11 +978,11 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
 
     log = verbs.add_parser("log", help="list launches, newest first",
                            description="List launches from the launch log, newest first, or "
-                                       "with --table the runs, exits, holds or "
-                                       "declarations.")
+                                       "with --table the runs, exits, holds, "
+                                       "declarations or the run queue's events.")
     log.add_argument("--table", choices=("launches", *TABLES), default="launches",
-                     help="the table to list: launches (the default), runs, exits, holds "
-                          "or declarations")
+                     help="the table to list: launches (the default), runs, exits, "
+                          "holds, declarations or queue (the run queue's events)")
     log.add_argument("--limit", type=int, metavar="N", help="list at most N launches")
     log.add_argument("--before", metavar="TIME",
                      help="list launches made before TIME (UTC ISO 8601)")
@@ -913,13 +997,19 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                       "makes the preset when the file lacks it; --unset "
                                       "removes a row with its line. The rest of the file "
                                       "is kept as it is. moxi launcher catalog lists the "
-                                      "rows.")
+                                      "rows. set rotation NAME writes a run queue rotation "
+                                      "entry: harness, in_rotation, preset, off_posture, "
+                                      "max_running, accepts, target, and the limit rule as "
+                                      "limit.marks='[...]', limit.wrap_marks='[...]' and "
+                                      "limit.when_unknown=wait|go.")
     presets.add_argument("action", nargs="?", choices=PRESET_ACTIONS, default="list",
-                         help="list (the default), show NAME, check, set seat|project NAME "
-                              "ROW=VALUE ..., or remove seat|project NAME")
+                         help="list (the default), show NAME, check, set "
+                              "seat|project|rotation NAME ROW=VALUE ..., or remove "
+                              "seat|project|rotation NAME")
     presets.add_argument("name", nargs="?", metavar="NAME",
-                         help="the preset to show: a name, or seat.NAME or project.NAME; "
-                              "for set and remove, the kind: seat or project")
+                         help="the preset to show: a name, or seat.NAME, project.NAME or "
+                              "rotation.NAME; for set and remove, the kind: seat, project "
+                              "or rotation")
     presets.add_argument("rows", nargs="*", metavar="ROW=VALUE",
                          help="for set and remove, the preset's name; then, for set, each "
                               "row to set")
@@ -1167,9 +1257,10 @@ def _check_presets(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         if args.unset:
             parser.error("--unset goes with presets set")
         return
-    kinds = ("seat", "project")
+    kinds = ("seat", "project", "rotation")
     if args.name not in kinds or not args.rows:
-        parser.error(f"presets {action} needs seat or project, then the preset's NAME")
+        parser.error(f"presets {action} needs seat, project or rotation, then the "
+                     "preset's or entry's NAME")
     if args.project is not None:
         parser.error(f"presets {action} takes no --project")
     args.kind, args.name, args.rows = args.name, args.rows[0], args.rows[1:]

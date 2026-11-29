@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- The launch log keeps a run queue (schema version 7): `queue_jobs`, one row per queued job
+  with its settings, brief, state and runs, and `queue_events`, what happened to each job,
+  its notices among them. Ended jobs and their events are swept after `queue.keep_days`
+  (default 90). `moxi launcher log --table queue` lists the events, newest first. New
+  settings: `queue.enabled` (the queue's switch, off), `queue.on_switch_off` (`wrap` or
+  `finish`), `queue.stall_notice_minutes` (60), `queue.keep_days` and
+  `queue.notify_default`.
+- `presets.toml` takes a fourth table kind, `[rotation.NAME]`: a harness that takes queued
+  work and on what terms (`harness`, `in_rotation`, `preset`, `off_posture`,
+  `max_running`, `accepts`, `target`, and the limit rule `limit`, whose shape is usage's).
+  `moxi launcher presets set rotation NAME KEY=VALUE ...` and `presets remove rotation
+  NAME` write one through the presets file's locked writer (`limit.marks='[...]'`,
+  `limit.wrap_marks='[...]'`, `limit.when_unknown=wait|go`); `presets list`, `show
+  rotation.NAME` and `check` show and check them. A harness whose catalog says
+  `launched_by = "person"` is refused `person-only`. A limit rule is checked and asked
+  through usage's room interface; usage missing reads `usage-missing` (no room for an
+  entry with a rule), and a call that raises or takes past 10 s `usage-error`.
 - A seat or project preset can be written without editing `presets.toml` by hand. `moxi
   launcher presets set seat|project NAME ROW=VALUE ... [--unset ROW ...]` writes the rows
   given to one preset, making it when the file lacks it, and removes the rows `--unset`
