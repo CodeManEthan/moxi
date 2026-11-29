@@ -248,7 +248,8 @@ def preview_json(composition) -> dict:
     return {"harness": composition.harness, "mode": composition.mode,
             "target": composition.target, "identity": ident, "scope": scope,
             "argv": list(composition.argv),
-            "env": dict(composition.env), "first_turn": composition.first,
+            "env": dict(composition.env), "removes": list(composition.unset_env),
+            "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values)}
 
@@ -272,6 +273,8 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
     print("env:")
     for name, value in composition.env.items():
         print(f"  {name}={shlex.quote(str(value))}")
+    if composition.unset_env:
+        print("removes: " + ", ".join(composition.unset_env))
     if composition.not_applied:
         print("not applied in this mode: " + ", ".join(composition.not_applied))
     trust = composition.values.get("trust")
@@ -573,15 +576,19 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
               f"{', '.join(catalog.HARNESSES)}", file=sys.stderr)
         return codes.USAGE
     harnesses = catalog.HARNESSES if args.harness is None else (args.harness,)
-    groups = {catalog.LAUNCHER: catalog.launcher()}
-    groups.update((harness, catalog.load(harness)) for harness in harnesses)
-    described = {name: [catalog.describe(row) for row in rows]
-                 for name, rows in groups.items()}
+    described = {catalog.LAUNCHER: [catalog.describe(row, harness=args.harness)
+                                     for row in catalog.launcher()]}
+    described.update((harness, [catalog.describe(row) for row in catalog.load(harness)])
+                     for harness in harnesses)
     if args.json:
         print(json.dumps(described, indent=2))
         return codes.OK
     for name, rows in described.items():
         print(name)
+        if args.harness is None and catalog.plain(name):
+            print(f"  {name} launches leave out the launcher rows "
+                  f"{', '.join(_left_out(catalog, name))}; moxi launcher catalog {name} "
+                  "says why")
         for row in rows:
             if row["owned"]:
                 where = "set by the launcher"
@@ -594,6 +601,14 @@ def _catalog(args: argparse.Namespace, prog: str) -> int:
             modes = f" [{', '.join(row['modes'])}]" if row["modes"] else ""
             print(f"  {row['name']:<26} {where:<24} {row['doc']}{modes}")
     return codes.OK
+
+
+def _left_out(catalog, harness: str) -> list[str]:
+    """The launcher rows a launch of the plain `harness` doesn't take, where the launcher
+    group alone would list them as offered."""
+    return [row.name for row in catalog.launcher()
+            if catalog.describe(row)["offered"]
+            and not catalog.describe(row, harness=harness)["offered"]]
 
 
 # -- handoffs -----------------------------------------------------------------------------

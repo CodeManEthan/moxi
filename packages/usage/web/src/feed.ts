@@ -49,6 +49,17 @@ export interface DayRow extends RowSums {
 export interface Context {
   tokens: number;
   window: number | null;
+  /** What a cold resume would pay to write the context to the cache again. */
+  resume?: Resume | null;
+}
+
+/** A context's resume cost: `dollars` at the cache-write price `write` names (`1h` or
+ * `5m`) of `model`, null with `reason` when that price is unknown. */
+export interface Resume {
+  dollars: number | null;
+  write: string;
+  model: string | null;
+  reason: string | null;
 }
 
 /** What names one session, wherever an answer names one. The id is for addresses and
@@ -415,6 +426,115 @@ export interface OpenedWindow {
           rows: UsedRow[] } | null;
 }
 
+/** One pace of `/api/readings`: where a basis's line starts, its rate and where it lands. */
+export interface Pace {
+  /** `recent`, `day` or `window`. */
+  basis: string;
+  /** `now`: it runs forward from now (the recent fit); `newest`: from the newest reading. */
+  from: string;
+  /** ISO 8601 in UTC, or null. */
+  since: string | null;
+  /** Percent an hour. */
+  per_hour: number | null;
+  /** The percent it lands on at the reset, at most 100. */
+  at_reset: number | null;
+  /** When it reaches 100, if before the reset. */
+  full_at: string | null;
+  readings: number;
+  reason: string | null;
+}
+
+/** `/api/readings`: one fresh window's current period, its readings and its paces. */
+export interface Readings {
+  now: number;
+  harness: string;
+  limit_id: string;
+  window_minutes: number;
+  opened: string | null;
+  resets_at: string;
+  used_percent: number;
+  /** The newest reading's time. */
+  at: string;
+  readings: Reading[];
+  level_since: string | null;
+  recent_minutes: number;
+  paces: Pace[];
+  needed_per_hour: number | null;
+}
+
+/** A rate a point, or what the points left buy at it. */
+export interface PointRate {
+  output: number | null;
+  cost: number | null;
+  complete: boolean;
+}
+
+/** One climb of `/api/per-percent`. */
+export interface Climb {
+  from: string;
+  to: string;
+  points: number;
+  output: number | null;
+  cost: number | null;
+  complete: boolean;
+}
+
+/** `/api/per-percent`: what a point of one fresh window cost on this machine. */
+export interface PerPercent {
+  now: number;
+  harness: string;
+  limit_id: string;
+  window_minutes: number;
+  opened: string | null;
+  used_percent: number;
+  at: string;
+  spent: PointRate | null;
+  typical: PointRate;
+  typical_reason: string | null;
+  low: PointRate;
+  high: PointRate;
+  range_reason: string | null;
+  climb_count: number;
+  climbs: Climb[];
+  left: number;
+  buys: { typical: PointRate; low: PointRate; high: PointRate };
+  note: string;
+}
+
+/** One harness's sums over a period. */
+export interface PeriodSums {
+  harness: string;
+  cost: number | null;
+  output: number;
+  requests: number;
+  complete: boolean;
+}
+
+/** One period of `/api/periods`. */
+export interface Period {
+  opened: string;
+  resets_at: string;
+  open: boolean;
+  by_harness: PeriodSums[] | null;
+  to_elapsed: PeriodSums[] | null;
+  used_percent: number | null;
+}
+
+/** `/api/periods`: the last periods of one fresh window, the current first. */
+export interface Periods {
+  now: number;
+  harness: string;
+  limit_id: string;
+  window_minutes: number;
+  elapsed_s: number;
+  periods: Period[];
+  usual: { harness: string; cost: number | null; output: number | null; cost_to_elapsed: number | null;
+           output_to_elapsed: number | null }[] | null;
+  reason: string | null;
+  history_days: number;
+  projected: boolean;
+}
+
 /** One mark of `/api/restart-point`: exactly one of `tokens` and `reason` is null. */
 export interface RestartMark {
   mark: string;
@@ -500,6 +620,33 @@ export function parseWindow(data: unknown): OpenedWindow | null {
   if (data.readings !== null && !(isRow(data.readings) && isRow(data.readings.last))) return null;
   if (data.used !== null && !(isRow(data.used) && isList(data.used.rows) && data.used.rows.every(isRow))) return null;
   return data as unknown as OpenedWindow;
+}
+
+/** `/api/readings`' value, or null. */
+export function parseReadings(data: unknown): Readings | null {
+  if (!isRow(data) || typeof data.harness !== "string" || typeof data.limit_id !== "string") return null;
+  if (!isNum(data.now) || !isNum(data.window_minutes) || typeof data.resets_at !== "string") return null;
+  if (!isNum(data.used_percent) || typeof data.at !== "string" || !isNum(data.recent_minutes)) return null;
+  if (!isList(data.readings) || !data.readings.every(isRow) || !isList(data.paces) || !data.paces.every(isRow)) return null;
+  if (!isNumOrNull(data.needed_per_hour)) return null;
+  return data as unknown as Readings;
+}
+
+/** `/api/per-percent`'s value, or null. */
+export function parsePerPercent(data: unknown): PerPercent | null {
+  if (!isRow(data) || typeof data.harness !== "string" || !isNum(data.left) || !isNum(data.climb_count)) return null;
+  if (!isRow(data.typical) || !isRow(data.low) || !isRow(data.high) || !isRow(data.buys)) return null;
+  if (!isRow(data.buys.typical) || !isRow(data.buys.low) || !isRow(data.buys.high)) return null;
+  if (!isList(data.climbs) || !data.climbs.every(isRow)) return null;
+  return data as unknown as PerPercent;
+}
+
+/** `/api/periods`' value, or null. */
+export function parsePeriods(data: unknown): Periods | null {
+  if (!isRow(data) || typeof data.harness !== "string" || !isNum(data.elapsed_s)) return null;
+  if (!isList(data.periods) || !data.periods.every(isRow)) return null;
+  if (data.usual !== null && !(isList(data.usual) && data.usual.every(isRow))) return null;
+  return data as unknown as Periods;
 }
 
 /** `/api/restart-point`'s value, or null. */

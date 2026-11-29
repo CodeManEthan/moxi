@@ -22,6 +22,8 @@
   queue` says `carrying onto` while that landing is still to do, and `carried
   onto` on the landing line. A red spell's notice names each carried landing
   first, with the two reaches.
+- The page needs moxi-ui 0.2.9, the first to define the kit's popover that its record
+  box hangs in, so the `ui` extra asks for moxi-ui 0.2.9 or later.
 - New project setting `generated_files = { paths, commands, timeout_s }`: the files a
   merge rebuilds instead of conflicting on them, the command lines that remake them (run
   in order with no shell, each found on `PATH`), and how long they may run in all, 300
@@ -175,6 +177,9 @@
   be read, and the newest items, in at most six lines. Every line passes secrets' chat
   redaction with each local path cut to its last segment; while either can't run the
   section is off and its status row says why. rounds serves no tool there.
+- The page's popover is moxi-ui's `<moxi-ui-popover>`: it hangs from its marker or card as
+  before, under its line, else over it, else beside it, and Escape closes it. Needs the
+  moxi-ui that defines it.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job

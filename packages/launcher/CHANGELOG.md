@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- The launcher launches Grok (`--harness grok`), the first plain harness: one catalog
+  file, `grok.toml`, read by a general composer (`compose.plain`) that any harness whose
+  `[catalog]` says `composer = "plain"` uses. A plain launch picks its mode by target,
+  puts its first turn on the command line or in a run file, `<id>.brief.md` (0600, swept
+  with the run log), refuses a comms name, director, scope, start posture and standing
+  instructions (`not-carried`), mints no session id, and starts no turns host.
+  `Composition` gains `unset_env` (the catalog's `env_remove`, dropped from the child's
+  environment after the scrub and shown on `preview`'s new `removes:` line and in
+  `--json`) and `brief_file`. Resume, fork, relaunch, `continue_headless`, exit-session,
+  keep-warm and clear-expired refuse a plain launch (`plain-harness`), and park leaves
+  one alone. A first turn on the command line of a command found as a `.cmd` or `.bat`
+  file is refused (`batch-prompt`). Grok shares Claude's `permission_mode`;
+  `--always-approve`, `--yolo` and its allow-rule flags are refused when passed on, and
+  `GROK_SANDBOX` is taken out of a Grok launch's environment. Grok's `subagents` row is
+  on by default; `--no-subagents` turns it off and composes Grok's `--no-subagents`. A
+  catalog row may name its `unset` value (an int or a float row, or `true` on a bool row
+  whose flag turns a thing off), which composes no flag. The doctor's `off` line names
+  the command, its help runs leave out the catalog's `env_remove` names, and its warn
+  hint says an unknown flag is refused for a harness that passes nothing on. `moxi
+  launcher catalog grok` marks the launcher rows a Grok launch doesn't take, each with
+  why, and `moxi launcher catalog` names them under `grok`; `catalog.describe` takes a
+  `harness`. `pagehandlers.DEFAULT_HARNESSES` is now `default_harnesses()`, and
+  `defaults.BOTH` is `defaults.read_by(harnesses)`.
+
+- Changed for users: a `[defaults] permission_mode` that Grok's row refuses, such as
+  `manual`, now refuses every launch of every harness, Claude and Codex included, until
+  it is changed, and `moxi config set` refuses it, as any `[defaults]` value a harness's
+  row refuses does. A `[defaults] model` or `effort` now reaches Grok launches by the
+  shared row name: `model = "opus"` composes `-m opus`, and `effort` is passed on as
+  `--reasoning-effort` unchecked.
+
+- Home draws a project preset's names with comms installed: the Project palette's new
+  `Next name` column says `next <name>` on each row, and while a project preset is applied
+  and the button names its name, a Names line under the box lists the preset's names in
+  order (`kestrel-lead running · kestrel-helper next · then kestrel-worker-1`). A seat whose
+  identity comms says a live session holds, with no launch of the launcher holding it, now
+  reads `running` in the Seat palette and on its seat line, saying a session this launcher
+  did not start holds it, with no `Launch`, and counts among the running seats. With
+  sessions installed too, its `Open` goes to that session on the Sessions page, read from
+  comms' roster as comms' own page reads it; otherwise it has no `Open`.
+  Without comms none of this is drawn.
 - A fresh launch of a project preset that sets no `identity` now picks its comms name from
   the project's name sequence (`agent_names`): the project's first name (an `agent`
   project's own key, else its `lead`, else `<project key>-lead`), then its associated
@@ -32,7 +73,12 @@
   (`running`, `taken`, `free`), each name read in the scope its launch binds it in (the
   preset's, else `[defaults]`'s), from one comms read bounded at 2 s (falling back to the
   launcher's own live launches with `checked: false` when comms does not answer, and
-  answering no names without comms).
+  answering no names without comms). Asked with `project=KEY` and `name=NAME`, either or
+  both, it answers `asked` instead: the names of a project preset as the side sheet has
+  it, saved or not, through its first name and every associated agent, the pattern's
+  first name after them, and on through `then` (a free name past `then` reads `free`),
+  with the key of the project they come from (null when the preset names none or
+  projects doesn't know it).
 - Home's launch button labels itself from `/api/agent-names` when a project preset is
   applied (`Launch <name>`), suppresses `/api/last` comms identity fill while a project
   preset is applied, and stops without launching when `/api/preview` shifts to another
@@ -62,6 +108,28 @@
   an error refuses the save with nothing written. Every other byte of the file is kept,
   an inline brief or instructions among them. Library: `presets.save`,
   `presets.remove`, `presets.check_preset` and `presets.spelling`.
+- Home's box edits a preset in a side sheet. `Edit` on the active row of a palette, and
+  `e` while its find field is empty, open the sheet on that preset. `+ New project
+  preset` and `+ New seat preset` open it for a new one of that kind. The sheet draws a
+  Preset group first (the name, the project, a seat's home and its comms identity, and
+  `Start from` on a new preset, which copies your defaults or another preset of the same
+  kind) and then every catalog row of the preset's harness. A row your defaults or the
+  preset set says so under the row, and a row the preset sets offers `Clear`. `Save
+  preset` and `Create preset` call `POST /api/preset` and show a refusal under the row
+  it names; a table that changed in the file since the sheet opened is `preset-changed`,
+  with `Reopen`. `Remove` asks once, then calls `POST /api/preset-remove`. Where
+  projects is installed, a project preset shows its agent names as a line, from
+  `/api/agent-names` for the preset as the sheet has it, saved or not: the project's
+  lead and every associated agent and the pattern's next name, each marked running,
+  taken or next, then `…`, with `from the project` when the names come from a project
+  projects knows.
+  Opening the sheet
+  closes Options, and the reverse. On a narrow page the sheet fills the screen.
+- The side sheet takes the focus as it opens, and again at `Reopen`, until its name
+  field takes it once the preset's form is read. An Escape pressed while the form is
+  still on its way closes the sheet; before, it was lost and the sheet stayed open.
+- The lines under Home's box separate a label from the text after it with a space, so
+  the two are not read as one word.
 - A launched session's identity lines are reordered so its system prompt caches across
   launches. The session id and the start posture, which change at each launch, moved out
   of the identity block into new closing lines, `--- THIS LAUNCH (new at each launch)

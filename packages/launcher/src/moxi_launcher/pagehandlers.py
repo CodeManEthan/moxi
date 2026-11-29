@@ -395,26 +395,43 @@ def read_agent_names(call: Any) -> dict[str, Any]:
     one free name past `next` (`running`, `taken`, `next`, `then`) and each seat preset's
     held state (`running`, `taken`, `free`), from one comms read bounded at
     `agent_names.COMMS_TIMEOUT_S`. Falls back to this launcher's own live launches with
-    `checked` false when comms does not answer; answers no names without comms."""
+    `checked` false when comms does not answer; answers no names without comms.
+
+    With `project` or `name` in the query, it answers only `asked`: the names of a project
+    preset as the side sheet has it, saved or not (`agent_names.listed`), with `projects`
+    and `seats` empty. `asked` is null without that query, without comms, and for a preset
+    with no sequence."""
+    query = call.query
+    project, name = query.get("project"), query.get("name")
     with call.busy("read"):
         try:
             avail = _available()
             if not avail("comms"):
-                return _up(comms=False, checked=False, projects=[], seats=[])
+                return _up(comms=False, checked=False, projects=[], seats=[], asked=None)
             try:
                 found = presets.read()
             except ConfigError:
-                return _up(comms=True, checked=False, projects=[], seats=[])
+                found = None
+            if project is not None or name is not None:
+                listed = agent_names.listed(found, project=project, name=name,
+                                            available=avail)
+                return _up(comms=True,
+                           checked=listed is not None and listed.sequence.checked,
+                           projects=[], seats=[],
+                           asked=None if listed is None else listed.as_json())
+            if found is None:
+                return _up(comms=True, checked=False, projects=[], seats=[], asked=None)
             snap = agent_names.snapshot(found, available=avail)
             return _up(
                 comms=snap.comms,
                 checked=snap.checked,
                 projects=[seq.as_json(name) for name, seq in snap.projects],
                 seats=[seat.as_json() for seat in snap.seats],
+                asked=None,
             )
         except Exception as exc:
             return _failed(exc, "reading the agent names failed",
-                           comms=False, checked=False, projects=[], seats=[])
+                           comms=False, checked=False, projects=[], seats=[], asked=None)
 
 
 # -- /api/preset and /api/preset-remove ---------------------------------------------------
@@ -1641,8 +1658,10 @@ def launches_of(conn: sqlite3.Connection | None, key: str, value: str, *,
 #: The rows of a launch's comms identity, which `/api/last` hands back in `identities`,
 #: never as the newest launch's request gave them.
 IDENTITY_ROWS = ("identity", "scope")
-#: The harnesses a default identity is offered for: every one but Codex.
-DEFAULT_HARNESSES = tuple(h for h in catalog.HARNESSES if h != "codex")
+def default_harnesses() -> tuple[str, ...]:
+    """The harnesses a default identity is offered for: every one but Codex and the plain
+    harnesses (`catalog.plain`), whose launches carry no identity."""
+    return tuple(h for h in catalog.HARNESSES if h != "codex" and not catalog.plain(h))
 #: The launch states of a launch that has not yet started, whose identity is not yet
 #: bound.
 NOT_STARTED = ("spawning", "failed")
@@ -1680,7 +1699,7 @@ def identities_of(found: list[store.LaunchRow], query: Mapping[str, Any],
     """The comms identity a form drawn for each harness fills with, for the launches
     `found` (newest first) of what `query` asks for (`key`): the name the newest launch of
     that harness bound (`binding_launch`) and when that launch was made, whatever comms
-    says of it now; else, for a harness in `DEFAULT_HARNESSES`, `default_identity` with no
+    says of it now; else, for a harness in `default_harnesses()`, `default_identity` with no
     time. Each carries comms' refusal of a launch under that name (`comms_refusal`), a
     retired name's among them, null when comms lets it through, and the note a live
     namesake in a project scope gives (`namesake_note`), null with none. A harness whose
@@ -1708,7 +1727,7 @@ def identities_of(found: list[store.LaunchRow], query: Mapping[str, Any],
         name = _bare(row.identity) if row is not None else ""
         if row is not None and name:
             out.append(identity_entry(harness, name, row.created_at))
-        elif harness in DEFAULT_HARNESSES:
+        elif harness in default_harnesses():
             unbound.append(harness)
     default = default_identity(query, *key) if unbound else None
     if default is not None:
