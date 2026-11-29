@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import exit as codes
 
-from moxi_launcher import (cli, module, presets, queue, queue_store, rotation, store,
+from moxi_launcher import (catalog, cli, module, presets, queue, queue_store, rotation, store,
                            targets, tick, waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
@@ -435,6 +435,19 @@ def test_work_no_entry_accepts_holds_the_job(usage, brief, tmp_path):
 
 
 # -- launch -------------------------------------------------------------------------------
+
+
+def test_a_plain_harness_run_carries_no_start_posture(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    assert tick.launch_request(job, rotation.entry("a1", {"harness": HARNESS_A}), "r",
+                               first=True).typed["posture"] == "go"
+    plains = [h for h in catalog.HARNESSES if catalog.plain(h)]
+    assert plains, "no plain harness ships to test with"
+    for harness in plains:
+        typed = tick.launch_request(job, rotation.entry("p1", {"harness": harness}), "r",
+                                    first=True).typed
+        assert "posture" not in typed and typed["brief"] == job.brief, harness
 
 
 def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):

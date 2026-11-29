@@ -550,16 +550,19 @@ class _Tick:
 def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, *,
                    first: bool):
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
-    entry's; the job's rows typed; its brief with posture `go`; off-posture only through
-    the entry's own preset; the declaration on the first run only."""
+    entry's; the job's rows typed; its brief with posture `go` where the harness carries a
+    start posture (a plain harness carries none); off-posture only through the entry's
+    own preset; the declaration on the first run only."""
     from . import api
+    from .compose import plain
 
     found = job.settings
     preset = found.get("preset") or item.preset
     kind, _, name = (preset or "").partition(".")
     typed: dict[str, object] = {"harness": item.harness, "brief": job.brief,
-                                "posture": "go",
                                 "target": found.get("target") or item.target}
+    if not catalog.plain(item.harness) or plain.not_carried(item.harness, "posture") is None:
+        typed["posture"] = "go"
     for row in queue.TYPED_ROWS:
         if found.get(row) is not None:
             typed[row] = found[row]
