@@ -461,7 +461,7 @@ def test_where_it_is_shows_codes_with_their_words_and_the_key_lists_them(shell, 
 BOX_EDGES = """(boxes) => boxes.map((box) => {
   const at = box.getBoundingClientRect(), style = getComputedStyle(box);
   const grid = box.parentElement.getBoundingClientRect();
-  return { round: box.dataset.box, top: at.top, bottom: at.bottom, left: at.left, right: at.right,
+  return { name: box.dataset.box, top: at.top, bottom: at.bottom, left: at.left, right: at.right,
            gridLeft: grid.left, gridRight: grid.right, border: style.borderTopWidth,
            radius: style.borderTopLeftRadius };
 })"""
@@ -478,8 +478,8 @@ def test_each_round_sits_in_one_box(shell, ui_page):
     expect(busy.locator("moxi-ui-rail[data-round]")).to_have_count(rails.count())
     expect(busy.locator(".fold")).to_have_count(1)
     boxes = panel.locator(".box").evaluate_all(BOX_EDGES)
-    assert {box["round"] for box in boxes} >= {BUSY, page_kit.SMALL, page_kit.FRESH}
-    assert len(boxes) == len({box["round"] for box in boxes})
+    assert {box["name"] for box in boxes} >= {BUSY, page_kit.SMALL, page_kit.FRESH}
+    assert len(boxes) == len({box["name"] for box in boxes})
     for box in boxes:
         assert box["border"] == "1px" and box["radius"] == "6px", box
         # Each box spans the board's grid.
