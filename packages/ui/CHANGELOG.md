@@ -42,6 +42,8 @@
 - An enum key whose value is not among its `values` keeps that value as the chosen one,
   so choosing it again is no change. A text key holding a bool shows `true` or `false`.
   An empty `path` value reads as unset, as an empty default does.
+- A rail mark's count stays on one line: a count of two or more digits no longer breaks
+  into a column of single digits beside its marker.
 
 ## 0.2.8 (2026-11-23)
 

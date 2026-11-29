@@ -151,7 +151,7 @@ button.mk:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset:
 .s-failed .word { color: var(--moxi-rail-failed); }
 .s-yours .word { color: var(--moxi-rail-yours); font-weight: 600; }
 .count { position: absolute; left: 23px; top: 2px; font-size: 11px; line-height: 11px; font-weight: 700;
-         color: var(--moxi-text-dim); pointer-events: none; }
+         color: var(--moxi-text-dim); white-space: nowrap; pointer-events: none; }
 .s-yours .count { color: var(--moxi-rail-yours); }
 .here { position: absolute; left: 50%; top: -1px; margin-left: -4px; width: 0; height: 0;
         border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid var(--moxi-text); }

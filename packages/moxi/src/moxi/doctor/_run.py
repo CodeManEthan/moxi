@@ -30,9 +30,12 @@
     11. the terminal record, on module `moxi`: whether a command typed here records the
         terminal's environment in the account's record, or what stops it, with the one
         step that fixes it (`terminal_row`);
-    12. each `moxi.doctor` extension entry's rows;
-    13. each module's `DOCTOR` rows;
-    14. with `costs=True`, each module's active daemons against its `BUDGETS`. On
+    12. the time row, on module `moxi`: the zone and clock times are shown in and where
+        each came from, failing on a setting that can't be used and warning on a
+        fallback, an ignored `TZ` or a macOS clock forced against its locale (`time_row`);
+    13. each `moxi.doctor` extension entry's rows;
+    14. each module's `DOCTOR` rows;
+    15. with `costs=True`, each module's active daemons against its `BUDGETS`. On
         Windows their open handles are shown and never compared with the `fds` budget,
         a POSIX fd limit: a handle count also holds events, threads and registry keys.
 
@@ -98,7 +101,8 @@ def run(modules: Iterable[str] | None = None, *, costs: bool = False,
     failed: list[Row] = []
     checks = [_check_modules, _check_settings, _check_extensions, _check_units,
               _check_stores, _check_home, _check_strays, _check_setup, _check_records,
-              _check_placements, _check_terminal, _check_entries, _check_doctors]
+              _check_placements, _check_terminal, _check_time, _check_entries,
+              _check_doctors]
     if costs:
         checks.append(_check_costs)
     for check in checks:
@@ -472,8 +476,9 @@ def _state_of(change, state) -> tuple[str, str, str | None]:
     if what == "active":
         detail = "active"
         if state.since:
-            detail += " since " + time.strftime("%Y-%m-%d %H:%M",
-                                                time.localtime(state.since))
+            from .. import times
+
+            detail += " since " + times.moment(state.since)
         if state.pid and change.kind == "daemon":
             detail += f", pid {state.pid}"
         return "ok", detail, None
@@ -579,7 +584,13 @@ def _last_row(module: str, label: str, line: Mapping | None, log: str | None) ->
     name = f"{label} last run"
     if not line:
         return Row(module, name, "ok", "no run yet")
-    at = line.get("at", "an unknown time")
+    at = line.get("at")
+    if at is None:
+        at = "an unknown time"
+    else:
+        from .. import times
+
+        at = times.moment(at)
     result, code = line.get("result"), line.get("exit")
     if result == "ran" and code == 0:
         seconds = line.get("seconds")
@@ -849,6 +860,10 @@ def _check_records(ctx: _Context) -> list[Row]:
             clear = f"moxi doctor --clear {module} {shlex.quote(key)}"
             fix = record.get("fix")
             at = record.get("at")
+            if at:
+                from .. import times
+
+                at = times.moment(at)
             rows.append(Row(module, f"record {key}", "fail",
                             str(record.get("text", "")) + (f" (at {at})" if at else ""),
                             f"{fix}, then: {clear}" if fix else clear))
@@ -1319,6 +1334,58 @@ def _parse_stamp(text) -> float | None:
 
 
 # -- 11. the terminal record -------------------------------------------------------------------
+
+def _check_time(ctx: _Context) -> list[Row]:
+    from .. import names
+
+    return [time_row()] if ctx.wanted(names.HARNESS) else []
+
+
+#: How the time row words where a zone or clock came from.
+_FROM = {"setting": "set in {key}", "run": "from TZ in this command's environment",
+         "machine": "from the machine", "fallback": "from the machine"}
+
+
+def time_row() -> Row:
+    """The doctor's time row: the zone and clock times are shown in, each with where it
+    came from ("America/Chicago, from the machine (/etc/localtime links to it); 12-hour,
+    from the locale en_US.UTF-8 in /etc/locale.conf"). It fails on a setting that can't
+    be used, and warns on a zone or clock the machine named none of, on a `TZ` this
+    command couldn't use, and on a macOS clock forced against its locale's."""
+    from .. import names, times
+
+    shown = times.read()
+    zone = f"{shown.zone_name}, " + _FROM[shown.zone_source].format(key=times.ZONE_KEY)
+    if shown.zone_note and shown.zone_source in ("machine", "fallback"):
+        zone += f" ({shown.zone_note})"
+    clock = f"{shown.clock}, " + _FROM[shown.clock_source].format(key=times.CLOCK_KEY)
+    if shown.clock_note and shown.clock_source in ("machine", "fallback"):
+        clock = f"{shown.clock}, from {shown.clock_note}"
+    detail = f"{zone}; {clock}"
+    if shown.problem:
+        return Row(names.HARNESS, "time", "fail", f"{detail}: {shown.problem}",
+                   shown.fix)
+    warnings, fixes = [], []
+    if shown.zone_source == times.FALLBACK:
+        warnings.append("a fixed offset has no daylight saving, so a time can read an hour "
+                        "off for half the year")
+        fixes.append(f"moxi config set moxi {times.ZONE_KEY} <name> ({times.ZONE_FIX})")
+    if shown.ignored_tz is not None:
+        warnings.append(f"TZ={shown.ignored_tz} in this command's environment is not a zone "
+                        "the zone database knows, so the settings hold")
+        fixes.append("give TZ an IANA name such as America/Chicago, or unset it")
+    if shown.clock_source == times.FALLBACK:
+        warnings.append("the machine names no clock, so 24-hour")
+        fixes.append(f"moxi config set moxi {times.CLOCK_KEY} 12-hour (or 24-hour)")
+    if shown.forced is not None:
+        forced, of_locale = shown.forced
+        warnings.append(f"the system forces {forced} while its locale prefers {of_locale}")
+        fixes.append(f"moxi config set moxi {times.CLOCK_KEY} {forced}, to say so here too")
+    if warnings:
+        return Row(names.HARNESS, "time", "warn", f"{detail}; " + "; ".join(warnings),
+                   "; ".join(fixes))
+    return Row(names.HARNESS, "time", "ok", detail)
+
 
 def _check_terminal(ctx: _Context) -> list[Row]:
     from .. import names
