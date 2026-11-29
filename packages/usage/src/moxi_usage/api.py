@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 5, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 6, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -10,7 +10,10 @@ usage with `interface=3`. Interface 4 is interface 3 plus `session_restart_point
 its `SessionPoint`; a caller that reads them loads usage with `interface=4`. Interface 5
 is interface 4 plus the reads usage's page makes of a window and a session, marked below:
 `readings`, `per_percent`, `periods` and `session_resume`. A caller that reads one loads
-usage with `interface=5`.
+usage with `interface=5`. Interface 6 is interface 5 plus the room answer, marked below:
+`room`, `check_rule`, `rule`, `windows`, and the types `Room`, `WindowRoom`, `Rule`,
+`LimitMark` and `RuleError`. A caller that asks whether a harness has room loads usage
+with `interface=6`.
 
 Model facts (`moxi_usage.models`):
 
@@ -30,7 +33,8 @@ Limits (`moxi_usage.limits`):
 * `limits(*, harness=None, now=None, pull=True)`: one `Row` per plan window of Claude
   and Codex, or of one `harness`, at `now` (epoch seconds; None is the clock): its
   state (`fresh`, `reset` or `unavailable`, with a reason), percent used, reset time,
-  the age of its reading, when the window is filling, `full_at`, the time it
+  the age of its reading, counted from the last report of those figures, when the window
+  is filling, `full_at`, the time it
   reaches 100% at the recent rate, and, under interface 2, `opened`, when the window
   started (None when the readings cannot say). With `pull`, a Codex reading older than
   `limits.codex_pull_after_s` is refreshed through turns when turns is installed. Returns
@@ -68,6 +72,24 @@ Spend against a window (`moxi_usage.spend`):
   (`usual`, which needs three); and `projected`, true when a period ended before the
   window's oldest stored reading. None where `readings` answers None and when the
   window's start is unknown; ValueError for a `count` outside 1 to 53.
+
+Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.windows`):
+
+* `room(harness, rule=None, *, now=None, pull=True)`: whether `harness` has room under
+  a limit rule, as a `Room`. No rule, meaning no marks and no wrap marks, is room,
+  reason `no-rule`. A percent mark is over when the used percent is at or past its
+  percent, and a pace mark when the used percent is strictly above its line, a reset
+  still ahead, however old the reading is. A window that has reset is under. A stale
+  reading under its mark, a window with no reading, or a window with no percent, is
+  left to the rule's `when_unknown` (`wait` or `go`). `wrap` is true when a wrap mark
+  is over, by that same test. `pull` is as in `limits()`. A harness with no reader, or
+  a main window its reader does not give, answers `no-reader` and is not an error. A
+  mapping whose shape `rule()` refuses raises `RuleError`.
+* `rule(mapping)`: the `Rule` a mapping describes. Raises `RuleError`, naming the key.
+* `check_rule(harness, mapping)`: every problem with the rule's shape, and a harness
+  with no reader or a main window its reader does not give. It reads no reading.
+* `windows(harness)`: the main windows that harness's reader can give (`5h` and `7d`
+  for Claude and Codex), or none when it has no reader.
 
 Context (`moxi_usage.context`):
 
@@ -169,8 +191,10 @@ from typing import Any
 _HOMES: dict[str, str] = {
     **dict.fromkeys(("model_facts", "models", "context_window", "table", "summary",
                      "ModelFacts", "Provenance", "Table", "STEPS"), "models"),
-    **dict.fromkeys(("limits", "Limits", "Row", "Pull", "readings", "Readings", "Pace"),
-                    "limits"),
+    **dict.fromkeys(("limits", "Limits", "Row", "Pull", "readings", "Readings", "Pace",
+                     "room", "Room", "WindowRoom", "check_rule", "rule", "Rule",
+                     "LimitMark", "RuleError"), "limits"),
+    **dict.fromkeys(("windows",), "windows"),
     **dict.fromkeys(("report", "Report", "ReportError", "KINDS", "session_resume", "Resume"),
                     "reports"),
     **dict.fromkeys(("context", "Context"), "context"),

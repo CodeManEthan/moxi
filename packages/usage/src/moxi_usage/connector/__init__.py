@@ -158,11 +158,26 @@ def _age(seconds: float) -> str:
     return answer.ago(answer.whole_s(seconds))
 
 
+def _last_reports(conn) -> dict[str, float]:
+    """Each harness's latest report time. `seen_at` where the store has it, else
+    `observed_at`. Empty when the table has neither."""
+    names = {info[1] for info in conn.execute("PRAGMA table_info(readings)")}
+    if "seen_at" in names:
+        query = ("SELECT harness, MAX(coalesce(seen_at, observed_at)) FROM readings "
+                 "GROUP BY harness")
+    elif "observed_at" in names:
+        query = "SELECT harness, MAX(observed_at) FROM readings GROUP BY harness"
+    else:
+        return {}
+    return dict(conn.execute(query).fetchall())
+
+
 def limits_row(env: Mapping[str, str] | None, *, now: float) -> tuple[str, str, str]:
-    """The `limits` status row: `ok` with the newest reading's age per harness; `warn`
+    """The `limits` status row: `ok` with the age of each harness's last report; `warn`
     before `start`, with no readings store yet or with turns absent (no Claude limits);
     `fail` when the store can't be read or a newer usage wrote it. The store is read as
-    it is, never created, and no rollout is read."""
+    it is, never created, and no rollout is read. The last report is `seen_at` where the
+    store has that column, else `observed_at`."""
     import sqlite3
 
     import moxi.store
@@ -184,9 +199,7 @@ def limits_row(env: Mapping[str, str] | None, *, now: float) -> tuple[str, str, 
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version > len(readings.STEPS):
             return ("limits", "fail", "the readings store was written by a newer usage")
-        newest = (dict(conn.execute("SELECT harness, MAX(observed_at) FROM readings "
-                                    "GROUP BY harness").fetchall())
-                  if version == len(readings.STEPS) else {})
+        newest = _last_reports(conn)
     except sqlite3.Error as exc:
         return ("limits", "fail", f"the readings store can't be read: {exc}")
     finally:

@@ -3,6 +3,8 @@
     moxi usage prices [MODEL] [--provider P] [--json]
     moxi usage prices update [--dry-run] [--revert] [--json]
     moxi usage limits [--harness H] [--no-pull] [--json]
+    moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
+        [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
     moxi usage restart-point [SESSION [--agent ID] [--harness H]] [--json]
     moxi usage marks [SESSION] [--harness H] [--json]
@@ -23,6 +25,12 @@ JSON object.
 `limits` prints one line per harness: each window's percent used, when it resets and,
 when it is filling, when it reaches 100% at the recent rate, then the age of the oldest
 reading on the line. A window it cannot state says why. It exits 0 whatever the states.
+
+`room HARNESS` prints whether that harness has room under the marks given, and `wrap`
+on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there
+is not, and 2 when the rule's shape is refused. No marks is room. `--no-pull` answers
+from the store as it is. `--json` prints the answer as one JSON object and exits the
+same way.
 
 `context SESSION` prints how full the session's context is, or with `--agent` one of its
 agents', with its denominator: `context 412,330 / 1,000,000 (41%)`. Without `--harness`
@@ -73,6 +81,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from collections.abc import Sequence
 from typing import Any
@@ -88,8 +97,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:2] == ["prices", "update"]:
         return _update(_update_parser(prog).parse_args(args[2:]), prog)
-    parser = argparse.ArgumentParser(prog=prog, description="Model facts, limits, context "
-                                     "and token costs.")
+    parser = argparse.ArgumentParser(prog=prog, description="Model facts, limits, room "
+                                     "under a limit rule, context and token costs.")
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
     prices = verbs.add_parser("prices", help="print a model's facts, or the model table "
@@ -110,6 +119,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
                         help="never ask Codex for a new reading, even when the newest is "
                              "stale")
     limits.add_argument("--json", action="store_true", help="print one JSON object")
+    _room_parser(verbs)
     _context_parser(verbs)
     _restart_parser(verbs)
     _marks_parser(verbs)
@@ -119,6 +129,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi usage") -> int:
     try:
         if parsed.verb == "limits":
             return _limits(parsed, prog)
+        if parsed.verb == "room":
+            return _room(parsed, prog)
         if parsed.verb == "context":
             return _context(parsed, prog)
         if parsed.verb == "restart-point":
@@ -342,7 +354,7 @@ def _cell(row: Any, now: float) -> str:
     # The percent is the percent USED, and the word says so: the harnesses' own apps
     # show what is left, and a bare number reads as that.
     # Of what else the reading said, only a spend limit's dollars are worth the line.
-    from .limits import dollars
+    from .limits import dollars, format_reset
 
     shown = dollars(row.extra)
     extra = ""
@@ -372,22 +384,115 @@ def format_age(seconds: float) -> str:
     return f"{seconds // 86400}d{(seconds % 86400) // 3600:02d}h"
 
 
-def format_reset(epoch: Any, now: float) -> str:
-    """Local wall time, as coarse as the distance allows: `18:20` today, `Fri 09:00`
-    within the week, `Nov 06 09:00` beyond it; `unknown` for None or `UNKNOWN`."""
-    from datetime import datetime
+# --- room -----------------------------------------------------------------------------
 
-    from moxi_sessions.api import UNKNOWN
+class _OrderedMarks(argparse.Action):
+    """Record --mark, --pace and --wrap in the order they were given."""
 
-    if epoch is None or epoch is UNKNOWN:
-        return "unknown"
-    when = datetime.fromtimestamp(epoch)
-    today = datetime.fromtimestamp(now)
-    if when.date() == today.date():
-        return when.strftime("%H:%M")
-    if abs((when - today).days) < 7:
-        return when.strftime("%a %H:%M")
-    return when.strftime("%b %d %H:%M")
+    def __call__(self, parser, namespace, values, option_string=None):
+        found = getattr(namespace, self.dest)
+        if found is None:
+            found = []
+            setattr(namespace, self.dest, found)
+        kind = {"--mark": "mark", "--pace": "pace", "--wrap": "wrap"}[option_string]
+        found.append((kind, values))
+
+
+def _room_parser(verbs: Any) -> None:
+    room = verbs.add_parser(
+        "room", help="print whether a harness has room under the marks given",
+        description="Print whether a harness has room under the marks given. "
+                    "Exits 0 when it has room, 1 when it does not, and 2 when the "
+                    "rule's shape is refused.")
+    room.add_argument("harness", metavar="HARNESS", help="the harness to ask")
+    room.add_argument("--mark", action=_OrderedMarks, dest="ordered", default=None,
+                      metavar="WINDOW=PERCENT",
+                      help="a percent mark; repeat for more than one, in order")
+    room.add_argument("--pace", action=_OrderedMarks, dest="ordered", default=None,
+                      metavar="WINDOW=PACE",
+                      help="a pace mark; repeat for more than one, in order")
+    room.add_argument("--wrap", action=_OrderedMarks, dest="ordered", default=None,
+                      metavar="WINDOW=PERCENT",
+                      help="a wrap mark at a percent; repeat for more than one")
+    room.add_argument("--when-unknown", choices=("wait", "go"),
+                      help="what to answer when a mark cannot be told; wait by default")
+    room.add_argument("--no-pull", dest="pull", action="store_false",
+                      help="never ask Codex for a new reading, even when the newest is "
+                           "stale")
+    room.add_argument("--json", action="store_true", help="print one JSON object")
+
+
+def _room(args: argparse.Namespace, prog: str) -> int:
+    from moxi.store import StoreTooNew
+
+    from .limits import RuleError, room
+
+    mapping, problems = _command_rule(args)
+    if problems:
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        return codes.USAGE
+    try:
+        answer = room(args.harness, mapping, pull=args.pull)
+    except StoreTooNew as exc:
+        print(f"{prog} room: {exc}", file=sys.stderr)
+        return exc.exit_code
+    except RuleError as exc:
+        print(exc, file=sys.stderr)
+        return codes.USAGE
+    if args.json:
+        print(json.dumps(answer.as_dict(), indent=2))
+    else:
+        print(answer.why)
+        if answer.wrap:
+            print("wrap")
+    return codes.OK if answer.has_room else codes.ERROR
+
+
+def _command_rule(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
+    """The rule mapping the flags name, and every problem with their shape."""
+    from .limits import _shape_problems
+
+    problems: list[str] = []
+    marks: list[dict[str, Any]] = []
+    wrap_marks: list[dict[str, Any]] = []
+    for kind, text in args.ordered or ():
+        parsed = _split_pair(text)
+        if parsed is None:
+            problems.append(f"{kind}: {text!r} is not WINDOW=NUMBER")
+            continue
+        window, number = parsed
+        if kind == "wrap":
+            wrap_marks.append({"window": window, "percent": number})
+        elif kind == "pace":
+            marks.append({"window": window, "pace": number})
+        else:
+            marks.append({"window": window, "percent": number})
+    mapping: dict[str, Any] = {}
+    if marks:
+        mapping["marks"] = marks
+    if wrap_marks:
+        mapping["wrap_marks"] = wrap_marks
+    if args.when_unknown is not None:
+        mapping["when_unknown"] = args.when_unknown
+    problems.extend(_shape_problems(mapping))
+    return mapping, problems
+
+
+def _split_pair(text: str) -> tuple[str, int | float] | None:
+    """`WINDOW=NUMBER`, or None when `text` is not that."""
+    window, sep, raw = text.partition("=")
+    if not sep or window == "" or raw == "":
+        return None
+    try:
+        number = float(raw)
+    except ValueError:
+        return None
+    if not math.isfinite(number):
+        return None
+    if number.is_integer():
+        number = int(number)
+    return window, number
 
 
 # --- context --------------------------------------------------------------------------
