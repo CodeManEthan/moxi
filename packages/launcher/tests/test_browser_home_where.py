@@ -295,7 +295,7 @@ def test_an_agent_home_picked_reads_agent_and_launches_in_its_home(page, shell):
     assert (row.project_key, row.cwd) == ("desk-agent", str(root(shell, "desk-agent"))), row
 
 
-def test_a_topic_picked_reads_topic_and_launches_in_its_folder(page, shell):
+def test_a_topic_picked_reads_topic_and_launches_in_its_root(page, shell):
     piece = kit.open_home(page)
     menu = open_where(piece)
     to_tab(menu, "topic")
@@ -308,7 +308,7 @@ def test_a_topic_picked_reads_topic_and_launches_in_its_folder(page, shell):
     assert row.project_key == "gardening" and row.cwd.endswith("/topics/gardening"), row
 
 
-def test_a_kept_inbox_folder_picked_reads_as_that_one_off(page, shell):
+def test_a_kept_inbox_one_off_picked_reads_as_it(page, shell):
     piece = kit.open_home(page)
     menu = open_where(piece)
     menu.locator('.prow[data-place="inbox:2026-11-20-tax-forms"]').click()
@@ -319,7 +319,7 @@ def test_a_kept_inbox_folder_picked_reads_as_that_one_off(page, shell):
     expect(piece.locator('[data-line="started"]')).to_be_visible()
 
 
-def test_a_new_inbox_folder_is_named_from_the_brief_and_made_by_notes_at_launch(page, shell):
+def test_a_new_inbox_one_off_is_named_from_the_brief_and_made_by_notes_at_launch(page, shell):
     piece = kit.open_home(page)
     box = piece.locator("textarea")
     box.fill("Compare home insurance quotes")
@@ -509,7 +509,7 @@ def no_notes(ui_shells, tmp_path_factory, on_path):
 
 
 @pytest.mark.parametrize("width", [1280, 390])
-def test_without_notes_there_is_no_topics_tab_and_no_inbox_folder(no_notes, ui_contexts, width):
+def test_without_notes_there_is_no_topics_tab_and_no_inbox_row(no_notes, ui_contexts, width):
     page = ui_contexts(no_notes).pages[0]
     page.set_viewport_size({"width": width, "height": 844})
     piece = kit.open_home(page)

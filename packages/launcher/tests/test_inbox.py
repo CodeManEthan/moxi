@@ -89,7 +89,7 @@ def test_the_inbox_row_is_a_place_that_needs_notes():
     assert catalog.launcher()["inbox"].unoffered(lambda name: name != "notes") is not None
 
 
-def test_a_preview_starts_in_notes_folder_for_the_slug_and_makes_nothing(tmp_path, inbox):
+def test_a_preview_starts_in_notes_inbox_dir_for_the_slug_and_makes_nothing(tmp_path, inbox):
     got = presets.resolve(request(tmp_path, inbox=SLUG))
     assert got.cwd == str(inbox / SLUG) and got.project_key is None and not got.scratch
     assert (got.values["inbox"], got.values["project"]) == (SLUG, "")
@@ -122,7 +122,7 @@ def test_a_bad_slug_is_refused_at_preview_in_notes_words(tmp_path, inbox):
     assert row() is None and not inbox.exists()
 
 
-def test_an_inbox_and_a_folder_are_two_places(tmp_path, inbox):
+def test_an_inbox_and_a_cwd_are_two_places(tmp_path, inbox):
     with pytest.raises(catalog.BadValue) as caught:
         api.preview(request(tmp_path, inbox=SLUG, cwd=str(tmp_path)))
     assert "each name where the session starts" in caught.value.problem
@@ -140,7 +140,7 @@ def test_a_notes_that_does_not_load_refuses_the_inbox(tmp_path, monkeypatch):
 
 
 @POSIX
-def test_a_launch_makes_the_folder_after_the_row_and_starts_there(harness, tmp_path, inbox,
+def test_a_launch_makes_the_inbox_dir_after_the_row_and_starts_there(harness, tmp_path, inbox,
                                                                   monkeypatch):
     rows_when_made = []
     real = presets.make_inbox
@@ -159,7 +159,7 @@ def test_a_launch_makes_the_folder_after_the_row_and_starts_there(harness, tmp_p
 
 
 @POSIX
-def test_a_refused_launch_makes_no_folder(harness, tmp_path, inbox):
+def test_a_refused_launch_makes_no_inbox_dir(harness, tmp_path, inbox):
     # A go launch with no first turn is refused before the row.
     req = LaunchRequest(typed={"harness": "codex", "target": "headless", "posture": "go",
                                "inbox": SLUG}, cwd=str(tmp_path), request_id="r1")
@@ -169,7 +169,7 @@ def test_a_refused_launch_makes_no_folder(harness, tmp_path, inbox):
 
 
 @POSIX
-def test_a_folder_there_already_is_used_as_it_is(harness, tmp_path, inbox):
+def test_an_inbox_dir_there_already_is_used_as_it_is(harness, tmp_path, inbox):
     kept = inbox / SLUG
     kept.mkdir(parents=True)
     (kept / "notes.md").write_text("kept\n")
@@ -179,7 +179,7 @@ def test_a_folder_there_already_is_used_as_it_is(harness, tmp_path, inbox):
 
 
 @POSIX
-def test_a_file_where_the_folder_goes_fails_the_row(harness, tmp_path, inbox):
+def test_a_file_where_the_inbox_dir_goes_fails_the_row(harness, tmp_path, inbox):
     inbox.mkdir(parents=True)
     (inbox / SLUG).write_text("not a folder\n")
     result = api.launch(request(tmp_path, inbox=SLUG))
@@ -189,7 +189,7 @@ def test_a_file_where_the_folder_goes_fails_the_row(harness, tmp_path, inbox):
 
 
 @POSIX
-def test_a_relaunch_keeps_the_folder_and_takes_no_new_slug(harness, tmp_path, inbox):
+def test_a_relaunch_keeps_the_inbox_dir_and_takes_no_new_slug(harness, tmp_path, inbox):
     api.launch(request(tmp_path, inbox=SLUG))
     where = row().cwd
     handoff = tmp_path / "handoff.md"
@@ -202,7 +202,7 @@ def test_a_relaunch_keeps_the_folder_and_takes_no_new_slug(harness, tmp_path, in
 
 
 @POSIX
-def test_run_again_names_the_folder_not_the_slug(harness, tmp_path, inbox):
+def test_run_again_names_the_inbox_dir_not_the_slug(harness, tmp_path, inbox):
     # What an earlier launch was asked for gives its folder, so a launch made again
     # starts there and makes no second one-off.
     api.launch(request(tmp_path, inbox=SLUG))

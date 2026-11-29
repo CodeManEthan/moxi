@@ -229,7 +229,7 @@ var Ve=globalThis,He=Ve.ShadowRoot&&(Ve.ShadyCSS===void 0||Ve.ShadyCSS.nativeSha
   .changed .sep { margin: 0 8px; }
   .changed button { flex: none; padding: 0; border: 0; background: none; color: inherit; font: inherit; }
   .dg, .changed b.dg { color: var(--moxi-danger); }
-  .placem .prow.dg moxi-ui-form { --moxi-text: var(--moxi-danger); }
+  .prow.dg moxi-ui-form { --moxi-text: var(--moxi-danger); }
   .ask { margin: 6px 0 2px; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }
   .ask p { margin: 0; }
   .ask div { display: flex; gap: 14px; margin-top: 6px; }
@@ -255,7 +255,7 @@ var Ve=globalThis,He=Ve.ShadowRoot&&(Ve.ShadyCSS===void 0||Ve.ShadyCSS.nativeSha
   .catbody { padding-bottom: 8px; }
   .subopen { padding: 0 0 4px 32px; }
   .loose { padding: 0 0 4px 16px; }
-  .placem .prow { padding: 6px 0; }
+  .prow { padding: 6px 0; }
   .at { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 2px; color: var(--moxi-text-dim);
         font-size: 13px; line-height: 18px; }
   .tool { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 29px; }
