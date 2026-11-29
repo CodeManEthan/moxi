@@ -8,7 +8,9 @@
 // It places what the frame's model (`frame-model.ts`) and the rows' model
 // (`agents-model.ts`) return and decides nothing about what is shown; every word comes from
 // there and goes into the page as text. A row's lines, its `Message` act, its `Reply` act
-// and its address all open it in place; one thing is open at a time, and the page writes
+// and its address all open it in place. With launcher installed, a closed row whose top
+// case is mail and that no session holds also offers `Launch`, which opens Home's box on
+// that name and applies no preset. One thing is open at a time, and the page writes
 // what is open into its address with `history.replaceState` (`address-model.ts`), so Back
 // leaves the page. While the roster isn't up the last rows read stay, dim, with no acts,
 // and none opens.
@@ -74,7 +76,7 @@ import { api, installed, navigate, subscribe, WaitClock } from "/m/ui/client.js"
 
 import { addressWrite, NOTHING_OPEN, parseAddress, sameAddress, threadAddress } from "./address-model.ts";
 import type { Address } from "./address-model.ts";
-import { operatorAddresses, parseMailState, parsePageRoster } from "./agents-model.ts";
+import { launchRoute, operatorAddresses, parseMailState, parsePageRoster } from "./agents-model.ts";
 import type { Act, MailState, Owed, PageRoster } from "./agents-model.ts";
 import { SendBox, TAKE_BACK } from "./box-model.ts";
 import { failureWhy, Feed, parseRoster } from "./feed.ts";
@@ -634,6 +636,16 @@ export class CommsPage extends LitElement {
     this.requestUpdate();
   }
 
+  /** `Launch` on a closed row: Home's box on `name`, ready to launch, with no preset. */
+  #launch(name: string) {
+    const route = launchRoute(name);
+    return html`<a slot="acts" class="do" href=${`/m/ui/${route}`} data-action="launch" @click=${(event: MouseEvent) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigate("ui", route);
+    }}>${ACT_WORDS.launch}</a>`;
+  }
+
   #link(module: string, route: string, text: string, extra: { cls?: string; action: string }) {
     return html`<a class=${ifDefined(extra.cls)} href=${`/m/${module}/${route}`} data-action=${extra.action}
       @click=${(event: MouseEvent) => {
@@ -910,6 +922,7 @@ export class CommsPage extends LitElement {
           ? html`<button type="button" slot="acts" class="do" data-action="keep-warm" title=${act.title}
             aria-description=${act.title} ?disabled=${item.pressing}
             @click=${() => void this.#press(act.request_id)}>${ACT_WORDS[act.kind]}</button>`
+          : act.kind === "launch" ? this.#launch(row.name)
           : html`<button type="button" slot="acts" class="do" data-action=${act.kind} @click=${() => this.#act(act)}>${
             ACT_WORDS[act.kind]}</button>`)}
       ${item.open && item.to !== null ? mail ? this.#mailPart() : this.opened(item, item.to) : nothing}

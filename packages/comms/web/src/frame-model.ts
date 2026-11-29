@@ -40,7 +40,7 @@ export const NO_LONGER_OWED = "That message no longer waits for your reply.";
 export const COPY = "Copy";
 export const COPIED = "Copied";
 export const COPIED_MS = 2000;
-export const ACT_WORDS = { reply: "Reply", message: "Message", "keep-warm": "Keep warm" } as const;
+export const ACT_WORDS = { reply: "Reply", message: "Message", "keep-warm": "Keep warm", launch: "Launch" } as const;
 export const CLOSE = "Close";
 /** The label of a thread that opens with no message row between its pair in the lists. */
 export const THREAD_LABEL = "Thread";
@@ -261,8 +261,8 @@ export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
   const stale = !up;
   const mailValue = mail.value;
   const agents = shown === null || facts.now === null ? { rows: [], others: [] }
-    : agentsOf(shown, mailValue, { now: facts.now, when, hasCache: facts.hasCache, launched: facts.launched ?? null,
-                                       keep: facts.keep ?? null });
+    : agentsOf(shown, mailValue, { now: facts.now, when, hasCache: facts.hasCache, hasLauncher: facts.hasLauncher,
+                                   launched: facts.launched ?? null, keep: facts.keep ?? null });
 
   let down: Down | null = null;
   if (value.state === "offline") down = { what: DOWN_WHAT, line: DOWN_LINE, copy: DOCTOR };
