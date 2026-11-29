@@ -16,6 +16,8 @@
   setting, where it was the process's local time. A weekday with no date (`Wed 23:58`)
   is refused with the fix to give the date. Ages, epoch seconds and ISO 8601 with a zone
   read as before.
+- The chat recall's status row counts the recalls opened today from midnight in the zone
+  of the time setting, where it was the process's local midnight.
 - `moxi memory search` looks for rows holding every word first. When fewer than the
   limit do, it fills the list with rows holding any of the words, in their own order,
   and prints `fewer than N hits had every word; the rest have any word` where those

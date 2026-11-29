@@ -1099,7 +1099,8 @@ never delays one: two at once, a third waiting up to 5 seconds, each ended at 20
 seconds. Inside that, a call's own work has 5 seconds from its start, and every lock it
 waits for takes at most what is left: a conversation busy past it collects nothing and
 says so, and a start past it is `skipped: busy`. Its status row, `memory recall`, says
-whether it is on, why no recall can start, and how many opened today. The call log
+whether it is on, why no recall can start, and how many opened today (since midnight in
+the zone of Moxi's time setting). The call log
 records `pieces`, `held_back`, `waiting`, `started`, `skipped`, `running`, `redactions`
 and `refusal`, never the words, the context or the label.
 

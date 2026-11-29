@@ -165,3 +165,38 @@ def test_a_search_since_a_time_it_printed(far, capsys):
     assert cli.main(["search", "lemur", "--since", text], prog="moxi memory") == 0
     hits = [line for line in capsys.readouterr().out.splitlines() if line[:1].isdigit()]
     assert [line.split()[2] for line in hits] == ["0190b000-0000-7000-8000-000000000002"]
+
+
+# -- the day a recall count is cut at -------------------------------------------------
+
+#: The start of `START`'s day in each far zone.
+MIDNIGHT = {"Asia/Kolkata": 1_699_986_600.0, "America/St_Johns": 1_699_932_600.0}
+
+
+def recalls_today(monkeypatch, now: float) -> tuple[str, float]:
+    """The chat recall row's text at `now`, and the time it counted recalls from."""
+    from moxi_memory import recall_chat
+    from moxi_memory.connector import recall
+
+    cut = []
+    monkeypatch.setattr(recall, "_settings", lambda env: {"subconscious.chat.enabled": False})
+    monkeypatch.setattr(recall_chat, "started_since", lambda at: cut.append(at) or 2)
+    text = recall.status_row({}, now=now)[2]
+    return text, cut[0]
+
+
+@pytest.mark.parametrize("clock_name", CLOCKS)
+def test_recalls_today_are_cut_at_midnight_in_the_setting_zone(monkeypatch, clock_name):
+    zone = far_zone()
+    time_settings(zone, clock_name)
+    text, cut = recalls_today(monkeypatch, START)
+    assert cut == MIDNIGHT[zone]
+    assert text.endswith("; 2 recalls today")
+    assert recalls_today(monkeypatch, MIDNIGHT[zone] - 1)[1] == MIDNIGHT[zone] - 86400
+
+
+def test_recalls_today_in_the_machines_zone(monkeypatch):
+    time_settings("machine", "24-hour")
+    t = time.localtime(START)
+    midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+    assert recalls_today(monkeypatch, START)[1] == midnight
