@@ -191,6 +191,12 @@ def test_client_js_is_the_contract_and_imports_nothing():
         assert f"export declare function {name}(" in decl
     assert "export declare const CONTRACT: number;" in decl
     assert "\nimport " not in decl and "declare module" not in decl
+    # Every page shows times through the client's formatter, typed for a model's test.
+    for name in ("timesFor", "duration"):
+        assert f"export declare function {name}(" in decl
+    assert "export declare const times: Times;" in decl
+    for name in ("Times", "TimeSettings", "TimeSpan"):
+        assert f"export interface {name} " in decl
     # The form renderer is the client's, with its descriptor and event types.
     for name in ("FieldDescriptor", "FieldEntry", "FormChange", "FormSubmit", "FormElement"):
         assert f"export interface {name} " in decl
