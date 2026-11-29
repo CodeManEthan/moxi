@@ -1,21 +1,23 @@
 """rounds' page in a browser, through a real shell that starts rounds' real page server
 over `page_kit`'s rounds, seeded under the shell's own home. The shell has only ui,
-rounds and projects. One test per job of the page: the contract check; no style the
-shell's policy refuses; what waits on the operator and the walk through it; a question
-with its options and passage from its marker; a failed check's red job, run and output
-file; a build in a git repo, on the small flow, with its state and its check failed at
-the tip; a build's verdict; a strip card and its stage's tabs; a strip card's step, or
-the step that failed, with no act word; the card staying open with its build when the
-strip moves; the folds of a many-stage round; a stage's name beside its line's rail,
-never on it; a long name and branch whole on two lines, with no ellipsis on the board,
-strip or phone; the full flow's board whole at desk width; an unreadable round's reason
-inside the board when it scrolls; a current step's ▼ clear of the line above; each round
-in one box; a round's card and the key; where-it-is codes with their words, and the
-key's list of them; an address that opens its popover; a ruling of a round with no
-docket, under its line; a sent correction whose replacing ruling was read back already,
-recorded with who recorded it; a project's read-back showing a closed round's found
-ruling; a new question without a reload; the strip's way back to a line a filter hides;
-a closed round's card; and the phone layout at 390 px."""
+rounds and projects: a small install. The tests of the board's layout run on it and
+again on a full install, every module this environment has. One test per job of the
+page: the contract check; no style the shell's policy refuses; what waits on the
+operator and the walk through it; a question with its options and passage from its
+marker; a failed check's red job, run and output file; a build in a git repo, on the
+small flow, with its state and its check failed at the tip; a build's verdict; a strip
+card and its stage's tabs; a strip card's step, or the step that failed, with no act
+word; the card staying open with its build when the strip moves; the folds of a
+many-stage round; a stage's name beside its line's rail, never on it; a long name and
+branch whole on two lines, with no ellipsis on the board, strip or phone; the full
+flow's board whole at desk width; an unreadable round's reason inside the board when it
+scrolls; a current step's ▼ clear of the line above; each round in one box; a round's
+card and the key; where-it-is codes with their words, and the key's list of them; an
+address that opens its popover; a ruling of a round with no docket, under its line; a
+sent correction whose replacing ruling was read back already, recorded with who recorded
+it; a project's read-back showing a closed round's found ruling; a new question without
+a reload; the strip's way back to a line a filter hides; a closed round's card; and the
+phone layout at 390 px."""
 
 from __future__ import annotations
 
@@ -48,6 +50,40 @@ def shell(ui_shell):
     with page_kit.under(ui_shell):
         page_kit.seed(page_kit.shell_home(ui_shell) / "notes")
     return ui_shell
+
+
+@pytest.fixture(scope="module")
+def full_shell(ui_shells):
+    """A full install, every module this environment has, with `page_kit`'s rounds under
+    its home."""
+    full = ui_shells()
+    with page_kit.under(full):
+        page_kit.seed(page_kit.shell_home(full) / "notes")
+    return full
+
+
+@pytest.fixture(params=["small", "full"])
+def install(request):
+    """The install a test of the board's layout runs on: the small one, then the full."""
+    return request.param
+
+
+@pytest.fixture
+def install_shell(install, request):
+    """`install`'s shell, with `page_kit`'s rounds."""
+    return request.getfixturevalue("shell" if install == "small" else "full_shell")
+
+
+@pytest.fixture
+def install_page(install_shell, ui_contexts):
+    """A page signed in on `install_shell`."""
+    return ui_contexts(install_shell).pages[0]
+
+
+@pytest.fixture
+def install_options(install, ui_shell_options):
+    """The options of a shell of `install`'s own."""
+    return ui_shell_options if install == "small" else {}
 
 
 def open_panel(page, route=""):
@@ -192,8 +228,8 @@ def test_a_strip_card_opens_its_step_and_moves_along_its_stage(shell, ui_page):
     expect(pop.get_by_role("button", name="Show its line on the board")).to_be_visible()
 
 
-def test_a_strip_card_shows_the_step_its_build_is_on_or_the_step_that_failed(shell, ui_page):
-    panel = open_panel(ui_page)
+def test_a_strip_card_shows_the_step_its_build_is_on_or_the_step_that_failed(install_page):
+    panel = open_panel(install_page)
     cards = panel.locator(".strip .card")
     busy = cards.filter(has_text="billing-export B1")
     nest = cards.filter(has_text="nest B1")
@@ -330,9 +366,9 @@ REASON_EDGES = """(page) => {
 }"""
 
 
-def test_an_unreadable_rounds_reason_wraps_inside_the_board_when_it_scrolls(shell,
+def test_an_unreadable_rounds_reason_wraps_inside_the_board_when_it_scrolls(install_shell,
                                                                              ui_contexts):
-    page = ui_contexts(shell, viewport={"width": 1000, "height": 900}).pages[0]
+    page = ui_contexts(install_shell, viewport={"width": 1000, "height": 900}).pages[0]
     panel = open_panel(page)
     expect(panel.locator(".line.unreadable")).to_have_count(1)
     for width in (1000, 900):
@@ -357,10 +393,10 @@ ELLIPSES = """(page) => [...page.shadowRoot.querySelectorAll("*")]
   .filter((one) => getComputedStyle(one).textOverflow === "ellipsis").map((one) => one.className)"""
 
 
-def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, ui_shell_options,
+def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, install_options,
                                                          ui_contexts):
     # A shell of its own, so the round it adds changes no other test's counts.
-    own = ui_shells(**ui_shell_options)
+    own = ui_shells(**install_options)
     name = f"kestrel/{LONG_NAME}"
     assert len(LONG_NAME) == len(LONG_BRANCH) == 60
     with page_kit.under(own):
@@ -419,9 +455,9 @@ FULL_FLOW = {
 }
 
 
-def test_the_full_flow_fits_a_desk_width_page(ui_shells, ui_shell_options, ui_contexts):
+def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, ui_contexts):
     # A shell of its own, holding only full-flow rounds.
-    own = ui_shells(**ui_shell_options)
+    own = ui_shells(**install_options)
     with page_kit.under(own):
         home = page_kit.shell_home(own)
         for project in ("kestrel", "osprey"):
@@ -515,10 +551,10 @@ def test_a_rounds_card_and_the_key_open(shell, ui_page):
     expect(pop.locator("moxi-ui-mark")).to_have_count(8)
 
 
-def test_where_it_is_shows_codes_with_their_words_and_the_key_lists_them(shell, ui_page):
-    panel = open_panel(ui_page)
+def test_where_it_is_shows_codes_with_their_words_and_the_key_lists_them(install_page):
+    panel = open_panel(install_page)
     line = panel.locator(".line").filter(
-        has=ui_page.locator(f'moxi-ui-rail[data-round="{BUSY}"][data-line="0"]'))
+        has=install_page.locator(f'moxi-ui-rail[data-round="{BUSY}"][data-line="0"]'))
     phrase = line.locator(".phrase")
     questions = phrase.get_by_role("img", name="2 questions", exact=True)
     expect(questions).to_have_text("2Q")
@@ -548,8 +584,8 @@ BOX_EDGES = """(boxes) => boxes.map((box) => {
 })"""
 
 
-def test_each_round_sits_in_one_box(shell, ui_page):
-    panel = open_panel(ui_page)
+def test_each_round_sits_in_one_box(install_page):
+    panel = open_panel(install_page)
     panel.get_by_role("button", name=re.compile(r"stages not started")).click()
     busy = panel.locator(f'.box[data-box="{BUSY}"]')
     expect(busy).to_have_count(1)
