@@ -143,7 +143,7 @@ def test_on_is_the_launch_or_cover(conn):
 
 
 def test_the_record_adds_no_store_step():
-    assert len(store.STEPS) == 6
+    assert len(store.STEPS) == 7
 
 
 # -- the ask's first read ------------------------------------------------------------------

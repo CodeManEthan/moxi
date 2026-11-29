@@ -128,8 +128,9 @@ def test_a_version_3_log_moves_to_4_with_fork_of_and_keeps_its_park_entries(
         conn.close()
 
 
-def test_a_fresh_log_is_made_at_version_6_with_fork_of_and_declaration(conn):
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 6 == len(store.STEPS)
+def test_a_fresh_log_is_made_at_version_7_with_fork_of_and_declaration(conn):
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 7 == len(store.STEPS)
+    assert conn.execute("SELECT count(*) FROM queue_jobs").fetchone()[0] == 0
     columns = [r[1] for r in conn.execute("PRAGMA table_info(launches)")]
     assert columns[-2:] == ["fork_of", "declaration"]
     assert conn.execute("SELECT count(*) FROM park_entries").fetchone()[0] == 0
@@ -567,9 +568,9 @@ def test_no_launcher_code_reads_or_writes_pending_compacts_but_prune():
     assert text.count("FROM pending_compacts") == body.count("FROM pending_compacts") == 2
 
 
-def test_the_schema_stays_at_version_6(conn):
-    assert len(store.STEPS) == 6
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+def test_the_schema_stays_at_version_7(conn):
+    assert len(store.STEPS) == 7
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
 
 
 def test_a_version_4_log_moves_to_5_keeping_every_pick_and_allowing_taken(
@@ -603,7 +604,7 @@ def test_a_version_4_log_moves_to_5_keeping_every_pick_and_allowing_taken(
         conn.close()
 
 
-def test_a_version_5_log_moves_to_6_keeping_every_row_with_no_declaration(
+def test_a_version_5_log_moves_forward_keeping_every_row_with_no_declaration(
         tmp_path, monkeypatch):
     db = version_1(tmp_path / "launcher.db")
     with monkeypatch.context() as patched:
@@ -615,7 +616,7 @@ def test_a_version_5_log_moves_to_6_keeping_every_row_with_no_declaration(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(store.STEPS)
         assert snapshot(conn) == before
         assert {r[0] for r in conn.execute("SELECT declaration FROM launches")} == {None}
         assert conn.execute("SELECT count(*) FROM declarations").fetchone()[0] == 0
@@ -631,3 +632,23 @@ def test_a_newer_store_than_this_launchers_is_refused(tmp_path):
     conn.close()
     with pytest.raises(core_store.StoreTooNew):
         store.connect(db)
+
+
+def test_a_version_6_log_moves_to_7_keeping_every_row_with_an_empty_queue(
+        tmp_path, monkeypatch):
+    db = version_1(tmp_path / "launcher.db")
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:6])
+        conn = store.connect(db)
+        try:
+            before = snapshot(conn)
+        finally:
+            conn.close()
+    conn = store.connect(db)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert snapshot(conn) == before
+        for table in ("queue_jobs", "queue_events"):
+            assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    finally:
+        conn.close()

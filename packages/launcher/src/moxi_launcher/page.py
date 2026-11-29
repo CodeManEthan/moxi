@@ -19,7 +19,9 @@
     GET  /api/state     a session's state, or the state of every live launch
     GET  /api/runs      runs and their events: one run, one launch's, or the newest
     GET  /api/places    where this user last launched: a project or a folder each, newest
-                        first, and whether a launch here may name a project
+                        first, and whether a launch here may name a project; with
+                        projects every projects row and its kind, with notes every inbox
+                        one-off
     GET  /api/targets   where a launch may run now: each slot with whether it is free and
                         which launch took it, whether a new slot can be made, and the
                         choice a launch starts with
@@ -370,11 +372,18 @@ RUNNING = {**STANDING, "count": Out("int"), "sessions": Out("list", items=RUNNIN
 #: One place the user launched in: a project's key, or null for a folder, with the folder
 #: and the time of the newest launch there.
 PLACE = _table(project_key=_text(nullable=True), cwd=_text(mark="path"), at=_text())
+#: One projects row, as the place menu lists it: its key, kind and root.
+LISTED = _table(key=_text(), kind=_text(), root=_text(mark="path"))
+#: One of notes' inbox one-offs: its slug, its folder and when the folder last changed.
+INBOX = _table(slug=_text(), path=_text(mark="path"), modified=_text())
 #: `projects` is whether a launch here may name a project; `actor` is who the page
 #: server launches as, whose launches the places are; `home` is the user's home folder
-#: as the page server sees it.
+#: as the page server sees it. `listed` is every projects row, present only with
+#: projects; `inbox` every inbox one-off, present only with notes; each is empty when its
+#: module can't be read, and `unread` then says why (null when both were read).
 PLACES = {**STANDING, "projects": Out("bool"), "actor": _text(), "home": _text(mark="path"),
-          "places": Out("list", items=PLACE)}
+          "places": Out("list", items=PLACE), "listed": Out("list", items=LISTED),
+          "inbox": Out("list", items=INBOX), "unread": _text(nullable=True, mark="scrub")}
 
 #: One slot a launch may name. `choosable` is whether a launch may name it now (a missing
 #: one is made again at launch); `crashed` that the next launch's crash discovery reserves
@@ -603,8 +612,8 @@ PAGE = lb.Page(
 )
 
 __all__ = ["ACTED", "ACTIVITY", "AGENT_NAME", "AGENT_NAMES", "CACHE", "CATALOG", "COVERABLE",
-           "FIELD", "FORM", "FORM_MODE",
-           "FORM_ROW", "HANDED", "LAST", "LAUNCH", "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX",
+           "FIELD", "FORM", "FORM_MODE", "FORM_ROW", "HANDED", "INBOX", "LAST", "LAUNCH",
+           "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX", "LISTED",
            "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS",
            "PRESET_REMOVE", "PRESET_REMOVED", "PRESET_ROWS_MAX", "PRESET_SAVE",
            "PRESET_SAVED", "PRESET_VALUES", "PREVIEW",

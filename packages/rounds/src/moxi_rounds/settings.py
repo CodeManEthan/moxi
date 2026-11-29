@@ -915,7 +915,11 @@ def _unclosed(part: str) -> bool:
 
 #: The keys of `ci`.
 _CI_KEYS = ("workflows", "local", "remote", "ref", "full_ref", "status", "ids", "jobs",
-            "status_timeout_s")
+            "status_timeout_s", "reach")
+#: The keys of `ci.reach`.
+_REACH_KEYS = ("command", "timeout_s")
+#: How long a `reach` command may run when its table leaves `timeout_s` out, in seconds.
+REACH_TIMEOUT_S = 300
 #: The keys of a `ci.workflows` entry written as a table.
 _WORKFLOW_KEYS = ("path", "jobs", "matrix", "pick", "reads_candidates", "stands_for")
 
@@ -972,6 +976,51 @@ def _check_ci(file, where, value) -> None:
         if key in value:
             flows.check_argv(file, f"{where}.{key}", value[key])
     flows.check_timeout(file, f"{where}.status_timeout_s", value.get("status_timeout_s"))
+    if "reach" in value:
+        _check_reach(file, f"{where}.reach", value["reach"])
+
+
+def _check_reach(file, where, value) -> None:
+    """`ci.reach`: the command that names the packages a change reaches, and how long it
+    may run. Absent, a moved target ends a batch as before."""
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          'write it as { command = "tool {base}", timeout_s = 300 }')
+    for other in value:
+        if other not in _REACH_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of reach",
+                              "remove it; reach takes `command` and `timeout_s`")
+    _check_reach_command(file, f"{where}.command", value.get("command"))
+    if "timeout_s" in value:
+        _check_reach_timeout(file, f"{where}.timeout_s", value["timeout_s"])
+
+
+def _check_reach_command(file, where, command) -> None:
+    """A reach command: one string that splits into words. `{base}` stays as written."""
+    import shlex
+
+    if command is None:
+        raise ConfigError(file, where, "is missing",
+                          'give the command as one string, as command = "tool {base}"')
+    if not isinstance(command, str):
+        raise ConfigError(file, where, "is not a string",
+                          "give the command as one string")
+    try:
+        words = shlex.split(command)
+    except ValueError as exc:
+        raise ConfigError(file, where, f"does not split into words ({exc})",
+                          "close every quote, as you would in a shell") from None
+    if not words:
+        raise ConfigError(file, where, "splits into no words",
+                          "name the command to run")
+
+
+def _check_reach_timeout(file, where, timeout_s) -> None:
+    """A reach time limit: a number of seconds above 0. A bool is not one."""
+    if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
+            or timeout_s <= 0):
+        raise ConfigError(file, where, "is not a number of seconds above 0",
+                          "give a number above 0, or leave the key out for 300")
 
 
 def _names_problem(value) -> str | None:
