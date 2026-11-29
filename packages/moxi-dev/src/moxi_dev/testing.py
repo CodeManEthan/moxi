@@ -98,10 +98,13 @@ configure, before collection, before any fixture and before xdist starts a worke
 kit removes from its own process's environment what a harness or a Moxi program stamps
 into an agent's session, so a run started in one sees what a run in CI sees
 (`clear_run_env`). It removes every name starting with a harness's prefix
-(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`), the harness names outside them
-(`AGENT_ENV_NAMES`), and every `MOXI_` name but those the run needs: the kit's own
-`MOXI_TEST_` names, the start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a
-`MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`), and the run's inputs. A run's input is a
+(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_`, `MUSE_`), the names a
+harness sets outside them (`AGENT_ENV_NAMES`: Claude Code's `AI_AGENT` and `GIT_EDITOR`,
+the pagers, color switches and progress settings Grok sets on its shell commands, the
+trace Muse passes on to them, and the rest that list names), and every `MOXI_` name but
+those the run needs: the kit's own `MOXI_TEST_` names, the start mark `MOXI_STARTED_BY`,
+the locators (`MOXI_HOME`, a `MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`), and the
+run's inputs. A run's input is a
 name the command starting the run sets for it and a plugin of the run reads: that plugin
 lists it in a module-level tuple, `RUN_INPUT_ENV`, which the kit reads from every plugin
 pytest has registered by then (`-p` plugins, `pytest11` entry points, the conftests'
@@ -454,13 +457,27 @@ WINDOWS = os.name == "nt"
 
 #: The prefixes of the variables a harness keeps in an agent's session, which the
 #: run-level clear removes (module doc, The run-level clear): Claude Code's (`CLAUDECODE`,
-#: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's and OpenCode's, the three
-#: harnesses the core's agent test knows.
-AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE")
-#: The names a harness sets outside its prefix, which the clear removes too: Claude Code
-#: sets `AI_AGENT`, and on its tool commands the other three.
+#: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's, OpenCode's, Grok's
+#: (`GROK_AGENT`, `GROK_SESSION_ID` on its shell commands, and its settings such as
+#: `GROK_SANDBOX`) and Muse's (`MUSE_SESSION_ID`, `MUSE_THREAD_ID`,
+#: `MUSE_HUMAN_CONFIRMATION` on its shell commands, `MUSE_RELEASE_INFO` from its launcher).
+AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE", "GROK_", "MUSE_")
+#: The names a harness sets outside its prefix, which the clear removes too. Claude Code
+#: sets `AI_AGENT`, and on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN` and
+#: `NoDefaultCurrentDirectoryInExePath`. Grok sets on its shell commands the pagers, the
+#: color switches, git's prompt and sequence editor, and the progress settings of cargo,
+#: npm and pip. Muse passes its trace on to its shell commands (`TRACEPARENT`,
+#: `TRACESTATE`). Left alone: `TERM` and `GPG_TTY`, which describe the terminal, and the
+#: build options `GRADLE_OPTS` and `MAVEN_OPTS`, which Grok also sets but which may hold
+#: a person's own settings and credentials.
 AGENT_ENV_NAMES = ("AI_AGENT", "GIT_EDITOR", "COREPACK_ENABLE_AUTO_PIN",
-                   "NoDefaultCurrentDirectoryInExePath")
+                   "NoDefaultCurrentDirectoryInExePath",
+                   "PAGER", "GIT_PAGER", "GH_PAGER", "MANPAGER", "SYSTEMD_PAGER", "AWS_PAGER",
+                   "NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE",
+                   "GIT_TERMINAL_PROMPT", "GIT_SEQUENCE_EDITOR",
+                   "CARGO_TERM_PROGRESS_WHEN", "CARGO_TERM_PROGRESS_WIDTH",
+                   "NPM_CONFIG_PROGRESS", "PIP_PROGRESS_BAR",
+                   "TRACEPARENT", "TRACESTATE")
 #: The prefix of every variable a Moxi program or module sets, which the clear removes
 #: but for `KEPT_MOXI_ENV`, the locators and the run's inputs.
 MOXI_ENV_PREFIX = "MOXI_"

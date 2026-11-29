@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The test kit's run-level clear also removes what Grok and Muse stamp into their shell
+  commands: every name starting `GROK_` or `MUSE_`; the pagers, color switches, git
+  prompt and sequence editor and cargo, npm and pip progress settings Grok sets
+  (`PAGER`, `GIT_PAGER`, `NO_COLOR`, `FORCE_COLOR`, `GIT_TERMINAL_PROMPT`,
+  `PIP_PROGRESS_BAR` and the rest in `AGENT_ENV_NAMES`); and the trace Muse passes on
+  (`TRACEPARENT`, `TRACESTATE`). `TERM`, `GPG_TTY`, `GRADLE_OPTS` and `MAVEN_OPTS`, which
+  Grok also sets, are left alone.
 - Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root
   `.gitattributes`), so two branches that each append rows merge without a conflict.
   `moxi-dev rename` and the check's renames step read the rows in whatever order the
