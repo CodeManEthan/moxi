@@ -163,15 +163,15 @@ never small.
 
 The state colours are three custom properties at the top of the rail's stylesheet,
 `--moxi-rail-done`, `--moxi-rail-yours` and `--moxi-rail-failed`, set from the theme's
-`--moxi-state-done`, `--moxi-state-yours` and `--moxi-state-failed`. The two motion
-colours sit beside them: `--moxi-rail-moving`, from `--moxi-live`, and
-`--moxi-rail-stalled`, from `--moxi-warn`. Those are the text colour in `plain`, so there
-the rings are ink and read by their shape; in calm-workbench and midnight-neon they are a
-violet and an orange. Those tokens are a
-green, an amber and a red in every colour set, `plain` included, and nothing in the rail
+`--moxi-state-done`, `--moxi-state-yours` and `--moxi-state-failed`. Those state tokens are
+a green, an amber and a red in every colour set, `plain` included, and nothing in the rail
 reaches a state colour through `--moxi-ok`, `--moxi-attention` or `--moxi-error`, which
-are the text colour in `plain`. The theme also has `--moxi-state-yours-soft`, an amber
-tint, for the background of what waits on the user. Every other colour is the theme's ink
-and greys: `--moxi-text`, `--moxi-text-dim`, `--moxi-border-strong`, `--moxi-bg` and
-`--moxi-bg-raised`, with `--moxi-accent` and `--moxi-accent-soft` for an open marker and
-the focus, and `--moxi-bg-sunken` under the pointer.
+are the text colour in `plain`. The two motion colours sit beside them:
+`--moxi-rail-moving`, from `--moxi-live`, and `--moxi-rail-stalled`, from `--moxi-warn`.
+Those are the text colour in `plain` too, so there the rings are ink and read by their
+shape; in calm-workbench and midnight-neon they are a violet and an orange. The theme also
+has `--moxi-state-yours-soft`, an amber tint, for the background of what waits on the user.
+Every other colour is the theme's ink and greys: `--moxi-text`, `--moxi-text-dim`,
+`--moxi-border-strong`, `--moxi-bg` and `--moxi-bg-raised`, with `--moxi-accent` and
+`--moxi-accent-soft` for an open marker and the focus, and `--moxi-bg-sunken` under the
+pointer.
