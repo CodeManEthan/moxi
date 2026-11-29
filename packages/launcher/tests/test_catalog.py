@@ -27,7 +27,7 @@ def nothing(module: str) -> bool:
 CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed_tools",
                "permission_mode", "add_dir", "remote_control", "native_name",
                "mcp_config", "session_id", "append_system_prompt_file", "plugin_dir",
-               "resume"}
+               "resume", "max_budget_usd"}
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
               "cwd", "update_check", "skip_git_check", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "identity", "scope", "director",
@@ -113,9 +113,9 @@ def test_the_owned_rows():
 
 
 def test_remote_control_is_interactive_only_and_every_other_claude_row_prints_too():
+    only = {"remote_control": {"interactive"}, "max_budget_usd": {"print"}}
     for row in catalog.load("claude"):
-        expected = {"interactive"} if row.name == "remote_control" else {"interactive",
-                                                                           "print"}
+        expected = only.get(row.name, {"interactive", "print"})
         assert set(row.modes) == expected, row.name
 
 

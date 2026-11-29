@@ -846,6 +846,23 @@ def set_facts(conn: sqlite3.Connection, request_id: str, *, at: str | None = Non
         return _write_facts(conn, request_id, facts, at or now())
 
 
+def add_values(conn: sqlite3.Connection, request_id: str, *, at: str | None = None,
+               **values: Any) -> bool:
+    """Set keys of a launch's recorded values (`values_json`), each other key kept, and
+    say whether the row exists. The launch's process writes what it learns after the
+    insert this way, such as its waiter."""
+    with _writing(conn):
+        found = conn.execute("SELECT values_json FROM launches WHERE request_id = ?",
+                             (request_id,)).fetchone()
+        if found is None:
+            return False
+        merged = _encode({**json.loads(found[0]), **values})
+        _check_size("values_json", merged)
+        conn.execute("UPDATE launches SET values_json = ?, updated_at = ? "
+                     "WHERE request_id = ?", (merged, at or now(), request_id))
+        return True
+
+
 def _write_facts(conn: sqlite3.Connection, request_id: str, facts: Mapping[str, Any],
                  at: str) -> bool:
     if bad := [name for name in facts if name not in FACTS]:
@@ -2258,7 +2275,7 @@ def table_lines(name: str, *, limit: int | None = None, before: str | datetime |
         conn.close()
 
 
-__all__ = ["CAP", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS", "DETAIL_CAP",
+__all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS", "DETAIL_CAP",
            "Declaration", "DeclarationUsed", "add_declaration", "declarations_log", "get_declaration",
            "launched", "new_declaration_id", "ENTRY_COLUMNS", "ENTRY_KINDS", "ENTRY_OUTCOMES",
            "ENTRY_STATES", "EXIT_COLUMNS", "EntryOpen", "HOLDER_PREFIX", "ParkEntry",

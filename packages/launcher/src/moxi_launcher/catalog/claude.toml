@@ -179,6 +179,16 @@ flag = "--resume"
 aliases = ["-r"]
 modes = ["interactive", "print"]
 
+[max_budget_usd]
+type = "float"
+default = ""
+doc = "Claude's own dollar stop for a headless run: it ends the run once the API spend passes this many dollars."
+fork = "copy"
+group = "model"
+label = "Budget (USD)"
+flag = "--max-budget-usd"
+modes = ["print"]
+
 [catalog]
 harness = "claude"
 checked = "2.1.314"
@@ -194,7 +204,7 @@ others = [
   "--exclude-dynamic-system-prompt-sections", "--fallback-model", "--file",
   "--fork-session", "--forward-subagent-text", "--from-pr", "--help", "--ide",
   "--include-hook-events", "--include-partial-messages", "--input-format",
-  "--json-schema", "--max-budget-usd", "--no-chrome", "--no-session-persistence",
+  "--json-schema", "--no-chrome", "--no-session-persistence",
   "--output-format", "--permission-prompts", "--plugin-url", "--print",
   "--prompt-suggestions", "--remote-control-session-name-prefix",
   "--replay-user-messages", "--restricted", "--safe-mode", "--setting-sources",

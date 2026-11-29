@@ -1,0 +1,190 @@
+"""The waiter: a headless launch's harness runs as the child of a detached launcher
+process, which records the harness on the row (so the row's pid is the harness's, as
+before), keeps its own pid in the row's values, and writes the run's end; the tree ender
+ends the harness and never the waiter; and Claude's `max_budget_usd` row, offered in its
+headless mode only."""
+
+from __future__ import annotations
+
+import os
+import signal
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+from moxi import exit as exits
+from moxi import proc
+from moxi_dev.testing import wait_for
+
+import launcher_fake_turns as fake_turns
+from moxi_launcher import api, catalog, headless, live, store, targets, waiter
+from moxi_launcher.api import LaunchRequest
+
+REAL_UNDER_WAITER = targets._under_waiter
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="the fake harness is a script "
+                                                          "run by its #! line")
+BRIEF = "Do the thing."
+
+
+@pytest.fixture(autouse=True)
+def no_turns(monkeypatch):
+    fake_turns.hide(monkeypatch)
+
+
+@pytest.fixture
+def conn(tmp_path):
+    db = tmp_path / "launcher.db"
+    db_conn = store.connect(db)
+    store.insert(db_conn, request_id="r1", by="ann", harness="codex", target="headless",
+                 cwd=str(tmp_path), values={"x": 1}, argv=["claude"], env={}, posture="")
+    yield db_conn
+    db_conn.close()
+
+
+def child(code: str) -> list[str]:
+    return [sys.executable, "-c", code]
+
+
+def events(conn, kind=waiter.ENDED):
+    return [e for e in store.events(conn, "r1") if e.kind == kind]
+
+
+def test_the_waiter_records_the_harness_and_itself_and_writes_the_end(conn, tmp_path):
+    db = tmp_path / "launcher.db"
+    log = tmp_path / "r1.log"
+    code = waiter.run("r1", db=str(db), log=str(log), cwd=str(tmp_path),
+                      command=child("import os; print('ran', os.getcwd()); raise "
+                                    "SystemExit(3)"))
+    assert code == exits.OK
+    row = store.get(conn, "r1")
+    assert row.state == "started" and row.pid not in (None, os.getpid())
+    assert row.pid_started is not None
+    assert row.values["waiter"]["pid"] == os.getpid() and row.values["x"] == 1
+    [ended] = events(conn)
+    assert (ended.detail["status"], ended.detail["signal"]) == (3, None)
+    assert ended.detail["at"]
+    assert f"ran {tmp_path}" in log.read_text()
+
+
+def test_a_harness_the_waiter_cannot_start_ends_the_row_spawn_failed(conn, tmp_path):
+    code = waiter.run("r1", db=str(tmp_path / "launcher.db"), log=str(tmp_path / "r1.log"),
+                      cwd=str(tmp_path), command=[str(tmp_path / "no-such-harness")])
+    assert code == exits.ERROR
+    row = store.get(conn, "r1")
+    assert (row.state, row.reason) == ("failed", targets.SPAWN_FAILED)
+    assert not events(conn)
+
+
+def test_the_tree_ender_ends_the_harness_and_the_waiter_writes_the_end(conn, tmp_path):
+    """The tree starts at the row's pid, the harness; the waiter is its parent, outside the
+    tree, so it lives on and writes the end."""
+    done = []
+    runner = threading.Thread(target=lambda: done.append(waiter.run(
+        "r1", db=str(tmp_path / "launcher.db"), log=str(tmp_path / "r1.log"),
+        cwd=str(tmp_path), command=child("import time; time.sleep(60)"))))
+    runner.start()
+    try:
+        wait_for(lambda: store.get(conn, "r1").state == "started", timeout=30)
+        row = store.get(conn, "r1")
+        assert live.alive(row)
+        headless.end_tree(proc.ProcId(row.pid, row.pid_started))
+        wait_for(lambda: bool(done), timeout=30)
+    finally:
+        runner.join(timeout=30)
+    assert done == [exits.OK]
+    [event] = events(conn)
+    # Here the tree ender runs in the waiter's own process and reaps the harness first,
+    # so how it ended is lost; a waiter of its own reads the signal (below).
+    assert event.detail["at"]
+    assert not live.alive(store.get(conn, "r1"))
+
+
+def test_an_ended_detail_reads_a_signal_on_posix():
+    if os.name == "nt":
+        assert waiter.ended_detail(-15) == {"status": -15, "signal": None}
+    else:
+        assert waiter.ended_detail(-15) == {"status": None, "signal": 15}
+    assert waiter.ended_detail(0) == {"status": 0, "signal": None}
+
+
+# -- a headless launch under the real waiter -------------------------------------------------
+
+
+SLEEPER = """#!/bin/sh
+exec {python} -c "import time; print('slept'); time.sleep(60)"
+"""
+
+
+@POSIX
+def test_a_headless_launch_runs_under_its_waiter_and_its_row_is_the_harness(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(targets, "_under_waiter", REAL_UNDER_WAITER)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "claude"
+    fake.write_text(SLEEPER.format(python=sys.executable))
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    work = tmp_path / "work"
+    work.mkdir()
+    result = api.launch(LaunchRequest(
+        typed={"harness": "claude", "target": "headless", "brief": BRIEF},
+        cwd=str(work), request_id="r1", actor="ann"))
+    assert (result.state, result.exit_code) == ("started", exits.OK)
+    conn = store.connect()
+    try:
+        row = store.get(conn, "r1")
+        harness = proc.identity(row.pid)
+        assert row.pid == result.pid and harness is not None
+        assert "time.sleep(60)" in " ".join(harness_cmdline(row.pid))
+        held = row.values["waiter"]
+        assert held["pid"] not in (row.pid, os.getpid())
+        assert proc.alive(proc.ProcId(held["pid"], held["started"]))
+        assert [r.request_id for r in api.running()] == ["r1"]
+        assert api.end_headless("r1").outcome == "ended"
+        wait_for(lambda: events(conn), timeout=30)
+        [event] = events(conn)
+        assert event.detail["signal"] in (signal.SIGTERM, signal.SIGKILL)
+        wait_for(lambda: not proc.alive(proc.ProcId(held["pid"], held["started"])),
+                 timeout=30)
+        assert api.running() == ()
+    finally:
+        conn.close()
+
+
+def harness_cmdline(pid: int) -> list[str]:
+    import psutil
+
+    return psutil.Process(pid).cmdline()
+
+
+# -- Claude's dollar stop ------------------------------------------------------------------
+
+
+def test_max_budget_usd_is_a_claude_row_of_its_headless_mode_only(tmp_path):
+    row = catalog.row("claude", "max_budget_usd")
+    assert set(row.modes) == {"print"} and row.type == "float"
+    assert catalog.row("codex", "max_budget_usd") is None
+    work = tmp_path / "work"
+    work.mkdir()
+    headless = api.preview(LaunchRequest(
+        typed={"harness": "claude", "target": "headless", "brief": BRIEF,
+               "max_budget_usd": 2.5}, cwd=str(work), request_id="r1"))
+    at = list(headless.argv).index("--max-budget-usd")
+    assert headless.argv[at + 1] == "2.5"
+    plain = api.preview(LaunchRequest(typed={"harness": "claude", "target": "headless",
+                                             "brief": BRIEF}, cwd=str(work),
+                                      request_id="r2"))
+    assert "--max-budget-usd" not in plain.argv
+    with pytest.raises(catalog.Refused):
+        api.preview(LaunchRequest(typed={"harness": "claude", "max_budget_usd": 2.5},
+                                  cwd=str(work), request_id="r3"))
+
+
+def test_the_waiter_command_carries_the_harness_argv_as_one_word(tmp_path):
+    words = waiter.argv("r1", db=tmp_path / "d.db", log=tmp_path / "r1.log", cwd="/w",
+                        command=["codex", "exec", "--", "a b"])
+    assert words[1:4] == ["launcher", "wait", "r1"]
+    assert words[-2:] == ["--argv", '["codex", "exec", "--", "a b"]']
+    assert Path(words[0]).name.startswith("moxi")

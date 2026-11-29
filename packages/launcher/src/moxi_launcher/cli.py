@@ -18,6 +18,7 @@ launched.
     moxi launcher handoff take [FILE] [--key KEY] [--json]
     moxi launcher handoffs [--key KEY] [--json]
     moxi launcher deliver REQUEST_ID --pid PID
+    moxi launcher wait REQUEST_ID --db FILE --log FILE --cwd DIR --argv JSON
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
     moxi launcher relaunch --status RUN [--json]
@@ -62,7 +63,8 @@ records a handoff as picked, this session's waiting one when no FILE is named, s
 next start no longer points to it; `handoffs` lists a key's handoffs and which still wait
 for their seat, a `--key` in the folder of that key's newest launch. `deliver` is internal:
 the detached process that sends a terminal launch's
-first turn.
+first turn. `wait` is internal too: a headless launch's waiter, which runs its harness and
+writes its end.
 
 The acts on a launched session: `relaunch` arms a relaunch of this session (`--self`), or
 relaunches another as one of its directors with a handoff for its new session, shows a
@@ -737,6 +739,20 @@ def _picked(key: str) -> list[str]:
 # -- deliver ------------------------------------------------------------------------------
 
 
+def _wait(args: argparse.Namespace, prog: str) -> int:
+    from . import waiter
+
+    try:
+        command = json.loads(args.argv)
+    except ValueError:
+        command = None
+    if not isinstance(command, list) or not all(isinstance(w, str) for w in command):
+        print(f"{prog} wait: --argv is not a JSON list of strings", file=sys.stderr)
+        return codes.USAGE
+    return waiter.run(args.request_id, db=args.db, log=args.log, cwd=args.cwd,
+                      command=command)
+
+
 def _deliver(args: argparse.Namespace, prog: str) -> int:
     from . import first
 
@@ -923,6 +939,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "handoff": _handoff,
     "handoffs": _handoffs,
     "deliver": _deliver,
+    "wait": _wait,
     "relaunch": _relaunch,
     "exit-session": _exit_session,
     "exits": _exits,
@@ -1094,6 +1111,17 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     deliver.add_argument("request_id", metavar="REQUEST_ID", help="the launch's request id")
     deliver.add_argument("--pid", type=int, required=True, metavar="PID",
                          help="the pid the session runs as")
+    wait = verbs.add_parser("wait", help="internal: run a headless launch's harness and "
+                                         "write its end",
+                            description="Internal: the waiter of a headless launch. Start "
+                                        "the harness, record it on the launch's row, wait "
+                                        "for it to end and write that end.")
+    wait.add_argument("request_id", metavar="REQUEST_ID", help="the launch's request id")
+    wait.add_argument("--db", required=True, metavar="FILE", help="the launch log")
+    wait.add_argument("--log", required=True, metavar="FILE", help="the launch's run log")
+    wait.add_argument("--cwd", required=True, metavar="DIR", help="the harness's folder")
+    wait.add_argument("--argv", required=True, metavar="JSON",
+                      help="the harness's command and its arguments, as a JSON list")
     _act_parsers(verbs)
     return parser
 

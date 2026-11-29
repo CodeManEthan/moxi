@@ -64,8 +64,14 @@ shipped one) is refused unless you add `--off-posture`. Put the posture you work
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
 `--target headless` starts the harness's non-interactive mode (`claude -p`, `codex exec`)
 detached, with the brief as its prompt, its output going to the launch's run log; a
-headless launch needs a brief. With a comms identity it runs comms' wrapper instead
-(below). `--target slot` starts the session in a tmux slot, and needs
+headless launch needs a brief. It runs under a waiter: a small detached launcher process
+that starts the harness as its child, records the harness's pid on the launch's row (so
+the row's pid is the harness's), keeps its own pid in the row's values as `waiter`, and
+writes the run's end to the launch log as an `ended` event (the exit status, or the
+signal on Linux and macOS, and the time). Ending the run (`end_headless`) ends the
+harness's tree, not the waiter, which then writes the end. `--max-budget-usd N` is
+Claude's own dollar stop, offered in its headless mode only. With a comms identity it
+runs comms' wrapper instead (below). `--target slot` starts the session in a tmux slot, and needs
 the slots module (Linux and WSL2; macOS untested). `--slot` names the slot; a launch with
 any other target that names one is refused, exit 2. A named slot whose tmux session is
 gone (`missing`) is made again first; one held by another holder, a park's reservation

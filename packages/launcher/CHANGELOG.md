@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Every headless launch runs under a waiter, a detached launcher process (`moxi launcher
+  wait`, internal) that starts the harness as its child, records the harness's pid and
+  start time on the row as the headless target did (so every reader of the row's pid sees
+  the harness, as before), keeps its own pid in the row's values as `waiter`, and writes
+  the run's end as an `ended` event: the exit status, or the signal, and the time. A
+  harness the waiter can't start ends the row `failed`, `spawn-failed`. The tree ender
+  ends the harness and never the waiter. Library: `store.add_values`.
+- Claude's `--max-budget-usd` is a catalog row, `max_budget_usd`, offered in its headless
+  mode only. A float row may now ship with an unset default (`""`).
 - `moxi launcher queue add` queues a launch: a brief, its text copied in, and the launch's
   settings beside it (`--harness`, `--model`, `--effort`, `--cwd`, `--add-dir`,
   `--target`, `--work`, `--after`, `--one-per`, `--chain`, `--notify`, `--preset`,
