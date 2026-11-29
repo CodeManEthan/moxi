@@ -990,7 +990,7 @@ A Claude window is read from Claude Code sessions, so use since its last reading
 chat's own included, isn't counted. The structured answer gives every time in UTC and
 names the time zone at its top level: `zone`, the IANA name of the zone every Moxi time
 is shown in (the core's `time.zone`, this machine's own by default), such as
-`America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. `is_machine_zone`
+`America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. `own_zone`
 says whether the caller used that default, and `history_days` carries the configured
 limits history. Where the machine names no zone, `zone` is the name the system gives its
 own (such as `CST`). The text is rendered from this structured answer alone: it reads no

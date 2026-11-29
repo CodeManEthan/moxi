@@ -474,7 +474,7 @@ def test_the_example_answer_validates_and_reads_with_its_sessions_and_text(env):
     jsonschema.validate(found.structured, answer.OUTPUT)
     value = found.structured
     assert value["now"] == "2026-05-12T14:20:00Z" and value["limits_off"] is None
-    assert (value["history_days"], value["is_machine_zone"]) == (8, False)
+    assert (value["history_days"], value["own_zone"]) == (8, False)
     assert len(value["limits"]) == 4 and found.rows == 4
     assert (value["today"]["cost_usd"], value["today"]["requests"]) == (23.41, 1812)
     assert value["sessions_off"] is None and found.sessions == 3
@@ -635,6 +635,7 @@ def test_the_machines_zone_is_named_by_its_iana_name_by_default(env, machine, zo
     first = found.text.splitlines()[0]
     assert first.endswith(f"Times are this machine's, UTC{offset}.")
     assert f"resets {reset}" in found.text
+    assert answer.text(json.loads(json.dumps(value))) == found.text
 
 
 def test_a_time_past_a_daylight_saving_change_prints_at_its_own_offset(env, machine):
@@ -673,6 +674,7 @@ def test_the_value_names_the_zone_the_text_gives_its_times_in(env, tz, zone, off
     assert (value["zone"], value["utc_offset"]) == (zone, offset)
     assert value["today"]["utc_offset"] == offset
     assert found.text.splitlines()[0].endswith(f"Times are UTC{value['utc_offset']}.")
+    assert answer.text(json.loads(json.dumps(value))) == found.text
 
 
 def test_a_zone_with_no_key_or_name_is_named_by_its_offset():

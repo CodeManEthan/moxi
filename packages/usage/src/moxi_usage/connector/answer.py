@@ -44,7 +44,7 @@ the machine's zone, just a fixed offset, is it the machine's own as the system n
   `ZoneInfo`, so a time past a daylight-saving change gets that day's offset. It is None,
   the machine's own as the system gives it, where the core fell back to a fixed offset.
 * `text(value)` writes the text part, to be read aloud, from the structured value alone.
-  Its `now`, `zone`, `utc_offset`, `is_machine_zone` and `history_days` fields carry every
+  Its `now`, `zone`, `utc_offset`, `own_zone` and `history_days` fields carry every
   fact the render needs. A time in it is in that zone, each at its own offset, 24-hour,
   a time on today's local day alone and another day's led by its weekday and date; its
   first line names the zone and today's offset. A percent and an age are rounded down,
@@ -162,7 +162,7 @@ OUTPUT: dict[str, Any] = {
         "now": {**_TIME, "type": "string"},
         "zone": {"type": "string", "minLength": 1},
         "utc_offset": {"type": "string", "pattern": r"^[+-]\d{2}:\d{2}$"},
-        "is_machine_zone": {"type": "boolean"},
+        "own_zone": {"type": "boolean"},
         "history_days": {"type": "integer", "minimum": 1},
         "limits": {"type": ["array", "null"], "items": {
             "type": "object",
@@ -231,7 +231,7 @@ OUTPUT: dict[str, Any] = {
             "additionalProperties": False,
         },
     },
-    "required": ["now", "zone", "utc_offset", "is_machine_zone", "history_days", "limits",
+    "required": ["now", "zone", "utc_offset", "own_zone", "history_days", "limits",
                  "limits_off", "today", "sessions", "sessions_off"],
 }
 
@@ -874,7 +874,7 @@ def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None) -> str 
 def text(value: Mapping[str, Any]) -> str:
     """The text part of the structured value `value`, built from it alone."""
     now = parse_utc(value["now"]).timestamp()
-    return _text(value, now=now, tz=value_zone(value), own=value["is_machine_zone"],
+    return _text(value, now=now, tz=value_zone(value), own=value["own_zone"],
                  history_days=value["history_days"])
 
 
@@ -943,7 +943,7 @@ def build(env: Mapping[str, str] | None, *, now: float, tz: dt.tzinfo | None = N
     moment = local_moment(now, shown)
     value: dict[str, Any] = {
         "now": utc(now), "zone": zone_name(moment),
-        "utc_offset": offset_text(moment.utcoffset()), "is_machine_zone": tz is None,
+        "utc_offset": offset_text(moment.utcoffset()), "own_zone": tz is None,
         "history_days": history_days, "limits": rows, "limits_off": off, "today": today,
         "sessions": sessions, "sessions_off": sessions_off,
     }
