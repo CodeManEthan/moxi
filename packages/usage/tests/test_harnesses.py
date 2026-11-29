@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi_usage import cli, context, harnesses, index, mark, page, reports, stop, windows
+from moxi_usage import cli, context, harnesses, index, limits, mark, page, reports, stop, windows
 from moxi_usage.connector import answer
 
 WEB = Path(__file__).parents[1] / "web" / "src" / "harnesses.ts"
@@ -22,8 +22,8 @@ def test_every_list_in_usage_is_one_of_the_two():
     for sessions in (reports.HARNESSES, context.HARNESSES, page.HARNESSES,
                      answer.SESSION_HARNESSES):
         assert sessions is harnesses.SESSIONS
-    for limits in (page.LIMIT_HARNESSES, answer.HARNESSES):
-        assert limits is harnesses.LIMITS
+    for limit_harnesses in (page.LIMIT_HARNESSES, answer.HARNESSES, limits.HARNESSES):
+        assert limit_harnesses is harnesses.LIMITS
 
 
 def test_the_index_and_the_limit_windows_read_the_same_harnesses():

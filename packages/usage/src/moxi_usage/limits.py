@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING, Any
 
 from moxi_sessions.api import UNKNOWN
 
+from . import harnesses
 from . import readings as store
 from .readings import CLAUDE, CODEX, FIVE_HOUR, SEVEN_DAY, Reading
 # The row states, labels and main limits live in `windows`, which the status line segment
@@ -74,7 +75,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("moxi.usage")
 
-HARNESSES = (CLAUDE, CODEX)
+HARNESSES = harnesses.LIMITS
 
 #: Seconds turns' Codex pull may take.
 PULL_TIMEOUT = 3.0
@@ -226,7 +227,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     cannot be read.
     """
     if harness is not None and harness not in HARNESSES:
-        raise ValueError(f"{harness!r} is not a harness with limits; use claude or codex")
+        raise ValueError(f"{harness!r} is not a harness with limits; use {' or '.join(HARNESSES)}")
     from .settings import current
 
     now = time.time() if now is None else float(now)
@@ -277,7 +278,7 @@ def window(harness: str, limit_id: str, minutes: int, *, now: float | None = Non
     `moxi.config.ConfigError` when usage's config cannot be read.
     """
     if harness not in HARNESSES:
-        raise ValueError(f"{harness!r} is not a harness with limits; use claude or codex")
+        raise ValueError(f"{harness!r} is not a harness with limits; use {' or '.join(HARNESSES)}")
     from moxi.store import StoreError, StoreTooNew, connect
 
     from .settings import current
