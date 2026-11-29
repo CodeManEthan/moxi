@@ -8,13 +8,13 @@ the tip; a build's verdict; a strip card and its stage's tabs; a strip card's st
 the step that failed, with no act word; the card staying open with its build when the
 strip moves; the folds of a many-stage round; a stage's name beside its line's rail,
 never on it; a long name and branch whole on two lines, with no ellipsis on the board,
-strip or phone; a current step's ▼ clear of the line above; each round in one box; a
-round's card and the key; where-it-is codes with their words, and the key's list of
-them; an address that opens its popover; a ruling of a round with no docket, under its
-line; a sent correction whose replacing ruling was read back already, recorded with who
-recorded it; a project's read-back showing a closed round's found ruling; a new question
-without a reload; the strip's way back to a line a filter hides; a closed round's card;
-and the phone layout at 390 px."""
+strip or phone; the full flow's board whole at desk width; a current step's ▼ clear of
+the line above; each round in one box; a round's card and the key; where-it-is codes
+with their words, and the key's list of them; an address that opens its popover; a
+ruling of a round with no docket, under its line; a sent correction whose replacing
+ruling was read back already, recorded with who recorded it; a project's read-back
+showing a closed round's found ruling; a new question without a reload; the strip's way
+back to a line a filter hides; a closed round's card; and the phone layout at 390 px."""
 
 from __future__ import annotations
 
@@ -375,6 +375,54 @@ def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, ui_shell_opti
     expect(small.locator(".recent").filter(has_text=LONG_NAME).first).to_be_visible()
     assert small.evaluate(ELLIPSES) == []
     assert phone.evaluate("document.documentElement.scrollWidth") <= 390
+
+
+#: Rounds on the full flow, in two projects, with names and branches of the length a busy
+#: project's run to: each round's stages, the last one not yet commissioned.
+FULL_FLOW = {
+    "kestrel/billing-export-v2": {"B1": "export-count-nowrap", "B2": "export-motion",
+                                  "B3": "export-workers", "B4": "export-parent-link",
+                                  "B5": "billing-board-layout"},
+    "kestrel/ledger-sessions": {"B3": "ledger-session-facts", "B5": "ledger-thread-page"},
+    "kestrel/time-format": {"B2": "time-ui-client", "B10": "time-rounds"},
+    "osprey/overseer-queue-lanes": {"B1": "queue-lanes-local-check"},
+}
+
+
+def test_the_full_flow_fits_a_desk_width_page(ui_shells, ui_shell_options, ui_contexts):
+    # A shell of its own, holding only full-flow rounds.
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        home = page_kit.shell_home(own)
+        for project in ("kestrel", "osprey"):
+            page_kit.add_project(project, home / f"{project}-notes")
+        for name, stages in FULL_FLOW.items():
+            opening.open_round(name, description="a round on the full flow", by="planner",
+                               flow="full")
+            project, slug = name.split("/")
+            rounds_dir = home / f"{project}-notes" / "rounds" / slug
+            page_kit.design(rounds_dir, name, "\n".join(
+                f'[[stage]]\nid = "{stage}"\nrepo = "{project}"\nbranch = "{branch}"\n'
+                "after = []\n" for stage, branch in stages.items()))
+            for stage, branch in list(stages.items())[:-1]:
+                page_kit.append(rounds_dir, "build.commissioned", stage=stage, repo=project,
+                                branch=branch, base=page_kit.BASE, target="main",
+                                builder="builder-1", build="0123456789abcdef",
+                                worktree="/w/" + stage)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(FULL_FLOW))
+    expect(panel.locator(".labels .col")).to_have_count(11)
+    board = panel.locator(".board")
+    # The whole board shows with no scroll: every line's codes and age inside it.
+    assert board.evaluate("(one) => one.scrollWidth <= one.clientWidth"), board.evaluate(
+        "(one) => [one.scrollWidth, one.clientWidth]")
+    shown = board.bounding_box()
+    for cell in (panel.locator(".box .line .phrase .code").all()
+                 + panel.locator(".box .line .age").all()):
+        box = cell.bounding_box()
+        assert box["x"] + box["width"] <= shown["x"] + shown["width"] + 0.5, box
+    assert panel.evaluate(ELLIPSES) == []
 
 
 #: Each board line's top and bottom, its ▼ boxes and its step words' boxes, through each

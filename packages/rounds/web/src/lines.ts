@@ -148,7 +148,9 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
  * board's grid has five columns: name, stage, rail, where it is and age. Every child of
  * the grid spans it as a `subgrid` row, so a line's cells sit in the board's columns. */
 export const LINE_STYLES = css`
-  .board { overflow-x: auto; --board-line: 38px; }
+  /* The board's rail cells are 2 px narrower than a rail's own, so the full flow's board fits a
+     desk-width page; its widest column label, commission, still clears its neighbours. */
+  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 54px; }
   .inner { min-width: max-content; display: grid;
            grid-template-columns: max-content max-content max-content minmax(max-content, 1fr) max-content; }
   .inner > * { grid-column: 1 / -1; }
@@ -168,8 +170,10 @@ export const LINE_STYLES = css`
   .name { position: sticky; left: 0; z-index: 1; background: inherit; white-space: nowrap; padding: 0 8px 0 4px;
           align-self: stretch; display: flex; align-items: center; }
   .labels .name { background: var(--moxi-bg); }
-  .phrase { min-width: 120px; white-space: nowrap; padding-left: 12px; }
-  .age { min-width: 44px; text-align: right; color: var(--moxi-text-dim); padding-right: 4px; }
+  /* Where it is and the age take the width of their text and no more, so the full flow's
+     board fits a desk-width page; the rail's last half cell already sets where it is apart. */
+  .phrase { white-space: nowrap; padding-left: 6px; }
+  .age { text-align: right; color: var(--moxi-text-dim); padding: 0 4px 0 8px; }
   /* A long name or branch on two lines: two 13 px lines inside the line's height. */
   .two { display: inline-flex; flex-direction: column; font-size: 13px; line-height: 16px; text-align: left; }
   /* A board line is 4 px taller than its 34 px rail, which it centres, so a line's ▼ (1 px over its rail)
