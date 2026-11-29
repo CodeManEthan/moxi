@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `GET /api/sessions` accepts `request` alone to return one launch's past-session entry.
+
 - The launcher launches Grok (`--harness grok`), the first plain harness: one catalog
   file, `grok.toml`, read by a general composer (`compose.plain`) that any harness whose
   `[catalog]` says `composer = "plain"` uses. A plain launch picks its mode by target,

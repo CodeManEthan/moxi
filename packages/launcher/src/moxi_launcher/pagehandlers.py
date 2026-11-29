@@ -201,6 +201,7 @@ from . import resume as resuming
 from .compose import common
 from .live import alive, live
 from .page import LAUNCH, LIMIT, RUN
+from .resume import session as past_session
 from .resume import sessions as past_sessions
 
 _ui = modules.load("ui", interface=3)
@@ -1031,13 +1032,21 @@ def read_state(call: Any) -> dict[str, Any]:
 
 def read_sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the past-sessions list, newest first, paged, each entry's
-    liveness read now. A read of one entry that fails marks only that entry."""
-    limit, before = _paging(call.query)
+    liveness read now. With `request`, one launch's entry. A read of one entry that fails
+    marks only that entry."""
+    query = call.query
+    _alone(query, "request")
+    limit, before = _paging(query)
     with call.busy("read"):
         try:
             with _store() as conn:
-                found = [] if conn is None else past_sessions(
-                    limit=limit, before=before, conn=conn).data["sessions"]
+                if conn is None:
+                    found = []
+                elif query.get("request") is not None:
+                    found = past_session(request=query["request"], conn=conn).data["sessions"]
+                else:
+                    found = past_sessions(limit=limit, before=before,
+                                          conn=conn).data["sessions"]
             return _up(sessions=found)
         except Exception as exc:
             return _failed(exc, "reading the past sessions failed", sessions=[])

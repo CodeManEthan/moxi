@@ -1138,7 +1138,8 @@ The page has four parts.
   state beside it, and keeps showing it when a clear or a compact gives the session a new
   id. When a launch is refused after "Launch" but before its row is written (its
   directory went away since the preview, say), the refusal shows under the launch.
-- **Past sessions.** Each launch's session, newest first. A session that ran in a slot
+- **Past sessions.** `GET /api/sessions` lists each launch's session, newest first, and
+  `?request=ID` reads one launch's entry. A session that ran in a slot
   resumes from here, in a detached job as a launch does; one that ran in a terminal gives
   the `moxi launcher resume` command to copy, with the brief. Each row takes a brief, or a
   brief file (an absolute path), sent as the resumed session's first turn; a session

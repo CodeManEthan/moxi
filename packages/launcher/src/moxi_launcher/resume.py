@@ -155,6 +155,21 @@ def sessions(*, limit: int | None = None, before: str | datetime | None = None,
     return Result(codes.OK, lines, data={"sessions": [e.as_json() for e in entries]})
 
 
+def session(*, request: str, turns: Any = LOOK,
+            conn: sqlite3.Connection | None = None) -> Result:
+    """The one past-sessions entry for launch `request`, with its liveness read now."""
+    api = _turns(turns)
+    codex_resume = cache(_codex_resume)
+    try:
+        with relaunch._store(conn) as c:
+            row = store.get(c, request)
+            entries = [] if row is None else [entry(c, row, api, codex_resume=codex_resume)]
+    except target.NotLaunched:
+        entries = []
+    lines = tuple(session_line(e) for e in entries) or ("no sessions",)
+    return Result(codes.OK, lines, data={"sessions": [e.as_json() for e in entries]})
+
+
 def entry(conn: sqlite3.Connection, row: store.LaunchRow, turns: Any | None, *,
           codex_resume: Callable[[], bool] | None = None) -> Past:
     """`row`'s entry in the list, its liveness read now. `codex_resume` is as
@@ -483,4 +498,4 @@ def _close(session: Any) -> None:
 
 __all__ = ["ATTACH_SLOT", "ATTACH_TERMINAL", "Past", "Refused", "Result", "checked_brief",
            "choose_slot", "entry", "live_refusal", "liveness", "met_refusal", "resume",
-           "session_line", "sessions", "static_refusal"]
+           "session", "session_line", "sessions", "static_refusal"]

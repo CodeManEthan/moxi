@@ -342,6 +342,49 @@ def test_the_pages_past_sessions_name_each_launchs_project_and_actor():
                                            ("r1", None, "ann", "/work")]
 
 
+def test_the_pages_past_sessions_can_read_one_launch_by_request():
+    seed("r1", session_id=SID, at="2026-01-01T00:00:00.000000Z")
+    seed("r2", session_id=OTHER, at="2026-01-02T00:00:00.000000Z")
+
+    _, paged, _ = get("/api/sessions", "limit=1")
+    _, requested, _ = get("/api/sessions", "request=r2")
+
+    assert requested["sessions"] == paged["sessions"]
+    entry = requested["sessions"][0]
+    assert (entry["session_id"], entry["live"], entry["resumable"]) == (OTHER, False, True)
+
+
+def test_the_pages_past_sessions_unknown_request_is_empty():
+    seed()
+
+    status, said, _ = get("/api/sessions", "request=missing")
+
+    assert status == 200 and said["sessions"] == []
+
+
+@pytest.mark.parametrize("query", [
+    "request=r1&limit=1",
+    "request=r1&before=2026-01-02T00:00:00.000000Z",
+])
+def test_the_pages_past_sessions_request_must_be_alone(query):
+    seed()
+
+    status, said, _ = get("/api/sessions", query)
+
+    assert status == 422 and said["refused"].startswith("request is asked alone")
+
+
+def test_the_pages_past_sessions_request_keeps_ended_and_live_resumable_values():
+    seed("ended", session_id=SID, target_name="terminal")
+    seed("live", session_id=OTHER, target_name="terminal", live=True)
+
+    _, ended, _ = get("/api/sessions", "request=ended")
+    _, live, _ = get("/api/sessions", "request=live")
+
+    assert (ended["sessions"][0]["live"], ended["sessions"][0]["resumable"]) == (False, True)
+    assert (live["sessions"][0]["live"], live["sessions"][0]["resumable"]) == (True, False)
+
+
 # --- a slot launch: the job ------------------------------------------------------------------------
 
 def test_a_slot_launch_is_resumed_by_the_launch_job_202(monkeypatch):
