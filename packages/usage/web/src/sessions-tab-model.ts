@@ -19,7 +19,7 @@ import { addDays, LOCAL, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { AgentRow, Report, SessionRow, Window } from "./feed.ts";
 import { START, stateKeys, tilde } from "./filter-model.ts";
-import type { PageState } from "./filter-model.ts";
+import type { Menu, PageState } from "./filter-model.ts";
 import { windowWord } from "./frame-model.ts";
 import type { Launch, Launched } from "./launched-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
@@ -433,4 +433,63 @@ export function tabTable(facts: TableFacts): TabTable {
 export function stepCursor(at: number, key: string, count: number): number {
   const step = key === "j" ? 1 : key === "k" ? -1 : 0;
   return Math.max(0, Math.min(count - 1, at + step));
+}
+
+// --- the filters ------------------------------------------------------------------------------
+
+/** The range menu while a chip holds: its words the chip's, no range checked. */
+export function scopedRange(menu: Menu, scope: Scope): Menu {
+  if (scope === null) return menu;
+  return { ...menu, value: SCOPE_WORDS[scope], set: true, items: menu.items.map((item) => ({ ...item, picked: false })) };
+}
+
+/** The first choice of the project select, and of the model select. */
+export const EVERY_PROJECT = "Every project";
+export const EVERY_FOLDER = "Every folder";
+export const EVERY_MODEL = "Every model";
+
+/** One choice of a select. */
+export interface Choice {
+  key: string;
+  label: string;
+}
+
+/** A select drawn from a menu: its choices, the one chosen (`""` for every one), and,
+ * with several picked, the words for them (`2 projects`), chosen and not choosable. */
+export interface Select {
+  label: string;
+  choices: Choice[];
+  value: string;
+  several: string | null;
+}
+
+/** The project (or folder) select from the place menu. */
+export function placeSelect(menu: Menu): Select {
+  const picked = menu.items.filter((item) => item.key !== "" && item.picked);
+  const first = menu.label === "Folder" ? EVERY_FOLDER : EVERY_PROJECT;
+  return {
+    label: menu.label,
+    choices: menu.items.map((item) => ({ key: item.key, label: item.key === "" ? first : item.label })),
+    value: picked.length === 1 ? picked[0].key : "",
+    several: picked.length > 1 ? menu.value : null,
+  };
+}
+
+/** The model select from the model menu. */
+export function modelSelect(menu: Menu): Select {
+  return {
+    label: menu.label,
+    choices: menu.items.map((item) => ({ key: item.key, label: item.key === "" ? EVERY_MODEL : item.label })),
+    value: menu.items.find((item) => item.key !== "" && item.picked)?.key ?? "",
+    several: null,
+  };
+}
+
+/** What choosing one place sets: that project or folder alone, or neither for every one. */
+export function placePick(state: PageState, menu: Menu, key: string): Partial<PageState> {
+  if (key === "") return { projects: [], paths: [] };
+  if (key.startsWith("project:")) return { projects: [key.slice("project:".length)], paths: [] };
+  const item = menu.items.find((one) => one.key === key);
+  const folder = state.paths.includes(key) || (item?.patch?.paths ?? []).includes(key);
+  return folder ? { paths: [key], projects: [] } : { projects: [key], paths: [] };
 }

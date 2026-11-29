@@ -151,6 +151,9 @@ import {
 } from "./sessions-section.ts";
 import type { Board, BoardOrder, BoardSort, SessionLine, SessionsClosed, Sparkbar } from "./sessions-section.ts";
 import { boardPath, sessionName, sessionsPath } from "./sessions-model.ts";
+import { addressRoute } from "./address-model.ts";
+import { SESSIONS_TAB_STYLES, SessionsTab } from "./sessions-tab.ts";
+import type { TabActs, TabFacts } from "./sessions-tab.ts";
 import { openedLimit, openedRow, readingKey, windowPath } from "./window-model.ts";
 import {
   BARS_NAME, COPY_ID, OPEN_IN_SESSIONS, openedKeys, openedPaths, openedSession, placedRow, restartPath,
@@ -507,7 +510,7 @@ class HeightPx extends Directive {
 const heightPx = directive(HeightPx);
 
 export class UsagePage extends LitElement {
-  static styles = STYLES;
+  static styles = [STYLES, SESSIONS_TAB_STYLES];
 
   static properties = {
     route: { type: String },
@@ -852,6 +855,10 @@ export class UsagePage extends LitElement {
     } else if (event.key === "/") {
       event.preventDefault();
       this.#openFinder();
+    } else if (tabOf(this.#at) === "sessions" && ["j", "k", "x", "Enter"].includes(event.key)) {
+      const state = heldState();
+      const today = this.#today();
+      if (this.#tab.key(event, this.#tabFacts(state, today), this.#tabActs(null))) event.preventDefault();
     } else if (event.key === "w") {
       const tab = tabOf(this.#at);
       if (sessionOfTab(tab) === null) return;
@@ -1162,25 +1169,43 @@ export class UsagePage extends LitElement {
     this.#followFinder(today);
   }
 
-  /** The Sessions table is read while the section is open, again in a new order or
-   * under new filters, and closed with the section. */
+  /** The Sessions tab's reads are open while it shows, and closed as it is left. */
   #followBoard(state: PageState, today: string): void {
     if (tabOf(this.#at) !== "sessions") {
       this.#closeBoard();
       return;
     }
-    const by = this.boardBy;
-    const path = (top: number, skip: number): string => boardPath(state, today, by, top, skip);
-    const key = path(BOARD_PAGE, 0);
-    if (key === this.#boardKey) return;
-    this.#closeBoard();
-    this.#boardKey = key;
-    this.#board = new SessionList((asked: string) => api("usage", asked), path, BOARD_PAGE, () => this.requestUpdate(),
-                                  BOARD_PAGE);
-    void this.#board.refresh();
+    this.#tab.follow(this.#tabFacts(state, today));
+  }
+
+  /** The Sessions tab: its list, chips, running rows and cache's records. */
+  #tab = new SessionsTab(() => this.requestUpdate());
+
+  /** What the Sessions tab reads and draws under. */
+  #tabFacts(state: PageState, today: string): TabFacts {
+    const limits = this.#limits;
+    const launched = this.#launched;
+    return {
+      state, today,
+      lead: limits === null || (limits.value === null && limits.loading) ? undefined : leading(limits.value).lead,
+      launched: launched === null ? null : launched.loading ? undefined : this.#running(),
+      projects: !this.#folders(),
+      home: this.#places?.value?.home ?? this.#placesSection?.value?.home ?? null,
+    };
+  }
+
+  /** What the Sessions tab asks of the page: a row opens its session's tab, two checked
+   * rows open Compare, and the range menu is the filter line's own. */
+  #tabActs(line: FilterLine | null): TabActs {
+    return {
+      open: (one) => this.open(sessionAddress(one.harness, one.session)),
+      compare: (a, b) => navigate("usage", addressRoute({ piece: "compare", a, b })),
+      menu: (menu) => (line === null ? nothing : html`<span class="filt">${this.#filter(menu, line)}</span>`),
+    };
   }
 
   #closeBoard(): void {
+    this.#tab.close();
     this.#board?.close();
     this.#board = null;
     this.#boardKey = null;
@@ -1265,6 +1290,7 @@ export class UsagePage extends LitElement {
       void this.#daily?.refresh();
       for (const feed of [...this.#belowFeeds(), this.#window, this.#mostToday, this.#board, this.#unpriced,
                           ...this.#openedFeeds()]) void feed?.refresh();
+      this.#tab.refresh();
     }
     this.requestUpdate();
   }
@@ -1335,7 +1361,7 @@ export class UsagePage extends LitElement {
     if (this.#modelsSection !== this.#models) other("The Models section", this.#modelsSection);
     other("Token kinds and Prices", this.#terms);
     other("The Sessions section", this.#sessionsTop);
-    other("The Sessions table", this.#board?.feed ?? null);
+    other("The Sessions table", this.#tab.feed);
     other("Today's dearest sessions", this.#mostToday);
     other("The opened session's requests", this.#openedReads?.requests ?? null);
     other("The opened session's cost terms", this.#openedReads?.terms ?? null);
@@ -1400,7 +1426,7 @@ export class UsagePage extends LitElement {
       : chartGroup(report, chartRange, state.measure, today, this.tabled, this.#chartTerms?.value ?? null, state.split);
     const empty = group?.nothing ?? false;
     const sections = !frame.below ? [] : tab === "overview" ? [this.#kinds(kindsSection(this.#terms?.value ?? null))]
-      : tab === "sessions" ? [this.#sessions(sessionsClosed(this.#sessionsTop?.value ?? null, today, LOCAL, this.#running()), today)]
+      : tab === "sessions" ? [this.#tab.render(this.#tabFacts(state, today), line, this.#tabActs(line))]
         : tab === "projects" ? [this.#section(this.#folders() ? "folders" : "projects", this.#placesSection,
                                               placesSection(this.#placesSection?.value ?? null, this.#folders()))]
           : tab === "prices" ? [
@@ -1417,7 +1443,7 @@ export class UsagePage extends LitElement {
                    this.#prices, this.#sessionsTop].some((feed) => feed?.stale === true);
     return html`<div class="old">
       ${limitsTop}
-      ${line === null ? nothing : this.#filters(line)}
+      ${line === null || tab === "sessions" ? nothing : this.#filters(line)}
       ${group === null && heat === null && shown.length === 0 ? nothing : html`<div class=${stale ? "grps below stale" : "grps below"} data-part="below">${
         group === null ? nothing : this.#chartGroup(group)}${heat === null ? nothing : this.#heatGroup(heat.model, heat.report)}${shown}</div>`}
     </div>`;
@@ -1435,7 +1461,7 @@ export class UsagePage extends LitElement {
     };
     const ref = this.#placedRead?.value?.ref ?? null;
     if (ref !== null) name(ref);
-    for (const row of this.#board?.feed.value?.rows ?? []) name(row);
+    for (const row of this.#tab.rows()) name(row);
   }
 
   /** A session's tab as the strip labels it: its name once a read has named it, else

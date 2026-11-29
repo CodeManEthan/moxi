@@ -175,3 +175,32 @@ test("j and k step the cursor within the rows", () => {
   assert.equal(stepCursor(0, "k", 3), 0);
   assert.equal(stepCursor(1, "x", 3), 1);
 });
+
+test("the range menu while a chip holds, and the selects drawn from the filter line's menus", async () => {
+  const { modelSelect, placePick, placeSelect, scopedRange } = await import("../src/sessions-tab-model.ts");
+  const range = { key: "range", label: "Range", value: "last 30 days", set: false,
+    items: [{ key: "30d", label: "Last 30 days", figure: null, picked: true, several: false, ruled: false, patch: { range: { kind: "30d" } } }] };
+  const held = scopedRange(range, "window");
+  assert.equal(held.value, "this window");
+  assert.equal(held.items[0].picked, false);
+  assert.equal(scopedRange(range, null), range);
+  const item = (key, label, picked, patch) => ({ key, label, figure: null, picked, several: key !== "", ruled: false, patch });
+  const place = { key: "place", label: "Project", value: "2 projects", set: true,
+    items: [item("", "All projects", false, { projects: [], paths: [] }), item("a", "a", true, { projects: ["b"], paths: [] }),
+            item("b", "b", true, { projects: ["a"], paths: [] }), item("c", "c", false, { projects: ["a", "b", "c"], paths: [] })] };
+  assert.deepEqual(placeSelect(place), { label: "Project", value: "", several: "2 projects",
+    choices: [{ key: "", label: "Every project" }, { key: "a", label: "a" }, { key: "b", label: "b" }, { key: "c", label: "c" }] });
+  const state = { ...START, projects: ["a", "b"] };
+  assert.deepEqual(placePick(state, place, "c"), { projects: ["c"], paths: [] });
+  assert.deepEqual(placePick(state, place, ""), { projects: [], paths: [] });
+  const folders = { ...place, label: "Folder", value: "All folders",
+    items: [item("", "All folders", true, { paths: [], projects: [] }), item("/w/a", "~/a", false, { paths: ["/w/a"], projects: [] }),
+            { ...item("project:k", "k", false, { projects: ["k"], paths: [] }) }] };
+  assert.equal(placeSelect(folders).choices[0].label, "Every folder");
+  assert.deepEqual(placePick(START, folders, "/w/a"), { paths: ["/w/a"], projects: [] });
+  assert.deepEqual(placePick(START, folders, "project:k"), { projects: ["k"], paths: [] });
+  const model = { key: "model", label: "Model", value: "opus", set: true,
+    items: [item("", "all", false, { model: "" }), item("opus", "opus", true, { model: "opus" })] };
+  assert.deepEqual(modelSelect(model), { label: "Model", value: "opus", several: null,
+    choices: [{ key: "", label: "Every model" }, { key: "opus", label: "opus" }] });
+});
