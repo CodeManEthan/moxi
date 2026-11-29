@@ -10,7 +10,7 @@
   at the desk, follows its topics `running` and `sessions`. A row a running launch holds
   is named and placed by the launch (`slot 4 · atlas-api`), carries launcher's keep-warm
   case while warm (`kept warm while …`, or `goes cold at` with `waiting on N agents`, the
-  row first, and `Keep warm`, which posts to launcher's `/api/keep-warm`), and opened, the
+  row first, a warning with nothing to press: keep-warm is set at launch), and opened, the
   effort on its `Session` line and a `Keep warm` line.
 - With usage installed, the page reads usage's `/api/session` and `/api/prices`: line two
   ends in what going cold costs, and an opened row has an `If cold` line with a `Usage`

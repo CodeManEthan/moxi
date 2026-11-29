@@ -11,6 +11,7 @@ import pytest
 from moxi import modules
 
 from moxi_comms import connector
+from moxi_comms import chat_redaction
 from moxi_comms.connector import mail, tools as tools_mod
 from moxi_comms.connector.link import Link
 from moxi_comms.daemon import WINDOW
@@ -144,7 +145,7 @@ def test_the_redaction_is_secrets_chat_redact_through_moxi_modules(monkeypatch):
     chat_redact, why = mail.redaction()
     assert why is None and chat_redact("") == ""
     absent = SimpleNamespace(ok=False, api=None, state="absent", reason="not installed")
-    monkeypatch.setattr(mail.modules, "load", lambda name, interface=None: absent)
+    monkeypatch.setattr(chat_redaction.modules, "load", lambda name, interface=None: absent)
     chat_redact, why = mail.redaction()
     assert chat_redact is None and "absent" in why
 

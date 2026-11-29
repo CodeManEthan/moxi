@@ -521,7 +521,9 @@ more mail goes in.
 
 **Your configuration.** The session loads your own OpenCode setup, as it does when you
 run OpenCode yourself: your OpenCode config and sign-in, your `~/.claude/CLAUDE.md`, and
-the skills under `~/.claude/skills` and `~/.agents/skills`. With no git root above the
+the skills under `~/.claude/skills` and `~/.agents/skills`. Moxi places no skills in
+`~/.agents/skills` (Codex's go to `$CODEX_HOME/skills`, else `~/.codex/skills`), so what
+OpenCode finds there is your own. With no git root above the
 roster's `cwd`, OpenCode treats a `.opencode/` directory in a parent as project config
 and writes into it. `scripts/opencode-home-check.py` shows what a session would load
 from your HOME, without running a model.

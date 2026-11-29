@@ -3,6 +3,13 @@
 ## 0.1.5 (unreleased)
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- A project's Codex skills go to `.codex/skills` by default (`project_folders.codex.skills`),
+  in place of `.agents/skills`, which other harnesses (Antigravity among them) read too.
+  At user scope they follow the core's Codex row, now `$CODEX_HOME/skills`, else
+  `~/.codex/skills`. The next `moxi loadout install` (or `moxi install`) places them in
+  the new folders and removes loadout's own placements, and the ignore file it wrote,
+  from the old ones; a file there loadout didn't place is left alone, and a
+  `project_folders` entry you set yourself is kept.
 - An agent can be a Codex agent's own file, `agents/<name>.toml` in the loadout folder
   (or an item's `source` ending in `.toml`). Codex gets it as it is, at user scope and in
   a project's `.codex/agents`; no other harness gets it, and its row for each reads `off`
