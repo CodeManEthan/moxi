@@ -99,6 +99,9 @@ log = logging.getLogger("moxi.turns.codex.hooks")
 KEY_SOURCE = "/<session-flags>/config.toml"
 TRUSTED = "trusted"
 DEFAULT_TIMEOUT = 600
+#: The most Codex lets a turns hook run, in seconds: the timeout turns writes into each
+#: hook of a session, past which Codex cuts the hook and goes on without its answer.
+CODEX_HOOK_LIMIT_S = DEFAULT_TIMEOUT
 INTERRUPT_TIMEOUT = 3
 PING_TIMEOUT = 3.0
 PRINTED = "printed"

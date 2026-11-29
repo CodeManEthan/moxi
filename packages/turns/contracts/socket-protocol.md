@@ -416,13 +416,14 @@ Params are an object; a missing optional param takes its default. In short:
 | `report.accepted` | `{invocation}` | `{state, end}` |
 | `report.ended` | `{invocation, end, reason?, by?}` | `{taken, state, end}` |
 | `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
+| `invocation` | `{invocation}` | `{state, end}` |
 | `report` | `{text}` | `{held, reason, invocation}` |
 
 `text` is a non-empty string. `ref` is a string of at most 256 bytes as UTF-8, or absent
 or null.
 
 **No answer waits on the harness.** `session`, `deliver`, `steer`, `fork`, `fork.continue`, `environ`,
-`report.accepted`, `report.ended`, `launched`, `report` and a `wait`
+`report.accepted`, `report.ended`, `launched`, `invocation`, `report` and a `wait`
 with `timeout_ms` 0 answer from the endpoint's own record, at once, and `ack` from its
 record and turns' state folder. `facts` and `agents` answer
 within the harness's live bound (above) whatever the harness is doing. Only `wait` with a
@@ -763,7 +764,7 @@ joins it; one that comes later waits for it and then for one more settle, which 
 until then joins. So a call answers within 10 s, or within 20 s when it waited; a caller's
 request timeout is above 20 s (the library's `Session.mcp_reload` uses 22 s).
 
-### `report.accepted`, `report.ended` and `launched`
+### `report.accepted`, `report.ended`, `launched` and `invocation`
 
 The calls between endpoints that keep a child's invocation. A session that fires a child
 (a launcher's child preset at a prompt) holds an **invocation** for each firing: an id
@@ -796,6 +797,8 @@ changes nothing.
   `session.gone` ends the invocation `child-gone`. `taken` is false for an invocation
   already ended, whose launcher then ends the child it launched, and for a second
   `launched`.
+- `invocation {invocation}`: reads the invocation's `state` and `end` and writes nothing,
+  so the process firing a newer child can wait for an earlier one's flight to end.
 
 The endpoint decides three ends itself. `undeliverable` comes when an invocation stays in
 flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes when an

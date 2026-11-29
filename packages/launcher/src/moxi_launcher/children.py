@@ -388,12 +388,14 @@ def _copy(value):
 def check_child(name: str, values: Mapping[str, object], harness: str, *,
                 available: Callable[[str], bool], conditions: Callable[[str], bool],
                 parent: bool = True, caller: bool = False,
-                origin: str = USER, briefs: Callable[[str], bool] | None = None) -> Child:
+                origin: str = USER, briefs: Callable[[str], bool] | None = None,
+                hook_bounds: Callable[[], tuple[float, float] | None] | None = None) -> Child:
     """One child's resolved values checked for a launch on `harness`. `available(module)`
     says whether a module is installed, `conditions(name)` whether a catalog condition
     holds here; `parent` whether the launch has a parent session, `caller` whether a
     caller launched it; `briefs(name)` whether a brief builder is registered under `name`
-    (`registered`, when None). Raises `ChildRefused`."""
+    (`registered`, when None); `hook_bounds()` turns' flight bound and Codex's hook limit,
+    in seconds (`codex_hook_bounds`, when None). Raises `ChildRefused`."""
     from . import catalog
 
     settings = _check_keys(name, values, harness)
@@ -465,7 +467,47 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
                            f"{brief_from!r}", f"upgrade the module {brief_from.split('.')[0]}, "
                            "or set brief or brief_file")
     _check_tools(name, harness, settings)
+    if harness == "codex":
+        _check_hook_limit(name, settings, hook_bounds or codex_hook_bounds)
     return Child(name, MappingProxyType(settings), origin)
+
+
+def codex_hook_bounds() -> tuple[float, float] | None:
+    """turns' flight bound and the most Codex lets a turns hook run, in seconds; None when
+    turns can't be read (the child's need for turns is refused on its own)."""
+    from . import first
+
+    turns = first.turns_api(quiet=True)
+    limit = getattr(turns, "CODEX_HOOK_LIMIT_S", None)
+    read_flight = getattr(turns, "report_flight_s", None)
+    if limit is None or read_flight is None:
+        return None
+    try:
+        return float(read_flight()), float(limit)
+    except Exception:  # noqa: BLE001 -- an unreadable setting leaves the check to turns
+        return None
+
+
+def _check_hook_limit(name: str, settings: Mapping[str, object],
+                      hook_bounds: Callable[[], tuple[float, float] | None]) -> None:
+    """Refuse a Codex child whose hold, with turns' flight bound and the 1 s the prompt's
+    ask adds, reaches Codex's own limit on a hook: Codex would cut the held prompt."""
+    hold = settings["hold"]
+    if hold == "until-report":
+        key, wait = "hold_cap_s", float(settings["hold_cap_s"])
+    elif hold == "timed":
+        key, wait = "hold_s", float(settings["hold_s"])
+    else:
+        return
+    bounds = hook_bounds()
+    if bounds is None:
+        return
+    flight_s, limit_s = bounds
+    if wait + flight_s + 1 >= limit_s:
+        most = max(0, int(limit_s - flight_s - 1) - 1)
+        raise ChildRefused("child-key", name, f"{key} {wait:g} s, with turns' flight bound "
+                           f"of {flight_s:g} s and 1 s, reaches Codex's limit on a hook of "
+                           f"{limit_s:g} s", f"set {key} to {most} or less")
 
 
 def tool_rows(settings: Mapping[str, object]) -> dict[str, object]:
@@ -717,4 +759,4 @@ __all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpe
            "Child", "shipped", "Catalogue", "merge", "check_child", "needs", "nested",
            "resolve_on", "show", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
            "LAUNCH_FAILED", "BriefFacts", "Brief", "builders", "registered", "brief_bound_s",
-           "build_brief", "session_name"]
+           "build_brief", "session_name", "codex_hook_bounds"]

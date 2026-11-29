@@ -152,6 +152,7 @@ METHODS = {
     "report.accepted": (None, {"state", "end"}),
     "report.ended": (None, {"taken", "state", "end"}),
     "launched": (None, {"taken", "state", "end"}),
+    "invocation": (None, {"state", "end"}),
     "report": (None, {"held", "reason", "invocation"}),
 }
 

@@ -428,6 +428,29 @@ seconds; one that raises or runs past that launches nothing and is logged. A `br
 naming no registered builder is refused at check. A session child is named
 `<name>-<parent's session name>`.
 
+A child with `trigger = "prompt-submit"` fires at each prompt of its parent that its
+`trigger_prompts` admits: `own`, the prompts you type, or `own-and-deliveries`, those and
+turns deliveries such as comms mail, less mail whose every sender is one of this launch's
+children. Each firing gets an invocation id, which turns registers with the parent's
+session and holds the prompt on as the child's `hold` says, and a detached `moxi launcher
+fire` process ends an earlier child of the same name (waiting out a report already on its
+way, at most turns' `report.flight_s`), builds the brief and launches the child. The
+parent's prompt bound grows to cover the longest hold: an `until-report` child's
+`hold_cap_s` plus turns' flight bound. What only the running session can tell (it has no
+comms name for a report, or slots don't run here) launches nothing and adds one line,
+`[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
+the reason changes. On Codex, a hold whose cap plus turns' flight bound plus 1 s reaches
+Codex's own limit on a hook (600 s) is refused at check (`child-key`), since Codex would
+cut the held prompt.
+
+An `until-report` child ends when its first turn ends, when its invocation ends, and
+when its parent's session ends; every child ends with its parent. Each end runs `moxi
+launcher end-child`: the child's granted sender is revoked, then the session exits once
+it is quiet, and a child already ended is left as it is. A child's launch row records
+`child_of` (its parent's session id), `child` and `lifetime`; park leaves a child's slot
+alone, restore drops its entry, and crash discovery settles its slot, since nothing
+brings a child back.
+
 `moxi launcher presets` lists the child presets beside the seats and projects, each with
 where it came from (`user`, or the shipping module); `moxi launcher presets show
 child.NAME` prints one resolved, every key at its value, so you can copy a shipped one;

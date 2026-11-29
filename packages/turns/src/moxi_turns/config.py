@@ -59,6 +59,12 @@ def load(env: Mapping[str, str] | None = None) -> moxi_config.Settings:
     return reader(env).start()
 
 
+def report_flight_s(env: Mapping[str, str] | None = None) -> float:
+    """turns' flight bound now (`report.flight_s`), in seconds. Raises
+    `moxi.config.ConfigError`."""
+    return float(max(0, int(load(env)[FLIGHT])))
+
+
 def grant(commands: Iterable[str], session_id: str | None = None) -> str:
     """The value of `MOXI_TURNS_COMMANDS` granting `commands`, in `COMMANDS`' order: bound
     to `session_id` when one is given, bare otherwise. Raises `ValueError` for a name that

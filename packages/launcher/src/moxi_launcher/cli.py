@@ -18,6 +18,8 @@ launched.
     moxi launcher handoff take [FILE] [--key KEY] [--json]
     moxi launcher handoffs [--key KEY] [--json]
     moxi launcher deliver REQUEST_ID --pid PID
+    moxi launcher fire INVOCATION
+    moxi launcher end-child REQUEST_ID
     moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]
     moxi launcher relaunch SESSION_ID|IDENTITY [--handoff FILE] [--dry-run] [--json]
     moxi launcher relaunch --status RUN [--json]
@@ -53,7 +55,8 @@ records a handoff as picked, this session's waiting one when no FILE is named, s
 next start no longer points to it; `handoffs` lists a key's handoffs and which still wait
 for their seat, a `--key` in the folder of that key's newest launch. `deliver` is internal:
 the detached process that sends a terminal launch's
-first turn.
+first turn. `fire` and `end-child` are internal too: the detached process that launches a
+child a prompt fired, and the one that ends a child.
 
 The acts on a launched session: `relaunch` arms a relaunch of this session (`--self`), or
 relaunches another as one of its directors with a handoff for its new session, shows a
@@ -681,6 +684,18 @@ def _deliver(args: argparse.Namespace, prog: str) -> int:
     return first.deliver(args.request_id, pid=args.pid)
 
 
+def _fire(args: argparse.Namespace, prog: str) -> int:
+    from . import firing
+
+    return firing.fire(args.invocation)
+
+
+def _end_child(args: argparse.Namespace, prog: str) -> int:
+    from . import firing
+
+    return firing.end(args.request_id)
+
+
 # -- acts on launched sessions --------------------------------------------------------------
 
 
@@ -837,6 +852,8 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "handoff": _handoff,
     "handoffs": _handoffs,
     "deliver": _deliver,
+    "fire": _fire,
+    "end-child": _end_child,
     "relaunch": _relaunch,
     "exit-session": _exit_session,
     "exits": _exits,
@@ -1005,6 +1022,15 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     deliver.add_argument("request_id", metavar="REQUEST_ID", help="the launch's request id")
     deliver.add_argument("--pid", type=int, required=True, metavar="PID",
                          help="the pid the session runs as")
+    fire = verbs.add_parser("fire", help="internal: launch a child a prompt fired",
+                            description="Internal: launch the child of one firing and tell "
+                                        "its parent how it went.")
+    fire.add_argument("invocation", metavar="INVOCATION", help="the firing's invocation id")
+    end_child = verbs.add_parser("end-child", help="internal: end a child session",
+                                 description="Internal: revoke a child launch's granted "
+                                             "sender and exit its session.")
+    end_child.add_argument("request_id", metavar="REQUEST_ID",
+                           help="the child launch's request id")
     _act_parsers(verbs)
     return parser
 

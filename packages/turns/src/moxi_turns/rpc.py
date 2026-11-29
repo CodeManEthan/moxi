@@ -22,7 +22,7 @@ reads the endpoint's own copy of the session's environment and answers at once.
 first waits on one app-server request, the second on the host's MCP settle, which its
 deadline bounds. `usage.codex_limits` with `cached` answers from the host's record at once.
 `report`, `report.accepted`, `report.ended` and `launched` read and write the endpoint's record of
-its invocations and answer at once. `facts`, `agents` and `watch` await the endpoint's
+its invocations and answer at once, and `invocation` reads one invocation's state. `facts`, `agents` and `watch` await the endpoint's
 bounded live read, which runs on its reader threads, so they answer within the harness's
 live bound. A `wait` with
 a bound or none, and a `command`, which waits for its settle, run on a thread of their
@@ -102,6 +102,7 @@ class Rpc:
             "report.accepted": self._report_accepted,
             "report.ended": self._report_ended,
             "launched": self._launched,
+            "invocation": self._invocation_state,
             "report": self._report,
         }
 
@@ -330,6 +331,9 @@ class Rpc:
             raise invalid("end is one of " + ", ".join(invocations.ENDS))
         reason = _opt_str(params, "reason")
         return self.ep.invocations.ended(invocation, end, reason, by=_opt_str(params, "by"))
+
+    async def _invocation_state(self, conn, params: dict) -> dict:
+        return self.ep.invocations.state(_invocation(params))
 
     async def _launched(self, conn, params: dict) -> dict:
         invocation = _invocation(params)

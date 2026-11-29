@@ -2,6 +2,9 @@
 
 ## 0.2.10 (unreleased)
 
+- Wire method `invocation {invocation}` reads an invocation's state and end, writing
+  nothing (`Session.invocation`). Library: `report_flight_s(env)`, turns' flight bound,
+  and `CODEX_HOOK_LIMIT_S`, the most Codex lets a turns hook run.
 - A prompt row may answer `Fired(invocation, child, hold, wait_s)` (exported from
   `moxi_turns`) for each child it fires: turns registers the invocation and, for an
   `until-report` hold, keeps the prompt until the invocation ends, ending it `capped` at

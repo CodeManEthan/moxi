@@ -108,6 +108,9 @@ out of the harness. This package is turns' whole public API, the announcement's
     col.allowed_tools(entries)   # the tool names the list admits a call of there
     col.stamp(entries, start_dir)   # the TOOLS_ENV value; col.read_only is read-only's
                               # list
+    turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
+    turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
+    s.invocation(invocation)  # {state, end} of a child firing this session holds
     turns.command_word_index(command, *, dialect="sh")   # the index of the word naming
                               # what a command runs, past assignments (PowerShell's too),
                               # reserved words and wrappers; None when it runs nothing
@@ -159,6 +162,8 @@ _WHERE = {
     **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV"), "tool_list"),
     **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
     "COMMANDS_ENV": "config",
+    "report_flight_s": "config",
+    "CODEX_HOOK_LIMIT_S": "codex_hooks",
     "STALE_AFTER_S": "claude_stale",
 }
 
@@ -175,7 +180,7 @@ __all__ = [
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
-    "TOOLS_ENV",
+    "TOOLS_ENV", "report_flight_s", "CODEX_HOOK_LIMIT_S",
 ]
 
 

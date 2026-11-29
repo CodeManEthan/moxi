@@ -305,13 +305,17 @@ def test_the_calls_on_the_wire_and_the_invocation_event(parent):
     ep, session = parent
     assert ep.flight_s == 10.0
     ep.invocations.register("i1", "sub", launch_s=30)
+    assert session.invocation("i1") == {"state": OPEN, "end": None}
     assert session.launched("i1", "launch-1") == {"taken": True, "state": OPEN, "end": None}
     assert session.report_accepted("i1") == {"state": IN_FLIGHT, "end": None}
+    assert session.invocation("i1") == {"state": IN_FLIGHT, "end": None}
     assert session.report_ended("i1", "capped", by="hold")["taken"] is False
     answer = session.report_ended("i1", "passed", "placed", by="child")
     assert answer == {"taken": True, "state": ENDED, "end": "passed"}
     assert session.report_accepted("i1") == {"state": ENDED, "end": "passed"}
     assert session.report_accepted("unknown-id")["state"] == UNKNOWN
+    assert session.invocation("i1") == {"state": ENDED, "end": "passed"}
+    assert session.invocation("unknown-id") == {"state": UNKNOWN, "end": None}
     assert _until(lambda: listener_targets.INVOCATIONS)
     assert listener_targets.INVOCATIONS == [("i1", "sub", "passed", "placed")]
 

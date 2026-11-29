@@ -1,0 +1,398 @@
+"""A child's firing and its ends: the detached process that launches a child its parent's
+prompt fired, and the one path that ends a child.
+
+    start(job)                     # spawn `moxi launcher fire INVOCATION`, at once
+    fire(invocation)               # fire INVOCATION: the detached process's work
+    end_child(row)                 # end-child REQUEST_ID: revoke its grant, exit it
+
+**A firing** belongs to one invocation, the id the parent's `prompt` row minted
+(`listen_children`) and turns registered with the parent's endpoint. The row writes the
+firing's `Job` to `STATE/fires/<invocation>.json` and starts this process, so it answers
+turns at once. The process, its output appended to `STATE/runs/<invocation>.log`:
+
+1. finds the parent's endpoint through turns, and launches nothing when the parent has
+   gone (its endpoint logs its open invocations `parent-gone` as it ends);
+2. ends each earlier child of the same name for this parent (`children_of`): it waits
+   while the earlier child's invocation is in flight, at most the flight bound, so ending
+   it never cuts a report that was accepted, then ends it (`end_child`), which revokes its
+   granted sender before this firing's launch asks for its own;
+3. builds the brief (`children.build_brief`): a builder's None tells the parent
+   `declined`, a builder that raises or overruns `launch-failed`;
+4. launches the child (`launch_child`), and tells the parent `launched` with the launch's
+   request id and the child's session id; a launch that raises tells `launch-failed`;
+5. ends what it launched when the parent has gone or the invocation had already ended by
+   then.
+
+Each word to the parent is a turns call naming the parent by its session id. turns
+registers the invocation once every `prompt` row has answered, which may come after this
+process's first word; a call answered `unknown` is asked again until the launch bound the
+row named has passed.
+
+**Ending a child** (`end_child`) is one path, whatever noticed the end: the child's
+granted sender is revoked (comms' `revoke_grant`, when comms offers it), then the
+launcher's `exit_session` ends the session once it is quiet. A launch already ended is
+left as it is. Revoking first frees the child's name for a newer firing even while the
+earlier child's turn still runs, which holds its exit; its turn's end then exits it
+through its own `turn` row.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import os
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from moxi import paths, proc
+from moxi.paths import Layout
+
+from . import children, store
+from .first import MODULE
+
+log = logging.getLogger("moxi.launcher.firing")
+
+#: Where a firing's job waits for its process, under the launcher's state folder.
+JOBS = "fires"
+#: How often a word answered `unknown`, or a report in flight, is asked again, in seconds.
+STEP_S = 0.1
+#: The ends this process tells.
+DECLINED, LAUNCH_FAILED = "declined", "launch-failed"
+#: Who this process says it is in the parent's log.
+BY = "launcher"
+
+
+@dataclass(frozen=True)
+class Job:
+    """One firing: its `invocation`; the parent's session id (`parent`) and launch request
+    id (`parent_request`), harness and folder; the prompt's text; the child as the parent's
+    launch row records it (`children.Child.as_json`); the launch bound `launch_s`; turns'
+    flight bound `flight_s`; and `failed`, a reason the row found at the trigger, which
+    makes the firing tell `launch-failed` and launch nothing."""
+
+    invocation: str
+    parent: str
+    parent_request: str
+    harness: str
+    cwd: str
+    prompt: str
+    child: Mapping[str, Any]
+    launch_s: float
+    flight_s: float
+    failed: str | None = None
+
+    @property
+    def name(self) -> str:
+        return str(self.child.get("name") or self.child.get("preset"))
+
+
+@dataclass(frozen=True)
+class Launched:
+    """A child's launch: its request id and the child's session id when known."""
+
+    request_id: str
+    session_id: str | None = None
+
+
+class LaunchFailed(Exception):
+    """A child's launch failed, with the reason."""
+
+
+def job_path(invocation: str, env: Mapping[str, str] | None = None) -> Path:
+    return Layout(MODULE).state_dir(env) / JOBS / f"{invocation}.json"
+
+
+def run_log(invocation: str, env: Mapping[str, str] | None = None) -> Path:
+    """A firing's log, `STATE/runs/<invocation>.log`."""
+    return Layout(MODULE).state_dir(env) / "runs" / f"{invocation}.log"
+
+
+def write_job(job: Job, env: Mapping[str, str] | None = None) -> Path:
+    from moxi import files
+
+    path = job_path(job.invocation, env)
+    data = asdict(job)
+    data["child"] = dict(job.child)
+    files.atomic_write(path, json.dumps(data))
+    return path
+
+
+def read_job(invocation: str, env: Mapping[str, str] | None = None) -> Job:
+    """The firing's job, removed from the state folder as it is read. Raises `OSError` or
+    `ValueError` when there is none or it can't be read."""
+    path = job_path(invocation, env)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    path.unlink(missing_ok=True)
+    return Job(**raw)
+
+
+def process_env(env: Mapping[str, str]) -> dict[str, str]:
+    """The environment a firing's process gets: the session's, less the launcher's stamps,
+    which name the parent's launch and not this process's."""
+    from .listeners import RELAUNCH_ENV, REQUEST_ENV
+
+    return {k: v for k, v in env.items() if k not in (REQUEST_ENV, RELAUNCH_ENV)}
+
+
+def start(job: Job, *, env: Mapping[str, str] | None = None,
+          spawn: Callable[..., Any] = proc.spawn) -> None:
+    """Write the firing's job and start `moxi launcher fire INVOCATION`, detached; returns
+    at once. Raises `OSError` when the job can't be written or the process can't start."""
+    whole = process_env(os.environ if env is None else env)
+    write_job(job, whole)
+    spawn([str(paths.script("moxi")), "launcher", "fire", job.invocation], detached=True,
+          output=run_log(job.invocation, whole), env=whole)
+
+
+def start_end(row: store.LaunchRow, *, env: Mapping[str, str] | None = None,
+              spawn: Callable[..., Any] = proc.spawn) -> None:
+    """Start `moxi launcher end-child REQUEST_ID` for the child launch `row`, detached;
+    returns at once. Raises `OSError` when the process can't start."""
+    from . import first
+
+    whole = process_env(os.environ if env is None else env)
+    spawn([str(paths.script("moxi")), "launcher", "end-child", row.request_id],
+          detached=True, output=first.run_log(row.request_id, whole), env=whole)
+
+
+# -- the parent ---------------------------------------------------------------------------
+
+
+def _turns(turns: Any) -> Any:
+    from . import first
+
+    return first.turns_api(quiet=True) if turns is None else turns
+
+
+def tell(turns: Any, parent: str, call: Callable[[Any], dict], *, deadline: float,
+         clock: Callable[[], float] = time.monotonic,
+         sleep: Callable[[float], None] = time.sleep) -> dict | None:
+    """Make one turns call on the parent's endpoint: its answer, asked again while it
+    reads `unknown` until `deadline` on `clock`; None when the parent's endpoint is gone
+    or never answered."""
+    answer: dict | None = None
+    while True:
+        try:
+            session_obj = turns.find(session_id=parent)
+        except Exception as exc:  # noqa: BLE001 -- an endpoint that can't be read is gone
+            log.info("firing.parent-unread parent=%s: %s", parent, exc)
+            session_obj = None
+        if session_obj is None:
+            return answer
+        try:
+            answer = call(session_obj)
+        except Exception as exc:  # noqa: BLE001 -- asked again until the deadline
+            log.info("firing.call-failed parent=%s: %s", parent, exc)
+            answer = None
+        finally:
+            closer = getattr(session_obj, "close", None)
+            if closer is not None:
+                closer()
+        if answer is not None and answer.get("state") != "unknown":
+            return answer
+        if clock() >= deadline:
+            return answer
+        sleep(STEP_S)
+
+
+def _end_word(turns: Any, job: Job, end: str, reason: str | None, *, deadline: float,
+              clock, sleep) -> None:
+    answer = tell(turns, job.parent, lambda s: s.report_ended(job.invocation, end, reason,
+                                                              by=BY),
+                  deadline=deadline, clock=clock, sleep=sleep)
+    log.info("firing.%s invocation=%s child=%s reason=%s answer=%s", end, job.invocation,
+             job.name, reason, answer)
+
+
+# -- the child ----------------------------------------------------------------------------
+
+
+def duty_of(row: store.LaunchRow, turns: Any = None) -> dict:
+    """The report duty a child launch was stamped with (turns' `REPORT_ENV`, read from the
+    row's recorded environment), or {} when it has none or it can't be read."""
+    name = getattr(_turns(turns), "REPORT_ENV", None)
+    try:
+        raw = row.env.get(name) if name else None
+        found = json.loads(raw) if raw else {}
+    except (ValueError, TypeError, AttributeError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def revoke_grant(row: store.LaunchRow, *, turns: Any = None,
+                 comms: Any = None) -> bool:
+    """Revoke the granted sender of the child launch `row` through comms'
+    `revoke_grant(grant id)`. False when the row holds no grant, comms can't be loaded or
+    offers no `revoke_grant`, or the call raised; each logged."""
+    grant = duty_of(row, turns).get("grant")
+    if not grant:
+        return False
+    if comms is None:
+        from moxi import modules
+
+        found = modules.load("comms", interface=2)
+        comms = found.api if found.ok else None
+    revoke = getattr(comms, "revoke_grant", None)
+    if revoke is None:
+        log.warning("firing.revoke-unavailable launch=%s grant=%s: comms offers no "
+                    "revoke_grant; its sweep revokes the grant", row.request_id, grant)
+        return False
+    try:
+        revoke(str(grant))
+    except Exception as exc:  # noqa: BLE001 -- logged; comms' sweep revokes it
+        log.warning("firing.revoke-failed launch=%s grant=%s: %s", row.request_id, grant,
+                    exc)
+        return False
+    log.info("firing.revoked launch=%s grant=%s", row.request_id, grant)
+    return True
+
+
+def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
+              exit_session: Callable[[str], Any] | None = None) -> str:
+    """End the child launch `row`: revoke its granted sender, then exit its session once
+    it is quiet. Returns the exit's outcome, or why nothing was exited (`not-launched`,
+    `not-live`, ...). Never raises."""
+    from . import exits, target
+    from .catalog import Refused
+
+    revoke_grant(row, turns=turns, comms=comms)
+    try:
+        with contextlib.closing(store.connect(create=False)) as conn:
+            known = store.session_ids(conn, row.request_id)
+    except Exception:  # noqa: BLE001 -- the row's own id stands in
+        known = []
+    sid = known[-1][0] if known else row.session_id
+    if not sid:
+        return "no-session-id"
+    try:
+        result = (exit_session or exits.exit_session)(sid)
+    except target.NotLaunched:
+        return "not-launched"
+    except Refused as exc:
+        return getattr(exc, "code", None) or "refused"
+    except Exception as exc:  # noqa: BLE001 -- logged; the child's own end ends it
+        log.warning("firing.exit-failed launch=%s session=%s: %s", row.request_id, sid, exc)
+        return "failed"
+    return str((getattr(result, "data", None) or {}).get("outcome") or "exited")
+
+
+def launch_child(job: Job, brief: str) -> Launched:
+    """The launch of the fired child. This launcher has none: it raises `LaunchFailed`,
+    and the firing tells its parent `launch-failed`."""
+    raise LaunchFailed("this launcher can't launch a child session")
+
+
+def _earlier(job: Job) -> list[store.LaunchRow]:
+    from . import live
+
+    with contextlib.closing(store.connect(create=False)) as conn:
+        ids = [sid for sid, _ in store.session_ids(conn, job.parent_request)]
+        rows = store.children_of(conn, [job.parent, *ids], child=job.name)
+    return [r for r in rows if live.alive(r)]
+
+
+def _end_earlier(turns: Any, job: Job, *, clock, sleep,
+                 ending: Callable[[store.LaunchRow], Any]) -> None:
+    for row in _earlier(job):
+        earlier = duty_of(row, turns).get("invocation")
+        if earlier and earlier != job.invocation:
+            until = clock() + job.flight_s + 1
+            while True:
+                answer = tell(turns, job.parent, lambda s, i=earlier: s.invocation(i),
+                              deadline=clock(), clock=clock, sleep=sleep)
+                if not answer or answer.get("state") != "in-flight" or clock() >= until:
+                    break
+                sleep(STEP_S)
+        said = ending(row)
+        log.info("firing.ended-earlier invocation=%s earlier=%s launch=%s outcome=%s",
+                 job.invocation, earlier, row.request_id, said)
+
+
+def fire(invocation: str, *, turns: Any = None,
+         launch: Callable[[Job, str], Launched] | None = None,
+         ending: Callable[[store.LaunchRow], Any] | None = None,
+         clock: Callable[[], float] = time.monotonic,
+         sleep: Callable[[float], None] = time.sleep,
+         env: Mapping[str, str] | None = None) -> int:
+    """`moxi launcher fire INVOCATION`: the firing's work (above). 0 when it ran to its
+    end, whatever the parent was told; 1 when its job can't be read."""
+    try:
+        job = read_job(invocation, env)
+    except (OSError, ValueError, TypeError) as exc:
+        log.error("firing.no-job invocation=%s: %s", invocation, exc)
+        return 1
+    turns = _turns(turns)
+    if turns is None:
+        log.error("firing.no-turns invocation=%s: turns can't be loaded", invocation)
+        return 1
+    deadline = clock() + job.launch_s
+    if job.failed:
+        _end_word(turns, job, LAUNCH_FAILED, job.failed, deadline=deadline, clock=clock,
+                  sleep=sleep)
+        return 0
+    try:
+        parent_obj = turns.find(session_id=job.parent)
+    except Exception:  # noqa: BLE001 -- an endpoint that can't be read is gone
+        parent_obj = None
+    if parent_obj is None:
+        log.info("firing.parent-gone invocation=%s child=%s: nothing launched", invocation,
+                 job.name)
+        return 0
+    getattr(parent_obj, "close", lambda: None)()
+    ending = ending or (lambda row: end_child(row, turns=turns))
+    _end_earlier(turns, job, clock=clock, sleep=sleep, ending=ending)
+    child = children.Child(str(job.child.get("preset") or job.name),
+                           {k: v for k, v in job.child.items()
+                            if k not in ("preset", "origin")},
+                           str(job.child.get("origin") or children.USER))
+    facts = children.BriefFacts(prompt=job.prompt, session=job.parent, harness=job.harness,
+                                cwd=job.cwd, child=job.name)
+    brief = children.build_brief(child, facts)
+    if brief.outcome == children.DECLINED:
+        _end_word(turns, job, DECLINED, None, deadline=deadline, clock=clock, sleep=sleep)
+        return 0
+    if brief.outcome != children.BUILT:
+        _end_word(turns, job, LAUNCH_FAILED, brief.reason, deadline=deadline, clock=clock,
+                  sleep=sleep)
+        return 0
+    try:
+        launched = (launch or launch_child)(job, brief.text or "")
+    except Exception as exc:  # noqa: BLE001 -- every failure is the firing's end
+        _end_word(turns, job, LAUNCH_FAILED, str(exc) or type(exc).__name__,
+                  deadline=deadline, clock=clock, sleep=sleep)
+        return 0
+    answer = tell(turns, job.parent,
+                  lambda s: s.launched(job.invocation, launched.request_id,
+                                       session_id=launched.session_id),
+                  deadline=deadline, clock=clock, sleep=sleep)
+    log.info("firing.launched invocation=%s child=%s launch=%s answer=%s", invocation,
+             job.name, launched.request_id, answer)
+    if answer is None or answer.get("state") == "ended" or answer.get("state") == "unknown":
+        with contextlib.closing(store.connect(create=False)) as conn:
+            row = store.get(conn, launched.request_id)
+        if row is not None:
+            log.info("firing.ending-launched invocation=%s launch=%s outcome=%s", invocation,
+                     launched.request_id, ending(row))
+    return 0
+
+
+def end(request_id: str) -> int:
+    """`moxi launcher end-child REQUEST_ID`: end one child launch (`end_child`). 0 when
+    it ended or had nothing to end; 1 when no child launch has the id."""
+    with contextlib.closing(store.connect(create=False)) as conn:
+        row = store.get(conn, request_id)
+    if row is None or not row.child_of:
+        log.error("firing.not-a-child launch=%s", request_id)
+        return 1
+    log.info("firing.end-child launch=%s outcome=%s", request_id, end_child(row))
+    return 0
+
+
+__all__ = ["BY", "DECLINED", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
+           "STEP_S", "duty_of", "end", "end_child", "fire", "job_path", "launch_child",
+           "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",
+           "tell", "write_job"]

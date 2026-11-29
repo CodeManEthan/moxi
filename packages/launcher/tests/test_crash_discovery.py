@@ -187,6 +187,15 @@ def test_a_crashed_slot_whose_launch_was_a_recalls_fork_is_settled(conn, rig):
     assert settle["why"] == found.why
 
 
+def test_a_crashed_slot_whose_launch_was_a_child_is_settled(conn, rig):
+    launch_row(conn, child_of="parent-sid", child="sub", lifetime="until-report")
+    rig.plan(slots={"3": crashed()})
+    [found] = discover(conn)
+    assert found.action == "settle"
+    assert found.why == "launch r3 was a child of session parent-sid, which nothing brings back"
+    assert store.open_entries(conn) == [] and rig.calls("hold") == []
+
+
 def test_a_session_whose_liveness_cant_be_read_is_reserved_all_the_same(conn, rig):
     launch_row(conn)
     rig.plan(slots={"3": crashed()})

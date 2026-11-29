@@ -494,6 +494,12 @@ class Session:
         return self._invocation_call("launched", {
             "invocation": invocation, "launch": launch, "session_id": session_id})
 
+    def invocation(self, invocation: str) -> dict[str, Any]:
+        """Read `invocation`'s state in this session, writing nothing. Answers `{state,
+        end}`: `state` `open`, `in-flight`, `ended` (with its end) or `unknown`. Raises
+        `TurnsError`."""
+        return self._invocation_call("invocation", {"invocation": invocation})
+
     def report(self, text: str) -> dict[str, Any]:
         """Hand this session's report to its endpoint, which keeps it for the check at
         the session's Stop. Answers `{held, reason, invocation}`: `held` true with

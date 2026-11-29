@@ -100,6 +100,12 @@ def recall_fork(row: store.LaunchRow | None) -> bool:
     return isinstance(env, Mapping) and bool(env.get(name))
 
 
+def child_launch(row: store.LaunchRow | None) -> bool:
+    """Whether `row` launched a child session (`child_of` set), which ends with its parent
+    and is never brought back."""
+    return row is not None and bool(row.child_of)
+
+
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
          stamps: Mapping[str, str] | None = None, request_id: str | None = None,
          caller_env: Mapping[str, str] | None = None,
@@ -259,4 +265,4 @@ def _learned(result: Any, conn: sqlite3.Connection | None) -> Any:
 
 
 __all__ = ["CODEX_FORK_TURNS", "Refused", "Result", "TARGETS", "UNSTAMPED", "fork",
-           "host_refusal", "recall_fork", "refusal", "stamp_refusal", "start"]
+           "child_launch", "host_refusal", "recall_fork", "refusal", "stamp_refusal", "start"]

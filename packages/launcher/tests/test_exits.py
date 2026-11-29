@@ -190,6 +190,30 @@ def test_a_slot_session_exits_through_turns_and_its_pane_ending(conn):
     assert kinds[:3] == ["exit", "exit-result", "pane-ended"] and kinds[-1] == "ended"
 
 
+def test_a_child_sessions_exit_revokes_its_granted_sender(conn, monkeypatch):
+    from moxi_launcher import firing
+
+    launched(conn)
+    conn.execute("UPDATE launches SET child_of = 'parent-sid', child = 'sub' "
+                 "WHERE request_id = 'r1'")
+    conn.commit()
+    revoked = []
+    monkeypatch.setattr(firing, "revoke_grant",
+                        lambda row, turns=None: revoked.append(row.request_id))
+    result = go(conn)
+    assert result.data["outcome"] == "exited" and revoked == ["r1"]
+
+
+def test_a_plain_sessions_exit_revokes_nothing(conn, monkeypatch):
+    from moxi_launcher import firing
+
+    launched(conn)
+    revoked = []
+    monkeypatch.setattr(firing, "revoke_grant",
+                        lambda row, turns=None: revoked.append(row.request_id))
+    assert go(conn).data["outcome"] == "exited" and revoked == []
+
+
 def test_the_exit_dialog_is_answered_after_two_full_reads(conn):
     slots_api = FakeSlots(ended=False, answer="ended")
     result = go(conn, session=FakeSession(exits=(Result("failed", "not-exited"),)),

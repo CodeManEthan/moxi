@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A child with `trigger = "prompt-submit"` fires at its parent's prompts: the launcher's
+  `prompt` row mints an invocation per firing, answers turns a `Fired` for it, raises the
+  prompt bound to the longest hold (`wait_ms`), and starts a detached `moxi launcher fire`
+  that ends an earlier child of the same name and builds the brief. An `until-report`
+  child ends at its turn's end, its invocation's end and its parent's end (`moxi launcher
+  end-child`: its granted sender revoked, then `exit_session`). The launch log (schema
+  version 7) records a child's `child_of`, `child` and `lifetime`; park, restore and crash
+  discovery leave a child out. A Codex child whose hold cap plus turns' flight bound plus
+  1 s reaches Codex's hook limit is refused at check.
 - A child preset's `brief_from = "<module>.<name>"` names a brief builder a module
   registers in the `moxi.launcher.briefs` entry point group; one no module registers is
   refused at check. The builder is called with the trigger's facts and bounded by the
