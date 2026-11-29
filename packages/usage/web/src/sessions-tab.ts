@@ -28,12 +28,13 @@ import { api, gateway, installed, readLater, subscribe, WaitClock } from "/m/ui/
 import { addressPath, sessionAddress } from "./address-model.ts";
 import { CLOCKS_PATH, CLOCKS_TOPIC, parseClocks } from "./cache-model.ts";
 import type { Clocks } from "./cache-model.ts";
+import type { Sum } from "./cost-model.ts";
 import { Feed, parseReport } from "./feed.ts";
 import type { AgentRow, Report, SessionRow, Window } from "./feed.ts";
 import { holdState } from "./filter-model.ts";
 import type { FilterLine, Menu, PageState } from "./filter-model.ts";
 import type { Launched } from "./launched-model.ts";
-import { SessionList } from "./sessions-model.ts";
+import { listSum, SessionList } from "./sessions-model.ts";
 import {
   checkWords, chipsModel, COMPARE, countPath, findOf, findRunning, heldScope, holdScope, listPath, modelSelect,
   nextTabOrder, placePick, placeSelect, runningReads, runningRow, scopedRange, scopeOf, sentence, sortRows, stepCursor,
@@ -110,6 +111,12 @@ export class SessionsTab {
   /** The list's feed, for the page's failure lines; null while running or closed. */
   get feed(): Feed<unknown> | null {
     return this.#list?.feed ?? null;
+  }
+
+  /** The whole sum of the sessions the list holds, for the foot line that says it is not
+   * whole; null while running or closed. */
+  listed(): Sum | null {
+    return listSum(this.#list?.feed.value ?? null);
   }
 
   /** The rows the tab has read, for naming the page's session tabs. */

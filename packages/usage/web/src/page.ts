@@ -101,8 +101,7 @@ import {
 import type { Address, SessionKey } from "./address-model.ts";
 import { CHART, chartDraw, chartGroup, TABLE } from "./chart-model.ts";
 import type { ChartDraw, ChartGroup, ChartModel, ChartPart, Series, Table } from "./chart-model.ts";
-import { mostTo, sumRows } from "./cost-model.ts";
-import type { Sum } from "./cost-model.ts";
+import { mostTo } from "./cost-model.ts";
 import { LOCAL } from "./days.ts";
 import {
   Feed, parseIndexEvent, parseLimits, parsePrices, parseReadings, parseReport, parseRestartPoint, parseStatus,
@@ -635,11 +634,10 @@ export class UsagePage extends LitElement {
   #events = 0;
   /** What a pass the page asked for came to, when it did not start. */
   #pass: string | null = null;
-  /** The reads under the filter line, opened for the state they were asked with: the
-   * range's days, whose sum says whether the range's total is whole, and the menus' lists. */
-  #chart: Feed<Report<DayRow>> | null = null;
   /** The Windows tab's reads, while it shows. */
   #windowsReads: WindowsReads | null = null;
+  /** The reads under the filter line, opened for the state they were asked with: the
+   * range's figures and the menus' lists. */
   #figures: Feed<Report<DayRow>> | null = null;
   #allTime: Feed<Report<DayRow>> | null = null;
   #places: Feed<Report<ProjectRow>> | null = null;
@@ -1040,12 +1038,12 @@ export class UsagePage extends LitElement {
 
   /** Every read under the filter line that is open, each once. */
   #belowFeeds(): { close(): void; refresh(): Promise<void> }[] {
-    return [this.#chart, this.#figures, this.#allTime, this.#places, this.#models].filter((feed) => feed !== null);
+    return [this.#figures, this.#allTime, this.#places, this.#models].filter((feed) => feed !== null);
   }
 
   #closeBelow(): void {
     for (const feed of this.#belowFeeds()) feed.close();
-    this.#chart = this.#figures = this.#allTime = this.#places = this.#models = null;
+    this.#figures = this.#allTime = this.#places = this.#models = null;
     this.#closeBoard();
     this.#closePart();
     this.#asked = this.#askedFilters = this.#askedAllTime = null;
@@ -1130,7 +1128,7 @@ export class UsagePage extends LitElement {
     const update = () => this.requestUpdate();
     const state = heldState();
     const today = this.#today();
-    const paths = { chart: chartPath(state, today), figures: figuresPath(state, today),
+    const paths = { figures: figuresPath(state, today),
                     places: placesPath(state, today, this.#folders()), models: modelsPath(state, today) };
     const asked = JSON.stringify(paths);
     if (asked !== this.#asked) {
@@ -1147,10 +1145,8 @@ export class UsagePage extends LitElement {
       const heldPlaces = sameFilters || placesSectionPath(state, today, this.#folders()) === paths.places
         ? last(this.#places) : null;
       const heldModels = sameFilters || modelsSectionPath(state, today) === paths.models ? last(this.#models) : null;
-      const heldChart = last(this.#chart);
       const allTime = this.#allTime;
       for (const feed of this.#belowFeeds()) if (feed !== allTime) feed.close();
-      this.#chart = new Feed<Report<DayRow>>(() => api("usage", paths.chart), parseReport, update).hold(heldChart);
       const figures = paths.figures;
       this.#figures = figures === null ? null : new Feed<Report<DayRow>>(() => api("usage", figures), parseReport, update);
       this.#places = new Feed<Report<ProjectRow>>(() => api("usage", paths.places), parseReport, update)
@@ -1653,16 +1649,10 @@ export class UsagePage extends LitElement {
     if (limits === null || status === null || daily === null) return nothing;
     const state = heldState();
     const today = this.#today();
-    const chart = this.#chart;
-    const report = chart?.value ?? null;
-    // The range's total, for the line that says it is not whole.
-    const range: Sum | null = report === null || report.rows.length === 0 ? null
-      : sumRows([{ ...report.total, unpriced_models: report.unpriced_models }]);
     const others: OtherRead[] = [];
     const other = (what: string, read: OtherRead["read"] | null): void => {
       if (read !== null) others.push({ what, read, report: true });
     };
-    other("The chart", chart);
     other("The range's figures", this.#figures);
     other(this.#folders() ? "The folders" : "The projects", this.#places);
     other("The models", this.#models);
@@ -1701,7 +1691,8 @@ export class UsagePage extends LitElement {
     const tab = tabOf(at);
     this.#nameTabs(today);
     const frame = frameModel({
-      limits, status, daily, event: this.#event, pass: this.#pass, most: this.#most(today), range, others,
+      limits, status, daily, event: this.#event, pass: this.#pass, most: this.#most(today),
+      listed: tab === "sessions" ? this.#tab.listed() : null, others,
       unknownAddress: at.piece === "unknown", now: limits.now(), tab, folders: this.#folders(),
       unpriced: unpricedOf(this.#unpriced?.value ?? null), recentMinutes: this.#readings?.value?.recent_minutes ?? null,
       sessionTabs: [...(comparePair === null ? [] : [compareTab([this.#tabLabel(comparePair.a).label,

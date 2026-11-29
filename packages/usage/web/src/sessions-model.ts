@@ -6,6 +6,8 @@
 
 import type { ApiResult } from "/m/ui/client.js";
 
+import { sumRows } from "./cost-model.ts";
+import type { Sum } from "./cost-model.ts";
 import { LOCAL, startWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import { Feed, parseReport } from "./feed.ts";
@@ -110,11 +112,13 @@ export interface ListRead {
   count: number;
   /** The list's whole sums, for what its rows leave out. */
   total: Sums;
+  /** The models in the list's whole sums with tokens and no price. */
+  unpriced: string[];
 }
 
 /** A list from its first answer. */
 export function listRead(answer: Report<SessionRow>): ListRead {
-  return addPage({ rows: [], read: 0, more: 0, count: 0, total: answer.total }, answer);
+  return addPage({ rows: [], read: 0, more: 0, count: 0, total: answer.total, unpriced: [] }, answer);
 }
 
 /** A list with one more answer's rows below what it shows. A row it already shows is
@@ -133,7 +137,15 @@ export function addPage(list: ListRead, answer: Report<SessionRow>): ListRead {
     more: answer.more ?? 0,
     count: answer.count ?? list.count,
     total: answer.total,
+    unpriced: answer.unpriced_models,
   };
+}
+
+/** A list's whole sum, for the line that says it is not whole; null for no list or a
+ * list with no session. */
+export function listSum(list: ListRead | null): Sum | null {
+  if (list === null || list.count === 0) return null;
+  return sumRows([{ ...list.total, unpriced_models: list.unpriced }]);
 }
 
 /** The reads that bring a list back to the depth it was read to, after a pass ended,

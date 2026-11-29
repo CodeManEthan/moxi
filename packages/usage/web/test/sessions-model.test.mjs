@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addPage, depthPages, lastSegment, listRead, rowKey, SessionList, sessionName, sessionsPath, shareWords, TOP_MAX,
+  addPage, depthPages, lastSegment, listRead, listSum, rowKey, SessionList, sessionName, sessionsPath, shareWords, TOP_MAX,
 } from "../src/sessions-model.ts";
 import { START } from "../src/filter-model.ts";
 import { rowName } from "../../../sessions/web/src/list.ts";
@@ -93,6 +93,18 @@ test("a page more adds rows below those read and drops one already read", () => 
   assert.deepEqual(next.rows.map((item) => item.session_id), ["a", "b", "c", "d"]);
   assert.deepEqual([next.read, next.more], [5, 1]);
   assert.deepEqual(next.rows.map((item) => rowKey(item)), ["claude/a", "claude/b", "claude/c", "claude/d"]);
+});
+
+test("a list's whole sum says which models had no price, from its last answer", () => {
+  const total = sums({ cost: 12, unpriced_tokens: 300, complete: false });
+  const list = listRead(answer([row("a", 5)], { count: 1, total, unpriced_models: ["mystery-9"] }));
+  assert.deepEqual(list.unpriced, ["mystery-9"]);
+  const sum = listSum(list);
+  assert.deepEqual([sum.cost, sum.unpriced_tokens, sum.complete, sum.unpriced_models], [12, 300, false, ["mystery-9"]]);
+  const next = addPage(list, answer([row("b", 1)], { skip: 1, count: 2, total, unpriced_models: [] }));
+  assert.deepEqual(listSum(next).unpriced_models, []);
+  assert.equal(listSum(null), null);
+  assert.equal(listSum(listRead(answer([], { count: 0 }))), null);
 });
 
 test("rows with no session id are one file each", () => {
