@@ -34,6 +34,7 @@
     GET  /api/summary   Home's Usage row: the main plan windows of the harness read last,
                         and today's cost; the one route the gateway reaches
     POST /api/pass      start a pass over the index, unless one is running
+    POST /api/model-price  add one model's prices to usage's config
     GET  /api/events    the stream: topics `limits` and `index`
 
 Each read answers from `moxi_usage.api` and reads the index as it is: no read runs a
@@ -41,7 +42,8 @@ pass, so none waits on the index's lock, and `/api/prices` reads no index at all
 `/api/limits` makes no Codex pull, so no read waits on another module: the stream's
 poller pulls and publishes the `limits` topic. `/api/window` reads the readings store
 only when it exists, and creates, prunes and pulls nothing. `/api/restart-point` reads
-the index and the model table and writes nothing. The one act starts a pass.
+the index and the model table and writes nothing. One act starts a pass; the other adds
+one row to usage's config.
 
 A report route takes the filters `since` and `until`, each a date (`YYYY-MM-DD`, both days
 included) or a time (ISO 8601 with its offset, `since` included and `until` excluded, so
@@ -698,6 +700,17 @@ _WINDOW_QUERY = {"harness": lb.Field("enum", values=LIMIT_HARNESSES),
                  "limit_id": lb.Field("string", max=512),
                  "minutes": lb.Field("int")}
 
+#: One exact model row's prices, as the shared form sends them. Input and output are
+#: required because a row that sets any price replaces every lower-layer price.
+MODEL_PRICE_BODY = {
+    "id": lb.Field("string", max=512),
+    "input": lb.Field("string", max=100),
+    "output": lb.Field("string", max=100),
+    "cache_read": lb.Field("string", required=False, max=100),
+    "cache_write_5m": lb.Field("string", required=False, max=100),
+    "cache_write_1h": lb.Field("string", required=False, max=100),
+}
+
 PAGE = lb.Page(
     routes=(
         lb.Route("/api/limits", "read", "moxi_usage.pagehandlers:limits",
@@ -758,6 +771,8 @@ PAGE = lb.Page(
                  returns=SUMMARY, gateway=True),
         lb.Route("/api/pass", "act", "moxi_usage.pagehandlers:start_pass",
                  returns={"started": _BOOL, "running": _BOOL}),
+        lb.Route("/api/model-price", "act", "moxi_usage.pagehandlers:model_price",
+                 body=MODEL_PRICE_BODY, returns={"model": _TEXT, "saved": _BOOL}),
         lb.Route("/api/events", "read", "moxi_usage.pagehandlers:events", stream=True,
                  topics={"limits": lb.Out("table", items=LIMITS),
                          "index": lb.Out("table", items=INDEX_TOPIC)}),
@@ -768,6 +783,7 @@ PAGE = lb.Page(
 __all__ = ["AGENT_ROW", "CONTEXT", "COST", "DAILY", "FILTERS", "FIND_MAX_CHARS",
            "FIND_MIN_CHARS", "GROUP", "HARNESSES", "INDEX",
            "INDEX_TOPIC", "LANE", "LIMITS", "LIMIT_HARNESSES", "MODELS", "MODEL_ROW",
+           "MODEL_PRICE_BODY",
            "OPENED_WINDOW", "OVERRIDE", "PACE", "PAGE", "PERIODS", "PERIODS_MAX",
            "PER_PERCENT", "READINGS",
            "PERIOD_ROW", "PRICES", "PROJECTS", "PROJECT_ROW", "PROVENANCE", "RATE",

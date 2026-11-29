@@ -36,6 +36,10 @@ as it does from the command line. The `index` topic is published when a pass sta
 when it ends: `{running, last_pass, note}`, where `note` is the report's note or what
 stopped the pass.
 
+**A model price.** `POST /api/model-price` reads the user's model rows from a config
+draft, appends one exact row, drafts that change against the same file stamp, and writes
+it with that stamp. A concurrent edit is a 409 and every refusal writes nothing.
+
 **The stream.** One stream route carries two topics, `limits` (`/api/limits`'s value
 without `now`, gathered with the Codex pull that route leaves out) and `index`. The
 `limits` topic is fed by one poller, an asyncio task
@@ -67,7 +71,7 @@ import moxi.config
 import moxi.store
 from moxi import aio, modules
 
-from . import api, reports, store
+from . import api, reports, settings, store
 from . import limits as plan
 from .limits import dollars
 from .page import FIND_MIN_CHARS, HARNESSES, TOP_DEFAULT, USED_MAX, WINDOW
@@ -1220,6 +1224,47 @@ async def start_pass(call: Any) -> dict[str, Any]:
     return {"started": True, "running": True}
 
 
+def _price(name: str, text: str) -> float:
+    """A form price as a finite number of 0 or more, or a readable refusal."""
+    try:
+        value = float(text.strip())
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value < 0:
+        raise lb.Refused(f"{name} must be a number of 0 or more")
+    return value
+
+
+def _write_model_price(body: Mapping[str, Any]) -> dict[str, Any]:
+    """Check and append one model row against one version of usage's config."""
+    model = body["id"].strip()
+    if not model:
+        raise lb.Refused("the model id cannot be empty")
+    row = {"id": model,
+           **{name: _price(name, body[name]) for name in settings.PRICE_FIELDS
+              if name in body}}
+    try:
+        source, source_stamp = moxi.config.draft_text(settings.MODULE, [])
+        current = moxi.config.check_text(settings.MODULE, settings.schema(), source)
+        rows = [dict(item) for item in current[settings.KEY]]
+        if any(item["id"].strip() == model for item in rows):
+            raise lb.Refused(f"{model} already has one of your model rows")
+        rows.append(row)
+        _, stamp = moxi.config.draft_text(
+            settings.MODULE, [(settings.KEY, rows)], base=source_stamp)
+        moxi.config.set_many(settings.MODULE, [(settings.KEY, rows)], by="ui", base=stamp)
+    except moxi.config.ConfigChanged:
+        raise lb.Conflict("the config changed; try again") from None
+    except moxi.config.ConfigError as exc:
+        raise lb.Refused(str(exc)) from None
+    return {"model": model, "saved": True}
+
+
+async def model_price(call: Any) -> dict[str, Any]:
+    """`POST /api/model-price`: add one model's prices to usage's config."""
+    return await aio.offload(_write_model_price, call.body)
+
+
 async def events(call: Any) -> Any:
     """`GET /api/events`: the stream over `limits` and `index`. The first call starts
     the limits poller, which then runs for the page server's life."""
@@ -1230,5 +1275,5 @@ async def events(call: Any) -> Any:
 
 __all__ = ["COST_DAYS", "FACTS_MAX", "MATCHES_MAX", "PERIOD", "PRICES_MAX", "TOPICS", "cost",
            "daily", "events", "gather_limits", "limits", "models", "per_percent", "periods",
-           "prices", "projects", "readings", "requests", "restart_point", "session", "sessions",
+           "model_price", "prices", "projects", "readings", "requests", "restart_point", "session", "sessions",
            "start_pass", "status", "terms", "window"]

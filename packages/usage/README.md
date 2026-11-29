@@ -862,9 +862,9 @@ readings, so the row shows Codex's, or the cost alone.
 The row shows on the phone as at the desk: `summary` is the one route of usage the
 gateway serves.
 
-The page server's reads, each a `GET` under `/api`:
+The page server's reads and acts, each a route under `/api`:
 
-| route | query | answers |
+| route | input | answers |
 |---|---|---|
 | `limits` | none | each plan window now, from the stored readings, with `opened` |
 | `window` | `harness`, `limit_id`, `minutes` | one fresh window: when it opened, the first and last reading of its period with the session the last came from, and the sessions that used it |
@@ -879,6 +879,7 @@ The page server's reads, each a `GET` under `/api`:
 | `terms` | `by` (`model`, `day`, `month`, `agent`), `session`, filters | every term of each cost, and `saving` on the total |
 | `requests` | `session`, `agent`, filters | one row per request of a session's agent |
 | `prices` | `models`, `providers`, `q` | the model table's rates, for some models or a search; it reads no index |
+| `model-price` | POST body: `id`, `input`, `output`, and optional `cache_read`, `cache_write_5m`, `cache_write_1h` | adds one exact model row to your usage config; prices are dollars per million tokens |
 | `restart-point` | `harness`, `session`, `agent` | `{harness, session, model, marks, reason}`: the session's restart point (or its agent's), worked out from its own requests in the index, each of `marks` a `{mark, tokens, reason}` for `1x`, `1.5x` and `2x`, with `reason` when there is none |
 | `status` | none | the index: its lanes, held rows and last pass |
 | `cost` | none | today and the six days before it, by day and model |

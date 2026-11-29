@@ -30,6 +30,7 @@ import pytest
 
 import moxi.store
 from moxi import modules
+from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_sessions import api as sessions
 from moxi_usage import (index, limits, models, page, pagehandlers, readings, reports, store,
@@ -151,15 +152,15 @@ def scope(path: str, query: bytes = b"", method: str = "GET") -> dict:
 
 
 async def ask(app, path: str, query: dict | None = None, *,
-              method: str = "GET") -> tuple[int, dict | None]:
+              method: str = "GET", body: dict | None = None) -> tuple[int, dict | None]:
     sent = {"status": 0, "body": b""}
     asked = [False]
-    body = b"{}" if method == "POST" else b""
+    request_body = json.dumps(body or {}).encode("utf-8") if method == "POST" else b""
 
     async def receive():
         if not asked[0]:
             asked[0] = True
-            return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.request", "body": request_body, "more_body": False}
         await asyncio.sleep(3600)
 
     async def send(message):
@@ -273,6 +274,7 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
         "/api/cost": ("read", set(), False),
         "/api/summary": ("read", set(), False),
         "/api/pass": ("act", set(), False),
+        "/api/model-price": ("act", set(), False),
         "/api/events": ("read", set(), True),
     }
     assert {path for path, route in routes.items() if route["gateway"]} == {"/api/summary"}
@@ -288,6 +290,12 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
     assert not routes["/api/terms"]["query"]["session"]["required"]
     assert list(routes["/api/events"]["topics"]) == ["limits", "index"]
     assert routes["/api/pass"]["body"] == {}
+    price = routes["/api/model-price"]["body"]
+    assert set(price) == {"id", "input", "output", "cache_read", "cache_write_5m",
+                          "cache_write_1h"}
+    assert all(price[name]["required"] for name in ("id", "input", "output"))
+    assert not any(price[name]["required"] for name in
+                   ("cache_read", "cache_write_5m", "cache_write_1h"))
     assert page.HARNESSES == reports.HARNESSES
 
 
@@ -326,7 +334,7 @@ def test_every_path_carries_the_path_mark_and_every_title_the_redact_mark():
         "total.duplicate_rows[].of_path"}
     for path in ("/api/limits", "/api/daily", "/api/models", "/api/cost", "/api/summary",
                  "/api/terms", "/api/requests", "/api/prices", "/api/restart-point",
-                 "/api/pass", "/api/events"):
+                 "/api/pass", "/api/model-price", "/api/events"):
         assert marked(path, "path") == set(), path
     assert marked("/api/restart-point", "redact") == {
         "reason", "marks[].reason"}
@@ -2201,6 +2209,118 @@ def test_the_poller_outlives_a_gather_that_raises(monkeypatch, caplog):
     with caplog.at_level(logging.ERROR, logger="moxi.usage.page"):
         asyncio.run(go())
     assert len([r for r in caplog.records if r.exc_info]) == 1
+
+
+# --- adding a model price ------------------------------------------------------------------
+
+PRICE_BODY = {"id": "new-model-1", "input": "1.25", "output": "6.5",
+              "cache_read": "0.125", "cache_write_5m": "1.5625",
+              "cache_write_1h": "2.5"}
+
+
+def save_price(**changed) -> tuple[int, dict | None]:
+    body = {**PRICE_BODY, **changed}
+    return asyncio.run(ask(served(), "/api/model-price", method="POST", body=body))
+
+
+def test_a_model_price_is_saved_and_read_back_from_model_facts():
+    path = write_config("""
+        [[model]]
+        id = "mine-1"
+        input = 2.0
+        output = 8.0
+    """)
+    layout = Layout("usage")
+    outside = (layout.data_dir(), layout.state_dir(), layout.cache_dir())
+    assert not any(root.exists() for root in outside)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+    assert facts.provenance.layer == "override"
+    assert usage_api.model_facts("mine-1").input == 2.0
+    assert path.exists() and not any(root.exists() for root in outside)
+
+
+def test_a_model_that_already_has_a_user_row_is_refused_without_a_write():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        input = 2.0
+        output = 8.0
+    """)
+    before = path.read_bytes()
+
+    status, body = save_price()
+
+    assert status == 422 and "already has one of your model rows" in body["refused"]
+    assert path.read_bytes() == before
+
+
+def test_a_negative_model_price_is_refused_without_a_write():
+    path = write_config("[index]\nworkers = 2\n")
+    before = path.read_bytes()
+
+    status, body = save_price(input="-0.01")
+
+    assert status == 422 and body == {"refused": "input must be a number of 0 or more"}
+    assert path.read_bytes() == before
+
+
+def test_a_non_number_model_price_is_refused_without_a_write():
+    path = write_config("[index]\nworkers = 2\n")
+    before = path.read_bytes()
+
+    status, body = save_price(cache_read="nothing")
+
+    assert status == 422
+    assert body == {"refused": "cache_read must be a number of 0 or more"}
+    assert path.read_bytes() == before
+
+
+def test_an_empty_model_id_is_refused_without_a_write():
+    path = write_config("[index]\nworkers = 2\n")
+    before = path.read_bytes()
+
+    status, body = save_price(id="  ")
+
+    assert status == 422 and body == {"refused": "the model id cannot be empty"}
+    assert path.read_bytes() == before
+
+
+def test_a_config_error_is_refused_with_its_message_and_without_a_write():
+    path = write_config("""
+        [[model]]
+        id = "broken-1"
+        input = 2.0
+    """)
+    before = path.read_bytes()
+
+    status, body = save_price()
+
+    assert status == 422 and "gives prices or tiers but no output" in body["refused"]
+    assert path.read_bytes() == before
+
+
+def test_an_edit_between_the_model_price_draft_and_write_wins(monkeypatch):
+    path = write_config("[index]\nworkers = 2\n")
+    changed = "[index]\nworkers = 3\n"
+    draft_text = moxi.config.draft_text
+
+    def edit_after_draft(module, changes, **kwargs):
+        drafted = draft_text(module, changes, **kwargs)
+        if changes:
+            path.write_text(changed, encoding="utf-8")
+        return drafted
+
+    monkeypatch.setattr(moxi.config, "draft_text", edit_after_draft)
+
+    status, body = save_price()
+
+    assert status == 409 and body == {"conflict": "the config changed; try again"}
+    assert path.read_text(encoding="utf-8") == changed
 
 
 # --- the pass -------------------------------------------------------------------------------
