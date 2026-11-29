@@ -16,7 +16,9 @@
   `batching.main_owed` takes only the queue. The head is still read each pass with no
   push. The message that starts a red spell names every landing its run covers and each
   one's lead, and the spell line in `queue` and `next` names the commit last read and how
-  many landings came after it unread.
+  many landings came after it unread. With no `ci.ref`, a base a red batch needs whose
+  full run reads `cancelled` is given up after `ABSENT_S` as one that reads `absent` is,
+  rather than waited on for good.
 - New project setting `drift_ignore`: globs of paths the drift gate leaves out, matched
   as `shared_paths` globs are. A path on the list no longer meets the build, counts as a
   shared path (a lockfile included) or stops a merge of the target from counting as

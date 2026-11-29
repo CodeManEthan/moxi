@@ -725,7 +725,9 @@ class _Pass:
         given_up = _newest(runs, GAVE_UP)
         if _given_up(runs):
             return
-        since = runs[runs.index(given_up) + 1:] if given_up is not None else runs
+        since = runs
+        if given_up is not None:
+            since = runs[next(at for at, one in enumerate(runs) if one is given_up) + 1:]
         pushes = [one for one in since if one.get("kind") == PUSHED]
         if not pushes:
             if push:
@@ -795,21 +797,27 @@ class _Pass:
 
     def give_up_unpushed(self, head: str, target: str, runs: list[dict]) -> None:
         """Give up `head`, which the `ci` setting names no ref to push it to, once its read
-        has said `absent` for `ABSENT_S`, and tell the director once."""
+        has said `absent` or `cancelled` for `ABSENT_S`, since with no push neither ends
+        by itself, and tell the director once."""
         last = _newest(runs, READ)
-        if last is None or last.get("reading") != ci.ABSENT \
+        reading = None if last is None else last.get("reading")
+        if reading not in (ci.ABSENT, queue_ci.CANCELLED) \
                 or self.clock() - float(last.get("at_s") or 0) < ABSENT_S:
             return
         queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
-                                      "kind": GAVE_UP, "why": NO_REF_WHY}, self.env)
+                                      "kind": GAVE_UP, "why": NO_REF_WHY,
+                                      "reading": reading}, self.env)
+        what = ("was cancelled: no other run of its full workflows was there "
+                f"{int(ABSENT_S)} s after it was read cancelled"
+                if reading == queue_ci.CANCELLED else
+                f"never showed: no run of its full workflows was there {int(ABSENT_S)} s "
+                "after it was first read")
         self.tell_director(
             "main run", f"gave up:{head}",
-            f"{target}'s full run at {head[:12]} never showed: no run of its full "
-            f"workflows was there {int(ABSENT_S)} s after it was first read, and "
-            f"{self.repo}'s ci setting names no ref the lander could push it to. The "
-            "lander stopped waiting for it but still reads that commit: run the full "
-            "workflows there by hand and the lander reads that run, and a red batch "
-            "waiting on it goes on.")
+            f"{target}'s full run at {head[:12]} {what}, and {self.repo}'s ci setting "
+            "names no ref the lander could push it to. The lander stopped waiting for it "
+            "but still reads that commit: run the full workflows there by hand and the "
+            "lander reads that run, and a red batch waiting on it goes on.")
 
     def target_name(self) -> str | None:
         """The target the queue lands on: the newest batch's."""
@@ -1035,10 +1043,10 @@ class _Pass:
         if not red.get("starts"):
             lines.append(self.covered(red))
         if owner and state == telling.OFFLINE:
-            lines.append(f"{owner} owns the fix, and comms could not be reached to read "
+            lines.append(f"{owner} likely owns the fix, and comms could not be reached to read "
                          "whether that name has a running session.")
         elif owner:
-            lines.append(f"{owner} owns the fix, and comms reads no running session for "
+            lines.append(f"{owner} likely owns the fix, and comms reads no running session for "
                          f"that name ({state}).")
             lines.append(f"Bring {owner} back (moxi launcher sessions lists its launches; "
                          "moxi launcher resume SESSION_ID --brief-file FILE brings one "

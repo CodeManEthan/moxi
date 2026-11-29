@@ -319,19 +319,24 @@ def test_a_given_up_m_is_still_read_and_a_run_pushed_by_hand_lets_its_batch_go_o
     assert lander.settled("proj-a", queue())
 
 
-def test_with_no_ref_a_red_batchs_m_with_no_run_is_given_up_and_still_read(
-        repo, ready, fake, lander_pass, write_config, comms):
+@pytest.mark.parametrize("word, said", [
+    (ci.ABSENT, "never showed"),
+    (queue_ci.CANCELLED, "was cancelled"),
+], ids=["absent", "cancelled"])
+def test_with_no_ref_a_red_batchs_m_with_no_run_or_a_cancelled_one_is_given_up_and_still_read(
+        repo, ready, fake, lander_pass, write_config, comms, word, said):
     write_config(config_text(table='director = "dir-a"'))
-    head = a_red_batch_on(repo, ready, fake, lander_pass)
+    head = a_red_batch_on(repo, ready, fake, lander_pass, word=word)
     assert main_pushes(fake) == [] and gave_up() == []
     lander_pass(batching.ABSENT_S)
     assert gave_up() == [(head, batching.NO_REF_WHY)]
     lander_pass(2 * batching.ABSENT_S)
     told_dir = comms.to("dir-a")
     assert len(told_dir) == 1 and "names no ref" in told_dir[0]
+    assert f"main's full run at {head[:12]} {said}" in told_dir[0]
     assert "run the full workflows there by hand and the lander reads that run" in (
         told_dir[0])
-    assert (f"main's full run at {head[:12]} never showed, and the ci setting names no "
+    assert (f"main's full run at {head[:12]} {said}, and the ci setting names no "
             "ref to push it to") in queue_view.lines(queue(), lander_runs=False)
     fake.words[head] = ci.GREEN
     lander_pass(3 * batching.ABSENT_S)
@@ -521,7 +526,9 @@ def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_th
     lander_pass(batching.ABSENT_S)
     assert "lead-a likely owns the fix" in comms.to("lead-a")[-1]
     notice = comms.to("dir-a")[-1]
-    for words in ("main is red at", f"{ROUND} B1 at", "comms reads no running session",
+    assert "lead-a owns the fix" not in notice.replace("lead-a likely owns", "")
+    for words in ("main is red at", f"{ROUND} B1 at",
+                  "lead-a likely owns the fix, and comms reads no running session",
                   "moxi launcher resume SESSION_ID --brief-file FILE",
                   "finish --urgent"):
         assert words in notice, words

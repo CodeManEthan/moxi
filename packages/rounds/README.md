@@ -1066,8 +1066,8 @@ head is pushed after it. A push that shows no run after ten minutes is made once
 while its run is still wanted (a red batch on that base, or main red with that head still
 the target's), else the head is given up quietly; after a second push with no run the
 head is given up, the director told, and `queue` says so. A repo with no `ci.ref` gives
-up a base a red batch needs once it has shown no run for ten minutes, with the reason `no
-ref`. A head given up is still read, with no push: push it by hand and the lander reads
+up a base a red batch needs once it has shown no run, or a cancelled one, for ten minutes,
+with the reason `no ref`. A head given up is still read, with no push: push it by hand and the lander reads
 that run, and a red batch waiting on it goes on.
 
 Each pass the lander also reads the full run at the target's head with no push, by the
