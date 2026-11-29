@@ -31,13 +31,17 @@ import type { SwitchChange } from "/m/ui/client.js";
 
 import { addressPath, limitAddress, NOTHING_OPEN, sessionAddress, SESSIONS } from "./address-model.ts";
 import type { Address } from "./address-model.ts";
+import { calendarChart, calendarTable } from "./calendar.ts";
+import { CALENDAR_LABEL } from "./calendar-model.ts";
+import type { Calendar } from "./calendar-model.ts";
+import { CHART, TABLE } from "./chart-model.ts";
 import type { FillLine } from "./frame-model.ts";
 import {
-  ALL_SESSIONS, basisLabel, BUYS_LABEL, CALENDAR_LABEL, CHART_SHOWS, DEAREST_SESSION, DEAREST_WINDOW, DEFAULT_BASIS,
+  ALL_SESSIONS, basisLabel, BUYS_LABEL, CHART_SHOWS, DEAREST_SESSION, DEAREST_WINDOW, DEFAULT_BASIS,
   HOW_WORKED, NEEDS_LOOK, SPLIT_BY,
 } from "./overview-model.ts";
 import type {
-  Basis, Buys, Calendar, CostFigure, CurveDraw, Dearest, Head, historySwitches, HistorySplit, Look, OtherLine, PaceWords,
+  Basis, Buys, CostFigure, CurveDraw, Dearest, Head, historySwitches, HistorySplit, Look, OtherLine, PaceWords,
 } from "./overview-model.ts";
 
 /** Overview's own state, held for the document's life as the filters are. */
@@ -121,13 +125,6 @@ export const OVERVIEW_STYLES = css`
   .ov-key { margin: 2px 0 0; font-size: var(--moxi-font-size-sm); color: var(--moxi-text-faint); }
   svg.ch .rst { stroke: var(--moxi-text-dim); stroke-width: 1; stroke-dasharray: 3 3; }
   svg.ch text.nw { fill: var(--moxi-text-dim); font-size: 10px; }
-  svg.ov-cal text { fill: var(--moxi-text-faint); font-size: 10px; font-family: var(--moxi-font-sans); }
-  svg.ov-cal text.now { fill: var(--moxi-text); font-weight: 600; }
-  svg.ov-cal rect.today { stroke: var(--moxi-text); stroke-width: 1.5; }
-  table.ov-tab { border-collapse: collapse; font-variant-numeric: tabular-nums; }
-  table.ov-tab th, table.ov-tab td { padding: 2px 16px 2px 0; text-align: left; font-weight: normal; }
-  table.ov-tab th { color: var(--moxi-text-dim); }
-  table.ov-tab td.n { text-align: right; }
   .ov-dear { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
   .ov-dear .n { text-align: right; font-variant-numeric: tabular-nums; }
   .ov-dear .foot { grid-column: 1 / -1; color: var(--moxi-text-dim); }
@@ -294,33 +291,16 @@ export function historyTop(dearest: Dearest | null, switches: ReturnType<typeof 
   </div>`;
 }
 
-const CELL = 14;
-const STEP = 18;
-const LEFT = 30;
-const TOP = 14;
-
 /** The last windows, a column each and a cell a day, or the table in its place. */
 export function calendarView(cal: Calendar, acts: OverviewActs) {
   const tabled = overviewState.calendarTable;
   const flip = () => { overviewState.calendarTable = !tabled; acts.changed(); };
-  const width = LEFT + cal.columns.length * STEP;
-  const height = TOP + cal.rows.length * STEP;
   return html`<section class="grp" data-group="calendar">
     <div class="gk">${CALENDAR_LABEL}</div>
     <div class="gl">
       <div class="chartl"><span></span><button type="button" class="act" data-part="table-toggle"
-        @click=${flip}>${tabled ? "Chart" : "Table"}</button></div>
-      ${tabled ? html`<table class="ov-tab" data-part="calendar-table"><thead><tr><th>Day</th><th>Window</th>
-          <th class="n">Cost</th></tr></thead><tbody>${cal.table.map((row) => html`<tr><td>${row.day}</td>
-          <td>${row.window}</td><td class="n">${row.cost}</td></tr>`)}</tbody></table>`
-        : html`<div class="scroll"><svg class="ov-cal" data-part="calendar" role="img" aria-label=${cal.aria} width=${width}
-          height=${height} viewBox="0 0 ${width} ${height}">${svg`
-          ${cal.heads.map((head, i) => head === null ? nothing : svg`<text class=${head === "now" ? "now" : ""}
-            x=${LEFT + i * STEP} y="10">${head}</text>`)}
-          ${cal.rows.map((row, i) => row === null ? nothing : svg`<text x="0" y=${TOP + i * STEP + CELL - 3}>${row}</text>`)}
-          ${cal.columns.map((column, i) => column.map((cell, j) => cell === null ? nothing
-            : svg`<rect class=${`hc h${cell.step}${cell.today ? " today" : ""}`} data-day=${cell.day} x=${LEFT + i * STEP}
-              y=${TOP + j * STEP} width=${CELL} height=${CELL} rx="2"><title>${cell.hover}</title></rect>`))}`}</svg></div>`}
+        @click=${flip}>${tabled ? CHART : TABLE}</button></div>
+      ${tabled ? calendarTable(cal) : calendarChart(cal)}
     </div>
   </section>`;
 }

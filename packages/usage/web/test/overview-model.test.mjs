@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  basesOffered, basisLabel, basisShown, buysModel, calendarModel, calendarPath, chartKey, chartProjects, costFigure,
+  basesOffered, basisLabel, basisShown, buysModel, chartKey, chartProjects, costFigure,
   curveDraw, dearestModel, dearestPath, EVERYTHING_ELSE, headModel, historySwitches, otherLines, otherRows, paceWords, perPercentPath,
   projectReport, readingsPath, resetMarks, unpricedLooks,
 } from "../src/overview-model.ts";
@@ -203,7 +203,7 @@ test("the window's dearest sessions, with the count and cost of all of them", ()
   assert.equal(dearestPath("2026-11-13T23:00:00Z"), "api/sessions?since=2026-11-13T23%3A00%3A00Z&top=3");
 });
 
-const UTC_DAY = { start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000, noon: (day) => Date.parse(`${day}T12:00:00Z`) / 1000 };
+const UTC_DAY = { start: (day) => Date.parse(`${day}T00:00:00Z`) / 1000 };
 
 test("a reset is marked where its time falls across its day's bar", () => {
   const bars = [{ period: "2026-11-13", slot: { x: 0, width: 20 } }, { period: "2026-11-14", slot: { x: 20, width: 20 } }];
@@ -227,28 +227,6 @@ test("the chart by project: the five dearest, then everything else per day", () 
   assert.deepEqual(joined.rows.map((row) => [row.period, row.model, row.cost]),
                    [["2026-11-19", "b", 12], ["2026-11-20", "d", 4], ["2026-11-19", EVERYTHING_ELSE, 3]]);
   assert.equal(projectReport(all, [{ label: "b", report: null }]), null, "not drawn until every read is in");
-});
-
-test("the calendar: a column a window, a day in the window that holds its noon", () => {
-  const span = (opened, resets, open = false) => period(opened, 0, 0, { resets_at: resets, open });
-  const weeks = periods({ periods: [span("2026-11-13T23:00:00Z", "2026-11-20T23:00:00Z", true),
-                                    span("2026-11-06T23:00:00Z", "2026-11-13T23:00:00Z")] });
-  assert.equal(calendarPath(weeks, TODAY, UTC), "api/daily?by=day&since=2026-11-06&until=2026-11-20");
-  const daily = report([day("2026-11-13", 30), day("2026-11-14", 10), day("2026-11-20", 5, { complete: false })]);
-  const cal = calendarModel(weeks, daily, TODAY, UTC_DAY.noon);
-  assert.equal(cal.columns.length, 2);
-  assert.equal(cal.columns[0][0].day, "2026-11-07", "the 6th's noon is before the reset at 11 PM");
-  assert.equal(cal.columns[0][6].day, "2026-11-13", "a day the reset cuts sits in the window that holds its noon");
-  assert.equal(cal.columns[1][0].day, "2026-11-14");
-  assert.equal(cal.columns[1][6].day, "2026-11-20");
-  assert.equal(cal.columns[1][6].today, true);
-  assert.equal(cal.columns[1][6].hover, "Nov 20: at least $5.00");
-  assert.equal(cal.columns[0][6].step > cal.columns[1][0].step, true, "the dearer day is a deeper step");
-  assert.equal(cal.columns[0][0].step, 0);
-  assert.deepEqual(cal.heads, ["Nov", "now"]);
-  assert.deepEqual(cal.table.map((row) => [row.day, row.window]),
-                   [["Nov 20", "this window"], ["Nov 14", "this window"], ["Nov 13", "1 window back"]]);
-  assert.equal(calendarModel(periods({ window_minutes: 300 }), daily, TODAY, UTC_DAY.noon), null, "a 5-hour window has none");
 });
 
 test("the history's switches, the split off under tokens, and the chart's key", () => {

@@ -3,23 +3,21 @@
 // sentence for the chosen basis, a line for each other plan window, and the cost of this
 // window so far against the windows before it. Under it: what needs a look, what the rest
 // of the window buys, and the history (the daily chart over the last 30 days with each
-// reset marked, a calendar of the last windows, the window's dearest sessions). Every piece is the words or the geometry
-// the page shows, or null when no read carries its fact: the view places what it is given
-// and decides nothing.
+// reset marked, the window's dearest sessions; the calendar of the last windows is
+// calendar-model.ts's). Every piece is the words or the geometry the page shows, or null
+// when no read carries its fact: the view places what it is given and decides nothing.
 
 import type { ChartBar, DrawnBar } from "./chart-model.ts";
 import { countWords, sumRows } from "./cost-model.ts";
-import { addDays, atWords, dateWord, dayPart, daysOf, LOCAL, seconds, spanShort, weekday, whenWord } from "./days.ts";
+import { atWords, dayPart, LOCAL, seconds, spanShort, weekday, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type {
   DayRow, ModelRow, Pace, Periods, PeriodSums, PerPercent, PointRate, ProjectRow, Readings, Report, SessionRow, Window,
 } from "./feed.ts";
 import { SPLIT_OFF } from "./filter-model.ts";
 import { leftOf, recentWords, windowWord } from "./frame-model.ts";
-import { heatStep, heatThresholds } from "./heat-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
-import { PERIODS_SHOWN } from "./windows-model.ts";
 
 const HOUR = 3600;
 const DAY = 86_400;
@@ -649,15 +647,11 @@ export function resetMarks(periods: Periods | null, bars: Pick<DrawnBar, "period
   return out.sort((a, b) => a - b);
 }
 
-/** A day's local midnight and noon in this browser's zone, epoch seconds. */
+/** A day's local midnight in this browser's zone, epoch seconds. */
 export const LOCAL_DAY = {
   start: (day: string): number => {
     const [y, m, d] = day.split("-").map(Number);
     return new Date(y, m - 1, d).getTime() / 1000;
-  },
-  noon: (day: string): number => {
-    const [y, m, d] = day.split("-").map(Number);
-    return new Date(y, m - 1, d, 12).getTime() / 1000;
   },
 };
 
@@ -705,100 +699,4 @@ export function projectReport(all: Report<DayRow> | null,
     }
   }
   return { ...all, rows };
-}
-
-/** One day of the calendar. */
-export interface CalendarCell {
-  day: string;
-  /** 0 for a day nothing was used, else 1 to 5, as the heat map steps. */
-  step: number;
-  hover: string;
-  today: boolean;
-}
-
-/** The last windows, a column each, a cell a day. */
-export interface Calendar {
-  /** A name over each column: the month where it changes, `now` over the open window. */
-  heads: (string | null)[];
-  /** The weekday of each row, every other one named. */
-  rows: (string | null)[];
-  /** Each column's cells, top first; null where the column has no such day yet. */
-  columns: (CalendarCell | null)[][];
-  /** Each day that cost something, for the table in the calendar's place. */
-  table: { day: string; window: string; cost: string }[];
-  aria: string;
-}
-
-export const CALENDAR_LABEL = `${PERIODS_SHOWN} windows, a column each`;
-
-/** The path of the calendar's days: every day since the oldest window opened. */
-export function calendarPath(periods: Periods, today: string, clock: Clock = LOCAL): string | null {
-  const opened = periods.periods.map((period) => seconds(period.opened)).filter((at): at is number => at !== null);
-  if (opened.length === 0) return null;
-  const since = clock.day(Math.min(...opened));
-  return `api/daily?${new URLSearchParams({ by: "day", since, until: today }).toString()}`;
-}
-
-/**
- * The calendar of a week-long window's last periods, the oldest column first. A day sits
- * in the column of the period that holds its local noon (`noon`), so a day a reset cuts in
- * two is in one column. Null for a window shorter than a week, whose periods are shorter
- * than a day.
- */
-export function calendarModel(periods: Periods | null, daily: Report<DayRow> | null, today: string,
-                              noon: (day: string) => number = LOCAL_DAY.noon): Calendar | null {
-  if (periods === null || daily === null || periods.window_minutes < 7 * 24 * 60) return null;
-  const spans = [...periods.periods].reverse().map((period) => ({
-    opened: seconds(period.opened), resets: seconds(period.resets_at), open: period.open }))
-    .filter((span): span is { opened: number; resets: number; open: boolean } => span.opened !== null && span.resets !== null);
-  if (spans.length === 0) return null;
-  const cost = new Map<string, { cost: number; complete: boolean }>();
-  for (const row of daily.rows) {
-    if (row.period === null) continue;
-    const held = cost.get(row.period) ?? { cost: 0, complete: true };
-    cost.set(row.period, { cost: held.cost + (row.cost ?? 0), complete: held.complete && row.complete });
-  }
-  const thresholds = heatThresholds([...cost.values()].map((one) => one.cost));
-  const first = addDays(dayHolding(spans[0].opened, noon), -1) ?? today;
-  const days = daysOf(first, addDays(dayHolding(spans[spans.length - 1].resets, noon), 1) ?? today);
-  const table: Calendar["table"] = [];
-  const columns = spans.map((span, i) => {
-    const inside = days.filter((day) => noon(day) >= span.opened && noon(day) < span.resets);
-    return inside.map((day): CalendarCell | null => {
-      if (day > today) return null;
-      const one = cost.get(day) ?? { cost: 0, complete: true };
-      const words = `${one.complete ? "" : "at least "}${fmtCost(one.cost)}`;
-      if (one.cost > 0) {
-        table.push({ day: dateWord(day), cost: words,
-                     window: i === spans.length - 1 ? "this window" : `${countWords(spans.length - 1 - i, "window")} back` });
-      }
-      return { day, step: heatStep(one.cost, thresholds), hover: `${dateWord(day)}: ${words}`, today: day === today };
-    });
-  });
-  const longest = Math.max(...columns.map((column) => column.length));
-  const sample = columns.find((column) => column.length === longest) ?? [];
-  const rows = Array.from({ length: longest }, (_, i) => {
-    const cell = sample[i];
-    const day = cell === null || cell === undefined ? null : cell.day;
-    return i % 2 === 0 && day !== null ? weekday(day) : null;
-  });
-  const last = spans.length - 1;
-  const heads = spans.map((span, i) => {
-    if (i === last) return "now";
-    const month = dateWord(dayHolding(span.opened, noon)).split(" ")[0];
-    const before = i === 0 ? null : dateWord(dayHolding(spans[i - 1].opened, noon)).split(" ")[0];
-    return month === before ? null : month;
-  });
-  return { heads, rows, columns: columns.map((column) => [...column, ...Array(longest - column.length).fill(null)]),
-           table: table.reverse(), aria: `Each day's estimated cost over the last ${countWords(spans.length, "window")}, a column each` };
-}
-
-/** The day that holds a moment, found from the days' noons: the day whose noon is within
- * half a day of it. */
-function dayHolding(at: number, noon: (day: string) => number): string {
-  const guess = new Date(at * 1000).toISOString().slice(0, 10);
-  for (const day of [addDays(guess, -1), guess, addDays(guess, 1)]) {
-    if (day !== null && Math.abs(noon(day) - at) <= DAY / 2) return day;
-  }
-  return guess;
 }

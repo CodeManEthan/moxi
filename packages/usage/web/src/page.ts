@@ -154,9 +154,11 @@ import { costFigureView, fillView, headView, OVERVIEW_STYLES, overviewState } fr
 import type { OverviewActs } from "./overview.ts";
 import { parsePerPercent } from "./feed.ts";
 import type { PerPercent } from "./feed.ts";
+import { CALENDAR_STYLES } from "./calendar.ts";
+import { calendarModel, calendarPath } from "./calendar-model.ts";
 import {
-  buysModel, calendarModel, calendarPath, chartKey, chartProjects, dearestModel, dearestPath, EACH_DAY, historySwitches,
-  LOCAL_DAY, perPercentPath, PROJECT_MARKS, projectReport, resetMarks, unpricedLooks,
+  buysModel, chartKey, chartProjects, dearestModel, dearestPath, EACH_DAY, historySwitches, LOCAL_DAY, perPercentPath,
+  PROJECT_MARKS, projectReport, resetMarks, unpricedLooks,
 } from "./overview-model.ts";
 import { buysView, calendarView, dearestView, historyTop, looksView } from "./overview.ts";
 import { WINDOWS_STYLES, WindowsReads, windowsView } from "./windows.ts";
@@ -557,7 +559,7 @@ const STYLES = css`
 `;
 
 export class UsagePage extends LitElement {
-  static styles = [STYLES, OVERVIEW_STYLES, WINDOWS_STYLES, SESSIONS_TAB_STYLES, PROJECTS_STYLES, PRICES_STYLES];
+  static styles = [STYLES, CALENDAR_STYLES, OVERVIEW_STYLES, WINDOWS_STYLES, SESSIONS_TAB_STYLES, PROJECTS_STYLES, PRICES_STYLES];
 
   static properties = {
     route: { type: String },
