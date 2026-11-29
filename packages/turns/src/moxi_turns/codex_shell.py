@@ -1,0 +1,176 @@
+"""Codex hook shells and the command forms turns writes for them.
+
+Codex 0.170 runs hooks through PowerShell, or cmd as its last fallback, on
+Windows. On Linux and macOS it uses the account's login shell when that is sh,
+bash, zsh or PowerShell, with a POSIX fallback. :func:`hook_shell` mirrors that
+rule. POSIX commands use shell quoting, PowerShell commands use its call form,
+and cmd commands use the Microsoft C runtime form. Each form refuses a word its
+shell cannot carry intact.
+
+This is Codex's rule, and a later Codex may change it. The hook run check catches
+such a change for the shell this mirror names.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+
+POSIX = "posix"
+POWERSHELL = "powershell"
+CMD = "cmd"
+ARGS = {POSIX: ("-c",), POWERSHELL: ("-NoProfile", "-Command"), CMD: ("/c",)}
+PS_QUOTES = "'‘’‚‛"
+WINDOWS_FALLBACKS = {
+    "pwsh": (r"C:\Program Files\PowerShell\7\pwsh.exe",),
+    "powershell": (r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",),
+}
+POSIX_FALLBACKS = {
+    "zsh": ("/bin/zsh",),
+    "bash": ("/bin/bash", "/usr/bin/bash"),
+    "sh": ("/bin/sh",),
+    "pwsh": ("/usr/local/bin/pwsh",),
+}
+
+
+@dataclass(frozen=True)
+class HookShell:
+    """The shell Codex runs hooks through and its fixed arguments."""
+
+    kind: str
+    program: str
+    args: tuple[str, ...]
+
+
+class CommandFormError(ValueError):
+    """A command word cannot be carried intact by a shell."""
+
+
+def _shell_name(path: str) -> str | None:
+    name = PurePosixPath(path).name
+    known = {"zsh", "bash", "sh", "pwsh", "powershell"}
+    if name in known:
+        return name
+    stem = PurePosixPath(name).stem
+    return stem if stem in known else None
+
+
+def _login_shell() -> str:
+    """The account's login shell, or ``/bin/sh`` without a usable user entry."""
+    import pwd
+
+    try:
+        shell = pwd.getpwuid(os.getuid()).pw_shell
+    except KeyError:
+        return "/bin/sh"
+    return shell or "/bin/sh"
+
+
+def hook_shell(
+    env: Mapping[str, str] | None = None,
+    *,
+    system: str | None = None,
+    login_shell: str | None = None,
+    which=shutil.which,
+    isfile=os.path.isfile,
+) -> HookShell:
+    """Mirror the shell-selection rule Codex 0.170 uses for hooks."""
+    effective = os.environ if env is None else env
+    if system is None:
+        system = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" \
+            else "linux"
+    if system == "windows":
+        path = next((value for key, value in effective.items() if key.lower() == "path"),
+                    None)
+        fallbacks = WINDOWS_FALLBACKS
+    else:
+        path = effective.get("PATH")
+        fallbacks = POSIX_FALLBACKS
+
+    def find(name: str, login: str | None) -> str | None:
+        if login and _shell_name(login) == name and isfile(login):
+            return login
+        found = which(name, path=path)
+        if found:
+            return found
+        return next((candidate for candidate in fallbacks.get(name, ())
+                     if isfile(candidate)), None)
+
+    if system == "windows":
+        for name in ("pwsh", "powershell"):
+            found = find(name, None)
+            if found:
+                return HookShell(POWERSHELL, found, ARGS[POWERSHELL])
+        return HookShell(CMD, which("cmd", path=path) or "cmd.exe", ARGS[CMD])
+
+    login = login_shell if login_shell is not None else _login_shell()
+    name = _shell_name(login)
+    if name in {"zsh", "bash", "sh"}:
+        found = find(name, login)
+        if found:
+            return HookShell(POSIX, found, ARGS[POSIX])
+    elif name in {"pwsh", "powershell"}:
+        for candidate in ("pwsh", "powershell"):
+            found = find(candidate, login)
+            if found:
+                return HookShell(POWERSHELL, found, ARGS[POWERSHELL])
+
+    order = ("zsh", "bash") if system == "macos" else ("bash", "zsh")
+    for candidate in order:
+        found = find(candidate, None)
+        if found:
+            return HookShell(POSIX, found, ARGS[POSIX])
+    return HookShell(POSIX, "/bin/sh", ARGS[POSIX])
+
+
+def _form(argv: list[str], kind: str) -> str:
+    if kind == POSIX:
+        return shlex.join(argv)
+    if kind == POWERSHELL:
+        return "& " + " ".join(
+            "'" + "".join(char * 2 if char in PS_QUOTES else char for char in word) + "'"
+            for word in argv
+        )
+    if kind == CMD:
+        return subprocess.list2cmdline(argv)
+    raise ValueError(f"unknown Codex hook shell kind: {kind!r}")
+
+
+def command_line(argv: list[str], shell: HookShell | str) -> str:
+    """Write ``argv`` in ``shell``'s command form, refusing lossy words."""
+    kind = shell.kind if isinstance(shell, HookShell) else shell
+    where = shell.program if isinstance(shell, HookShell) else {
+        POSIX: "a POSIX shell", POWERSHELL: "PowerShell", CMD: "cmd",
+    }.get(kind, repr(kind))
+    for word in argv:
+        reason = None
+        if not word:
+            reason = "a shell drops an empty word on the way to the program"
+        elif kind == POWERSHELL and '"' in word:
+            reason = "Windows PowerShell and pwsh before 7.3 drop or split a double quote " \
+                     "on the way to the program"
+        elif kind == CMD and "%" in word:
+            reason = "cmd expands %NAME% even inside quotes"
+        elif kind == CMD and '"' in word:
+            reason = "cmd can't take a double quote inside a quoted word"
+        elif kind in {POWERSHELL, CMD} and (" " in word or "\t" in word) \
+                and word.endswith("\\"):
+            reason = "a quoted word that ends in a backslash loses its closing quote on " \
+                     "the way to the program"
+        if reason is not None:
+            raise CommandFormError(
+                f"turns can't write {word!r} into a Codex hook command for {where}: {reason}"
+            )
+    return _form(argv, kind)
+
+
+__all__ = [
+    "ARGS", "CMD", "POSIX", "POSIX_FALLBACKS", "POWERSHELL", "PS_QUOTES",
+    "WINDOWS_FALLBACKS", "CommandFormError", "HookShell", "command_line", "hook_shell",
+]
