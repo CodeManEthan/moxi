@@ -131,6 +131,42 @@ def test_a_declared_check_and_the_repos_brief_lines_reach_the_block(
     assert said[blank - 2:blank] == ["Keep test data made up.", "Run tests bounded."]
 
 
+def test_the_default_brief_lines_come_first_and_the_repos_own_after_them(
+        round_dir, write_config, capsys):
+    write_config("""\
+        [defaults]
+        brief = ["Leave nothing running when you report.", "Run tests in place."]
+
+        [projects.proj-a]
+        brief = ["Keep test data made up."]
+        """)
+    ready(round_dir)
+
+    said = commission(capsys).splitlines()
+
+    blank = said.index("")
+    assert said[blank - 3:blank] == ["Leave nothing running when you report.",
+                                     "Run tests in place.", "Keep test data made up."]
+
+
+def test_a_repo_with_no_brief_of_its_own_gets_the_default_lines_alone(
+        round_dir, write_config, capsys):
+    write_config("""\
+        [defaults]
+        brief = ["Leave nothing running when you report."]
+
+        [projects.proj-a]
+        trace = false
+        """)
+    ready(round_dir)
+
+    said = commission(capsys).splitlines()
+
+    blank = said.index("")
+    assert said[blank - 2].startswith("skipped by the operator: ")
+    assert said[blank - 1] == "Leave nothing running when you report."
+
+
 # -- the rulings it gives ----------------------------------------------------------------
 
 def test_the_block_gives_the_live_text_of_a_replaced_ruling_and_leaves_out_a_revoked_one(

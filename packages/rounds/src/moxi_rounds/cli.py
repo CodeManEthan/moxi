@@ -167,9 +167,10 @@ stopped run, and refuses any other folder at either place, naming it. It prints 
 commission block, which goes first in the builder's brief: the build's folders, the
 commands the builder runs, who finishes and after what, what the build step reads, the
 rulings the design cites for the stage as they stand now, the slices, the operator's
-skips and the repo's `brief` lines. Then it tells the lead which of those rulings the
-operator has not been shown, with the `mark --shown` line, and which standing rulings
-name the repo in their scope and are cited by no row. `next` prints, with a stage whose
+skips, and the brief lines: `defaults.brief`'s, then the repo's own `brief`. Then it
+tells the lead which of those rulings the operator has not been shown, with the `mark
+--shown` line, and which standing rulings name the repo in their scope and are cited by
+no row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a

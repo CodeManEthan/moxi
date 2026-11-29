@@ -9,7 +9,8 @@ commands the builder runs and the one way a question reaches the operator (throu
 lead); who finishes and what must be true first; what the build step reads; the rulings
 the build follows; the stage's slices; the operator's skips that reach it; the round's
 checklist marks and the skills they name, with the items of a repo the round could not
-weigh (`checklist.told`); and the repo's own `brief` lines.
+weigh (`checklist.told`); and the brief lines, `defaults.brief`'s for every build, then
+the repo's own `brief` lines.
 
 **The rulings a build follows** are the ones `tracing.given` gives for the stage, each
 as it stands now. In a flow with a design step they are exactly the ones its rows cite

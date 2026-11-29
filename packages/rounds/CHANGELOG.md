@@ -2,6 +2,11 @@
 
 ## 0.1.6 (unreleased)
 
+- New setting `defaults.brief`: lines every build's commission block carries, in every
+  project, printed before the project's own `brief` lines. A project's `brief` adds to
+  them rather than replacing them, and `build_setting(..., "brief")` gives both, the
+  defaults first. It ships empty, and the config check refuses a value that is not a list
+  of strings, as it does a project's `brief`.
 - The lander no longer pushes the target's head for a full run after every landing. It
   pushes a head to the target's `ci` ref only when a red candidate, still red after its
   rerun, needs the target's own failures at its base, or when main is known red and the
