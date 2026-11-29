@@ -24,7 +24,7 @@ def test_the_launcher_loads_present(found):
     assert found.state == modules.PRESENT, found.reason
     assert found.cli == "moxi_launcher.cli:main"
     assert found.settings == "settings.toml"
-    assert found.announces == 1
+    assert found.announces == 3
 
 
 def test_it_declares_its_optional_links_as_extras(found):
