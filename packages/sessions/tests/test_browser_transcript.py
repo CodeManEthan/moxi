@@ -3,8 +3,9 @@ shell that starts sessions' real page server: the way back to the list and the s
 name as the list names it, for a named and an unnamed session; the harness, the model and
 the span under it; `Details`, which shows and hides the header's other facts, the folder
 worded against the home folder, as the list words the resume line's and the Folder
-menu's; "Earlier" and `Refresh` under the header; a subagent's
-route and a spawned thread's, which keep the view's own heading and facts; the line shown
+menu's; "Earlier" and `Refresh` under the header; a subagent's route, which opens its
+parent's page with the subagent in the reading pane under the view's own heading and
+facts, and a spawned thread's, which keeps them in the page; the line shown
 while the turns are read, for a session that is not there and for a read that fails; the
 name drawn with the turns on a page server's first open, asking for no list; no line for
 a harness whose sessions were not all read; and the 360 px width check.
@@ -246,22 +247,22 @@ def test_a_dir_under_the_home_dir_is_written_with_a_tilde_in_the_list(seeded, ui
     expect(menu.get_by_role("menuitemradio", name="proj-b").locator(".d")).to_have_text("/work")
 
 
-def test_a_subagent_keeps_the_views_own_heading_and_its_facts_in_the_open(seeded, ui_page):
+def test_a_subagent_opens_in_the_pane_with_the_views_own_heading_and_its_facts(seeded, ui_page):
     panel = open_route(ui_page, f"claude/{sid(1)}")
     panel.locator(f'li[data-agent="{AGENT}"]').get_by_role("button", name="Explore").click()
     expect(ui_page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}/{AGENT}$"))
-    top = head(panel)
-    expect(top.get_by_role("link", name="Sessions")).to_be_visible()
-    expect(top.locator('[data-line="heading"]')).to_have_text(f"Subagent {AGENT} of Claude Code session {sid(1)}")
-    expect(top.locator('[data-line="name"]')).to_have_count(0)
-    expect(top.locator('[data-line="session"]')).to_have_count(0)
-    expect(top.get_by_role("button", name="Details")).to_have_count(0)
-    expect(top.get_by_role("button", name="Refresh")).to_be_visible()
+    # The parent's page stays, under its name; the subagent reads in the pane.
+    expect(head(panel).locator('[data-line="name"]')).to_have_text("fix-tooltips")
+    pane = panel.locator("moxi-sessions-pane")
+    expect(pane.locator("h2")).to_have_text(f"Subagent {AGENT} of Claude Code session {sid(1)}")
+    expect(pane.get_by_role("button", name="Refresh")).to_be_visible()
+    expect(pane.get_by_role("button", name="Details")).to_have_count(0)
     expect(panel.locator("h1")).to_have_count(0)
-    expect(window(panel).locator('[data-field="agent"]')).to_have_text(AGENT)
-    expect(texts(panel)).to_have_text(["look"])
-    panel.get_by_role("button", name="Open the parent session").click()
+    expect(window(pane).locator('[data-field="agent"]')).to_have_text(AGENT)
+    expect(texts(pane)).to_have_text(["look"])
+    pane.get_by_role("button", name="Open the parent session").click()
     expect(ui_page).to_have_url(re.compile(rf"/m/sessions/claude/{sid(1)}$"))
+    expect(panel.locator("moxi-sessions-pane")).to_have_count(0)
     expect(head(panel).locator('[data-line="name"]')).to_have_text("fix-tooltips")
 
 
@@ -369,7 +370,7 @@ def test_the_header_fits_a_phone(seeded, ui_page, ui_width_check):
     expect(panel.locator('[data-field="cwd"]')).to_have_text("~/code/proj-a")
     ui_width_check(ui_page)
     ui_width_check(ui_page, module="sessions", route=f"claude/{sid(1)}/{AGENT}")
-    expect(head(panel).locator('[data-line="heading"]')).to_contain_text("Subagent")
+    expect(panel.locator("moxi-sessions-pane h2")).to_contain_text("Subagent")
     ui_width_check(ui_page)
     ui_width_check(ui_page, module="sessions", route="claude/nosuch")
     expect(window(panel)).to_have_attribute("data-state", "refused")

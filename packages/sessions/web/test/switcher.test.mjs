@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { boundOf, heldOf, pickWords, questionWords, switchRows } from "../src/switcher.ts";
+import {
+  arrivals, askGroups, askWords, boundOf, heldOf, openCount, pickWords, questionCounts, questionsLine, questionWords,
+  switchRows,
+} from "../src/switcher.ts";
 
 const ID = "0190b000-0000-7000-8000-000000000001";
 const OTHER = "0190b000-0000-7000-8000-000000000002";
@@ -82,4 +85,44 @@ test("a fact whose module was not read is left out, and no launches read draws n
   const idle = switchRows({ launches: [launch("a", { session_id: ID })], harness: "claude", session: ID,
                             live: { sessions: [live(ID)] }, roster: null, questions: null }, clock);
   assert.equal(idle[0].busy, "idle", "an idle session with no time says idle alone");
+});
+
+const asked = (qualified, ids, since = 100) => ({
+  qualified, since, questions: ids.map((id) => ({ holder: "atlas/tooltips", id, text: "Which page?", at: 200 })),
+});
+
+test("the one answer place groups each running session's open questions in the running group's order", () => {
+  const launches = [launch("req-1", { session_id: ID, name: "builder-1", activity: { at: iso("07:50"), by: "agent", text: "" } }),
+                    launch("req-2", { session_id: OTHER, name: "kestrel", activity: { at: iso("07:55"), by: "agent", text: "" } }),
+                    launch("req-3", { name: "starting" })];
+  const map = new Map([[ID, asked("builder-1@atlas", ["Q1"])], [OTHER, asked("kestrel@atlas", ["Q2", "Q3"], 150)]]);
+  const groups = askGroups(launches, map, { harness: "claude", session: ID });
+  assert.deepEqual(groups.map((group) => [group.name, group.qualified, group.since, group.current, group.route]), [
+    ["kestrel", "kestrel@atlas", 150, false, `claude/${OTHER}`],
+    ["builder-1", "builder-1@atlas", 100, true, `claude/${ID}`],
+  ]);
+  assert.equal(groups[0].where, "slot 2 · atlas");
+  assert.equal(openCount(map), 3);
+  assert.deepEqual([...questionCounts(map)], [[ID, 1], [OTHER, 2]]);
+  assert.equal(questionsLine(3), "3 open. Pick answers, then send each session's together. No session waits on them.");
+  assert.equal(questionsLine(0), "No running session has an open question.");
+  // A session that holds none has no group; nothing read draws none.
+  assert.deepEqual(askGroups(launches, new Map([[ID, asked("builder-1@atlas", [])]]), { harness: "claude", session: ID }), []);
+  assert.deepEqual(askGroups(null, map, { harness: "claude", session: ID }), []);
+  assert.deepEqual(askGroups(launches, null, { harness: "claude", session: ID }), []);
+});
+
+test("a question that arrives in another session is said once, and the first read says none", () => {
+  const launches = [launch("req-1", { session_id: ID, name: "builder-1" }), launch("req-2", { session_id: OTHER, name: "kestrel" })];
+  const shown = { harness: "claude", session: ID };
+  const first = new Map([[ID, asked("builder-1@atlas", ["Q1"])], [OTHER, asked("kestrel@atlas", ["Q2"])]]);
+  assert.deepEqual(arrivals(null, first, launches, shown), [], "the first read only says what is open");
+  const next = new Map([[ID, asked("builder-1@atlas", ["Q1", "Q5"])], [OTHER, asked("kestrel@atlas", ["Q2", "Q3"])]]);
+  const found = arrivals(first, next, launches, shown);
+  assert.deepEqual(found, [{ name: "kestrel", id: "Q3" }], "the shown session's own question is in its thread");
+  assert.equal(askWords(found[0]), "kestrel asks a question, Q3");
+  assert.deepEqual(arrivals(next, next, launches, shown), []);
+  // A session the last read did not read raises none: what it holds open may be old.
+  assert.deepEqual(arrivals(new Map([[ID, asked("builder-1@atlas", [])]]), next, launches, shown), []);
+  assert.deepEqual(arrivals(first, next, null, shown), []);
 });

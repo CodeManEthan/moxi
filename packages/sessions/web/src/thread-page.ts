@@ -39,8 +39,8 @@
 import { css, html, nothing, unsafeCSS } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, gateway, installed, navigate, place, subscribe } from "/m/ui/client.js";
-import type { SwitchChange } from "/m/ui/client.js";
+import { api, components, gateway, installed, listKeys, navigate, place, setAddress, subscribe, toast } from "/m/ui/client.js";
+import type { FrameElement, ListKeys, SwitchChange } from "/m/ui/client.js";
 
 import {
   bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, HIDE_LEVELS, HIDE_ONLY, hideOnly, hookWords,
@@ -69,10 +69,14 @@ import {
 import type { Launch, Sender, Senders, Span, UsageFacts } from "./thread.ts";
 import type { Row } from "./feed.ts";
 import { detailFields, headPath, headView, startedLine } from "./transcript.ts";
-import { pickWords, PICK_LABEL, RUNNING_LABEL, switchRows } from "./switcher.ts";
-import type { SwitchRow } from "./switcher.ts";
+import {
+  arrivals, askGroups, askWords, OPEN_THREAD, openCount, pickWords, PICK_LABEL, questionCounts, questionsLine,
+  QUESTIONS_LABEL, QUESTIONS_TITLE, RUNNING_LABEL, SHOW, switchRows,
+} from "./switcher.ts";
+import type { Asked, SwitchRow } from "./switcher.ts";
+import { CLOSE } from "./pane.ts";
 import { SessionView } from "./view.ts";
-import { fmtBytes, headerFields, headingOf, parseRoute, routeOf, textView, windowView } from "./views.ts";
+import { entryView, fmtBytes, headerFields, headingOf, parseRoute, routeOf, textView, windowView } from "./views.ts";
 import type { EntryView, Item, Pages, Target } from "./views.ts";
 
 const TAG = "moxi-sessions-thread";
@@ -83,7 +87,11 @@ export const EVERY_MS = 30_000;
 const STYLES = [BASE, VIEW, css`
   :host { display: block; max-width: 780px; margin: 0 auto; padding: 4px 0 16px; font-size: 14px; line-height: 20px; }
   :host([data-switch]) { max-width: 1050px; }
+  :host([data-pane]) { max-width: none; }
   .frame[data-switch] { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 28px; }
+  :host([data-pane]) .frame[data-switch] { display: block; }
+  :host([data-pane]) .frame[data-switch] .switch { display: none; }
+  :host([data-pane]) .frame[data-switch] .pick { display: block; }
   .col { min-width: 0; max-width: 780px; }
   .switch { position: sticky; top: 12px; align-self: start; min-width: 0; font-size: 13px; line-height: 18px; }
   .switch h2 { margin: 0 0 6px; padding: 0 8px; font-size: 13px; font-weight: normal; color: var(--moxi-text-dim); }
@@ -110,6 +118,18 @@ const STYLES = [BASE, VIEW, css`
                                            color: inherit; font: inherit; text-decoration: none; cursor: pointer; }
   .crumb button:hover:not(:disabled), .tools button:hover:not(:disabled) { background: none; }
   .crumb a { color: var(--moxi-text); }
+  .crumb button.qbtn { padding: 0 9px; border: 1px solid var(--moxi-border-strong); border-radius: 12px;
+                       color: var(--moxi-text); }
+  .qbtn b { font-variant-numeric: tabular-nums; }
+  .pane section.qpane, .pane section.qgroup { margin-top: 0; }
+  .qpane { display: grid; gap: 10px; }
+  .qpane .qbar { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+  .qpane h2 { flex: 1 1 auto; margin: 0; font-size: 15px; }
+  .qpane p { margin: 0; }
+  .qgroup { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--moxi-border); }
+  .qgroup h3 { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; margin: 0; font-size: 14px; }
+  .qgroup .sl { color: var(--moxi-text-dim); font-size: 13px; font-weight: normal; }
+  .qgroup a { margin-left: auto; font-size: 13px; font-weight: normal; }
   .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 1px 12px; margin: 6px 0 0; padding: 0 2px;
            font-size: 13px; line-height: 18px; }
   .facts dt { color: var(--moxi-text-dim); font-size: inherit; }
@@ -207,6 +227,7 @@ const STYLES = [BASE, VIEW, css`
   .bgstrip .lbl { display: inline-flex; gap: 6px; align-items: center; color: var(--kc); font-weight: 600; white-space: nowrap; }
   .bgstrip .chip { flex: none; display: flex; gap: 6px; align-items: baseline; padding: 0 10px; border: 1px solid var(--moxi-border);
                    border-radius: 14px; white-space: nowrap; }
+  .bgstrip button.chip { color: var(--moxi-text); background: var(--moxi-bg); font: inherit; line-height: 22px; cursor: pointer; }
   .bgstrip .chip .kind { color: var(--moxi-text-dim); }
   .bgstrip .chip .st { font-weight: 600; }
   @media (prefers-reduced-motion: reduce) { .strip button.bump { animation: none; } }
@@ -252,6 +273,16 @@ function keepLevels(levels: Readonly<Record<Kind, Level>>): void {
  * answered yet, or its last read failed (a failed read drops what it showed). */
 type Kept<V> = V | null;
 
+/** What the reading pane holds: a subagent's transcript, or the one answer place. */
+type Pane = { kind: "agent"; target: Target } | { kind: "questions" };
+
+/** Whether `module` is installed and offers the block `name`. */
+const offers = (module: string, name: string): boolean =>
+  installed(module) && components(module).some((one) => one.name === name);
+
+/** The pane's width beside the thread at the desk, in px. */
+const PANE_WIDTH_PX = 540;
+
 export class SessionThread extends SessionView {
   static styles = STYLES;
 
@@ -261,7 +292,17 @@ export class SessionThread extends SessionView {
 
   route = "";
 
+  /** The route last given, and the session's own route it opened (a Claude Code
+   * subagent's route opens its parent's). */
+  #routeSeen: string | null = null;
   #loadedFor: string | null = null;
+  /** What the reading pane holds: a subagent's transcript or the one answer place; null
+   * while it is closed. */
+  #pane: Pane | null = null;
+  /** The control that opened the pane, which gets the focus back when it closes. */
+  #paneFrom: Element | null = null;
+  /** The list keys taken while the pane is open: Escape closes it. */
+  #keys: ListKeys | null = null;
   /** sessions' answer for the one session the route names: its row and its facts. */
   #head: Feed<SessionAnswer> | null = null;
   #details = false;
@@ -313,8 +354,9 @@ export class SessionThread extends SessionView {
   #levelsOpen: boolean | null = null;
   /** turns' sessions as last read, for the switcher's rows. */
   #liveAll: Kept<Live> = null;
-  /** Each running session's open questions, by session id, and the ids they were read for. */
-  #questions: Kept<Map<string, number>> = null;
+  /** Each running session's open questions, by session id (a session whose reads failed,
+   * or which holds no name now, has none), and the ids they were read for. */
+  #asked: Kept<Map<string, Asked>> = null;
   #questionsFor = "";
   #questionReads = 0;
 
@@ -359,13 +401,27 @@ export class SessionThread extends SessionView {
     clearInterval(this.#timer);
     this.#head?.close();
     this.#head = null;
+    this.#keys?.stop();
+    this.#keys = null;
   }
 
   protected willUpdate(): void {
-    if (this.route === this.#loadedFor) return;
-    this.#loadedFor = this.route;
+    if (this.route === this.#routeSeen) return;
+    this.#routeSeen = this.route;
     const route = parseRoute(this.route);
-    const target = route.view === "session" ? route.target : null;
+    const shown = route.view === "session" ? route.target : null;
+    // A Claude Code subagent's route opens its parent session's page with the pane on it.
+    const agent = shown !== null && shown.agent !== null ? shown : null;
+    const target = agent !== null ? { ...agent, agent: null } : shown;
+    const key = target !== null ? routeOf(target) : this.route;
+    if (key === this.#loadedFor) {
+      if (agent !== null) this.#pane = { kind: "agent", target: agent };
+      else if (this.#pane?.kind === "agent") this.#pane = null;
+      return;
+    }
+    this.#loadedFor = key;
+    this.#pane = agent !== null ? { kind: "agent", target: agent } : null;
+    this.#paneFrom = null;
     this.#head?.close();
     this.#head = null;
     this.#details = false;
@@ -385,14 +441,15 @@ export class SessionThread extends SessionView {
     if (path !== null) this.#head = new Feed<SessionAnswer>(() => api("sessions", path), parseSession, () => this.requestUpdate());
     this.#byHand = null;
     if (path !== null && target !== null && target.harness === "claude" && installed("launcher")) {
-      void this.#readLaunched(this.route, target.session);
+      void this.#readLaunched(key, target.session);
     }
     this.openSession(target);
   }
 
-  /** Whether the route still shows what a read made for `route` was for. */
-  #still(route: string): () => boolean {
-    return () => this.isConnected && this.route === route;
+  /** Whether the page still shows the session it shows now, for a read made now. */
+  #still(): () => boolean {
+    const key = this.#loadedFor;
+    return () => this.isConnected && this.#loadedFor === key;
   }
 
   /** Reads the session's routes again, and every other module's read for it. */
@@ -401,7 +458,7 @@ export class SessionThread extends SessionView {
     void this.#head?.refresh();
     const target = this.target;
     if (target === null || target.agent !== null) return;
-    const still = this.#still(this.route);
+    const still = this.#still();
     if (installed("comms")) {
       void this.#readName();
       void api("comms", ROSTER_PATH).then((answer) => {
@@ -439,7 +496,7 @@ export class SessionThread extends SessionView {
   async #readName(): Promise<void> {
     const target = this.target;
     if (target === null || target.agent !== null || !installed("comms")) return;
-    const still = this.#still(this.route);
+    const still = this.#still();
     const answer = await api("comms", nameOfPath(target.session));
     if (!still()) return;
     this.#spans = answer.status === 200 ? parseSpans(answer.data) : null;
@@ -510,8 +567,8 @@ export class SessionThread extends SessionView {
       return;
     }
     this.#activityFrom = from;
-    const route = this.route;
-    const still = (): boolean => this.isConnected && this.route === route && this.#mailReads === read;
+    const key = this.#loadedFor;
+    const still = (): boolean => this.isConnected && this.#loadedFor === key && this.#mailReads === read;
     const reads = spans.flatMap((span) => {
       const bounds = spanBounds(span, from);
       return bounds !== null ? [{ span, bounds }] : [];
@@ -544,9 +601,9 @@ export class SessionThread extends SessionView {
       this.#named = null;
       return;
     }
-    const route = this.route;
+    const still = this.#still();
     const answers = await Promise.all(spans.map((span) => api("rounds", namedPath(span.qualified, span.from, span.until))));
-    if (!this.isConnected || this.route !== route || this.#roundReads !== read) return;
+    if (!still() || this.#roundReads !== read) return;
     this.#named = spans.flatMap((span, index) => {
       const answer = answers[index];
       const named = answer.status === 200 ? parseNamed(answer.data) : null;
@@ -563,9 +620,9 @@ export class SessionThread extends SessionView {
       this.#senders = null;
       return;
     }
-    const route = this.route;
+    const still = this.#still();
     const answer = await api("comms", sendersPath(span));
-    if (!this.isConnected || this.route !== route || this.#senderReads !== read) return;
+    if (!still() || this.#senderReads !== read) return;
     const after = answer.status === 200 ? parseSenders(answer.data) : null;
     if (after !== null) {
       const until = Date.now() + BUMP_MS;
@@ -607,43 +664,155 @@ export class SessionThread extends SessionView {
 
   /** Reads each running session's open questions: the name comms bound to it now, then
    * rounds' read of that name since the session took it. A session whose name read or
-   * rounds' read fails says none. */
+   * rounds' read fails, or which holds no name now, has none. A question that arrived
+   * since the last read in another session than the one shown raises a toast at the desk,
+   * whose `Show` opens the one answer place. */
   async #readQuestions(): Promise<void> {
     const launches = this.#running;
     const read = ++this.#questionReads;
     this.#questionsFor = this.#idsOf(launches);
     if (launches === null || !installed("comms") || !installed("rounds")) {
-      this.#questions = null;
+      this.#asked = null;
       return;
     }
     const ids = [...new Set(launches.flatMap((one) => (one.session_id !== null ? [one.session_id] : [])))];
-    const counts = await Promise.all(ids.map(async (id): Promise<[string, number]> => {
+    const found = await Promise.all(ids.map(async (id): Promise<[string, Asked] | null> => {
       const names = await api("comms", nameOfPath(id));
       const newest = names.status === 200 ? parseSpans(names.data)?.[0] ?? null : null;
-      if (newest === null || newest.until !== null) return [id, 0];
+      if (newest === null || newest.until !== null) return null;
       const answer = await api("rounds", namedPath(newest.qualified, newest.from, null));
       const named = answer.status === 200 ? parseNamed(answer.data) : null;
-      return [id, named !== null ? named.questions.length : 0];
+      return named !== null ? [id, { qualified: newest.qualified, since: newest.from, questions: named.questions }] : null;
     }));
     if (!this.isConnected || this.#questionReads !== read) return;
-    this.#questions = new Map(counts);
+    const before = this.#asked;
+    this.#asked = new Map(found.filter((one): one is [string, Asked] => one !== null));
+    const target = this.target;
+    if (target !== null && !gateway() && offers("rounds", "answers")) {
+      for (const arrival of arrivals(before, this.#asked, launches, target)) {
+        toast(askWords(arrival), { label: SHOW, run: () => this.#openPane({ kind: "questions" }, null) });
+      }
+    }
     this.requestUpdate();
   }
 
   async #readLaunched(route: string, session: string): Promise<void> {
     const answer = await api("launcher", statePath(session));
-    if (!this.isConnected || this.route !== route) return;
+    if (!this.isConnected || this.#loadedFor !== route) return;
     this.#byHand = { route, yes: notLaunched(answer) };
     this.requestUpdate();
   }
 
   protected startLine(target: Target): string | null {
-    const byHand = this.#byHand !== null && this.#byHand.route === this.route && this.#byHand.yes;
+    const byHand = this.#byHand !== null && this.#byHand.route === this.#loadedFor && this.#byHand.yes;
     return startedLine(target, this.#head?.value ?? null, byHand);
   }
 
+  /** A Claude Code subagent opens in the pane; a subagent its harness keeps as a session
+   * of its own (a Codex thread, an OpenCode child) opens its own page. */
   protected pick(entry: EntryView): void {
-    navigate("sessions", entry.route + location.search);
+    if (entry.target !== null && entry.target.agent !== null) this.#openPane({ kind: "agent", target: entry.target }, null);
+    else navigate("sessions", entry.route + location.search);
+  }
+
+  // -- the reading pane ----------------------------------------------------------------------
+
+  #frame(): FrameElement | null {
+    return this.renderRoot.querySelector<FrameElement>("moxi-ui-frame");
+  }
+
+  /** Writes the page's address: the session's, or a Claude Code subagent's under it. */
+  #address(route: string | null): void {
+    if (route === null) return;
+    try {
+      setAddress("sessions", route + location.search);
+    } catch {
+      // The page is not the shown panel; its address is not its own to write.
+    }
+  }
+
+  /** Opens the pane on `pane`, from the control `from`. A Claude Code subagent's pane has
+   * its own address, so a reload or a link opens it again; closing gives the session's
+   * address back. */
+  #openPane(pane: Pane, from: Element | null): void {
+    const was = this.#pane;
+    this.#pane = pane;
+    this.#paneFrom = from;
+    if (pane.kind === "agent" && pane.target.agent !== null) this.#address(routeOf(pane.target));
+    else if (was?.kind === "agent" && was.target.agent !== null) this.#address(this.#loadedFor);
+    this.requestUpdate();
+  }
+
+  /** The frame asked to close the pane (its back link, Escape or `Close`). */
+  #paneClosing(): void {
+    const was = this.#pane;
+    this.#pane = null;
+    if (was?.kind === "agent" && was.target.agent !== null) this.#address(this.#loadedFor);
+    this.requestUpdate();
+  }
+
+  /** Opens or closes the frame's pane as the page's pane says, and takes Escape while it
+   * is open. */
+  #syncPane(): void {
+    const frame = this.#frame();
+    const open = this.#pane !== null && frame !== null;
+    if (frame !== null) {
+      if (this.#pane !== null && (!frame.hasAttribute("open") || this.#paneFrom !== null)) frame.show(this.#paneFrom);
+      else if (this.#pane === null && frame.hasAttribute("open")) frame.hide();
+    }
+    this.#paneFrom = null;
+    this.toggleAttribute("data-pane", open);
+    if (open && this.#keys === null) this.#keys = listKeys({ close: () => void this.#frame()?.requestClose() });
+    if (!open && this.#keys !== null) {
+      this.#keys.stop();
+      this.#keys = null;
+    }
+  }
+
+  /** What the pane shows. */
+  #paneBody(pane: Pane) {
+    if (pane.kind === "agent") {
+      return keyed(routeOf(pane.target), html`<moxi-sessions-pane .opened=${pane.target}
+        .onClose=${() => void this.#frame()?.requestClose()}></moxi-sessions-pane>`);
+    }
+    return this.#questionsPane();
+  }
+
+  /** The `Questions N` button at the right of the head line, at the desk, opening the one
+   * answer place; drawn where launcher's launches, comms' names and rounds' reads are, and
+   * rounds offers its answers block. */
+  #questionsButton() {
+    if (gateway() || this.#asked === null || !offers("rounds", "answers")) return nothing;
+    const count = openCount(this.#asked);
+    const open = this.#pane?.kind === "questions";
+    return html`<button type="button" class="qbtn" data-action="questions" aria-expanded=${open ? "true" : "false"}
+      aria-label=${`${QUESTIONS_LABEL}, ${count} open`} @click=${(event: MouseEvent) => {
+        if (open) void this.#frame()?.requestClose();
+        else this.#openPane({ kind: "questions" }, event.currentTarget as Element);
+      }}>${QUESTIONS_LABEL} <b>${count}</b></button>`;
+  }
+
+  /** The one answer place: rounds' answers block for each running session that holds an
+   * open question, grouped by session, each with a link to its thread. Picks are rounds'
+   * tray, shared with every answers block on the page. */
+  #questionsPane() {
+    const target = this.target;
+    const asked = this.#asked;
+    const groups = target !== null ? askGroups(this.#running, asked, target) : [];
+    const iso = (at: number): string => new Date(at * 1000).toISOString();
+    return html`<section class="qpane" data-part="questions" aria-label=${QUESTIONS_TITLE}>
+      <div class="qbar"><h2>${QUESTIONS_TITLE}</h2><button type="button" data-action="close-pane"
+        @click=${() => void this.#frame()?.requestClose()}>${CLOSE}</button></div>
+      <p class="d" data-line="questions">${questionsLine(asked !== null ? openCount(asked) : 0)}</p>
+      ${repeat(groups, (group) => group.key, (group) => html`<section class="qgroup" data-session=${group.session}>
+        <h3><span class="nm">${group.name}</span>${group.where !== null ? html`<span class="sl">${group.where}</span>` : nothing}${
+          !group.current && group.route !== null ? html`<a href=${`/m/sessions/${group.route}${location.search}`}
+            data-action="open-thread" @click=${(event: MouseEvent) => this.#go(event, group.route as string)}>${OPEN_THREAD}</a>`
+          : nothing}</h3>
+        <div class="placed" data-place="rounds:answers" data-attrs=${JSON.stringify({
+          name: group.qualified, since: iso(group.since) })}></div>
+      </section>`)}
+    </section>`;
   }
 
   protected openParent(parent: Target): void {
@@ -656,6 +825,7 @@ export class SessionThread extends SessionView {
   }
 
   protected updated(): void {
+    this.#syncPane();
     this.#placeBlocks();
     this.toggleAttribute("data-switch", this.renderRoot.querySelector('.frame[data-switch]') !== null);
     if (components("launcher").some((one) => one.name === "state")) {
@@ -789,16 +959,16 @@ export class SessionThread extends SessionView {
    * hidden, and `Earlier` read until the message's time is among the records. */
   async #jump(sender: Sender): Promise<void> {
     if (this.#levels.mail === "hidden") this.#setLevels({ ...this.#levels, mail: "minimal" });
-    const route = this.route;
+    const still = this.#still();
     for (;;) {
       const from = loadedFrom(this.loadedRows);
       if (from !== null && from <= sender.at) break;
       if (!(await this.readEarlier())) break;
-      if (this.route !== route) return;
+      if (!still()) return;
     }
     await this.#mailRead;
     await this.updateComplete;
-    if (this.route !== route) return;
+    if (!still()) return;
     const found = this.renderRoot.querySelectorAll<HTMLElement>(
       `ol.thread > li[data-author="${CSS.escape(sender.qualified)}"]`);
     const last = found[found.length - 1];
@@ -813,8 +983,6 @@ export class SessionThread extends SessionView {
    * while the name is bound to the session. */
   #dock(spans: readonly Span[] | null) {
     if (gateway()) return nothing;
-    const offers = (module: string, name: string): boolean =>
-      installed(module) && components(module).some((one) => one.name === name);
     const asked = offers("rounds", "answers") ? (this.#named ?? []).filter(({ named }) => named.questions.length) : [];
     const open = asked.length ? openQuestions(asked).length : 0;
     const busy = busyOf(this.#live);
@@ -839,12 +1007,28 @@ export class SessionThread extends SessionView {
       </section>` : nothing}
       ${busy.length ? html`<div class="bgstrip" data-kind="bg" data-part="busy" role="group" aria-label="Background">
         <span class="lbl"><span class="mk" data-m="bg" aria-hidden="true"></span>Background</span>
-        ${busy.map((agent) => html`<span class="chip" data-agent=${agent.id}><span class="kind">${agent.kind}</span>${
-          agent.what !== null ? html`<span>${agent.what}</span>` : nothing}<span class="st">${agent.state}</span></span>`)}
+        ${busy.map((agent) => {
+          const words = html`<span class="kind">${agent.kind}</span>${agent.what !== null ? html`<span>${agent.what}</span>`
+            : nothing}<span class="st">${agent.state}</span>`;
+          const opens = agent.kind === "subagent" ? this.#entryOf(agent.id) : null;
+          return opens !== null ? html`<button type="button" class="chip" data-agent=${agent.id} data-action="busy"
+              aria-label=${`${agent.kind} ${agent.what ?? agent.id}, ${agent.state}. Opens its transcript`}
+              @click=${(event: MouseEvent) => this.#openPane({ kind: "agent", target: opens }, event.currentTarget as Element)}>${
+              words}</button>`
+            : html`<span class="chip" data-agent=${agent.id}>${words}</span>`;
+        })}
       </div>` : nothing}
       ${to !== null && this.target !== null ? keyed(to, html`<div class="placed" data-part="send" data-place="comms:send"
         data-attrs=${JSON.stringify({ to, session: this.target.session })}></div>`) : nothing}
     </div>`;
+  }
+
+  /** What the pane opens for the subagent sessions lists as `agentId`; null where it
+   * lists none such, or can't open one. */
+  #entryOf(agentId: string): Target | null {
+    const listing = this.listed;
+    const entry = listing?.entries.find((one) => one.agent_id === agentId);
+    return listing !== null && entry !== undefined ? entryView(entry, listing.harness).target : null;
   }
 
   protected renderRecords(shown: Pages, rows: readonly Row[]): unknown {
@@ -950,7 +1134,9 @@ export class SessionThread extends SessionView {
           <p><a href=${`/m/sessions/${agent.route}`} data-action="subagent" @click=${(event: MouseEvent) => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
-            navigate("sessions", agent.route + location.search);
+            const opens = this.#entryOf(agent.agent_id);
+            if (opens !== null && opens.agent !== null) this.#openPane({ kind: "agent", target: opens }, event.currentTarget as Element);
+            else navigate("sessions", agent.route + location.search);
           }}>Open its transcript</a></p>`);
       }
     }
@@ -1059,10 +1245,15 @@ export class SessionThread extends SessionView {
     const working = this.#threading && name !== null ? workingWords(this.#live, name) : null;
     const rows = target.agent === null ? switchRows({
       launches: this.#running, harness: target.harness, session: target.session, live: this.#liveAll,
-      roster: this.#roster, questions: this.#questions,
+      roster: this.#roster, questions: this.#asked !== null ? questionCounts(this.#asked) : null,
     }, (at) => LOCAL.clock(at)) : [];
-    const frame = (col: unknown) => (rows.length ? html`<div class="frame" data-switch>${this.#switcher(rows)}<div class="col">${
-      this.#picker(rows, name)}${col}</div></div>` : html`<div class="frame"><div class="col">${col}</div></div>`);
+    const pane = this.#pane;
+    const frame = (col: unknown) => html`<moxi-ui-frame pane-width-px=${PANE_WIDTH_PX} back=${name ?? nothing}
+      label=${pane === null ? nothing : pane.kind === "questions" ? QUESTIONS_TITLE : headingOf(null, pane.target)}
+      @moxi-pane-close=${() => this.#paneClosing()}>${rows.length
+        ? html`<div class="frame" data-switch>${this.#switcher(rows)}<div class="col">${this.#picker(rows, name)}${col}</div></div>`
+        : html`<div class="frame"><div class="col">${col}</div></div>`}${pane !== null
+        ? html`<div slot="pane" class="pane" data-part="pane">${this.#paneBody(pane)}</div>` : nothing}</moxi-ui-frame>`;
     return frame(html`<div data-part="head">
         <div class="crumb" data-line="crumb"><span class="c"><a href=${`/m/sessions/${plain.back.route}${location.search}`}
           data-action="back" @click=${back}>${plain.back.text}</a>${name !== null
@@ -1072,7 +1263,7 @@ export class SessionThread extends SessionView {
             data-line="heading">${headingOf(answer, target)}</span>` : nothing}</span>
           <span data-part="state"></span>
           <button type="button" data-action="refresh" ?disabled=${feed.reading}
-            @click=${() => this.refreshSession()}>${plain.refresh}</button></div>
+            @click=${() => this.refreshSession()}>${plain.refresh}</button>${this.#questionsButton()}</div>
         ${facts}${tools}${counts !== null ? this.#activityLine(counts) : nothing}
       </div>
       <section data-part="window" data-state=${windowView(feed).state}>
