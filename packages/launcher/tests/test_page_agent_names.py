@@ -22,7 +22,7 @@ def test_agent_names_without_comms_returns_no_names():
     status, said, _ = get("/api/agent-names")
     assert status == 200
     assert said == {"state": "up", "detail": None, "comms": False, "checked": False,
-                    "projects": [], "seats": []}
+                    "projects": [], "seats": [], "asked": None}
 
 
 def test_agent_names_reads_comms_once_and_reports_projects_and_seats(monkeypatch):
@@ -155,4 +155,45 @@ def test_agent_names_handles_bad_presets_file(monkeypatch):
     status, said, _ = get("/api/agent-names")
     assert status == 200
     assert said == {"state": "up", "detail": None, "comms": True, "checked": False,
-                    "projects": [], "seats": []}
+                    "projects": [], "seats": [], "asked": None}
+
+
+def test_agent_names_answers_a_preset_the_sheet_has_not_saved(monkeypatch):
+    proj = SimpleNamespace(key="kestrel", kind="project", lead="kestrel-lead",
+                           associated=("kestrel-db", "kestrel-web"), root="/work/kestrel")
+
+    def get_project(key):
+        if key != "kestrel":
+            raise LookupError(key)
+        return proj
+
+    monkeypatch.setattr(slots, "links", lambda name: name in ("comms", "projects"))
+    monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace(
+        roster=lambda **kw: SimpleNamespace(
+            bound=(SimpleNamespace(qualified="kestrel-lead", name="kestrel-lead",
+                                   scope="global"),), standing=(), waiting=())))
+    monkeypatch.setattr(presets, "projects_api", lambda what="this", avail=None: SimpleNamespace(
+        list_projects=lambda: [proj], get=get_project, for_path=lambda p: None))
+    write_presets('[project.kestrel]\nproject = "kestrel"\n')
+
+    status, said, _ = get("/api/agent-names", "project=kestrel&name=fresh")
+    assert status == 200
+    assert said == {"state": "up", "detail": None, "comms": True, "checked": True,
+                    "projects": [], "seats": [], "asked": {
+                        "project": "kestrel", "next": "kestrel-db", "then": "kestrel-web",
+                        "names": [
+                            {"name": "kestrel-lead", "state": "running", "source": "lead"},
+                            {"name": "kestrel-db", "state": "next", "source": "associated"},
+                            {"name": "kestrel-web", "state": "then", "source": "associated"},
+                        ]}}
+
+    status, said, _ = get("/api/agent-names", "project=nowhere")
+    assert status == 200 and said["asked"]["project"] is None
+    assert [row["name"] for row in said["asked"]["names"]] == ["nowhere-lead", "nowhere-helper"]
+
+
+def test_agent_names_asked_without_comms_is_null():
+    status, said, _ = get("/api/agent-names", "project=kestrel")
+    assert status == 200
+    assert said == {"state": "up", "detail": None, "comms": False, "checked": False,
+                    "projects": [], "seats": [], "asked": None}

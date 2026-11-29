@@ -76,13 +76,13 @@
 //
 // The side sheet is that same panel's frame and form renderer, opened for one preset, or
 // for a new one of either kind. A Preset group comes first: Name, Project where this
-// install shows it or the preset sets it, and, where projects is installed, a saved
-// project preset's agent names as a line with no field: the name sequence
-// `/api/agent-names` gives it, the names its launches take, read again as the sheet
-// opens. The line reads `from the project` when the preset names one. It is absent where
-// that read has no sequence for the preset (no comms, or a preset that sets `identity`),
-// for a new preset, and while the sheet's Project, or the Name of a preset that names no
-// project, differs from what is saved. Home for a seat, and Identity for a seat where it
+// install shows it or the preset sets it, and, where projects is installed, a project
+// preset's agent names as a line with no field: the name sequence `/api/agent-names`
+// gives the preset as the sheet has it, saved or not, read again as the sheet opens and
+// whenever its Project or Name changes. The line reads `from the project` when the
+// preset names one. It is absent where that read has no sequence for the preset (no
+// comms, or a preset that sets `identity`), and on a new preset until it has a name or
+// a project. Home for a seat, and Identity for a seat where it
 // is shown or already set, sit in that group too. A new preset then offers Start from,
 // which copies another preset of the same kind, or the user's defaults with no rows set.
 // Then every catalog row of the harness, in the catalog's groups, including the rows the
@@ -246,13 +246,13 @@ import { inlineBrief, PREVIEW_STALE, previewEntry, PREVIEWING, sendForAt, sentRo
 import type { InlineBrief } from "./preview-model.ts";
 import {
   adoptForms, applyAnswer, askRemove, bannerText, canSave, CHANGED_CODE, clearRow, CREATE_PRESET, EDIT, editField, editName,
-  editsOnKey, FROM_PROJECT, INLINE_KEPT, NAMES_LABEL, openNew, openSheet, overlayOwn,
-  parseSaved, presentFields, presetSave, problemText, projectKey,
+  editsOnKey, FROM_PROJECT, INLINE_KEPT, NAMES_LABEL, namesPath, openNew, openSheet, overlayOwn,
+  parseSaved, parseSheetNames, presentFields, presetSave, problemText, projectKey,
   presetRemove, REMOVE, REMOVE_ASK, reopenSheet, REPLACE, replaceRow, REOPEN, SAVE_PRESET, setQuery, setStart,
   sheetBlocks, sheetMatches, sheetNames, sheetSub,
   sheetTitle, START_FROM, toggleOpen, YOUR_DEFAULTS,
 } from "./sheet-model.ts";
-import type { Saved, Sheet, SheetBlock, SheetLine, SheetSub } from "./sheet-model.ts";
+import type { Saved, Sheet, SheetBlock, SheetLine, SheetNames, SheetSub } from "./sheet-model.ts";
 
 const TAG = "moxi-launcher-prompt";
 /** The id of the card under a recent, which names the recent it is for. */
@@ -646,6 +646,7 @@ export class LauncherPrompt extends LitElement {
     copiedShown: { state: true },
     sendFor: { state: true },
     sheet: { state: true },
+    sheetNamesRead: { state: true },
     agentNames: { state: true },
     relabel: { state: true },
   };
@@ -742,6 +743,8 @@ export class LauncherPrompt extends LitElement {
   sendFor: string | null = null;
   /** The side sheet open on one preset; null while it is closed. */
   sheet: Sheet | null = null;
+  /** The names `/api/agent-names` gave the open project preset's sheet; null for none. */
+  sheetNamesRead: SheetNames | null = null;
   /** The project presets' name sequences and seat presets' held states from `/api/agent-names`. */
   agentNames: AgentNames | null = null;
   /** A taken-name relabel waiting for a second button press; null when none is active. */
@@ -749,6 +752,9 @@ export class LauncherPrompt extends LitElement {
   /** The press `previewSaid` belongs to. */
   #saidMine = 0;
   #agentNamesAsked = 0;
+  #sheetNamesAsked = 0;
+  /** The names read the sheet last asked for; null for none. */
+  #sheetNamesPath: string | null = null;
   #pastsAsked = 0;
   /** Who the page server launches as, by `/api/places`; "" until it is read. */
   #actor = "";
@@ -890,6 +896,8 @@ export class LauncherPrompt extends LitElement {
     this.#runningAsked += 1;
     this.#sheetAsked += 1;
     this.#agentNamesAsked += 1;
+    this.#sheetNamesAsked += 1;
+    this.#sheetNamesPath = null;
     this.#launchOnce = null;
     this.#nameKey = null;
     this.#pressed += 1;
@@ -938,6 +946,17 @@ export class LauncherPrompt extends LitElement {
       if (query !== this.#nameKey) this.#readName(query);
     } else {
       this.#nameKey = null;
+    }
+    // The names line follows the project and the name the sheet holds now, saved or not.
+    const namesAt = this.sheet !== null && this.#withProjects ? namesPath(this.sheet) : null;
+    if (namesAt !== this.#sheetNamesPath) {
+      this.#sheetNamesPath = namesAt;
+      if (namesAt === null) {
+        this.#sheetNamesAsked += 1;
+        this.sheetNamesRead = null;
+      } else {
+        void this.#readSheetNames(namesAt);
+      }
     }
   }
 
@@ -1196,6 +1215,15 @@ export class LauncherPrompt extends LitElement {
     if (read !== null && read.state === "up") this.agentNames = read;
   }
 
+  /** Reads the names of the sheet's project preset as the sheet has it; only the latest
+   * read's answer is taken. */
+  async #readSheetNames(path: string): Promise<void> {
+    const asked = (this.#sheetNamesAsked += 1);
+    const answer = await api("launcher", path);
+    if (asked !== this.#sheetNamesAsked) return;
+    this.sheetNamesRead = answer.status === 200 ? parseSheetNames(path, answer.data) : null;
+  }
+
   /** Takes a value of `/api/running` or of the topic `running`. One that can't be read, or
    * that is not up, leaves what was read before. */
   #takeRunning(data: unknown): void {
@@ -1203,6 +1231,7 @@ export class LauncherPrompt extends LitElement {
     if (value !== null && value.state === "up") {
       this.running = value.sessions;
       void this.#readAgentNames();
+      this.#sheetNamesPath = null;
     }
   }
 
@@ -1626,7 +1655,6 @@ export class LauncherPrompt extends LitElement {
     }
     this.sheet = openSheet(preset);
     void this.#loadSheet();
-    if (preset.kind === "project") void this.#readAgentNames();
   };
 
   /** Closes the side sheet. With `focus`, the caret goes back to the box. */
@@ -2362,11 +2390,11 @@ export class LauncherPrompt extends LitElement {
     void this.#loadSheet("", false);
   }
 
-  /** The names line of a saved project preset, where projects is installed: its name
-   * sequence from `/api/agent-names`, `from the project` when it names one. */
-  #namesRow(sheet: Sheet, names: readonly string[]) {
+  /** The names line of a project preset, saved or not, where projects is installed: its
+   * name sequence from `/api/agent-names`, `from the project` when it names one. */
+  #namesRow(sheet: Sheet, names: SheetNames) {
     return html`<div class="prow" data-row="names"><div class="kept"><span class="k">${NAMES_LABEL}</span> ${
-      names.join(", ")}</div>${projectKey(sheet) === "" ? nothing : html`<div class="src" data-source="names"><span>${
+      names.names.map((entry) => entry.name).join(", ")}</div>${projectKey(sheet) === "" ? nothing : html`<div class="src" data-source="names"><span>${
       FROM_PROJECT}</span></div>`}</div>`;
   }
 
@@ -2377,7 +2405,7 @@ export class LauncherPrompt extends LitElement {
     const lead = new Set(["name", "project", "home", "identity"]);
     const creating = sheet?.creating === true && block.key === "preset";
     const names = sheet !== null && block.key === "preset" && this.#withProjects
-      ? sheetNames(sheet, this.agentNames) : null;
+      ? sheetNames(sheet, this.sheetNamesRead) : null;
     if (!creating && names === null) return html`<div class="loose">${lines.map((line) => this.#sheetLine(line))}</div>`;
     const heads = lines.filter((line) => lead.has(line.name));
     const rest = lines.filter((line) => !lead.has(line.name));

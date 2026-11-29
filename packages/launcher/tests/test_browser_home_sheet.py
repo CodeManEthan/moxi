@@ -5,9 +5,9 @@ the sheet on that preset. `+ New project preset` and `+ New seat preset` open it
 for a preset that does not exist yet. Start from copies another preset of the same
 kind, or starts from the user's defaults with no rows set. The sheet draws the
 preset's own rows and every catalog row of its harness, each with where the value
-came from and `Clear` where the preset sets it. A saved project preset, where projects
-is installed, shows the names `/api/agent-names` gives it as a line, `from the project`
-when it names one. `Save preset` and `Create preset`
+came from and `Clear` where the preset sets it. A project preset, saved or not, where
+projects is installed, shows the names `/api/agent-names` gives it as the sheet has it as
+a line, `from the project` when it names one. `Save preset` and `Create preset`
 write the preset; `Cancel` leaves it; a refusal sits under the row it names; a
 table that changed on disk is answered with `Reopen`. Opening the sheet closes
 Options, and the reverse. On a narrow page the sheet fills the screen.
@@ -19,6 +19,7 @@ import re
 import sys
 import tomllib
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -66,7 +67,7 @@ REFUSAL = {
                   "hint": "pick one it offers", "code": "bad-value", "level": "error"}],
 }
 
-AGENT_NAMES = "/m/launcher/api/agent-names"
+AGENT_NAMES = re.compile(r"/m/launcher/api/agent-names(\?.*)?$")
 
 
 def _entry(name: str, state: str, source: str) -> dict:
@@ -85,6 +86,33 @@ NAMES = {
                    _entry("anywhere-helper", "then", "pattern")]},
     ],
 }
+
+# What comms would give for an unsaved preset of each project, by key.
+ASKED = {
+    "proj-a": [_entry("lead-a", "running", "lead"), _entry("helper", "next", "associated"),
+               _entry("proj-a-worker-1", "then", "pattern")],
+    "proj-b": [_entry("proj-b-lead", "next", "lead"), _entry("proj-b-helper", "then", "pattern")],
+}
+
+
+def answer_names(route):
+    """`/api/agent-names` as comms would answer it: `NAMES` for the page, and for a query's
+    `project` and `name` the names of that preset (its own name's pattern when the
+    project is none this fake knows)."""
+    query = parse_qs(urlsplit(route.request.url).query)
+    if not query:
+        route.fulfill(json={**NAMES, "asked": None})
+        return
+    key = query.get("project", [""])[0]
+    own = query.get("name", [key])[0]
+    names = ASKED.get(key) or [_entry(f"{own}-lead", "next", "pattern"),
+                               _entry(f"{own}-helper", "then", "pattern")]
+    route.fulfill(json={"state": "up", "detail": None, "comms": True, "checked": True,
+                        "projects": [], "seats": [], "asked": {
+                            "project": key if key in ASKED else None,
+                            "next": names[-2]["name"], "then": names[-1]["name"],
+                            "names": names}})
+
 
 CHANGED = {
     "refused": {"code": "preset-changed", "row": None,
@@ -420,10 +448,9 @@ def test_new_seat_preset_copies_another_seat_and_a_taken_name_sits_under_name(pa
 
 
 def test_a_project_preset_shows_its_names_from_agent_names(page, shell):
-    """The names line draws the sequence `/api/agent-names` gives the saved preset, `from
-    the project` when it names one. A seat, a new preset, and a sheet whose Project is
-    changed and not saved draw none."""
-    page.route(f"**{AGENT_NAMES}", lambda route: route.fulfill(json=NAMES))
+    """The names line draws the sequence `/api/agent-names` gives the preset as the sheet
+    has it, `from the project` when it names one, and follows an unsaved Project."""
+    page.route(AGENT_NAMES, answer_names)
     piece = kit.open_home(page)
     sheet = open_sheet(piece, "project", "proj-a")
     rows = sheet.locator('[data-body="preset"] [data-row]')
@@ -435,7 +462,8 @@ def test_a_project_preset_shows_its_names_from_agent_names(page, shell):
     project = sheet.locator('[data-row="project"] [data-control="project"]')
     project.fill("proj-b")
     project.blur()
-    expect(names).to_have_count(0)
+    expect(names).to_contain_text("proj-b-lead, proj-b-helper")
+    expect(names).not_to_contain_text("lead-a")
     sheet.get_by_role("button", name="Cancel").click()
     expect(sheet).to_have_count(0)
 
@@ -447,11 +475,32 @@ def test_a_project_preset_shows_its_names_from_agent_names(page, shell):
 
     sheet = open_sheet(piece, "seat", "planner")
     expect(sheet.locator('[data-row="names"]')).to_have_count(0)
+    sheet.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_have_count(0)
 
+
+def test_a_new_project_preset_shows_the_names_of_the_project_it_names(page):
+    """A new project preset has no names line until it has a name or a project; then it
+    draws the names that preset would take, before it is created."""
+    page.route(AGENT_NAMES, answer_names)
+    piece = kit.open_home(page)
     sheet = open_new(piece, "project")
     rows = sheet.locator('[data-body="preset"] [data-row]')
     expect(rows.nth(2)).to_have_attribute("data-row", "start_from")
-    expect(sheet.locator('[data-row="names"]')).to_have_count(0)
+    names = sheet.locator('[data-row="names"]')
+    expect(names).to_have_count(0)
+    project = sheet.locator('[data-row="project"] [data-control="project"]')
+    project.fill("proj-b")
+    project.blur()
+    expect(rows.nth(2)).to_have_attribute("data-row", "names")
+    expect(names).to_contain_text("proj-b-lead, proj-b-helper")
+    expect(names).to_contain_text("from the project")
+    project.fill("")
+    project.blur()
+    sheet.locator('[data-row="name"] input').fill("scratch")
+    sheet.locator('[data-row="name"] input').blur()
+    expect(names).to_contain_text("scratch-lead, scratch-helper")
+    expect(names).not_to_contain_text("from the project")
     sheet.get_by_role("button", name="Cancel").click()
     expect(sheet).to_have_count(0)
 
@@ -460,7 +509,7 @@ def test_without_projects_a_project_preset_draws_no_names_line(ui_shells, ui_con
     shell = ui_shells(leave_out=["comms", "projects"], **module_fake.options())
     write_presets(shell, PRESETS)
     page = ui_contexts(shell, viewport=DESK).pages[0]
-    page.route(f"**{AGENT_NAMES}", lambda route: route.fulfill(json=NAMES))
+    page.route(AGENT_NAMES, answer_names)
     piece = kit.open_home(page)
     sheet = open_sheet(piece, "project", "proj-a")
     expect(sheet.locator('[data-row="project"] [data-control="project"]')).to_have_value("proj-a")

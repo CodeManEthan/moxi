@@ -25,8 +25,9 @@ refuses otherwise (reserved, retired, or not a valid launch name) is `taken`, an
 lets through (`free` or `standing`) is free. A page-wide read (`snapshot`, for
 `/api/agent-names`) reads comms once per call (`roster`, bounded at `COMMS_TIMEOUT_S`),
 giving every project preset's sequence through one free name past the next (`next`, `then`)
-and every seat preset's held/taken state. When comms does not answer, every read falls back
-to the launcher's own live launches and marks the answer `checked = False`.
+and every seat preset's held/taken state. `listed` reads one project preset as the side
+sheet has it, saved or not, through `then` the same way. When comms does not answer, every
+read falls back to the launcher's own live launches and marks the answer `checked = False`.
 """
 
 from __future__ import annotations
@@ -100,6 +101,20 @@ class Sequence:
     def as_json(self, preset: str) -> dict[str, Any]:
         return {"preset": preset, "next": self.next_name, "then": self.then_name,
                 "names": [entry.as_json() for entry in self.entries]}
+
+
+@dataclass(frozen=True)
+class Listed:
+    """A project preset's names as the side sheet lists them: its `Sequence`. `project` is the key of the project the names come from, None when the preset
+    names none or projects doesn't know the one it names."""
+
+    project: str | None
+    sequence: Sequence
+
+    def as_json(self) -> dict[str, Any]:
+        seq = self.sequence
+        return {"project": self.project, "next": seq.next_name, "then": seq.then_name,
+                "names": [entry.as_json() for entry in seq.entries]}
 
 
 @dataclass(frozen=True)
@@ -473,27 +488,16 @@ def _load_projects(avail: Callable[[str], bool]) -> tuple[dict[str, Any] | None,
         return None, None
 
 
-def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
-             available: Callable[[str], bool] | None = None,
-             comms: Any = _UNSET,
-             running: Iterable[str] | None = None,
-             timeout_s: float = COMMS_TIMEOUT_S) -> Snapshot:
-    """Every project preset's sequence and every seat preset's held state, reading comms
-    at most once (bounded at `timeout_s`), each name in the scope its launch binds it in
-    (`launch_scope`). Without comms installed, returns no names."""
-    avail = _avail(available)
-    comms_mod = _resolve_comms(comms, avail)
-    if comms_mod is None:
-        return Snapshot(comms=False, checked=False, projects=(), seats=())
-
-    checked = False
-    classify_global: Callable[[str], str | None]
-    classify_seat: Callable[[str], str | None]
-
+def _classifier(comms_mod: Any, *, env: Mapping[str, str] | None,
+                running: Iterable[str] | None,
+                timeout_s: float) -> tuple[Callable[[str], str | None], bool]:
+    """How one read classifies qualified names, and whether comms answers it: from one
+    `comms.roster` call, else (a comms without `roster`) from `identity.check` within the
+    one budget, else from the launcher's own live launches. A classifier that returns None
+    means comms stopped answering part way."""
     roster_info = _roster_sets(comms_mod, timeout_s=timeout_s)
     if roster_info is not None:
         bound, reserved = roster_info
-        checked = True
 
         def _classify_from_roster(qualified: str) -> str:
             if not _valid_launch_name(qualified, comms_mod):
@@ -504,10 +508,8 @@ def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
                 return TAKEN
             return FREE
 
-        classify_global = _classify_from_roster
-        classify_seat = _classify_from_roster
-    elif getattr(comms_mod, "roster", None) is None and identity.asks(comms_mod):
-        # A comms double without `roster`: use `identity.check` within the single budget.
+        return _classify_from_roster, True
+    if getattr(comms_mod, "roster", None) is None and identity.asks(comms_mod):
         deadline = time.monotonic() + timeout_s
         cache: dict[str, str | None] = {}
 
@@ -523,14 +525,74 @@ def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
             cache[qualified] = state
             return state
 
-        checked = True
-        classify_global = _classify_checked
-        classify_seat = _classify_checked
-    else:
+        return _classify_checked, True
+    held = (frozenset(running) if running is not None
+            else running_identities(env=env))
+    return _fallback_classify(held), False
+
+
+def listed(found: Any | None, *, project: str | None, name: str | None,
+           env: Mapping[str, str] | None = None,
+           available: Callable[[str], bool] | None = None,
+           comms: Any = _UNSET,
+           running: Iterable[str] | None = None,
+           timeout_s: float = COMMS_TIMEOUT_S) -> Listed | None:
+    """The name sequence of a project preset as the side sheet has it, saved or not,
+    through `then`, reading comms at most once. The preset is the saved project preset
+    `name` (from `found`) naming `project` in place of its own; else a new one called
+    `name`, or `project` when `name` is empty, that names `project`. An empty `project`
+    names none. Returns None without comms installed, with neither given, or when the
+    saved preset sets `identity`."""
+    key = (project or "").strip()
+    own = (name or "").strip()
+    if not key and not own:
+        return None
+    avail = _avail(available)
+    comms_mod = _resolve_comms(comms, avail)
+    if comms_mod is None:
+        return None
+    saved = getattr(found, "projects", {}).get(own) if found is not None and own else None
+    values = {k: v for k, v in (saved.values if saved is not None else {}).items()
+              if k != "project"}
+    if key:
+        values["project"] = key
+    from . import presets
+
+    preset = presets.Preset(kind="project", name=own or key, values=values)
+    if not has_sequence(preset):
+        return None
+    the_project = _project_for_preset(preset, avail)
+    scope = launch_scope(preset, getattr(found, "defaults", None) or {})
+    classify, checked = _classifier(comms_mod, env=env, running=running,
+                                    timeout_s=timeout_s)
+    seq = _walk_sequence(preset, the_project,
+                         lambda each: classify(_qualified(each, scope)), checked=checked)
+    if seq is None:
         held = (frozenset(running) if running is not None
                 else running_identities(env=env))
-        classify_global = _fallback_classify(held)
-        classify_seat = _fallback_classify(held)
+        seq = _walk_sequence(preset, the_project, _fallback_classify(held, scope),
+                             checked=False)
+    if seq is None:
+        return None
+    return Listed(project=None if the_project is None else str(the_project.key),
+                  sequence=seq)
+
+
+def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
+             available: Callable[[str], bool] | None = None,
+             comms: Any = _UNSET,
+             running: Iterable[str] | None = None,
+             timeout_s: float = COMMS_TIMEOUT_S) -> Snapshot:
+    """Every project preset's sequence and every seat preset's held state, reading comms
+    at most once (bounded at `timeout_s`), each name in the scope its launch binds it in
+    (`launch_scope`). Without comms installed, returns no names."""
+    avail = _avail(available)
+    comms_mod = _resolve_comms(comms, avail)
+    if comms_mod is None:
+        return Snapshot(comms=False, checked=False, projects=(), seats=())
+
+    classify, checked = _classifier(comms_mod, env=env, running=running,
+                                    timeout_s=timeout_s)
 
     projects_by_key, projects_api = _load_projects(avail)
     defaults = getattr(found, "defaults", None) or {}
@@ -565,7 +627,7 @@ def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
         return Snapshot(comms=True, checked=is_checked,
                         projects=tuple(proj_out), seats=tuple(seat_out))
 
-    built = _build(classify_global, classify_seat, is_checked=checked)
+    built = _build(classify, classify, is_checked=checked)
     if built is not None:
         return built
     held = (frozenset(running) if running is not None
@@ -577,6 +639,7 @@ def snapshot(found: Any, *, env: Mapping[str, str] | None = None,
 
 
 __all__ = ["AGENT_KIND", "COMMS_TIMEOUT_S", "FREE", "NEXT", "RUNNING", "SOURCE_ASSOCIATED",
-           "SOURCE_LEAD", "SOURCE_PATTERN", "TAKEN", "THEN", "Candidate", "Entry",
+           "SOURCE_LEAD", "SOURCE_PATTERN", "TAKEN", "THEN", "Candidate", "Entry", "Listed",
            "SeatState", "Sequence", "Snapshot", "candidates", "for_preset", "has_sequence",
-           "launch_scope", "next_name", "running_identities", "snapshot", "stem_of"]
+           "launch_scope", "listed", "next_name", "running_identities", "snapshot",
+           "stem_of"]

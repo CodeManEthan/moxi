@@ -472,3 +472,107 @@ def test_a_preset_naming_no_project_keeps_its_own_names_under_a_projects_root(mo
     snap = agent_names.snapshot(found, available=lambda m: True,
                                 comms=SimpleNamespace(roster=roster))
     assert dict(snap.projects)["folderish"].next_name == "folderish-lead"
+
+
+# -- listed: a preset as the side sheet has it ----------------------------------------------
+
+def _roster_of(*bound: str):
+    def roster(*, timeout_s: float = 10.0):
+        return SimpleNamespace(
+            bound=tuple(SimpleNamespace(qualified=name, name=name, scope="global")
+                        for name in bound),
+            standing=(), waiting=())
+
+    return SimpleNamespace(roster=roster)
+
+
+def _projects_of(monkeypatch, *known: SimpleNamespace) -> None:
+    by_key = {item.key: item for item in known}
+
+    def get(key):
+        if key not in by_key:
+            raise LookupError(key)
+        return by_key[key]
+
+    monkeypatch.setattr(presets, "projects_api", lambda what="this", avail=None: SimpleNamespace(
+        list_projects=lambda: list(by_key.values()), get=get, for_path=lambda path: None))
+
+
+def _no_presets(**projects: presets.Preset) -> presets.Presets:
+    return presets.Presets(path=presets.path(), defaults=MappingProxyType({}),
+                           seats=MappingProxyType({}), projects=MappingProxyType(projects))
+
+
+def test_listed_gives_the_sequence_of_a_project_the_sheet_names(monkeypatch):
+    _projects_of(monkeypatch, _project("kestrel", lead="kestrel-lead",
+                                       associated=("kestrel-db", "kestrel-web", "kestrel-ops")))
+    got = agent_names.listed(_no_presets(), project="kestrel", name="",
+                             available=lambda m: True, comms=_roster_of())
+    assert got is not None and got.project == "kestrel"
+    assert got.as_json() == {
+        "project": "kestrel", "next": "kestrel-lead", "then": "kestrel-db",
+        "names": [
+            {"name": "kestrel-lead", "state": "next", "source": "lead"},
+            {"name": "kestrel-db", "state": "then", "source": "associated"},
+        ]}
+
+
+def test_listed_skips_the_names_running_now(monkeypatch):
+    _projects_of(monkeypatch, _project("kestrel", lead="kestrel-lead",
+                                       associated=("kestrel-db",)))
+    got = agent_names.listed(None, project="kestrel", name=None, available=lambda m: True,
+                             comms=_roster_of("kestrel-lead", "kestrel-db"))
+    assert got is not None and got.sequence.checked is True
+    assert [(e.name, e.state) for e in got.sequence.entries] == [
+        ("kestrel-lead", "running"), ("kestrel-db", "running"),
+        ("kestrel-worker-1", "next"), ("kestrel-worker-2", "then")]
+
+
+def test_listed_says_no_project_when_projects_does_not_know_the_key(monkeypatch):
+    _projects_of(monkeypatch)
+    got = agent_names.listed(None, project="nowhere", name="anywhere",
+                             available=lambda m: True, comms=_roster_of())
+    assert got is not None and got.project is None
+    assert [e.name for e in got.sequence.entries] == ["anywhere-lead", "anywhere-helper"]
+    stem_only = agent_names.listed(None, project="", name="scratch",
+                                   available=lambda m: True, comms=_roster_of())
+    assert stem_only is not None and stem_only.project is None
+    assert stem_only.sequence.next_name == "scratch-lead"
+
+
+def test_listed_takes_the_saved_preset_with_the_project_the_sheet_names(monkeypatch):
+    _projects_of(monkeypatch, _project("kestrel", lead="kestrel-lead"),
+                 _project("atlas", lead="atlas-lead"))
+    found = _no_presets(kestrel=_project_preset("kestrel", project="kestrel", scope="kestrel"),
+                        fixed=_project_preset("fixed", project="kestrel",
+                                              identity="kestrel-fixed"))
+    comms = SimpleNamespace(roster=lambda **kw: SimpleNamespace(
+        bound=(SimpleNamespace(qualified="atlas-lead@kestrel", name="atlas-lead",
+                               scope="kestrel"),), standing=(), waiting=()))
+    got = agent_names.listed(found, project="atlas", name="kestrel",
+                             available=lambda m: True, comms=comms)
+    # The saved preset's own scope stays: its launch binds atlas-lead in kestrel's scope.
+    assert got is not None and got.project == "atlas"
+    assert got.sequence.next_name == "atlas-helper"
+    assert agent_names.listed(found, project="kestrel", name="fixed",
+                              available=lambda m: True, comms=comms) is None
+
+
+def test_listed_answers_nothing_without_comms_or_without_a_preset():
+    assert agent_names.listed(None, project="kestrel", name="",
+                              available=lambda m: m != "comms") is None
+    assert agent_names.listed(None, project="", name=" ", available=lambda m: True,
+                              comms=_roster_of()) is None
+
+
+def test_listed_falls_back_to_running_launches_when_comms_does_not_answer(monkeypatch):
+    _projects_of(monkeypatch, _project("kestrel", lead="kestrel-lead"))
+
+    def broken(*, timeout_s: float = 10.0):
+        raise FakeDaemonError("comms offline")
+
+    got = agent_names.listed(None, project="kestrel", name="", available=lambda m: True,
+                             comms=SimpleNamespace(roster=broken), running=["kestrel-lead"])
+    assert got is not None and got.sequence.checked is False
+    assert [(e.name, e.state) for e in got.sequence.entries] == [
+        ("kestrel-lead", "running"), ("kestrel-helper", "next"), ("kestrel-worker-1", "then")]

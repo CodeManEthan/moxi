@@ -6,7 +6,7 @@ import {
   adoptForms, applyAnswer, askRemove, bannerText, canSave, clearRow, CREATE_PRESET, editField, editName, editsOnKey,
   fieldValue,
   isWithheld, leadLines, openNew, openSheet, overlayOwn, parseSaved, presentFields,
-  presetRemove, presetSave, projectKey, sheetNames,
+  namesPath, parseSheetNames, presetRemove, presetSave, projectKey, sheetNames,
   problemText,
   reopenSheet, replaceRow, setStart, sheetBlocks, sheetMatches, sheetSource, sheetTitle, sourceLine, SAVE_PRESET, EDIT,
 } from "../src/sheet-model.ts";
@@ -380,37 +380,42 @@ test("remove asks once and sends the table the sheet opened on", () => {
   assert.equal(askRemove(openNew("seat")).asking, false);
 });
 
-test("a project preset's names are its sequence from /api/agent-names, for the preset as saved", () => {
+test("a project preset's names are read for the preset as the sheet has it, saved or not", () => {
   const entry = (name, state, source) => ({ name, state, source });
-  const names = {
-    state: "up", detail: null, comms: true, checked: true, seats: [],
-    projects: [
-      { preset: "proj-a", next: "lead-a", then: "helper",
-        names: [entry("lead-a", "next", "lead"), entry("helper", "then", "associated")] },
-      { preset: "anywhere", next: "anywhere-lead", then: "anywhere-helper",
-        names: [entry("anywhere-lead", "next", "pattern"), entry("anywhere-helper", "then", "pattern")] },
-    ],
-  };
   const named = preset("project", "proj-a", { project: "proj-a", model: "sonnet" });
   let sheet = openSheet(named);
   assert.equal(projectKey(sheet), "proj-a");
-  assert.deepEqual(sheetNames(sheet, names), ["lead-a", "helper"]);
+  assert.equal(namesPath(sheet), "api/agent-names?project=proj-a&name=proj-a");
+  const answer = {
+    state: "up", detail: null, comms: true, checked: true, projects: [], seats: [],
+    asked: { project: "proj-a", next: "lead-a", then: "helper",
+             names: [entry("lead-a", "next", "lead"), entry("helper", "then", "associated")] },
+  };
+  const read = parseSheetNames(namesPath(sheet), answer);
+  assert.deepEqual(read, { path: namesPath(sheet), project: "proj-a",
+                           names: [entry("lead-a", "next", "lead"), entry("helper", "then", "associated")] });
+  assert.equal(sheetNames(sheet, read), read);
   assert.equal(sheetNames(sheet, null), null);
-  assert.equal(sheetNames(sheet, { ...names, projects: [] }), null);
-  assert.deepEqual(sheetNames(editName(sheet, "renamed"), names), ["lead-a", "helper"]);
+  assert.equal(parseSheetNames(namesPath(sheet), { ...answer, asked: null }), null);
+  assert.equal(parseSheetNames(namesPath(sheet), { ...answer, asked: { ...answer.asked, names: [] } }), null);
+  assert.equal(parseSheetNames("p", { asked: { project: null, names: [entry("x-lead", "next", "pattern")] } }).project, null);
+
+  // An unsaved Project or Name is asked again; the read for the old one no longer answers.
   const project = field("project", { label: "Project" });
   sheet = editField({ ...sheet, fields: [project] }, project, { name: "project", value: "other" });
   assert.equal(projectKey(sheet), "other");
-  assert.equal(sheetNames(sheet, names), null);
+  assert.equal(namesPath(sheet), "api/agent-names?project=other&name=proj-a");
+  assert.equal(sheetNames(sheet, read), null);
+  assert.equal(namesPath(editName(sheet, "renamed")), "api/agent-names?project=other&name=renamed");
   sheet = clearRow(sheet, "project");
   assert.equal(projectKey(sheet), "");
-  assert.equal(sheetNames(sheet, names), null);
+  assert.equal(namesPath(sheet), "api/agent-names?name=proj-a");
 
-  const held = preset("project", "anywhere", { model: "haiku" });
-  sheet = openSheet(held);
-  assert.equal(projectKey(sheet), "");
-  assert.deepEqual(sheetNames(sheet, names), ["anywhere-lead", "anywhere-helper"]);
-  assert.equal(sheetNames(editName(sheet, "elsewhere"), names), null);
-  assert.equal(sheetNames(editName(openNew("project"), "proj-a"), names), null);
-  assert.equal(sheetNames(openSheet(preset("seat", "proj-a", {})), names), null);
+  // A new preset asks once it has a name or a project; a seat never asks.
+  const fresh = openNew("project");
+  assert.equal(namesPath(fresh), null);
+  assert.equal(namesPath(editName(fresh, "atlas")), "api/agent-names?name=atlas");
+  const typed = editField({ ...fresh, fields: [project] }, project, { name: "project", value: "kestrel" });
+  assert.equal(namesPath(typed), "api/agent-names?project=kestrel");
+  assert.equal(namesPath(openSheet(preset("seat", "proj-a", {}))), null);
 });

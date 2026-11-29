@@ -363,7 +363,11 @@ other name is substituted. A relaunch, recycle or resume keeps the name its row 
 returns every project preset's sequence through one free name past `next` (`running`,
 `taken`, `next`, `then`, with each entry's source `lead`, `associated` or `pattern`) and
 each seat preset's held state (`running`, `taken`, `free`), reading comms once per call
-for at most 2 seconds.
+for at most 2 seconds. Asked with `project=KEY`, `name=NAME` or both, it answers instead
+`asked`: the names of a project preset not saved yet that names that project (or, naming
+none, is called that name), or of the saved preset `NAME` naming that project in place
+of its own. `asked.project` is the key of the project the names come from, null when the
+preset names none or projects doesn't know it; `projects` and `seats` are then empty.
 
 ## The launch log
 
@@ -1129,11 +1133,12 @@ identity, and, for a new preset, `Start from`, which copies your defaults or ano
 preset of the same kind into the new one. Then every row of the preset's harness,
 including the place, the brief and the handoff. A row your defaults or the preset set
 says so under the row, and a row the preset sets offers `Clear`. Where projects is
-installed, a saved project preset shows its agent names on a line with no field to edit:
-the names `/api/agent-names` gives it, the ones its launches take (see "Project preset
-agent names"), with `from the project` when it names a project. The line is absent
-without comms, for a preset that sets `identity`, for a new preset, and while the
-Project, or the name of a preset that names no project, is changed and not yet saved.
+installed, a project preset shows its agent names on a line with no field to edit: the
+names `/api/agent-names` gives the preset as the sheet has it, the ones its launches
+would take (see "Project preset agent names"), with `from the project` when it names a
+project. The line follows a Project or a name changed and not yet saved, and shows on a
+new preset once it has a name or a project. It is absent without comms and for a preset
+that sets `identity`.
 `Save preset` and `Create preset` write the preset. A refusal
 sits under the row it names. When the preset has changed in the file since the sheet
 opened, the sheet says so and offers `Reopen`, which reads it again. `Remove`, on a

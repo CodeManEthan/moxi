@@ -25,10 +25,10 @@
 // it again. Rows of which a launch takes one: setting one clears the others the preset holds.
 //
 // A project preset's agent names are not a row it stores. `projectKey` is the
-// project the sheet names now. `sheetNames` is the name sequence `/api/agent-names`
-// gives the preset as it is saved, the same names a launch of it takes. A new preset,
-// or one whose Project (or, naming no project, whose Name) differs from what is saved,
-// has none until it is saved.
+// project the sheet names now. `namesPath` asks `/api/agent-names` for the names of the
+// preset as the sheet has it, saved or not: the project it names now and its name. A new
+// preset and an unsaved change of Project or Name are asked again, so the line follows
+// them. `sheetNames` is that answer while it is still the sheet's.
 //
 // Every string here goes into the page as text.
 
@@ -42,7 +42,7 @@ import {
 } from "./panel.ts";
 import type { Choice, Form, FormRow, Preset, PresetValue } from "./panel.ts";
 import type { Kind } from "./preset-model.ts";
-import type { AgentNames } from "./prompt-model.ts";
+import type { AgentNameEntry } from "./prompt-model.ts";
 
 /** The control on a palette's active preset row, and what `e` does there. */
 export const EDIT = "Edit";
@@ -361,21 +361,51 @@ export function projectKey(sheet: Sheet): string {
   return namedKey(heldRow(sheet.held, "project")?.value);
 }
 
+/** The names `/api/agent-names` gives a project preset as the sheet had it when it asked:
+ * `path` is what it asked, and `project` the key of the project the names come from, null
+ * when the preset names none or projects doesn't know it. */
+export interface SheetNames {
+  path: string;
+  project: string | null;
+  names: AgentNameEntry[];
+}
+
+/** The read of the names line for the sheet as it is now: the project it names and its
+ * name. Null for a seat, and for a project preset with neither. */
+export function namesPath(sheet: Sheet): string | null {
+  if (sheet.kind !== "project") return null;
+  const query = new URLSearchParams();
+  const project = projectKey(sheet);
+  const name = sheet.name.trim() || sheet.named;
+  if (project !== "") query.set("project", project);
+  if (name !== "") query.set(NAME, name);
+  const said = query.toString();
+  return said === "" ? null : `api/agent-names?${said}`;
+}
+
+/** `/api/agent-names`'s answer to `path`, or null when it has no names: no comms, a preset
+ * that sets `identity`, or an answer that can't be read. */
+export function parseSheetNames(path: string, data: unknown): SheetNames | null {
+  if (typeof data !== "object" || data === null) return null;
+  const asked = (data as Record<string, unknown>).asked;
+  if (typeof asked !== "object" || asked === null) return null;
+  const { project, names } = asked as Record<string, unknown>;
+  if (!Array.isArray(names)) return null;
+  const rows = names.filter((row): row is AgentNameEntry => typeof row === "object" && row !== null
+    && typeof row.name === "string" && typeof row.state === "string" && typeof row.source === "string");
+  if (rows.length === 0) return null;
+  return { path, project: typeof project === "string" && project !== "" ? project : null, names: rows };
+}
+
 /**
- * The names a project preset's sheet shows: the preset's sequence as `/api/agent-names`
- * gives it, in order through the name after the next. Null for a seat, a new preset, a
- * preset `names` has no sequence for (no comms, or one that sets `identity`), and while
- * the sheet's Project, or the Name of a preset that names no project, differs from what
- * is saved: the sequence is the saved preset's.
+ * The names line of a project preset's sheet: the names `read` gives, while it answers
+ * the sheet as it is now. Null for a seat, for no read, and while a read for the sheet's
+ * Project or Name as they are now has not come back.
  */
-export function sheetNames(sheet: Sheet, names: AgentNames | null): string[] | null {
-  if (sheet.kind !== "project" || sheet.creating || names === null) return null;
-  const saved = namedKey(heldRow(sheet.held, "project")?.value);
-  if (projectKey(sheet) !== saved) return null;
-  if (saved === "" && sheet.name.trim() !== sheet.named) return null;
-  const found = names.projects.find((item) => item.preset === sheet.named);
-  if (found === undefined || found.names.length === 0) return null;
-  return found.names.map((row) => row.name);
+export function sheetNames(sheet: Sheet, read: SheetNames | null): SheetNames | null {
+  if (read === null) return null;
+  const path = namesPath(sheet);
+  return path !== null && path === read.path ? read : null;
 }
 
 /** The line under a row; null when the value is the shipped one. */

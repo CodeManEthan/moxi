@@ -32,7 +32,10 @@
   (`running`, `taken`, `free`), each name read in the scope its launch binds it in (the
   preset's, else `[defaults]`'s), from one comms read bounded at 2 s (falling back to the
   launcher's own live launches with `checked: false` when comms does not answer, and
-  answering no names without comms).
+  answering no names without comms). Asked with `project=KEY` and `name=NAME`, either or
+  both, it answers `asked` instead: the names of a project preset as the side sheet has
+  it, saved or not, with the key of the project they come from (null when the preset
+  names none or projects doesn't know it).
 - Home's launch button labels itself from `/api/agent-names` when a project preset is
   applied (`Launch <name>`), suppresses `/api/last` comms identity fill while a project
   preset is applied, and stops without launching when `/api/preview` shifts to another
@@ -72,8 +75,9 @@
   preset` and `Create preset` call `POST /api/preset` and show a refusal under the row
   it names; a table that changed in the file since the sheet opened is `preset-changed`,
   with `Reopen`. `Remove` asks once, then calls `POST /api/preset-remove`. Where
-  projects is installed, a saved project preset shows its agent names as a line, the
-  sequence `/api/agent-names` gives it, with `from the project` when it names one.
+  projects is installed, a project preset shows its agent names as a line, the sequence
+  `/api/agent-names` gives the preset as the sheet has it, saved or not, with `from the
+  project` when it names one.
   Opening the sheet
   closes Options, and the reverse. On a narrow page the sheet fills the screen.
 - The lines under Home's box separate a label from the text after it with a space, so
