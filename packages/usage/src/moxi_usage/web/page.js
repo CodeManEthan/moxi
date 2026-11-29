@@ -267,8 +267,10 @@ ${p.get(N.key)??N.key} ${r.partWords(N.value)}`).join(""),W=l==="month"?Gn(f):f=
       <rect class="hit" x=${r.x-(s.pitch-s.bar)/2} y="0" width=${s.pitch} height=${t.height}></rect>
       ${r.rects.map(o=>_`<rect class="seg s${o.shade}${r.picked?" now":""}" data-key=${o.key}
           x=${r.x} y=${o.y} width=${s.bar} height=${o.height} rx="1"></rect>`)}
-      <text class=${r.picked?"v":""} x=${r.middle} y=${r.y-4} text-anchor="middle">${r.label}</text>
-      ${r.percent===null?g:_`<text class="pc" x=${r.middle} y=${r.y-17}
+      <rect class="ring" x=${r.x-3} y=${r.y-1} width=${s.bar+6} height=${s.base-r.y+2}
+          rx="2"></rect>
+      <text class=${r.picked?"v":""} x=${r.middle} y=${r.y-8} text-anchor="middle">${r.label}</text>
+      ${r.percent===null?g:_`<text class="pc" x=${r.middle} y=${r.y-21}
           text-anchor="middle">${r.percent}</text>`}
       <text x=${r.middle} y=${t.base+14} text-anchor="middle">${r.under[0]}</text>
       <text x=${r.middle} y=${t.base+28} text-anchor="middle">${r.under[1]}</text></g>`)}
@@ -318,7 +320,10 @@ ${p.get(N.key)??N.key} ${r.partWords(N.value)}`).join(""),W=l==="month"?Gn(f):f=
   .wins .chartl { align-items: center; }
   svg.wbars .wb { cursor: pointer; outline: none; }
   svg.wbars .wb .hit { fill: transparent; }
-  svg.wbars .wb.picked .hit, svg.wbars .wb:focus-visible .hit { stroke: var(--moxi-accent); stroke-width: 1; }
+  /* The picked or focused column's outline: around its bar, below its figure and percent
+     and above the words under it, so it crosses none of them. */
+  svg.wbars .wb .ring { fill: none; stroke: none; pointer-events: none; }
+  svg.wbars .wb.picked .ring, svg.wbars .wb:focus-visible .ring { stroke: var(--moxi-accent); stroke-width: 1; }
   svg.wbars text.pc { fill: var(--moxi-text); }
   svg.wbars line.usual { stroke: var(--moxi-text-dim); stroke-dasharray: 4 3; }
   svg.wbars text.usual { fill: var(--moxi-text-dim); }

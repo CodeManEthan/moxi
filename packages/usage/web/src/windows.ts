@@ -187,8 +187,10 @@ function bars(model: WindowBars, acts: WindowsActs) {
       <rect class="hit" x=${bar.x - (size.pitch - size.bar) / 2} y="0" width=${size.pitch} height=${draw.height}></rect>
       ${bar.rects.map((part) => svg`<rect class="seg s${part.shade}${bar.picked ? " now" : ""}" data-key=${part.key}
           x=${bar.x} y=${part.y} width=${size.bar} height=${part.height} rx="1"></rect>`)}
-      <text class=${bar.picked ? "v" : ""} x=${bar.middle} y=${bar.y - 4} text-anchor="middle">${bar.label}</text>
-      ${bar.percent === null ? nothing : svg`<text class="pc" x=${bar.middle} y=${bar.y - 17}
+      <rect class="ring" x=${bar.x - 3} y=${bar.y - 1} width=${size.bar + 6} height=${size.base - bar.y + 2}
+          rx="2"></rect>
+      <text class=${bar.picked ? "v" : ""} x=${bar.middle} y=${bar.y - 8} text-anchor="middle">${bar.label}</text>
+      ${bar.percent === null ? nothing : svg`<text class="pc" x=${bar.middle} y=${bar.y - 21}
           text-anchor="middle">${bar.percent}</text>`}
       <text x=${bar.middle} y=${draw.base + 14} text-anchor="middle">${bar.under[0]}</text>
       <text x=${bar.middle} y=${draw.base + 28} text-anchor="middle">${bar.under[1]}</text></g>`)}
@@ -279,7 +281,10 @@ export const WINDOWS_STYLES = css`
   .wins .chartl { align-items: center; }
   svg.wbars .wb { cursor: pointer; outline: none; }
   svg.wbars .wb .hit { fill: transparent; }
-  svg.wbars .wb.picked .hit, svg.wbars .wb:focus-visible .hit { stroke: var(--moxi-accent); stroke-width: 1; }
+  /* The picked or focused column's outline: around its bar, below its figure and percent
+     and above the words under it, so it crosses none of them. */
+  svg.wbars .wb .ring { fill: none; stroke: none; pointer-events: none; }
+  svg.wbars .wb.picked .ring, svg.wbars .wb:focus-visible .ring { stroke: var(--moxi-accent); stroke-width: 1; }
   svg.wbars text.pc { fill: var(--moxi-text); }
   svg.wbars line.usual { stroke: var(--moxi-text-dim); stroke-dasharray: 4 3; }
   svg.wbars text.usual { fill: var(--moxi-text-dim); }
