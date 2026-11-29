@@ -26,6 +26,14 @@
   still open what they named: `models` opens Prices at the Models table, `kinds` opens
   Overview with Token kinds open, and `limit/...` opens Overview with that window's
   working.
+- A model with no price can be priced from the page: `Add a price for it` on Prices, or
+  `Price it` under Overview's `Needs a look`, opens a form of its five prices that saves one
+  exact `[[model]]` row of your own to usage's config, through the page server's new act
+  `POST /api/model-price`. `Fill with <model>'s prices` fills the form from the priced model
+  with the most tokens in the last 30 days, or another priced model of the range, and
+  saves nothing. A refused save shows the reason, and an edit made to the config between
+  the read and the write is refused with `the config changed; try again` rather than lost.
+  Once saved, the page reads its figures again and the model shows priced.
 - Prices covers a range of its own, picked from the menu Sessions and Projects have, the
   last 30 days until you pick another: the unpriced line, the rates, the Models table and
   `Check against a bill` all follow it, so cost by model over 90 days, all time or two days
