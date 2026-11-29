@@ -45,6 +45,9 @@ TOOLS = {
     "notes": ["list_notes", "read_note", "search_notes"],
 }
 NAMES = [name for names in TOOLS.values() for name in names]
+#: The other tools the door lists beside them: the connector's own `startup`, served while
+#: notes gives its section, and notes' `handoff`, which writes.
+OTHERS = ["startup", "handoff"]
 #: The tools those modules list beside their read tools: memory's `recall` starts work.
 NOT_READ = frozenset({"recall"})
 
@@ -218,8 +221,8 @@ def test_each_read_tool_answers_through_the_door_redacted_and_unchanged_by_the_s
     listed, got, _ = _calls(registry, ASKS)
     listed = [t for t in listed if t["name"] not in NOT_READ]
 
-    assert sorted(t["name"] for t in listed) == sorted(NAMES)
-    for tool in listed:
+    assert sorted(t["name"] for t in listed) == sorted(NAMES + OTHERS)
+    for tool in (t for t in listed if t["name"] in NAMES):
         hints = tool["annotations"]
         assert hints["readOnlyHint"] is True and hints["destructiveHint"] is False, tool
         assert tool["title"] and tool["inputSchema"]["type"] == "object"
@@ -293,7 +296,7 @@ def test_a_withheld_read_tool_is_absent_and_answers_as_no_tool(world):
     listed, got, rows = _calls(registry, [("search_notes", {"words": "rollout key"}),
                                           ("read_note", {"path": "plans/rollout.md"})])
     listed = [t for t in listed if t["name"] not in NOT_READ]
-    assert sorted(t["name"] for t in listed) == sorted(n for n in NAMES
+    assert sorted(t["name"] for t in listed) == sorted(n for n in NAMES + OTHERS
                                                         if n != "search_notes")
     withheld = got["search_notes"]
     assert withheld["isError"]
