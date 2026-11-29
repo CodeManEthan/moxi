@@ -138,12 +138,19 @@ that stamp back as `base`, either one refuses with `ConfigChanged` when the file
 changed since; `add_item` and `remove_item` take the same `base`.
 
 A list whose items are all tables is written as an array of tables, one `[[key]]` table
-per row (`[[group.key]]` under a group), when the file holds no value for the key yet. A
-key the file already holds as `[[key]]` tables is changed row by row: a row equal to one
-there keeps its table, comments and layout; a new row is written as a new table, after
-the last when it comes last; a row no longer there goes with its own comments (those in
-its table and those directly above its header); a reordered list moves each table with
-its comments; the text around the array stays. A key written inline,
+per row (`[[group.key]]` under a group), when the file holds no value for the key yet
+or holds it empty, `key = []`. A key the file already holds as `[[key]]` tables is
+changed row by row. A row equal to one there (3 and 3.0 being one number) keeps its
+table, comments and layout. A changed row that stands alone between rows that stay
+(or one of them and the end of the list), where exactly one table no row took stands
+between theirs, keeps that table: its keys are changed in place, and its comments and
+the comment lines above its header stay, but for a comment on a line that goes. Any
+other new row is written as a new table, after the last when it comes last. A row no
+longer there goes with its own comments: those in its table and after its keys, and,
+for a row after the first, the comment lines directly above its header; the comments
+above the first row's header are the array's and stay. A reordered list moves each
+table with its comments. The text that leads the next header, the blank lines that end
+the file and the text above the array stay where they are. A key written inline,
 `key = [ {...} ]`, stays inline.
 
 Tables
@@ -1081,7 +1088,9 @@ def apply_units(module: str, key: str, *, say=print) -> list:
 def add_item(module: str, key: str, item, *, by: str, base: str | None = None) -> None:
     """Append `item` to list key `key`, starting from the key's value now. An item the
     list already holds is not added again. A table added to a list of tables the file
-    holds as `[[key]]` tables is written as one more of them, after the last. Under the
+    holds as `[[key]]` tables is written as one more of them, after the last row and its
+    own comments; one added where the file holds the key empty, `key = []`, or not at
+    all, is written as a `[[key]]` table. Under the
     file's lock, when `base` is given and the file's stamp (see `draft_text`) is no
     longer `base`, it raises `ConfigChanged` and writes nothing. Raises `ConfigError`."""
     _change(module, key, "add", item, by=by, base=base)
@@ -1089,7 +1098,8 @@ def add_item(module: str, key: str, item, *, by: str, base: str | None = None) -
 
 def remove_item(module: str, key: str, item, *, by: str, base: str | None = None) -> None:
     """Remove every item equal to `item` from list key `key`; a row of a list of tables
-    goes with its own comments. Under the file's lock, when `base` is given and the
+    goes with its own comments (those in its table and after its keys, and, for a row
+    after the first, those directly above its header). Under the file's lock, when `base` is given and the
     file's stamp (see `draft_text`) is no longer `base`, it raises `ConfigChanged` and
     writes nothing. Raises `ConfigError` when the list holds none."""
     _change(module, key, "remove", item, by=by, base=base)
