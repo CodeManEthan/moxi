@@ -18,7 +18,30 @@
   `until` take a time with its offset as well as a date. The sessions module is asked for
   names in chunks of 200, so an answer of more than 200 rows is named too.
 - Interface 5 is interface 4 plus `readings`, `per_percent`, `periods` and
-  `session_resume`, each answering as its route does. usage offers interfaces 1 to 5.
+  `session_resume`, each answering as its route does.
+- `room()` says whether a harness has room under a limit rule, and `moxi usage room`
+  prints that answer. It exits 0 when there is room, 1 when there is not, and 2 when the
+  rule's shape is refused. A rule is marks (a window with a percent or a pace), wrap
+  marks (a percent) and `when_unknown` (`wait` or `go`, wait when left out), given as a
+  mapping or a `Rule`, and either is checked by the same shape rules. No marks is
+  room. A harness with no reader, or a main window its reader does not give, is no room.
+  A percent mark is over at its percent, a pace mark only above its line, and a window
+  that has reset is under either, however old the reading. A stale reading under its
+  mark is left to `when_unknown`. Wrap marks use the same test. Interface 6 is interface
+  5 plus `room`, `rule`, `check_rule`, `windows` and their types. usage offers
+  interfaces 1 to 6.
+- A limits reading's age counts from the last report of its figures. The readings store
+  keeps that time in `seen_at`. A Claude result that repeats the session's newest figures
+  moves `seen_at` forward and stores no new row. `limits()`, the room answer, the usage
+  page and `refresh_usage` all count from it. `refresh_usage` still marks a reading stale
+  after 10 minutes.
+- `limits.max_age_s` (900 seconds) is how long a reading stays current for the room
+  answer. A reading older than that, with its reset still ahead, is stale.
+- `moxi doctor usage` gains a `windows` row. It names each main window a reader gives and
+  whether the readings store has read it within `limits.history_days`, and does not
+  create the store. It is ok whichever windows have been read, since a harness the user
+  doesn't run or a window an account never reports is no fault; it warns only when the
+  config or the store cannot be read.
 - The warn-at mark counts a line as said only once its answer is back in turns' hands in
   time. turns now hands the after-tool event its `deadline`; with less than 50 ms of it
   left, the listener answers nothing, keeps the notice armed and keeps the waiting lines,
