@@ -767,7 +767,7 @@ export class SessionsList extends LitElement {
     if (state === null) return nothing;
     const view = openedView(row, this.#sessions.get(row.key) ?? null,
                             { today: state.today, roots: state.roots, cacheLink: this.#readsCache(),
-                              box: this.#resumable.get(row.key) === true });
+                              resumable: this.#resumable.get(row.key) === true });
     const said = (line: SaidView | null, name: string) => (line === null ? nothing
       : html`<div class="r" data-line=${name}><span class="k">${line.label}</span><span class="f">${
           line.time !== null ? html`<span class="tm">${line.time}</span>` : nothing}${line.text}</span><span></span></div>`);

@@ -195,15 +195,17 @@ export function openedStatus(feed: FeedState<unknown> | null): StatusLine | null
  * which is then the reply, the `Session` line and the command.
  *
  * The `Cache` line is the row's own (`row.cache`), linked to cache's page with
- * `cacheLink`.
+ * `cacheLink`. `resumable` says launcher can resume the session, which draws `Resume`
+ * into Home's box.
  *
  * `roots` are the list's harnesses whose sessions were not all read. A Codex session's
  * subagents are found by reading every Codex session, so when part of those could not be
  * read the line that says so stands under the subagents.
  */
 export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
-                           { today, roots = [], zone = LOCAL, cacheLink = false, box = false }:
-                           { today: string; roots?: Root[]; zone?: Zone; cacheLink?: boolean; box?: boolean }): OpenedView {
+                           { today, roots = [], zone = LOCAL, cacheLink = false, resumable = false }:
+                           { today: string; roots?: Root[]; zone?: Zone; cacheLink?: boolean; resumable?: boolean }):
+                           OpenedView {
   const answer = feed?.value ?? null;
   const view: OpenedView = {
     status: openedStatus(feed),
@@ -215,7 +217,7 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
       : { label: CACHE_LABEL, value: row.cache.value, tail: row.cache.tail, link: cacheLink ? CACHE_LINK : null },
     resume: null,
     transcript: row.route !== null ? { text: READ_TRANSCRIPT, route: row.route } : null,
-    box: box ? { text: RESUME, route: boxResumeRoute(row.session) } : null,
+    box: resumable ? { text: RESUME, route: boxResumeRoute(row.session) } : null,
     copyId: { text: COPY_ID, id: row.session },
   };
   if (answer === null) return view;

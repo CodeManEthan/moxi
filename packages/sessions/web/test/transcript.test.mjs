@@ -31,7 +31,7 @@ const answer = (fields, over = {}) => ({
   shape: 1, ...fields, subagents: [], more: 0, reply: null, resume: null, today: TODAY, home: "/home/alice", ...over,
 });
 const read = (value, over = {}) => ({ loading: false, gone: false, failure: null, refused: null, value, ...over });
-const head = (value, target = TARGET, over = {}) => headView(target, read(value, over), UTC);
+const head = (value, target = TARGET, over = {}) => headView(target, read(value, over), { zone: UTC });
 const WINDOW = {
   shape: 1, harness: "claude", session: ID, agent: null, path: "/home/alice/.claude/projects/p/one.jsonl",
   header: { cwd: "/home/alice/code/proj-a", title: "a title the harness made", version: "2.1.314", unknown: [] },
@@ -97,15 +97,16 @@ test("the span says each end's day, and a part that was not read is left out", (
 
 // -- sessions the list does not hold, and the list on its way --------------------------------------
 
-test("with launcher a session's transcript links Home's box, and a subagent's does not", () => {
-  const view = headView(TARGET, read(answer(row())), UTC, true);
+test("where launcher can resume it a session's transcript links Home's box, and a subagent's does not", () => {
+  const view = headView(TARGET, read(answer(row())), { zone: UTC, resumable: true });
   assert.deepEqual(view.box, { text: "Resume", route: boxRoute("resume", ID) });
   assert.equal(view.box.route, boxResumeRoute(ID));
-  const slash = headView({ ...TARGET, session: "a/b c" }, read(answer(row({ session: "a/b c" }))), UTC, true);
+  const slash = headView({ ...TARGET, session: "a/b c" }, read(answer(row({ session: "a/b c" }))),
+                         { zone: UTC, resumable: true });
   assert.equal(slash.box.route, boxRoute("resume", "a/b c"));
   assert.equal(head(answer(row())).box, null);
-  assert.equal(headView({ ...TARGET, agent: "a1" }, read(answer(row())), UTC, true).box, null);
-  assert.equal(headView(TARGET, null, UTC, true).box.route, boxRoute("resume", ID));
+  assert.equal(headView({ ...TARGET, agent: "a1" }, read(answer(row())), { zone: UTC, resumable: true }).box, null);
+  assert.equal(headView(TARGET, null, { zone: UTC, resumable: true }).box.route, boxRoute("resume", ID));
 });
 
 test("a subagent keeps the viewer's own header, whatever the list holds", () => {
@@ -131,7 +132,7 @@ test("facts that could not be read leave the viewer's own header", () => {
   assert.equal(head(null, TARGET, { failure: { status: 500, why: "sessions' page server answered 500" } }).mode, "plain");
   assert.equal(head(null, TARGET, { refused: "sessions' config cannot be read" }).mode, "plain");
   assert.equal(head(null, TARGET, { gone: true }).mode, "plain");
-  assert.equal(headView(TARGET, null, UTC).mode, "plain");
+  assert.equal(headView(TARGET, null, { zone: UTC }).mode, "plain");
 });
 
 test("facts read before a failure still name the session", () => {

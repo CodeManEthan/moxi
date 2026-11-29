@@ -76,11 +76,11 @@ export interface HeadView {
  * The name is never the session's id and never a title its harness made up: it is the
  * name the list gives the row. The second line names the harness by its id and the
  * model, then from the start to the last change, each with its day; a part that was not
- * read is left out. `box` says launcher can resume the session, which draws the link into
- * Home's box on it; a subagent has none.
+ * read is left out. `resumable` says launcher can resume the session, which draws the link
+ * into Home's box on it; a subagent has none.
  */
-export function headView(target: Target, feed: FeedState<SessionAnswer> | null, zone: Zone = LOCAL,
-                       box = false): HeadView {
+export function headView(target: Target, feed: FeedState<SessionAnswer> | null,
+                         { zone = LOCAL, resumable = false }: { zone?: Zone; resumable?: boolean } = {}): HeadView {
   const answer = feed?.value ?? null;
   const view: HeadView = {
     mode: "plain",
@@ -90,7 +90,7 @@ export function headView(target: Target, feed: FeedState<SessionAnswer> | null, 
     facts: null,
     details: null,
     refresh: REFRESH,
-    box: box && target.agent === null ? { text: RESUME, route: boxResumeRoute(target.session) } : null,
+    box: resumable && target.agent === null ? { text: RESUME, route: boxResumeRoute(target.session) } : null,
     home: answer?.home ?? null,
   };
   if (target.agent !== null || feed === null) return view;

@@ -43,7 +43,6 @@ import { css, html, nothing } from "lit";
 import { api, gateway, installed, navigate } from "/m/ui/client.js";
 
 import { Feed } from "./feed.ts";
-import { LOCAL } from "./list.ts";
 import { parseSession } from "./list-feed.ts";
 import type { SessionAnswer } from "./list-feed.ts";
 import { openedStatus } from "./opened.ts";
@@ -189,8 +188,8 @@ export class SessionsPage extends SessionView {
     if (this.sessionGone || feed === null || status?.state === "gone") {
       return html`<p class="st" data-line="gone" role="status">${status?.line ?? "sessions is no longer installed."}</p>`;
     }
-    const head = headView(target, this.#head, LOCAL, this.#resumable !== null && this.#resumable.route === this.route
-                                                      && this.#resumable.yes);
+    const resumable = this.#resumable !== null && this.#resumable.route === this.route && this.#resumable.yes;
+    const head = headView(target, this.#head, { resumable });
     const answer = feed.value;
     const fields = answer === null ? null
       : head.mode === "plain" ? headerFields(answer)

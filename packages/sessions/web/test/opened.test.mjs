@@ -68,8 +68,8 @@ test("an opened row shows the prompt, the reply, the subagents, the session line
   });
 });
 
-test("with launcher an opened row links Home's box to this session, and the command line stays", () => {
-  const view = openedView(row(), read(answer()), { today: TODAY, zone: UTC, box: true });
+test("where launcher can resume it an opened row links Home's box to this session, and the command line stays", () => {
+  const view = openedView(row(), read(answer()), { today: TODAY, zone: UTC, resumable: true });
   assert.equal(view.box.text, RESUME);
   assert.equal(view.box.route, boxRoute("resume", ID));
   assert.equal(view.box.route, boxResumeRoute(ID));
@@ -80,9 +80,9 @@ test("with launcher an opened row links Home's box to this session, and the comm
   assert.equal(draw(answer()).resume.label, RESUME);
   const slash = "a/b c";
   const encoded = openedView(row({ session: slash }), read(answer({ session: slash })),
-                             { today: TODAY, zone: UTC, box: true });
+                             { today: TODAY, zone: UTC, resumable: true });
   assert.equal(encoded.box.route, boxRoute("resume", slash));
-  const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, zone: UTC, box: true });
+  const waiting = openedView(row(), { ...read(null), loading: true }, { today: TODAY, zone: UTC, resumable: true });
   assert.equal(waiting.box.route, boxRoute("resume", ID));
   assert.equal(draw(answer()).box, null);
 });
