@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  costPath, filesByHarness, frameModel, INDEX_COMMAND, newestDay, passLine, shouldPass,
+  costPath, filesByHarness, fillLine, finderItems, finderPath, frameModel, INDEX_COMMAND, leading, leftOf, newestDay,
+  meterBeside, METER_BESIDE_MIN_PX, passLine, readsWords, shouldPass, stripMeter, stripModel, unpricedPath,
 } from "../src/frame-model.ts";
+import { spanShort } from "../src/days.ts";
 
 const UTC = {
   time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
@@ -39,9 +41,13 @@ const window = (extra = {}) => ({ harness: "codex", limit_id: "codex", window_mi
 const limits = (rows = [window()], notes = []) => ({ today: TODAY, rows, pull: null, notes });
 
 const facts = (extra = {}) => ({ limits: read(limits()), status: read(status()), daily: read(daily()),
-  event: null, pass: null, most: null, range: null, others: [], unknownAddress: false, now: NOW, ...extra });
+  event: null, pass: null, most: null, listed: null, others: [], unknownAddress: false, now: NOW, tab: "overview",
+  folders: false, unpriced: null, recentMinutes: null, sessionTabs: [], ...extra });
 const frame = (extra = {}) => frameModel(facts(extra), UTC);
-const texts = (found) => found.lines.map((line) => line.text);
+/** The index's troubles and the dim lines, in order: the first trouble rises into the
+ * band, the rest stay lines. */
+const texts = (found) => [...(found.band?.kind === "index" ? [found.band.source] : []),
+                          ...found.lines.map((line) => line.text)];
 
 test("Reading… shows until the first read answers, and nothing else does", () => {
   const first = frame({ limits: OUT, status: OUT, daily: OUT });
@@ -116,18 +122,25 @@ test("the last pass is worded against the newest day any answer carried", () => 
 test("an index with no request: the block with when it last looked, and the act", () => {
   const found = frame({ status: read(status({}, { requests: 0 })) });
   assert.deepEqual(found.nothing, {
-    state: "empty", title: "Nothing counted yet",
-    text: "Usage adds up what your sessions cost from the transcripts on this machine, and shows your plan "
-      + "limits once a session has reported them. It found no sessions when it last looked, at 19:10.",
-    act: "Read new sessions", running: null, command: null });
+    state: "empty", title: "Usage hasn't read any sessions yet",
+    text: "It reads the sessions Claude, Codex and OpenCode keep on this machine. It found no sessions when "
+      + "it last looked, at 19:10.",
+    act: "Read sessions now", running: null, command: null });
   assert.deepEqual([found.cost, found.below, found.foot], [null, false, null]);
   assert.deepEqual(found.limits.groups.map((group) => group.name), ["Codex"]);
   const earlier = frame({ status: read(status({}, { requests: 0, last_pass: PASS - 86400 })) });
   assert.match(earlier.nothing.text, /when it last looked, yesterday at 19:10\.$/);
   const never = frame({ status: read(status({}, { requests: 0, last_pass: null })) });
-  assert.match(never.nothing.text, /reported them\.$/);
+  assert.match(never.nothing.text, /keep on this machine\.$/);
   const running = frame({ status: read(status({}, { requests: 0 })), event: { running: true, last_pass: null, note: null } });
   assert.deepEqual([running.nothing.act, running.nothing.running], [null, "Reading new sessions…"]);
+});
+
+test("what an empty index says usage reads names the harnesses its lanes name", () => {
+  assert.equal(readsWords([lane("claude", 0)]), "It reads the sessions Claude keeps on this machine.");
+  assert.equal(readsWords([lane("pi", 0), lane("codex", 0), { ...lane("claude-two", 0), harness: "claude" }, lane("claude", 0)]),
+               "It reads the sessions Claude, Codex and Pi keep on this machine.");
+  assert.equal(readsWords([]), "It reads the sessions kept on this machine.");
 });
 
 test("no index, or one of another version: the block without its last sentence, and the command", () => {
@@ -204,12 +217,21 @@ test("held files are counted with why", () => {
   assert.deepEqual(held([lane("claude", 5)], { held: 2 }), ["2 files held back"]);
 });
 
-test("the range's total that is not whole says why, and a whole one says nothing", () => {
-  const sum = { rows: 2, requests: 8, tokens: 100, cost: 19.54, complete: false, unknown_rows: 0,
+test("on Sessions a listed total that is not whole says why, and a whole one says nothing", () => {
+  const sum = { rows: 1, requests: 8, tokens: 100, cost: 19.54, complete: false, unknown_rows: 0,
                 unpriced_tokens: 12300, unpriced_models: ["mystery-9"], harness_cost: null };
-  assert.deepEqual(texts(frame({ range: sum })),
-                   ["This range's total is not whole: 12.3k tokens have no price (mystery-9)"]);
-  assert.deepEqual(texts(frame({ range: { ...sum, complete: true, unpriced_tokens: 0, unpriced_models: [] } })), []);
+  assert.deepEqual(texts(frame({ tab: "sessions", listed: sum })),
+                   ["These sessions' total is not whole: 12.3k tokens have no price (mystery-9)"]);
+  assert.deepEqual(texts(frame({ tab: "sessions",
+                                 listed: { ...sum, complete: true, unpriced_tokens: 0, unpriced_models: [] } })), []);
+});
+
+test("the line on a total not whole is drawn on Sessions alone", () => {
+  const sum = { rows: 1, requests: 8, tokens: 100, cost: null, complete: false, unknown_rows: 0,
+                unpriced_tokens: 0, unpriced_models: [], harness_cost: null };
+  for (const tab of ["overview", "windows", "projects", "prices", "session", "compare"]) {
+    assert.deepEqual(texts(frame({ tab, listed: sum })), [], tab);
+  }
 });
 
 test("the limits answer's notes are kept as they came", () => {
@@ -264,17 +286,18 @@ test("a pass that ended with a note, a refused pass and an unknown address each 
   assert.equal(passLine({ outcome: "running" }), null);
 });
 
-test("the lines come in one order: lanes, held files, the range, notes, windows, reads, the pass, the address", () => {
+test("the lines come in one order: the pass, lanes, held files, the listed total, notes, windows, reads, the address", () => {
   const found = frame({
     status: read(status({ lanes: [lane("claude", 72), lane("codex", 8, { state: "offline", reason: "gone" })] }, { held: 1 })),
     limits: read(limits([window({ state: "unavailable", reason: "no reading" })], ["a note"]),
                  { failure: { why: "no answer from the shell" } }),
-    range: { rows: 1, requests: 1, tokens: 1, cost: null, complete: false, unknown_rows: 0, unpriced_tokens: 5,
-             unpriced_models: [], harness_cost: null },
-    pass: "refused", unknownAddress: true,
+    listed: { rows: 1, requests: 1, tokens: 1, cost: null, complete: false, unknown_rows: 0, unpriced_tokens: 5,
+              unpriced_models: [], harness_cost: null },
+    tab: "sessions", pass: "refused", unknownAddress: true,
   });
+  assert.equal(found.band.key, "pass");
   assert.deepEqual(found.lines.map((line) => line.key),
-                   ["lane:codex", "held", "range", "note:0", "window:0", "read:0", "pass", "address"]);
+                   ["lane:codex", "held", "listed", "note:0", "window:0", "read:0", "address"]);
   assert.equal(new Set(found.lines.map((line) => line.key)).size, found.lines.length);
 });
 
@@ -287,4 +310,131 @@ test("the page asks for a pass as it opens only over an index whose last pass is
 
 test("the Cost rows' report is asked over the 90 days to today", () => {
   assert.equal(costPath("2026-11-08"), "api/daily?since=2026-08-11&until=2026-11-08");
+});
+
+const claude = (extra = {}) => window({ harness: "claude", limit_id: "plan", window_minutes: 10080, label: "7d",
+  used_percent: 62, resets_at: "2026-11-08T23:00:00Z", opened: "2026-11-01T23:00:00Z",
+  observed_at: "2026-11-08T18:06:00Z", ...extra });
+
+test("the harness read most recently leads, with its week when fresh, else its 5-hour", () => {
+  const codexWeek = window({ window_minutes: 10080, label: "7d", observed_at: "2026-11-08T18:50:00Z" });
+  const codexFive = window({ observed_at: "2026-11-08T18:38:00Z" });
+  const claudeFive = claude({ window_minutes: 300, label: "5h", used_percent: 0 });
+  const found = leading(limits([claude(), claudeFive, codexFive, codexWeek]));
+  assert.equal(found.lead, codexWeek, "Codex's reading is the newest, so Codex leads");
+  assert.deepEqual(found.others, [codexFive, claude(), claudeFive]);
+  const older = leading(limits([claude(), window({ observed_at: "2026-11-02T10:00:00Z" })]));
+  assert.equal(older.lead.harness, "claude", "Claude leads when its reading is the newest");
+  assert.equal(leading(limits([claudeFive])).lead, claudeFive, "with no fresh week the 5-hour leads");
+  const reported = leading(limits([claude({ seen_at: "2026-11-08T19:00:00Z" }), codexWeek]));
+  assert.equal(reported.lead.harness, "claude", "the last report decides, not the first read");
+  // A per-model cap, a stale row and a row with no percent lead nothing.
+  const none = leading(limits([claude({ limit_id: "opus" }), claude({ state: "reset" }), claude({ used_percent: null })]));
+  assert.deepEqual(none, { lead: null, others: [] });
+  assert.deepEqual(leading(null), { lead: null, others: [] });
+});
+
+test("left and used add to 100, the used part rounded down", () => {
+  assert.equal(leftOf(62), 38);
+  assert.equal(leftOf(61.7), 39);
+  assert.equal(leftOf(0), 100);
+  assert.equal(leftOf(104), 0);
+});
+
+test("the meter says what is left of the leading window, and its reset unless it fills first", () => {
+  const meter = stripMeter(claude(), NOW, TODAY, UTC);
+  assert.deepEqual([meter.name, meter.left, meter.value, meter.tone, meter.resets, meter.title],
+                   ["Claude", "38% left", 62, null, "resets 23:00", "3 h 48 m to the reset"]);
+  assert.equal(meter.tick, 97);
+  assert.match(meter.label, /^Claude 38% left of the week, 97% of the window gone$/);
+  const early = stripMeter(claude({ full_at: "2026-11-08T21:00:00Z" }), NOW, TODAY, UTC);
+  assert.deepEqual([early.tone, early.resets], ["warn", null]);
+  assert.equal(stripMeter(null, NOW, TODAY, UTC), null);
+});
+
+test("the fill line names the window that fills soonest, the pace and how long before its reset", () => {
+  const rows = [claude({ full_at: "2026-11-08T21:00:00Z" }), window({ full_at: "2026-11-08T20:00:00Z" })];
+  const line = fillLine(limits(rows), 60, TODAY, UTC);
+  assert.equal(line.text, "Codex's 5-hour fills at 20:00 at the last hour's pace, 1 h 10 m before the 21:10 reset");
+  assert.equal(fillLine(limits([rows[0]]), 45, TODAY, UTC).text,
+               "Claude's week fills at 21:00 at the last 45 minutes' pace, 2 h before the 23:00 reset");
+  assert.equal(fillLine(limits([rows[0]]), null, TODAY, UTC).text,
+               "Claude's week fills at 21:00, 2 h before the 23:00 reset");
+  assert.equal(fillLine(limits([claude()]), 60, TODAY, UTC), null);
+});
+
+test("the band holds what went wrong with the index first, then the fill line", () => {
+  const filling = read(limits([claude({ full_at: "2026-11-08T21:00:00Z" })]));
+  const fill = frame({ limits: filling, recentMinutes: 60 });
+  assert.deepEqual([fill.band.kind, fill.band.lead, fill.band.act], ["fill", "Claude's week fills at 21:00", null]);
+  assert.equal(frame({ limits: filling, tab: "sessions" }).band.act, "See the pace");
+  assert.equal(fill.fill.key, "claude/plan/10080");
+  const lanes = [lane("claude", 72), lane("codex", 8, { state: "offline", reason: "its folder can't be listed" })];
+  const broken = frame({ limits: filling, status: read(status({ lanes })) });
+  assert.deepEqual([broken.band.kind, broken.band.lead, broken.band.rest, broken.band.act],
+                   ["index", "Codex not read: offline, its folder can't be listed.", "The plan limits are still current.",
+                    "Read again"]);
+  assert.equal(broken.fill.lead, "Claude's week fills at 21:00", "Overview still has the fill line");
+  assert.equal(frame({}).band, null);
+});
+
+test("the strip: Overview alone while nothing is counted, else the fixed tabs, the session tabs and + Open…", () => {
+  const tabs = [{ key: "session:claude/s1", label: "planner", title: "planner · atlas" }];
+  const full = stripModel({ folders: false, unpriced: ["mystery-9"], counted: true, sessions: tabs });
+  assert.deepEqual(full.tabs.map((tab) => tab.label), ["Overview", "Windows", "Sessions", "Projects", "Prices", "planner"]);
+  assert.deepEqual([full.tabs[4].mark, full.tabs[4].name], [true, "Prices, one model has no price"]);
+  assert.deepEqual([full.tabs[5].closable, full.tabs[0].closable], [true, false]);
+  assert.equal(full.open, "+ Open…");
+  const small = stripModel({ folders: true, unpriced: [], counted: true, sessions: [] });
+  assert.equal(small.tabs[3].label, "Folders");
+  assert.equal(small.tabs[4].mark, false);
+  assert.deepEqual(stripModel({ folders: false, unpriced: null, counted: false, sessions: tabs }),
+                   { tabs: [{ key: "overview", label: "Overview", name: null, mark: false, closable: false, title: null }],
+                     open: null });
+  assert.equal(stripModel({ folders: false, unpriced: ["a", "b"], counted: true, sessions: [] }).tabs[4].name,
+               "Prices, 2 models have no price");
+  assert.equal(unpricedPath("2026-11-08"), "api/models?since=2026-10-10&until=2026-11-08");
+});
+
+test("the frame's meter is absent on Overview and while nothing is counted", () => {
+  const rows = read(limits([claude()]));
+  assert.equal(frame({ limits: rows }).meter, null);
+  assert.equal(frame({ limits: rows, tab: "sessions" }).meter.left, "38% left");
+  assert.equal(frame({ limits: rows, tab: "sessions", status: read(status({}, { requests: 0 })) }).meter, null);
+});
+
+test("the status line: when sessions were read, the files, the act, what the costs are and the keys", () => {
+  const found = frame({});
+  assert.deepEqual(found.status, {
+    read: "Sessions read today 19:10, 81 files", files: "81 files: Claude 72, Codex 8, OpenCode 1", running: false,
+    lastPass: PASS, act: "Read new sessions", prices: "Costs are API list prices, not a bill",
+    keys: "1–5 views, / open a session, w close tab" });
+  const running = frame({ event: { running: true, last_pass: PASS, note: null } });
+  assert.deepEqual([running.status.read, running.status.act], ["Reading new sessions…", null]);
+});
+
+test("+ Open… lists the running sessions first, then the read's, each once, and searches", () => {
+  assert.equal(finderPath("2026-11-01T23:00:00Z", TODAY, ""), "api/sessions?since=2026-11-01T23%3A00%3A00Z&top=12");
+  assert.equal(finderPath(null, TODAY, " "), "api/sessions?since=2026-11-02&top=12");
+  assert.equal(finderPath(null, TODAY, "atl"), "api/sessions?since=2026-08-11&q=atl&top=12");
+  const running = [{ harness: "claude", session: "s1", name: "planner" }, { harness: "codex", session: "t1", name: "fixer" }];
+  const rows = [{ harness: "claude", session: "s1", name: "planner", cost: "$4.21" },
+                { harness: "claude", session: "s2", name: "atlas · started today", cost: "$1.00" }];
+  assert.deepEqual(finderItems(running, rows, "").map((item) => [item.session, item.note]),
+                   [["s1", "running"], ["t1", "running"], ["s2", "$1.00"]]);
+  assert.deepEqual(finderItems(running, rows, "fix").map((item) => item.session), ["t1", "s1", "s2"]);
+});
+
+test("a span is said short and never more than it is", () => {
+  assert.deepEqual([spanShort(30), spanShort(40 * 60 + 59), spanShort(3600 * 16 + 51 * 60), spanShort(7200),
+                    spanShort(86400 * 2 + 3600 * 3), spanShort(86400)],
+                   ["under a minute", "40 m", "16 h 51 m", "2 h", "2 d 3 h", "1 d"]);
+});
+
+test("the meter sits beside the tabs only on a page wide enough for both", () => {
+  assert.equal(meterBeside(1200), true);
+  assert.equal(meterBeside(METER_BESIDE_MIN_PX), true);
+  assert.equal(meterBeside(METER_BESIDE_MIN_PX - 1), false);
+  // A phone: the meter takes a line under the strip.
+  assert.equal(meterBeside(358), false);
 });
