@@ -13,6 +13,8 @@ from moxi import harnesses, paths
 
 HOME = "/users/someone"
 NAMES = ["claude", "codex", "opencode", "grok", "muse", "antigravity"]
+#: The tool marks the codex row ships, which a setting row's marks join.
+CODEX_MARKS = ("CODEX_CI", "CODEX_SESSION_ID", "CODEX_THREAD_ID")
 
 
 def settings(*rows):
@@ -39,6 +41,13 @@ def test_the_shipped_rows_in_order_with_their_facts():
     assert rows["antigravity"].programs == ("agy",)
     assert rows["grok"].own_dir_env == "GROK_HOME"
     assert rows["opencode"].own_dir == ""
+    assert {n: rows[n].tool_marks for n in NAMES} == {
+        "claude": ("CLAUDECODE",),
+        "codex": CODEX_MARKS,
+        "opencode": ("OPENCODE", "OPENCODE_PID"),
+        "grok": ("GROK_AGENT", "GROK_SESSION_ID"),
+        "muse": ("MUSE_SESSION_ID", "MUSE_THREAD_ID", "MUSE_TOOL_USE_ID"),
+        "antigravity": ()}
 
 
 def test_the_default_setting_changes_no_shipped_row():
@@ -73,7 +82,7 @@ def test_a_shipped_name_s_row_may_rename_it_and_add_programs_and_marks():
     assert lines == []
     codex = rows["codex"]
     assert (codex.display_name, codex.programs, codex.tool_marks) == (
-        "My Codex", ("codex", "codex-wrap"), ("CODEX_RUN",))
+        "My Codex", ("codex", "codex-wrap"), CODEX_MARKS + ("CODEX_RUN",))
     assert codex.built_in and list(rows) == NAMES
 
 
@@ -175,7 +184,7 @@ def test_a_shipped_name_s_bad_key_alone_is_not_read(key, value):
     if key != "programs":
         assert codex.programs == ("codex", "cx")
     if key != "tool_marks":
-        assert codex.tool_marks == ("CX",)
+        assert codex.tool_marks == CODEX_MARKS + ("CX",)
     assert (codex.own_dir_env, codex.own_dir) == ("CODEX_HOME", "~/.codex")
 
 

@@ -1065,6 +1065,19 @@ def test_grok_and_muse_shells_are_named():
     assert agent_found(ME, SHELL, p(["muse-bin-1.4.2"]), *PERSON[1:]) == "muse"
 
 
+# The tool marks each harness was seen to set on every tool command, sandbox on and off.
+# Muse's Linux sandbox runs the command in its own pid namespace under `/proc/self/exe`,
+# so its mark is the only sign there.
+@pytest.mark.parametrize(("mark", "harness"), [
+    ("CODEX_THREAD_ID", "codex"), ("OPENCODE", "opencode"), ("GROK_SESSION_ID", "grok"),
+    ("MUSE_SESSION_ID", "muse"), ("MUSE_THREAD_ID", "muse")])
+def test_a_shipped_tool_mark_names_its_harness_with_no_tree_above(mark, harness):
+    sandbox_top = p(["/proc/self/exe", "__tbh_internal_bwrap", "--", "bash"])
+    assert _walk.agent(Table(chain(ME, SANDBOX_TOOL, sandbox_top)),
+                       run(tool_marks=(mark,))) == harness
+    assert _walk.agent(Table(chain(ME, SANDBOX_TOOL, sandbox_top)), run()) is None
+
+
 def test_a_row_of_yours_names_its_program_and_its_mark(monkeypatch):
     moxi.config.add_item("moxi", "harnesses", {
         "name": "copilot", "programs": ["copilot"], "tool_marks": ["COPILOT_RUN"]}, by="test")
