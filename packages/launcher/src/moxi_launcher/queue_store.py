@@ -132,12 +132,14 @@ class QueueEvent:
     detail: Mapping[str, Any] = field(default_factory=dict)
     once_key: str | None = None
     told: Mapping[str, Any] | None = None
+    step_key: tuple[str, ...] | None = None
 
     def as_json(self) -> dict[str, Any]:
         return {"id": self.id, "at": self.at, "job_seq": self.job_seq,
                 "job_id": self.job_id, "kind": self.kind, "detail": dict(self.detail),
                 "once_key": self.once_key,
-                "told": dict(self.told) if self.told is not None else None}
+                "told": dict(self.told) if self.told is not None else None,
+                "step_key": list(self.step_key) if self.step_key is not None else None}
 
 
 def _job(values: Sequence[Any] | None) -> Job | None:
@@ -150,13 +152,14 @@ def _job(values: Sequence[Any] | None) -> Job | None:
 
 
 def _event(values: Sequence[Any]) -> QueueEvent:
-    id_, at, seq, job_id, kind, detail, once_key, told = values
+    id_, at, seq, job_id, kind, detail, once_key, told, step_key = values
     return QueueEvent(id_, at, seq, job_id, kind, json.loads(detail), once_key,
-                      json.loads(told) if told else None)
+                      json.loads(told) if told else None,
+                      tuple(json.loads(step_key)) if step_key else None)
 
 
-_EVENT_SELECT = ("SELECT id, at, job_seq, job_id, kind, detail_json, once_key, told "
-                 "FROM queue_events")
+_EVENT_SELECT = ("SELECT id, at, job_seq, job_id, kind, detail_json, once_key, told, "
+                 "step_key FROM queue_events")
 
 
 # -- reading ----------------------------------------------------------------------------

@@ -4,6 +4,7 @@ per id, updates guarded by state, notices kept once, the sweep by age, and
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -100,3 +101,20 @@ def test_log_table_queue_lists_events_newest_first(conn):
     lines = [cli.table_line("queue", e) for e in store.table(conn, "queue")]
     assert lines[0].endswith("fix-typo  hold  folder-busy other")
     assert "added" in lines[1]
+
+
+def test_an_event_carries_a_step_key_and_a_refused_steps_has_no_job(conn):
+    """The table holds a round step's key from its first version: an event a step's pull
+    writes names the step, with no job when its add was refused."""
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(queue_events)")]
+    assert "step_key" in columns
+    key = ["site/fix", "stage-1", "build", "ab" * 32]
+    cursor = conn.execute("INSERT INTO queue_events (at, kind, detail_json, step_key) "
+                          "VALUES (?, 'pull-refused', '{}', ?)", (at(), json.dumps(key)))
+    conn.commit()
+    event = queue_store.get_event(conn, cursor.lastrowid)
+    assert (event.job_seq, event.step_key) == (None, tuple(key))
+    assert event.as_json()["step_key"] == key
+    job = add(conn)
+    [added] = queue_store.events(conn, job.seq)
+    assert added.step_key is None

@@ -66,7 +66,7 @@ def test_a_new_store_is_version_seven_in_wal_and_private(tmp_path):
                           "sqlite_sequence"}
         indexes = {name for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")}
-        assert len(indexes) == 24
+        assert len(indexes) == 25
     finally:
         conn.close()
     if os.name == "posix":
