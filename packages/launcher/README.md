@@ -366,7 +366,9 @@ each seat preset's held state (`running`, `taken`, `free`), reading comms once p
 for at most 2 seconds. Asked with `project=KEY`, `name=NAME` or both, it answers instead
 `asked`: the names of a project preset not saved yet that names that project (or, naming
 none, is called that name), or of the saved preset `NAME` naming that project in place
-of its own. `asked.project` is the key of the project the names come from, null when the
+of its own. They run through the first name and every associated agent, the pattern's
+first name after them, and on through `then`; a free name past `then` reads `free`.
+`asked.project` is the key of the project the names come from, null when the
 preset names none or projects doesn't know it; `projects` and `seats` are then empty.
 
 ## The launch log
@@ -1135,8 +1137,9 @@ including the place, the brief and the handoff. A row your defaults or the prese
 says so under the row, and a row the preset sets offers `Clear`. Where projects is
 installed, a project preset shows its agent names on a line with no field to edit: the
 names `/api/agent-names` gives the preset as the sheet has it, the ones its launches
-would take (see "Project preset agent names"), with `from the project` when it names a
-project. The line follows a Project or a name changed and not yet saved, and shows on a
+would take (see "Project preset agent names"). The line lists the project's lead and
+every associated agent and the pattern's next name, marks each `(running)`, `(taken)` or
+`(next)`, and ends with `…`, with `from the project` when it names a project. The line follows a Project or a name changed and not yet saved, and shows on a
 new preset once it has a name or a project. It is absent without comms and for a preset
 that sets `identity`.
 `Save preset` and `Create preset` write the preset. A refusal

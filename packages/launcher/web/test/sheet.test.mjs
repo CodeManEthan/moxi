@@ -6,7 +6,7 @@ import {
   adoptForms, applyAnswer, askRemove, bannerText, canSave, clearRow, CREATE_PRESET, editField, editName, editsOnKey,
   fieldValue,
   isWithheld, leadLines, openNew, openSheet, overlayOwn, parseSaved, presentFields,
-  namesPath, parseSheetNames, presetRemove, presetSave, projectKey, sheetNames,
+  MORE_NAMES, nameMark, namesPath, parseSheetNames, presetRemove, presetSave, projectKey, sheetNames,
   problemText,
   reopenSheet, replaceRow, setStart, sheetBlocks, sheetMatches, sheetSource, sheetTitle, sourceLine, SAVE_PRESET, EDIT,
 } from "../src/sheet-model.ts";
@@ -418,4 +418,11 @@ test("a project preset's names are read for the preset as the sheet has it, save
   const typed = editField({ ...fresh, fields: [project] }, project, { name: "project", value: "kestrel" });
   assert.equal(namesPath(typed), "api/agent-names?project=kestrel");
   assert.equal(namesPath(openSheet(preset("seat", "proj-a", {}))), null);
+});
+
+test("the names line marks a name running, taken or next, and leaves the rest plain", () => {
+  const marks = ["running", "taken", "next", "then", "free"]
+    .map((state) => nameMark({ name: "kestrel-db", state, source: "associated" }));
+  assert.deepEqual(marks, ["running", "taken", "next", null, null]);
+  assert.equal(MORE_NAMES, "…");
 });

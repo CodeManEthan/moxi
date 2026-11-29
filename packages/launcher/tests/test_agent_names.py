@@ -503,7 +503,7 @@ def _no_presets(**projects: presets.Preset) -> presets.Presets:
                            seats=MappingProxyType({}), projects=MappingProxyType(projects))
 
 
-def test_listed_gives_the_sequence_of_a_project_the_sheet_names(monkeypatch):
+def test_listed_names_every_associated_agent_and_the_pattern_after_them(monkeypatch):
     _projects_of(monkeypatch, _project("kestrel", lead="kestrel-lead",
                                        associated=("kestrel-db", "kestrel-web", "kestrel-ops")))
     got = agent_names.listed(_no_presets(), project="kestrel", name="",
@@ -514,10 +514,13 @@ def test_listed_gives_the_sequence_of_a_project_the_sheet_names(monkeypatch):
         "names": [
             {"name": "kestrel-lead", "state": "next", "source": "lead"},
             {"name": "kestrel-db", "state": "then", "source": "associated"},
+            {"name": "kestrel-web", "state": "free", "source": "associated"},
+            {"name": "kestrel-ops", "state": "free", "source": "associated"},
+            {"name": "kestrel-worker-1", "state": "free", "source": "pattern"},
         ]}
 
 
-def test_listed_skips_the_names_running_now(monkeypatch):
+def test_listed_runs_on_through_then_when_the_list_is_held(monkeypatch):
     _projects_of(monkeypatch, _project("kestrel", lead="kestrel-lead",
                                        associated=("kestrel-db",)))
     got = agent_names.listed(None, project="kestrel", name=None, available=lambda m: True,
@@ -526,6 +529,14 @@ def test_listed_skips_the_names_running_now(monkeypatch):
     assert [(e.name, e.state) for e in got.sequence.entries] == [
         ("kestrel-lead", "running"), ("kestrel-db", "running"),
         ("kestrel-worker-1", "next"), ("kestrel-worker-2", "then")]
+
+
+def test_listed_with_no_associated_agents_ends_at_the_helper(monkeypatch):
+    _projects_of(monkeypatch, _project("atlas", lead="atlas-lead"))
+    got = agent_names.listed(None, project="atlas", name="", available=lambda m: True,
+                             comms=_roster_of())
+    assert got is not None
+    assert [e.name for e in got.sequence.entries] == ["atlas-lead", "atlas-helper"]
 
 
 def test_listed_says_no_project_when_projects_does_not_know_the_key(monkeypatch):

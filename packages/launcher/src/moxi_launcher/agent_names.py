@@ -26,7 +26,8 @@ lets through (`free` or `standing`) is free. A page-wide read (`snapshot`, for
 `/api/agent-names`) reads comms once per call (`roster`, bounded at `COMMS_TIMEOUT_S`),
 giving every project preset's sequence through one free name past the next (`next`, `then`)
 and every seat preset's held/taken state. `listed` reads one project preset as the side
-sheet has it, saved or not, through `then` the same way. When comms does not answer, every
+sheet has it, saved or not, and lists its names further: the project's own list, the
+pattern's first name after it, and on through `then`. When comms does not answer, every
 read falls back to the launcher's own live launches and marks the answer `checked = False`.
 """
 
@@ -105,7 +106,9 @@ class Sequence:
 
 @dataclass(frozen=True)
 class Listed:
-    """A project preset's names as the side sheet lists them: its `Sequence`. `project` is the key of the project the names come from, None when the preset
+    """A project preset's names as the side sheet lists them (a `Sequence` that runs on
+    past `then` to the end of the project's own list and the pattern's first name after
+    it). `project` is the key of the project the names come from, None when the preset
     names none or projects doesn't know the one it names."""
 
     project: str | None
@@ -343,6 +346,33 @@ def _walk_sequence(preset: Any, project: Any | None,
     return None
 
 
+def _walk_listed(preset: Any, project: Any | None,
+                 classify: Callable[[str], str | None], *,
+                 checked: bool) -> Sequence | None:
+    """Walk `candidates(preset, project)` through `then` and on to the first pattern name
+    after the first name and the project's associated agents. A free name past `then` is
+    `free`. Returns None if `classify` returns None or the preset has no sequence."""
+    entries: list[Entry] = []
+    next_found: str | None = None
+    then_found: str | None = None
+    past_list = False
+    for step, cand in enumerate(candidates(preset, project)):
+        if step >= _MAX_STEPS:
+            return None
+        state = classify(cand.name)
+        if state is None:
+            return None
+        if state == FREE and next_found is None:
+            next_found, state = cand.name, NEXT
+        elif state == FREE and then_found is None:
+            then_found, state = cand.name, THEN
+        entries.append(Entry(cand.name, state, cand.source))
+        past_list = past_list or (step > 0 and cand.source == SOURCE_PATTERN)
+        if next_found is not None and then_found is not None and past_list:
+            return Sequence(tuple(entries), next_found, then_found, checked=checked)
+    return None
+
+
 def _fallback_classify(held: frozenset[str],
                        scope: str | None = None) -> Callable[[str], str]:
     def classify(name: str) -> str:
@@ -537,12 +567,13 @@ def listed(found: Any | None, *, project: str | None, name: str | None,
            comms: Any = _UNSET,
            running: Iterable[str] | None = None,
            timeout_s: float = COMMS_TIMEOUT_S) -> Listed | None:
-    """The name sequence of a project preset as the side sheet has it, saved or not,
-    through `then`, reading comms at most once. The preset is the saved project preset
-    `name` (from `found`) naming `project` in place of its own; else a new one called
-    `name`, or `project` when `name` is empty, that names `project`. An empty `project`
-    names none. Returns None without comms installed, with neither given, or when the
-    saved preset sets `identity`."""
+    """The names of a project preset as the side sheet has it, saved or not, reading
+    comms at most once: its first name and the project's associated agents, the
+    pattern's first name after them, and on through `then`. The preset is the saved
+    project preset `name` (from `found`) naming `project` in place of its own; else a
+    new one called `name`, or `project` when `name` is empty, that names `project`. An
+    empty `project` names none. Returns None without comms installed, with neither
+    given, or when the saved preset sets `identity`."""
     key = (project or "").strip()
     own = (name or "").strip()
     if not key and not own:
@@ -565,13 +596,13 @@ def listed(found: Any | None, *, project: str | None, name: str | None,
     scope = launch_scope(preset, getattr(found, "defaults", None) or {})
     classify, checked = _classifier(comms_mod, env=env, running=running,
                                     timeout_s=timeout_s)
-    seq = _walk_sequence(preset, the_project,
-                         lambda each: classify(_qualified(each, scope)), checked=checked)
+    seq = _walk_listed(preset, the_project,
+                       lambda each: classify(_qualified(each, scope)), checked=checked)
     if seq is None:
         held = (frozenset(running) if running is not None
                 else running_identities(env=env))
-        seq = _walk_sequence(preset, the_project, _fallback_classify(held, scope),
-                             checked=False)
+        seq = _walk_listed(preset, the_project, _fallback_classify(held, scope),
+                           checked=False)
     if seq is None:
         return None
     return Listed(project=None if the_project is None else str(the_project.key),

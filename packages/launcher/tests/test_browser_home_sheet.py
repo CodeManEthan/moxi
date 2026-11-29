@@ -90,7 +90,8 @@ NAMES = {
 # What comms would give for an unsaved preset of each project, by key.
 ASKED = {
     "proj-a": [_entry("lead-a", "running", "lead"), _entry("helper", "next", "associated"),
-               _entry("proj-a-worker-1", "then", "pattern")],
+               _entry("ops", "then", "associated"), _entry("review", "free", "associated"),
+               _entry("proj-a-worker-1", "free", "pattern")],
     "proj-b": [_entry("proj-b-lead", "next", "lead"), _entry("proj-b-helper", "then", "pattern")],
 }
 
@@ -110,7 +111,8 @@ def answer_names(route):
     route.fulfill(json={"state": "up", "detail": None, "comms": True, "checked": True,
                         "projects": [], "seats": [], "asked": {
                             "project": key if key in ASKED else None,
-                            "next": names[-2]["name"], "then": names[-1]["name"],
+                            "next": next(row["name"] for row in names if row["state"] == "next"),
+                            "then": next(row["name"] for row in names if row["state"] == "then"),
                             "names": names}})
 
 
@@ -448,28 +450,32 @@ def test_new_seat_preset_copies_another_seat_and_a_taken_name_sits_under_name(pa
 
 
 def test_a_project_preset_shows_its_names_from_agent_names(page, shell):
-    """The names line draws the sequence `/api/agent-names` gives the preset as the sheet
-    has it, `from the project` when it names one, and follows an unsaved Project."""
+    """The names line draws the names `/api/agent-names` gives the preset as the sheet has
+    it: the project's lead and every associated agent, the pattern's next name, each
+    marked running, taken or next, then `…`; `from the project` when it names one. It
+    follows an unsaved Project."""
     page.route(AGENT_NAMES, answer_names)
     piece = kit.open_home(page)
     sheet = open_sheet(piece, "project", "proj-a")
     rows = sheet.locator('[data-body="preset"] [data-row]')
     expect(rows.nth(2)).to_have_attribute("data-row", "names")
     names = sheet.locator('[data-row="names"]')
-    expect(names).to_contain_text("lead-a, helper, proj-a-worker-1")
+    expect(names).to_contain_text(
+        "lead-a (running), helper (next), ops, review, proj-a-worker-1, …")
+    expect(names.locator("b")).to_have_text("helper")
     expect(names).to_contain_text("from the project")
     expect(names.locator("input, select, textarea")).to_have_count(0)
     project = sheet.locator('[data-row="project"] [data-control="project"]')
     project.fill("proj-b")
     project.blur()
-    expect(names).to_contain_text("proj-b-lead, proj-b-helper")
+    expect(names).to_contain_text("proj-b-lead (next), proj-b-helper, …")
     expect(names).not_to_contain_text("lead-a")
     sheet.get_by_role("button", name="Cancel").click()
     expect(sheet).to_have_count(0)
 
     sheet = open_sheet(piece, "project", "anywhere")
     names = sheet.locator('[data-row="names"]')
-    expect(names).to_contain_text("anywhere-lead, anywhere-helper")
+    expect(names).to_contain_text("anywhere-lead (next), anywhere-helper, …")
     expect(names.locator('[data-source="names"]')).to_have_count(0)
     expect(names).not_to_contain_text("from the project")
 
@@ -493,13 +499,13 @@ def test_a_new_project_preset_shows_the_names_of_the_project_it_names(page):
     project.fill("proj-b")
     project.blur()
     expect(rows.nth(2)).to_have_attribute("data-row", "names")
-    expect(names).to_contain_text("proj-b-lead, proj-b-helper")
+    expect(names).to_contain_text("proj-b-lead (next), proj-b-helper, …")
     expect(names).to_contain_text("from the project")
     project.fill("")
     project.blur()
     sheet.locator('[data-row="name"] input').fill("scratch")
     sheet.locator('[data-row="name"] input').blur()
-    expect(names).to_contain_text("scratch-lead, scratch-helper")
+    expect(names).to_contain_text("scratch-lead (next), scratch-helper, …")
     expect(names).not_to_contain_text("from the project")
     sheet.get_by_role("button", name="Cancel").click()
     expect(sheet).to_have_count(0)

@@ -162,7 +162,8 @@ PRESETS = {**STANDING, "presets": Out("list", items=PRESET),
            "problems": Out("list", items=PROBLEM)}
 
 #: One name in a project preset's comms name sequence: its name, its state (`running`,
-#: `taken`, `next` or `then`) and its source (`lead`, `associated` or `pattern`).
+#: `taken`, `next` or `then`, and in `asked` `free` past `then`) and its source (`lead`,
+#: `associated` or `pattern`).
 AGENT_NAME = _table(name=_text(), state=_text(), source=_text())
 #: One project preset's name sequence, in order through one free name past `next`.
 PROJECT_NAMES = _table(preset=_text(), next=_text(), then=_text(),
@@ -170,8 +171,9 @@ PROJECT_NAMES = _table(preset=_text(), next=_text(), then=_text(),
 #: One seat preset that sets `identity`, and whether a live session holds it (`running`),
 #: comms refuses it otherwise (`taken`), or it is `free`.
 SEAT_NAME = _table(preset=_text(), identity=_text(), state=_text())
-#: The name sequence of the project preset a query's `project` and `name` describe, saved
-#: or not, in order through one free name past `next`. `project` is the key of the
+#: The names of the project preset a query's `project` and `name` describe, saved or not:
+#: the project's own list (its first name and associated agents), the pattern's first
+#: name after it, and on through `then`. `project` is the key of the
 #: project the names come from, null when the preset names none or projects doesn't know
 #: it.
 ASKED_NAMES = _table(project=_text(nullable=True), next=_text(), then=_text(),

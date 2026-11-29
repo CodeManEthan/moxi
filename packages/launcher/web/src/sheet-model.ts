@@ -28,7 +28,9 @@
 // project the sheet names now. `namesPath` asks `/api/agent-names` for the names of the
 // preset as the sheet has it, saved or not: the project it names now and its name. A new
 // preset and an unsaved change of Project or Name are asked again, so the line follows
-// them. `sheetNames` is that answer while it is still the sheet's.
+// them. `sheetNames` is that answer while it is still the sheet's: the project's lead and
+// associated agents, the pattern's next name, and on through the name after the next,
+// each marked running, taken or next, then `…` for the rest of the sequence.
 //
 // Every string here goes into the page as text.
 
@@ -109,6 +111,12 @@ export const NAMES_LABEL = "Agent names";
 
 /** Where a project preset's names come from, when it names a project. */
 export const FROM_PROJECT = "from the project";
+
+/** What ends the names line: the sequence goes on past the names it lists. */
+export const MORE_NAMES = "…";
+
+/** The states the names line marks after a name, as `(running)`; a free name is plain. */
+const MARKED = ["running", "taken", "next"];
 
 /** Catalog rows drawn in the Preset group, not again in their own group. */
 const LEAD_ROWS = ["project", "identity"] as const;
@@ -406,6 +414,11 @@ export function sheetNames(sheet: Sheet, read: SheetNames | null): SheetNames | 
   if (read === null) return null;
   const path = namesPath(sheet);
   return path !== null && path === read.path ? read : null;
+}
+
+/** The mark the names line puts after `entry`'s name, as `(running)`; null for none. */
+export function nameMark(entry: AgentNameEntry): string | null {
+  return MARKED.includes(entry.state) ? entry.state : null;
 }
 
 /** The line under a row; null when the value is the shipped one. */

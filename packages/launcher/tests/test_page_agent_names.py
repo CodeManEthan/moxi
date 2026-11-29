@@ -185,6 +185,7 @@ def test_agent_names_answers_a_preset_the_sheet_has_not_saved(monkeypatch):
                             {"name": "kestrel-lead", "state": "running", "source": "lead"},
                             {"name": "kestrel-db", "state": "next", "source": "associated"},
                             {"name": "kestrel-web", "state": "then", "source": "associated"},
+                            {"name": "kestrel-worker-1", "state": "free", "source": "pattern"},
                         ]}}
 
     status, said, _ = get("/api/agent-names", "project=nowhere")

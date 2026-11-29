@@ -77,9 +77,10 @@
 // The side sheet is that same panel's frame and form renderer, opened for one preset, or
 // for a new one of either kind. A Preset group comes first: Name, Project where this
 // install shows it or the preset sets it, and, where projects is installed, a project
-// preset's agent names as a line with no field: the name sequence `/api/agent-names`
-// gives the preset as the sheet has it, saved or not, read again as the sheet opens and
-// whenever its Project or Name changes. The line reads `from the project` when the
+// preset's agent names as a line with no field: the project's lead and associated agents
+// and the pattern's next name, each marked running, taken or next, then `…`, as
+// `/api/agent-names` gives them for the preset as the sheet has it, saved or not, read
+// again as the sheet opens and whenever its Project or Name changes. The line reads `from the project` when the
 // preset names one. It is absent where that read has no sequence for the preset (no
 // comms, or a preset that sets `identity`), and on a new preset until it has a name or
 // a project. Home for a seat, and Identity for a seat where it
@@ -246,7 +247,7 @@ import { inlineBrief, PREVIEW_STALE, previewEntry, PREVIEWING, sendForAt, sentRo
 import type { InlineBrief } from "./preview-model.ts";
 import {
   adoptForms, applyAnswer, askRemove, bannerText, canSave, CHANGED_CODE, clearRow, CREATE_PRESET, EDIT, editField, editName,
-  editsOnKey, FROM_PROJECT, INLINE_KEPT, NAMES_LABEL, namesPath, openNew, openSheet, overlayOwn,
+  editsOnKey, FROM_PROJECT, INLINE_KEPT, MORE_NAMES, nameMark, NAMES_LABEL, namesPath, openNew, openSheet, overlayOwn,
   parseSaved, parseSheetNames, presentFields, presetSave, problemText, projectKey,
   presetRemove, REMOVE, REMOVE_ASK, reopenSheet, REPLACE, replaceRow, REOPEN, SAVE_PRESET, setQuery, setStart,
   sheetBlocks, sheetMatches, sheetNames, sheetSub,
@@ -468,6 +469,9 @@ const STYLES = css`
   .src button, .kept button { padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit; }
   .kept { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; min-height: 29px; }
   .kept .k { color: var(--moxi-text-dim); }
+  .kept .seq { min-width: 0; overflow-wrap: anywhere; }
+  .kept .seq .nw { white-space: nowrap; }
+  .kept .seq b { font-weight: 600; }
   .pbanner { margin: 0 0 12px; color: var(--moxi-warn); font-size: 13px; line-height: 18px; }
   .pbanner button { margin-left: 8px; padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit; }
   .sprob { margin: 4px 0 0; color: var(--moxi-error); font-size: 13px; line-height: 18px; }
@@ -2390,11 +2394,18 @@ export class LauncherPrompt extends LitElement {
     void this.#loadSheet("", false);
   }
 
-  /** The names line of a project preset, saved or not, where projects is installed: its
-   * name sequence from `/api/agent-names`, `from the project` when it names one. */
+  /** The names line of a project preset, saved or not, where projects is installed: the
+   * project's lead and associated agents and the pattern's next name, from
+   * `/api/agent-names`, each marked running, taken or next, then `…`; `from the project`
+   * when it names one. */
   #namesRow(sheet: Sheet, names: SheetNames) {
-    return html`<div class="prow" data-row="names"><div class="kept"><span class="k">${NAMES_LABEL}</span> ${
-      names.names.map((entry) => entry.name).join(", ")}</div>${projectKey(sheet) === "" ? nothing : html`<div class="src" data-source="names"><span>${
+    const shown = names.names.map((entry) => {
+      const mark = nameMark(entry);
+      return html`<span class="nw" data-state=${entry.state}>${entry.state === "next" ? html`<b>${entry.name}</b>` : entry.name}${
+        mark === null ? nothing : ` (${mark})`}</span>, `;
+    });
+    return html`<div class="prow" data-row="names"><div class="kept"><span class="k">${NAMES_LABEL}</span> <span
+      class="seq">${shown}${MORE_NAMES}</span></div>${projectKey(sheet) === "" ? nothing : html`<div class="src" data-source="names"><span>${
       FROM_PROJECT}</span></div>`}</div>`;
   }
 
