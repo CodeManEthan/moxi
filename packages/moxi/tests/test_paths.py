@@ -392,21 +392,30 @@ def test_a_short_socket_path_is_in_the_runtime_dir(monkeypatch, tmp_path):
 
 
 @POSIX
+def test_a_socket_path_follows_the_given_environment(monkeypatch, tmp_path):
+    monkeypatch.setattr(paths, "_SHORT_ROOT", str(tmp_path / "t"))
+    monkeypatch.setenv("MOXI_CACHE_RUNTIME_DIR", "/process")
+    given = {"MOXI_CACHE_RUNTIME_DIR": "/given"}
+    assert paths.socket_path("cache", "daemon", given) == "/given/cache/daemon.sock"
+
+
+@POSIX
 def test_a_long_socket_path_is_hashed_into_a_private_dir(monkeypatch, tmp_path):
     short = tmp_path / "t"
     monkeypatch.setattr(paths, "_SHORT_ROOT", str(short))
     runtime = tmp_path / ("r" * 100)
-    monkeypatch.setenv("MOXI_CACHE_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("MOXI_CACHE_RUNTIME_DIR", str(tmp_path / "process"))
+    given = {"MOXI_CACHE_RUNTIME_DIR": str(runtime)}
     long = str(runtime / "cache" / "daemon.sock")
     digest = hashlib.sha256(os.fsencode(long)).hexdigest()[:16]
-    got = paths.socket_path("cache", "daemon")
+    got = paths.socket_path("cache", "daemon", given)
     assert got == str(short / f"moxi-{os.getuid()}" / f"{digest}.sock")
     # Under the real /tmp the hashed path is short whatever the long one was.
     real = f"/tmp/moxi-{os.getuid()}/{digest}.sock"
     assert len(os.fsencode(real)) < paths.SOCKET_MAX
     assert stat.S_IMODE((short / f"moxi-{os.getuid()}").stat().st_mode) == 0o700
-    assert paths.socket_path("cache", "daemon") == got
-    assert paths.socket_path("cache", "page") != got
+    assert paths.socket_path("cache", "daemon", given) == got
+    assert paths.socket_path("cache", "page", given) != got
 
 
 @POSIX

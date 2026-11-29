@@ -2,6 +2,9 @@
 
 ## 0.1.12 (unreleased)
 
+- On Windows, a named pipe's name now includes its home's runtime directory, so two
+  homes of one user no longer share a pipe. After upgrading on Windows, restart sessions
+  and daemons that were already running; they still serve under the old name.
 - `moxi.files.toml_item` makes a value to set in `edit_toml`'s document, a table inside a
   list written inline, so a module writes an inline table without the core's vendored
   tomlkit. An array inside an inline table now stays on one line, as TOML requires.
