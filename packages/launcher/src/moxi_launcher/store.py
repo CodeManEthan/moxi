@@ -86,7 +86,7 @@ FILE = "launcher.db"
 #: The largest brief, `values_json` or `argv_json` the store keeps, in bytes.
 CAP = 64 * 1024
 
-HARNESSES = ("claude", "codex")
+HARNESSES = ("claude", "codex", "grok")
 TARGETS = ("terminal", "headless", "slot")
 PRESET_KINDS = ("seat", "project")
 #: A launch's kind, as `LaunchRow.kind` decides it: the first that holds, in this order.

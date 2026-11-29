@@ -38,6 +38,9 @@ line of doc and, for a few, the one variable that overrides it for one process:
     identity       = "claude-app"           # the name they send and receive as
     wait_default_s = 45                     # send_and_wait's wait, in seconds
     wait_max_s     = 90                     # the longest wait a call may ask for
+    ring_chat      = true                   # ring the chat's recorded address
+    ring_text      = true                   # a ring carries the mail's text
+    claude         = ""                     # the claude command; empty: claude on PATH
 
     [codex.agents."planner@proj-a"]         # the Codex roster (adapters/codex_roster)
     [opencode.agents."planner@proj-a"]      # the OpenCode roster
@@ -211,12 +214,16 @@ CONNECTOR_WAIT_CEILING = 99
 
 @dataclass
 class ConnectorConfig:
-    """`[connector]`: what comms' tools in the Claude apps send and receive as, and how long
-    `send_and_wait` waits. Read by comms' provider when the connector starts it."""
+    """`[connector]`: what comms' tools in the Claude apps send and receive as, how long
+    `send_and_wait` waits, and how mail rings the chat (`ring_chat`, `ring_text`, the
+    `claude` command). Read by comms' provider when the connector starts it."""
 
     identity: str = _default("connector.identity")
     wait_default_s: int = _default("connector.wait_default_s")
     wait_max_s: int = _default("connector.wait_max_s")
+    ring_chat: bool = _default("connector.ring_chat")
+    ring_text: bool = _default("connector.ring_text")
+    claude: str = _default("connector.claude")
 
 
 @dataclass
@@ -513,7 +520,9 @@ def _connector(bad, v, operator: str) -> ConnectorConfig:
         raise bad("connector.wait_default_s", f"is {wait_default}",
                   f"set it to a whole number of seconds from 1 to wait_max_s ({wait_max})")
     return ConnectorConfig(identity=identity, wait_default_s=wait_default,
-                           wait_max_s=wait_max)
+                           wait_max_s=wait_max, ring_chat=bool(v["connector.ring_chat"]),
+                           ring_text=bool(v["connector.ring_text"]),
+                           claude=str(v["connector.claude"] or "").strip())
 
 
 def _chain(bad, chain) -> tuple:

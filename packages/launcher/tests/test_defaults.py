@@ -167,14 +167,19 @@ def test_a_wrong_typed_live_row_keeps_its_control_with_the_refusal(conditions):
 
 def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
     for name in ("model", "add_dir"):
-        claude, codex = catalog.load("claude")[name], catalog.load("codex")[name]
+        claude, codex, grok = (catalog.load(h)[name] for h in ("claude", "codex", "grok"))
         assert (claude.type, claude.default) == (codex.type, codex.default)
+        assert (claude.type, claude.default) == (grok.type, grok.default)
     listed = rows()
     assert listed["add_dir"]["line"] == (
-        "Claude and Codex launches both read it. Claude: Another directory the session's "
-        "tools may reach; may be given more than once. Codex: Another directory the "
-        "session may write to; may be given more than once.")
-    assert listed["model"]["line"].startswith(defaults.BOTH + " Claude: The model: ")
+        "Claude, Codex and Grok launches all read it. Claude: Another directory the "
+        "session's tools may reach; may be given more than once. Codex: Another directory "
+        "the session may write to; may be given more than once. Grok: Another directory "
+        "the session's tools may reach; may be given more than once.")
+    assert listed["model"]["line"].startswith(
+        defaults.read_by(["claude", "codex", "grok"]) + " Claude: The model: ")
+    # A name only Claude and Codex have keeps the line both read.
+    assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
 
 
 def test_the_six_rows_with_no_group_sit_under_start(conditions):

@@ -564,6 +564,8 @@ def _sample(row: catalog.Row, work: Path) -> tuple[object, dict]:
         return True, {}
     if row.type == "bool":
         return not row.default, {}
+    if row.type in ("int", "float"):
+        return 3, {}
     if row.values:
         return next(v for v in row.values if v != row.default), {}
     if row.name == catalog.EXTRA:

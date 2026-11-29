@@ -1,10 +1,11 @@
 # moxi-launcher
 
-Moxi's launcher starts Claude Code and Codex sessions. A launch is one call: it takes at
-most one preset, lays the flags you type over it, checks the result against a catalog of
-each harness's flags, composes the command, writes a row to the launch log, and starts the
-session in this terminal, headless, or (with slots) in a tmux slot. The CLI calls the same
-library a script can import, in its own process; there is no service and no socket.
+Moxi's launcher starts Claude Code, Codex and Grok sessions. A launch is one call: it
+takes at most one preset, lays the flags you type over it, checks the result against a
+catalog of each harness's flags, composes the command, writes a row to the launch log, and
+starts the session in this terminal, headless, or (with slots) in a tmux slot. The CLI
+calls the same library a script can import, in its own process; there is no service and
+no socket.
 
     uv tool install moxi
     moxi install launcher
@@ -39,15 +40,17 @@ The flags are the catalog's rows: the launcher's own (`--harness`, `--cwd`, `--p
 `--instructions`, `--identity` and the rest) and the harness's (`--model`,
 `--permission-mode`, `--sandbox`, `--add-dir` and so on). `moxi launcher catalog` lists
 every row this install offers, and marks the rows the launcher sets itself and the rows
-whose module is not installed. `--name` is the launcher's own row, the session's name
-(below); it used to be passed on to the harness with a warning, which for Claude Code
-set its display name. Claude Code still shows the name you give, and Codex, which has
-no name flag, is no longer handed it. A flag the catalog does not know is passed on to the
-harness, last on its argv, after one warning line; the words after `--` are passed on as
-given. A passed-on flag that would set a row the launcher owns (the session id, a resume)
-or a permission row is refused, so the permission check always sees it. So is one that
-sets what a permission row sets another way: Claude's `--dangerously-skip-permissions`
-and a `--settings` JSON string with a `permissions` mode, allow or deny list; Codex's
+whose module is not installed. `moxi launcher catalog grok` (a plain harness, below) also
+marks the launcher rows a Grok launch doesn't take, each with why. `--name` is the
+launcher's own row, the session's name (below); it used to be passed on to the harness
+with a warning, which for Claude Code set its display name. Claude Code still shows the
+name you give, and Codex, which has no name flag, is no longer handed it. A flag the
+catalog does not know is passed on to the harness, last on its argv, after one warning
+line; the words after `--` are passed on as given. A passed-on flag that would set a row
+the launcher owns (the session id, a resume) or a permission row is refused, so the
+permission check always sees it. So is one that sets what a permission row sets another
+way: Claude's `--dangerously-skip-permissions` and a `--settings` JSON string with a
+`permissions` mode, allow or deny list; Codex's
 `--dangerously-bypass-approvals-and-sandbox` and `--approve-for-me` (and their hidden
 aliases `--yolo` and `--not-so-yolo`), and a config override (passed on, or a `--config`
 item) keyed `sandbox_mode` or `approval_policy`. A settings file, or a Codex profile, is
@@ -59,6 +62,37 @@ permission mode and tool lists, Codex's sandbox and approval) is a posture row. 
 that sets one to something other than your default (your `[defaults]` value, else the
 shipped one) is refused unless you add `--off-posture`. Put the posture you work with in
 `[defaults]`.
+
+**Grok, and other plain harnesses.** Grok is a plain harness: its catalog file says
+everything a launch needs (the command, its modes, the targets each mode runs in, where
+the first turn goes, the Moxi modules its launches use, whether unknown flags pass on, and
+any environment names taken out of the child's), and one general composer launches it.
+`moxi launcher run --harness grok --target slot --model grok-4.7` starts it in a slot; in
+a terminal or a slot the first turn is the first word after `grok`, and headless it is
+written to a run file, `<id>.brief.md` (readable by you only, swept with the run log),
+passed with `--prompt-file`. Grok shares Claude's `permission_mode` row, so your
+`[defaults] permission_mode` serves both, and a Grok launch in a mode other than your
+default needs `--off-posture`. A `[defaults]` value that any harness's row refuses is an
+error in `[defaults]`: a Claude-only value such as `manual`, which Grok's row lacks,
+refuses every launch of every harness, Claude and Codex included, until you change it, and
+`moxi config set` refuses it. `--always-approve`, `--yolo` and the allow-rule flags are
+refused when passed on, as the posture row they stand in for, and a `GROK_SANDBOX` in your
+environment is taken out of the child's, so only the `sandbox_profile` row
+(`--sandbox-profile`) sets Grok's sandbox. Grok shares the `model` and `effort` rows too,
+so a `[defaults] model` or `effort` reaches every Grok launch, as `model` reaches Codex
+launches: `model = "opus"` composes `-m opus` into a Grok launch, and since Grok's effort
+is a string row, `effort = "xhigh"` composes `--reasoning-effort xhigh` unchecked, though
+Grok's help suggests low, medium and high. Type `--model` or `--leave-out model` on a Grok
+launch to choose otherwise. Grok starts subagents unless you pass `--no-subagents` (the
+`subagents` row, on by default). A headless Grok launch's run log holds Grok's stderr
+lines mixed in with its output, so with a JSON `--output-format` keep the lines that parse
+as JSON. A plain launch carries no comms name, seat instructions or start posture (each
+refused, `not-carried`), mints no session id, and starts no turns host; resume, fork,
+relaunch, exit-session, keep-warm and clear-expired refuse it (`plain-harness`: use the
+harness itself), and park leaves it alone. A first turn on the command line of a command
+found as a Windows `.cmd` or `.bat` file is refused (`batch-prompt`); launch headless
+there. `moxi launcher preview` prints a `removes:` line naming the environment names a
+launch takes out.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
@@ -1287,18 +1321,30 @@ launch is using, it comes off. Opening the sheet closes the palette and Options,
 opening Options closes the sheet. On a phone the sheet fills the screen. A seat that a
 running launch holds, one launched from the seat or
 under the seat's identity, reads `running`, and its `Open` (and Shift+Enter) goes where the
-Sessions row's `Open` goes. A preset with a problem at level `error` reads `needs a fix`,
-and the presets file's own problems show at the palette's foot. On a phone a palette fills
-the screen, with `Close`. While a seat is applied a line under the box names it and says
-where it runs (`Seat ui-lead · running in slot 3 · Open`), or `not running`. A preset
-applies only when it is picked: picking a project on the line applies none and takes off
+Sessions row's `Open` goes. With comms installed, a seat whose identity comms says a live
+session holds, with no launch of the launcher holding it, reads `running` too, with the
+line `held by a session this launcher did not start` and no `Launch`. With sessions
+installed as well, Home reads comms' roster for that session's harness and id, and the
+row's `Open` (and Shift+Enter) goes to it on the Sessions page, as comms' own page links
+it; without sessions, or while the roster names no session for the name, the row has no
+`Open`. With comms the Project palette's `Next name` column says `next <name>` on each
+project preset, read from `/api/agent-names` when a palette opens, when a project preset
+is applied and as launches start and end. A preset with a problem at level `error` reads
+`needs a fix`, and the presets file's own problems show at the palette's foot. On a phone
+a palette fills the screen, with `Close`. While a seat is applied a line under the box
+names it and says where it runs (`Seat ui-lead · running in slot 3 · Open`), that a
+session the launcher did not start holds its name (with `Open` to that session where the
+roster names it), or `not running`. A preset applies only when it is picked: picking a project on the line applies none and takes off
 a project preset picked before (a seat stays), and Home opens with none. A preset that
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
 harness, the model and the effort. The button names where the launch runs, and its caret
 opens the choices: each slot with its state, your terminal, or headless. While a project
 preset without a fixed `identity` is applied and comms is installed, Home suppresses
 earlier or default comms name fill and labels the button with the preset's next free comms
-name from `/api/agent-names` (`Launch <name>`). If `/api/preview` resolves a different
+name from `/api/agent-names` (`Launch <name>`), and a Names line under the box lists the
+preset's names in order as far as one past the next (`Names kestrel-lead running ·
+kestrel-helper next · then kestrel-worker-1`). Without comms, or when that read fails,
+neither the column nor the line is drawn and the button names no name. If `/api/preview` resolves a different
 name because that name was taken since, the box does not launch and relabels the button
 (`<was> was taken · Launch <now>`) for a second press. A missing slot
 reads `missing, made again at launch` and can be picked; a slot the next launch reserves
@@ -1392,7 +1438,8 @@ Each entry also carries `model` and `effort`, the values the launch was made wit
 command line spells them, each null where the launch set none; neither is marked, so the
 phone gets them as the desk does. `seat` names the seat preset the launch was made from,
 null for any other launch; it is a name, as `identity` is, and not marked either. Home's
-Seat palette reads it, with `identity`, to say which seats run. `next_keep_alive_at` says when keep-warm's next nudge
+Seat palette reads it, with `identity`, to say which seats run; `/api/agent-names` adds the
+seats comms says a session the launcher did not start holds. `next_keep_alive_at` says when keep-warm's next nudge
 is due for a session it covers (`covered`): the moment its window opens, 900 seconds
 before `cache.until`, written as `until` is (`2026-11-26T14:32:07Z`). A time already
 past means the nudge goes at the timer's next ask, within about two minutes. It is null

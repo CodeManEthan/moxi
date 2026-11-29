@@ -193,6 +193,12 @@ modes = ["print"]
 harness = "claude"
 checked = "2.1.314"
 
+[catalog.modes.interactive]
+words = "claude"
+
+[catalog.modes.print]
+words = "claude -p"
+
 [catalog.help.claude]
 command = ["claude", "--help"]
 modes = ["interactive", "print"]
