@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The connector's `search_memory` and `recall` answers now carry every displayed fact
+  in their structured values and render their text from those values. Search hit times
+  carry the shown zone's offset and a settings-formatted display string. Source framing,
+  withheld unscannable strings and recall guidance are explicit, and the connector
+  dependencies now require the releases that provide these time and answer checks.
 - `moxi memory search` looks for rows holding every word first. When fewer than the
   limit do, it fills the list with rows holding any of the words, in their own order,
   and prints `fewer than N hits had every word; the rest have any word` where those
