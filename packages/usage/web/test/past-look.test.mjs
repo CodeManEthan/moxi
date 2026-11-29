@@ -18,6 +18,13 @@ test("the running sessions past 2x rise with their names heavy, cold and the res
   assert.equal(some.lead, "a, b and c");
   assert.equal(some.rest, " are running past their 2× restart mark; a went cold. Resuming it costs $3.25.");
   assert.equal(some.compare, null, "Compare them only for two");
+  const mixed = pastLook([one("a", true, 3.25, 1.5), one("b", true, null, 1.2)]);
+  assert.equal(mixed.rest, " are running past their 2× restart mark and went cold. Resuming a costs $3.25; b has no price.",
+               "one session's resume cost never reads as both sessions'");
+  const three = pastLook([one("a", true, 3.25, 1.5), one("b", true, null, 1.4), one("c", true, null, 1.2)]);
+  assert.equal(three.rest, " are running past their 2× restart mark and went cold. Resuming a costs $3.25; b and c have no price.");
+  assert.equal(pastLook([one("a", true, null), one("b", true, null)]).rest,
+               " are running past their 2× restart mark and went cold.");
   const furthest = pastLook([one("a", null, null, 1.2), one("b", null, null, 1.5)]);
   assert.equal(furthest.lead, "b and a", "the furthest past its mark first");
   assert.deepEqual(furthest.compare, [{ harness: "claude", session: "b" }, { harness: "claude", session: "a" }]);

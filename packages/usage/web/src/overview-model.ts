@@ -578,7 +578,8 @@ function listWords(items: readonly string[]): string {
 /**
  * The row for the running sessions past their 2× mark, first among the rows since it asks
  * for an act: their names, heavy, the furthest past first, then `is running past its 2× restart mark` and, where
- * cache says one is cold, that it went cold and what resuming it costs. With exactly two,
+ * cache says one is cold, that it went cold and what resuming it costs, naming the cold
+ * sessions that have no price when some have one. With exactly two,
  * `Compare them` opens them side by side. Null with none.
  */
 export function pastLook(given: readonly PastSession[]): Look | null {
@@ -588,9 +589,15 @@ export function pastLook(given: readonly PastSession[]): Look | null {
   const mark = `${markName(LAST_MARK)} restart mark`;
   let rest = one ? ` is running past its ${mark}` : ` are running past their ${mark}`;
   const cold = sessions.filter((session) => session.cold === true);
-  const costs = cold.map((session) => session.resume).filter((dollars): dollars is number => dollars !== null)
-    .map((dollars) => fmtCost(dollars));
-  const resume = costs.length === 0 ? "" : ` Resuming ${cold.length === 1 ? "it" : "them"} costs ${listWords(costs)}.`;
+  const priced = cold.filter((session) => session.resume !== null);
+  const unpriced = cold.filter((session) => session.resume === null);
+  const costs = listWords(priced.map((session) => fmtCost(session.resume as number)));
+  // One session's figure never stands for the others': with some unpriced, the sentence
+  // names whose cost it is and which have none.
+  const resume = priced.length === 0 ? ""
+    : unpriced.length === 0 ? ` Resuming ${cold.length === 1 ? "it" : "them"} costs ${costs}.`
+    : ` Resuming ${listWords(priced.map((session) => session.name))} costs ${costs}; `
+      + `${listWords(unpriced.map((session) => session.name))} ${unpriced.length === 1 ? "has" : "have"} no price.`;
   if (cold.length === 0) rest += ".";
   else if (cold.length === sessions.length) rest += ` and went cold.${resume}`;
   else rest += `; ${listWords(cold.map((session) => session.name))} went cold.${resume}`;

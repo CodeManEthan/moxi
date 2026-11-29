@@ -622,8 +622,9 @@ limits' own pieces.
 - `Needs a look`: first, where the launcher module is installed, the sessions running now
   that are past their own 2× restart mark, their names heavy (`builder-1 and planner are
   running past their 2× restart mark`); where the cache module says one went cold, it says
-  so and what resuming it costs (`builder-1 went cold. Resuming it costs $3.25.`), and for
-  exactly two, `Compare them` opens them side by side. Then a model with tokens and no price
+  so and what resuming it costs (`builder-1 went cold. Resuming it costs $3.25.`); a cold
+  session with no price is named as having none (`Resuming builder-1 costs $3.25; planner
+  has no price.`), so one session's figure never reads as the others'. For exactly two, `Compare them` opens them side by side. Then a model with tokens and no price
   in the last 30 days, and what that does to the totals.
 - `What the rest buys`: `38% left buys about 31.0M output, about $2,560 at API prices, at
   this window's rate; $840 to $5,430 at the rates its climbs ran at.`, with `how this is
