@@ -135,12 +135,13 @@ WAITING = lb.Out("table", items={
 })
 
 #: One build of the strip: its round and stage, the line of its commission, whether the
-#: round has closed, its act in words and when, its builder and branch, and its stage's
-#: steps with their cells.
+#: round has closed, its act in words and when, the step it is on and that step's state,
+#: its builder and branch, and its stage's steps with their cells.
 RECENT = lb.Out("table", items={
     "round": TEXT, "project": TEXT, "stage": TEXT, "build": INT, "closed": BOOL,
     "act_at": _s(),
     "act": lb.Out("string", mark="scrub"), "builder": _s(), "branch": _s(),
+    "on": lb.Out("table", items={"step": TEXT, "state": TEXT}),
     "steps": WORDS, "cells": _list(CELL),
 })
 

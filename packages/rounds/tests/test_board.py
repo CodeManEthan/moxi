@@ -703,7 +703,8 @@ def test_a_card_counts_what_the_finishes_left_and_the_strip_still_says_landed(ki
            where="branch-b1", why="its worktree was kept")
     made = board.part(showing.show(ROUND, refresh=False), {})
     assert board.card(made, board.Items())["kept"] == 3
-    assert [one["act"] for one in board.strip([made])] == ["landed"]
+    assert [(one["act"], one["on"]) for one in board.strip([made])] == [
+        ("landed", {"step": "landed", "state": "done"})]
 
 
 def test_the_page_s_events_give_a_kept_worktree_as_the_place_it_names_here(
@@ -803,6 +804,7 @@ def test_the_strip_holds_the_newest_acts_and_the_stage_as_it_reads_now(kit):
     made = part(seen=seen_of("B1", "B2"))
     found = board.strip([made], size=1)
     assert [(one["stage"], one["act"]) for one in found] == [("B1", "check passed")]
+    assert found[0]["on"] == {"step": "verify-build", "state": "ready"}
     assert found[0]["builder"] == "builder-1"
     assert [one["step_state"] for one in found[0]["cells"]][:2] == ["done", "done"]
     assert found[0]["steps"][:3] == ["commission", "build", "check"]
@@ -811,6 +813,15 @@ def test_the_strip_holds_the_newest_acts_and_the_stage_as_it_reads_now(kit):
     commissions = [event["n"] for event in made.state.history
                    if event["type"] == "build.commissioned"]
     assert [one["build"] for one in board.strip([made])] == commissions
+
+
+def test_a_dropped_build_has_a_done_dropped_terminal_step_in_the_strip(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    append(round_dir, "build.dropped", stage="B1")
+    made = part()
+    assert board.strip([made])[0]["on"] == {"step": "dropped", "state": "done"}
 
 
 # -- the passage -------------------------------------------------------------------------

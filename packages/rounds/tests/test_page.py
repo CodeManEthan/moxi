@@ -153,6 +153,9 @@ def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
     assert [one["id"] for one in waiting["waits"]] == ["B1.W1"]
     assert waiting["not_shown"][0]["rows"]
     assert [(one["stage"], one["act"]) for one in value["recent"]][0][0] == "B1"
+    assert all(set(one["on"]) == {"step", "state"} for one in value["recent"])
+    dropped = next(one for one in value["recent"] if one["stage"] == "B2")
+    assert dropped["on"] == {"step": "dropped", "state": "done"}
     assert all({"text", "code", "weight"} <= set(part)
                for one in value["rounds"] for part in one["phrase"])
 

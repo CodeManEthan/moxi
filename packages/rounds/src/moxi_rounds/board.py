@@ -48,8 +48,9 @@ finished), `moving`.
 
 **The strip** (`strip`): a build's act is the newest event of its round's log that
 names its stage, from its commission on, apart from what its finish left behind
-(`finish.kept`), which is part of the landing before it; the strip is the ten newest
-acts.
+(`finish.kept`), which is part of the landing before it. Its `on` is the stage's first
+unsettled step and that step's state, or a done `landed` or `dropped` terminal step; the
+strip is the ten newest acts.
 
 **A round's card** (`card`) counts what the finishes of its builds left behind
 (`finish_actions.kept_of`): worktrees, scratch folders, branches and checkouts of a
@@ -830,7 +831,8 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
     """The builds last acted on, newest first, `size` of them, ties to the later event
     in its log: each with its round, stage, the line of its commission (`build`), which
     tells two builds of one stage apart, whether its round has closed, its act and
-    when, the builder and branch, and its stage's cells as they read now."""
+    when, the step it is on, the builder and branch, and its stage's cells as they read
+    now."""
     found = []
     for one in parts:
         for act in acts(one):
@@ -845,11 +847,23 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
                      "stage": build.stage, "build": build.n,
                      "closed": one.state.status != states.OPEN,
                      "act_at": event.get("at"), "act": act_words(event),
+                     "on": _build_on(one, build),
                      "builder": checking.commission_of(one.state, build).get("builder"),
                      "branch": build.branch,
                      "steps": [step.step for step in stage_steps],
                      "cells": [cell(one, step, Items()) for step in stage_steps]})
     return made
+
+
+def _build_on(part_: Part, build: builds.Build) -> dict:
+    """The first unsettled step of `build`, or its terminal step."""
+    if build.ended == builds.DROPPED:
+        return {"step": "dropped", "state": steps.DONE}
+    if build.ended == builds.FINISHED:
+        return {"step": "landed", "state": steps.DONE}
+    step = _first_unsettled(part_, build.stage)
+    return ({"step": "landed", "state": steps.DONE} if step is None
+            else {"step": step.step, "state": step.state})
 
 
 def tenth_act(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> str | None:
