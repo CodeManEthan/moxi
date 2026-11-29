@@ -34,11 +34,11 @@ TOKEN = "T" * 43
 SERVER_ID = "0123456789abcdef0123456789abcdef"
 PORT = 4321
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
-ROUTES = ["/api/catalog", "/api/presets", "/api/form", "/api/launches", "/api/sessions",
-          "/api/state", "/api/runs", "/api/places", "/api/targets", "/api/last", "/api/recents",
-          "/api/recent", "/api/name", "/api/preview", "/api/launch", "/api/resume",
-          "/api/preset", "/api/preset-remove", "/api/keep-warm", "/api/running",
-          "/api/events"]
+ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api/launches",
+          "/api/sessions", "/api/state", "/api/runs", "/api/places", "/api/targets",
+          "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
+          "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
+          "/api/keep-warm", "/api/running", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
 #: recorded values, argv or brief, and a process's facts.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
@@ -1125,6 +1125,7 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     # Home's Sessions row reads its one route and follows its topic.
     running = (WEB / "running.js").read_text(encoding="utf-8")
     assert '"api/running"' in running and '"launcher","running"' in running
+    assert "api/keep-warm" not in running and "Keep warm" not in running
     assert "fetch(" not in running and "WebSocket" not in running
     assert "EventSource" not in running
     # Home's Launches row reads the launch log and the live launches' states as the panel
