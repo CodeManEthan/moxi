@@ -218,6 +218,8 @@ let refusedWindow: Feed<OpenedWindow> | null = null;
  * a group's label column in it, px. */
 const COLUMN_PX = 680;
 const LABEL_PX = 144;
+/** The width of Compare's `On one scale` column, px. */
+const SCALE_PX = 320;
 
 const STYLES = css`
   :host { display: block; max-width: 1200px; min-width: 0; margin: 0 auto; padding: 0 0 16px;
@@ -507,7 +509,7 @@ const STYLES = css`
            border-top: 1px solid var(--moxi-border); font-size: var(--moxi-font-size-sm); line-height: 18px; }
   .sfoot .act { color: var(--moxi-text-dim); }
   .sagent { margin-top: 14px; }
-  .cmp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 300px; gap: 28px; align-items: start; }
+  .cmp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) ${SCALE_PX}px; gap: 28px; align-items: start; }
   .cmp h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
   .cmp h2 button { padding: 0; border: 0; background: none; font: inherit; color: var(--moxi-text); text-align: left;
                    cursor: pointer; overflow-wrap: anywhere; }
@@ -519,7 +521,7 @@ const STYLES = css`
                        text-align: right; vertical-align: top; }
   .cmpt th:first-child, .cmpt td:first-child { padding-left: 0; text-align: left; }
   .cmpt thead th { border-top: 0; font-weight: 600; overflow-wrap: anywhere; }
-  .cmpt tbody th { color: var(--moxi-text-dim); }
+  .cmpt tbody th { color: var(--moxi-text-dim); white-space: nowrap; }
   .cmpt td.more { font-weight: 600; }
   .pick { display: block; padding: 12px 14px; font-size: 14px; line-height: 20px; }
   .pick h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
@@ -2164,7 +2166,7 @@ export class UsagePage extends LitElement {
   #tabWidths(): { chart: number; map: number; side: number } {
     const wide = this.width > 960;
     return { chart: Math.max(240, wide ? this.width - 380 - 32 : this.width), map: wide ? 380 : Math.max(200, this.width),
-             side: Math.max(240, wide ? Math.floor((this.width - 300 - 56) / 2) : this.width) };
+             side: Math.max(240, wide ? Math.floor((this.width - SCALE_PX - 56) / 2) : this.width) };
   }
 
   /** A session's own tab: its head with its acts, cache's word on it, the request bars
