@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The first `claim` of a granted sender returns its credential once. comms stores only
+  the hash, and the credential is left out of the result's representation. A second
+  claim, an unknown grant, a revoked grant, or one still unclaimed past the bound it
+  was given is refused `grant-refused`. The late one is revoked, which frees the name.
 - Granted senders: `grant_sender` records a launch's sender name, formed as a scoped
   sender's name is (`builder-subconscious@acme` for `builder@acme` and the word
   `subconscious`), and returns the grant's id. A name a live session holds, a send-only

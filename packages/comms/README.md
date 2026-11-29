@@ -209,7 +209,10 @@ A launch may be granted a sender formed the same way, for a word of its own
 The name is refused `grant-conflict` when a live session holds it, it is a send-only
 name, a module declares the word for a scoped sender, or an unrevoked grant holds it,
 and the refusal names what holds it. While the grant stands, no session binds the name,
-no program registers it and nobody mails it. This is interface 4.
+no program registers it and nobody mails it. `claim` hands the grant's credential to
+the first caller, once, and stores only its hash. A grant still unclaimed past the
+bound it was given is revoked. A second claim, a revoked grant or an unknown one is
+refused `grant-refused`. This is interface 4.
 
 Every new `moxi comms send` says what it wants back with `--posture`: `none` (no reply; a
 reply to it is refused), `optional` (a reply only if the recipient has something to add;

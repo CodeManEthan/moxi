@@ -4,15 +4,21 @@ registers it and nobody mails it."""
 
 from __future__ import annotations
 
+import hashlib
 import inspect
+import logging
+import os
 import re
 import sqlite3
+from pathlib import Path
 
 import pytest
 from moxi.store import transaction
 
-from moxi_comms import api, reserved, store, wire
+from moxi_comms import api, grants, reserved, store, wire
+from moxi_comms.bindings import stamp
 from moxi_comms.client import DaemonClient, DaemonError
+from moxi_comms.membership import DEFAULT_PROC
 from moxi_comms.paths import daemon_socket
 from moxi_comms.store import open_read, open_write
 from moxi_comms.store import schema as schema_mod
@@ -289,3 +295,122 @@ def test_a_revoked_grant_lets_the_name_bind(rig):
     assert not rig.daemon.resolve("builder-subconscious@acme").send_only
     got = bind(name="builder-subconscious", scope="acme")
     assert got["identity"]["qualified"] == "builder-subconscious@acme"
+
+
+# --------------------------------------------------------------------------- the claim
+
+def test_claim_takes_the_grant_id():
+    params = inspect.signature(api.claim).parameters
+    assert list(params) == ["grant_id"]
+
+
+def _stored_text() -> bytes:
+    blob = store.path().read_bytes()
+    wal = Path(str(store.path()) + "-wal")
+    if wal.exists():
+        blob += wal.read_bytes()
+    return blob
+
+
+def test_the_first_claim_returns_the_credential_once():
+    grant_id = grant()
+    got = api.claim(grant_id)
+    assert (got.grant_id, got.name, got.recipient) == (
+        grant_id, "builder-subconscious@acme", "builder@acme")
+    assert got.credential not in repr(got) and got.credential not in str(got)
+    row = rows()[0]
+    assert row["credential_hash"] == hashlib.sha256(got.credential.encode()).hexdigest()
+    assert got.credential.encode() not in _stored_text()
+    assert (row["claimed"], row["revoked"], row["claim_pid"]) == (1, 0, os.getpid())
+    st = DEFAULT_PROC.stat(os.getpid())
+    assert row["claim_started"] == (None if st is None else st[1])
+    assert STAMP.match(row["claimed_at"])
+    with pytest.raises(api.GrantRefused) as caught:
+        api.claim(grant_id)
+    assert caught.value.code == api.GRANT_REFUSED == "grant-refused"
+    assert "already claimed" in str(caught.value)
+    assert got.credential not in str(caught.value)
+    assert rows()[0]["credential_hash"] == row["credential_hash"]
+
+
+def test_the_credential_is_not_logged(caplog):
+    with caplog.at_level(logging.DEBUG, logger="comms.grants"):
+        got = api.claim(grant())
+    assert got.credential not in caplog.text
+
+
+def test_a_grant_id_that_is_not_one_is_refused_and_writes_nothing():
+    with pytest.raises(ValueError):
+        api.claim(None)
+    with pytest.raises(api.GrantRefused, match="no such grant"):
+        api.claim("")
+    assert not store.path().exists()
+
+
+def test_an_unknown_grant_is_refused():
+    grant()
+    with pytest.raises(api.GrantRefused, match="no such grant") as caught:
+        api.claim("missing")
+    assert caught.value.code == "grant-refused"
+    assert len(rows()) == 1
+
+
+def test_a_revoked_grant_cannot_be_claimed():
+    grant_id = grant()
+    write("UPDATE grants SET revoked = 1, revoked_at = '2026-01-01T00:00:00Z' "
+          "WHERE id = ?", (grant_id,))
+    with pytest.raises(api.GrantRefused, match="is revoked"):
+        api.claim(grant_id)
+    assert rows()[0]["claimed"] == 0 and rows()[0]["credential_hash"] is None
+
+
+def test_a_grant_unclaimed_past_its_bound_is_revoked_and_frees_the_name():
+    grant_id = grant(unclaimed_s=30)
+    write("UPDATE grants SET granted_at = '2020-01-01T00:00:00Z' WHERE id = ?",
+          (grant_id,))
+    with pytest.raises(api.GrantRefused, match="unclaimed past its bound") as caught:
+        api.claim(grant_id)
+    assert caught.value.code == "grant-refused"
+    row = rows()[0]
+    assert (row["revoked"], row["claimed"], row["credential_hash"]) == (1, 0, None)
+    assert STAMP.match(row["revoked_at"])
+    assert grant(launch="later") != grant_id
+
+
+def test_a_grant_at_exactly_its_bound_can_still_be_claimed():
+    grant_id = grant(unclaimed_s=10)
+    write("UPDATE grants SET granted_at = ? WHERE id = ?", (stamp(1000), grant_id))
+    got = grants.claim(grant_id, clock=lambda: 1010)
+    assert got.grant_id == grant_id and got.credential
+    assert rows()[0]["claimed"] == 1
+
+
+def test_a_grant_just_past_its_bound_is_revoked():
+    grant_id = grant(unclaimed_s=10)
+    write("UPDATE grants SET granted_at = ? WHERE id = ?", (stamp(1000), grant_id))
+    with pytest.raises(api.GrantRefused, match="unclaimed past its bound"):
+        grants.claim(grant_id, clock=lambda: 1010.001)
+    assert rows()[0]["revoked"] == 1 and rows()[0]["claimed"] == 0
+
+
+def test_a_claim_records_the_process_view_it_is_given():
+    class View:
+        def stat(self, pid):
+            assert pid == os.getpid()
+            return (1, "start-token")
+
+    grants.claim(grant(), proc=View())
+    assert rows()[0]["claim_started"] == "start-token"
+    assert rows()[0]["claim_pid"] == os.getpid()
+
+
+def test_a_process_view_that_cannot_be_read_still_claims():
+    class View:
+        def stat(self, pid):
+            raise OSError("unread")
+
+    got = grants.claim(grant(), proc=View())
+    assert got.credential
+    assert rows()[0]["claim_pid"] == os.getpid()
+    assert rows()[0]["claim_started"] is None
+    assert got.credential.encode() not in _stored_text()

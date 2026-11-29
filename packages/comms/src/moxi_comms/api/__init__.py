@@ -73,6 +73,13 @@ scoped sender: no module declares its word, and it is not a send-only name in `r
   scoped word, or an unrevoked grant holds the name. `holders` names which, and the
   message names them. Nothing is written on a refusal. While the grant is unrevoked, no
   session binds the name, no program registers it and nobody mails it.
+* `claim(grant_id)` answers the grant's first claim only. It returns a `Claim`
+  (`grant_id`, `credential`, `name`, `recipient`). The credential is minted for that
+  claim and handed back once; comms stores only its hash, and `repr` leaves the
+  credential out. A second claim, an unknown id, a revoked grant, or a grant still
+  unclaimed past `unclaimed_s` raises `GrantRefused` (`grant-refused`). The late one
+  is revoked, which frees the name. Raises `ValueError` when `grant_id` is not a
+  string.
 * `delivered_messages(text)` reads a text a session was handed (a delivered digest, with
   whatever its harness put around it) back into the messages comms framed in it: one
   `DeliveredMessage` (`message_id`, and `start` and `end`, where it runs in the text,
@@ -401,7 +408,10 @@ def scoped_state(module: str, parent: str, *, word: str | None = None) -> Scoped
 
 GrantError = _grants.GrantError
 GrantConflict = _grants.GrantConflict
+GrantRefused = _grants.GrantRefused
 GRANT_CONFLICT = _grants.GRANT_CONFLICT
+GRANT_REFUSED = _grants.GRANT_REFUSED
+Claim = _grants.Claim
 
 
 def grant_sender(recipient: str, word: str, launch: str, *, unclaimed_s: float) -> str:
@@ -417,6 +427,17 @@ def grant_sender(recipient: str, word: str, launch: str, *, unclaimed_s: float) 
     scoped word, or an unrevoked grant holds the name.
     """
     return _grants.grant_sender(recipient, word, launch, unclaimed_s=unclaimed_s)
+
+
+def claim(grant_id: str) -> Claim:
+    """Claim the grant `grant_id` and return its credential, once.
+
+    A second claim, an unknown id, a revoked grant, or a grant still unclaimed past
+    the bound it was given raises `GrantRefused` and returns nothing. The late grant
+    is revoked. Raises `ValueError` when `grant_id` is not a string. The credential
+    is not stored and is left out of the result's `repr`.
+    """
+    return _grants.claim(grant_id)
 
 
 def delete(sender: Sender, message_id, *, timeout_s: float = 30.0) -> DeleteResult:
@@ -941,7 +962,8 @@ def daemon_socket() -> Path:
 __all__ = [
     "INTERFACE", "send", "send_as", "send_under", "check", "delete", "DeleteResult", "Sender", "SendResult",
     "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-    "SCOPED_REASONS", "grant_sender", "GrantError", "GrantConflict", "GRANT_CONFLICT",
+    "SCOPED_REASONS", "grant_sender", "claim", "Claim", "GrantError", "GrantConflict",
+    "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
     "delivered_messages", "DeliveredMessage",
     "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",

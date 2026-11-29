@@ -128,7 +128,8 @@ def test_interface_2_holds_its_names():
         "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
         "SHELL_REACH_ENV", "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
         "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-        "SCOPED_REASONS", "grant_sender", "GrantError", "GrantConflict", "GRANT_CONFLICT",
+        "SCOPED_REASONS", "grant_sender", "claim", "Claim", "GrantError", "GrantConflict",
+        "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
         "delivered_messages", "DeliveredMessage"}
     for name in api.__all__:
         assert hasattr(api, name), name
