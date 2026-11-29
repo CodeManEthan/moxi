@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The declare guard covers a queued launch too: an agent's `moxi launcher queue add` (or
+  `launcher queue add`) with no `--declaration` is refused as a bare `launcher run` is.
 - The launch log keeps a run queue (schema version 7): `queue_jobs`, one row per queued job
   with its settings, brief, state and runs, and `queue_events`, what happened to each job,
   its notices among them. Ended jobs and their events are swept after `queue.keep_days`
