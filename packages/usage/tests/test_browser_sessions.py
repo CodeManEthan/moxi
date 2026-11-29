@@ -73,8 +73,15 @@ def page(shell, ui_contexts):
     return ui_contexts(shell).pages[0]
 
 
-def sessions(page):
-    panel = open_tab(page, "sessions")
+def sessions(page, *, opened: bool = False):
+    """The Sessions tab's element, once its first row is drawn. `opened`: the test went to
+    the page itself, so it is not opened again (a second load while the first still loads
+    its scripts cuts those short, and Firefox says so on the console)."""
+    if opened:
+        panel = page.locator("#moxi-panel > moxi-usage-page")
+        expect(panel.get_by_role("tablist", name="Usage views")).to_be_visible()
+    else:
+        panel = open_tab(page, "sessions")
     tab = view_of(panel).locator("[data-part=sessions-tab]")
     expect(rows_of(tab).first).to_be_visible()
     return panel, tab
@@ -161,7 +168,7 @@ def test_last_30_days_reads_500_rows_at_once_and_draws_only_those_in_view(page):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     response = page.goto("/m/usage/sessions")
     assert "style-src 'self'" in response.headers["content-security-policy"]
-    _panel, tab = sessions(page)
+    _panel, tab = sessions(page, opened=True)
     with page.expect_request(lambda request: "/m/usage/api/sessions?" in request.url
                              and "top=500" in request.url and "since=" in request.url) as sent:
         chip(tab, "Last 30 days").click()
