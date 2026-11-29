@@ -354,15 +354,17 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_3_and_no_other():
+def test_usage_offers_interfaces_1_to_4_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3}
-    for interface in (1, 2, 3):
+    assert module.INTERFACES == {1, 2, 3, 4}
+    for interface in (1, 2, 3, 4):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=4).ok
+    assert not modules.load("usage", interface=5).ok
+    assert api.windows("claude") == ("5h", "7d")
+    assert api.windows("grok") == ()
     # what interface 3 adds is there to call: the stop's stamps and the multiple form
     assert (api.STOP_AT_ENV, api.STOP_HANDOFFS_ENV) == ("MOXI_USAGE_STOP_AT",
                                                         "MOXI_USAGE_STOP_HANDOFFS")

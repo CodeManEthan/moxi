@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 3, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 4, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -7,6 +7,10 @@ usage with `interface=2`, so an older usage refuses it and does not answer witho
 Interface 3 is interface 2 plus the stop, marked below: the names of its two stamps,
 `cost_multiple`, and `threshold` at a multiple `<k>x`. A caller that stamps a stop loads
 usage with `interface=3`.
+Interface 4 is interface 3 plus the room answer, marked below: `room`, `check_rule`,
+`rule`, `windows`, and the types `Room`, `WindowRoom`, `Rule`, `LimitMark` and
+`RuleError`. A caller that asks whether a harness has room loads usage with
+`interface=4`.
 
 Model facts (`moxi_usage.models`):
 
@@ -33,6 +37,24 @@ Limits (`moxi_usage.limits`):
   `limits.codex_pull_after_s` is refreshed through turns when turns is installed. Returns
   `Limits`, whose `pull` says what the pull did. What a reading did not say, and every
   fact of a window with no reading, is `UNKNOWN`; the state's reason says which.
+
+Room (under interface 4; `moxi_usage.limits`, and `windows` from `moxi_usage.windows`):
+
+* `room(harness, rule=None, *, now=None, pull=True)`: whether `harness` has room under
+  a limit rule, as a `Room`. No rule, meaning no marks and no wrap marks, is room,
+  reason `no-rule`. A percent mark is over when the used percent is at or past its
+  percent, and a pace mark when the used percent is strictly above its line, a reset
+  still ahead, however old the reading is. A window that has reset is under. A stale
+  reading under its mark, a window with no reading, or a window with no percent, is
+  left to the rule's `when_unknown` (`wait` or `go`). `wrap` is true when a wrap mark
+  is over, by that same test. `pull` is as in `limits()`. A harness with no reader, or
+  a main window its reader does not give, answers `no-reader` and is not an error. A
+  mapping whose shape `rule()` refuses raises `RuleError`.
+* `rule(mapping)`: the `Rule` a mapping describes. Raises `RuleError`, naming the key.
+* `check_rule(harness, mapping)`: every problem with the rule's shape, and a harness
+  with no reader or a main window its reader does not give. It reads no reading.
+* `windows(harness)`: the main windows that harness's reader can give (`5h` and `7d`
+  for Claude and Codex), or none when it has no reader.
 
 Context (`moxi_usage.context`):
 
@@ -113,7 +135,9 @@ from typing import Any
 _HOMES: dict[str, str] = {
     **dict.fromkeys(("model_facts", "models", "context_window", "table", "summary",
                      "ModelFacts", "Provenance", "Table", "STEPS"), "models"),
-    **dict.fromkeys(("limits", "Limits", "Row", "Pull"), "limits"),
+    **dict.fromkeys(("limits", "Limits", "Row", "Pull", "room", "Room", "WindowRoom",
+                     "check_rule", "rule", "Rule", "LimitMark", "RuleError"), "limits"),
+    **dict.fromkeys(("windows",), "windows"),
     **dict.fromkeys(("report", "Report", "ReportError", "KINDS"), "reports"),
     **dict.fromkeys(("context", "Context"), "context"),
     **dict.fromkeys(("restart_point", "RestartPoint"), "measure"),

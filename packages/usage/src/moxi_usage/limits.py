@@ -45,7 +45,10 @@ Then one row per window, a window being `(harness, limit_id, window_minutes)`:
   unused Codex window reports a reset that moves with the clock, and both cases catch it.
 
 Readings older than `limits.history_days` are pruned here when the last prune is over an
-hour old. Nothing here reads the clock but `limits()` and `window()` with no `now`.
+hour old. `room()` answers whether a harness has room under a limit rule, from these
+same rows, so its pull and its prune are this one's. A mark is over by one test, which
+the wrap marks use too. Nothing here reads the clock but `limits()`, `window()` and
+`room()` with no `now`.
 
 `window(harness, limit_id, minutes, *, now=None)` reads one window alone: its row, picked
 as `limits()` picks it, and the readings of the row's period. It is a pure read: it opens
@@ -890,7 +893,434 @@ def _number(value: Any) -> float | None:
     return value if math.isfinite(value) else None
 
 
+# --- the room answer ------------------------------------------------------------------
+
+_STALE = "stale"
+_UNREAD = "unread"
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class WindowRoom:
+    """One mark of a rule on its window.
+
+    `kind` is `mark` or `wrap`. `percent` is set for a percent mark and `pace` for a
+    pace mark; the other is None. `line_percent` is a pace mark's line at `now`, None
+    when the mark has no line to draw. `state` is `fresh`, `reset`, `stale`, `unread`
+    or `unavailable`. `over` is true only when the mark is over; under and a window
+    that cannot be told are both false, and `state` says which. `room_at` is when this
+    mark stops being over if only the clock moves, None when it is not over. A reset
+    window's `used_percent` is the reading's figure; the mark is judged as 0% used.
+    """
+
+    window: str
+    kind: str
+    state: str
+    over: bool
+    percent: float | None = None
+    pace: float | None = None
+    line_percent: float | None = None
+    used_percent: Any = UNKNOWN
+    resets_at: Any = UNKNOWN
+    age_s: Any = UNKNOWN
+    room_at: float | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        """JSON-ready: times as ISO 8601 UTC, and an `UNKNOWN` value left out and named
+        in `"unknown"`."""
+        out: dict[str, Any] = {
+            "window": self.window, "kind": self.kind, "percent": self.percent,
+            "pace": self.pace, "line_percent": self.line_percent, "state": self.state,
+            "used_percent": self.used_percent, "resets_at": iso(self.resets_at),
+            "age_s": self.age_s, "over": self.over, "room_at": iso(self.room_at),
+        }
+        unknown = [name for name, value in out.items() if value is UNKNOWN]
+        for name in unknown:
+            del out[name]
+        if unknown:
+            out["unknown"] = unknown
+        return out
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Room:
+    """Whether `harness` has room under its limit rule at `now`.
+
+    `has_room` is the answer. `reason` is `no-rule` or `under` when it does, `at-mark`,
+    `pace` or `no-reader` when it does not, and `stale`, `unread` or `unavailable` when
+    the deciding window cannot be told (room is then the rule's `when_unknown`).
+    `window` is the key of the window that decided, None for `no-rule` and `no-reader`.
+    `used_percent`, `resets_at` and `age_s` are that window's, `UNKNOWN` where it was
+    not read. `room_at` is when room is expected if only the clock moves, None when no
+    mark is over. `wrap` is true when a wrap mark is over. `windows` is one
+    `WindowRoom` per mark and wrap mark, marks first. `why` is one line in words.
+    """
+
+    harness: str
+    has_room: bool
+    reason: str
+    wrap: bool
+    windows: tuple[WindowRoom, ...]
+    now: float
+    why: str
+    window: str | None = None
+    used_percent: Any = UNKNOWN
+    resets_at: Any = UNKNOWN
+    age_s: Any = UNKNOWN
+    room_at: float | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        """JSON-ready: times as ISO 8601 UTC, and an `UNKNOWN` value left out and named
+        in `"unknown"`."""
+        out: dict[str, Any] = {
+            "harness": self.harness, "has_room": self.has_room, "reason": self.reason,
+            "window": self.window, "used_percent": self.used_percent,
+            "resets_at": iso(self.resets_at), "age_s": self.age_s,
+            "room_at": iso(self.room_at), "wrap": self.wrap,
+            "windows": [item.as_dict() for item in self.windows],
+            "now": iso(self.now), "why": self.why,
+        }
+        unknown = [name for name, value in out.items() if value is UNKNOWN]
+        for name in unknown:
+            del out[name]
+        if unknown:
+            out["unknown"] = unknown
+        return out
+
+
+def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
+         now: float | None = None, pull: bool = True,
+         env: Mapping[str, str] | None = None) -> Room:
+    """Whether `harness` has room under `rule` at `now`.
+
+    `rule` is a limit-rule mapping or a `Rule`. None, or a rule with no marks and no
+    wrap marks, is no rule: room, and no wrap. A mapping whose shape `rule()` refuses
+    raises `RuleError`. A harness with no reader, or a main window (`5h` or `7d`) its
+    reader does not give, answers `no-reader` and is not an error. Any other harness
+    name is not an error either.
+
+    A mark is over, under or cannot be told by `_mark_over`, and the wrap marks use
+    that same test. The first match decides room: no marks; no reader; some mark over
+    (the one whose `room_at` is latest, a tie going to the first in the rule); some
+    mark that cannot be told (the first, and room is `when_unknown`); else under, and
+    the deciding mark is the one with the least room left. A known no beats a window
+    that cannot be told. `wrap` is worked out on its own: true when any wrap mark is
+    over. A wrap mark that cannot be told sets no wrap.
+
+    `pull` is as in `limits()`. This launches nothing and reads no launcher config.
+    Raises `moxi.config.ConfigError` when a rule that is read needs usage's config and
+    it cannot be read. `now` None is the clock.
+    """
+    parsed = _as_rule(rule)
+    now = time.time() if now is None else float(now)
+    if not parsed.marks and not parsed.wrap_marks:
+        return _room_answer(harness, has_room=True, reason="no-rule", deciding=None,
+                            wrap=False, built=[], now=now, why=_no_rule_why(harness))
+    max_age, days = _limit_settings(env)
+    built = _build_rooms(parsed, harness=harness, now=now, pull=pull, env=env,
+                         max_age=max_age)
+    wrap = any(item.over for item in built if item.kind == "wrap")
+    if not parsed.marks:
+        return _room_answer(harness, has_room=True, reason="no-rule", deciding=None,
+                            wrap=wrap, built=built, now=now,
+                            why=_no_rule_why(harness, wrap=wrap))
+    gap = _reader_gap(harness, parsed)
+    if gap is not None:
+        return _room_answer(harness, has_room=False, reason="no-reader", deciding=None,
+                            wrap=wrap, built=built, now=now, why=gap)
+    marks = [item for item in built if item.kind == "mark"]
+    has_room, reason, deciding = _decide(marks, when_unknown=parsed.when_unknown)
+    return _room_answer(harness, has_room=has_room, reason=reason, deciding=deciding,
+                        wrap=wrap, built=built, now=now,
+                        why=_why(harness, deciding, reason=reason, has_room=has_room,
+                                 days=days))
+
+
+def _no_rule_why(harness: str, *, wrap: bool = False) -> str:
+    text = f"{harness} has no limit rule, so it has room."
+    if wrap:
+        return f"{text} A wrap mark is over."
+    return text
+
+
+def _as_rule(value: Mapping[str, Any] | Rule | None) -> Rule:
+    if value is None:
+        return Rule()
+    if isinstance(value, Rule):
+        return value
+    return rule(value)
+
+
+def _limit_settings(env: Mapping[str, str] | None) -> tuple[float, float]:
+    from .settings import current
+
+    found = current(env)
+    return float(found["limits.max_age_s"]), float(found["limits.history_days"])
+
+
+def _listed(parsed: Rule) -> list[tuple[str, LimitMark]]:
+    """Marks, then wrap marks, each with its kind."""
+    return ([("mark", mark) for mark in parsed.marks]
+            + [("wrap", mark) for mark in parsed.wrap_marks])
+
+
+def _reader_gap(harness: str, parsed: Rule) -> str | None:
+    """The no-reader line, or None when every main window of the rule can be read."""
+    given = windows(harness)
+    if not given:
+        return f"{harness} has no reader, so a limit rule cannot be read"
+    missing: list[str] = []
+    for mark in parsed.marks + parsed.wrap_marks:
+        if (mark.window in _MAIN_WINDOWS and mark.window not in given
+                and mark.window not in missing):
+            missing.append(mark.window)
+    if not missing:
+        return None
+    return f"{harness}'s reader does not give {missing[0]}"
+
+
+def _build_rooms(parsed: Rule, *, harness: str, now: float, pull: bool,
+                 env: Mapping[str, str] | None, max_age: float) -> list[WindowRoom]:
+    given = windows(harness)
+    rows: list[Row] = []
+    turns_down = False
+    if given and harness in HARNESSES:
+        rows = list(limits(harness=harness, now=now, pull=pull, env=env).rows)
+        turns_down = harness == CLAUDE and not _turns_available()
+    built: list[WindowRoom] = []
+    for kind, mark in _listed(parsed):
+        blocked = not given or (mark.window in _MAIN_WINDOWS and mark.window not in given)
+        row = None if blocked else _find_row(rows, harness, mark.window)
+        built.append(_window_room(mark, kind=kind, row=row, now=now, max_age=max_age,
+                                  blocked=blocked, turns_down=turns_down))
+    return built
+
+
+def _find_row(rows: list[Row], harness: str, key: str) -> Row | None:
+    """The limits row `key` names, or None when the store has no such window."""
+    parsed = _window_limit(key)
+    if parsed is None:
+        return None
+    minutes, limit_id = parsed
+    if limit_id is None:
+        limit_id = MAIN_LIMIT.get(harness)
+        if limit_id is None:
+            return None
+    for row in rows:
+        if (row.harness == harness and row.limit_id == limit_id
+                and row.window_minutes == minutes):
+            return row
+    return None
+
+
+def _window_limit(key: str) -> tuple[int, str | None] | None:
+    """`(minutes, limit id)` for a window key. The limit id is None for the harness's
+    main limit (`5h`, `7d`, `<n>m`)."""
+    minutes = _window_minutes(key)
+    if minutes is None or not isinstance(key, str):
+        return None
+    scoped = _SCOPED_WINDOW.fullmatch(key)
+    if scoped:
+        return minutes, scoped.group(2)
+    return minutes, None
+
+
+def _window_room(mark: LimitMark, *, kind: str, row: Row | None, now: float,
+                 max_age: float, blocked: bool, turns_down: bool) -> WindowRoom:
+    if blocked:
+        state, used, resets, age = UNAVAILABLE, UNKNOWN, UNKNOWN, UNKNOWN
+    else:
+        state, used, resets, age = _classify(row, max_age=max_age, turns_down=turns_down)
+    is_over, line, room_at = _mark_over(mark, state=state, used=used, resets=resets,
+                                        now=now)
+    return WindowRoom(window=mark.window, kind=kind, state=state, over=is_over,
+                      percent=mark.percent, pace=mark.pace, line_percent=line,
+                      used_percent=used, resets_at=resets, age_s=age, room_at=room_at)
+
+
+def _classify(row: Row | None, *, max_age: float,
+              turns_down: bool) -> tuple[str, Any, Any, Any]:
+    """A window's room state and the reading's percent, reset and age."""
+    if row is None:
+        if turns_down:
+            return UNAVAILABLE, UNKNOWN, UNKNOWN, UNKNOWN
+        return _UNREAD, UNKNOWN, UNKNOWN, UNKNOWN
+    if row.reason == NO_TURNS:
+        return UNAVAILABLE, UNKNOWN, UNKNOWN, UNKNOWN
+    if row.observed_at is UNKNOWN and row.used_percent is UNKNOWN:
+        return _UNREAD, UNKNOWN, UNKNOWN, UNKNOWN
+    used, resets, age = row.used_percent, row.resets_at, row.age_s
+    if row.state == UNAVAILABLE or used is UNKNOWN:
+        return UNAVAILABLE, used, resets, age
+    if row.state == RESET:
+        return RESET, used, resets, age
+    if age is UNKNOWN or age > max_age:
+        return _STALE, used, resets, age
+    return FRESH, used, resets, age
+
+
+def _mark_over(mark: LimitMark, *, state: str, used: Any, resets: Any,
+               now: float) -> tuple[bool, float | None, float | None]:
+    """Whether one mark is over, its pace line at `now`, and when it stops being over.
+
+    Room marks and wrap marks both use this. A window that has reset is under, and
+    counts as 0% used, however long ago it reset. A reading with a percent and a
+    reset still ahead is over when a percent mark's used percent is at or past the
+    mark, or a pace mark's is strictly above its line, however old the reading is.
+    Not over on a current reading is under. Not over on a stale reading, or a window
+    with no usable reading, cannot be told: that is not over, so a wrap mark in that
+    state sets no wrap. The line is None for a percent mark and when no line can be
+    drawn. The third value is set only when the mark is over.
+    """
+    if state == RESET or state not in (FRESH, _STALE):
+        return False, None, None
+    if not _finite_number(used) or not _finite_number(resets):
+        return False, None, None
+    minutes = _window_minutes(mark.window)
+    if mark.pace is not None:
+        if minutes is None:
+            return False, None, None
+        line = _pace_line(mark.pace, now=now, resets_at=float(resets), minutes=minutes)
+        if float(used) > line:
+            return True, line, _pace_room_at(mark.pace, used=float(used),
+                                             resets_at=float(resets), minutes=minutes)
+        return False, line, None
+    if mark.percent is None or float(used) < mark.percent:
+        return False, None, None
+    return True, None, float(resets)
+
+
+def _pace_line(pace: float, *, now: float, resets_at: float, minutes: int) -> float:
+    """`pace` times the even rate, as a percent of the window at `now`.
+
+    The line is `pace × elapsed × 100`, `elapsed` being how far `now` is from the
+    start (`resets_at` less the window's length) toward the reset, and never below 0.
+    """
+    length = minutes * 60.0
+    start = resets_at - length
+    elapsed = 0.0 if length <= 0 else max(0.0, (now - start) / length)
+    return pace * elapsed * 100.0
+
+
+def _pace_room_at(pace: float, *, used: float, resets_at: float, minutes: int) -> float:
+    """When a pace line reaches `used`, or the reset, whichever is first."""
+    length = minutes * 60.0
+    start = resets_at - length
+    reached = start + used / (pace * 100.0) * length
+    return min(reached, resets_at)
+
+
+def _finite_number(value: Any) -> bool:
+    return (_number(value) is not None)
+
+
+def _decide(marks: list[WindowRoom], *,
+            when_unknown: str) -> tuple[bool, str, WindowRoom]:
+    """`(has_room, reason, deciding mark)` once the rule has marks and a reader."""
+    over = [item for item in marks if item.over]
+    if over:
+        chosen = max(enumerate(over),
+                     key=lambda pair: (pair[1].room_at or 0.0, -pair[0]))[1]
+        return False, ("pace" if chosen.pace is not None else "at-mark"), chosen
+    for item in marks:
+        if item.state in (_STALE, _UNREAD, UNAVAILABLE):
+            return when_unknown == "go", item.state, item
+    chosen = min(enumerate(marks), key=lambda pair: (_headroom(pair[1]), pair[0]))[1]
+    return True, "under", chosen
+
+
+def _headroom(item: WindowRoom) -> float:
+    """Percentage points between the used percent and the mark's percent or its line.
+
+    A window that has reset counts as 0% used. A pace mark on one has no line yet, so
+    it does not decide while any other mark can.
+    """
+    if item.state == RESET:
+        used = 0.0
+    elif _finite_number(item.used_percent):
+        used = float(item.used_percent)
+    else:
+        return math.inf
+    if item.percent is not None:
+        return item.percent - used
+    if item.line_percent is not None:
+        return item.line_percent - used
+    return math.inf
+
+
+def _why(harness: str, deciding: WindowRoom, *, reason: str, has_room: bool,
+         days: float) -> str:
+    window = deciding.window
+    if reason == "at-mark":
+        return (f"{harness} {window} is at {_num(deciding.used_percent)}%, "
+                f"at or past {_num(deciding.percent)}%. Room at {iso(deciding.room_at)}.")
+    if reason == "pace":
+        return (f"{harness} {window} is at {_num(deciding.used_percent)}%, above its "
+                f"pace line of {_num(deciding.line_percent)}% (pace {_num(deciding.pace)}). "
+                f"Room at {iso(deciding.room_at)}.")
+    if reason == _STALE:
+        tail = ("The rule says go, so it has room." if has_room
+                else "There is no room until a newer reading.")
+        return (f"{harness} {window} was last reported {_age_words(deciding.age_s)} ago, "
+                f"past limits.max_age_s, and was under its mark. {tail}")
+    if reason == _UNREAD:
+        fact = _no_reading(harness, days)
+        if has_room:
+            return f"{harness} {window}: {fact}. The rule says go, so it has room."
+        return f"{harness} {window}: {fact}, so there is no room until it reports."
+    if reason == UNAVAILABLE:
+        if deciding.age_s is UNKNOWN and deciding.used_percent is UNKNOWN:
+            fact = f"{harness} {window} cannot be read: turns is not installed."
+        else:
+            fact = f"{harness} {window} has no percent."
+        if has_room:
+            return f"{fact} The rule says go, so it has room."
+        return f"{fact} There is no room until it can be read."
+    if deciding.state == RESET:
+        if deciding.percent is not None:
+            return (f"{harness} has room. {window} has reset, so it counts as 0%, "
+                    f"{_points(deciding.percent)} under its mark of "
+                    f"{_num(deciding.percent)}%.")
+        return (f"{harness} has room. {window} has reset, so it counts as 0% and is "
+                f"under its pace of {_num(deciding.pace)}.")
+    if deciding.percent is not None:
+        points = deciding.percent - float(deciding.used_percent)
+        return (f"{harness} has room. {window} is at {_num(deciding.used_percent)}%, "
+                f"{_points(points)} under its mark of {_num(deciding.percent)}%.")
+    points = float(deciding.line_percent) - float(deciding.used_percent)
+    return (f"{harness} has room. {window} is at {_num(deciding.used_percent)}%, "
+            f"{_points(points)} under its pace line of {_num(deciding.line_percent)}%.")
+
+
+def _age_words(age: Any) -> str:
+    if not _finite_number(age):
+        return "an unknown time"
+    return _ago(float(age))
+
+
+def _num(value: Any) -> str:
+    return f"{round(float(value), 4):g}"
+
+
+def _points(value: float) -> str:
+    text = _num(value)
+    return f"{text} point" if text == "1" else f"{text} points"
+
+
+def _room_answer(harness: str, *, has_room: bool, reason: str,
+                 deciding: WindowRoom | None, wrap: bool, built: list[WindowRoom],
+                 now: float, why: str) -> Room:
+    if deciding is None:
+        window, used, resets, age, room_at = None, UNKNOWN, UNKNOWN, UNKNOWN, None
+    else:
+        window = deciding.window
+        used, resets, age = deciding.used_percent, deciding.resets_at, deciding.age_s
+        room_at = deciding.room_at if reason in ("at-mark", "pace") else None
+    return Room(harness=harness, has_room=has_room, reason=reason, window=window,
+                used_percent=used, resets_at=resets, age_s=age, room_at=room_at,
+                wrap=wrap, windows=tuple(built), now=now, why=why)
+
+
 __all__ = ["limits", "window", "Limits", "Window", "Row", "Pull", "pick", "row_state",
            "project", "period", "opened", "label", "dollars", "harness_rows", "window_row",
            "FRESH", "RESET", "UNAVAILABLE", "Rule", "LimitMark", "RuleError", "rule",
-           "check_rule"]
+           "check_rule", "room", "Room", "WindowRoom"]
