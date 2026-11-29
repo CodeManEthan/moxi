@@ -461,7 +461,7 @@ directory; Moxi's short socket path for it when that one is too long). Each adap
 claim socket speaks the same wire. Every connection opens with `rpc.hello`: the client
 offers a range of comms wire versions, and the daemon answers the highest common one and
 its capabilities (`remove`, `expiry`, `interrupt`, `reserved-names`, `mcp`, `connector`,
-`scoped-senders`), or refuses with
+`scoped-senders`, `granted-senders`), or refuses with
 -32001 naming both ranges. The wire is version 1. A version is raised only for a
 breaking change; an addition is a new capability, which a client tests by name. A verb
 or adapter refused at its hello says which side is older and the cure: restart the
@@ -502,7 +502,13 @@ send-only name, is its holder's: the daemon checks the send against the holder's
 credential, so the module's token under it is refused `credential`. The verbs and the
 API read the store first and refuse a send under a held name `scoped-conflict` before
 it reaches the daemon. A client sends under a scoped
-sender only to a daemon whose hello lists `scoped-senders`.
+sender only to a daemon whose hello lists `scoped-senders`. A send under a granted
+sender presents the claim's credential and a `report` parameter, the invocation id;
+the daemon refuses it `grant-refused` when the grant is revoked, the credential does
+not match, line zero names anyone but the recipient, or `report` is missing. The
+invocation id is handed to the recipient with the message and is not part of the
+message text. A client sends under a granted sender only to a daemon whose hello
+lists `granted-senders`.
 
 An adapter's methods, on the connection that holds its binding: `bind` (answers the
 identity, a fresh binding token and `high`, the catch-up boundary), `open_digest`,
@@ -609,7 +615,7 @@ Errors use comms' codes, outside JSON-RPC's reserved range: refusals 1101-1149
 `not-mailable` 1105, `credential` 1106, `too-long` 1107, `not-sender` 1108,
 `already-delivered` 1109, `unknown-message` 1110, `unknown-adapter` 1111, `not-bound`
 1112, `mcp-token-taken` 1113, `mcp-token-revoked` 1114, `scoped-conflict` 1115,
-`scoped-recipient` 1116) and try-again 1150-1199 (`stopping` 1150, `failed` 1151, `busy` 1152, past 256
+`scoped-recipient` 1116, `grant-refused` 1117) and try-again 1150-1199 (`stopping` 1150, `failed` 1151, `busy` 1152, past 256
 connections, and `store-busy` 1153). A try-again code means the daemon committed nothing
 for the request. An error's `data` carries `reason`, the text a verb prints, and what the
 refusal names. A verb exits 3 on a refusal and 75 on a try-again; a read that timed out

@@ -4,16 +4,18 @@
 and the word, in the recipient's scope, the way a scoped sender's name is formed
 (`builder@acme` and `subconscious` give `builder-subconscious@acme`). `claim` answers
 the first claim only: it mints a credential, stores the hash, and hands the credential
-back once. A grant still unclaimed past the bound it was given is revoked. While the
-grant is unrevoked, no session binds the name, no program registers it and nobody mails
-it. A revoked grant's name is free. The grant id is not a credential, and the
-credential is never written down here except as its hash.
+back once. `deliver` posts one message from that sender to its recipient, carrying the
+invocation id beside the message. A grant still unclaimed past the bound it was given
+is revoked. While the grant is unrevoked, no session binds the name, no program
+registers it and nobody mails it. A revoked grant's name is free. The grant id is not
+a credential, and the credential is never written down here except as its hash.
 """
 
 from __future__ import annotations
 
 import calendar
 import hashlib
+import hmac
 import logging
 import os
 import secrets
@@ -23,10 +25,12 @@ from dataclasses import dataclass
 
 from moxi.store import transaction
 
-from . import scoped
+from . import machine_line, scoped
 from .bindings import TIMESTAMP_FMT, stamp
+from .client import DaemonClient, DaemonError, DaemonNoAnswer, DaemonOffline
 from .membership import DEFAULT_PROC
-from .store import open_write
+from .paths import daemon_socket
+from .store import StoreRefused, open_read, open_write
 
 log = logging.getLogger("comms.grants")
 
@@ -34,6 +38,11 @@ log = logging.getLogger("comms.grants")
 GRANT_CONFLICT = "grant-conflict"
 #: Why a claim or a send wrote nothing.
 GRANT_REFUSED = "grant-refused"
+#: What `deliver` answers. `UNKNOWN` is a post whose answer never came: it may have
+#: been posted. The other two are settled.
+POSTED, REFUSED, UNKNOWN = "posted", "refused", "unknown"
+#: The daemon capability a granted send needs.
+GRANTED_CAPABILITY = "granted-senders"
 
 
 class GrantError(Exception):
@@ -78,6 +87,20 @@ class Claim:
                 f"recipient={self.recipient!r})")
 
 
+@dataclass(frozen=True)
+class Delivery:
+    """What `deliver` answers. `outcome` is `POSTED`, `REFUSED` or `UNKNOWN`.
+
+    `reason` is set when nothing is known to have been posted, and when a post left
+    this process and got no answer. `message_id` is set when the daemon accepted the
+    message. The report's text is not here: comms does not hand it back.
+    """
+
+    outcome: str
+    reason: str = ""
+    message_id: str | None = None
+
+
 # --------------------------------------------------------------------------- reads
 
 def _rows(conn, sql: str, params=()) -> list:
@@ -100,6 +123,29 @@ def lookup(conn, qualified: str):
     found = _rows(conn, "SELECT * FROM grants WHERE name = ? AND revoked = 0",
                   (qualified,))
     return found[0] if found else None
+
+
+def for_send(conn, qualified: str):
+    """The grant a send under `qualified` is checked against.
+
+    The unrevoked grant when one holds the name, else the newest revoked grant of
+    that name, else None. A revoked name is free for a later grant or a binding; a
+    send that still names it is refused before anything is posted.
+    """
+    live = lookup(conn, qualified)
+    if live is not None:
+        return live
+    found = _rows(conn,
+                  "SELECT * FROM grants WHERE name = ? AND revoked = 1 "
+                  "ORDER BY revoked_at DESC LIMIT 1", (qualified,))
+    return found[0] if found else None
+
+
+def credential_matches(stored, token) -> bool:
+    """Does `token` hash to the stored credential hash? A missing hash matches nothing."""
+    if not isinstance(stored, str) or not stored or not isinstance(token, str):
+        return False
+    return hmac.compare_digest(stored, _credential_hash(token))
 
 
 def unmailable(conn, qualified: str) -> bool:
@@ -310,3 +356,91 @@ def claim(grant_id: str, *, target=None, env=None, clock=time.time,
         _refuse_claim(kept, now)
     log.info("claimed %s as %s", grant_id, name)
     return Claim(grant_id, credential, name, recipient)
+
+
+# --------------------------------------------------------------------------- the send
+
+def _read_grant(grant_id: str, target, env):
+    """The grant row, or `(None, reason)` when the store can't be read."""
+    try:
+        conn = open_read(target, env=env)
+    except (StoreRefused, sqlite3.Error, OSError) as exc:
+        return None, str(exc)
+    conn.row_factory = sqlite3.Row
+    try:
+        return _by_id(conn, grant_id), None
+    except sqlite3.Error as exc:
+        return None, str(exc)
+    finally:
+        conn.close()
+
+
+def _deliver_refusal(row, claim: Claim) -> str | None:
+    """Why this claim posts nothing, or None when the grant still accepts it."""
+    if row is None:
+        return "no such grant"
+    name = row["name"]
+    if row["revoked"]:
+        return f"{name} is revoked"
+    if claim.name != name or claim.recipient != row["recipient"]:
+        return f"{name} sends only to {row['recipient']}"
+    if not credential_matches(row["credential_hash"], claim.credential):
+        return "posting credential refused"
+    return None
+
+
+def _post_granted(row, credential: str, content: str, invocation: str,
+                  env) -> Delivery:
+    """Post through the daemon. A request that left and got no answer is `UNKNOWN`."""
+    client = None
+    try:
+        try:
+            client = DaemonClient(daemon_socket(env)).connect()
+        except (DaemonOffline, OSError) as exc:
+            return Delivery(REFUSED, str(exc))
+        if GRANTED_CAPABILITY not in (client.capabilities or ()):
+            return Delivery(REFUSED, "the comms daemon has no granted senders")
+        try:
+            answer = client.send(row["name"], credential, content, report=invocation)
+        except DaemonNoAnswer:
+            return Delivery(UNKNOWN, "the daemon did not answer, so this message may "
+                            "have been posted")
+        except DaemonError as exc:
+            return Delivery(REFUSED, str(exc))
+        return Delivery(POSTED, message_id=str(answer["message_id"]))
+    finally:
+        if client is not None:
+            client.close()
+
+
+def deliver(claim, invocation: str, text: str, *, target=None, env=None) -> Delivery:
+    """Post one message from `claim` to its recipient and return what became of it.
+
+    The message carries `[no reply]` and `[interrupt]`, and `invocation` rides with
+    it for the recipient's hand-in. The daemon accepts it before this returns, or
+    the result says why nothing was posted. A revoked grant, a wrong credential, a
+    claim that names anyone but the grant's recipient, or a daemon that refuses the
+    post, answers `REFUSED` with nothing posted. A post that left this process and
+    got no answer answers `UNKNOWN`: it may have been posted. Raises `ValueError`
+    when `claim` is not a `Claim`, or `invocation` or `text` is not a string, or
+    `invocation` is empty.
+    """
+    if not isinstance(claim, Claim):
+        raise ValueError("claim is what claim returned")
+    if not isinstance(invocation, str) or not invocation.strip():
+        raise ValueError("invocation names the report")
+    if not isinstance(text, str):
+        raise ValueError("text is the message")
+    row, unread = _read_grant(claim.grant_id, target, env)
+    if unread is not None:
+        return Delivery(REFUSED, unread)
+    reason = _deliver_refusal(row, claim)
+    if reason is not None:
+        return Delivery(REFUSED, reason)
+    content = machine_line.compose([row["recipient"]], text,
+                                   posture=machine_line.POSTURE_NONE, interrupt=True)
+    posted = _post_granted(row, claim.credential, content, invocation, env)
+    if posted.outcome == POSTED:
+        log.info("posted %s under %s for %s", posted.message_id, row["name"],
+                 row["recipient"])
+    return posted

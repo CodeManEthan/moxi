@@ -107,7 +107,7 @@ import threading
 import time
 
 from .. import constants
-from .claude_shim import DELIVERY_BY, ClaudeShim
+from .claude_shim import DELIVERY_BY, ClaudeShim, takes_report
 
 log = logging.getLogger("comms.claude.adapter")
 
@@ -129,6 +129,14 @@ ANSWER = "answer"
 STEER_FALLBACK = ("idle", "loading")
 #: The library's refusal for a hand-in it never wrote, or the endpoint's `gone` error.
 GONE = "gone"
+
+
+def _hand_args(fn, ref, senders, report) -> dict:
+    """The keyword arguments of one hand-in. `report` is included when `fn` accepts it."""
+    args = {"ref": ref, "by": DELIVERY_BY, "senders": senders}
+    if report is not None and takes_report(fn):
+        args["report"] = report
+    return args
 
 
 def _turns_api():
@@ -157,18 +165,21 @@ class _Unsent:
 class Hand:
     """One digest handed to turns: its `ref` (the digest's id as a string), the
     `digest`, the `text`, the `senders` of its messages, whether it went by `steer`, and
-    the library's `delivery`. `boundary` is the shim's one boundary digest; a steered
-    digest is not, nor is its fallback `deliver`.
+    the library's `delivery`. `report` is the invocation id when the digest is one
+    granted send, and None for ordinary mail. `boundary` is the shim's one boundary
+    digest; a steered digest is not, nor is its fallback `deliver`.
 
     `turn_id` is the turn that took it, from the `TurnStarted` or `TurnSteered` that
     named its ref; a hand with one is started. `carried` is a started hand kept across
     its endpoint's loss, for the next look to judge."""
 
-    def __init__(self, ref, digest, text: str, delivery, *, steer: bool, senders=()):
+    def __init__(self, ref, digest, text: str, delivery, *, steer: bool, senders=(),
+                 report: str | None = None):
         self.ref = ref
         self.digest = digest
         self.text = text
         self.senders = tuple(senders)
+        self.report = report
         self.delivery = delivery
         self.steer = steer
         self.boundary = not steer
@@ -479,10 +490,12 @@ class ClaudeAdapter:
                 self.shim.on_turn_boundary(answered=handled)
 
     # ------------------------------------------------------------------ delivery
-    def _handover(self, text: str, digest, *, steer: bool = False, senders=()) -> None:
+    def _handover(self, text: str, digest, *, steer: bool = False, senders=(),
+                  report: str | None = None) -> None:
         """The shim's hand-over: one digest to the endpoint, named by its id, with
-        `by="comms"` and its messages' `senders`. Called from a flush, under the
-        adapter's lock. Never raises."""
+        `by="comms"` and its messages' `senders`. `report` is the invocation id of a
+        granted send, passed on only when the endpoint's method accepts it. Called
+        from a flush, under the adapter's lock. Never raises."""
         t = self.turns
         s = self.session
         ref = None if digest is None else str(digest)
@@ -490,14 +503,12 @@ class ClaudeAdapter:
             d = _Unsent(t.Refused(GONE), ref)
         else:
             try:
-                if steer and self._can_steer():
-                    d = s.steer(text, ref=ref, by=DELIVERY_BY, senders=senders)
-                else:
-                    d = s.deliver(text, ref=ref, by=DELIVERY_BY, senders=senders)
+                call = s.steer if steer and self._can_steer() else s.deliver
+                d = call(text, **_hand_args(call, ref, senders, report))
             except Exception as exc:                                 # noqa: BLE001
                 log.warning("the hand-in of digest %s failed: %s", digest, exc)
                 d = _Unsent(t.Lost(f"the hand-in failed: {type(exc).__name__}: {exc}"), ref)
-        hand = Hand(ref, digest, text, d, steer=steer, senders=senders)
+        hand = Hand(ref, digest, text, d, steer=steer, senders=senders, report=report)
         log.info("handed digest %s to turns by %s as delivery %s", digest,
                  "steer" if steer else "deliver", d.id)
         self.hands[ref] = hand
@@ -540,8 +551,8 @@ class ClaudeAdapter:
 
     def _fall_back(self, hand: Hand, generation: int, reason: str) -> bool:
         """A steer refused `idle` or `loading`: `deliver` the same text with the same
-        ref, `by` and senders, once. False when the hand settled or the endpoint went
-        meanwhile."""
+        ref, `by`, senders and report, once. False when the hand settled or the endpoint
+        went meanwhile."""
         t = self.turns
         with self._lock:
             if not self._live(hand, generation):
@@ -550,8 +561,9 @@ class ClaudeAdapter:
             log.info("the steer of digest %s was refused %s; delivering it instead",
                      hand.digest, reason)
             try:
-                hand.delivery = s.deliver(hand.text, ref=hand.ref, by=DELIVERY_BY,
-                                          senders=hand.senders)
+                hand.delivery = s.deliver(
+                    hand.text, **_hand_args(s.deliver, hand.ref, hand.senders,
+                                            hand.report))
             except Exception as exc:                                 # noqa: BLE001
                 hand.delivery = _Unsent(t.Lost(f"the hand-in failed: {type(exc).__name__}: "
                                                f"{exc}"), hand.ref)

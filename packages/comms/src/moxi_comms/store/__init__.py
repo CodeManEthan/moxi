@@ -14,7 +14,8 @@ Who writes what:
   * provisioning writes `identities`, `operators` and `rooms`;
   * the reserved-names listener and the `send-only` verbs write `reserved`, with the
     `bindings` row of kind `reserved` that goes with each send-only name;
-  * `grant_sender` and `claim` write `grants`;
+  * `grant_sender` and `claim` write `grants`; the daemon writes `grant_posts` with
+    the message a granted sender posts;
   * the move of comms 0.2's files writes every table, once.
 
 Every writer opens the store through `open_write` and writes through

@@ -212,7 +212,11 @@ and the refusal names what holds it. While the grant stands, no session binds th
 no program registers it and nobody mails it. `claim` hands the grant's credential to
 the first caller, once, and stores only its hash. A grant still unclaimed past the
 bound it was given is revoked. A second claim, a revoked grant or an unknown one is
-refused `grant-refused`. This is interface 4.
+refused `grant-refused`. `deliver` posts one message from that sender to its
+recipient, with `[no reply]`, and hands the invocation id to the recipient with the
+message. The result says whether the daemon accepted it, why nothing was posted, or
+that the post left and no answer came back.
+This is interface 4.
 
 Every new `moxi comms send` says what it wants back with `--posture`: `none` (no reply; a
 reply to it is refused), `optional` (a reply only if the recipient has something to add;

@@ -80,6 +80,16 @@ scoped sender: no module declares its word, and it is not a send-only name in `r
   unclaimed past `unclaimed_s` raises `GrantRefused` (`grant-refused`). The late one
   is revoked, which frees the name. Raises `ValueError` when `grant_id` is not a
   string.
+* `deliver(claim, invocation, text)` posts one message from the granted sender to
+  its recipient and returns a `Delivery` (`outcome`, `reason`, `message_id`). The
+  message carries `[no reply]` and is handed to the recipient at once; `invocation`
+  goes with that hand-in as `report`, and is not part of the message text. The
+  outcome is posted when the daemon accepted it, a refusal when nothing was posted
+  (a revoked grant, a wrong credential, a claim aimed at anyone but the recipient,
+  or the daemon's own refusal), or unknown when the post left this process and no
+  answer came back, in which case it may have been posted. Raises `ValueError` when
+  `claim` is not a `Claim`, or `invocation` or `text` is not a string, or
+  `invocation` is empty.
 * `delivered_messages(text)` reads a text a session was handed (a delivered digest, with
   whatever its harness put around it) back into the messages comms framed in it: one
   `DeliveredMessage` (`message_id`, and `start` and `end`, where it runs in the text,
@@ -412,6 +422,7 @@ GrantRefused = _grants.GrantRefused
 GRANT_CONFLICT = _grants.GRANT_CONFLICT
 GRANT_REFUSED = _grants.GRANT_REFUSED
 Claim = _grants.Claim
+Delivery = _grants.Delivery
 
 
 def grant_sender(recipient: str, word: str, launch: str, *, unclaimed_s: float) -> str:
@@ -438,6 +449,18 @@ def claim(grant_id: str) -> Claim:
     is not stored and is left out of the result's `repr`.
     """
     return _grants.claim(grant_id)
+
+
+def deliver(claim: Claim, invocation: str, text: str) -> Delivery:
+    """Post one message from `claim` to its recipient.
+
+    Returns a `Delivery`. The outcome is posted, a refusal, or unknown when the
+    post may have landed and no answer came back. The message carries `[no reply]`
+    and the invocation id goes with the hand-in, not in the text. Raises `ValueError`
+    for a `claim` this function did not hand out, or an `invocation` or `text` that
+    is not a string, or an empty `invocation`.
+    """
+    return _grants.deliver(claim, invocation, text)
 
 
 def delete(sender: Sender, message_id, *, timeout_s: float = 30.0) -> DeleteResult:
@@ -962,7 +985,8 @@ def daemon_socket() -> Path:
 __all__ = [
     "INTERFACE", "send", "send_as", "send_under", "check", "delete", "DeleteResult", "Sender", "SendResult",
     "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-    "SCOPED_REASONS", "grant_sender", "claim", "Claim", "GrantError", "GrantConflict",
+    "SCOPED_REASONS", "grant_sender", "claim", "deliver", "Claim", "Delivery",
+    "GrantError", "GrantConflict",
     "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
     "delivered_messages", "DeliveredMessage",
     "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",

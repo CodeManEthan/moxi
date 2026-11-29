@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `deliver` posts one message from a granted sender to its recipient, with
+  `[no reply]`, and hands the invocation id to the recipient with the message. It
+  answers once the daemon has accepted the post, with the reason nothing was posted,
+  or that the post left and no answer came back. A revoked grant, a wrong credential,
+  or a send aimed at anyone else is refused `grant-refused` before the post. The
+  daemon's hello lists `granted-senders`, and a refusal of such a send is
+  `grant-refused` (1117).
 - The first `claim` of a granted sender returns its credential once. comms stores only
   the hash, and the credential is left out of the result's representation. A second
   claim, an unknown grant, a revoked grant, or one still unclaimed past the bound it
