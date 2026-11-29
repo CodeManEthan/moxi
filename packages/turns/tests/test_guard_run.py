@@ -1191,6 +1191,7 @@ def guards_only(turns_env):
         w.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_guards_only_endpoint_sends_the_unwatched_table_and_writes_the_record(
         turns_env, guards_only):
     from moxi_turns.guards import seen
@@ -1228,6 +1229,7 @@ def test_a_guards_only_endpoint_sends_the_unwatched_table_and_writes_the_record(
         runner.lines.get(timeout=0.2)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_env):
     write_config(turns_env, SHIPPED_ON)
     rd, w = pipe_pair()
@@ -1248,6 +1250,7 @@ def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_e
         w.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_guards_only_endpoint_whose_config_doesnt_read_stands_in_by_the_record(
         turns_env, guards_only):
     from moxi_turns.guards import seen

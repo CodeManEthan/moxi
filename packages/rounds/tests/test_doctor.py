@@ -468,8 +468,8 @@ def test_the_doctor_reads_a_held_place_above_at_once(holder):
 
     assert row.state == "warn"
     assert row.detail.startswith(f"check lock 1 of 1: free; check lock 2, above "
-                                 f"check_lock.at_once: held by pid {held.pid}, which wrote "
-                                 "no holder record; 0 waiting; ")
+                                 f"check_lock.at_once: held by pid {held.own_pid}, which "
+                                 "wrote no holder record; 0 waiting; ")
     assert row.detail.endswith("check lock 2, above check_lock.at_once: a check that "
                                "keeps no holder record holds it")
 

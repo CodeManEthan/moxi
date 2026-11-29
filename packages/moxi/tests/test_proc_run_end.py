@@ -21,6 +21,9 @@ from moxi_dev.testing import PROC_WAIT_S
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions and groups")
 WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
 PY = sys.executable
+#: The interpreter itself: on Windows a venv's python.exe is a launcher that runs it as a
+#: child, so a script it runs reads another pid than the process started.
+BASE_PY = getattr(sys, "_base_executable", None) or sys.executable
 
 
 def script(tmp_path: Path, name: str, text: str) -> str:
@@ -116,7 +119,7 @@ def test_without_a_tag_the_env_is_left_as_it_is(tmp_path):
 
 def test_on_start_gets_the_first_process_before_the_run_ends(tmp_path):
     seen = []
-    done = proc.run([PY, "-c", "import os, time; print(os.getpid()); time.sleep(0.5)"],
+    done = proc.run([BASE_PY, "-c", "import os, time; print(os.getpid()); time.sleep(0.5)"],
                     timeout_s=60,
                     on_start=lambda ident: seen.append((ident, proc.alive(ident))))
     [(ident, was_alive)] = seen

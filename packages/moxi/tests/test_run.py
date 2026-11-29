@@ -575,12 +575,13 @@ def test_a_timer_runs_detached_child_outlives_the_run_only_with_stop_process(
     done = subprocess.run([*GATE, "--if", "demo.rows.backup", "--record", "demo/backup",
                            "--stop", stop, "--", *command], timeout=60)
     assert done.returncode == 0
+    # None: the child had already ended when its pid was read.
     child = mproc.identity(int(pidfile.read_text()))
     time.sleep(1)
     try:
-        assert mproc.alive(child) is survives
+        assert (child is not None and mproc.alive(child)) is survives
     finally:
-        if mproc.alive(child):
+        if child is not None and mproc.alive(child):
             os.kill(child.pid, signal.SIGTERM)
 
 
