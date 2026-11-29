@@ -53,6 +53,21 @@
   and 2x. The opened session's line shows all three, `115k · 1.5x 220k · 2x 292k for this
   session`, and `past 1x`, `past 1.5x` or `past 2x` for the highest one the session has
   reached.
+- `refresh_usage`, a tool for the Claude apps through the connector, behind a new
+  `connector` extra and the `usage` entry of `moxi.connector.providers`. It answers each
+  plan window's percent used, reset and fill time, and today's estimated cost, with how
+  old each figure is: times in UTC in the structured answer and in the machine's zone in
+  the text. It reads through `limits` with no pull and the `daily` report, after running
+  the index pass when the last one is over 10 minutes old (in one child process of the
+  connector's Python, never in the connector's own process, cut off 12 seconds after the
+  call began and ended 2 seconds after that if it still runs, `busy` without waiting when
+  another pass runs). It
+  names today's three dearest sessions from the `sessions` report, each name and folder
+  through secrets' chat redaction with paths cut to their last part, which a new
+  `secrets` extra installs (`moxi-secrets[personal-data]`) and the `connector` extra
+  brings with it; without the redaction the sessions are left out and the rest still
+  answers. Every other string it sends is a number, time, fixed word or id. It
+  adds `limits` and `index` rows to `moxi connector status`.
 - A `project-facts` component for the Projects page: each project's cost today on its
   row, the opened project's `Cost` row (today, 7 days, 30 days) linking to Usage, and
   each folder in no project with its 7-day cost. Usage takes the address
