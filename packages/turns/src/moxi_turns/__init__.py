@@ -98,6 +98,11 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # ShellRedirect(operator, fd, target, body, subs);
                               # ShellMark(kind, position), what a strict guard may refuse,
                               # its kind one of MARK_KINDS
+    col = turns.tool_map(harness, *, env=None)   # Column(harness, tools, shell, live) |
+                              # None: the map from a tool list's entries (read, search,
+                              # edit, command:<words>) to the harness's calls; a launch
+                              # stamps the list in TOOLS_ENV and turns' tool-list guard
+                              # refuses every call it does not admit
     turns.command_word_index(command, *, dialect="sh")   # the index of the word naming
                               # what a command runs, past assignments (PowerShell's too),
                               # reserved words and wrappers; None when it runs nothing
@@ -145,6 +150,7 @@ _WHERE = {
                      "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
+    **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV"), "tool_list"),
     "COMMANDS_ENV": "config",
     "STALE_AFTER_S": "claude_stale",
 }
@@ -161,7 +167,8 @@ __all__ = [
     "COMMANDS", "COMMANDS_ENV", "STALE_AFTER_S", "Guard", "ToolCall", "Prompt", "Allow",
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
-    "ShellWord", "ShellRedirect", "ShellScript", "ShellMark",
+    "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
+    "TOOLS_ENV",
 ]
 
 

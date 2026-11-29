@@ -62,8 +62,9 @@ a judge that asks where a call writes need not parse a Codex patch itself.
 judge (`read_shell`, `command_word_index`, `shell_scripts`), so a judge that asks what a
 command runs need not split shell text itself.
 
-It also holds turns' own `GUARDS`, the three it ships (removal, no-nested-agents and
-question mode, each off by default), and `LISTENERS`, question mode's prompt reminder and
+It also holds turns' own `GUARDS`, the four it ships (removal, no-nested-agents and
+question mode, each off by default, and the tool-list guard, on only in a session whose
+launch stamped a tool list, `moxi_turns.tool_list`), and `LISTENERS`, question mode's prompt reminder and
 the session id start line (`moxi_turns.startline`).
 Their judges live in `removal` and `question` beside it, imported only when asked.
 """
@@ -898,7 +899,8 @@ NO_NESTED_AGENTS_DENY = (
     "whether to start another worker."
 )
 
-#: turns' shipped guards, each off until its switch or `guards.run` turns it on. The group
+#: turns' shipped guards, each off until its switch or `guards.run` turns it on, but the
+#: tool-list guard, which its `sessions` function turns on in a stamped session. The group
 #: entry `turns = "moxi_turns.guards"` names this module. Codex 0.153.0's hook names a
 #: subagent spawn `collaborationspawn_agent` (its namespace and name joined), and its own
 #: alias table names the spawn tool `spawn_agent`; no-nested-agents names both, and judges
@@ -923,6 +925,13 @@ GUARDS = (
           deadline_ms=3000, switch="guards.question_mode",
           doc="Let agents ask the person questions only in a turn where they typed something "
               "about a question."),
+    # Claude Code only: a Codex tool list is refused at launch until its column is live,
+    # and a Codex pattern here would put every Codex call through the user-level hook.
+    Guard(name="tool-list", calls={"claude": ("*",)},
+          judge="moxi_turns.tool_list:judge", on_error="deny", deadline_ms=1000,
+          sessions="moxi_turns.tool_list:stamped",
+          doc="Refuse every call a session's tool list does not admit, in a session whose "
+              "launch stamped one."),
 )
 
 #: turns' listener rows (the group `moxi.turns.listeners`): question mode's reminder at

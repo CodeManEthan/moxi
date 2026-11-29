@@ -26,6 +26,8 @@ INTERNAL_ENV = {
                            "turns' runner plugin to spawn",
     "MOXI_TURNS_GUARDS_SEEN": "the path of the record of the last guard table a Claude "
                               "launch names for turns' runner plugin to read",
+    "MOXI_TURNS_TOOLS": "a launcher's tool list for one launch, which turns' tool-list "
+                        "guard enforces in that session",
     "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
                              "turns' user-level Codex guards hook asks whether the host "
                              "judges a call",
@@ -39,6 +41,7 @@ SESSION_ENV = {
                            "launch",
     "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude launch "
                               "names, stamped per launch",
+    "MOXI_TURNS_TOOLS": "the tool list one launch is limited to, stamped per launch",
 }
 SETTINGS = "settings.toml"
 #: The install questions: one per shipped guard, keyed by its switch, each a noun phrase

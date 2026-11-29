@@ -109,6 +109,21 @@ true`:
   Claude Code's runner can't tell whether question mode is on, so it refuses every
   `AskUserQuestion` call and tells the agent to ask in prose.
 
+- **The tool-list guard** (`turns.tool-list`, no switch): on only in a session whose
+  launch stamped a tool list in `MOXI_TURNS_TOOLS`, such as a launcher preset with
+  `tool_limit`. A tool list is written once, in one form: `read`, `search`, `edit` and
+  `command:<words>`. turns keeps the map from each entry to each harness's calls
+  (`moxi_turns.tool_map`): on Claude Code `read` admits `Read`, `search` `Grep` and
+  `Glob`, `edit` `Write`, `Edit` and `NotebookEdit` inside the session's starting folder,
+  and every list `TodoWrite`. A shell call is admitted only when it reads whole as a
+  plain pipeline (no redirection, substitution, chaining, comment or background, only
+  `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
+  `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
+  those words. Every other call is refused with `not in this session's tool list:
+  <tool>`. It fails closed: a broken judge refuses, and a stamped session whose guard
+  table lacks it refuses every call. Codex's column is written but not yet live, so a
+  tool list on Codex is refused at launch.
+
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
 only when it comes from turns' plugin and carries no agent id. The runner holds a fork's

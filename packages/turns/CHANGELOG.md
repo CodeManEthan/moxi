@@ -2,6 +2,12 @@
 
 ## 0.2.10 (unreleased)
 
+- A launch can limit a session to a tool list, written once in one form (`read`,
+  `search`, `edit`, `command:<words>`) and stamped in `MOXI_TURNS_TOOLS`: the new
+  `turns.tool-list` guard refuses, on Claude Code, every call the list does not admit,
+  reading turns' map from each entry to the harness's calls (`moxi_turns.tool_map`,
+  `tool_list`). It fails closed, and the Claude runner refuses every call of a stamped
+  session until its table holds the guard.
 - Every Codex run on the machine is guarded, one typed by hand and `codex exec`
   included: `moxi install turns` writes a `PreToolUse` hook running
   `moxi-turns-ping --guards-only --harness codex` into your Codex config folder
