@@ -214,6 +214,11 @@ let comparePair: Pair | null = null;
 // again just after the row closed and the address was rewritten.
 let refusedWindow: Feed<OpenedWindow> | null = null;
 
+/** The width of the column Overview's history and the views drawn as rows keep to, and of
+ * a group's label column in it, px. */
+const COLUMN_PX = 680;
+const LABEL_PX = 144;
+
 const STYLES = css`
   :host { display: block; max-width: 1200px; min-width: 0; margin: 0 auto; padding: 0 0 16px;
           color: var(--moxi-text); font-family: var(--moxi-font-sans); }
@@ -231,7 +236,7 @@ const STYLES = css`
   .rider b { font-weight: 600; color: var(--moxi-text); }
   .mark { margin-left: 4px; color: var(--moxi-warn); }
   .view { min-width: 0; }
-  .old { max-width: 680px; }
+  .old { max-width: ${COLUMN_PX}px; }
   .status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-top: 18px; padding: 10px 2px 0;
             border-top: 1px solid var(--moxi-border); font-size: var(--moxi-font-size-sm); line-height: 18px;
             color: var(--moxi-text-dim); }
@@ -260,8 +265,9 @@ const STYLES = css`
   .warnline b { font-weight: 600; color: var(--moxi-text); }
   .sep { margin: 0 8px; }
   .grps { margin-top: 16px; border-top: 1px solid var(--moxi-border); }
-  .grp { display: grid; grid-template-columns: 96px 1fr; padding: 5px 2px; border-bottom: 1px solid var(--moxi-border); }
-  .gk { padding-top: 7px; font-size: 14px; line-height: 20px; color: var(--moxi-text-dim); }
+  .grp { display: grid; grid-template-columns: ${LABEL_PX}px 1fr; padding: 5px 2px;
+         border-bottom: 1px solid var(--moxi-border); }
+  .gk { padding: 7px 8px 0 0; font-size: 14px; line-height: 20px; color: var(--moxi-text-dim); text-wrap: balance; }
   .gk small { display: block; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
   .gl { min-width: 0; }
   .lim { display: grid; grid-template-columns: 96px 112px 84px 1fr; align-items: baseline; padding: 7px 0;
@@ -1999,9 +2005,10 @@ export class UsagePage extends LitElement {
    * Table or Chart, or the sentence that nothing was used. */
   #chartGroup(group: ChartGroup,
               extra: { top?: unknown; marks?: (draw: ChartDraw) => unknown; key?: string | null } = {}) {
-    // The group's label column is beside the chart only on a wide page.
+    // The group's label column is beside the chart only on a wide page, and the group
+    // keeps to the column.
     const wide = !window.matchMedia("(max-width: 720px)").matches;
-    const width = Math.max(120, this.width - (wide ? 100 : 0));
+    const width = Math.max(120, Math.min(this.width, COLUMN_PX) - (wide ? LABEL_PX + 4 : 0));
     // Beside the label column the first day's name may reach left of the chart.
     const hang = wide ? 24 : 0;
     return html`<section class="grp" data-group="chart">
