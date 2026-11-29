@@ -389,6 +389,24 @@ def test_each_hit_carries_its_fields_and_no_marks(db):
     assert lines[-1] == "read_session opens a hit's session around its time."
 
 
+@pytest.mark.parametrize("clock_name", ["12-hour", "24-hour"])
+def test_a_hit_line_shows_its_time_in_the_time_settings(db, clock_name):
+    from moxi_dev.testing import assert_no_raw_times, far_zone, time_settings
+
+    zone = far_zone()
+    time_settings(zone, clock_name)
+    put(db, "deploy the widgets", at=1_700_000_000.0, label="widgets")
+    result, _ = search({"words": "deploy"})
+    shown = {("Asia/Kolkata", "12-hour"): "2023-11-15 3:43 AM",
+             ("Asia/Kolkata", "24-hour"): "2023-11-15 03:43",
+             ("America/St_Johns", "12-hour"): "2023-11-14 6:43 PM",
+             ("America/St_Johns", "24-hour"): "2023-11-14 18:43"}[(zone, clock_name)]
+    line = result.text.splitlines()[1]
+    assert line == f"1. {shown} widgets user: deploy the widgets"
+    assert_no_raw_times(line, clock_name)
+    assert result.structured["hits"][0]["at"] == "2023-11-14T22:13:20Z"
+
+
 def test_a_delivered_hit_s_line_says_who_delivered_it(db):
     put(db, "deploy word from the reviewer", writer="hook", at=2000.0)
     put(db, "deploy typed here", writer="person", at=1000.0)

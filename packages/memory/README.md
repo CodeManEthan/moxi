@@ -953,7 +953,9 @@ it holds every word). Beside the hits,
 `rows` counts the rows the search looked through after its filters, whatever the words;
 `notes` holds memory's lines for an incomplete answer (the index still filling, a rebuild
 running, archive folders not read whole); `cut` says the search stopped at its time
-limit; and `widened` says any-word hits were added to fill the list.
+limit; and `widened` says any-word hits were added to fill the list. The text part, which
+the person reads through their chat, gives each hit's time as `moxi memory search` does,
+in the zone and clock of Moxi's time settings; `at` stays UTC for the agent to pass on.
 
 **Rows record their writer.** Each row memory stores names who wrote it, from sessions'
 `writer`: `person` (typed at the prompt), `model` (the model's own turn or tool call),
