@@ -182,11 +182,11 @@ def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
     assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
 
 
-def test_the_six_rows_with_no_group_sit_under_start(conditions):
+def test_the_seven_rows_with_no_group_sit_under_start(conditions):
     items = Table(available=ALL).keys(os.environ)
     assert all(item["group"] for item in items)
     assert {item["name"] for item in items if item["group"] == defaults.START} == {
-        "cwd", "project", "brief", "brief_file", "target", "slot"}
+        "cwd", "project", "inbox", "brief", "brief_file", "target", "slot"}
     groups = [item["group"] for item in items]
     assert groups == sorted(groups, key=defaults.GROUPS.index)
 

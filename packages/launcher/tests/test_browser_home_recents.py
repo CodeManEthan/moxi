@@ -149,7 +149,8 @@ def control(panel, name: str):
 
 def pick_project(piece, key: str) -> None:
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] .places .row').filter(has_text=key).click()
+    piece.locator('[data-menu="where"] [data-tab="project"]').click()
+    piece.locator(f'[data-menu="where"] .prow[data-place="key:{key}"]').click()
     expect(piece.locator(".where .face")).to_have_text(f"{key}▾")
 
 

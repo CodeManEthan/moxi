@@ -57,14 +57,14 @@ ASSIGNED = {
     ("config", None): {"scratch"},
 }
 #: The settable rows with no group: another control of the page sets each.
-ELSEWHERE = {"cwd", "project", "target", "slot", "brief", "brief_file"}
+ELSEWHERE = {"cwd", "project", "inbox", "target", "slot", "brief", "brief_file"}
 #: The rows never filled from an earlier launch.
-NOT_CARRIED = {"cwd", "project", "scratch", "brief", "brief_file", "handoff", "target", "slot",
-               "name"}
+NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "handoff", "target",
+               "slot", "name"}
 LABELS = {
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
     "max_budget_usd": "Budget (USD)",
-    "cwd": "Folder", "project": "Project", "scratch": "Scratch folder",
+    "cwd": "Folder", "project": "Project", "scratch": "Scratch folder", "inbox": "Inbox folder",
     "identity": "Comms identity", "scope": "Comms scope", "director": "Directors",
     "takes_policy_directors": "Takes policy directors",
     "posture": "Start posture", "instructions": "Standing instructions (inline)",
