@@ -16,15 +16,17 @@ Everything here reads processes and the claim files in the runtime dir, nothing 
 daemon. `ProcView` is the one reader of processes: `/proc` where there is one, else
 psutil (`PsutilView`, macOS and Windows); a test hands in its own.
 
-`sessions_of(..., strict=True)` is the walk a check that must not guess makes: a process
-it can't read (gone, access refused) before it reaches one with no parent raises
-`Unplaceable`, where the plain walk stops and reads "inside no session".
+`sessions_of(..., strict=True)` is the walk a check that must not guess makes: a live
+process it can't read before the walk reaches the top raises `Unplaceable`, where the
+plain walk stops and reads "inside no session". A gone parent, or a parent whose start
+time is later than its child's, is the top of the walk.
 """
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
 TREE, SELF = "tree", "self"
 REACHES = (TREE, SELF)
@@ -50,6 +52,14 @@ class Root:
         return cls(pid, start, reach)
 
 
+@dataclass(frozen=True)
+class _StatRead:
+    """One process-table read. No value is either a gone process or an unreadable one."""
+
+    value: tuple[int, str] | None
+    gone: bool = False
+
+
 class ProcView:
     """Reads a process's parent and start time from `/proc`. `stat(pid)` answers
     `(ppid, start)` or None when there is no such process (or it cannot be read)."""
@@ -58,18 +68,46 @@ class ProcView:
         self.root = root
 
     def stat(self, pid: int):
+        return self._read_proc_stat(pid).value
+
+    def read_stat(self, pid: int) -> _StatRead:
+        """Read `(parent, start)` and distinguish a gone process from an unreadable one.
+
+        A subclass that only overrides `stat` keeps its old behavior: `None` means
+        unreadable unless the subclass also supplies `gone(pid)`.
+        """
+        if type(self).stat is ProcView.stat:
+            return self._read_proc_stat(pid)
+        value = self.stat(pid)
+        if value is not None:
+            return _StatRead(value)
+        gone = getattr(self, "gone", None)
+        if callable(gone) and gone(pid) is True:
+            return _StatRead(None, gone=True)
+        return _StatRead(None)
+
+    def _read_proc_stat(self, pid: int) -> _StatRead:
         try:
-            with open(f"{self.root}/{int(pid)}/stat", "rb") as fh:
+            process_dir = f"{self.root}/{int(pid)}"
+            with open(f"{process_dir}/stat", "rb") as fh:
                 raw = fh.read().decode("utf-8", "replace")
-        except (OSError, ValueError):
-            return None
+        except ValueError:
+            return _StatRead(None)
+        except OSError:
+            try:
+                os.stat(process_dir)
+            except FileNotFoundError:
+                return _StatRead(None, gone=True)
+            except (OSError, ValueError):
+                return _StatRead(None)
+            return _StatRead(None)
         # The command name sits in parentheses and may itself hold spaces or parens;
         # everything after the LAST `)` is space-separated, starting at field 3.
         tail = raw[raw.rfind(")") + 1:].split()
         try:
-            return int(tail[1]), tail[19]
+            return _StatRead((int(tail[1]), tail[19]))
         except (IndexError, ValueError):
-            return None
+            return _StatRead(None)
 
     def start_time(self, pid: int) -> str | None:
         st = self.stat(pid)
@@ -84,21 +122,30 @@ class ProcView:
 
     def ancestry(self, pid: int, limit: int = 4096, *, strict: bool = False):
         """The process itself, then each ancestor up to (not including) pid 0. With
-        `strict`, a process that can't be read, or a walk that loops or runs past
-        `limit`, raises `Unplaceable` instead of ending the walk."""
+        `strict`, an unreadable live process, or a walk that loops or runs past `limit`,
+        raises `Unplaceable` instead of ending the walk. A gone parent, or a parent
+        newer than its child, ends the walk as its top. A gone starting process still
+        raises under `strict`."""
         seen = set()
+        child_start = None
         while pid and pid > 0:
             if pid in seen or len(seen) >= limit:
                 if strict:
                     raise Unplaceable(pid)
                 return
             seen.add(pid)
-            st = self.stat(pid)
-            if st is None:
+            read = self.read_stat(pid)
+            if read.value is None:
+                if read.gone and child_start is not None:
+                    return
                 if strict:
                     raise Unplaceable(pid)
                 return
+            st = read.value
+            if child_start is not None and _later_start(st[1], child_start):
+                return
             yield pid, st[1]
+            child_start = st[1]
             pid = st[0]
 
 
@@ -111,18 +158,40 @@ class PsutilView(ProcView):
         super().__init__(root="")
 
     def stat(self, pid: int):
+        return self.read_stat(pid).value
+
+    def read_stat(self, pid: int) -> _StatRead:
         import psutil
 
         try:
             p = psutil.Process(int(pid))
-            return int(p.ppid()), repr(p.create_time())
-        except (psutil.Error, OSError, ValueError):
-            return None
+        except psutil.ZombieProcess:
+            return _StatRead(None, gone=True)
+        except psutil.NoSuchProcess:
+            return _StatRead(None, gone=True)
+        except (psutil.AccessDenied, OSError, ValueError):
+            return _StatRead(None)
+
+        values = []
+        zombie_reads = 0
+        for read in (p.ppid, p.create_time):
+            try:
+                values.append(read())
+            except psutil.ZombieProcess:
+                values.append(None)
+                zombie_reads += 1
+            except psutil.NoSuchProcess:
+                return _StatRead(None, gone=True)
+            except (psutil.AccessDenied, OSError, ValueError):
+                return _StatRead(None)
+        if zombie_reads:
+            return _StatRead(None, gone=zombie_reads == len(values))
+        return _StatRead((int(values[0]), repr(values[1])))
 
 
 class Unplaceable(Exception):
-    """A strict walk met a process it can't read before one with no parent: whether
-    the walk's process is inside a session can't be told."""
+    """A strict walk met an unreadable live process before the top of the tree, or its
+    starting process was gone: whether the process is inside a session can't be told."""
 
     def __init__(self, pid: int):
         super().__init__(f"process {pid} can't be read")
@@ -134,6 +203,14 @@ def _default_view() -> ProcView:
 
 
 DEFAULT_PROC = _default_view()
+
+
+def _later_start(parent: str, child: str) -> bool:
+    """Whether `parent` is numerically later than `child`; false for non-numbers."""
+    try:
+        return Decimal(parent) > Decimal(child)
+    except (InvalidOperation, ValueError):
+        return False
 
 
 def root_of(pid: int, reach: str = TREE, proc: ProcView | None = None) -> Root | None:
@@ -148,8 +225,10 @@ def sessions_of(pid: int, files, proc: ProcView | None = None, *,
     the nearest level of `pid`'s ancestry that holds any. More than one key only for a
     holder that is a `self` root of several bindings (a module's own loop holding
     several names, a `ClaimServer` per binding). `files` is an iterable of `(key, roots)`, roots as `Root`s.
-    An empty list: inside no session. With `strict`, a walk that can't reach a process
-    with no parent, short of a root, raises `Unplaceable`."""
+    An empty list: inside no session. With `strict`, an unreadable live process short of
+    a root raises `Unplaceable`. A gone parent, or a parent newer than its child, is the
+    top of the walk and returns the matches found before it. A gone starting process
+    still raises `Unplaceable`."""
     proc = proc or DEFAULT_PROC
     table = [(key, [r for r in roots if r is not None]) for key, roots in files]
     for depth, (at, start) in enumerate(proc.ancestry(pid, strict=strict)):
