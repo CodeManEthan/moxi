@@ -153,8 +153,8 @@ import { SESSIONS_TAB_STYLES, SessionsTab } from "./sessions-tab.ts";
 import type { TabActs, TabFacts } from "./sessions-tab.ts";
 import { openedLimit, openedRow, readingKey, windowPath } from "./window-model.ts";
 import {
-  BARS_NAME, COPY_ID, OPEN_IN_SESSIONS, openedKeys, openedPaths, openedSession, placedRow, restartPath,
-  SESSION_CHART, sessionChart, WINDOW_NAME,
+  BARS_NAME, COPY_ID, OPEN_IN_SESSIONS, openedKeys, openedPaths, openedSession, placedRow, restartLine, restartPath,
+  sessionChart, WINDOW_NAME,
 } from "./opened-session.ts";
 import type { Item, OpenedSession, Part, SessionChart } from "./opened-session.ts";
 import {
@@ -181,6 +181,16 @@ import type { WindowsActs } from "./windows.ts";
 import { mapSentence, periodsWindow } from "./windows-model.ts";
 import { PROJECTS_STYLES, ProjectsTab } from "./projects.ts";
 import { PRICES_STYLES, PricesTab } from "./prices.ts";
+import {
+  agentLabels, agentsHead, ANOTHER_SESSION, cacheWord, CHART_HEAD, COMPARE_WITH, MAIN_ONLY, NO_REQUESTS, RESTART_LABEL,
+  sessionHead, sessionsPageRoute, TAB_CHART, tabMap, WENT_TO, wentTo,
+} from "./session-tab-model.ts";
+import type { TabMap, WentTo } from "./session-tab-model.ts";
+import {
+  CLOCKS_PATH, CLOCKS_TOPIC, COMPARE_CHART, COMPARE_TAB, compareAddress, compareTab, cacheState, inPair, ONE_SCALE,
+  ONE_SCALE_NOTE, parseClocks, scaleRows, sharedScale, sideAgents, sideHead,
+} from "./compare-model.ts";
+import type { ClockRecords, Pair, Side } from "./compare-model.ts";
 
 const TAG = "moxi-usage-page";
 /** What each of Overview's reads under its head is, where one fails. */
@@ -210,6 +220,8 @@ let askedAt = 0;
 // once a read has named it.
 let openTabs: SessionKey[] = [];
 const tabNames = new Map<string, { label: string; title: string | null }>();
+// The two sessions Compare holds, for the document's life; null while it is closed.
+let comparePair: Pair | null = null;
 // The read of a window that was refused and so closed its row, kept for its line at the
 // foot until another piece opens. It outlives one placement: the shell may place the page
 // again just after the row closed and the address was rewritten.
@@ -477,6 +489,66 @@ const STYLES = css`
   .first .x { border-bottom: 1px solid var(--moxi-border); }
   .first code { font-family: var(--moxi-font-mono); font-size: var(--moxi-font-size-sm); color: var(--moxi-text);
                 margin-right: 12px; }
+  /* A session's own tab, and Compare. */
+  .onetab, .cmp { font-size: 14px; line-height: 20px; }
+  .shead { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px; margin: 0 0 14px; }
+  .shead h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; overflow-wrap: anywhere; }
+  .shead .meta, .cmp .meta { color: var(--moxi-text-dim); font-size: var(--moxi-font-size-sm); line-height: 18px; }
+  .shead .right { flex: none; text-align: right; }
+  .shead .cost { font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .sacts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+  .btn { padding: 4px 12px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
+         background: var(--moxi-bg); font: inherit; font-size: var(--moxi-font-size-sm); line-height: 18px;
+         color: var(--moxi-accent); text-decoration: none; cursor: pointer; }
+  .btn:hover { background: var(--moxi-bg-hover); }
+  .sbody { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 32px; align-items: start; }
+  .sh { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0 0 4px; font-size: var(--moxi-font-size-sm);
+        line-height: 18px; }
+  .sh b { font-weight: 600; }
+  .sh .dim { color: var(--moxi-text-dim); }
+  .snote { margin: 2px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
+  .snote b { font-weight: 400; color: var(--moxi-text); }
+  .sline { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius);
+           font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
+  .sline.cold { border-color: var(--moxi-warn); background: var(--moxi-warn-soft); color: var(--moxi-text); }
+  .went svg { display: block; width: 100%; height: 12px; margin: 2px 0 8px; }
+  .went .seg1 { fill: var(--moxi-series-1); } .went .seg2 { fill: var(--moxi-series-2); }
+  .went .seg3 { fill: var(--moxi-series-3); } .went .seg4 { fill: var(--moxi-series-4); }
+  .went ul { margin: 0; padding: 0; list-style: none; font-size: var(--moxi-font-size-sm); line-height: 20px; }
+  .went li { display: grid; grid-template-columns: 16px 1fr auto; align-items: center; }
+  .went li svg { width: 10px; height: 10px; margin: 0; }
+  .went li .n { font-variant-numeric: tabular-nums; }
+  .shr { margin: 14px 0; border: 0; border-top: 1px solid var(--moxi-border); }
+  svg.ch.map g[role=button] { cursor: pointer; }
+  svg.ch.map .cell.main { fill-opacity: 0.2; }
+  .sfoot { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 14px; padding-top: 9px;
+           border-top: 1px solid var(--moxi-border); font-size: var(--moxi-font-size-sm); line-height: 18px; }
+  .sfoot .act { color: var(--moxi-text-dim); }
+  .sagent { margin-top: 14px; }
+  .cmp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 300px; gap: 28px; align-items: start; }
+  .cmp h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; }
+  .cmp h2 button { padding: 0; border: 0; background: none; font: inherit; color: var(--moxi-text); text-align: left;
+                   cursor: pointer; overflow-wrap: anywhere; }
+  .cmp h2 button:hover { text-decoration: underline; }
+  .cmp aside p { margin: 2px 0 8px; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
+  .cmpt { width: 100%; border-collapse: collapse; font-size: var(--moxi-font-size-sm); line-height: 18px;
+          font-variant-numeric: tabular-nums; }
+  .cmpt th, .cmpt td { padding: 5px 0 5px 10px; border-top: 1px solid var(--moxi-border); font-weight: 400;
+                       text-align: right; vertical-align: top; }
+  .cmpt th:first-child, .cmpt td:first-child { padding-left: 0; text-align: left; }
+  .cmpt thead th { border-top: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .cmpt tbody th { color: var(--moxi-text-dim); }
+  .cmpt td.more { font-weight: 600; }
+  .pick { display: block; padding: 12px 14px; font-size: 14px; line-height: 20px; }
+  .pick h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  .pick ul { margin: 0; padding: 0; list-style: none; }
+  .pick li button { display: block; width: 100%; padding: 5px 4px; border: 0; background: none; font: inherit;
+                    color: var(--moxi-text); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+  .pick li button:hover { background: var(--moxi-bg-hover); }
+  @media (max-width: 960px) {
+    .sbody { grid-template-columns: minmax(0, 1fr); }
+    .cmp { grid-template-columns: minmax(0, 1fr); }
+  }
   @media (max-width: 720px) {
     :host { padding-top: 10px; }
     .warnline { white-space: normal; }
@@ -555,6 +627,7 @@ export class UsagePage extends LitElement {
     width: { state: true },
     finder: { state: true },
     finderText: { state: true },
+    comparePick: { state: true },
   };
 
   route = "";
@@ -599,6 +672,18 @@ export class UsagePage extends LitElement {
   finder = false;
   /** What `+ Open…` searches for. */
   finderText = "";
+  /** `Compare with…`'s list of the other open sessions is open. */
+  comparePick = false;
+  /** The session `+ Open…` was opened from by `Compare with…`: the one it picks is
+   * compared with it. Null for a plain `+ Open…`. */
+  #compareFrom: SessionKey | null = null;
+  /** Compare's reads, a session's agents and its main agent's requests for each side,
+   * and the pair they were asked for. */
+  #compareReads: { requests: Feed<Report<RequestRow, RequestsTotal>>; session: Feed<Report<AgentRow>> }[] | null = null;
+  #compareKey: string | null = null;
+  /** Cache's clock records, with cache installed, read once a session's tab or Compare
+   * opens. */
+  #clocks: Feed<ClockRecords> | null = null;
 
   #limits: Feed<Limits> | null = null;
   #status: Feed<Status> | null = null;
@@ -713,6 +798,7 @@ export class UsagePage extends LitElement {
     void this.#status?.refresh();
     void this.#window?.refresh();
     void this.#launched?.refresh();
+    void this.#clocks?.refresh();
   };
 
   /** The running launches as the page draws them: null without launcher, before its
@@ -782,6 +868,9 @@ export class UsagePage extends LitElement {
     this.#cancelFinder();
     this.#closeBoard();
     this.#closeOpened();
+    this.#closeCompare();
+    this.#clocks?.close();
+    this.#clocks = null;
     this.#placedRead?.close();
     this.#placedRead = null;
     this.#placedPath = null;
@@ -830,7 +919,10 @@ export class UsagePage extends LitElement {
       openTabs = withTab(openTabs, { harness: next.harness, session: next.session });
       this.#placed = { harness: next.harness, id: next.session };
     }
+    if (next.piece === "compare") this.#holdPair({ a: next.a, b: next.b });
     this.finder = false;
+    this.comparePick = false;
+    this.#compareFrom = null;
     if (sameAddress(next, this.#at)) return;
     refusedWindow = null;
     this.sectionTable = null;
@@ -859,10 +951,20 @@ export class UsagePage extends LitElement {
     else history.replaceState(history.state, "", path);
   }
 
+  /** Compare holds `pair`, and both its sessions have tabs. */
+  #holdPair(pair: Pair): void {
+    openTabs = withTab(withTab(openTabs, pair.a), pair.b);
+    comparePair = { a: { ...pair.a }, b: { ...pair.b } };
+  }
+
   /** A tab of the strip was picked: a fixed tab opens its view, a session's tab that
-   * session. */
+   * session, Compare its two. */
   #selectTab(key: string | null): void {
     if (key === null) return;
+    if (key === COMPARE_TAB) {
+      if (comparePair !== null) this.open(compareAddress(comparePair));
+      return;
+    }
     const session = sessionOfTab(key);
     if (session !== null) {
       this.open(sessionAddress(session.harness, session.session));
@@ -873,14 +975,28 @@ export class UsagePage extends LitElement {
   }
 
   /** A session's tab was closed: it leaves the strip, and when it was open the tab in
-   * its place opens, else Sessions. */
+   * its place opens, else Sessions. Closing one of Compare's sessions closes Compare too.
+   * Closing Compare, when it was open, opens the last session tab, else Sessions. */
   #closeTab(key: string | null): void {
+    const shown = tabOf(this.#at) === key;
+    const last = (): Address => {
+      const tab = openTabs[openTabs.length - 1];
+      return tab === undefined ? SESSIONS : sessionAddress(tab.harness, tab.session);
+    };
+    if (key === COMPARE_TAB) {
+      comparePair = null;
+      if (shown) this.open(last());
+      this.requestUpdate();
+      return;
+    }
     const session = key === null ? null : sessionOfTab(key);
     if (session === null) return;
-    const shown = tabOf(this.#at) === key;
+    const compared = inPair(comparePair, session);
+    if (compared) comparePair = null;
     const { tabs, next } = withoutTab(openTabs, session);
     openTabs = tabs;
     if (shown) this.open(next === null ? SESSIONS : sessionAddress(next.harness, next.session));
+    else if (compared && tabOf(this.#at) === COMPARE_TAB) this.open(last());
     this.requestUpdate();
   }
 
@@ -904,7 +1020,7 @@ export class UsagePage extends LitElement {
       if (this.#tab.key(event, this.#tabFacts(state, today), this.#tabActs(null))) event.preventDefault();
     } else if (event.key === "w") {
       const tab = tabOf(this.#at);
-      if (sessionOfTab(tab) === null) return;
+      if (sessionOfTab(tab) === null && tab !== COMPARE_TAB) return;
       event.preventDefault();
       this.#closeTab(tab);
     }
@@ -914,19 +1030,25 @@ export class UsagePage extends LitElement {
    * draws. */
   #frameCounted: boolean | null = null;
 
-  #openFinder(): void {
+  /** Opens `+ Open…`; with `compareFrom`, from `Compare with…`, hung under that button,
+   * and the session it picks is compared with that one. */
+  #openFinder(compareFrom: SessionKey | null = null): void {
     this.finder = true;
     this.finderText = "";
+    this.comparePick = false;
+    this.#compareFrom = compareFrom;
     void this.updateComplete.then(() => {
       const pop = this.renderRoot.querySelector<PopoverElement>("moxi-ui-popover.finder");
       if (pop === null) return;
-      pop.anchor = this.renderRoot.querySelector("[data-part=open-session]");
+      pop.anchor = this.renderRoot.querySelector(compareFrom === null ? "[data-part=open-session]"
+        : "[data-act=compare-with]") ?? this.renderRoot.querySelector("[data-part=open-session]");
       pop.querySelector<HTMLInputElement>("input")?.focus();
     });
   }
 
   #closeFinder(): void {
     this.finder = false;
+    this.#compareFrom = null;
     this.#cancelFinder();
     this.#finderRead?.close();
     this.#finderRead = null;
@@ -1076,18 +1198,17 @@ export class UsagePage extends LitElement {
       const named = parseAddress(this.route);
       this.#projectCheck?.close();
       this.#projectCheck = null;
-      let at = named.piece === "project" ? this.#takeProject(named.key) : settled(named, this.#folders());
-      if (at.piece === "compare") {
-        // Two sessions side by side open as two tabs, the first one shown.
-        openTabs = withTab(withTab(openTabs, at.a), at.b);
-        at = sessionAddress(at.a.harness, at.a.session);
-      }
+      const at = named.piece === "project" ? this.#takeProject(named.key) : settled(named, this.#folders());
+      // Two sessions side by side open Compare, each with its own tab too.
+      if (at.piece === "compare") this.#holdPair({ a: at.a, b: at.b });
       if (sameAddress(at, named) || named.piece === "project") this.#at = at;
       else this.#setAt(at);
       if (at.piece !== "none") refusedWindow = null;
       this.agentsShown = 0;
       this.agentPart = null;
       this.finder = false;
+      this.comparePick = false;
+      this.#compareFrom = null;
       this.#placed = at.piece === "sessions" && at.session !== null && at.harness !== null
         ? { harness: at.harness, id: at.session } : null;
       if (this.#placed !== null) openTabs = withTab(openTabs, { harness: this.#placed.harness, session: this.#placed.id });
@@ -1159,6 +1280,8 @@ export class UsagePage extends LitElement {
     this.#projects.follow(tabOf(this.#at) === "projects", leading(this.#limits?.value ?? null).lead?.opened ?? null, today,
                           this.#folders());
     this.#pricesTab.follow(tabOf(this.#at) === "prices", today);
+    this.#followCompare();
+    this.#followClocks();
     // Today's two dearest sessions, for the Cost row, under no filter.
     const mostPath = sessionsPath(START, today, { since: today, until: today }, 2);
     if (mostPath !== this.#mostPath) {
@@ -1532,6 +1655,58 @@ export class UsagePage extends LitElement {
     }
   }
 
+  /** Compare's reads follow its pair: each side's agents and main-agent requests over the
+   * session's whole life. */
+  #followCompare(): void {
+    const at = this.#at;
+    if (at.piece !== "compare") {
+      this.#closeCompare();
+      return;
+    }
+    const key = JSON.stringify([at.a, at.b]);
+    if (key === this.#compareKey) return;
+    this.#closeCompare();
+    this.#compareKey = key;
+    const update = () => this.requestUpdate();
+    this.#compareReads = [at.a, at.b].map((side) => {
+      const paths = openedPaths(side.session, [["harness", side.harness]]);
+      return {
+        requests: new Feed<Report<RequestRow, RequestsTotal>>(() => api("usage", paths.requests), parseReport, update),
+        session: new Feed<Report<AgentRow>>(() => api("usage", paths.session), parseReport, update),
+      };
+    });
+    for (const side of this.#compareReads) for (const feed of [side.requests, side.session]) void feed.refresh();
+  }
+
+  #closeCompare(): void {
+    for (const side of this.#compareReads ?? []) for (const feed of [side.requests, side.session]) feed.close();
+    this.#compareReads = null;
+    this.#compareKey = null;
+  }
+
+  /** Cache's clock records are read, with cache installed, from the first time a
+   * session's tab or Compare opens, and followed on its topic at the desk. */
+  #followClocks(): void {
+    if (this.#clocks !== null || !installed("cache")) return;
+    const tab = tabOf(this.#at);
+    if (tab !== COMPARE_TAB && sessionOfTab(tab) === null) return;
+    const clocks = new Feed<ClockRecords>(() => api("cache", CLOCKS_PATH), parseClocks, () => this.requestUpdate());
+    this.#clocks = clocks;
+    void clocks.refresh().then(() => {
+      if (this.#clocks === clocks && !gateway()) {
+        this.#stops.push(subscribe("cache", CLOCKS_TOPIC, (data) => clocks.topic(data)));
+      }
+    });
+  }
+
+  /** Cache's records as the page draws them: null without cache, before its first answer
+   * and while its last read failed. */
+  #records(): ClockRecords | null {
+    const feed = this.#clocks;
+    if (feed === null || feed.failure !== null || feed.refused !== null || feed.gone) return null;
+    return feed.value;
+  }
+
   #closeAgent(): void {
     this.#agentRead?.close();
     this.#agentRead = null;
@@ -1541,6 +1716,7 @@ export class UsagePage extends LitElement {
   #openedFeeds(): { close(): void; refresh(): Promise<void> }[] {
     const opened = this.#openedReads;
     return [...(opened === null ? [] : [opened.requests, opened.terms, opened.session, opened.restart]),
+            ...(this.#compareReads ?? []).flatMap((side) => [side.requests, side.session]),
             this.#placedRead, this.#agentRead].filter((feed) => feed !== null);
   }
 
@@ -1645,6 +1821,10 @@ export class UsagePage extends LitElement {
     other("The session the address names", this.#placedRead);
     other("The opened subagent's requests", this.#agentRead);
     others.push(...this.#projects.others(), ...this.#pricesTab.others());
+    for (const side of this.#compareReads ?? []) {
+      other("A compared session's requests", side.requests);
+      other("A compared session's agents", side.session);
+    }
     const restart = this.#openedReads?.restart ?? null;
     if (restart !== null) others.push({ what: "The restart point", read: restart, report: false });
     if (this.#prices !== null) others.push({ what: "The price table", read: this.#prices, report: false });
@@ -1673,7 +1853,9 @@ export class UsagePage extends LitElement {
       limits, status, daily, event: this.#event, pass: this.#pass, most: this.#most(today), range, others,
       unknownAddress: at.piece === "unknown", now: limits.now(), tab, folders: this.#folders(),
       unpriced: unpricedOf(this.#unpriced?.value ?? null), recentMinutes: this.#readings?.value?.recent_minutes ?? null,
-      sessionTabs: openTabs.map((one) => this.#tabLabel(one)),
+      sessionTabs: [...(comparePair === null ? [] : [compareTab([this.#tabLabel(comparePair.a).label,
+                                                               this.#tabLabel(comparePair.b).label])]),
+                    ...openTabs.map((one) => this.#tabLabel(one))],
     });
     this.#frameCounted = frame.nothing === null;
     return html`
@@ -1728,7 +1910,8 @@ export class UsagePage extends LitElement {
       });
     }
     const session = sessionOfTab(tab);
-    if (session !== null) return html`<div class="old">${this.#placedRow(today)}</div>`;
+    if (session !== null) return this.#sessionTab(session.harness, session.session, today);
+    if (tab === COMPARE_TAB) return this.#compareTab(today);
     // The Sessions tab draws its own filters and list, the page's whole width.
     if (tab === "sessions") return !frame.below ? nothing : this.#tab.render(this.#tabFacts(state, today), line, this.#tabActs(line));
     // A held chart is drawn as it was, under the range it was read for.
@@ -1765,8 +1948,11 @@ export class UsagePage extends LitElement {
       const named = sessionName(ref, today, LOCAL, launchOf(this.#running(), ref));
       tabNames.set(key, { label: named.name, title: named.where === null ? named.name : `${named.name} · ${named.where}` });
     };
-    const ref = this.#placedRead?.value?.ref ?? null;
-    if (ref !== null) name(ref);
+    for (const read of [this.#placedRead, this.#openedReads?.session ?? null,
+                        ...(this.#compareReads ?? []).map((side) => side.session)]) {
+      const ref = read?.value?.ref ?? null;
+      if (ref !== null) name(ref);
+    }
     for (const row of this.#tab.rows()) name(row);
   }
 
@@ -1815,16 +2001,19 @@ export class UsagePage extends LitElement {
       harness: row.harness, session: row.session_id as string,
       name: sessionName(row, today, LOCAL, launchOf(this.#running(), row)).name, cost: fmtCost(row.cost),
     }));
-    const items = finderItems(running, rows, this.finderText.trim().length >= FIND_MIN ? "" : this.finderText);
+    const from = this.#compareFrom;
+    const items = finderItems(running, rows, this.finderText.trim().length >= FIND_MIN ? "" : this.finderText)
+      .filter((item) => from === null || item.harness !== from.harness || item.session !== from.session);
     const go = (harness: string, session: string, name: string): void => {
       tabNames.set(sessionTabKey({ harness, session }), { label: name, title: name });
       this.#closeFinder();
-      this.open(sessionAddress(harness, session));
+      this.open(from === null ? sessionAddress(harness, session) : compareAddress({ a: from, b: { harness, session } }));
     };
     const opened = leading(this.#limits?.value ?? null).lead?.opened ?? null;
-    return html`<moxi-ui-popover class="finder" label=${FINDER_TITLE} data-part="finder"
+    const title = from === null ? FINDER_TITLE : COMPARE_WITH;
+    return html`<moxi-ui-popover class="finder" label=${title} data-part="finder"
         @moxi-popover-close=${() => this.#closeFinder()}>
-      <h3>${FINDER_TITLE}</h3>
+      <h3>${title}</h3>
       <input type="search" aria-label=${FINDER_FIND} placeholder=${FINDER_FIND} .value=${this.finderText}
         @input=${(event: Event) => { this.finderText = (event.target as HTMLInputElement).value; }}
         @keydown=${(event: KeyboardEvent) => {
@@ -2345,6 +2534,248 @@ export class UsagePage extends LitElement {
     </moxi-ui-row>`;
   }
 
+  /** The width a session tab's or Compare's columns leave a chart and a map, by the
+   * element's width: side by side over 960px, stacked under it. */
+  #tabWidths(): { chart: number; map: number; side: number } {
+    const wide = this.width > 960;
+    return { chart: Math.max(240, wide ? this.width - 380 - 32 : this.width), map: wide ? 380 : Math.max(200, this.width),
+             side: Math.max(240, wide ? Math.floor((this.width - 300 - 56) / 2) : this.width) };
+  }
+
+  /** A session's own tab: its head with its acts, cache's word on it, the request bars
+   * over the context curve with the restart line under it, what the cost went to, the
+   * subagents' map and rows, the opened subagent, and the acts under it all. */
+  #sessionTab(harness: string, id: string, today: string) {
+    const opened = this.#openedReads;
+    if (opened === null) return nothing;
+    const report = opened.session.value;
+    if (report === null) {
+      return opened.session.loading ? html`<p class="none" data-part="reading">${READING}</p>` : nothing;
+    }
+    if (report.rows.length === 0) return html`<p class="none" data-part="no-requests">${NO_REQUESTS}</p>`;
+    const key = { harness, session: id };
+    const launch = launchOf(this.#running(), { harness, session_id: id });
+    const head = sessionHead(report, report.ref ?? null, harness, today, LOCAL, launch);
+    const model = openedSession({ harness, id, requests: opened.requests, terms: opened.terms, session: opened.session,
+                                  restart: opened.restart, today, effort: launch?.effort ?? null });
+    const widths = this.#tabWidths();
+    const requests = opened.requests.value;
+    const chart = requests === null ? null
+      : sessionChart(requests, heldState().measure, widths.chart, this.#textWidth, today, LOCAL, TAB_CHART);
+    const point = opened.restart.value;
+    const restart = point === null ? null : restartLine(point, report.context?.tokens ?? null);
+    const now = this.#clocks?.now() ?? Date.now() / 1000;
+    const cache = cacheWord(cacheState(this.#records(), key, now), report.context ?? null, report.context?.resume ?? null,
+                            now, today);
+    const went = opened.terms.value === null ? null : wentTo(opened.terms.value);
+    const agents = agentsHead(report);
+    const map = tabMap(report, widths.map, 210);
+    const labels = agentLabels(report);
+    const lines = subagentLines(report, today);
+    const agent = this.#at.piece === "sessions" ? this.#at.agent : null;
+    const shown = shownCount(lines, this.agentsShown, agent);
+    const more = moreLine(lines, shown);
+    const part = this.sessionPart;
+    const act = (which: "table" | "bill", label: string) => html`<button type="button" class="act" data-act=${which}
+      aria-expanded=${String(part === which)} @click=${() => { this.sessionPart = part === which ? null : which; }}>${label}</button>`;
+    const sessions = installed("sessions") ? model.sessions : null;
+    const route = sessions === null ? "" : sessionsPageRoute(sessions.harness, sessions.id);
+    return html`<div class="onetab" data-part="session-tab" data-session=${`${harness}/${id}`}>
+      <div class="shead">
+        <div><h1 data-part="session-name">${head.name}</h1>${head.meta === "" ? nothing
+          : html`<p class="meta" data-part="session-meta">${head.meta}</p>`}</div>
+        <div class="right">
+          <div class="cost" data-part="session-cost" title=${head.why ?? nothing}>${head.cost}</div>
+          <div class="sacts">
+            <button type="button" class="btn" data-act="compare-with" aria-haspopup="dialog"
+              aria-expanded=${String(this.comparePick || (this.finder && this.#compareFrom !== null))}
+              @click=${() => this.#compareWith(key)}>${COMPARE_WITH}</button>
+            ${sessions === null ? nothing : html`<a class="btn" data-act="open-in-sessions" href=${`/m/sessions/${route}`}
+              @click=${(event: MouseEvent) => {
+                if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                event.preventDefault();
+                navigate("sessions", route);
+              }}>${OPEN_IN_SESSIONS}</a>`}
+          </div>
+        </div>
+      </div>
+      <div class="sbody">
+        <div>
+          <div class="sh"><b>${CHART_HEAD}</b><span class="dim">${MAIN_ONLY}</span></div>
+          ${requests === null ? (opened.requests.loading ? html`<p class="none" data-part="reading">${READING}</p>` : nothing)
+            : chart === null ? nothing : this.#sessionChart(chart)}
+          ${model.notes.map((note) => html`<p class="snote" data-part="note">${note}</p>`)}
+          ${restart === null ? nothing : html`<p class="snote" data-part="restart">${RESTART_LABEL} ${restart.map((one) =>
+            one.dim ? one.text : html`<b>${one.text}</b>`)}</p>`}
+        </div>
+        <div>
+          ${went === null ? (opened.terms.loading && opened.terms.value === null
+            ? html`<p class="none" data-part="reading">${READING}</p>` : nothing) : this.#wentTo(went)}
+          ${agents === null ? nothing : html`<hr class="shr"><div class="sh" data-part="agents-head"><b>${agents}</b>${
+            lines.length ? html`<button type="button" class="act dim" data-act="agents" aria-expanded=${String(shown > 0)}
+              @click=${() => {
+                if (shown > 0) {
+                  this.agentsShown = 0;
+                  if (agent !== null) this.open(sessionAddress(harness, id));
+                } else {
+                  this.agentsShown = 1;
+                }
+              }}>${shown > 0 ? HIDE : SHOW}</button>` : nothing}</div>
+            ${map === null ? nothing : this.#tabMap(map, widths.map, 210, harness, id, agent)}
+            ${shown > 0 ? html`<div class="ses" data-list="agents">${lines.slice(0, shown).map((line) =>
+              this.#agentRow(harness, id, line, line.agent === agent, labels.get(line.agent) ?? null))}</div>` : nothing}
+            ${shown > 0 && more !== null ? html`<div class="more" data-part="more" data-more="agents"><span>${more}</span>
+              <button type="button" class="act" data-act="show" @click=${() => { this.agentsShown = shown + AGENTS_PAGE; }}>${
+                SHOW}</button></div>` : nothing}`}
+          ${cache === null ? nothing : html`<p class=${cache.cold ? "sline cold" : "sline"} data-part="cache">${cache.text}</p>`}
+        </div>
+      </div>
+      ${agent === null ? nothing : html`<div class="sagent" data-part="opened-agent">
+        <div class="sh"><b>${labels.get(agent) ?? agent}</b></div>${this.#agentBody()}</div>`}
+      <div class="sfoot" data-part="session-acts">
+        ${model.table === null ? nothing : act("table", SECTION_TABLE)}
+        ${model.bill ? act("bill", BILL) : nothing}
+        <button type="button" class="act" data-act="copy-id" @click=${() => { void this.#copyId(id); }}>${
+          this.copiedId ? COPIED : COPY_ID}</button>
+      </div>
+      ${part === "table" && model.table !== null ? html`<div class="under" data-part="session-table">${this.#table(model.table)}</div>`
+        : part === "bill" && opened.terms.value !== null ? this.#billOf(opened.terms.value) : nothing}
+      ${this.comparePick ? this.#comparePicker(key) : nothing}
+    </div>`;
+  }
+
+  /** `Compare with…`: the other open sessions to pick from, with `Another session…`; with
+   * none open, `+ Open…` straight away, its pick compared with this one. */
+  #compareWith(key: SessionKey): void {
+    if (this.comparePick) {
+      this.comparePick = false;
+      return;
+    }
+    const others = openTabs.filter((tab) => tab.harness !== key.harness || tab.session !== key.session);
+    if (others.length === 0) {
+      this.#openFinder(key);
+      return;
+    }
+    this.finder = false;
+    this.comparePick = true;
+    void this.updateComplete.then(() => {
+      const pop = this.renderRoot.querySelector<PopoverElement>("moxi-ui-popover.pick");
+      if (pop === null) return;
+      pop.anchor = this.renderRoot.querySelector("[data-act=compare-with]");
+      pop.querySelector<HTMLElement>("button")?.focus();
+    });
+  }
+
+  #comparePicker(key: SessionKey) {
+    const others = openTabs.filter((tab) => tab.harness !== key.harness || tab.session !== key.session);
+    const close = (): void => {
+      this.comparePick = false;
+      void this.updateComplete.then(() =>
+        this.renderRoot.querySelector<HTMLElement>("[data-act=compare-with]")?.focus());
+    };
+    return html`<moxi-ui-popover class="pick" label=${COMPARE_WITH} data-part="compare-pick"
+        @moxi-popover-close=${close}>
+      <h3>${COMPARE_WITH}</h3>
+      <ul>${others.map((other) => html`<li><button type="button" data-session=${`${other.harness}/${other.session}`}
+        @click=${() => this.open(compareAddress({ a: key, b: other }))}>${this.#tabLabel(other).label}</button></li>`)}
+        <li><button type="button" data-act="another" @click=${() => this.#openFinder(key)}>${ANOTHER_SESSION}</button></li>
+      </ul>
+    </moxi-ui-popover>`;
+  }
+
+  /** What the session's cost went to: a bar of the classes' shares, then each class. */
+  #wentTo(went: WentTo) {
+    let x = 0;
+    return html`<div class="went" data-part="went">
+      <div class="sh"><b>${WENT_TO}</b></div>
+      <svg aria-hidden="true" viewBox="0 0 100 12" preserveAspectRatio="none">${went.classes.map((one) => {
+        const at = x;
+        x += one.share * 100;
+        return svg`<rect class=${`seg${one.shade}`} x=${at} y="0" width=${one.share * 100} height="12"></rect>`;
+      })}</svg>
+      <ul>${went.classes.map((one) => html`<li data-class=${one.key} title=${one.tiers ?? nothing}>
+        <svg aria-hidden="true" viewBox="0 0 10 10"><rect class=${`seg${one.shade}`} width="10" height="10"></rect></svg>
+        <span>${one.name}</span><span class="n">${one.cost}</span></li>`)}</ul>
+      ${went.harness === null ? nothing : html`<p class="snote">${went.harness}</p>`}
+    </div>`;
+  }
+
+  /** The agents as a map, each cell named by its model and start. A subagent's cell is a
+   * button that opens its requests under the tab, or closes them when they are open; with
+   * no `harness`, as on Compare, the cells open nothing. */
+  #tabMap(map: TabMap, width: number, height: number, harness: string | null, id: string, opened: string | null) {
+    return html`<svg class="ch map" data-part="agent-map" role="img" aria-label=${map.aria} width=${width}
+      height=${height} viewBox="0 0 ${width} ${height}">${map.cells.map((cell) => {
+        const acts = harness !== null && !cell.main;
+        const go = (): void => {
+          if (harness === null) return;
+          this.open(cell.agent === opened ? sessionAddress(harness, id) : sessionAddress(harness, id, cell.agent));
+        };
+        return svg`<g data-agent=${cell.agent} role=${acts ? "button" : nothing} tabindex=${acts ? 0 : nothing}
+            aria-label=${acts ? cell.title : nothing} aria-pressed=${acts ? String(cell.agent === opened) : nothing}
+            @click=${acts ? go : nothing} @keydown=${acts ? (event: KeyboardEvent) => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              go();
+            } : nothing}>
+          <title>${cell.title}</title>
+          <rect class=${cell.main ? "cell main" : cell.agent === opened ? "cell on" : "cell"} x=${cell.x} y=${cell.y}
+            width=${cell.width} height=${cell.height}></rect>
+          ${cell.words.map((text, i) => svg`<text class=${i === 0 ? "v" : ""} x=${cell.x + 4} y=${cell.y + 13 + i * 14}>${text}</text>`)}
+        </g>`;
+      })}</svg>`;
+  }
+
+  /** Compare: each side's head, its request bars and context curve on the scales both
+   * share, its subagents' map; then `On one scale`, the figures side by side. */
+  #compareTab(today: string) {
+    const pair = comparePair;
+    const reads = this.#compareReads;
+    if (pair === null || reads === null) return nothing;
+    const now = this.#clocks?.now() ?? Date.now() / 1000;
+    const records = this.#records();
+    const keys = [pair.a, pair.b];
+    const sides: Side[] = keys.map((key, i) => ({ harness: key.harness, id: key.session, session: reads[i].session.value,
+                                                 requests: reads[i].requests.value,
+                                                 cache: cacheState(records, key, now) }));
+    const measure = heldState().measure;
+    const scale = sharedScale(sides[0].requests, sides[1].requests, measure);
+    const widths = this.#tabWidths();
+    const heads = sides.map((side) => sideHead(side, today, LOCAL,
+                                               launchOf(this.#running(), { harness: side.harness, session_id: side.id })));
+    const rows = scaleRows(sides[0], sides[1], installed("cache") && records !== null);
+    const column = (side: Side, i: number) => {
+      const read = reads[i];
+      const chart = side.requests === null ? null
+        : sessionChart(side.requests, measure, widths.side, this.#textWidth, today, LOCAL, COMPARE_CHART, scale);
+      const map = side.session === null ? null : tabMap(side.session, widths.side, 120);
+      const agents = sideAgents(side.session);
+      return html`<div data-side=${i === 0 ? "a" : "b"}>
+        <h2><button type="button" data-act="split" title="Open this session's own tab"
+          @click=${() => this.open(sessionAddress(side.harness, side.id))}>${heads[i].name}</button></h2>
+        ${heads[i].meta === null ? nothing : html`<p class="meta">${heads[i].meta}</p>`}
+        ${read.session.value === null && read.session.loading || read.requests.value === null && read.requests.loading
+          ? html`<p class="none" data-part="reading">${READING}</p>` : nothing}
+        ${side.session !== null && side.session.rows.length === 0 ? html`<p class="none">${NO_REQUESTS}</p>` : nothing}
+        ${chart === null ? nothing : this.#sessionChart(chart)}
+        ${agents === null ? nothing : html`<div class="sh"><b>${agents}</b></div>`}
+        ${map === null ? nothing : this.#tabMap(map, widths.side, 120, null, side.id, null)}
+      </div>`;
+    };
+    return html`<div class="cmp" data-part="compare">
+      ${sides.map(column)}
+      <aside data-part="one-scale">
+        <div class="sh"><b>${ONE_SCALE}</b></div>
+        <p>${ONE_SCALE_NOTE}</p>
+        <table class="cmpt">
+          <thead><tr><th></th>${heads.map((head) => html`<th scope="col">${head.name}</th>`)}</tr></thead>
+          <tbody>${rows.map((row) => html`<tr data-row=${row.key}><th scope="row">${row.label}</th>${row.cells.map((cell, i) =>
+            html`<td class=${row.larger === i ? "more" : ""}>${cell}</td>`)}</tr>`)}</tbody>
+        </table>
+      </aside>
+    </div>`;
+  }
+
   /** The opened session under its row: its lines, its chart, the notes under the chart,
    * and its acts, with the table or the bill opened under them. */
   #openedBody(harness: string, id: string) {
@@ -2454,11 +2885,14 @@ export class UsagePage extends LitElement {
       </g>`)}</svg>`;
   }
 
-  /** One subagent as a two-line row; opened, its requests under it as a session's are. */
-  #agentRow(harness: string, id: string, line: AgentLine, open: boolean) {
+  /** One subagent as a two-line row; opened, its requests under it as a session's are.
+   * With `label` it is named by it, its id and kind left out, and it opens no body of its
+   * own: the session's tab draws the opened subagent under its body. */
+  #agentRow(harness: string, id: string, line: AgentLine, open: boolean, label: string | null = null) {
     const target = open ? sessionAddress(harness, id) : sessionAddress(harness, id, line.agent);
     const go = (): void => this.open(target);
-    return html`<moxi-ui-row toggles ?open=${open} data-agent=${line.agent} name=${line.agent} where=${line.kind}
+    return html`<moxi-ui-row toggles ?open=${open} data-agent=${line.agent} name=${label ?? line.agent}
+        where=${label === null ? line.kind : ""}
         fact=${line.cost} lead=${line.models} lead-more=${line.first ?? ""} rest=${line.figures}
         tail=${line.share ?? ""} @moxi-row-toggle=${go}>
       <a slot="acts" class="do" data-action="open" href=${addressPath(target)} aria-expanded=${String(open)}
@@ -2467,7 +2901,7 @@ export class UsagePage extends LitElement {
           event.preventDefault();
           go();
         }}>${open ? CLOSE : OPEN}</a>
-      ${open ? this.#agentBody() : nothing}
+      ${open && label === null ? this.#agentBody() : nothing}
     </moxi-ui-row>`;
   }
 
@@ -2505,11 +2939,12 @@ export class UsagePage extends LitElement {
 
   /** The opened session's chart: a bar per request above, the context it sent below. */
   #sessionChart(chart: SessionChart) {
-    const S = SESSION_CHART;
+    const S = chart.shape;
     const after = chart.end + S.gap;
     return html`<svg class="ch ses-ch" data-part="session-chart" role="img" aria-label=${chart.aria} width=${chart.width}
       height=${S.height} viewBox="0 0 ${chart.width} ${S.height}">${svg`
       <text x="0" y=${S.barTop + 5} data-part="top">${chart.top}</text>
+      ${chart.ceiling === null ? nothing : svg`<text x="0" y=${chart.ceiling.y + 3.5} data-part="ceiling">${chart.ceiling.words}</text>`}
       <line class="gr" x1=${S.left} x2=${chart.end} y1=${S.barTop - 0.5} y2=${S.barTop - 0.5}></line>
       ${chart.turns.map((x) => svg`<line class="gr" data-mark="turn" x1=${x} x2=${x} y1=${S.barTop} y2=${S.barBase}></line>`)}
       ${chart.bars.map((bar) => svg`<rect class=${bar.dearest ? "bar now" : "bar"} data-n=${bar.n} x=${bar.x} y=${bar.y}

@@ -49,6 +49,17 @@ export interface DayRow extends RowSums {
 export interface Context {
   tokens: number;
   window: number | null;
+  /** What a cold resume would pay to write the context to the cache again. */
+  resume?: Resume | null;
+}
+
+/** A context's resume cost: `dollars` at the cache-write price `write` names (`1h` or
+ * `5m`) of `model`, null with `reason` when that price is unknown. */
+export interface Resume {
+  dollars: number | null;
+  write: string;
+  model: string | null;
+  reason: string | null;
 }
 
 /** What names one session, wherever an answer names one. The id is for addresses and
