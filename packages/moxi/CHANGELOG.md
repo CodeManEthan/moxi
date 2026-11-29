@@ -77,6 +77,7 @@
 - A `TZ` in the `moxi` console script's own environment sets that run's zone
   (`moxi.times.use_run_zone`): `TZ=UTC moxi ...` prints its times in UTC. A value the
   zone database can't load is ignored. No other process reads `TZ` for shown times.
+- The catalogue lists fleet, the fleet lead, marked `unreleased`. Its version is 8.
 
 ## 0.1.11 (unreleased)
 

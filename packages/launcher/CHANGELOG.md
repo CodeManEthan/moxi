@@ -33,6 +33,11 @@
 - `moxi config set` and the launch defaults writer no longer crash on a valid
   `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
   written under `[defaults]`, and the file keeps its order and comments.
+- The `lead_fleet` row (`--lead-fleet`, off by default, needs turns and fleet) stamps
+  `MOXI_FLEET_LEAD=1`, the variable fleet's API names, so fleet's start row makes the
+  session the fleet lead. A relaunch and a resume keep it; a fork drops it. A new extra,
+  `fleet`, installs moxi-fleet; without fleet the row is not offered. The page draws the
+  row under the seat's Role.
 - New `moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
   [--json]`, the step an agent runs before it launches another agent. It prints the
   name's comms state, whether a seat of that name is in `presets.toml` and whether any

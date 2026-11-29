@@ -7607,6 +7607,19 @@ turns	packages/turns/tests/test_opencode_plugin.py	plugin_dir.mkdir(exist_ok=Tru
 turns	packages/turns/tests/test_shipped_guards.py	"opencode": ("bash",)} and REMOVAL.who == "any"	keep	any	any
 usage	packages/usage/tests/test_mark.py	assert set(doc["readers"]["main"]) == {"crossing"}	keep	set	set
 turns	packages/turns/src/moxi_turns/codex_window.py	self._stop.set()	keep	set	set
+usage	packages/usage/src/moxi_usage/connector/__init__.py	__all__ = ["ANNOTATIONS", "DESCRIPTION", "INPUT", "INTERFACE", "MODULE", "NAME",	keep	NAME	NAME
+usage	packages/usage/src/moxi_usage/connector/answer.py	"folder": {"type": ["string", "null"]},	keep	folder	folder
+usage	packages/usage/src/moxi_usage/connector/answer.py	"required": ["harness", "session", "name", "folder", "cost_usd", "complete",	keep	folder	folder
+usage	packages/usage/src/moxi_usage/connector/answer.py	"folder": work_dir or None,	keep	folder	folder
+usage	packages/usage/src/moxi_usage/connector/answer.py	label = row["name"] or row["folder"]	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	"name": "Fix the login flow", "folder": "app", "cost_usd": 9.12,	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	"name": None, "folder": "api", "cost_usd": 4.80, "complete": True,	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	"name": "Notes in draft.md", "folder": "site", "cost_usd": 3.05,	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	REDACTED_FIELDS = {"name", "folder"}	keep	folder	folder
+usage	packages/usage/tests/test_connector.py	self.release.set()	keep	set	set
+usage	packages/usage/tests/test_connector.py	self.entered.set()	keep	set	set
+usage	packages/usage/tests/test_connector.py	fake_run.release.set()	keep	set	set
+usage	packages/usage/tests/test_connector.py	assert row["folder"] == "acme-secret"	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/cli.py	declare.add_argument("name", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/declare_guard.py	__all__ = ["CALLS", "DEADLINE_MS", "FLAG", "GUARD_ID", "MATCH", "NAME", "REFUSAL",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/store.py	`actor` is who declared (a comms name, else the OS user), `actor_request_id` the	keep	actor	actor
