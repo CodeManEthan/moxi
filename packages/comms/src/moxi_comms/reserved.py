@@ -441,9 +441,10 @@ INSIDE, UNPLACED = "inside", "unplaced"
 
 def session_place(proc=None) -> str | None:
     """Where this process stands against the live sessions, walked as the daemon walks a
-    sender under a send-only name: `INSIDE` a live session, `UNPLACED` when its ancestry
-    can't be read up to a process with no parent, or None outside every session. Reads
-    the claim files only, so it answers with the daemon down."""
+    sender under a send-only name: `INSIDE` a live session, `UNPLACED` when a live process
+    can't be read, or None outside every session. A gone parent, or one that started after
+    its child, is the top of the walk. Reads the claim files only, so it answers with the
+    daemon down."""
     from . import claimfile, membership
 
     try:

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On Windows, a shell outside every session can run `moxi comms send-only add --take`,
+  `moxi comms send-only renew` and `moxi comms send-only remove`, and the connector can
+  mint a sign-in code.
 - On Windows, an exited parent no longer makes comms refuse a send under a reserved name
   from outside every session. An exited parent, or a newer process reusing its pid, is
   now the top of the ancestry walk on every system.

@@ -97,6 +97,14 @@ class ProcView:
             try:
                 os.stat(process_dir)
             except FileNotFoundError:
+                if self.root == "/proc":
+                    try:
+                        os.kill(int(pid), 0)
+                    except ProcessLookupError:
+                        return _StatRead(None, gone=True)
+                    except OSError:
+                        pass
+                    return _StatRead(None)
                 return _StatRead(None, gone=True)
             except (OSError, ValueError):
                 return _StatRead(None)

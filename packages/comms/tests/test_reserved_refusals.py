@@ -276,6 +276,21 @@ def test_the_walk_stops_before_a_newer_process_reusing_the_parent_pid():
     assert sessions_of(30, files, view, strict=True) == []
 
 
+def test_the_walk_continues_when_parent_and_child_start_times_equal():
+    view = Table({30: (20, "100"), 20: (1, "100"), 1: (0, "1")})
+    assert list(view.ancestry(30, strict=True)) == [(30, "100"), (20, "100"), (1, "1")]
+
+
+@pytest.mark.parametrize(
+    ("child_start", "parent_start"),
+    [("not-a-number", "20"), ("30", "not-a-number")],
+)
+def test_the_walk_continues_when_a_start_time_cannot_be_parsed(child_start, parent_start):
+    view = Table({30: (20, child_start), 20: (1, parent_start), 1: (0, "1")})
+    assert list(view.ancestry(30, strict=True)) == [
+        (30, child_start), (20, parent_start), (1, "1")]
+
+
 def test_the_strict_walk_ends_at_a_process_with_no_parent():
     view = Table({30: (20, "c"), 20: (1, "b"), 1: (0, "a")})
     assert sessions_of(30, [("k", [Root(99, "z", TREE)])], view, strict=True) == []
@@ -323,7 +338,22 @@ def test_the_psutil_reader_needs_both_zombie_fields_to_call_it_gone(
     assert read.gone is gone
 
 
-def test_the_proc_reader_distinguishes_gone_from_unreadable(tmp_path):
+@pytest.mark.parametrize(("kill_exc", "gone"),
+                         [(ProcessLookupError(), True), (PermissionError(), False)])
+def test_the_proc_reader_confirms_a_missing_real_proc_directory(monkeypatch, kill_exc, gone):
+    def missing(_path):
+        raise FileNotFoundError
+
+    def check(_pid, _sig):
+        raise kill_exc
+
+    monkeypatch.setattr(os, "stat", missing)
+    monkeypatch.setattr(os, "kill", check)
+    read = ProcView(root="/proc").read_stat(40)
+    assert read.gone is gone
+
+
+def test_the_proc_reader_keeps_tmp_dir_missing_behavior(tmp_path):
     present = tmp_path / "40"
     present.mkdir()
     view = ProcView(root=str(tmp_path))
