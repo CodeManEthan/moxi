@@ -288,6 +288,7 @@ const PUNCTUATION = /[!-/:-@[-`{-~]/;
 /** Parses inline Markdown into pieces. */
 export function parseInline(source: string, depth = 0): Inline[] {
   const out: Inline[] = [];
+  const scan = new Scan(source);
   let text = "";
   const flush = (): void => {
     if (text !== "") out.push({ kind: "text", text });
@@ -334,7 +335,7 @@ export function parseInline(source: string, depth = 0): Inline[] {
     }
     if ((ch === "[" || (ch === "!" && source[at + 1] === "[")) && depth < 8) {
       const image = ch === "!";
-      const link = linkAt(source, image ? at + 1 : at);
+      const link = linkAt(scan, image ? at + 1 : at);
       if (link !== null) {
         flush();
         const children = parseInline(link.label, depth + 1);
@@ -350,7 +351,7 @@ export function parseInline(source: string, depth = 0): Inline[] {
     if ((ch === "*" || ch === "_") && depth < 8) {
       const double = source[at + 1] === ch;
       const mark = double ? ch + ch : ch;
-      const close = closingMark(source, at, mark);
+      const close = closingMark(scan, at, mark);
       if (close !== -1) {
         flush();
         const children = parseInline(source.slice(at + mark.length, close), depth + 1);
@@ -371,50 +372,129 @@ export function parseInline(source: string, depth = 0): Inline[] {
 
 /** Where the emphasis `mark` that opens at `open` closes, or -1 when it does not: it
  * opens before a non-space, closes after one, and `_` neither opens nor closes inside a
- * word. */
-function closingMark(source: string, open: number, mark: string): number {
+ * word. A code span between them is passed over whole. */
+function closingMark(scan: Scan, open: number, mark: string): number {
+  const { source } = scan;
   const after = source[open + mark.length];
   if (after === undefined || /\s/.test(after)) return -1;
   if (mark[0] === "_" && open > 0 && /[A-Za-z0-9]/.test(source[open - 1])) return -1;
-  let at = open + mark.length + 1;
-  while (at <= source.length - mark.length) {
-    if (source[at] === "`") {
-      const end = source.indexOf("`", at + 1);
-      if (end !== -1) {
-        at = end + 1;
-        continue;
-      }
-    }
-    if (source.startsWith(mark, at) && !/\s/.test(source[at - 1])
-        && (mark.length === 2 || source[at + 1] !== mark[0])
-        && !(mark[0] === "_" && /[A-Za-z0-9]/.test(source[at + mark.length] ?? ""))) {
-      return at;
-    }
-    at += 1;
-  }
-  return -1;
+  return scan.closer(mark, open + mark.length + 1);
 }
 
 /** The link `[label](href "title")` that starts at `open`, or null. */
-function linkAt(source: string, open: number): { label: string; href: string; end: number } | null {
-  let depth = 0;
-  let close = -1;
-  for (let at = open; at < source.length; at += 1) {
-    if (source[at] === "\\") {
-      at += 1;
-      continue;
-    }
-    if (source[at] === "[") depth += 1;
-    else if (source[at] === "]") {
-      depth -= 1;
-      if (depth === 0) {
-        close = at;
-        break;
-      }
-    }
-  }
+function linkAt(scan: Scan, open: number): { label: string; href: string; end: number } | null {
+  const { source } = scan;
+  const close = scan.bracketClose(open);
   if (close === -1 || source[close + 1] !== "(") return null;
   const target = /^\(\s*<?([^\s()<>]*)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/.exec(source.slice(close + 1));
   if (target === null) return null;
   return { label: source.slice(open + 1, close), href: target[1], end: close + 1 + target[0].length };
 }
+
+/**
+ * What one inline text's marks pair with, each worked out once for the whole text, so a
+ * paragraph of many marks that never close parses in time linear in its length.
+ */
+class Scan {
+  readonly source: string;
+  #closers = new Map<string, Int32Array>();
+  #brackets: Int32Array | null = null;
+
+  constructor(source: string) {
+    this.source = source;
+  }
+
+  /**
+   * The first place at or after `from` where the emphasis `mark` closes, or -1: a `mark`
+   * after a non-space, a single mark not part of a double, and `_` not before a letter
+   * or digit. A backtick with another after it starts a code span, passed over to just
+   * past that other.
+   */
+  closer(mark: string, from: number): number {
+    let table = this.#closers.get(mark);
+    if (table === undefined) {
+      table = this.#closerTable(mark);
+      this.#closers.set(mark, table);
+    }
+    return from < table.length ? table[from] : -1;
+  }
+
+  #closerTable(mark: string): Int32Array {
+    const { source } = this;
+    const length = source.length;
+    // `table[position]` is what a scan from `position` finds; filled from the end, since
+    // each place's answer is the next one's or a code span's end's.
+    const table = new Int32Array(length + 2).fill(-1);
+    let tick = -1;
+    for (let position = length; position >= 0; position -= 1) {
+      if (position > length - mark.length) {
+        if (source[position] === "`") tick = position;
+        continue;
+      }
+      if (source[position] === "`") {
+        const end = tick;
+        tick = position;
+        if (end !== -1) {
+          table[position] = table[end + 1];
+          continue;
+        }
+      }
+      const closes = source.startsWith(mark, position) && !/\s/.test(source[position - 1])
+        && (mark.length === 2 || source[position + 1] !== mark[0])
+        && !(mark[0] === "_" && /[A-Za-z0-9]/.test(source[position + mark.length] ?? ""));
+      table[position] = closes ? position : table[position + 1];
+    }
+    return table;
+  }
+
+  /**
+   * The `]` that closes the `[` at `open`, or -1: the first after it that leaves as many
+   * of each open as closed, a backslash taking the character after it out of the count.
+   */
+  bracketClose(open: number): number {
+    if (this.#brackets === null) this.#brackets = this.#bracketTable();
+    const close = this.#brackets[open];
+    return close === ESCAPED ? this.#bracketScan(open) : close;
+  }
+
+  /** Each `[`'s closing `]`, matched in one pass; `ESCAPED` for a `[` a backslash before
+   * it takes out of the count. */
+  #bracketTable(): Int32Array {
+    const { source } = this;
+    const table = new Int32Array(source.length).fill(-1);
+    const opens: number[] = [];
+    for (let position = 0; position < source.length; position += 1) {
+      const ch = source[position];
+      if (ch === "\\") {
+        if (source[position + 1] === "[") table[position + 1] = ESCAPED;
+        position += 1;
+      } else if (ch === "[") {
+        opens.push(position);
+      } else if (ch === "]" && opens.length > 0) {
+        table[opens.pop() as number] = position;
+      }
+    }
+    return table;
+  }
+
+  /** `bracketClose` for a `[` the one pass took as escaped, counted from it alone. */
+  #bracketScan(open: number): number {
+    const { source } = this;
+    let depth = 0;
+    for (let position = open; position < source.length; position += 1) {
+      if (source[position] === "\\") {
+        position += 1;
+        continue;
+      }
+      if (source[position] === "[") depth += 1;
+      else if (source[position] === "]") {
+        depth -= 1;
+        if (depth === 0) return position;
+      }
+    }
+    return -1;
+  }
+}
+
+/** `Scan`'s mark for a `[` that a backslash before it escapes. */
+const ESCAPED = -2;

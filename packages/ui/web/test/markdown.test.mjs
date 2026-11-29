@@ -76,3 +76,27 @@ test("a deep nest and a long text parse without running away", () => {
   const long = parseMarkdown("*a ".repeat(5000));
   assert.equal(long.blocks.length, 1);
 });
+
+test("a 60 KB paragraph of marks that never close parses in time linear in its length", () => {
+  // Each mark here opens and finds nothing to close it; a scan to the paragraph's end from
+  // each one took seconds at this size.
+  const size = 60_000;
+  for (const unit of ["*x ", "_a ", "__a ", "[x", "![x", "*a _b [c d "]) {
+    const source = unit.repeat(Math.ceil(size / unit.length));
+    const started = performance.now();
+    const { blocks } = parseMarkdown(source);
+    const spent = performance.now() - started;
+    assert.equal(blocks.length, 1);
+    assert.equal(plainText(blocks[0].children), source.trimEnd(), unit);
+    assert.ok(spent < 1000, `${JSON.stringify(unit)} took ${Math.round(spent)} ms`);
+  }
+});
+
+test("emphasis and links pair as before around code spans and escapes", () => {
+  assert.deepEqual(parseInline("*a `*` b*"), [{ kind: "em", children: [text("a "), { kind: "code", text: "*" }, text(" b")] }]);
+  assert.deepEqual(parseInline("[a [b] c](https://x.test)"), [
+    { kind: "link", href: "https://x.test", children: [text("a [b] c")] }]);
+  assert.deepEqual(parseInline("[a \\] b](https://x.test)"), [
+    { kind: "link", href: "https://x.test", children: [text("a ] b")] }]);
+  assert.deepEqual(parseInline("[a [b](https://x.test)"), [text("[a "), { kind: "link", href: "https://x.test", children: [text("b")] }]);
+});
