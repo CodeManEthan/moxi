@@ -334,6 +334,8 @@ const STYLES = css`
   .placem .prow { display: grid; grid-template-columns: 18px minmax(0, 220px) minmax(0, 1fr) auto 56px; align-items: baseline;
           min-height: 34px; padding: 0 14px; line-height: 34px; cursor: pointer; }
   .placem .prow.act { background: var(--moxi-bg-hover); }
+  .placem .prow.wide .nm { grid-column: 2 / 4; }
+  .placem .prow.wide .d { display: none; }
   .placem .prow .nm, .placem .prow .d { min-width: 0; padding-right: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .placem .prow .d, .placem .prow .r { color: var(--moxi-text-dim); }
   .placem .prow .r { padding-right: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -575,7 +577,7 @@ const STYLES = css`
     .placem .prow { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm r" "d a"; row-gap: 2px; column-gap: 12px;
             padding: 8px 16px; line-height: 20px; }
     .placem .prow .tick { display: none; }
-    .placem .prow .nm { grid-area: nm; }
+    .placem .prow .nm, .placem .prow.wide .nm { grid-area: nm; }
     .placem .prow[data-current="true"] .nm::after { content: " ✓"; }
     .placem .prow .r { grid-area: r; padding-right: 0; font-size: 13px; text-align: right; }
     .placem .prow .d { grid-area: d; padding-right: 0; font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
@@ -1672,10 +1674,11 @@ export class LauncherPrompt extends LitElement {
 
   /** One row of the place menu: the tick on the place picked, what it is, where, and when it
    * was last launched in (or changed); an agent home a launch holds says `running`, with
-   * `Open`. */
+   * `Open`. A row with nothing to say where gives its name that room at desk width. */
   #placeRow(row: MenuRow, at: number, active: boolean) {
     const holder = row.holder;
-    return html`<div class=${active ? "prow act" : "prow"} id=${`place-${at}`} role="option"
+    const classes = row.detail === "" ? "prow wide" : "prow";
+    return html`<div class=${active ? `${classes} act` : classes} id=${`place-${at}`} role="option"
         aria-selected=${row.current ? "true" : "false"} data-place=${row.id} data-current=${row.current ? "true" : "false"}
         data-running=${holder === null ? "false" : "true"}
         @pointermove=${() => { if (this.active !== at) this.active = at; }} @click=${() => this.#choose(row.pick)}><span

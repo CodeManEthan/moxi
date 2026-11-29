@@ -118,6 +118,8 @@ var Ve=globalThis,He=Ve.ShadowRoot&&(Ve.ShadyCSS===void 0||Ve.ShadyCSS.nativeSha
   .placem .prow { display: grid; grid-template-columns: 18px minmax(0, 220px) minmax(0, 1fr) auto 56px; align-items: baseline;
           min-height: 34px; padding: 0 14px; line-height: 34px; cursor: pointer; }
   .placem .prow.act { background: var(--moxi-bg-hover); }
+  .placem .prow.wide .nm { grid-column: 2 / 4; }
+  .placem .prow.wide .d { display: none; }
   .placem .prow .nm, .placem .prow .d { min-width: 0; padding-right: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .placem .prow .d, .placem .prow .r { color: var(--moxi-text-dim); }
   .placem .prow .r { padding-right: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -359,7 +361,7 @@ var Ve=globalThis,He=Ve.ShadowRoot&&(Ve.ShadyCSS===void 0||Ve.ShadyCSS.nativeSha
     .placem .prow { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "nm r" "d a"; row-gap: 2px; column-gap: 12px;
             padding: 8px 16px; line-height: 20px; }
     .placem .prow .tick { display: none; }
-    .placem .prow .nm { grid-area: nm; }
+    .placem .prow .nm, .placem .prow.wide .nm { grid-area: nm; }
     .placem .prow[data-current="true"] .nm::after { content: " ✓"; }
     .placem .prow .r { grid-area: r; padding-right: 0; font-size: 13px; text-align: right; }
     .placem .prow .d { grid-area: d; padding-right: 0; font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
@@ -450,14 +452,14 @@ var Ve=globalThis,He=Ve.ShadowRoot&&(Ve.ShadyCSS===void 0||Ve.ShadyCSS.nativeSha
       <div class="list" id="place-list" role="listbox" aria-label=${ye[i]}>${o.map((p,m)=>this.#Ft(p,m,m===h))}${c===null?d:l`<p class="empty" data-miss>${c.said}${c.others.map((p,m)=>l`${m===0?" ":" · "}<button type="button" class="tb" data-tab=${p.tab}
           @click=${()=>this.#_(p.tab)}>${p.count} in ${ye[p.tab]}</button>`)}</p>`}${x===void 0?d:l`<p class="empty" data-empty>${x}</p>`}${this.#Y===""?d:l`<p class="empty" data-unread>${this.#Y}</p>`}</div>
       <div class="pfoot"><span class="keys"><span><kbd>↑↓</kbd>move</span><span><kbd>↵</kbd>pick</span>${i==="agent"?l`<span><kbd>shift ↵</kbd>open a running agent</span>`:d}${s.length>1?l`<span><kbd>tab</kbd>next kind</span>`:d}<span><kbd>esc</kbd>close</span></span></div>
-    </div>`}#Ft(t,r,s){let i=t.holder;return l`<div class=${s?"prow act":"prow"} id=${`place-${r}`} role="option"
+    </div>`}#Ft(t,r,s){let i=t.holder,o=t.detail===""?"prow wide":"prow";return l`<div class=${s?`${o} act`:o} id=${`place-${r}`} role="option"
         aria-selected=${t.current?"true":"false"} data-place=${t.id} data-current=${t.current?"true":"false"}
         data-running=${i===null?"false":"true"}
         @pointermove=${()=>{this.active!==r&&(this.active=r)}} @click=${()=>this.#ie(t.pick)}><span
         class="tick" aria-hidden="true">${t.current?"✓":""}</span><span class="nm">${this.#De(t.dim,t.name)}</span><span
         class="d">${t.detail}</span><span class="r">${i===null?t.time:l`<span class="run"><span class="dot" aria-hidden="true"></span>${ne}</span>`}</span><span
         class="acts">${i===null?d:l`<a class="tb" data-act="open" href=${je(this.#P(i))} aria-label=${`Open ${t.name}`}
-              @click=${o=>{o.stopPropagation(),this.#$(o,i)}}>${be}</a>`}</span></div>`}#St(){if(this.fields.length===0)return d;let t={...this.#i,...this.chosen},r=ee(this.fields,t,"model"),s=Ht(this.fields)?ee(this.fields,t,"effort"):null,i=this.menu==="chip";return l`<span class=${i?"anchor open":"anchor"}><button type="button" class="chip"
+              @click=${a=>{a.stopPropagation(),this.#$(a,i)}}>${be}</a>`}</span></div>`}#St(){if(this.fields.length===0)return d;let t={...this.#i,...this.chosen},r=ee(this.fields,t,"model"),s=Ht(this.fields)?ee(this.fields,t,"effort"):null,i=this.menu==="chip";return l`<span class=${i?"anchor open":"anchor"}><button type="button" class="chip"
       aria-haspopup="true" aria-expanded=${i?"true":"false"} aria-label="Harness and model"
       @click=${this.#lt}>${tt(this.harness,r,s)}<span class="v"
       aria-hidden="true">▾</span></button>${i?this.#At(r,s??""):d}</span>`}#At(t,r){let s=Sr(this.fields,this.harness,t,r),i=(o,a)=>o.map(u=>l`<button type="button" class="row" data-current=${u.current?"true":"false"}
