@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Home's place menu sorts where a launch can start into tabs by kind: `One-offs`
+  (`Scratch`, with notes `+ New inbox folder` and the kept inbox folders, the folders
+  launched in, a typed path), `Projects`, `Topics` (projects rows of kind `topic`, with
+  notes) and `Agents` (rows of kind `agent`, agent homes only; seats stay in the Seat
+  preset palette). Typing searches the open tab, each tab counts its matches, and a
+  search with no match names the tabs that have one; on a phone the menu fills the
+  screen. The line's word follows the kind (`Project`, `Topic`, `Agent`, `One-off`,
+  `Folder`). Picking an agent home sets no seat; one a running launch holds reads
+  `running` with `Open`, and a line under the box says so once it is picked. Without
+  projects the menu is One-offs' list, with no tabs. The box no longer places projects'
+  picker.
+- New `inbox` row (`--inbox SLUG`, needs notes): the launch starts in a new notes inbox
+  one-off, the folder notes keeps for that slug, made through notes at launch after the
+  row is written, so a refused launch leaves none. A bad slug is refused at preview in
+  notes' words (`bad-value`); a notes that can't be read refuses `notes-unreadable`. A
+  relaunch, recycle or resume starts in the recorded folder and makes no new one. A
+  preset may name it as its place. Home's `+ New inbox folder` sets it to a slug made
+  from the box's first words after today's date, and a line under the box names the
+  folder notes will make. Library: `presets.INBOX`, `presets.PLACE_ROWS`,
+  `presets.inbox_dir`, `presets.make_inbox` and `presets.NotesUnreadable`.
+- `GET /api/places` gains `listed`, every projects row as `{key, kind, root}` (present
+  with projects), `inbox`, notes' inbox one-offs as `{slug, path, modified}` (present
+  with notes), and `unread`, null or why either list could not be read, that list then
+  empty. `root` and `path` are marked paths.
 - New `connector` extra: the launcher gives the `work` section of the connector's
   `startup` tool, which tells a new chat in the Claude apps which agent sessions run now,
   in which projects, each line through secrets' chat redaction. It serves no tools. The
