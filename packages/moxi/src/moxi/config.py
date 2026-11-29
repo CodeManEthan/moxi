@@ -1589,21 +1589,9 @@ def _edit_list(doc, parts, target, op, item, path, module, key) -> None:
 
 def _item(value, *, inline=False):
     """A tomlkit item for `value`: a table inside a list is written inline."""
-    from ._vendor import tomlkit
+    from .files import toml_item
 
-    if isinstance(value, list):
-        array = tomlkit.array()
-        for v in value:
-            array.append(_item(v, inline=True))
-        if any(isinstance(v, dict) for v in value):
-            array.multiline(multiline=True)
-        return array
-    if isinstance(value, dict) and inline:
-        table = tomlkit.inline_table()
-        for k, v in value.items():
-            table[k] = _item(v, inline=True)
-        return table
-    return tomlkit.item(value)
+    return toml_item(value, inline=inline)
 
 
 def _check_file(module, schema, check, text, path, key) -> Settings:

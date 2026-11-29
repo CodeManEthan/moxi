@@ -54,7 +54,7 @@ import type { PropertyValues } from "lit";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
 import { api, components, holdLeave, installed, setAddress, setTheme } from "/m/ui/client.js";
-import type { ThemeMode } from "/m/ui/client.js";
+import type { SwitchChange, ThemeMode } from "/m/ui/client.js";
 
 import { accessLine, PHONE_HEAD, REREAD_MS, stateFailed, stateOf } from "./phone-model.ts";
 import { REVIEW_EVENT } from "./review-model.ts";
@@ -1162,10 +1162,10 @@ export class UiSettings extends LitElement {
         return html`<button type="button" class="sw" role="switch" aria-checked=${String(control.on)} aria-label=${row.label}
           data-control=${name} ?disabled=${locked} @click=${() => this.#edit(module, key, !control.on)}></button>`;
       case "choices":
-        return html`<span class="tri" role="radiogroup" aria-label=${row.label} data-control=${name}>
-          ${control.options.map((option) => html`<button type="button" role="radio" data-value=${option.value}
-            aria-checked=${String(option.value === control.selected)} ?disabled=${locked}
-            @click=${() => this.#edit(module, key, option.value)}>${option.words}</button>`)}</span>`;
+        return html`<moxi-ui-switch label=${row.label} data-control=${name} value=${control.selected} ?disabled=${locked}
+          @moxi-switch-change=${(event: CustomEvent<SwitchChange>) => this.#edit(module, key, event.detail.value)}>
+          ${control.options.map((option) => html`<moxi-ui-segment value=${option.value}>${option.words}</moxi-ui-segment>`)}
+          </moxi-ui-switch>`;
       case "pick":
         return html`<span class="pick"><select class="fld" aria-label=${row.label} data-control=${name} ?disabled=${locked}
           .value=${live(control.selected)} @change=${(event: Event) => this.#edit(module, key,

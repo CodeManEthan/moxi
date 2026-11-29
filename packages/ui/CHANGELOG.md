@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.9 (unreleased)
 
 - The Settings page opens each module's pane with its install choices, the questions
   `moxi install` asks once per machine (`install` on a key of `moxi config <module> show
@@ -21,11 +21,28 @@
 - `check_component` and `check_width` place a component only once the page has settled
   (`settled`): the shell draws a page opened anew only once the install choices' count is
   in, and that draw would take a host placed before it out of the panel.
+- The list keys are quiet while a `<moxi-ui-popover>` shows, wherever the page placed it:
+  Escape then sends the popover's `moxi-popover-close` alone and leaves the pane open,
+  and `j` and `k` no longer walk the list behind it. A `hidden` popover takes no key.
+- A row component held open may report `bare: true`: Home then draws no line for it, and
+  the component, shown at the row's full width, draws its own heading.
 - The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on
   to the shell, its page servers and the `moxi` commands they run, so inside a test run
   the core's agent test answers there as it does in the test: a save that turns a timer
   on is judged the same inside an agent's session and in CI.
   ui now needs `moxi>=0.1.12`, the core that exports the name.
+- The kit gains the pieces a list page reads with, each from `/m/ui/client.js`:
+  `<moxi-ui-frame>`, a list with a pane beside it that any control opens, at a width the
+  page may set (`pane-width-px`), the pane taking the list's place under the shell's
+  lines, with a back link, at 720 px and under; `popOut(module, route)` and the shell's
+  window form at `/w/<module>/<route>`, the page alone under a line naming the
+  item, with `Back into the page`, and `inWindow()`; `listKeys(on)`, the list keys `j`,
+  `k`, Enter, `o`, `/` and Escape; `toast(text, action?)`, toasts with at most one action
+  the page names, stacking to three; and `<moxi-ui-markdown>`, a Markdown reader that
+  never runs raw HTML, with heading ids and a contents list.
+- The confirm sheet takes marked lines of a change (`added`, `removed`, `same`) and its
+  confirming button's own words, and `confirmRun(sheet, run)` shows it before an act the
+  page runs itself. `confirm()` is unchanged.
 - New colour tokens `kind-1` to `kind-5`: five muted colours in every colour set, light
   and dark, `plain` included, for the marks and labels of up to five kinds of item in one
   list. They are told apart from each other, from the state colours and from the text and
@@ -37,6 +54,22 @@
   component, and the kit's own sign-in refuses every request for another module, so a
   test shell starts a module's page server only when a test opens something of that
   module. A test that read Home from the page it was given now opens `/m/ui/` first.
+- `/m/ui/client.js` defines `<moxi-ui-popover>`, a box of the page's content that hangs
+  under, over or beside its `anchor`, kept in the window, and sends `moxi-popover-close`
+  for Escape or a press outside it; and `<moxi-ui-switch>` with its `<moxi-ui-segment>`
+  children, a segmented switch that is a radio group with one tab stop, its arrow keys
+  stepping the choice, and sends `moxi-switch-change`. The README's "The popover and the
+  switch" has their attributes and events.
+- The Settings page draws a `choices` control as `<moxi-ui-switch>`: its chosen value is
+  outlined in the accent, and the arrow keys step it.
+- `/m/ui/client.js` defines `<moxi-ui-meter>`, a small bar with its used part, a tick and
+  a label beside it, and `<moxi-ui-spark>`, a sparkline with a dot on its last value. The
+  README's "The meter and the spark" has their attributes.
+- `/m/ui/client.js` defines `<moxi-ui-tabs>` with its `<moxi-ui-tab>` children, a strip
+  of fixed and closable tabs with an action slot after them and an end slot, the arrow
+  keys with Home and End, and sideways scrolling when the tabs don't fit; it sends
+  `moxi-tab-select` and `moxi-tab-close`. The README's "The strip of tabs" has its
+  attributes and events.
 - The Settings page draws a table a module keeps in a file of its own (the core's
   `CONFIG_TABLES`; the launcher's launch defaults) as one open block after the module's
   other settings and their `More` line: its title (`table_title`), its line
