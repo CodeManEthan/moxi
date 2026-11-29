@@ -1131,6 +1131,14 @@ previewed and handed to a detached job as on the page, and a line under the box 
 where it started, or why it failed or was refused. A terminal launch is not run: its
 command is copied for you to paste.
 
+An address opens the same box on one thing and applies no preset.
+`/m/ui/box/resume/<session id>` names one past session: the text in the box is the brief
+a press sends, and the button resumes that session. Nothing goes to `/api/resume` until
+the button. A session the launcher never launched leaves the button off and says
+`Nothing to resume`. `/m/ui/box/name/<name>` fills the identity with that comms name,
+ready to launch. `/m/ui/box/project/<key>` puts the line on that project. The id is one
+path segment, encoded. The shell shows the address as Home.
+
 `Preview`, the last entry of the button's menu, previews the launch the button would
 start where it points, without starting it, and shows the page's whole preview under the
 box: every reason it would be refused, the harness and where it runs, the command, the

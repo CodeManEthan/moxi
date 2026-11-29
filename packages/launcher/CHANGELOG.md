@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Home's box opens from an address, `/m/ui/box/<state>/<id>`, and applies no preset.
+  `resume/<session id>` puts the box on that one past session: the text in the box is the
+  brief a press sends, and the button resumes the session. Nothing is sent to
+  `/api/resume` until the button. A session the launcher never launched leaves the button
+  off and says `Nothing to resume`. `name/<name>` fills the box with that comms name,
+  ready to launch. `project/<key>` puts the line on that project. `GET
+  /api/sessions?session=<id>`, asked alone, returns the one past entry that id belongs
+  to, or none.
 - A seat or project preset can be written without editing `presets.toml` by hand. `moxi
   launcher presets set seat|project NAME ROW=VALUE ... [--unset ROW ...]` writes the rows
   given to one preset, making it when the file lacks it, and removes the rows `--unset`

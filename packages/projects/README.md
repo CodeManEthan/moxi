@@ -160,7 +160,9 @@ would run in a terminal, and refuses where that command refuses, before it makes
   with `Change folder`; `Agents`, who leads, whether the lead is running where a module
   can say so, and who else works there; the other modules' rows; and `Notes`, while the
   notes module is installed. A module's row links to that module's page. The foot holds
-  `Edit` and `Remove`.
+  `Edit` and `Remove`, and, with launcher installed, `Start a session`, which opens
+  Home's box on that project (`/m/ui/box/project/<key>`) and applies no preset. Without
+  launcher the link is absent.
 - **Folders that are not projects.** With a module that knows where you worked, the
   folders it says you worked in that no project holds show under the list as `Not a
   project` (`Worked in this week` when there are no projects yet), one line each, newest

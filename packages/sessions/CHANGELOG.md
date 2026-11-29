@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With launcher installed, an opened session's foot and a session's transcript link
+  `Resume`, which opens Home's box on that session. The harness command line stays.
+  Without launcher the link is absent. A Claude Code subagent's transcript draws none.
 - A new record kind, `hook`, reads what Claude Code records of its hooks: text a hook
   added, a Stop hook's block, a denied permission request, and a tool call a hook
   refused, whose error result stays a `tool_result` too. `moxi sessions read` prints

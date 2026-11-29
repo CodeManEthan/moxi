@@ -1,6 +1,8 @@
 # A module on Home
 
-Home is the shell's first page, at `/m/ui/`. It has one main spot and, under it, a list of
+Home is the shell's first page, at `/m/ui/`. `/m/ui/box/resume/<id>`,
+`/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` open the same page, and the main piece
+reads which one. Home has one main spot and, under it, a list of
 rows: one line per module that has something to say right now. A module gets onto Home by
 announcing a component for it; the shell names no module.
 

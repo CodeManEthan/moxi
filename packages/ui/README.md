@@ -106,8 +106,11 @@ address still opens it. turns' `Live sessions` names sessions this way.
 
 ## A module on Home
 
-Home, at `/m/ui/`, shows one main piece and a row per module with something to report. A
-module takes a seat there by announcing a component with `home_as` (`"main"` or `"row"`)
+Home, at `/m/ui/`, shows one main piece and a row per module with something to report.
+`/m/ui/box/resume/<id>`, `/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` are Home too:
+the main piece reads which one and opens on that session, name or project. Any other
+`box` path is not Home. A module takes a seat there by announcing a component with
+`home_as` (`"main"` or `"row"`)
 and an `order`; a row component reports its line with a `moxi-home-row` event and Home
 draws it. A main piece that opens a panel at the window's right edge sends
 `moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.8/packages/ui/docs/home.md)
