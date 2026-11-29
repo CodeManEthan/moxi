@@ -1602,7 +1602,8 @@ def _edit_list(doc, parts, target, op, item, path, module, key) -> None:
     if op == "add":
         if held:
             raise _Unchanged
-        if node is not None and leaf in node and not isinstance(node[leaf], AoT):
+        if (node is not None and leaf in node and not isinstance(node[leaf], AoT)
+                and not (_empty_array(node[leaf]) and isinstance(item, dict))):
             node[leaf].append(_item(item, inline=True))
         else:
             _put_list(doc, node, leaf, current + [item])
@@ -1623,7 +1624,8 @@ def _edit_list(doc, parts, target, op, item, path, module, key) -> None:
 # -- lists of tables ---------------------------------------------------------------------
 #
 # A list whose items are all tables is written as an array of tables, one `[[key]]`
-# table per row, when the file holds no value for the key yet; a key the file already
+# table per row, when the file holds no value for the key yet or holds it empty,
+# `key = []` (what removing the last row leaves); a key the file already
 # holds as `[[key]]` tables is changed row by row (`_merge_rows`); a key the user wrote
 # inline, `key = [ {...} ]`, stays inline. In the file, a row's own text is its `[[key]]`
 # line, the comment lines directly above it (for a row after the first), its keys and the
@@ -1638,6 +1640,15 @@ def _is_rows(value) -> bool:
             and all(isinstance(v, dict) for v in value))
 
 
+def _empty_array(held) -> bool:
+    """True when the item `held` is an empty array, `key = []`. It holds no form: it is
+    what removing the last row leaves, and says nothing of how rows are written, so rows
+    written over it are written as over no value."""
+    from ._vendor.tomlkit.items import Array
+
+    return isinstance(held, Array) and not len(held)
+
+
 def _put_list(doc, node, leaf, value) -> None:
     """Write list `value` as key `leaf` of the table `node` (`doc` itself, or a table or
     a super table in it), keeping the form the file holds it in."""
@@ -1646,7 +1657,9 @@ def _put_list(doc, node, leaf, value) -> None:
     held = node[leaf] if leaf in node else None
     if isinstance(held, AoT) and (value == [] or _is_rows(value)):
         _merge_rows(doc, node, held, value)
-    elif held is None and _is_rows(value):
+    elif (held is None or _empty_array(held)) and _is_rows(value):
+        if held is not None:
+            del node[leaf]
         _add_rows(node, leaf, value)
     else:
         node[leaf] = _item(value)

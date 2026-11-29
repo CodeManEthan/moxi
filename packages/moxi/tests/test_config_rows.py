@@ -353,6 +353,28 @@ def test_the_last_row_removed_leaves_an_empty_list_and_the_text_around(demo):
     assert read("model") == [] and read("other.k") == 1
 
 
+@pytest.mark.parametrize("write", ["add_item", "set_many"])
+def test_rows_written_over_an_emptied_list_are_tables_again(demo, write):
+    made(demo, '# models\n[[model]]\nid = "a"\nprice = 1\n\n# above other\n[other]\nk = 1\n')
+    config.remove_item("demo", "model", A, by="cli")
+    assert "model = []" in demo.read_text()
+    if write == "add_item":
+        config.add_item("demo", "model", B, by="cli")
+        config.add_item("demo", "model", C, by="cli")
+    else:
+        config.set_many("demo", [("model", [B, C])], by="cli")
+    text = demo.read_text()
+    assert "model = [" not in text and "{" not in text and text.count("[[model]]") == 2
+    assert "# models" in text and "# above other\n[other]\nk = 1\n" in text
+    assert read("model") == [B, C] and read("other.k") == 1
+
+
+def test_an_item_added_to_an_empty_plain_list_stays_inline(demo):
+    made(demo, "tags = []  # mine\n")
+    config.add_item("demo", "tags", "b", by="cli")
+    assert demo.read_text() == 'tags = ["b"]  # mine\n'
+
+
 def test_a_list_not_all_tables_is_written_as_before(demo):
     made(demo)
     config.set_many("demo", [("tags", ["a", "b"])], by="cli")
