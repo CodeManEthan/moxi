@@ -44,8 +44,9 @@ def item(round_, id_, text="Which way?", at=T1, project=None):
             "id": id_, "text": text, "at": at}
 
 
-def found(open_=(), decisions=(), *, waits=0, not_shown=0, unreadable=0):
+def found(open_=(), decisions=(), *, waits=0, misfiled=0, not_shown=0, unreadable=0):
     return {"open": list(open_), "decisions": list(decisions), "waits": waits,
+            "jobs": [{} for _ in range(waits - misfiled)],
             "not_shown": not_shown, "unreadable": unreadable}
 
 
@@ -211,16 +212,19 @@ def test_logs_that_couldnt_be_read_get_a_line(count, said):
                      f"{said}, so this list may be short."]
 
 
-@pytest.mark.parametrize("waits,not_shown,said", [
-    (26, 3, "Also 26 waits, which may include agents' own work, and 3 rulings not yet "
-            "shown to you."),
-    (1, 1, "Also 1 wait, which may be an agent's own work, and 1 ruling not yet shown "
-           "to you."),
-    (2, 0, "Also 2 waits, which may include agents' own work."),
-    (0, 4, "Also 4 rulings not yet shown to you.")])
-def test_waits_and_rulings_not_shown_get_one_line_after_the_counts(waits, not_shown, said):
+@pytest.mark.parametrize("waits,misfiled,not_shown,said", [
+    (26, 0, 3, "Also 26 waits, which may include agents' own work, and 3 rulings not yet "
+                "shown to you."),
+    (1, 0, 1, "Also 1 wait, which may be an agent's own work, and 1 ruling not yet shown "
+              "to you."),
+    (26, 20, 0, "Also 26 waits, which may include agents' own work (20 marked as such)."),
+    (26, 26, 0, "Also 26 waits, all marked as agents' own work."),
+    (1, 1, 0, "Also 1 wait, marked as an agent's own work."),
+    (0, 0, 4, "Also 4 rulings not yet shown to you.")])
+def test_waits_and_rulings_not_shown_get_one_line_after_the_counts(
+        waits, misfiled, not_shown, said):
     got = found([item(A, "Q1", "First?", T1)], [item(B, "B1.M1", "Keep it?", T2)],
-                waits=waits, not_shown=not_shown, unreadable=1)
+                waits=waits, misfiled=misfiled, not_shown=not_shown, unreadable=1)
 
     lines, _ = connector.section_lines(got, NOW, plain)
 
@@ -237,6 +241,13 @@ def test_with_only_waits_the_line_follows_the_none_line():
     lines, _ = connector.section_lines(found(waits=3), NOW, plain)
     assert lines == ["No questions or decisions wait on you in rounds.",
                      "Also 3 waits, which may include agents' own work."]
+
+
+def test_the_wait_count_line_stays_within_the_section_bound():
+    lines, _ = connector.section_lines(
+        found(waits=9999, misfiled=8888, not_shown=9999), NOW, plain)
+
+    assert len(lines[1]) <= connector.LINE_MAX_CHARS
 
 
 def test_the_lines_stop_at_six_and_each_at_200_characters():
@@ -282,7 +293,7 @@ def test_a_local_path_in_a_question_is_cut_and_a_key_is_redacted():
     assert "/home/you" not in text and "plans/" not in text
     assert planted not in text and "[REDACTED:" in text
     assert reading.counts == {"questions": 2, "decisions": 0, "waits": 0,
-                              "not_shown": 0, "unreadable": 0}
+                              "misfiled": 0, "not_shown": 0, "unreadable": 0}
 
 
 def _missing(name):
@@ -310,14 +321,16 @@ def test_without_sessions_or_secrets_the_section_is_off(monkeypatch, name, why):
 
 
 def test_a_reading_counts_the_waits_and_the_rulings_not_shown():
-    state = questions(found([item(A, "Q1")], waits=5, not_shown=2, unreadable=1))
+    state = questions(found([item(A, "Q1")], waits=5, misfiled=2, not_shown=2,
+                            unreadable=1))
     state.env = {"HOME": "/home/you"}
 
     reading = state.read()
 
     assert reading.counts == {"questions": 1, "decisions": 0, "waits": 5,
-                              "not_shown": 2, "unreadable": 1}
-    assert reading.lines[1] == ("Also 5 waits, which may include agents' own work, "
+                              "misfiled": 2, "not_shown": 2, "unreadable": 1}
+    assert reading.lines[1] == ("Also 5 waits, which may include agents' own work "
+                                "(2 marked as such), "
                                 "and 2 rulings not yet shown to you.")
 
 
@@ -339,7 +352,7 @@ def test_a_read_from_the_rounds_holds_their_items(rounds):
 
     assert reading.state == "ok"
     assert reading.counts == {"questions": 4, "decisions": 0, "waits": 0,
-                              "not_shown": 0, "unreadable": 0}
+                              "misfiled": 0, "not_shown": 0, "unreadable": 0}
     assert reading.lines[0] == "4 questions and no decisions wait on you."
     assert reading.lines[1] == f"Questions: {A} 2, proj-a 1, {C} 1."
     assert reading.lines[2] == "proj-a P1, 2 days ago: Is a project list read first?"

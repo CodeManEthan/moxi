@@ -139,15 +139,21 @@ def _cut(line: str) -> str:
     return line[:LINE_MAX_CHARS - len(CUT)] + CUT
 
 
-def _also(waits: int, not_shown: int) -> str | None:
+def _also(waits: int, not_shown: int, misfiled: int) -> str | None:
     """The line counting the open waiting items and the rulings not yet shown, or None
-    when there are neither. A wait may be an agent's own work filed as the user's, so
-    the line says so."""
+    when there are neither. It says how many waits are marked as agents' own work."""
     parts = []
     if waits == 1:
-        parts.append("1 wait, which may be an agent's own work")
+        if misfiled == 1:
+            parts.append("1 wait, marked as an agent's own work")
+        else:
+            parts.append("1 wait, which may be an agent's own work")
     elif waits:
-        parts.append(f"{waits} waits, which may include agents' own work")
+        if misfiled == waits:
+            parts.append(f"{waits} waits, all marked as agents' own work")
+        else:
+            marked = f" ({misfiled} marked as such)" if misfiled else ""
+            parts.append(f"{waits} waits, which may include agents' own work{marked}")
     if not_shown:
         rulings = "ruling" if not_shown == 1 else "rulings"
         parts.append(f"{not_shown} {rulings} not yet shown to you")
@@ -189,7 +195,8 @@ def section_lines(found: Mapping[str, Any], now: str,
                 f"{_counted(len(decisions), 'decision')} wait on you."]
     else:
         head = ["No questions or decisions wait on you in rounds."]
-    also = _also(int(found["waits"]), int(found["not_shown"]))
+    also = _also(int(found["waits"]), int(found["not_shown"]),
+                 int(found["waits"]) - len(found["jobs"]))
     if also:
         head.append(also)
     if questions:
@@ -264,7 +271,7 @@ class Questions:
     def read(self):
         """The section's `Reading`: `off` with no lines when redaction or the path cut
         can't run, else the lines and the counts `questions`, `decisions`, `waits`,
-        `not_shown` and `unreadable`."""
+        `misfiled`, `not_shown` and `unreadable`."""
         reading = self.api.Reading
         try:
             redact = self.redaction()
@@ -281,6 +288,7 @@ class Questions:
             return reading(state="off", why=NO_SECRETS)
         counts = {"questions": len(found["open"]), "decisions": len(found["decisions"]),
                   "waits": int(found["waits"]), "not_shown": int(found["not_shown"]),
+                  "misfiled": int(found["waits"]) - len(found["jobs"]),
                   "unreadable": int(found["unreadable"])}
         return reading(lines=lines, counts=counts, unscanned=unscanned)
 
