@@ -34,11 +34,14 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 BRIEF = "say the word ready"
 PREVIEW = "/m/launcher/api/preview"
 LAUNCH = "/m/launcher/api/launch"
+CATALOG = "/m/launcher/api/catalog"
 LATE = "Not started yet, and it should have been by now. Launches, below, lists it."
 STOPPED = "Stopped watching this launch. Launches, below, lists it."
 COPIED = "Copied. Paste it in your terminal."
 #: The line for a headless launch from an empty box.
 NOTHING_TO_DO = "A headless launch needs something to do. Type what the agent should do, then launch."
+#: Each harness by the name the chip's menu gives it.
+HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex", "grok": "Grok"}
 #: A time of day as a browser's locale writes it.
 HOUR = r"\d{1,2}[:.]\d{2}.*"
 
@@ -113,7 +116,8 @@ def placed(fake, number: int) -> bool:
 
 def test_the_chip_says_the_harness_the_model_and_the_effort_as_its_menu_sets_them(
         fake, ui_page, ui_shell):
-    piece = kit.open_home(ui_page)
+    with ui_page.expect_response(lambda answer: answer.url.endswith(CATALOG)) as read:
+        piece = kit.open_home(ui_page)
     chip = piece.locator(".chip")
     expect(chip).to_have_text(re.compile(r"^claude · default model\s*▾$"))
     expect(chip).to_have_css("font-family", re.compile("mono", re.I))
@@ -130,7 +134,11 @@ def test_the_chip_says_the_harness_the_model_and_the_effort_as_its_menu_sets_the
     def rows(name: str) -> list[str]:
         return menu.locator(f'[data-list="{name}"] .row .name').all_inner_texts()
 
-    assert rows("harness") == ["Claude Code", "Codex"]
+    # Every harness the catalog Home read offers a Claude launch, by its name.
+    [claude] = [found for found in read.value.json()["harnesses"] if found["name"] == "claude"]
+    [offered] = [found["values"] for found in claude["fields"] if found["name"] == "harness"]
+    assert offered[0] == "claude", offered
+    assert rows("harness") == [HARNESS_NAMES[value] for value in offered]
     assert rows("model") == ["Default", "fable", "opus", "sonnet", "older…"]
     assert rows("effort") == ["Default", "low", "medium", "high", "xhigh", "max"]
     current = menu.locator('.row[data-current="true"] .name')

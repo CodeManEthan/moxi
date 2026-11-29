@@ -68,7 +68,8 @@ HARNESS = "claude"
 ADDITIONS = "<launch additions>"
 #: The rows in the order they are composed. A launch sets one of `session_id` and
 #: `resume`, the second only on a resume.
-ORDER = ("session_id", "resume", "append_system_prompt_file", "agent", "model", "effort", "tools",
+ORDER = ("session_id", "resume", "append_system_prompt_file", "agent", "model", "effort",
+         "max_budget_usd", "tools",
          "allowed_tools", "disallowed_tools", "plugin_dir", ADDITIONS, "mcp_config",
          "add_dir", "native_name", "remote_control", "permission_mode")
 #: Rows the comms wrapper sets itself: they leave the claude argv.

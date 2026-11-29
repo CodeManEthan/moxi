@@ -326,6 +326,9 @@ class SystemdBackend:
                           f"ExecStart={command_line(_gate_argv(spec))}"]
         if spec.cwd:
             service.append(f"WorkingDirectory={_path_value(spec.cwd, 'cwd')}")
+        if spec.stop == "process":
+            # What a run starts outlives it: the run's end kills only the gate's process.
+            service.append("KillMode=process")
         timer = head + ["[Unit]", f"Description={_value(doc + ' (schedule)')}", "",
                         "[Timer]"]
         schedule = spec.schedule

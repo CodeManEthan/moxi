@@ -1,6 +1,6 @@
 """comms' interfaces 2, 3 and 4: the module other code reaches (`moxi_comms.api`).
-Interface 3 is interface 2 plus scoped senders, and interface 4 is interface 3 plus the
-teller (both below), so a module for which comms is optional loads comms with
+Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
+plus the teller (all below), so a module for which comms is optional loads comms with
 `interface=3` or `interface=4` to tell an older comms without them.
 
 Everything named here is public and pinned by comms' own tests; anything else in
@@ -63,6 +63,28 @@ roster lists it.
   `DeliveredMessage` (`message_id`, and `start` and `end`, where it runs in the text,
   frame line to closing line) per message, in order. It reads the text alone, never the
   store or the daemon, and a body's text names no message.
+
+**Ringing the chat.** The connector's `startup` tool records the session id a chat in
+the Claude apps gives it as the connector identity's chat address, and comms rings that
+chat with a verified agent's mail (one `claude -p --cloud` run that starts a turn there).
+
+* `ring_chat(*, by, what, identity=None)` rings that chat with one line of the calling
+  module's own fixed words: `[comms] notice from Moxi's <by> module, not typed by the
+  user: <what>`. `by` is the module's name; `what` is at most 120 characters on one line,
+  with no data in it, and anything longer or holding a line break raises `ValueError`.
+  It shares the address, `[connector] ring_chat`, the gap of one ring a minute and the
+  backoff with the link's rings, and changes no message's state. It runs `claude` in
+  the caller's process and waits for it (about a second, at most 30 s), so a caller runs
+  it off its hot path. `identity` is the connector identity whose chat to ring, by
+  default `[connector] identity`. It never imports the connector, and raises only for
+  a bad `by` or `what`.
+* `Ringing`, what it answers: `state` (one of `RINGING_STATES`) is `rung`; `too-soon`,
+  with `wait_s`, the seconds until the gap or the backoff allows a ring or an open ring
+  comes of age; `off`, with `why` (ringing is off, or no address is recorded, or it is
+  stale); or `failed`, with `why` (no `claude` command, one that couldn't start, a ring
+  refused or of unknown outcome, its reason redacted, or left out while secrets can't
+  redact it; a ring found closed just before `claude` would run, so it never ran; or
+  comms' config or the ring state that couldn't be read or written).
 
 **Telling (interface 4).** The teller sends a module's message under the send-only name
 reserved for that module, from that module's own code outside every session, once per key
@@ -163,6 +185,7 @@ from .. import directory as _directory
 from .. import kinds as _kinds
 from .. import machine_line as _machine_line
 from .. import paths as _paths
+from .. import ring as _ring
 from .. import reserved as _reserved_mod
 from .. import scoped as _scoped
 from .. import sending as _sending
@@ -178,6 +201,7 @@ from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, DIRECTORS_E
                          POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
                          SHIM_SOCKET_ENV, TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
+from ..ring import RINGING_STATES, Ringing
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
@@ -1000,6 +1024,12 @@ def delivered_messages(text: str) -> tuple[DeliveredMessage, ...]:
     return _delivered.read(text)
 
 
+def ring_chat(*, by: str, what: str, identity: str | None = None) -> Ringing:
+    """Ring the connector identity's chat with one line of `by`'s fixed words, `what`, and
+    say what happened (a `Ringing`). Runs `claude` here and waits for it."""
+    return _ring.ring_chat(by=by, what=what, identity=identity)
+
+
 def record_dir() -> Path:
     """The directory that holds the box's record file (`[local] record`, else comms.db
     under comms' state directory)."""
@@ -1015,7 +1045,8 @@ def daemon_socket() -> Path:
 __all__ = [
     "INTERFACE", "send", "send_as", "send_under", "check", "delete", "DeleteResult", "Sender", "SendResult",
     "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-    "SCOPED_REASONS", "delivered_messages", "DeliveredMessage",
+    "SCOPED_REASONS", "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+    "RINGING_STATES",
     "Recipient", "Refusal", "CODEX_RESUME", "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
     "session", "session_of", "caller_identity", "roster", "owner", "Roster", "Agent",

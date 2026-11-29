@@ -25,6 +25,8 @@ OFF_TEXT = ("Secrets can't be checked right now, so nothing was read. "
             "moxi doctor connector says why.")
 #: The start of every placeholder secrets writes.
 PLACEHOLDER = "[REDACTED:"
+#: The placeholder secrets gives a text it could not scan.
+UNSCANNED = "[REDACTED:unscanned]"
 
 
 class Off(Exception):
@@ -45,11 +47,14 @@ class Redactor:
         self._chat_redact = chat_redact
         self.secret_path = secret_path
         self.redactions = 0
+        self.unscanned = 0
 
     def __call__(self, text: str, *, between: Callable[[str], str] | None = None) -> str:
         out = (self._chat_redact(text) if between is None
                else self._chat_redact(text, between=between))
         self.redactions += max(0, out.count(PLACEHOLDER) - text.count(PLACEHOLDER))
+        if out == UNSCANNED:
+            self.unscanned += 1
         return out
 
 
@@ -120,4 +125,4 @@ def _engine_name(secrets: Any) -> str | None:
         return None
 
 
-__all__ = ["OFF_TEXT", "Gate", "Off", "Redactor"]
+__all__ = ["OFF_TEXT", "UNSCANNED", "Gate", "Off", "Redactor"]
