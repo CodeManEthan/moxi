@@ -72,7 +72,7 @@ export interface Nothing {
   state: "empty" | "none";
   title: string;
   text: string;
-  /** `Read new sessions`; null while a pass runs and when the page cannot run one. */
+  /** `Read sessions now`; null while a pass runs and when the page cannot run one. */
   act: string | null;
   /** `Reading new sessions…`, in the act's place while a pass runs. */
   running: string | null;
@@ -141,6 +141,8 @@ export const COST = "Cost";
 export const READ_NEW = "Read new sessions";
 export const READING_NEW = "Reading new sessions…";
 export const NOTHING_COUNTED = "Nothing counted yet";
+export const NOT_READ_YET = "Usage hasn't read any sessions yet";
+export const READ_NOW = "Read sessions now";
 export const WHAT_USAGE_DOES = "Usage adds up what your sessions cost from the transcripts on this machine, "
   + "and shows your plan limits once a session has reported them.";
 export const INDEX_COMMAND = "moxi usage index";
@@ -212,6 +214,17 @@ export function filesByHarness(lanes: Lane[]): { harness: string; files: number 
   }
   return [...counts].filter(([, files]) => files > 0).map(([harness, files]) => ({ harness, files }))
     .sort((a, b) => place(a.harness) - place(b.harness) || (a.harness < b.harness ? -1 : 1));
+}
+
+/** What an index with no request says usage reads: `It reads the sessions Claude, Codex
+ * and OpenCode keep on this machine.`, naming the harnesses the status answer's lanes
+ * name, in the files' order. */
+export function readsWords(lanes: Lane[]): string {
+  const names = [...new Set(lanes.map((lane) => lane.harness ?? lane.lane))]
+    .sort((a, b) => place(a) - place(b) || (a < b ? -1 : 1)).map(harnessName);
+  if (names.length === 0) return "It reads the sessions kept on this machine.";
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `It reads the sessions ${list} ${names.length === 1 ? "keeps" : "keep"} on this machine.`;
 }
 
 /** `81 files: Claude 72, Codex 8, OpenCode 1`, or null with no file. */
@@ -537,8 +550,8 @@ export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
     const day = last === null ? null : dayPart(last, today, clock);
     const looked = last === null ? ""
       : ` It found no sessions when it last looked, ${day === null ? "" : `${day} `}at ${clock.time(last)}.`;
-    nothing = { state: "empty", title: NOTHING_COUNTED, text: `${WHAT_USAGE_DOES}${looked}`,
-                act: running ? null : READ_NEW, running: running ? READING_NEW : null, command: null };
+    nothing = { state: "empty", title: NOT_READ_YET, text: `${readsWords(state.lanes)}${looked}`,
+                act: running ? null : READ_NOW, running: running ? READING_NEW : null, command: null };
   }
 
   const rows = up ? costRows(daily.value) : [];

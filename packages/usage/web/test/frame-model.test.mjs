@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   costPath, filesByHarness, fillLine, finderItems, finderPath, frameModel, INDEX_COMMAND, leading, leftOf, newestDay,
-  passLine, shouldPass, stripMeter, stripModel, unpricedPath,
+  passLine, readsWords, shouldPass, stripMeter, stripModel, unpricedPath,
 } from "../src/frame-model.ts";
 import { spanShort } from "../src/days.ts";
 
@@ -122,18 +122,25 @@ test("the last pass is worded against the newest day any answer carried", () => 
 test("an index with no request: the block with when it last looked, and the act", () => {
   const found = frame({ status: read(status({}, { requests: 0 })) });
   assert.deepEqual(found.nothing, {
-    state: "empty", title: "Nothing counted yet",
-    text: "Usage adds up what your sessions cost from the transcripts on this machine, and shows your plan "
-      + "limits once a session has reported them. It found no sessions when it last looked, at 19:10.",
-    act: "Read new sessions", running: null, command: null });
+    state: "empty", title: "Usage hasn't read any sessions yet",
+    text: "It reads the sessions Claude, Codex and OpenCode keep on this machine. It found no sessions when "
+      + "it last looked, at 19:10.",
+    act: "Read sessions now", running: null, command: null });
   assert.deepEqual([found.cost, found.below, found.foot], [null, false, null]);
   assert.deepEqual(found.limits.groups.map((group) => group.name), ["Codex"]);
   const earlier = frame({ status: read(status({}, { requests: 0, last_pass: PASS - 86400 })) });
   assert.match(earlier.nothing.text, /when it last looked, yesterday at 19:10\.$/);
   const never = frame({ status: read(status({}, { requests: 0, last_pass: null })) });
-  assert.match(never.nothing.text, /reported them\.$/);
+  assert.match(never.nothing.text, /keep on this machine\.$/);
   const running = frame({ status: read(status({}, { requests: 0 })), event: { running: true, last_pass: null, note: null } });
   assert.deepEqual([running.nothing.act, running.nothing.running], [null, "Reading new sessions…"]);
+});
+
+test("what an empty index says usage reads names the harnesses its lanes name", () => {
+  assert.equal(readsWords([lane("claude", 0)]), "It reads the sessions Claude keeps on this machine.");
+  assert.equal(readsWords([lane("pi", 0), lane("codex", 0), { ...lane("claude-two", 0), harness: "claude" }, lane("claude", 0)]),
+               "It reads the sessions Claude, Codex and Pi keep on this machine.");
+  assert.equal(readsWords([]), "It reads the sessions kept on this machine.");
 });
 
 test("no index, or one of another version: the block without its last sentence, and the command", () => {
