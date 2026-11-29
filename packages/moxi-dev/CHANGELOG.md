@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The contract check counts the core's `times` among the core modules another module
+  may import, so a module shows its times through `moxi.times`.
 - Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root
   `.gitattributes`), so two branches that each append rows merge without a conflict.
   `moxi-dev rename` and the check's renames step read the rows in whatever order the
