@@ -761,6 +761,7 @@ Usage: claude [options] [command] [prompt]
 
 Arguments:
   prompt                                Your prompt
+  --before-options                      above the Options heading
 
 Options:
   --add-dir <directories...>            Additional directories to allow tool
@@ -774,7 +775,25 @@ Options:
 
 Commands:
   agents [options]                      Manage background agents
-  --not-an-option                       under Commands
+"""
+
+#: A help with a second heading of flags after `Options:`, as Muse's lists its approval
+#: and sandbox flags.
+SECOND_HEADING = """\
+Usage: tool [OPTIONS]
+
+Options:
+  -m, --model <MODEL>
+          The model
+
+Safety (approval and the sandbox are ON by default):
+      --yolo
+          Disable approval and sandbox
+      --approval-mode <MODE>
+          When to ask
+
+Commands:
+  exec        Run without the interactive UI
 """
 
 CODEX_STYLE = """\
@@ -807,6 +826,11 @@ def test_help_flags_reads_the_options_section_of_either_style():
                                                 "--help"}
     assert catalog.help_flags(CODEX_STYLE) == {"-c", "--config", "--enable", "-a",
                                                "--ask-for-approval", "-i", "--image"}
+
+
+def test_help_flags_reads_every_heading_after_options_to_the_end():
+    assert catalog.help_flags(SECOND_HEADING) == {"-m", "--model", "--yolo",
+                                                  "--approval-mode"}
 
 
 def test_help_flags_without_an_options_header_reads_every_line():

@@ -575,9 +575,12 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
                 break
             values[key] = _checked(row, value)
         if problem is None and key in values:
-            # A default reaches every launch of each harness that takes the row.
+            # A default reaches every launch of each harness that takes the row; a
+            # harness that passes nothing on leaves `extra_flags` out of its launches.
             problem = _passed_on_problem(where, key, values[key],
-                                         catalog.HARNESSES if key == catalog.EXTRA
+                                         [h for h in catalog.HARNESSES
+                                          if catalog.passes_on(h)]
+                                         if key == catalog.EXTRA
                                          else [h for h in catalog.HARNESSES
                                                if key in catalog.load(h)])
         if problem is not None:
@@ -600,7 +603,7 @@ def _passed_on_problem(where: str, key: str, value: object,
                 catalog.refuse_passthrough(harness, value)
             elif key == CONFIG:
                 catalog.refuse_posture_keys(harness, value)
-        except Owned as exc:
+        except (Owned, catalog.NoPassthrough) as exc:
             return Problem.of(where, key, exc)
     return None
 
@@ -1698,6 +1701,10 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     if harness not in catalog.HARNESSES:
         raise BadValue("harness", f"harness cannot be {harness!r}",
                        "set it to one of " + ", ".join(map(repr, catalog.HARNESSES)))
+    if not catalog.passes_on(harness):
+        # `[defaults]` serves every harness: one that passes nothing on leaves its
+        # `extra_flags` out, and the others still take it.
+        from_defaults.pop(catalog.EXTRA, None)
 
     chosen_preset: dict = {}
     warnings: list[str] = [left_out_words(p.problem, p.hint) for p in retired]
