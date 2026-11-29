@@ -2,6 +2,13 @@
 
 ## 0.2.10 (unreleased)
 
+- A prompt row may answer `Fired(invocation, child, hold, wait_s)` (exported from
+  `moxi_turns`) for each child it fires: turns registers the invocation and, for an
+  `until-report` hold, keeps the prompt until the invocation ends, ending it `capped` at
+  its cap unless a report is in flight. A hand-in (`deliver`/`steer`) carrying `report`
+  (an invocation id) is placed by that id into the held prompt under
+  `Report from NAME:`, ending the invocation `passed`; one for an ended invocation goes
+  nowhere. Every other end attaches one line naming it.
 - A child session's report, checked at its Stop. A launcher stamps a reporting child with
   `MOXI_TURNS_REPORT` (`report.Duty`); the agent is told its duty at its start and sends
   the report with the new `moxi turns report TEXT` (or `--file`), which the endpoint

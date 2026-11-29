@@ -94,6 +94,7 @@ from . import listeners as turns_listeners
 from . import protocol
 from .harness import SHELL_STOP_S, CommandRequest, Delivery, Harness, Live
 from .ledger import Reading, Turn, TurnLedger
+from .results import HOLDS, Fired
 from .results import (COMMANDS, DELIVERY_REFUSALS, FAILED_TIMEOUT, LOST_DENIED, LOST_GONE,
                       LOST_UNKNOWN, OUTCOMES, SHELL_UNLISTED, Agents, DeliveryRef, Ended, Facts, Failed, Gone,
                       LeftShell, Lost, OpenTurn, Passed, Ran, Ready, REFUSED_GONE, Refused,
@@ -416,6 +417,8 @@ class Endpoint:
         self._live_read = _Joined("turns-live-read", self._live)
         self._agents_read = _Joined("turns-agents-read", self._agents_now)
         #: The invocations of the children this session fired, one end each.
+        #: The prompts' open holds, by invocation id (`_hold`).
+        self._holds: dict[str, _Hold] = {}
         self.invocations = turns_invocations.Invocations(
             flight_s=self.flight_s, on_end=self._invocation_ended,
             session=lambda: self.ledger.session_id)
@@ -743,8 +746,101 @@ class Endpoint:
             text = d.spec.text
         event = self._event("prompt", text=text, origin=origin, own=self._own(origin),
                             delivery_by=by, delivery_senders=senders, opens=opens)
-        return turns_listeners.ask(self.registry, event, self.prompt_wait_s,
-                                   after=self.floors.after_call)
+        started = time.monotonic()
+        context, fired = turns_listeners.ask_prompt(self.registry, event,
+                                                    self.prompt_wait_s,
+                                                    after=self.floors.after_call)
+        if not fired:
+            return context
+        lines = self._hold(fired, started)
+        return turns_listeners.JOIN.join([t for t in (context, *lines) if t]) or None
+
+    def _hold(self, fired: list[Fired], started: float) -> list[str]:
+        """Register each fired child's invocation, keep the prompt until each hold has
+        ended, and return what each hold attaches: an accepted report under
+        `Report from NAME:`, or at most one line naming how its invocation ended. Every
+        wait runs inside the session's prompt bound, which began at `started`."""
+        bound = started + self.prompt_wait_s
+        fired_at = time.monotonic()
+        holding: list[Fired] = []
+        for f in fired:
+            try:
+                turns_invocations.check_id(f.invocation)
+                if f.hold not in HOLDS:
+                    raise ValueError(f"hold {f.hold!r} is not one of {', '.join(HOLDS)}")
+            except ValueError as exc:
+                log.warning("a Fired answer for %r is not read: %s", f.child, exc)
+                continue
+            launch_s = f.launch_s if f.launch_s is not None else f.wait_s
+            if not self.invocations.register(f.invocation, f.child, launch_s=launch_s,
+                                             lifetime=f.lifetime):
+                continue
+            if f.hold != "none":
+                with self._lock:
+                    self._holds[f.invocation] = _Hold(f.child)
+                holding.append(f)
+        lines = []
+        for f in holding:
+            if f.hold == "until-report":
+                cap_at = fired_at + max(0.0, f.wait_s)
+                if cap_at > bound - self.flight_s:
+                    cap_at = bound - self.flight_s
+                    log.info("hold %s: its cap of %g s is cut to the session's prompt bound",
+                             f.invocation, f.wait_s)
+                state = self.invocations.wait(f.invocation, max(0.0, cap_at -
+                                                                time.monotonic()))
+                if state["state"] not in (turns_invocations.ENDED,
+                                          turns_invocations.UNKNOWN):
+                    taken = self.invocations.ended(
+                        f.invocation, "capped", f"no report within {f.wait_s:g} s",
+                        by="hold")
+                    if not taken["taken"]:      # in flight: its report decides the end
+                        self.invocations.wait(f.invocation,
+                                              max(0.0, bound - time.monotonic()))
+            else:
+                until = min(fired_at + max(0.0, f.wait_s), bound)
+                self.invocations.wait(f.invocation, max(0.0, until - time.monotonic()))
+            with self._lock:
+                hold = self._holds.pop(f.invocation, None) or _Hold(f.child)
+                hold.open = False
+            inv = self.invocations.get(f.invocation)
+            line = _hold_line(f, inv, hold)
+            log.info("hold.ended session=%s invocation=%s child=%s how=%s",
+                     self.ledger.session_id, f.invocation, f.child,
+                     inv.end if inv is not None and inv.end else "waited")
+            if line:
+                lines.append(line)
+        return lines
+
+    def place_report(self, invocation: str, text: str, *, kind: str,
+                     ref: str | None = None, by: str | None = None,
+                     senders: tuple[str, ...] = ()) -> Handed | None:
+        """A hand-in carrying a child's report for `invocation` (`deliver` or `steer`
+        with `report`). In flight with its hold open: the text goes into the held prompt
+        under `Report from NAME:` and the invocation ends `passed`. In flight with no
+        hold: it ends `passed` and the hand-in goes its own way (None). Ended or unknown:
+        logged, and goes nowhere. A hand-in the endpoint takes is settled at once."""
+        with self._lock:
+            if self._gone is not None:
+                return None
+            state = self.invocations.state(invocation)["state"]
+            hold = self._holds.get(invocation)
+            into_hold = (state == turns_invocations.IN_FLIGHT and hold is not None
+                         and hold.open)
+            d = None
+            if into_hold or state != turns_invocations.IN_FLIGHT:
+                if into_hold:
+                    hold.text = text
+                d = self._new(kind, text, ref, by=by, senders=tuple(senders))
+                self._settle(d, started=Started(None), ended=Ended(None, "answer"))
+        if state == turns_invocations.IN_FLIGHT:
+            self.invocations.ended(invocation, "passed", "placed with the prompt"
+                                   if into_hold else "handed in", by="endpoint")
+        else:
+            log.info("report.nowhere session=%s invocation=%s: it is %s; its text goes "
+                     "nowhere (%d characters)", self.ledger.session_id, invocation, state,
+                     len(text))
+        return d
 
     def _own(self, origin: str | None) -> bool:
         """Whether a prompt of `origin` is the person's own: the origin is on
@@ -2032,6 +2128,34 @@ class Endpoint:
             self._write_hello()
         except OSError as exc:
             log.warning("rewriting %s failed: %s", self.hello_path, exc)
+
+
+@dataclass
+class _Hold:
+    """One prompt's hold on one invocation."""
+
+    child: str
+    #: The accepted report placed into it.
+    text: str | None = None
+    open: bool = True
+
+
+def _hold_line(f: Fired, inv, hold: _Hold) -> str | None:
+    """What a hold attaches to its prompt as it ends."""
+    if inv is None or inv.end is None:
+        return None                          # a timed hold that ran out: nothing yet
+    if inv.end == "passed":
+        return f"Report from {f.child}:\n{hold.text}" if hold.text else None
+    if inv.end in ("nothing-found", "declined"):
+        return None
+    if inv.end == "capped":
+        return f"[child {f.child} did not report within {f.wait_s:g} s]"
+    if inv.end == "failed":
+        return f"[child {f.child} failed to report: {inv.reason}]"
+    if inv.end == "undeliverable":
+        return f"[child {f.child} reported and the report was not delivered: {inv.reason}]"
+    return f"[child {f.child} {inv.end}: {inv.reason}]" if inv.reason \
+        else f"[child {f.child} {inv.end}]"
 
 
 def _busy(live: Live | None, *, include_shells: bool = True) -> bool:

@@ -649,6 +649,29 @@ class SessionEvent:
     end: str | None = None
 
 
+#: How a prompt waits for a child it fired: not at all, up to `wait_s`, or until the
+#: child's report with `wait_s` as the cap.
+HOLDS = ("none", "timed", "until-report")
+
+
+@dataclass(frozen=True)
+class Fired:
+    """A prompt listener's answer for one child it fired, in place of text (or in a list
+    beside text): `invocation`, the id the listener minted for the firing; `child`, the
+    child's name; `hold`, one of `HOLDS`; `wait_s`, the hold's wait (`timed`) or cap
+    (`until-report`); `launch_s`, the most the firing may take to give word of its launch,
+    else `wait_s`; `lifetime`, `until-report` (a newer firing of the same child supersedes
+    an open one) or `with-parent`. turns registers the invocation whatever the hold, and
+    keeps the prompt until each hold has ended."""
+
+    invocation: str
+    child: str
+    hold: str = "until-report"
+    wait_s: float = 0.0
+    launch_s: float | None = None
+    lifetime: str = "until-report"
+
+
 _KINDS: dict[str, type[_Value]] = {
     cls.KIND: cls for cls in (Facts, Agents, Started, Refused, Lost, Ended, Ran, Failed,
                               Passed, StopFacts)}
@@ -695,4 +718,4 @@ __all__ = ["CAPABILITIES", "ENV_MAX_NAMES", "MCP_SETTLE_S", "OUTCOMES",
            "DeliveryRef", "OpenTurn", "Agent", "LeftShell", "Shells", "Ready",
            "TurnStarted", "TurnSteered", "TurnEnded", "Gone", "Facts", "Agents", "Started",
            "Refused", "Lost", "Ended", "Ran", "Failed", "Passed", "StopFacts",
-           "SessionEvent", "from_wire", "from_notification"]
+           "SessionEvent", "HOLDS", "Fired", "from_wire", "from_notification"]

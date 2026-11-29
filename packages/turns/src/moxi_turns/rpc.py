@@ -148,6 +148,9 @@ class Rpc:
                           "with only_if_idle: true")
         self._needs("only-if-idle" if only_if_idle else "deliver")
         keep = self._keep(params, ref)
+        placed = self._place(params, text, "deliver", ref)
+        if placed is not None:
+            return self._handed(placed)
         # Recorded, checked and handed to the worker before this handler's first await.
         with _kept_ref_invalid():
             d = self.ep.deliver(text, ref=ref, only_if_idle=only_if_idle,
@@ -162,6 +165,9 @@ class Rpc:
         ref = _ref(params)
         by, senders = _by(params), _senders(params)
         self._needs("steer")
+        placed = self._place(params, text, "steer", ref)
+        if placed is not None:
+            return self._handed(placed)
         d = self.ep.steer(text, ref=ref, by=by, senders=senders)
         await self._hook("steer", d)
         return self._handed(d)
@@ -301,6 +307,18 @@ class Rpc:
         if reason is not None and not isinstance(reason, str):
             raise invalid("reason is a string, or null to let the turn end")
         return {"taken": self.ep.stop_answer(ask, reason)}
+
+    def _place(self, params: dict, text: str, kind: str, ref: str | None):
+        """A hand-in carrying a child's report (`report`, its invocation id): the
+        endpoint's placement, or None when the hand-in goes its own way."""
+        if params.get("report") is None:
+            return None
+        try:
+            invocation = invocations.check_id(params.get("report"))
+        except ValueError as exc:
+            raise invalid(f"report: {exc}") from None
+        return self.ep.place_report(invocation, text, kind=kind, ref=ref,
+                                    by=_by(params), senders=_senders(params))
 
     async def _report_accepted(self, conn, params: dict) -> dict:
         return self.ep.invocations.accepted(_invocation(params))

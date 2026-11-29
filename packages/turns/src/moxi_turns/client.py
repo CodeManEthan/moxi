@@ -547,8 +547,10 @@ class Session:
                 if_turn_number: int | None = None, refuse_draft: bool = False,
                 refuse_agents: bool = False, ref: str | None = None,
                 by: str | None = None, senders: Iterable[str] = (),
-                keep: bool = False) -> Delivery:
-        """Hand `text` to the session as the next input. With `only_if_idle` it starts a
+                keep: bool = False, report: str | None = None) -> Delivery:
+        """Hand `text` to the session as the next input. `report` is the invocation id of
+        a child's accepted report this text carries: the endpoint places it by that id
+        (into the prompt holding for it) and may settle the delivery at once. With `only_if_idle` it starts a
         turn only when none is open, and `if_turn_number`, `refuse_draft` and
         `refuse_agents` add their checks; without it those are a `ValueError`. `ref` is
         the caller's own name for the delivery (at most 256 bytes as UTF-8), echoed on
@@ -571,17 +573,21 @@ class Session:
         if only_if_idle:
             params.update(only_if_idle=True, if_turn_number=if_turn_number,
                           refuse_draft=refuse_draft, refuse_agents=refuse_agents)
+        if report is not None:
+            params["report"] = report
         return self._hand("deliver", params, ref, keep=keep)
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
-              senders: Iterable[str] = ()) -> Delivery:
+              senders: Iterable[str] = (), report: str | None = None) -> Delivery:
         """Hand `text` into the turn now running. A session with no turn running refuses
-        it `idle`. `by` and `senders` are as `deliver`'s."""
+        it `idle`. `by`, `senders` and `report` are as `deliver`'s."""
         _check_text(text)
         ref = check_ref(ref)
         params: dict[str, Any] = {"text": text, **_asker(by, senders)}
         if ref is not None:
             params["ref"] = ref
+        if report is not None:
+            params["report"] = report
         return self._hand("steer", params, ref)
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
