@@ -31,6 +31,23 @@
   commit-proof piece is registered; without it, or with no such line, it carries none.
 - The lander reads the paths a stopped merge left unmerged with `-z`, so a conflicted
   path whose name holds bytes outside ASCII is matched to the member it conflicts with.
+- The lander no longer pushes the target's head for a full run after every landing. It
+  pushes a head to the target's `ci` ref only when a red candidate, still red after its
+  rerun, needs the target's own failures at its base, or when main is known red and the
+  head is a landing never pushed, so the fix's landing gets a run whose green read ends
+  the spell. A red batch checks for a moved target before it pushes its base. One push
+  helper never pushes while an older pushed head's run still goes; a pushed head that
+  shows no run is pushed again once only while its run is still wanted, else given up
+  quietly (`gave up` with `why` "no batch needs it", no notice), and a batch that needs it
+  later pushes it again. A head given up after two pushes is still read, with no push,
+  and the director's notice says a run pushed there by hand is read. The lander exits
+  once no head it pushed is owed a read; a full run it did not push keeps it for nothing.
+  `batching.main_owed` takes only the queue. The head is still read each pass with no
+  push. The message that starts a red spell names every landing its run covers and each
+  one's lead, and the spell line in `queue` and `next` names the commit last read and how
+  many landings came after it unread. With no `ci.ref`, a base a red batch needs whose
+  full run reads `cancelled` is given up after `ABSENT_S` as one that reads `absent` is,
+  rather than waited on for good.
 - New project setting `drift_ignore`: globs of paths the drift gate leaves out, matched
   as `shared_paths` globs are. A path on the list no longer meets the build, counts as a
   shared path (a lockfile included) or stops a merge of the target from counting as
@@ -127,6 +144,17 @@
 
 ## 0.1.5 (unreleased)
 
+- The read API gains `operator_items()`: what waits on the operator's answer, read with
+  no git and no other process. It gives the open questions and the unruled major
+  decisions as items, each with its project, round, id, text and time, and the open
+  waiting items, rulings not yet shown and logs that can't be read as counts.
+- The `connector` extra, which brings the new `secrets` and `sessions` extras with it,
+  gives the connector's `startup` tool its `questions` section, `Questions and decisions for you`: the counts,
+  one line counting the open waiting items and the rulings not yet shown, which says the
+  waits may be agents' own work, the rounds with questions and with decisions, most first, a line when logs couldn't
+  be read, and the newest items, in at most six lines. Every line passes secrets' chat
+  redaction with each local path cut to its last segment; while either can't run the
+  section is off and its status row says why. rounds serves no tool there.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job

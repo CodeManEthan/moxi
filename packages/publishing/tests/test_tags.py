@@ -170,6 +170,21 @@ def test_check_2_says_to_date_by_hand_a_changelog_bump_can_not_date(repo, remote
            "packages/a/CHANGELOG.md has no ## Unreleased heading")
 
 
+def test_check_2_refuses_the_version_headed_twice(repo, remote, fake):
+    # A merge kept both sides' heading for the version, each over its own lines.
+    release_files(repo)
+    path = repo / "packages" / "a" / "CHANGELOG.md"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "## 0.0.9", "## 0.1.0 (2026-01-05)\n\n- Theirs.\n\n## 0.0.9"), encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "Twice")
+    git(repo, "push", "-q", "origin", "main")
+    fake.green(head(repo))
+    failed(run_gate(repo, fake, "proj-a-v0.1.0"), 2,
+           "packages/a/CHANGELOG.md heads 0.1.0 on lines 5, 13; join them into one "
+           "section, or the release notes carry only the first")
+
+
 def test_check_3_wants_main_and_its_check_green(released_repo, fake):
     repo = released_repo
     fake.runs.clear()
