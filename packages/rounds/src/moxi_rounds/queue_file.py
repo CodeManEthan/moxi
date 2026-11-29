@@ -23,7 +23,7 @@ The kinds:
   batch, of the target's full run at `head`: a read, a rerun, `ci.local` there, a push
   of the head to the target's `ci` ref, and giving the head up after two pushes showed
   no run. A batch's run may also be its `reach` (the packages the project's reach
-  command named at its candidate, in `reach`, and `at`, that commit) or a `carry`
+  command named at its candidate, in `reach`, and `commit`, that candidate) or a `carry`
   (one attempt to land the batch on a moved target: `onto`, `base`, `commit`,
   `carried`, `why` when it was not, `reach` for the reaches that ran, main's
   `paths`, the `shared` and `meeting` paths, and, where `ci.local` ran at the

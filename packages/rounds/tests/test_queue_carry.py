@@ -97,7 +97,8 @@ def test_a_disjoint_batch_is_carried_onto_the_new_head(
     assert landed["carried"] == {"onto": head, "commit": landed_at, "candidate": candidate}
     assert events(tmp_path, ROUND, "queue.landed")[-1]["carried"] == landed["carried"]
     (reached,) = reach_events()
-    assert reached["reach"] == ["batch-pkg"] and reached["at"] == candidate
+    assert reached["reach"] == ["batch-pkg"] and reached["commit"] == candidate
+    assert reached["at"] != candidate
     (carried,) = carry_events()
     assert carried["carried"] is True
     assert carried["onto"] == head and carried["base"] == base
@@ -269,7 +270,8 @@ def test_a_rewritten_target_records_the_batch_reach_and_does_not_run_mains(
     assert carried["reach"] == {"batch": ["batch-pkg"]}
     assert "paths" not in carried
     (reached,) = reach_events()
-    assert reached["at"] == candidate and reached["reach"] == ["batch-pkg"]
+    assert reached["commit"] == candidate and reached["reach"] == ["batch-pkg"]
+    assert reached["at"] != candidate
     assert log.read_text(encoding="utf-8").splitlines() == [f"{candidate} {base}"]
     assert queue().batches[-1].why == batching.MOVED_WHY
 

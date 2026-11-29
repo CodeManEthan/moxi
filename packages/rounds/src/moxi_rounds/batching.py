@@ -1279,14 +1279,14 @@ class _Pass:
         """The batch's reach at its candidate, reused when a `reach` event already
         names that commit. The packages, or None and why the run failed."""
         found = _newest(batch.runs, REACH)
-        if (found is not None and found.get("at") == batch.candidate
+        if (found is not None and found.get("commit") == batch.candidate
                 and isinstance(found.get("reach"), list)):
             return list(found["reach"]), None
         self.at_commit(str(batch.candidate))
         packages, detail = ci.run_reach(self.declared, cwd=self.place, base=batch.main)
         if detail is not None:
             return None, f"the reach at {str(batch.candidate)[:12]} failed: {detail}"
-        self.run_event(batch, REACH, reach=list(packages or []), at=batch.candidate)
+        self.run_event(batch, REACH, reach=list(packages or []), commit=batch.candidate)
         return list(packages or []), None
 
     def main_change(self, batch: queue_file.Batch, head: str) -> tuple[dict | None, str | None]:
