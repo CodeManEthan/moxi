@@ -711,17 +711,20 @@ def parse_utc(text: str) -> dt.datetime:
 def value_zone(value: Mapping[str, Any]) -> dt.tzinfo:
     """The zone named by a structured value.
 
-    An IANA name keeps its daylight-saving rules. Any other name uses the value's fixed
+    An IANA name keeps its daylight-saving rules when its offset at the value's `now`
+    agrees with `utc_offset`. Any other name, or a disagreement, uses the value's fixed
     UTC offset and keeps that name.
     """
     name = value["zone"]
+    offset = value["utc_offset"]
+    sign = -1 if offset.startswith("-") else 1
+    hours, minutes = (int(part) for part in offset[1:].split(":"))
+    fixed = dt.timezone(sign * dt.timedelta(hours=hours, minutes=minutes), name)
     try:
-        return zoneinfo.ZoneInfo(name)
+        named = zoneinfo.ZoneInfo(name)
     except (zoneinfo.ZoneInfoNotFoundError, ValueError):
-        offset = value["utc_offset"]
-        sign = -1 if offset.startswith("-") else 1
-        hours, minutes = (int(part) for part in offset[1:].split(":"))
-        return dt.timezone(sign * dt.timedelta(hours=hours, minutes=minutes), name)
+        return fixed
+    return named if named.utcoffset(parse_utc(value["now"])) == fixed.utcoffset(None) else fixed
 
 
 def span(seconds: int) -> str:

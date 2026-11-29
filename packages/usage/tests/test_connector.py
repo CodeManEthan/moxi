@@ -692,6 +692,25 @@ def test_a_zone_with_no_key_or_name_is_named_by_its_offset():
     assert answer.zone_name(moment) == "UTC-03:00"
 
 
+def test_text_uses_a_value_offset_when_a_zone_name_has_different_rules(env):
+    example_readings()
+    example_index()
+    source = answer.build(env, now=NOW, tz=PLUS_2).structured
+
+    def rendered(zone, offset, now, reset):
+        value = json.loads(json.dumps(source))
+        value.update(now=now, zone=zone, utc_offset=offset, own_zone=False)
+        value["limits"][0]["resets_at"] = reset
+        return answer.text(value)
+
+    assert "resets 17:05" in rendered(
+        "CET", "+01:00", "2026-07-12T00:00:00Z", "2026-07-12T16:05:00Z")
+    assert "resets Mon 13 Jul 02:05" in rendered(
+        "EST", "+10:00", "2026-07-12T00:00:00Z", "2026-07-12T16:05:00Z")
+    assert "resets 11:05" in rendered(
+        "America/Chicago", "-06:00", "2026-11-02T16:00:00Z", "2026-11-02T17:05:00Z")
+
+
 # --- the strings rule -----------------------------------------------------------------
 
 #: What may never reach the answer: a home path, a project path, a session title, a
