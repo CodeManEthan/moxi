@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 import moxi.store
-from moxi import modules
+from moxi import _machine, modules
 from moxi.config import ConfigError
 from moxi_sessions import api as sessions
 from moxi_usage import index, limits, models, readings, reports, store
@@ -585,12 +585,64 @@ def test_the_texts_times_follow_the_zone_handed_in_and_the_value_stays_utc(env):
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)
 
 
-def test_the_machines_zone_is_named_by_default(env):
+class _Reader:
+    """A machine reader of the core's that answers `value`, so a test pins the machine's
+    zone and clock whatever machine runs it."""
+
+    def __init__(self, value, *, fell_back=False):
+        self.value, self.fell_back = value, fell_back
+
+    def read(self):
+        return _machine.Answer(self.value, "the test's", fell_back=self.fell_back)
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    """`machine(zone, fell_back=False)` pins the zone the core reads for the machine."""
+    def pin(zone, *, fell_back=False):
+        readers = (_Reader(zone, fell_back=fell_back), _Reader("24-hour"))
+        monkeypatch.setattr(_machine, "readers", lambda: readers)
+
+    return pin
+
+
+@pytest.mark.parametrize("zone, offset, reset", [
+    ("America/Chicago", "-05:00", "11:05"),
+    ("Asia/Kolkata", "+05:30", "21:35"),
+])
+def test_the_machines_zone_is_named_by_its_iana_name_by_default(env, machine, zone,
+                                                                 offset, reset):
+    machine(zone)
+    example_readings()
+    example_index()
     found = answer.build(env, now=NOW)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    value = found.structured
+    assert (value["zone"], value["utc_offset"]) == (zone, offset)
+    assert value["today"]["utc_offset"] == offset
     first = found.text.splitlines()[0]
+    assert first.endswith(f"Times are this machine's, UTC{offset}.")
+    assert f"resets {reset}" in found.text
+
+
+def test_a_time_past_a_daylight_saving_change_prints_at_its_own_offset(env, machine):
+    machine("America/Chicago")
+    now = at("2026-10-30T12:00:00")
+    put(claude(20.0, 10080, at("2026-11-02T16:05:00"), now - 90), now=now)
+    found = answer.build(env, now=now)
+    assert (found.structured["zone"], found.structured["utc_offset"]) == (
+        "America/Chicago", "-05:00")
+    assert "resets Mon 2 Nov 10:05" in found.text
+
+
+def test_where_the_core_has_only_a_fixed_offset_the_machines_own_zone_is_named(
+        env, machine):
+    machine("Etc/GMT+6", fell_back=True)
+    assert answer.machine_zone() is None
+    found = answer.build(env, now=NOW)
     local = dt.datetime.fromtimestamp(NOW).astimezone()
     offset = answer.offset_text(local.utcoffset())
-    assert first.endswith(f"Times are this machine's, UTC{offset}.")
+    assert found.text.splitlines()[0].endswith(f"Times are this machine's, UTC{offset}.")
     assert found.structured["utc_offset"] == offset
     assert found.structured["zone"] == local.tzname()
 

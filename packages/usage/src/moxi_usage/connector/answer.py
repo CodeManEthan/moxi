@@ -11,7 +11,9 @@ records: each goes out only through secrets' chat redaction, the name with each 
 in it cut to its last part and the folder cut to its last part, the cut run between the
 redaction's two passes, as sessions' `list_sessions` sends them. The zone's name is the
 zone the text's times are in, as `zone_name` gives it: an IANA key, or the name the zone
-gives itself.
+gives itself. When the caller names no zone it is the core's (`machine_zone`), the zone
+every other Moxi time is shown in, by its IANA name; only where the core has no name for
+the machine's zone, just a fixed offset, is it the machine's own as the system names it.
 
 * `limits_part(env, now)` gives one row per plan window from `limits.limits(pull=False)`,
   which never asks a harness for a new reading. A row's state is usage's own
@@ -37,11 +39,16 @@ gives itself.
   running is ended (terminated, then killed `KILL_S` seconds later) and is `cut`; one that
   ended with no outcome line, or couldn't start, is `failed`. It reaps the child in every
   case before it returns.
+* `machine_zone()` is the zone used when the caller names none: the core's
+  (`moxi.times.read()`), from the time settings, the run or the machine, as a
+  `ZoneInfo`, so a time past a daylight-saving change gets that day's offset. It is None,
+  the machine's own as the system gives it, where the core fell back to a fixed offset.
 * `text(value, now=..., tz=..., history_days=...)` writes the text part, to be read
-  aloud, from the structured value alone. A time in it is in the zone `tz` names (the
-  machine's when None), 24-hour, a time on today's local day alone and another day's
-  led by its weekday and date; its first line names the zone. A percent and an age are
-  rounded down, so it never says more is used than is.
+  aloud, from the structured value alone. A time in it is in the zone `tz` names
+  (`machine_zone`'s when None), each at its own offset, 24-hour, a time on today's local
+  day alone and another day's led by its weekday and date; its first line names the zone
+  and today's offset. A percent and an age are rounded down, so it never says more is
+  used than is.
 * `sessions_part(env, day, tz=..., redaction=...)` gives today's `SESSIONS_MAX`
   dearest sessions from the `sessions` report, rows whose id doesn't match `SESSION_ID`
   left out first. `redaction()` opens the chat redaction for the call
@@ -50,8 +57,9 @@ gives itself.
 * `build(env, now=..., tz=..., pass_step=..., redaction=...)` reads usage's config
   first, so a config it can't read raises `moxi.config.ConfigError` before anything is
   read, then gives the `Answer`: the structured value under `OUTPUT` and its text. The
-  value's top level names the zone `tz` names (the machine's when None), `zone` and
-  `utc_offset`, so a reader of the value alone can give its times in that zone.
+  value's top level names the zone `tz` names (`machine_zone`'s when None, which then
+  cuts today's day and the sessions' too), `zone` and `utc_offset`, so a reader of the
+  value alone can give its times in that zone.
 """
 
 from __future__ import annotations
@@ -64,10 +72,12 @@ import subprocess
 import sys
 import threading
 import time
+import zoneinfo
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from moxi import times
 from moxi.config import ConfigError
 from moxi.store import StoreTooNew
 
@@ -262,6 +272,21 @@ def offset_text(offset: dt.timedelta | None) -> str:
     sign = "-" if total < 0 else "+"
     total = abs(total)
     return f"{sign}{total // 3600:02d}:{total % 3600 // 60:02d}"
+
+
+def machine_zone() -> dt.tzinfo | None:
+    """The zone Moxi shows times in when none is named, as the core resolves it
+    (`moxi.times.read()`): a `ZoneInfo` under the IANA name the time settings, the run or
+    the machine give. None when the core fell back to a fixed offset because the machine
+    names no zone, or the name doesn't load; then the machine's own zone is used, as the
+    system gives it."""
+    shown = times.read()
+    if shown.zone_source == times.FALLBACK:
+        return None
+    try:
+        return zoneinfo.ZoneInfo(shown.zone_name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return None
 
 
 def local_moment(now: float, tz: dt.tzinfo | None) -> dt.datetime:
@@ -825,10 +850,18 @@ def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None) -> str 
 
 def text(value: Mapping[str, Any], *, now: float, tz: dt.tzinfo | None = None,
          history_days: int) -> str:
-    """The text part of the structured value `value`, built from it alone."""
+    """The text part of the structured value `value`, built from it alone. Its times are
+    in the zone `tz` names, the one `machine_zone` gives when None."""
+    shown = tz if tz is not None else machine_zone()
+    return _text(value, now=now, tz=shown, own=tz is None, history_days=history_days)
+
+
+def _text(value: Mapping[str, Any], *, now: float, tz: dt.tzinfo | None, own: bool,
+          history_days: int) -> str:
+    """`text` in the zone `tz`, its first line naming the zone this machine's when `own`."""
     clock = _Clock(now, tz)
     offset = value["utc_offset"]
-    zone = f"this machine's, UTC{offset}" if tz is None else f"UTC{offset}"
+    zone = f"this machine's, UTC{offset}" if own else f"UTC{offset}"
     lines = [f"Usage on this machine, from Moxi usage's records. Times are {zone}."]
     rows = value["limits"]
     if rows is None:
@@ -877,20 +910,22 @@ def build(env: Mapping[str, str] | None, *, now: float, tz: dt.tzinfo | None = N
     can't be read, before anything else is read. The sessions are read after today's
     cost, over the index that read, and only when that read succeeded."""
     history_days = int(settings_mod.current(env)["limits.history_days"])
+    shown = tz if tz is not None else machine_zone()
     rows, off = limits_part(env, now)
-    today = today_part(env, now, tz=tz, pass_step=pass_step)
+    today = today_part(env, now, tz=shown, pass_step=pass_step)
     if today["index"]["state"] == INDEX_OK:
-        sessions, sessions_off = sessions_part(env, today["day"], tz=tz,
+        sessions, sessions_off = sessions_part(env, today["day"], tz=shown,
                                                redaction=redaction)
     else:
         sessions, sessions_off = None, INDEX_OFF
-    moment = local_moment(now, tz)
+    moment = local_moment(now, shown)
     value: dict[str, Any] = {
         "now": utc(now), "zone": zone_name(moment),
         "utc_offset": offset_text(moment.utcoffset()), "limits": rows, "limits_off": off,
         "today": today, "sessions": sessions, "sessions_off": sessions_off,
     }
-    return Answer(value, text(value, now=now, tz=tz, history_days=history_days))
+    return Answer(value, _text(value, now=now, tz=shown, own=tz is None,
+                               history_days=history_days))
 
 
 __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "row_text",
@@ -901,7 +936,7 @@ __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "r
            "sessions_part",
            "HARNESSES", "INDEX_STATES", "LIMIT_ID", "OTHER_LIMIT", "PASSES", "READ_FAILED",
            "STALE_S", "TOO_NEW", "WHYS", "index_state", "last_pass", "limit_id",
-           "limit_row", "limits_part", "local_moment", "money", "number", "offset_text",
-           "pass_step", "today_part", "utc", "whole_s", "why", "zone_name",
+           "limit_row", "limits_part", "local_moment", "machine_zone", "money", "number",
+           "offset_text", "pass_step", "today_part", "utc", "whole_s", "why", "zone_name",
            "CHILD", "CHILD_ERROR_LOGGED_CHARS", "CHILD_LINES", "GRACE_S", "KILL_S",
            "child_command", "end_child", "run_pass"]

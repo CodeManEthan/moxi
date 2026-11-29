@@ -93,8 +93,8 @@ def _interface():
 class Usage:
     """The provider's state for one connector process. `clock` gives each call's `now`,
     `timer` the monotonic seconds a call's pass is cut off by, `tz` the zone the text and
-    the day are in, the machine's when None, `redaction` what opens a call's chat
-    redaction, and `run_pass` what runs a pass (`answer.run_pass`, given `env`,
+    the day are in, the core's (`answer.machine_zone`) when None, `redaction` what opens a
+    call's chat redaction, and `run_pass` what runs a pass (`answer.run_pass`, given `env`,
     `deadline` and `timer`); a test hands in its own."""
 
     def __init__(self, api, *, clock: Callable[[], float] = time.time,
