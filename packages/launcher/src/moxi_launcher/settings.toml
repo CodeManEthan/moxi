@@ -260,9 +260,40 @@ elsewhere = "The session-name template is edited in Home's Options."
 [records.keep_days]
 type = "int"
 default = 90
-doc = "How many days ended runs, their events and exits, released holds and closed park entries are kept."
+doc = "How many days ended runs, their events and exits, released holds, closed park entries and unused declarations are kept."
 read = "use"
 label = "Keep run records for"
-line = "Ended runs, their events and exits, and released holds."
+line = "Ended runs, their events and exits, released holds and unused declarations."
 common = true
 unit = "days"
+
+[declare.rules]
+type = "list"
+default = []
+items = "str"
+doc = "The lines moxi launcher declare prints under rules:, as written: your own naming rule for the agents your agents launch. No code reads them."
+read = "use"
+label = "Naming rule lines"
+line = "Printed by moxi launcher declare before an agent launches another, as written."
+group = "Declare"
+
+[declare.new_name]
+type = "enum"
+values = ["note", "approval"]
+default = "note"
+doc = "What moxi launcher declare does with a name no launch has used: note gives the mark, with a note that the name is new; approval gives it only with --approved POINTER naming where the name was agreed (comms:<id> or <session>@<UTC time>). The step checks the pointer's shape and keeps it on the declaration; it doesn't open the message or session, so it can't tell whether anyone agreed."
+read = "use"
+label = "A name never launched"
+choices = { note = "give the mark, with a note", approval = "ask for --approved" }
+group = "Declare"
+
+[declare_guard.enabled]
+type = "bool"
+default = false
+doc = "Run the declare guard: refuse an agent's moxi launcher run that carries no --declaration, and name moxi launcher declare, the step that gives one. Read at each session's start. Where comms is not installed it lets every launch through."
+read = "use"
+needs = "turns"
+label = "Declare guard"
+line = "Refuses an agent's launch that has no --declaration, and names the step that gives one."
+group = "Declare"
+hurts = { when = "on", says = "turns this guard on", confirm = "From each session's next start, an agent's moxi launcher run without --declaration is refused, naming moxi launcher declare." }
