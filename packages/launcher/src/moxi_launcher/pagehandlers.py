@@ -1826,10 +1826,29 @@ NOT_ON_PATH_HINT = ("install it in a folder on that PATH, or give the UI shell a
 
 
 def _previewed(**answer: Any) -> dict[str, Any]:
-    empty = {"refused": [], "harness": None, "mode": None, "target": None, "argv": [],
+    empty = {"refused": [], "harness": None, "mode": None, "target": None,
+             "identity": None, "identity_filled": False, "argv": [],
              "stamps": [], "first_turn": None, "not_applied": [], "warnings": [],
              "left_out": [], "command": None, "request_id": None, "ticket": None, "expires_at": None}
     return {**empty, **answer}
+
+
+def _with_filled_identity(body: Mapping[str, Any], name: str) -> dict[str, Any]:
+    """`body` with a project preset's sequence-filled comms identity added to `values` and
+    `filled` and removed from `leave_out`, which the ticket signs."""
+    values = {**(body.get("values") or {}), "identity": name}
+    leave_out = [row for row in (body.get("leave_out") or ()) if row != "identity"]
+    filled = list(dict.fromkeys([*(body.get("filled") or ()), "identity"]))
+    return {**body, "values": values, "leave_out": leave_out, "filled": filled}
+
+
+def _with_identity_flag(words: list[str], name: str) -> list[str]:
+    """`words` (`moxi launcher run ...`) carrying `--identity <name>` before any `--`."""
+    flag = ["--identity", name]
+    if "--" in words:
+        at = words.index("--")
+        return [*words[:at], *flag, *words[at:]]
+    return [*words, *flag]
 
 
 def on_path(composition: Any) -> dict[str, Any] | None:
@@ -1849,13 +1868,26 @@ def on_path(composition: Any) -> dict[str, Any] | None:
 
 def _previewing(body: Mapping[str, Any], request_id: str):
     """The page's `body` as a launch under `request_id`: the request and its command's
-    words, its resolved values, its composition, and the refusals `api.check` finds.
-    Raises a refusal the request, the resolver or the composer meets."""
+    words, its resolved values, its composition, the refusals `api.check` finds, and
+    whether a project preset's name sequence filled its identity. When it did, that same
+    identity is pinned onto the preview and check requests and added as `--identity <name>`
+    to the copied command. Raises a refusal the request, the resolver or the composer
+    meets."""
     request, words = launch_request(body, request_id)
     resolved = job.placed(request)
-    composition = api.preview(request)
-    checked = [_refusal(found) for found in api.check(request)]
-    return request, words, resolved, composition, checked
+    identity_filled = bool(resolved.identity
+                           and resolved.sources.get("identity") == presets.FILLED)
+    pinned = request
+    if identity_filled and resolved.identity:
+        pinned = replace(
+            request,
+            typed={**request.typed, "identity": resolved.identity},
+            filled=tuple(dict.fromkeys([*request.filled, "identity"])),
+        )
+        words = _with_identity_flag(words, resolved.identity)
+    composition = api.preview(pinned)
+    checked = [_refusal(found) for found in api.check(pinned)]
+    return request, words, resolved, composition, checked, identity_filled
 
 
 def _refusals(checked: list[dict[str, Any]], composition: Any) -> list[dict[str, Any]]:
@@ -1876,15 +1908,21 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
     copy instead."""
     request_id = str(uuid.uuid4())
     try:
-        request, words, _, composition, checked = _previewing(body, request_id)
+        request, words, resolved, composition, checked, identity_filled = _previewing(
+            body, request_id)
     except REFUSALS as exc:
         return _previewed(refused=[_refusal(exc)])
     terminal = composition.target == "terminal"
     refused = _refusals(checked, composition)
-    issued, expires_at = (None, None) if refused or terminal else ticket(body, request_id)
+    shown_identity = (identity.shown(resolved.identity, resolved.scope)
+                      if resolved.identity else None)
+    signed = (_with_filled_identity(body, resolved.identity)
+              if identity_filled and resolved.identity else body)
+    issued, expires_at = (None, None) if refused or terminal else ticket(signed, request_id)
     return _previewed(
         refused=refused, harness=composition.harness, mode=composition.mode,
-        target=composition.target, argv=list(composition.argv),
+        target=composition.target, identity=shown_identity,
+        identity_filled=identity_filled, argv=list(composition.argv),
         stamps=[{"name": str(k), "value": str(v)} for k, v in composition.env.items()],
         first_turn=composition.first, not_applied=list(composition.not_applied),
         warnings=list(composition.warnings), left_out=list(request.left_out),
@@ -2009,7 +2047,7 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     asked = {**handed, "values": values, "leave_out": leave_out}
     try:
         # Resolved with the posture allowed, to name the rows off it.
-        request, _, resolved, composition, checked = _previewing(
+        request, _, resolved, composition, checked, _ = _previewing(
             body_of({**asked, "off_posture": True}), str(uuid.uuid4()))
         defaults = presets.layered(request, available=available).defaults
     except REFUSALS as exc:

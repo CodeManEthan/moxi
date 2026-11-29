@@ -225,10 +225,21 @@ def command_line(argv: Sequence[str]) -> str:
     return shlex.join(argv)
 
 
+def _shown_identity(composition) -> str | None:
+    from . import identity
+
+    ident = composition.values.get("identity")
+    if not ident:
+        return None
+    scope = str(composition.values.get("scope") or "") or None
+    return identity.shown(str(ident), scope)
+
+
 def preview_json(composition) -> dict:
     """What `preview --json` prints for one composition."""
     return {"harness": composition.harness, "mode": composition.mode,
-            "target": composition.target, "argv": list(composition.argv),
+            "target": composition.target, "identity": _shown_identity(composition),
+            "argv": list(composition.argv),
             "env": dict(composition.env), "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
             "warnings": list(composition.warnings), "values": dict(composition.values)}
@@ -245,6 +256,9 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
         _warn(line)
     print(f"harness {composition.harness}, mode {composition.mode}, "
           f"target {composition.target}")
+    ident = _shown_identity(composition)
+    if ident is not None:
+        print(f"identity: {ident}")
     print("argv:")
     print(f"  {command_line(composition.argv)}")
     print("env:")
@@ -424,7 +438,7 @@ def _place(preset) -> str:
 
 
 def _presets_show(args: argparse.Namespace, found) -> int:
-    from . import catalog, presets
+    from . import agent_names, catalog, presets
 
     kind, _, name = args.name.partition(".")
     if kind in presets.KINDS and name:
@@ -433,8 +447,18 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         shown = [p for p in found.all() if p.name == args.name]
     if not shown:
         raise NoPreset(args.name)
+    sequences = {p.where: agent_names.for_preset(p)
+                 for p in shown if p.kind == "project"}
     if args.json:
-        print(_dump([_preset_json(p) for p in shown]))
+        out = []
+        for preset in shown:
+            item = _preset_json(preset)
+            seq = sequences.get(preset.where)
+            if seq is not None:
+                item["names"] = [entry.as_json() for entry in seq.entries]
+                item["names_checked"] = seq.checked
+            out.append(item)
+        print(_dump(out))
         return codes.OK
     for i, preset in enumerate(shown):
         if i:
@@ -442,6 +466,11 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         print(f"[{preset.where}]")
         for key, value in preset.values.items():
             print(f"{key} = {catalog.toml_literal(value)}")
+        seq = sequences.get(preset.where)
+        if seq is not None:
+            listed = ", ".join(f"{e.name} ({e.state})" for e in seq.entries)
+            note = "" if seq.checked else " (unchecked)"
+            print(f"names: {listed}{note}")
     return codes.OK
 
 

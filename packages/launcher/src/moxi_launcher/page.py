@@ -436,11 +436,15 @@ PRESET_REMOVE = {key: PRESET_SAVE[key] for key in ("kind", "name", "was", "was_r
 
 #: What a launch would start. `refused` lists what stops it; `ticket` is issued only when
 #: nothing does and the target is not `terminal`, whose `command` the page shows to copy.
-#: `left_out` names the rows the launch leaves out that a layer set.
+#: `left_out` names the rows the launch leaves out that a layer set. `identity` is the
+#: resolved comms identity (`name` or `name@scope`), null when the launch binds none;
+#: `identity_filled` is true when a project preset's name sequence filled it (the ticket
+#: then signs the launch body with that `identity` in `values` and `"identity"` in `filled`).
 PREVIEW = {
     "refused": Out("list", items=REFUSAL),
     "harness": _text(nullable=True), "mode": _text(nullable=True),
     "target": _text(nullable=True),
+    "identity": _text(nullable=True), "identity_filled": Out("bool"),
     "argv": Out("list", items=Out("string", mark="redact")),
     "stamps": Out("list", items=_table(name=_text(), value=_text())),
     "first_turn": _text(nullable=True, mark="redact"),
