@@ -32,7 +32,7 @@ import { NO_PRESET } from "./panel.ts";
 import type { Choice, Preset, PresetProblem } from "./panel.ts";
 import { isDanger, rowLabel, valueNow } from "./options-model.ts";
 import type { OffRow, PanelField, Word } from "./options-model.ts";
-import { SCRATCH_PICK, SCRATCH_SAYS, tilde, typedFolder } from "./prompt-model.ts";
+import { NEW_INBOX, SCRATCH_PICK, SCRATCH_SAYS, tilde, typedFolder } from "./prompt-model.ts";
 import type { Pick } from "./prompt-model.ts";
 import { runsWhere } from "./running-model.ts";
 import type { RunningEntry } from "./running-model.ts";
@@ -164,12 +164,13 @@ export function presetSets(preset: Preset, fields: readonly PanelField[]): Word[
   return [...named, ...danger];
 }
 
-/** Where a row says a preset puts the launch: `in <project>`, `in <folder>` or `in a
- * throwaway folder`; "" for none. */
+/** Where a row says a preset puts the launch: `in <project>`, `in <folder>`, `in a
+ * throwaway folder` or `in a new inbox folder`; "" for none. */
 export function placeWords(place: Pick | null, home: string): string {
   if (place === null || place.kind === "choose") return "";
   if (place.kind === "scratch") return `in ${SCRATCH_SAYS}`;
   if (place.kind === "project") return `in ${place.key}`;
+  if (place.kind === "inbox") return `in ${NEW_INBOX}`;
   return `in ${tilde(place.path, home)}`;
 }
 
@@ -183,14 +184,26 @@ function bareName(identity: string): string {
   return identity.split("@", 1)[0];
 }
 
+/** Whether a launch running now holds the comms name `name`: its `identity`, without its
+ * scope, is that name. */
+function holdsName(entry: RunningEntry, name: string): boolean {
+  return name !== "" && entry.identity !== null && bareName(entry.identity) === bareName(name);
+}
+
+/** The launches running now that hold the comms name `name`, newest first. The Seat
+ * palette and the place menu's agent homes both read a name's running state here, so the
+ * two agree on one name. */
+export function nameHolders(name: string, running: readonly RunningEntry[]): RunningEntry[] {
+  return running.filter((entry) => holdsName(entry, name));
+}
+
 /** The launches running now that hold a seat's name, newest first: those whose `identity`,
  * without its scope, is the seat's, and those made from the seat. `running` is newest
  * first, as `/api/running` sends it. */
 export function seatHolders(seat: Preset, running: readonly RunningEntry[]): RunningEntry[] {
   const identity = seatIdentity(seat);
   const name = identity === null ? "" : bareName(identity);
-  return running.filter((entry) => entry.seat === seat.name
-    || (name !== "" && entry.identity !== null && bareName(entry.identity) === name));
+  return running.filter((entry) => entry.seat === seat.name || holdsName(entry, name));
 }
 
 /** The problems `presets.check` finds in one preset at level `error`. */
@@ -369,7 +382,8 @@ export function presetOff(applied: Choice, fields: readonly PanelField[], option
 
 /** The query `/api/last` and `/api/recents` take for what the line above the box names: the
  * seat while one is applied, else the project, else the folder; null while no place is
- * picked, and for a scratch folder, which no launch is filled from or run again in. A seat
+ * picked, and for a scratch folder or a new inbox folder, which no launch is filled from or
+ * run again in. A seat
  * goes with the project picked, if any, which the default comms identity reads; the seat
  * still keys the launches. */
 export function lastQuery(applied: Choice, pick: Pick | null): string | null {
@@ -377,6 +391,6 @@ export function lastQuery(applied: Choice, pick: Pick | null): string | null {
     return new URLSearchParams({ seat: applied.name, ...(pick?.kind === "project" ? { project: pick.key } : {}) })
       .toString();
   }
-  if (pick === null || pick.kind === "choose" || pick.kind === "scratch") return null;
+  if (pick === null || pick.kind === "choose" || pick.kind === "scratch" || pick.kind === "inbox") return null;
   return new URLSearchParams(pick.kind === "project" ? { project: pick.key } : { cwd: pick.path }).toString();
 }
