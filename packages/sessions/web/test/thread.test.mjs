@@ -90,6 +90,18 @@ test("a name held once, with no launch, is placed by the folder", () => {
   assert.equal(head.session, "claude · 3 prompts");
 });
 
+test("a named session is placed by the project that holds its folder, else by the folder", () => {
+  const spans = [{ qualified: "builder-1@atlas", from: 1, until: null }];
+  const where = (over, held = null) => headOf({ answer: answer(over), spans, launch: held, usage: null }, FALLBACK, UTC).where;
+  assert.equal(where({ project: "kestrel" }), "kestrel");
+  assert.equal(where({ project: null }), "atlas");
+  assert.equal(where({ project: "" }), "atlas");
+  assert.equal(where({ project: "kestrel", folder: null }), "kestrel");
+  assert.equal(where({ project: null, folder: null }), null);
+  // A running launch's where comes first.
+  assert.equal(where({ project: "kestrel" }, launch()), "slot 2 · atlas");
+});
+
 test("usage's words leave out what usage does not say", () => {
   assert.equal(usageWords({ cost: null, tokens: 10, window: null }), "context 10 tokens");
   assert.equal(usageWords({ cost: 0.001, tokens: null, window: null }), "<$0.01");

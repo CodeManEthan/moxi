@@ -18,7 +18,8 @@
 // - `Cache`: a running launch's cache fact (launcher), else cache's clock for the session.
 // - beside `Resume`, while that fact says the cache is cold: what resuming costs, usage's
 //   own figure (`context.resume`), never worked out here.
-// - where it runs: a running launch's where (launcher), else the folder's last segment.
+// - where it runs: a running launch's where (launcher), else the key of the project that
+//   holds its folder (sessions, with projects), else the folder's last segment.
 // - `Now`: turns' words for the session's turn, then its open questions (rounds), which
 //   never block it; the foot's `<name> is working…` while a turn is open (turns).
 // - `Mail from`: who mailed the name in the newest span and what it sent (comms'
@@ -196,7 +197,8 @@ export interface Head {
   name: string;
   /** Whether `name` is comms' name. */
   bound: { now: boolean } | null;
-  /** Dim, after the name: `slot 2 · moxi`, else the folder's last segment. */
+  /** Dim, after the name: `slot 2 · moxi`, else the project's key, else the folder's last
+   * segment. */
   where: string | null;
   /** `claude · claude-opus-5 · effort high · started today 07:40 · 9 prompts`. */
   session: string | null;
@@ -219,8 +221,9 @@ export interface HeadFacts {
 export function headOf({ answer, spans, launch, usage }: HeadFacts, fallback: { name: string; where: string | null },
                        zone: Zone = LOCAL): Head {
   const named = nameOf(spans);
-  const folder = typeof answer.folder === "string" && answer.folder !== "" ? lastSegment(answer.folder) : null;
-  const where = launch !== null ? whereText(launch.where) || folder : named !== null ? folder : fallback.where;
+  const place = typeof answer.project === "string" && answer.project !== "" ? answer.project
+    : typeof answer.folder === "string" && answer.folder !== "" ? lastSegment(answer.folder) : null;
+  const where = launch !== null ? whereText(launch.where) || place : named !== null ? place : fallback.where;
   const parts = [answer.harness];
   const model = launch?.model ?? answer.model;
   if (typeof model === "string" && model !== "") parts.push(model);

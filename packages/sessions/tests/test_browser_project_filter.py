@@ -6,13 +6,16 @@ page server, on two installs over the same sessions:
   sessions ran in, newest first, narrows by typing and narrows the list; the address keeps
   `project=` across a reload and drops a `folder=`; a row names where it runs by its
   project, and a folder no project holds by its folder; the Projects page's `Sessions` link
-  opens the list narrowed to its project. At 1280 and 390 px.
+  opens the list narrowed to its project; a session's page names where it ran by its
+  project, also for a session comms bound a name to. At 1280 and 390 px.
 - **small**: the core, ui and sessions. The line reads `Folder` as before, a row names its
-  folder, and an address's `project=` is dropped and named. At 1280 and 390 px.
+  folder, and an address's `project=` is dropped and named; a session's page names its
+  folder. At 1280 and 390 px.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -158,3 +161,28 @@ def test_the_small_install_keeps_the_work_dir_filter_and_drops_a_project(install
     filter_button(view, "folder").click()
     expect(view.locator('[data-menu="folder"]').get_by_role("menuitemradio")).to_have_count(5)
     ui_width_check(page)
+
+
+@pytest.mark.skipif(not any(found.name == "comms" for found in modules.scan()), reason="comms is not installed")
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_named_sessions_page_names_where_it_ran_by_its_project(installs, ui_contexts, width):
+    page = ui_contexts(installs["full"]).pages[0]
+    spans = [{"qualified": "builder-1@atlas", "from": time.time() - 3600, "until": None}]
+    page.route("**/m/comms/api/name-of?*", lambda route: route.fulfill(
+        status=200, content_type="application/json",
+        body=json.dumps({"state": "up", "detail": None, "spans": spans})))
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"/m/sessions/claude/{sid(1)}")
+    top = page.locator("#moxi-panel > moxi-sessions-page").locator('[data-part="head"]')
+    expect(top.locator('[data-line="name"]')).to_have_text("builder-1@atlas")
+    expect(top.locator('[data-line="where"]')).to_have_text("atlas")
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_small_install_names_a_sessions_page_by_its_folder(installs, ui_contexts, width):
+    page = ui_contexts(installs["small"]).pages[0]
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"/m/sessions/claude/{sid(1)}")
+    top = page.locator("#moxi-panel > moxi-sessions-page").locator('[data-part="head"]')
+    expect(top.locator('[data-line="name"]')).to_have_text("fix-tooltips")
+    expect(top.locator('[data-line="where"]')).to_have_text("ui")
