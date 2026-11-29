@@ -138,7 +138,7 @@ isn't answering yet.
   the reading without a run. The reading needs the boot's id:
   `/proc/sys/kernel/random/boot_id` on Linux, `sysctl kern.bootsessionuuid` on macOS.
   macOS keeps no journal of an earlier boot's end, so there only a run with no end
-  recorded reads crashed. A run end the
+  recorded reads crashed after a reboot. A run end the
   `pane-died` hook fails to write, or could not write because the hook did not start or
   a signal ended it, is logged to `hooks.log` in the state directory, and `moxi doctor` warns of it: that run
   reads crashed after the next server start.
