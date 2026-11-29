@@ -1,10 +1,11 @@
 # moxi-launcher
 
-Moxi's launcher starts Claude Code and Codex sessions. A launch is one call: it takes at
-most one preset, lays the flags you type over it, checks the result against a catalog of
-each harness's flags, composes the command, writes a row to the launch log, and starts the
-session in this terminal, headless, or (with slots) in a tmux slot. The CLI calls the same
-library a script can import, in its own process; there is no service and no socket.
+Moxi's launcher starts Claude Code, Codex and Grok sessions. A launch is one call: it
+takes at most one preset, lays the flags you type over it, checks the result against a
+catalog of each harness's flags, composes the command, writes a row to the launch log, and
+starts the session in this terminal, headless, or (with slots) in a tmux slot. The CLI
+calls the same library a script can import, in its own process; there is no service and
+no socket.
 
     uv tool install moxi
     moxi install launcher
@@ -39,15 +40,17 @@ The flags are the catalog's rows: the launcher's own (`--harness`, `--cwd`, `--p
 `--instructions`, `--identity` and the rest) and the harness's (`--model`,
 `--permission-mode`, `--sandbox`, `--add-dir` and so on). `moxi launcher catalog` lists
 every row this install offers, and marks the rows the launcher sets itself and the rows
-whose module is not installed. `--name` is the launcher's own row, the session's name
-(below); it used to be passed on to the harness with a warning, which for Claude Code
-set its display name. Claude Code still shows the name you give, and Codex, which has
-no name flag, is no longer handed it. A flag the catalog does not know is passed on to the
-harness, last on its argv, after one warning line; the words after `--` are passed on as
-given. A passed-on flag that would set a row the launcher owns (the session id, a resume)
-or a permission row is refused, so the permission check always sees it. So is one that
-sets what a permission row sets another way: Claude's `--dangerously-skip-permissions`
-and a `--settings` JSON string with a `permissions` mode, allow or deny list; Codex's
+whose module is not installed. `moxi launcher catalog grok` (a plain harness, below) also
+marks the launcher rows a Grok launch doesn't take, each with why. `--name` is the
+launcher's own row, the session's name (below); it used to be passed on to the harness
+with a warning, which for Claude Code set its display name. Claude Code still shows the
+name you give, and Codex, which has no name flag, is no longer handed it. A flag the
+catalog does not know is passed on to the harness, last on its argv, after one warning
+line; the words after `--` are passed on as given. A passed-on flag that would set a row
+the launcher owns (the session id, a resume) or a permission row is refused, so the
+permission check always sees it. So is one that sets what a permission row sets another
+way: Claude's `--dangerously-skip-permissions` and a `--settings` JSON string with a
+`permissions` mode, allow or deny list; Codex's
 `--dangerously-bypass-approvals-and-sandbox` and `--approve-for-me` (and their hidden
 aliases `--yolo` and `--not-so-yolo`), and a config override (passed on, or a `--config`
 item) keyed `sandbox_mode` or `approval_policy`. A settings file, or a Codex profile, is
@@ -59,6 +62,37 @@ permission mode and tool lists, Codex's sandbox and approval) is a posture row. 
 that sets one to something other than your default (your `[defaults]` value, else the
 shipped one) is refused unless you add `--off-posture`. Put the posture you work with in
 `[defaults]`.
+
+**Grok, and other plain harnesses.** Grok is a plain harness: its catalog file says
+everything a launch needs (the command, its modes, the targets each mode runs in, where
+the first turn goes, the Moxi modules its launches use, whether unknown flags pass on, and
+any environment names taken out of the child's), and one general composer launches it.
+`moxi launcher run --harness grok --target slot --model grok-4.7` starts it in a slot; in
+a terminal or a slot the first turn is the first word after `grok`, and headless it is
+written to a run file, `<id>.brief.md` (readable by you only, swept with the run log),
+passed with `--prompt-file`. Grok shares Claude's `permission_mode` row, so your
+`[defaults] permission_mode` serves both, and a Grok launch in a mode other than your
+default needs `--off-posture`. A `[defaults]` value that any harness's row refuses is an
+error in `[defaults]`: a Claude-only value such as `manual`, which Grok's row lacks,
+refuses every launch of every harness, Claude and Codex included, until you change it, and
+`moxi config set` refuses it. `--always-approve`, `--yolo` and the allow-rule flags are
+refused when passed on, as the posture row they stand in for, and a `GROK_SANDBOX` in your
+environment is taken out of the child's, so only the `sandbox_profile` row
+(`--sandbox-profile`) sets Grok's sandbox. Grok shares the `model` and `effort` rows too,
+so a `[defaults] model` or `effort` reaches every Grok launch, as `model` reaches Codex
+launches: `model = "opus"` composes `-m opus` into a Grok launch, and since Grok's effort
+is a string row, `effort = "xhigh"` composes `--reasoning-effort xhigh` unchecked, though
+Grok's help suggests low, medium and high. Type `--model` or `--leave-out model` on a Grok
+launch to choose otherwise. Grok starts subagents unless you pass `--no-subagents` (the
+`subagents` row, on by default). A headless Grok launch's run log holds Grok's stderr
+lines mixed in with its output, so with a JSON `--output-format` keep the lines that parse
+as JSON. A plain launch carries no comms name, seat instructions or start posture (each
+refused, `not-carried`), mints no session id, and starts no turns host; resume, fork,
+relaunch, exit-session, keep-warm and clear-expired refuse it (`plain-harness`: use the
+harness itself), and park leaves it alone. A first turn on the command line of a command
+found as a Windows `.cmd` or `.bat` file is refused (`batch-prompt`); launch headless
+there. `moxi launcher preview` prints a `removes:` line naming the environment names a
+launch takes out.
 
 **Where it runs.** `--target terminal` (the default) becomes the harness in this terminal:
 on Linux and macOS the launcher execs it, on Windows it starts the harness and waits for it.
