@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   basesOffered, basisLabel, basisShown, buysModel, chartKey, chartProjects, costFigure,
-  curveDraw, dearestModel, dearestPath, EVERYTHING_ELSE, headModel, historySwitches, otherLines, otherRows, paceWords, perPercentPath,
+  curveDraw, dearestModel, EVEN_AT, EVEN_WORDS, dearestPath, EVERYTHING_ELSE, headModel, historySwitches, otherLines, otherRows, paceWords, perPercentPath,
   projectReport, readingsPath, resetMarks, unpricedLooks,
 } from "../src/overview-model.ts";
 
@@ -101,6 +101,44 @@ test("the curve runs from the window's start to its reset, with a gap named and 
   const old = curveDraw(readings({ now: at("2026-11-20T09:00:00Z") }), "day", 780, TODAY, UTC);
   assert.equal(old.newest.text, "62% used 06:00", "an old reading says when it was read");
   assert.equal(curveDraw(readings({ opened: null, window_minutes: 0 }), "day", 780, TODAY, UTC), null);
+});
+
+test("the even line's words never touch the newest reading's, wherever the reading sits", () => {
+  // Words' boxes as the page sets them: 11 px type, a character no wider than 7 px.
+  const box = (text, x, y, anchor) => {
+    const wide = text.length * 7;
+    const left = anchor === "end" ? x - wide : anchor === "middle" ? x - wide / 2 : x;
+    return { left, right: left + wide, top: y - 11, bottom: y + 3 };
+  };
+  const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+  const opened = at("2026-11-13T23:00:00Z");
+  const resets = at("2026-11-20T23:00:00Z");
+  const iso = (t) => new Date(t * 1000).toISOString();
+  // A reading at 41% used, 42% of the way through the window, sits where the words
+  // first go: they move to the next place on the line.
+  const t42 = opened + 0.42 * (resets - opened);
+  const there = readings({ now: t42 + 60, at: iso(t42), used_percent: 41,
+                           readings: [{ at: iso(t42 - 3600), used_percent: 40 }, { at: iso(t42), used_percent: 41 }],
+                           paces: [pace("recent", { per_hour: 1, at_reset: 100, full_at: iso(t42 + 59 * 3600) })] });
+  const moved = curveDraw(there, "recent", 780, TODAY, UTC);
+  assert.equal(moved.newest.text, "41% used now");
+  const usual = curveDraw(readings(), "day", 780, TODAY, UTC);
+  assert.notDeepEqual(moved.even.label, usual.even.label, "the words left their first place");
+  // Across the window and the percents, at two widths, the two sets of words never touch.
+  for (const width of [280, 780]) {
+    for (let share = 0.05; share < 1; share += 0.05) {
+      for (let used = 2; used <= 98; used += 4) {
+        const t = opened + share * (resets - opened);
+        const draw = curveDraw(readings({ now: t + 60, at: iso(t), used_percent: used, paces: [],
+                                          readings: [{ at: iso(t), used_percent: used }] }), null, width, TODAY, UTC);
+        assert.ok(draw.even.label !== null, `the words find a place at ${share}, ${used}%`);
+        assert.ok(apart(box(EVEN_WORDS, draw.even.label.x, draw.even.label.y, "end"),
+                        box(draw.newest.text, draw.newest.label.x, draw.newest.label.y, "end")),
+                  `apart at ${width} px, ${share} of the window, ${used}% used`);
+      }
+    }
+  }
+  assert.equal(EVEN_AT[0], 0.42, "the words' first place is where they always went");
 });
 
 test("other windows: the harness named once, left, reset and fill times, flat since", () => {

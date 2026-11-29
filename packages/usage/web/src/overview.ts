@@ -37,7 +37,7 @@ import type { Calendar } from "./calendar-model.ts";
 import { CHART, TABLE } from "./chart-model.ts";
 import type { FillLine } from "./frame-model.ts";
 import {
-  ALL_SESSIONS, basisLabel, BUYS_LABEL, CHART_SHOWS, DEAREST_SESSION, DEAREST_WINDOW, DEFAULT_BASIS,
+  ALL_SESSIONS, basisLabel, BUYS_LABEL, CHART_SHOWS, DEAREST_SESSION, DEAREST_WINDOW, DEFAULT_BASIS, EVEN_WORDS,
   HOW_WORKED, NEEDS_LOOK, SPLIT_BY,
 } from "./overview-model.ts";
 import type {
@@ -191,7 +191,8 @@ export function curveView(draw: CurveDraw) {
       y=${draw.height - 6} text-anchor="middle">${tick.label}</text>`}`)}
     ${draw.unused === null ? nothing : svg`<polygon class="unused" points=${pts(draw.unused)}></polygon>`}
     ${draw.even === null ? nothing : svg`<line class="even" x1=${draw.even.from.x} y1=${draw.even.from.y} x2=${draw.even.to.x}
-      y2=${draw.even.to.y}></line><text x=${draw.even.label.x - 4} y=${draw.even.label.y - 8} text-anchor="end">even pace</text>`}
+      y2=${draw.even.to.y}></line>${draw.even.label === null ? nothing : svg`<text data-part="even" x=${draw.even.label.x}
+      y=${draw.even.label.y} text-anchor="end">${EVEN_WORDS}</text>`}`}
     ${draw.gaps.map(([a, b]) => svg`<line class="gap" x1=${a.x} y1=${a.y} x2=${b.x} y2=${b.y}></line>`)}
     ${draw.runs.map((run) => run.length > 1 ? svg`<polyline class="run" points=${pts(run)}></polyline>` : nothing)}
     ${draw.gapLabel === null ? nothing : svg`<text x=${draw.gapLabel.x} y=${draw.gapLabel.y} text-anchor="middle"
@@ -206,7 +207,7 @@ export function curveView(draw: CurveDraw) {
       ${line.end === null ? nothing : svg`<text class=${line.chosen ? "end chosen" : "end"} x=${line.end.x}
         y=${line.end.y} text-anchor=${line.end.anchor}>${line.end.text}</text>`}</g>`)}
     <circle class="dot" cx=${draw.newest.x} cy=${draw.newest.y} r="4"></circle>
-    <text class="now" data-part="newest" x=${draw.newest.x - 8} y=${draw.newest.y - 10} text-anchor="end">${draw.newest.text}</text>
+    <text class="now" data-part="newest" x=${draw.newest.label.x} y=${draw.newest.label.y} text-anchor="end">${draw.newest.text}</text>
   `}</svg>`;
 }
 

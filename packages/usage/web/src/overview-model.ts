@@ -154,16 +154,17 @@ export interface CurveDraw {
   /** A name for each day (each hour in a window shorter than a day), under the plot,
    * with a tick where each starts. */
   ticks: { x: number; label: string | null; labelX: number; tick: boolean }[];
-  /** The line from 0 at the window's start to 100 at its reset. */
-  even: { from: Point; to: Point; label: Point } | null;
+  /** The line from 0 at the window's start to 100 at its reset, and where its words
+   * `even pace` go (their right end), null where every place for them touches other words. */
+  even: { from: Point; to: Point; label: Point | null } | null;
   /** The readings: solid runs, and dotted lines across the gaps between them (and from
    * 0 at the start to the first reading). */
   runs: Point[][];
   gaps: [Point, Point][];
   /** The first long gap's words: `no readings Sat to Wed`. */
   gapLabel: { x: number; y: number; text: string } | null;
-  /** The newest reading: its dot and `62% used now`. */
-  newest: { x: number; y: number; text: string };
+  /** The newest reading: its dot, and `62% used now` with its right end at `label`. */
+  newest: { x: number; y: number; text: string; label: Point };
   /** The line under the plot at the reset. */
   reset: { x: number; top: number; bottom: number };
   fan: FanLine[];
@@ -174,6 +175,29 @@ export interface CurveDraw {
 
 /** A gap between readings longer than this share of the window is drawn dotted and named. */
 export const GAP_SHARE = 1 / 14;
+
+/** The places on the even line its words may take, as shares of the window, in the order
+ * tried; the first whose words touch no other words is taken. */
+export const EVEN_AT = [0.42, 0.7, 0.2];
+/** The even line's words. */
+export const EVEN_WORDS = "even pace";
+/** The curve's words are 11 px; a character is taken as this wide, in px, which is wider
+ * than most, so two sets of words kept apart by it never touch. */
+const CHAR_PX = 7;
+
+/** The box words take, from where they are anchored: their right end (`end`), their
+ * middle, or their left end (`start`), at their baseline. */
+interface Box { left: number; right: number; top: number; bottom: number; }
+
+function wordsBox(text: string, at: Point, anchor: "start" | "middle" | "end"): Box {
+  const wide = text.length * CHAR_PX;
+  const left = anchor === "end" ? at.x - wide : anchor === "middle" ? at.x - wide / 2 : at.x;
+  return { left, right: left + wide, top: at.y - 11, bottom: at.y + 3 };
+}
+
+function touches(a: Box, b: Box): boolean {
+  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
 
 /** Where a pace's line starts: at the newest reading for a pace run from it, else at its
  * own line's value now. */
@@ -213,8 +237,6 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
     const label = step === DAY ? weekday(clock.day(mid)) : clock.time(t);
     ticks.push({ x: x(t), labelX: step === DAY ? x(mid) : x(t), label, tick: t > opened });
   }
-  const even = { from: point(opened, 0), to: point(resets, 100),
-                 label: point(opened + 0.42 * (resets - opened), 42) };
 
   const held = readings.readings.map((one) => ({ t: seconds(one.at), p: one.used_percent }))
     .filter((one): one is { t: number; p: number } => one.t !== null && one.p !== null)
@@ -246,8 +268,9 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
   }
   const usedNow = Math.floor(readings.used_percent);
   const fresh = readings.now - at <= readings.recent_minutes * 60;
-  const newest = { ...point(at, readings.used_percent),
-                   text: `${percentWords(usedNow)} used ${fresh ? "now" : whenWord(at, today, clock)}` };
+  const dot = point(at, readings.used_percent);
+  const newest = { ...dot, text: `${percentWords(usedNow)} used ${fresh ? "now" : whenWord(at, today, clock)}`,
+                   label: { x: dot.x - 8, y: dot.y - 10 } };
 
   const fan: FanLine[] = [];
   let unused: Point[] | null = null;
@@ -284,6 +307,15 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
     const above = beside[i - 1].end.y;
     if (beside[i].end.y - above < 11) beside[i].end = beside[i].line.end = { ...beside[i].end, y: above + 11 };
   }
+  // The even line's words take the first of their places that touches no other words.
+  const taken = [wordsBox(newest.text, newest.label, "end"),
+                 ...(gapLabel === null ? [] : [wordsBox(gapLabel.text, gapLabel, "middle")]),
+                 ...fan.flatMap((line) => (line.end === null ? [] : [wordsBox(line.end.text, line.end, line.end.anchor)]))];
+  const evenLabel = EVEN_AT.map((share): Point => {
+    const on = point(opened + share * (resets - opened), share * 100);
+    return { x: on.x - 4, y: on.y - 8 };
+  }).find((label) => !taken.some((box) => touches(wordsBox(EVEN_WORDS, label, "end"), box))) ?? null;
+  const even = { from: point(opened, 0), to: point(resets, 100), label: evenLabel };
   return {
     width: w, height: size.height,
     aria: `This window's readings from 0 to ${percentWords(usedNow)} used, the even pace and where each pace ends`,
