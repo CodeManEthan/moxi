@@ -130,6 +130,20 @@ def test_the_bars_show_output_tokens_on_the_switch_and_their_table_on_table(page
 def test_the_inspector_gives_the_open_periods_figures_models_and_dearest_sessions(page):
     _panel, view = windows(page)
     inspector = view.locator("[data-part=inspector]")
+    panel_style = inspector.evaluate("""(node) => {
+      const probe = document.createElement("span");
+      node.parentElement.append(probe);
+      probe.style.color = "var(--moxi-border-strong)";
+      const border = getComputedStyle(probe).color;
+      probe.style.color = "var(--moxi-bg-raised)";
+      const background = getComputedStyle(probe).color;
+      probe.remove();
+      const style = getComputedStyle(node);
+      return {border, background, actualBorder: style.borderTopColor,
+              actualBackground: style.backgroundColor};
+    }""")
+    assert panel_style["actualBorder"] == panel_style["border"], panel_style
+    assert panel_style["actualBackground"] == panel_style["background"], panel_style
     expect(inspector.locator("h3")).to_have_text(re.compile(rf"^{DAY} to {DAY}$"))
     expect(inspector.locator("[data-part=period-status]")).to_have_text(
         re.compile(rf"^Open now\. Claude at 60%, resets [A-Z][a-z]{{2}} {TIME}\.$"))

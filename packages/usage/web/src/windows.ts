@@ -284,9 +284,11 @@ export const WINDOWS_STYLES = css`
   svg.wbars line.usual { stroke: var(--moxi-text-dim); stroke-dasharray: 4 3; }
   svg.wbars text.usual { fill: var(--moxi-text-dim); }
   .wcalg { margin-top: 12px; }
-  .winsp { flex: 0 1 300px; min-width: 240px; font-size: var(--moxi-font-size-sm); line-height: 18px; }
+  .winsp { flex: 0 1 300px; min-width: 240px; padding: 10px 12px; border: 1px solid var(--moxi-border-strong);
+           border-radius: var(--moxi-radius-lg); background: var(--moxi-bg-raised);
+           font-size: var(--moxi-font-size-sm); line-height: 18px; }
   .winsp h3 { margin: 0 0 2px; font-size: 14px; font-weight: 600; line-height: 20px; }
-  .winsp h4 { margin: 12px 0 4px; font-size: var(--moxi-font-size-sm); font-weight: 600; }
+  .winsp h4 { margin: 12px 0 4px; font-size: var(--moxi-font-size-sm); font-weight: 700; }
   .winsp dl, .wins dl.costs { margin: 8px 0 0; }
   .winsp dl div, .wins dl.costs div { display: flex; justify-content: space-between; gap: 12px; }
   .winsp dt { color: var(--moxi-text-dim); }
