@@ -72,12 +72,13 @@ commands:
 - `moxi config <module>` shows a module's settings and its config file; `moxi config set
   <module> <key> <value>` changes one, keeping the file's comments, and `moxi config unset`
   removes one. A list of tables is written as `[[key]]` tables, and one the file already
-  holds that way is changed row by row: a row that stays keeps its comments, and so does a
-  row changed where it stands unless a row beside it changed or came in too (then it is
-  written as a new table); a removed row's comments go with it. One written inline stays
-  inline. `moxi config <module> path` prints the file's path, `check` exits non-zero
-  when the file can't be read or the module refuses it, and `init` writes the file with
-  every key commented out at its default. `moxi config moxi` is the core's own.
+  holds that way is changed row by row: a row that stays keeps its comments, and so does
+  a row changed where it stands unless a row beside it changed, came in or went too
+  (then it is written as a new table); a removed row's comments go with it, but for
+  those above the first row's header, which are the array's and stay. One written inline
+  stays inline. `moxi config <module> path` prints the file's path, `check` exits
+  non-zero when the file can't be read or the module refuses it, and `init` writes the
+  file with every key commented out at its default. `moxi config moxi` is the core's own.
   `moxi config <module> show --json` prints every key as JSON, with the page fields its
   schema gives (how a settings page shows the key: its label, its one line, whether it
   shows first, its group, unit, words for an enum's values, and whether a change can hurt
