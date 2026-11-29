@@ -284,6 +284,53 @@ the table's last own key, above any `[defaults.<x>]` sub-table. A change reaches
 made after it; a relaunch or resume keeps what its session launched with. `moxi launcher presets check` warns, at `defaults`, of
 what a launch with no preset and nothing typed meets from `[defaults]`.
 
+**Writing a seat or project preset.** `moxi launcher presets set seat|project NAME
+ROW=VALUE ... [--unset ROW ...]` writes the rows it is given to one preset, making it
+at the file's end when the file lacks it, and removes the rows `--unset` names, as `moxi
+config set` and `unset` do for `[defaults]`; `moxi launcher presets remove seat|project
+NAME` takes one out whole. Each value is read as its row's type (`true`, `5`, a list as
+one TOML list: `add_dir='["/a", "/b"]'`); an empty value is refused, since a row you
+want gone is unset. With `--json` each prints its outcome (`made`, `changed`,
+`unchanged` or `removed`), and `set` the rows set and unset, the values the preset now
+holds and its warnings.
+
+```console
+$ moxi launcher presets set seat planner model=opus effort=high --unset brief_file
+seat.planner: changed: set model, effort; unset brief_file
+$ moxi launcher presets remove project docs
+project.docs: removed
+```
+
+A preset holds only the rows set in it. A save writes the rows named and nothing from
+`[defaults]` or the shipped values, which stay in the layers under the preset; a value
+the same as those layers is written all the same, so it holds if `[defaults]` changes
+later. Every other key of the preset is kept as the file has it, an inline `brief` or
+`instructions` byte for byte. The new table is checked as `presets check` checks a preset
+before anything is written: an error refuses the save, naming its row, and the file is
+left as it was; warnings are printed with the saved preset. The write is one locked edit
+of `presets.toml` (its lock is `presets.toml.lock`) that keeps every other byte: a
+changed key keeps its place and trailing comment, a new key goes after the table's last
+key, an unset key goes with its line, and a removed table's comments under its last key
+stay above the next table's header. A preset written as dotted keys (`seat.NAME.model =
+...` at the top, or `NAME.model = ...` under `[seat]`) is edited as those keys, a new
+one written beside its first; renaming it, or unsetting its every row, is refused
+`dotted-preset`, since that can't be done in its place: write it as a `[seat.NAME]` table
+first.
+
+The page server writes a preset the same way: `POST /api/preset` takes the preset's
+`kind` and `name`, the rows set (`values`, spelled as a launch request spells them) and
+the rows taken out (`cleared`), and the table as the page read it from `/api/presets`
+(`was`, with `was_rows` naming every row it held). A table that differs in the file now
+is refused `preset-changed`, naming the rows that differ: reopen it to read it as it is
+now, and save again. A save with no `was` makes a new preset, refused `preset-exists`
+when the name is taken, starting from no rows or, with `start_from` (`seat.NAME` or
+`project.NAME`), from another preset's own rows, its inline text among them; `old_name`
+renames a preset in its place in the file, and the launch log keeps the old name on the
+launches made before. The answer is the preset as `/api/presets` spells it, its inline
+text never sent, with its warnings, or the refusal with every problem the check found.
+`POST /api/preset-remove` takes one out, with `was` as a save sends it. Both are desk
+only: the phone's gateway reaches neither.
+
 ## The launch log
 
 Every launch writes one row to a SQLite file in the launcher's state directory before the
@@ -1059,7 +1106,13 @@ terminal, and the choice is not kept from one visit to the next. A launch from t
 whatever `[defaults]` or the preset sets for `target` and `slot`; every other row is
 filled from the preset and `[defaults]` as the page's form is. The first turn is what
 Home shows: the text in the box, and a handoff on its line under the box. A brief your
-`[defaults]` or the preset set does not go with a launch from the box; a handoff they
+`[defaults]` or the preset writes inline does not go with a launch from the box unless you
+ask: a dim line under the box names it (`Seat planner's brief is not sent`) with `Send it
+too`. Once chosen, a launch with an empty box sends that brief, and text in the box or a
+brief file goes in its place, since a launch sends one brief; `Don't send it` takes the
+choice back. The choice holds across launches while the same preset is applied, and
+applying another preset clears it. Standing instructions written
+inline always go. A handoff they
 name shows on that line, with `Clear`, and goes with the launch unless you clear it. A
 `Clear` covers the next launch only: once it starts or its command is copied, or you pick
 a preset, the handoff shows again and goes. A handoff from the `+` stays when you pick a
@@ -1077,6 +1130,16 @@ slot or headless launch is
 previewed and handed to a detached job as on the page, and a line under the box says
 where it started, or why it failed or was refused. A terminal launch is not run: its
 command is copied for you to paste.
+
+`Preview`, the last entry of the button's menu, previews the launch the button would
+start where it points, without starting it, and shows the page's whole preview under the
+box: every reason it would be refused, the harness and where it runs, the command, the
+environment stamps, the first turn, the rows not applied or left out, the warnings, and
+for your terminal the command to copy. While nothing refuses it and it runs in a slot or
+headless, `Launch` under the preview starts it with the preview's ticket, as the page's
+does, and the line under the box follows it as after a press. Once the box, the place,
+the preset, an option or where it runs changes, the preview says so in place of `Launch`.
+A press of the button, or another preview, takes it away.
 
 `Options` beside the chip opens a panel with the form's other rows, in groups, with a
 find field. Each row you change there is named on a `Changed` line under the box, with
@@ -1262,6 +1325,8 @@ and the `launcher section` row says so.
 | `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |
 | `--declaration ID`, on `run` | the mark `declare` printed for this launch |
 | `moxi launcher presets [list \| show NAME \| check] [--json]` | list, show or check the presets |
+| `moxi launcher presets set seat\|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]` | write the rows given to one preset, making it when missing, and remove the rows `--unset` names |
+| `moxi launcher presets remove seat\|project NAME [--json]` | take one preset out of the file |
 | `moxi launcher presets --project KEY [--json]` | a project's agents, each beside the seat whose identity is its name (needs projects) |
 | `moxi launcher catalog [HARNESS] [--json]` | the flag rows this install offers |
 | `moxi launcher handoff dir [--json]` | this session's handoff folder |
