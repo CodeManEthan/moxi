@@ -123,7 +123,7 @@ import type { Launched } from "./launched-model.ts";
 import type { HeatModel } from "./heat-model.ts";
 import {
   COPIED, COPY, costPath, FIND_MIN, FINDER_FIND, FINDER_FOOT, FINDER_FOOT_DAYS, FINDER_NONE, FINDER_TITLE, finderItems,
-  finderPath, frameModel, hasBelow, leading, newestDay, passLine, READING, shouldPass, unpricedOf, unpricedPath,
+  finderPath, frameModel, hasBelow, leading, meterBeside, newestDay, passLine, READING, shouldPass, unpricedOf, unpricedPath,
 } from "./frame-model.ts";
 import type { Band, Cost, FootLine, Nothing, OtherRead, StatusLine, Strip, StripMeter } from "./frame-model.ts";
 import type { LimitGroup, LimitRow } from "./limits-model.ts";
@@ -227,6 +227,9 @@ const STYLES = css`
   .rider { display: flex; align-items: center; gap: 8px; padding-left: 12px; font-size: var(--moxi-font-size-sm);
            line-height: 18px; color: var(--moxi-text-dim); white-space: nowrap; }
   .rider b { font-weight: 600; color: var(--moxi-text); }
+  /* On a page too narrow for the meter beside the tabs, it takes a line under the strip. */
+  .under { display: flex; margin: -6px 0 12px; }
+  .under .rider { flex-wrap: wrap; row-gap: 2px; padding-left: 2px; }
   .mark { margin-left: 4px; color: var(--moxi-warn); }
   .view { min-width: 0; }
   .old { max-width: 680px; }
@@ -1710,7 +1713,8 @@ export class UsagePage extends LitElement {
     this.#frameCounted = frame.nothing === null;
     return html`
       ${frame.band === null ? nothing : this.#band(frame.band)}
-      ${this.#strip(frame.strip, frame.meter, tab)}
+      ${this.#strip(frame.strip, meterBeside(this.width) ? frame.meter : null, tab)}
+      ${frame.meter === null || meterBeside(this.width) ? nothing : html`<div class="under">${this.#meter(frame.meter, "")}</div>`}
       ${frame.reading === null ? nothing : html`<p class="reading dim" data-part="reading">${frame.reading}</p>`}
       <div class="view" data-part="view" data-tab=${tab}>${this.#view(tab, frame, opened, state, today)}</div>
       ${frame.lines.length ? this.#lines(frame.lines) : nothing}
@@ -1812,11 +1816,17 @@ export class UsagePage extends LitElement {
       ${strip.open === null ? nothing : html`<button slot="action" type="button" class="tabs-act" data-part="open-session"
         aria-haspopup="dialog" aria-expanded=${String(this.finder)} title="Open a session (/)"
         @click=${() => { if (this.finder) this.#closeFinder(); else this.#openFinder(); }}>${strip.open}</button>`}
-      ${meter === null ? nothing : html`<span slot="end" class="rider" data-part="meter" title=${meter.title ?? nothing}>
+      ${meter === null ? nothing : this.#meter(meter, "end")}
+    </moxi-ui-tabs>`;
+  }
+
+  /** The leading window's meter: in the strip's `end` slot, or with no slot on a line of
+   * its own under the strip. */
+  #meter(meter: StripMeter, slot: string) {
+    return html`<span slot=${slot || nothing} class="rider" data-part="meter" title=${meter.title ?? nothing}>
         <span>${meter.name} <b>${meter.left}</b></span>
         <moxi-ui-meter value=${meter.value} tick=${meter.tick ?? nothing} tone=${meter.tone ?? nothing}
-          label=${meter.label}></moxi-ui-meter>${meter.resets === null ? nothing : html`<span>${meter.resets}</span>`}</span>`}
-    </moxi-ui-tabs>`;
+          label=${meter.label}></moxi-ui-meter>${meter.resets === null ? nothing : html`<span>${meter.resets}</span>`}</span>`;
   }
 
   /** `+ Open…`: a search, then the running sessions and the dearest, each opening its tab. */

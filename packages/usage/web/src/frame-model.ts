@@ -362,6 +362,16 @@ export interface StripMeter {
   title: string | null;
 }
 
+/** The narrowest page, in CSS px, whose strip holds the meter at its right end beside the
+ * five fixed tabs and `+ Open…`. */
+export const METER_BESIDE_MIN_PX = 880;
+
+/** Whether the meter sits at the strip's right end on a page `width` px wide; on a
+ * narrower page it takes a line under the strip, so the tabs keep the strip's width. */
+export function meterBeside(width: number): boolean {
+  return width >= METER_BESIDE_MIN_PX;
+}
+
 export function stripMeter(lead: Window | null, now: number, today: string | null, clock: Clock = LOCAL): StripMeter | null {
   if (lead === null || lead.used_percent === null) return null;
   const used = Math.floor(Math.min(100, Math.max(0, lead.used_percent)));
