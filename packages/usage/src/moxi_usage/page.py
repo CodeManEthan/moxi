@@ -18,8 +18,9 @@
     GET  /api/requests  one row per request of a session's agent (`session=ID&agent=ID`)
     GET  /api/prices    the model table's rates: some models (`models=`) or a search (`q=`)
     GET  /api/status    the index: its lanes, held rows and last pass
-    GET  /api/restart-point  the context size past which carrying on with a session of
-                        one model costs more than restarting it (`model=`), from the measure
+    GET  /api/restart-point  one session's restart point, or one of its agents'
+                        (`harness=&session=`, `agent=`): its 1x, 1.5x and 2x marks,
+                        worked out live from its own calls in the index
     GET  /api/cost      today and the six days before it, by day and model
     GET  /api/summary   Home's Usage row: the main plan windows of the harness read last,
                         and today's cost; the one route the gateway reaches
@@ -31,7 +32,7 @@ pass, so none waits on the index's lock, and `/api/prices` reads no index at all
 `/api/limits` makes no Codex pull, so no read waits on another module: the stream's
 poller pulls and publishes the `limits` topic. `/api/window` reads the readings store
 only when it exists, and creates, prunes and pulls nothing. `/api/restart-point` reads
-the measure's file and the model table and writes nothing. The one act starts a pass.
+the index and the model table and writes nothing. The one act starts a pass.
 
 A report route takes the filters `since` and `until` (`YYYY-MM-DD`, both days included),
 `harness`, `project`, `folder` (a folder's whole path: the files
@@ -541,14 +542,16 @@ SUMMARY = {
         "day": _TEXT, "dollars": _FLOAT, "complete": _BOOL}),
 }
 
-#: The restart point of one model's main sessions: `model` is the id the measure keys
-#: its row by (the one asked for with a bracket or date suffix taken off; the one asked
-#: for when it names no model), `tokens` the context size past which carrying on costs
-#: more than restarting, and `reason` why there is none: no measure, no row for the
-#: model, or a price the model table lacks. Exactly one of `tokens` and `reason` is null.
-#: `borrowed_from` names the model whose measured row `tokens` was worked out from when
-#: the model borrows one (`thresholds.BORROWED_ROW`), else null.
-RESTART_POINT = {"model": _TEXT, "tokens": _MAYBE_INT, "borrowed_from": _MAYBE,
+#: One reader's restart point, worked out live from its own calls: the `harness` and
+#: `session` asked for, `model` the reader's newest named model as it is priced (a bracket
+#: or date suffix taken off; null when none is known), `marks` its 1x, 1.5x and 2x marks
+#: in that order, and `reason` why there is no point (no index, no such reader, or its
+#: calls or the model table give none), else null. A mark is `{mark, tokens, reason}`:
+#: `tokens` the context size it sits at, or `reason` why there is none; exactly one of
+#: the two is null.
+RESTART_POINT = {"harness": _TEXT, "session": _TEXT, "model": _MAYBE,
+                 "marks": lb.Out("list", items=lb.Out("table", items={
+                     "mark": _TEXT, "tokens": _MAYBE_INT, "reason": _MAYBE_SAYS})),
                  "reason": _MAYBE_SAYS}
 
 #: The index topic: whether a pass started here runs now, the last pass, and its note.
@@ -599,7 +602,10 @@ PAGE = lb.Page(
                  returns=PRICES),
         lb.Route("/api/status", "read", "moxi_usage.pagehandlers:status", returns=STATUS),
         lb.Route("/api/restart-point", "read", "moxi_usage.pagehandlers:restart_point",
-                 query={"model": lb.Field("string", max=512)}, returns=RESTART_POINT),
+                 query={"harness": lb.Field("enum", values=HARNESSES),
+                        "session": lb.Field("string", max=512),
+                        "agent": lb.Field("string", required=False, max=512)},
+                 returns=RESTART_POINT),
         lb.Route("/api/cost", "read", "moxi_usage.pagehandlers:cost", returns=COST),
         lb.Route("/api/summary", "read", "moxi_usage.pagehandlers:summary",
                  returns=SUMMARY, gateway=True),
