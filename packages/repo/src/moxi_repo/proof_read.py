@@ -99,7 +99,8 @@ def _fix(top: str | os.PathLike, commit: str, *, tip: bool, base: str | None) ->
     amend = f"{rules}\ngit commit --amend with the Commit-Check line it prints"
     if tip:
         return amend
-    rebase = f"git rebase -i {base}" if base else "git rebase -i --root"
+    rebase = (f"git rebase -i --rebase-merges {base}" if base
+              else "git rebase -i --rebase-merges --root")
     return (f"{rebase} and mark commit {commit} edit\nAt each edit:\n{amend}\n"
             "git rebase --continue\nAt a conflict stop, resolve and stage the files, run "
             f"{rules}, git commit with the line, then git rebase --continue")
@@ -125,8 +126,16 @@ def read(top: str | os.PathLike, range_: str, *, present: bool, problem: str | N
             changes.setdefault(change, recorded)
     first_parents = _parents(top, commits[0]) if commits else []
     base = first_parents[0] if first_parents else None
-    out: list[CommitProof] = []
-    for position, commit in enumerate(commits):
+    cache: dict[str, CommitProof] = {}
+    resolving: set[str] = set()
+
+    def classify(commit: str) -> CommitProof:
+        """Read one commit, following a named original through the same rules."""
+        if commit in cache:
+            return cache[commit]
+        if commit in resolving:
+            return CommitProof(commit=commit, proved=False, how="unproved", of=(), fix="")
+        resolving.add(commit)
         entry = record.proved.get(commit)
         if entry is not None:
             how = entry.get("how") if entry.get("how") in ("line", "committer", "replay") \
@@ -149,24 +158,35 @@ def read(top: str | os.PathLike, range_: str, *, present: bool, problem: str | N
                 message = _done(top, "show", "-s", "--format=%B", commit)
                 cherry = _named(top, message, _CHERRY)
                 reverted = _named(top, message, _REVERT)
-                if (cherry and (cherry in record.proved or record.before(top, cherry))
-                        and change and change == change_of(top, cherry)):
+                cherry_proof = classify(cherry) if cherry else None
+                reverted_proof = classify(reverted) if reverted else None
+                if (cherry and cherry_proof and cherry_proof.proved and change
+                        and change == change_of(top, cherry)):
                     found = CommitProof(commit=commit, proved=True, how="replay",
                                         of=(cherry,), fix="")
-                elif (reverted and (reverted in record.proved
-                                    or record.before(top, reverted))
-                      and change and change == reverse_change_of(top, reverted)):
+                elif (reverted and reverted_proof and reverted_proof.proved and change
+                      and change == reverse_change_of(top, reverted)):
                     found = CommitProof(commit=commit, proved=True, how="revert",
                                         of=(reverted,), fix="")
                 else:
-                    fix = _fix(top, commit, tip=position == len(commits) - 1, base=base)
                     found = CommitProof(commit=commit, proved=False, how="unproved",
-                                        of=(), fix=fix)
-        out.append(found)
+                                        of=(), fix="")
+        resolving.remove(commit)
         if found.proved:
             found_change = change_of(top, commit)
             if found_change:
                 changes.setdefault(found_change, commit)
+            cache[commit] = found
+        return found
+
+    out: list[CommitProof] = []
+    for position, commit in enumerate(commits):
+        found = classify(commit)
+        if not found.proved:
+            found = CommitProof(commit=commit, proved=False, how="unproved", of=(),
+                                fix=_fix(top, commit,
+                                         tip=position == len(commits) - 1, base=base))
+        out.append(found)
     return Proof(present=True, problem=None, commits=tuple(out))
 
 

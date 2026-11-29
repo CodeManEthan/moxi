@@ -55,7 +55,8 @@ def test_unproved_fixes_distinguish_the_tip_from_an_earlier_commit(demo):
         git(repo, "commit", "-q", "--no-verify", "-m", name)
     found = api.proof(repo, f"{base}..HEAD")
     assert len(found.unproved) == 2
-    assert "git rebase -i" in found.commits[0].fix and " edit" in found.commits[0].fix
+    assert "git rebase -i --rebase-merges" in found.commits[0].fix
+    assert " edit" in found.commits[0].fix
     assert "moxi repo rules" in found.commits[1].fix
     assert "git commit --amend" in found.commits[1].fix
 
@@ -108,6 +109,24 @@ def test_revert_cherry_pick_and_matching_change_read_from_a_recorded_commit(demo
     git(repo, "commit", "-q", "--no-verify", "-m", "another message")
     same = api.proof(repo, "HEAD").commits[0]
     assert same.how == "replay" and same.of == (original,)
+
+
+def test_a_named_original_is_read_through_its_own_proof(demo):
+    repo = demo.repo()
+    api.add(repo, [PIECE])
+    base = head(repo)
+    change(repo, "original.txt")
+    git(repo, "commit", "-q", "--no-verify", "-m", "original")
+    original = head(repo)
+    _record(repo, original)
+
+    git(repo, "checkout", "-q", "-b", "picked", base)
+    git(repo, "cherry-pick", original)
+    picked = head(repo)
+    git(repo, "revert", "--no-edit", picked)
+
+    found = api.proof(repo, "HEAD").commits[0]
+    assert found.how == "revert" and found.of == (picked,)
 
 
 def test_cli_absence_missing_support_json_and_bad_ranges(demo, capsys):

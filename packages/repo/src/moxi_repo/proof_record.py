@@ -85,7 +85,10 @@ class Record:
             if not tips:
                 continue
             if position not in self._reachable:
-                done = git(top, "rev-list", *tips)
+                # A start records every branch and work-tree tip that exists then. Git
+                # may later prune one of those objects after its branch is abandoned;
+                # the surviving tips still define everything that preceded the record.
+                done = git(top, "rev-list", "--ignore-missing", *tips)
                 self._reachable[position] = (set(done.stdout.split())
                                              if done.returncode == 0 else set())
             if commit in self._reachable[position]:

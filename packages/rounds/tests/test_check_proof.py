@@ -146,6 +146,27 @@ def test_a_proof_problem_refuses_with_its_command(
     assert not marker.exists() and _ran(path) == []
 
 
+def test_the_real_repo_api_refuses_an_unproved_commit_before_the_check(
+        build, declare, tmp_path):
+    from moxi_repo import api as repo_api
+
+    path, tree, _made = build
+    marker = _marker(declare, tmp_path)
+    repo_api.add(tree.root, repo_api.COMMIT_PROOF)
+    unproved = tree.root / "unproved.txt"
+    unproved.write_text("unproved\n", encoding="utf-8")
+    tree.git("add", "--", unproved.name)
+    tree.git("commit", "-q", "--no-verify", "-m", "unproved")
+
+    with pytest.raises(Refused) as caught:
+        checking.check(ROUND, "B1", by="coder")
+
+    [unmet] = caught.value.unmet
+    assert unmet.reason == f"the commit {tree.rev()[:12]} has no commit proof"
+    assert "git commit --amend" in unmet.fix
+    assert not marker.exists() and _ran(path) == []
+
+
 def test_an_absent_repo_module_runs_the_check(
         build, declare, tmp_path, monkeypatch):
     path, _tree, _made = build

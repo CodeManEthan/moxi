@@ -47,6 +47,30 @@ def test_adding_twice_starts_once_and_readding_starts_again(demo):
     assert not record.before(repo, head(repo))
 
 
+def test_readding_repairs_a_partial_add_that_failed_before_the_first_start(demo):
+    repo = demo.repo()
+    start = proof_record.start
+    calls = 0
+
+    def fail_once(top):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("record is unavailable")
+        return start(top)
+
+    demo.mp.setattr(proof_record, "start", fail_once)
+    try:
+        api.add(repo, [PIECE])
+    except api.Failure as exc:
+        assert exc.partial and "could not start" in exc.text
+    else:
+        raise AssertionError("the failed record start passed")
+
+    api.add(repo, [PIECE])
+    assert len(proof_record.read(repo).starts) == 1
+
+
 def test_append_is_whole_across_threads_and_bad_lines_are_skipped(demo):
     repo = demo.repo()
     with ThreadPoolExecutor(max_workers=2) as pool:

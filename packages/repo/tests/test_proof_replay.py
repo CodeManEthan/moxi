@@ -55,3 +55,21 @@ def test_an_unproved_amend_is_not_recorded(demo):
     git(repo, "commit", "--amend", "--no-verify", "-q", "-m", "new message")
     assert head(repo) not in proof_record.read(repo).proved
     assert old not in proof_record.read(repo).proved
+
+
+def test_a_replay_append_failure_records_a_fix_for_the_main_piece(demo):
+    from tests.test_records import doctor_records, key
+
+    repo = demo.repo()
+    api.add(repo, [PIECE])
+    change(repo)
+    assert commit(repo, message=f"change\n\n{api.rules(repo)[-1]}").returncode == 0
+    path = proof_record.record_path(repo)
+    path.chmod(0o400)
+
+    done = git(repo, "commit", "--amend", "--no-verify", "-q", "-m", "reword")
+
+    assert done.returncode == 0
+    record = doctor_records()[key(repo, "repo/commit-proof-replay")]
+    assert f"git-hooks remove {repo} {PIECE}" in record["fix"]
+    assert "repo/commit-proof-replay" not in record["fix"]

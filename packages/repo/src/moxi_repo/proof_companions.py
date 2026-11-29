@@ -122,7 +122,7 @@ def post_commit(ctx) -> Outcome:
         append(ctx.root, {"commit": commit, "tree": tree.stdout.strip(), "change": change,
                           "how": how, "at": _now()})
     except (OSError, RuntimeError, ValueError) as exc:
-        return Outcome.notice(f"could not append commit proof: {exc}")
+        return Outcome.record(f"could not append commit proof: {exc}")
     return Outcome.ok()
 
 

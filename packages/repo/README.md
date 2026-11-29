@@ -13,11 +13,13 @@ Moxi's repo module does two jobs for the git repos you name.
    lets a prepare step drop paths, commits those paths alone with the git hooks running,
    and pushes. A spec can be saved in the repo and run by `moxi repo commit`.
 
-repo also ships two pieces of its own. `repo/commit-rules` checks a commit message's
+repo also ships four pieces of its own. `repo/commit-rules` checks a commit message's
 trailers and refuses tags you define. `repo/commit-proof` refuses a commit whose message
 lacks the line `moxi repo rules` prints for the staged tree, so a committer has to run
-that command, and see the repo's rules, before each commit. Each is in no repo until you
-add it.
+that command, and see the repo's rules, before each commit. Its companions,
+`repo/commit-proof-replay` and `repo/commit-proof-record`, preserve proof after Git
+rewrites or makes a commit. The two main pieces are in no repo until you add them; adding
+commit-proof adds both companions.
 
 ```sh
 moxi repo git-hooks available                    # the pieces installed modules declare
@@ -395,9 +397,11 @@ those commit something else: `git commit -a` over unstaged changes is refused as
 and so is a commit whose pre-commit hook staged more files. Stage first, run the command,
 then commit with plain `git commit`; after a hook restages, run the command again.
 
-The replay support piece keeps proof when amend or rebase preserves a commit's change. It
-stores the local record in the repo's common git folder, shared by linked work trees.
-Adding `repo/commit-proof` also adds this support piece and starts the record.
+The `repo/commit-proof-replay` companion keeps proof when amend or rebase preserves a
+commit's change. The `repo/commit-proof-record` companion records a pending line or
+committer pass after Git makes the commit. They store the local record in the repo's
+common git folder, shared by linked work trees. Adding `repo/commit-proof` also adds both
+companions and starts the record.
 
 `moxi repo proof RANGE [PATH]` reads that local record and reports each commit as proved
 or unproved. It recognizes preserved changes, clean merges, cherry-picks and reverts, and
@@ -408,6 +412,13 @@ the repo's git folder after git makes it; the commit message does not keep the l
 record is local to this clone, so the same commit on another machine reads unproved there.
 If an older registration lacks either support piece, run `moxi repo git-hooks add PATH
 repo/commit-proof` again to add them and start the record.
+
+A replay proves the committed change, not its message, so it does not rerun message
+checks. A change moved elsewhere in the same file can still read `replay` because proof
+compares patches without context lines. A line pass can also remain pending when a later
+commit-msg hook refuses; a later `--no-verify` commit of the same tree and parent can take
+that stale pass. The proof output says `replay`, never `line`, when only the change is
+known.
 
 One config key turns it on more widely: `commit_proof.everywhere` (default false) makes
 `git-hooks add` and `refresh` register the piece in each repo they touch that lacks it,

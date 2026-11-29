@@ -569,13 +569,11 @@ def add(path: str | os.PathLike, *piece_ids: str | list[str] | tuple[str, ...],
     repo = _resolve(path, within)
     good, bad = _declared(piece_ids)
     plan = _plan_add(repo, _state(repo), piece_ids, mode, sets, version, good, bad)
-    if plan.in_repo:
+    if plan.in_repo or _starts_commit_proof(plan, repo):
         with _hooks_lock(repo):
             plan = _plan_add(repo, _state(repo), piece_ids, mode, sets, version, good, bad)
             report = _write(plan, expect)
-            starts_record = any(piece["new"] and piece["id"] in COMMIT_PROOF_SUPPORT
-                                for piece in plan.pieces)
-            if starts_record:
+            if _starts_commit_proof(plan, repo):
                 try:
                     from moxi_repo.proof_record import start
 
@@ -769,11 +767,7 @@ def _plan_add(repo: Repo, state: State, piece_ids: tuple, mode: str | None, sets
     except pieces.SetError as exc:
         raise Usage(str(exc)) from None
     named += implied
-    if any(piece.id == COMMIT_PROOF for piece in named):
-        present = {piece.id for piece in named}
-        for pid in COMMIT_PROOF_SUPPORT:
-            if pid in good and pid not in state.pieces and pid not in present:
-                named.append(good[pid])
+    _add_commit_proof_support(state, named, good)
     changes_of = {piece.id: _changes(piece, state, planned) for piece in named}
     mode_set = mode if mode is not None else state.mode_set
     effective = gitconf.pick_mode(mode_set, default_mode(), version)
@@ -853,6 +847,32 @@ def _implied(state: State, named: list[pieces.Piece], good: dict) -> list[pieces
     return [good[pid] for pid in EVERYWHERE
             if pid not in state.pieces and pid in good
             and not any(p.id == pid for p in named) and everywhere(pid)]
+
+
+def _add_commit_proof_support(state: State, named: list[pieces.Piece], good: dict) -> None:
+    """Add the missing commit-proof companions beside a planned main piece."""
+    if not any(piece.id == COMMIT_PROOF for piece in named):
+        return
+    present = {piece.id for piece in named}
+    for pid in COMMIT_PROOF_SUPPORT:
+        if pid in good and pid not in state.pieces and pid not in present:
+            named.append(good[pid])
+
+
+def _starts_commit_proof(plan: _Plan, repo: Repo) -> bool:
+    """Whether a completed plan needs a new start entry.
+
+    New companions begin a new record. Naming the main piece also repairs an earlier
+    partial add whose companion registrations landed but whose first start did not.
+    """
+    if any(piece["new"] and piece["id"] in COMMIT_PROOF_SUPPORT
+           for piece in plan.pieces):
+        return True
+    if not any(piece["id"] == COMMIT_PROOF for piece in plan.pieces):
+        return False
+    from moxi_repo.proof_record import read
+
+    return not read(repo.root).starts
 
 
 def _changes(piece: pieces.Piece, state: State,
@@ -1082,15 +1102,19 @@ def _plan_refresh(repo: Repo, state: State, good: dict, bad: dict, default: str,
     plan.indexed = _is_indexed(repo)
     plan.steps += _index_step(repo)
     after = copy.deepcopy(state)
-    for piece in _implied(state, [], good):
+    implied = _implied(state, [], good)
+    planned = list(implied)
+    _add_commit_proof_support(state, planned, good)
+    for piece in planned:
         changes = _changes(piece, state, {})
         plan.steps += gitconf.plan_register(repo, piece, after)
         plan.steps += gitconf.plan_settings(repo, piece.id, changes, after, event=piece.event,
                                             seeded=set(changes), drawn=_drawn(piece.id))
+        why = EVERYWHERE.get(piece.id) if piece in implied else None
         plan.lines.append(f"added {piece.id} ({piece.event}, {piece.fail}) in "
-                          f"{repo.root} ({EVERYWHERE[piece.id]})")
+                          f"{repo.root}" + (f" ({why})" if why else ""))
         plan.pieces.append({"id": piece.id, "event": piece.event, "new": True,
-                            "implied_by": EVERYWHERE[piece.id], "seeds": sorted(changes)})
+                            "implied_by": why, "seeds": sorted(changes)})
     for pid in sorted(state.pieces):
         if pid in good:
             steps = gitconf.plan_register(repo, good[pid], after)
@@ -1137,6 +1161,20 @@ def _refresh_one(repo: Repo, report: Report, good: dict, bad: dict, default: str
             raise
         report.problems.append(f"{repo.root}: {exc.text}")
         return False
+    if _starts_commit_proof(plan, repo):
+        try:
+            from moxi_repo.proof_record import start
+
+            start(repo.root)
+        except (OSError, RuntimeError, ValueError) as exc:
+            text = f"could not start the commit proof record in {repo.root}: {exc}"
+            if expect is not None:
+                raise Failure(text, partial=True) from None
+            report.lines += done.lines
+            report.problems += done.problems + [f"{repo.root}: {text}"]
+            report.chain += done.chain
+            return False
+        done.lines.append(f"started the commit proof record in {repo.root}")
     report.lines += done.lines
     report.problems += done.problems
     report.chain += done.chain

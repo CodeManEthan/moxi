@@ -82,7 +82,9 @@ def test_a_pending_write_failure_refuses_before_the_message_changes(demo):
     assert line in (repo / ".git" / "COMMIT_EDITMSG").read_text(encoding="utf-8")
 
 
-def test_a_failed_record_append_notices_and_leaves_the_commit_unproved(demo):
+def test_a_failed_record_append_records_and_leaves_the_commit_unproved(demo):
+    from tests.test_records import OPEN, left
+
     repo = demo.repo()
     api.add(repo, [PIECE])
     path = proof_record.record_path(repo)
@@ -90,7 +92,9 @@ def test_a_failed_record_append_notices_and_leaves_the_commit_unproved(demo):
     path.mkdir()
     change(repo)
     done = commit(repo, message=_message(_line(repo)))
-    assert done.returncode == 0 and "could not append commit proof" in done.stderr
+    assert done.returncode == 0
+    assert "could not append commit proof" not in done.stderr
+    assert left(repo, "repo/commit-proof-record") == OPEN
     assert api.proof(repo, "HEAD").commits[0].how == "unproved"
 
 

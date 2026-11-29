@@ -30,11 +30,14 @@ that doesn't match the tree being committed. Each refusal names `moxi repo rules
 work tree to run it in. A refused message is left as it is.
 
 **The line once read**: the line means nothing once the piece has read it, so the piece
-drops it from the message file, with the lines that continue its value, and the commit
-is made without it. A message that matched loses every line read; a replay loses every
-line read too; a clean merge loses the lines that hold the value for its tree. Lines in
-the subject's paragraph or in a prose paragraph are not read, so they stay. A commit
-the repo's committer makes is left as it is.
+drops it from the message file, with the lines that continue its value, and holds a
+pending pass in the work tree's git dir. The post-commit companion takes that pass and
+records the commit. If the pending pass cannot be written, the commit is refused; if the
+record append fails after the commit, the runner keeps a doctor record. A message that
+matched loses every line read; a replay loses every line read too; a clean merge loses
+the lines that hold the value for its tree. Lines in the subject's paragraph or in a
+prose paragraph are not read, so they stay. A commit the repo's committer makes is left
+as it is.
 
 The tree is read with the environment git gave the hook. Under `git commit <path>` and
 `git commit -a` git commits a temporary index and names it in `GIT_INDEX_FILE`; the tree
