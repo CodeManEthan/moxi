@@ -91,6 +91,11 @@ export function harnessName(harness: string): string {
   return NAMES[harness] ?? capital(harness);
 }
 
+/** Whether a window is its harness's main limit, the one every request counts toward. */
+export function isMain(row: Pick<Window, "harness" | "limit_id">): boolean {
+  return MAIN[row.harness] === row.limit_id;
+}
+
 /** A window's label: its length for the two plan windows, with the limit's name after
  * it for a limit that is not the harness's main one, else the answer's own. */
 export function limitLabel(row: Pick<Window, "harness" | "limit_id" | "window_minutes" | "label">): string {

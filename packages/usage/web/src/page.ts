@@ -14,43 +14,59 @@
  * CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-// <moxi-usage-page route="...">: usage's page. Its frame, top to bottom:
+// <moxi-usage-page route="...">: usage's page, a ledger of tabs. Its frame, top to bottom:
 //
-//   p[data-part=reading]        `Reading…`, until the first read answers
-//   div[data-part=warning]      the one line while a plan limit fills before it resets
-//   div[data-part=top]          the groups above the filter line:
-//     section[data-group=limits]   one per harness with a window to draw, a row per window;
-//                                  a row that opens is a link, and the opened one has its
-//                                  lines under it (div[data-part=opened])
-//     section[data-group=cost]     today, 7 days and 30 days, each with the period before
-//   div[data-part=nothing]      in place of Cost and all under it while nothing is counted
+//   div[data-part=band]         one line while something is wrong: what went wrong with
+//                               the index, with `Read again`, else the plan window that
+//                               fills before it resets, with `See the pace` off Overview
+//   moxi-ui-tabs                the kit's strip: Overview, Windows, Sessions, Projects (or
+//                               Folders), Prices, then one closable tab per open session,
+//                               `+ Open…`, and at the right end the leading window's meter
+//                               on every tab but Overview
+//   div[data-part=view]         the open tab's view (data-tab names it)
+//   div[data-part=lines]        dim lines: what the figures leave out, reads that failed
+//   div[data-part=status]       when the sessions were last read and the files held, the
+//                               act that reads new ones, what the costs are, the keys
+//
+// The views as they stand: Overview holds the plan limits and Cost, the filter line, the
+// chart and Token kinds; Windows the heat map; Sessions the table; Projects (or Folders)
+// its rows; Prices the Models rows and the prices; a session's tab that session opened.
+// Inside them the pieces keep their own markup:
+//
+//   section[data-group=limits]   one per harness with a window to draw, a row per window;
+//                                a row that opens is a link, and the opened one has its
+//                                lines under it (div[data-part=opened])
+//   section[data-group=cost]     today, 7 days and 30 days, each with the period before
+//   div[data-part=nothing]      in place of every view but Overview's while nothing is
+//                               counted
 //   div[data-part=filters]      the filter line: Range, Project (or Folder), Harness,
 //                               Model, each a menu, and Cost / Tokens
-//   div[data-part=below]        the groups under the filter line:
-//     section[data-group=chart]    one bar a day or a month, stacked by token class by cost;
-//                                  by tokens the cache reads and the billable work as two
-//                                  charts; its sentence, and each chart's own table
-//     section[data-group=heat]     each day's cost over the 53 weeks to today, whatever the
-//                                  range, under the place filter; a day is a button that
-//                                  sets the range to it
-//     section[data-group=sessions] the range's dearest session and the count, and opened
-//                                  the table of every session, sorted by a column and
-//                                  read a page at a time, a row opening its session
-//                                  first in the section as its address does, as a
-//                                  two-line row (moxi-ui-row); an
-//                                  opened row holds its session (div[data-part=session]):
-//                                  its lines, its chart and its acts; shown, its
-//                                  subagents (div[data-part=agents]): a map and a row
-//                                  each, the opened one with its requests under it
-//     section[data-group=projects|folders]  the dearest projects (or folders), and opened
-//                                  each with its share and cost, a row filtering Sessions
-//     section[data-group=models]   the dearest models, and opened each with share and cost
-//     section[data-group=kinds]    the input read from cache and the dearest classes, and
-//                                  opened the four classes and what caching saved
-//     section[data-group=prices]   how many models are priced and the table's date, and
-//                                  opened their prices and the acts that open under them
-//   div[data-part=foot]         when the sessions were last read, the files, the act
-//   div[data-part=lines]        dim lines: what the figures leave out, reads that failed
+//   section[data-group=chart]    one bar a day or a month, stacked by token class by cost;
+//                                by tokens the cache reads and the billable work as two
+//                                charts; its sentence, and each chart's own table
+//   section[data-group=heat]     each day's cost over the 53 weeks to today, whatever the
+//                                range, under the place filter; a day is a button that
+//                                sets the range to it
+//   section[data-group=sessions] the range's sessions in a table, sorted by a column and
+//                                read a page at a time, a row opening its session in a
+//                                tab of its own; the session's tab holds its two-line row
+//                                (moxi-ui-row) opened (div[data-part=session]): its
+//                                lines, its chart and its acts; shown, its subagents
+//                                (div[data-part=agents]): a map and a row each, the
+//                                opened one with its requests under it
+//   section[data-group=projects|folders]  each project (or folder) with its share and
+//                                cost, a row filtering Sessions
+//   section[data-group=models]   each model with its share and cost
+//   section[data-group=kinds]    the input read from cache and the dearest classes, and
+//                                opened the four classes and what caching saved
+//   section[data-group=prices]   the range's models' prices and the acts under them
+//
+// The leading window (`leading` in frame-model.ts) is the main plan window of the harness
+// read most recently: its 7-day window when it is fresh, else its 5-hour. The meter shows
+// it; with no fresh main window there is no meter.
+//
+// Keys, none of them while a field has the focus: 1 to 5 open the fixed tabs, `/` opens
+// `+ Open…`, `w` closes the session tab that is open.
 //
 // With launcher installed the page also reads launcher's `/api/running` when it opens and
 // when the tab is shown again, and at the desk follows its topic `running`
@@ -64,48 +80,48 @@
 // one state (`filter-model.ts`), held for the document's life; every read under the
 // filter line is asked with it.
 //
-// One piece is open at a time, a limit row or a section, and the address names it
-// (`address-model.ts`). The page is placed with the route the address gave. When the
-// person opens or closes a piece and so moves to another view of the page (the page
-// itself, Sessions, one session, its subagents, Projects or Folders, Prices), the page
-// adds a history entry at its address, so Back returns to the view that was open before;
-// the page itself is not placed again until Back or Forward places it. A limit row,
-// Models and Kinds are the page itself and add no entry: opening or closing one, or
-// closing a piece the page closes itself, rewrites the entry it is on. A reload or a
-// new placement opens the piece the address names.
+// The address names the open tab and the piece open in it (`address-model.ts`). The page
+// is placed with the route the address gave. When the person moves to another tab, or
+// opens a subagent in a session's tab, the page adds a history entry at its address, so
+// Back returns to the view that was open before; the page itself is not placed again
+// until Back or Forward places it. A plan window's working, Models and Kinds add no
+// entry: opening or closing one rewrites the entry it is on. A reload or a new placement
+// opens what the address names. The open session tabs are held for the document's life,
+// as the filters are; an address that names a session opens its tab.
 //
-// `project/<key>`, the address the Projects page links to, opens nothing: it sets the
-// Project filter to that key and keeps the range. The page first asks `/api/projects` over
-// all time whether usage holds anything under the key; once it answers, the filter is set
-// and the address becomes the page's own. A key usage holds nothing under, and any key
+// `project/<key>`, the address the Projects page links to, opens Sessions over the last
+// 30 days with the Project filter set to that key. The page first asks `/api/projects`
+// over all time whether usage holds anything under the key; once it answers, the filter
+// is set and the address becomes Sessions'. A key usage holds nothing under, and any key
 // where projects is not installed (the filter is by folder there), sets the filter to
 // `all` and is an address the page does not have: its line at the foot. A check that
 // fails sets the filter to the key all the same, since the key may be one usage could not
-// say.
+// say. `compare/...` opens both sessions' tabs, the first one open.
 
 import { css, html, LitElement, nothing, svg } from "lit";
 import { Directive, directive, PartType } from "lit/directive.js";
 import type { ElementPart, PartInfo } from "lit/directive.js";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, navigate, readLater, subscribe } from "/m/ui/client.js";
+import { api, gateway, gatewayActs, installed, navigate, readLater, subscribe } from "/m/ui/client.js";
+import type { PopoverClose, PopoverElement, TabEvent } from "/m/ui/client.js";
 
 import {
-  addressPath, addressWrite, addsHistoryEntry, limitAddress, NOTHING_OPEN, parseAddress, sameAddress, sessionAddress,
-  SESSIONS, settled, UNKNOWN_ADDRESS,
+  addressPath, addressWrite, addsHistoryEntry, FIXED_TABS, limitAddress, NOTHING_OPEN, parseAddress, sameAddress,
+  sessionAddress, sessionOfTab, sessionTabKey, SESSIONS, settled, tabAddress, tabOf, UNKNOWN_ADDRESS, withoutTab, withTab,
 } from "./address-model.ts";
-import type { Address } from "./address-model.ts";
+import type { Address, SessionKey } from "./address-model.ts";
 import { CHART, chartDraw, chartGroup, TABLE } from "./chart-model.ts";
 import type { ChartDraw, ChartGroup, ChartModel, ChartPart, Series, Table } from "./chart-model.ts";
 import { mostTo, sumRows } from "./cost-model.ts";
 import type { Sum } from "./cost-model.ts";
 import { LOCAL } from "./days.ts";
 import {
-  Feed, parseIndexEvent, parseLimits, parsePrices, parseReport, parseRestartPoint, parseStatus, parseWindow,
-  passOutcome,
+  Feed, parseIndexEvent, parseLimits, parsePrices, parseReadings, parseReport, parseRestartPoint, parseStatus,
+  parseWindow, passOutcome,
 } from "./feed.ts";
 import type {
-  AgentRow, DayRow, IndexEvent, Limits, ModelRow, OpenedWindow, Prices, ProjectRow, Report, RequestRow, RequestsTotal,
+  AgentRow, DayRow, IndexEvent, Limits, ModelRow, Readings, OpenedWindow, Prices, ProjectRow, Report, RequestRow, RequestsTotal,
   RestartPoint, SessionRow, Status, TermsRow, TermsTotal,
 } from "./feed.ts";
 import {
@@ -118,10 +134,11 @@ import { launchOf, parseLaunched, RUNNING_PATH, RUNNING_TOPIC } from "./launched
 import type { Launched } from "./launched-model.ts";
 import type { HeatModel } from "./heat-model.ts";
 import {
-  COPIED, COPY, costPath, frameModel, hasBelow, newestDay, passLine, READING, shouldPass,
+  COPIED, COPY, costPath, FIND_MIN, FINDER_FIND, FINDER_FOOT, FINDER_FOOT_DAYS, FINDER_NONE, FINDER_TITLE, finderItems,
+  finderPath, frameModel, hasBelow, leading, newestDay, passLine, READING, shouldPass, unpricedOf, unpricedPath,
 } from "./frame-model.ts";
-import type { Cost, Foot, FootLine, Nothing, OtherRead } from "./frame-model.ts";
-import type { LimitGroup, LimitRow, Warning } from "./limits-model.ts";
+import type { Band, Cost, FootLine, Nothing, OtherRead, StatusLine, Strip, StripMeter } from "./frame-model.ts";
+import type { LimitGroup, LimitRow } from "./limits-model.ts";
 import { fmtCost, layerLine, overrideLine, RATE_FIELDS, rateLine, reconcileLines, searchPath, TERM_CLASSES } from "./views.ts";
 import { CLOSE, HIDE_TABLE, modelsSection, placesSection, SECTION_LABELS, TABLE as SECTION_TABLE } from "./sections-model.ts";
 import type { Section, SectionKey, SentencePart } from "./sections-model.ts";
@@ -164,14 +181,49 @@ const SEG_LINES = svg`<defs>
 
 // When this document last asked for a pass as a page opened, in epoch seconds.
 let askedAt = 0;
+// The open session tabs, held for the document's life, and each one's label and hover
+// once a read has named it.
+let openTabs: SessionKey[] = [];
+const tabNames = new Map<string, { label: string; title: string | null }>();
 // The read of a window that was refused and so closed its row, kept for its line at the
 // foot until another piece opens. It outlives one placement: the shell may place the page
 // again just after the row closed and the address was rewritten.
 let refusedWindow: Feed<OpenedWindow> | null = null;
 
 const STYLES = css`
-  :host { display: block; max-width: 680px; min-width: 0; margin: 0 auto; padding: 4px 0 16px;
+  :host { display: block; max-width: 1200px; min-width: 0; margin: 0 auto; padding: 0 0 16px;
           color: var(--moxi-text); font-family: var(--moxi-font-sans); }
+  .band { display: flex; align-items: baseline; gap: 12px; margin: 0 0 6px; padding: 8px 12px;
+          border: 1px solid var(--moxi-warn); border-radius: var(--moxi-radius); background: var(--moxi-warn-soft);
+          font-size: 14px; line-height: 20px; }
+  .band .grow { flex: 1; min-width: 0; }
+  .band b { font-weight: 600; }
+  .band button, .status button, .tabs-act { flex: none; padding: 0; border: 0; background: none; font: inherit;
+                                            color: var(--moxi-accent); cursor: pointer; }
+  moxi-ui-tabs { margin: 0 0 14px; }
+  .tabs-act { padding: 0 10px; font-size: 14px; line-height: 20px; }
+  .rider { display: flex; align-items: center; gap: 8px; padding-left: 12px; font-size: var(--moxi-font-size-sm);
+           line-height: 18px; color: var(--moxi-text-dim); white-space: nowrap; }
+  .rider b { font-weight: 600; color: var(--moxi-text); }
+  .mark { margin-left: 4px; color: var(--moxi-warn); }
+  .view { min-width: 0; }
+  .old { max-width: 680px; }
+  .status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-top: 18px; padding: 10px 2px 0;
+            border-top: 1px solid var(--moxi-border); font-size: var(--moxi-font-size-sm); line-height: 18px;
+            color: var(--moxi-text-dim); }
+  .status .grow { flex: 1; }
+  .finder { display: block; padding: 12px 14px; font-size: 14px; line-height: 20px; }
+  .finder h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  .finder input { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 4px 8px; font: inherit;
+                  color: var(--moxi-text); background: var(--moxi-bg); border: 1px solid var(--moxi-border-strong);
+                  border-radius: var(--moxi-radius); }
+  .finder ul { margin: 0; padding: 0; list-style: none; }
+  .finder li button { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 5px 4px; border: 0;
+                      background: none; font: inherit; color: var(--moxi-text); text-align: left; cursor: pointer; }
+  .finder li button:hover { background: var(--moxi-bg-hover); }
+  .finder li .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .finder li .d, .finder .foot { color: var(--moxi-text-dim); }
+  .finder .foot { margin: 6px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; }
   * { box-sizing: border-box; }
   p { margin: 0; }
   a, button.act { color: var(--moxi-text); text-decoration: none; cursor: pointer; }
@@ -476,6 +528,8 @@ export class UsagePage extends LitElement {
     agentsShown: { state: true },
     agentPart: { state: true },
     width: { state: true },
+    finder: { state: true },
+    finderText: { state: true },
   };
 
   route = "";
@@ -516,6 +570,10 @@ export class UsagePage extends LitElement {
   agentPart: "table" | null = null;
   /** The element's own width, in px. */
   width = 680;
+  /** `+ Open…` is open. */
+  finder = false;
+  /** What `+ Open…` searches for. */
+  finderText = "";
 
   #limits: Feed<Limits> | null = null;
   #status: Feed<Status> | null = null;
@@ -566,6 +624,17 @@ export class UsagePage extends LitElement {
   #mostToday: Feed<Report<SessionRow>> | null = null;
   /** Launcher's running launches, with launcher installed. */
   #launched: Feed<Launched> | null = null;
+  /** The models with no price over the last 30 days, for `Prices ●`. */
+  #unpriced: Feed<Report<ModelRow>> | null = null;
+  #unpricedPath: string | null = null;
+  /** The leading window's readings and paces. */
+  #readings: Feed<Readings> | null = null;
+  #readingsPath: string | null = null;
+  #readingsKey: string | null = null;
+  /** `+ Open…`'s list, and the path it was read with. */
+  #finderRead: Feed<Report<SessionRow>> | null = null;
+  #finderPath: string | null = null;
+  #cancelFinder = (): void => {};
   #mostPath: string | null = null;
   /** Token kinds' and Prices' cost terms, under every filter, and the price table's rates
    * of their models, read once the terms have answered. */
@@ -658,14 +727,18 @@ export class UsagePage extends LitElement {
     this.#resize.observe(this);
     document.addEventListener("visibilitychange", this.#shown);
     document.addEventListener("pointerdown", this.#outside);
+    window.addEventListener("keydown", this.#onKey);
     this.#timer = setInterval(() => { this.tick += 1; }, TICK_MS);
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    for (const feed of [this.#limits, this.#status, this.#daily, this.#mostToday, this.#launched]) feed?.close();
+    for (const feed of [this.#limits, this.#status, this.#daily, this.#mostToday, this.#launched, this.#unpriced,
+                        this.#readings, this.#finderRead]) feed?.close();
     this.#limits = this.#status = this.#daily = this.#mostToday = this.#launched = null;
-    this.#mostPath = null;
+    this.#unpriced = this.#readings = this.#finderRead = null;
+    this.#mostPath = this.#unpricedPath = this.#readingsPath = this.#readingsKey = this.#finderPath = null;
+    this.#cancelFinder();
     this.#closeBoard();
     this.#closeOpened();
     this.#placedRead?.close();
@@ -681,6 +754,7 @@ export class UsagePage extends LitElement {
     this.#resize = null;
     document.removeEventListener("visibilitychange", this.#shown);
     document.removeEventListener("pointerdown", this.#outside);
+    window.removeEventListener("keydown", this.#onKey);
     clearInterval(this.#timer);
   }
 
@@ -706,6 +780,11 @@ export class UsagePage extends LitElement {
    * that was open; a move within one rewrites the entry the page is on. */
   open(address: Address): void {
     const next = settled(address, this.#folders());
+    if (next.piece === "sessions" && next.harness !== null && next.session !== null) {
+      openTabs = withTab(openTabs, { harness: next.harness, session: next.session });
+      this.#placed = { harness: next.harness, id: next.session };
+    }
+    this.finder = false;
     if (sameAddress(next, this.#at)) return;
     refusedWindow = null;
     this.sectionTable = null;
@@ -718,7 +797,7 @@ export class UsagePage extends LitElement {
       this.agentsShown = 0;
     }
     this.agentPart = null;
-    if (next.piece !== "sessions") this.#placed = null;
+    if (next.piece !== "sessions" || next.session === null) this.#placed = null;
     this.#closePart();
     this.#setAt(next, { push: addsHistoryEntry(was, next) });
     this.requestUpdate();
@@ -732,6 +811,96 @@ export class UsagePage extends LitElement {
     if (path === null) return;
     if (push) history.pushState(null, "", path);
     else history.replaceState(history.state, "", path);
+  }
+
+  /** A tab of the strip was picked: a fixed tab opens its view, a session's tab that
+   * session. */
+  #selectTab(key: string | null): void {
+    if (key === null) return;
+    const session = sessionOfTab(key);
+    if (session !== null) {
+      this.open(sessionAddress(session.harness, session.session));
+      return;
+    }
+    const fixed = FIXED_TABS.find((tab) => tab === key);
+    if (fixed !== undefined) this.open(tabAddress(fixed, this.#folders()));
+  }
+
+  /** A session's tab was closed: it leaves the strip, and when it was open the tab in
+   * its place opens, else Sessions. */
+  #closeTab(key: string | null): void {
+    const session = key === null ? null : sessionOfTab(key);
+    if (session === null) return;
+    const shown = tabOf(this.#at) === key;
+    const { tabs, next } = withoutTab(openTabs, session);
+    openTabs = tabs;
+    if (shown) this.open(next === null ? SESSIONS : sessionAddress(next.harness, next.session));
+    this.requestUpdate();
+  }
+
+  /** The page's keys: 1 to 5 the fixed tabs, `/` opens `+ Open…`, `w` closes the
+   * session's tab that is open. None while a field has the focus or with a modifier. */
+  #onKey = (event: KeyboardEvent): void => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
+    const target = event.composedPath()[0] as HTMLElement | undefined;
+    if (target && (["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName) || target.isContentEditable)) return;
+    if (this.#frameCounted === false) return;
+    const fixed = /^[1-5]$/.test(event.key) ? FIXED_TABS[Number(event.key) - 1] : undefined;
+    if (fixed !== undefined) {
+      event.preventDefault();
+      this.open(tabAddress(fixed, this.#folders()));
+    } else if (event.key === "/") {
+      event.preventDefault();
+      this.#openFinder();
+    } else if (event.key === "w") {
+      const tab = tabOf(this.#at);
+      if (sessionOfTab(tab) === null) return;
+      event.preventDefault();
+      this.#closeTab(tab);
+    }
+  };
+
+  /** Whether the strip holds more than Overview: something is counted. Set as the page
+   * draws. */
+  #frameCounted: boolean | null = null;
+
+  #openFinder(): void {
+    this.finder = true;
+    this.finderText = "";
+    void this.updateComplete.then(() => {
+      const pop = this.renderRoot.querySelector<PopoverElement>("moxi-ui-popover.finder");
+      if (pop === null) return;
+      pop.anchor = this.renderRoot.querySelector("[data-part=open-session]");
+      pop.querySelector<HTMLInputElement>("input")?.focus();
+    });
+  }
+
+  #closeFinder(): void {
+    this.finder = false;
+    this.#cancelFinder();
+    this.#finderRead?.close();
+    this.#finderRead = null;
+    this.#finderPath = null;
+    void this.updateComplete.then(() =>
+      this.renderRoot.querySelector<HTMLElement>("[data-part=open-session]")?.focus());
+  }
+
+  /** `+ Open…`'s list follows its search, read once the typing pauses. */
+  #followFinder(today: string): void {
+    if (!this.finder) return;
+    const opened = leading(this.#limits?.value ?? null).lead?.opened ?? null;
+    const path = finderPath(opened, today, this.finderText);
+    if (path === this.#finderPath) return;
+    this.#finderPath = path;
+    this.#cancelFinder();
+    const ask = (): void => {
+      this.#finderRead?.close();
+      this.#finderRead = new Feed<Report<SessionRow>>(() => api("usage", path), parseReport, () => this.requestUpdate())
+        .hold(this.#finderRead?.value ?? null);
+      void this.#finderRead.refresh();
+    };
+    if (this.#finderRead === null) ask();
+    else this.#cancelFinder = readLater(ask, SEARCH_MS);
   }
 
   #closeWindow(): void {
@@ -811,11 +980,11 @@ export class UsagePage extends LitElement {
    * address, while it runs. */
   #projectCheck: Feed<Report<ProjectRow>> | null = null;
 
-  /** What a `project/<key>` address opens while usage is asked about the key: nothing, or
-   * an address the page does not have where the filter is by folder. When the answer
-   * comes, a key usage holds sets the Project filter and the address becomes the page's
-   * own; one it doesn't sets the filter to `all` and is an address the page does not
-   * have. */
+  /** What a `project/<key>` address opens while usage is asked about the key: Sessions,
+   * or an address the page does not have where the filter is by folder. When the answer
+   * comes, a key usage holds sets the Project filter and the last 30 days, and the
+   * address becomes Sessions'; one it doesn't sets the filter to `all` and is an address
+   * the page does not have. */
   #takeProject(key: string): Address {
     const toAll = (): void => {
       const state = heldState();
@@ -831,17 +1000,17 @@ export class UsagePage extends LitElement {
       check.close();
       const good = check.failure === null && !check.gone && check.refused === null ? check.value : null;
       const held = good === null || good.rows.some((row) => row.project === key);
-      if (held) holdState({ projects: [key] });
+      if (held) holdState({ projects: [key], paths: [], range: { kind: "30d" } });
       else toAll();
-      if (this.#at.piece === "none") {
-        if (held) this.#setAt(NOTHING_OPEN);
+      if (sameAddress(this.#at, SESSIONS)) {
+        if (held) this.#setAt(SESSIONS);
         else this.#at = UNKNOWN_ADDRESS;
       }
       this.requestUpdate();
     });
     this.#projectCheck = check;
     void check.refresh();
-    return NOTHING_OPEN;
+    return SESSIONS;
   }
 
   /** Whether the project filter is by folder: projects is not installed. */
@@ -857,15 +1026,23 @@ export class UsagePage extends LitElement {
       const named = parseAddress(this.route);
       this.#projectCheck?.close();
       this.#projectCheck = null;
-      const at = named.piece === "project" ? this.#takeProject(named.key) : settled(named, this.#folders());
+      let at = named.piece === "project" ? this.#takeProject(named.key) : settled(named, this.#folders());
+      if (at.piece === "compare") {
+        // Two sessions side by side open as two tabs, the first one shown.
+        openTabs = withTab(withTab(openTabs, at.a), at.b);
+        at = sessionAddress(at.a.harness, at.a.session);
+      }
       if (sameAddress(at, named) || named.piece === "project") this.#at = at;
       else this.#setAt(at);
       if (at.piece !== "none") refusedWindow = null;
       this.agentsShown = 0;
       this.agentPart = null;
+      this.finder = false;
       this.#placed = at.piece === "sessions" && at.session !== null && at.harness !== null
         ? { harness: at.harness, id: at.session } : null;
+      if (this.#placed !== null) openTabs = withTab(openTabs, { harness: this.#placed.harness, session: this.#placed.id });
     }
+    this.#followFrame();
     this.#followWindow();
     const drawnFor = JSON.stringify([this.#at, heldState()]);
     if (drawnFor !== this.#drawnFor) {
@@ -954,10 +1131,41 @@ export class UsagePage extends LitElement {
     }
   }
 
+  /** The frame's own reads: the models with no price over the last 30 days, and the
+   * leading window's readings, asked again when the window's reading changes. */
+  #followFrame(): void {
+    const status = this.#status;
+    const update = () => this.requestUpdate();
+    const today = this.#today();
+    const unpriced = status !== null && hasBelow(status) ? unpricedPath(today) : null;
+    if (unpriced !== this.#unpricedPath) {
+      this.#unpricedPath = unpriced;
+      this.#unpriced?.close();
+      this.#unpriced = unpriced === null ? null
+        : new Feed<Report<ModelRow>>(() => api("usage", unpriced), parseReport, update);
+      void this.#unpriced?.refresh();
+    }
+    const lead = leading(this.#limits?.value ?? null).lead;
+    const path = lead === null || lead.window_minutes === null ? null
+      : `api/readings?${new URLSearchParams({ harness: lead.harness, limit_id: lead.limit_id,
+                                              minutes: String(lead.window_minutes) }).toString()}`;
+    const key = lead === null ? null : `${path} ${lead.observed_at ?? ""}`;
+    if (path !== this.#readingsPath) {
+      this.#readingsPath = path;
+      this.#readings?.close();
+      this.#readings = path === null ? null : new Feed<Readings>(() => api("usage", path), parseReadings, update);
+      void this.#readings?.refresh();
+    } else if (key !== this.#readingsKey) {
+      void this.#readings?.refresh();
+    }
+    this.#readingsKey = key;
+    this.#followFinder(today);
+  }
+
   /** The Sessions table is read while the section is open, again in a new order or
    * under new filters, and closed with the section. */
   #followBoard(state: PageState, today: string): void {
-    if (this.#at.piece !== "sessions") {
+    if (tabOf(this.#at) !== "sessions") {
       this.#closeBoard();
       return;
     }
@@ -1055,7 +1263,7 @@ export class UsagePage extends LitElement {
       this.#showCharts();
       void this.#status?.refresh();
       void this.#daily?.refresh();
-      for (const feed of [...this.#belowFeeds(), this.#window, this.#mostToday, this.#board,
+      for (const feed of [...this.#belowFeeds(), this.#window, this.#mostToday, this.#board, this.#unpriced,
                           ...this.#openedFeeds()]) void feed?.refresh();
     }
     this.requestUpdate();
@@ -1147,55 +1355,170 @@ export class UsagePage extends LitElement {
                            row: openedSource, now: limits.now(),
                            name: (ref) => sessionName(ref, today, LOCAL, launchOf(this.#running(), ref)).name }),
     };
+    if (this.#unpriced !== null) others.push({ what: "The unpriced models", read: this.#unpriced, report: true });
+    if (this.#readings !== null) others.push({ what: "The leading window's readings", read: this.#readings, report: false });
+    const tab = tabOf(at);
+    this.#nameTabs(today);
     const frame = frameModel({
       limits, status, daily, event: this.#event, pass: this.#pass, most: this.#most(today), range, others,
-      unknownAddress: at.piece === "unknown", now: limits.now(),
+      unknownAddress: at.piece === "unknown", now: limits.now(), tab, folders: this.#folders(),
+      unpriced: unpricedOf(this.#unpriced?.value ?? null), recentMinutes: this.#readings?.value?.recent_minutes ?? null,
+      sessionTabs: openTabs.map((one) => this.#tabLabel(one)),
     });
+    this.#frameCounted = frame.nothing === null;
+    return html`
+      ${frame.band === null ? nothing : this.#band(frame.band)}
+      ${this.#strip(frame.strip, frame.meter, tab)}
+      ${frame.reading === null ? nothing : html`<p class="reading dim" data-part="reading">${frame.reading}</p>`}
+      <div class="view" data-part="view" data-tab=${tab}>${this.#view(tab, frame, opened, state, today, report, chart)}</div>
+      ${frame.lines.length ? this.#lines(frame.lines) : nothing}
+      ${frame.status === null ? nothing : this.#statusLine(frame.status)}
+      ${this.finder ? this.#finder(today) : nothing}`;
+  }
+
+  /** The open tab's view. While nothing is counted the block that says so stands in for
+   * every view, under Overview's limits. */
+  #view(tab: string, frame: ReturnType<typeof frameModel>, opened: { key: string; model: OpenedLimit } | null,
+        state: PageState, today: string, report: Report<DayRow> | null, chart: Feed<Report<DayRow>> | null) {
     const groups = frame.limits.groups;
+    const limitsTop = tab === "overview" && (groups.length || frame.cost) ? html`<div class="grps" data-part="top">
+        ${groups.map((group) => this.#group(group, opened))}
+        ${frame.cost === null ? nothing : this.#cost(frame.cost)}
+      </div>` : nothing;
+    if (frame.nothing !== null) return html`<div class="old">${limitsTop}${this.#nothing(frame.nothing)}</div>`;
+    const status = this.#status;
     const line = !frame.below ? null : filterLine({
-      state, today, figures: this.#figures === null ? daily.value : this.#figures.value,
+      state, today, figures: this.#figures === null ? this.#daily?.value ?? null : this.#figures.value,
       allTime: this.#allTime?.value ?? null, places: this.#places?.value ?? null, folders: this.#folders(),
-      models: this.#models?.value ?? null, lanes: status.value?.lanes ?? null,
+      models: this.#models?.value ?? null, lanes: status?.value?.lanes ?? null,
     });
+    const session = sessionOfTab(tab);
+    if (session !== null) return html`<div class="old">${this.#placedRow(today)}</div>`;
     // A held chart is drawn as it was, under the range it was read for.
     const chartRange = chart?.loading === true && this.#heldChartRange !== null ? this.#heldChartRange : state.range;
-    const group = !frame.below || report === null ? null
+    const group = !frame.below || report === null || tab !== "overview" ? null
       : chartGroup(report, chartRange, state.measure, today, this.tabled, this.#chartTerms?.value ?? null, state.split);
-    // With nothing in the range or under the filters no section is drawn.
-    const sections = !frame.below ? [] : group?.nothing ? (this.#placed === null ? [] : [this.#sessions(null, today)]) : [
-      this.#sessions(sessionsClosed(this.#sessionsTop?.value ?? null, today, LOCAL, this.#running()), today),
-      this.#section(this.#folders() ? "folders" : "projects", this.#placesSection,
-                    placesSection(this.#placesSection?.value ?? null, this.#folders())),
-      this.#section("models", this.#modelsSection, modelsSection(this.#modelsSection?.value ?? null)),
-      this.#kinds(kindsSection(this.#terms?.value ?? null)),
-      this.#pricesGroup(pricesSection(this.#terms?.value ?? null, this.#prices?.value ?? null, today)),
-    ].filter((drawn) => drawn !== nothing);
+    const empty = group?.nothing ?? false;
+    const sections = !frame.below ? [] : tab === "overview" ? [this.#kinds(kindsSection(this.#terms?.value ?? null))]
+      : tab === "sessions" ? [this.#sessions(sessionsClosed(this.#sessionsTop?.value ?? null, today, LOCAL, this.#running()), today)]
+        : tab === "projects" ? [this.#section(this.#folders() ? "folders" : "projects", this.#placesSection,
+                                              placesSection(this.#placesSection?.value ?? null, this.#folders()))]
+          : tab === "prices" ? [
+            this.#section("models", this.#modelsSection, modelsSection(this.#modelsSection?.value ?? null)),
+            this.#pricesGroup(pricesSection(this.#terms?.value ?? null, this.#prices?.value ?? null, today))]
+            : [];
+    const shown = empty && tab === "overview" ? [] : sections.filter((drawn) => drawn !== nothing);
     // The heat map is the range's neighbour, not its part: it is drawn whatever the range holds.
-    const heatReport = frame.below ? this.#heat?.value ?? null : null;
+    const heatReport = frame.below && tab === "windows" ? this.#heat?.value ?? null : null;
     const heat = heatReport === null ? null : { model: heatModel(heatReport, today, state.range), report: heatReport };
     // Everything under the filter line is drawn faded while a read of it is out over what
     // it shows.
     const stale = [this.#chart, this.#chartTerms, this.#heat, this.#placesSection, this.#modelsSection, this.#terms,
                    this.#prices, this.#sessionsTop].some((feed) => feed?.stale === true);
-    return html`
-      ${frame.reading === null ? nothing : html`<p class="reading dim" data-part="reading">${frame.reading}</p>`}
-      ${frame.limits.warning === null ? nothing : this.#warning(frame.limits.warning)}
-      ${groups.length || frame.cost ? html`<div class="grps" data-part="top">
-        ${groups.map((group) => this.#group(group, opened))}
-        ${frame.cost === null ? nothing : this.#cost(frame.cost)}
-      </div>` : nothing}
-      ${frame.nothing === null ? nothing : this.#nothing(frame.nothing)}
+    return html`<div class="old">
+      ${limitsTop}
       ${line === null ? nothing : this.#filters(line)}
-      ${group === null && heat === null && sections.length === 0 ? nothing : html`<div class=${stale ? "grps below stale" : "grps below"} data-part="below">${
-        group === null ? nothing : this.#chartGroup(group)}${heat === null ? nothing : this.#heatGroup(heat.model, heat.report)}${sections}</div>`}
-      ${frame.foot === null ? nothing : this.#foot(frame.foot)}
-      ${frame.lines.length ? this.#lines(frame.lines) : nothing}`;
+      ${group === null && heat === null && shown.length === 0 ? nothing : html`<div class=${stale ? "grps below stale" : "grps below"} data-part="below">${
+        group === null ? nothing : this.#chartGroup(group)}${heat === null ? nothing : this.#heatGroup(heat.model, heat.report)}${shown}</div>`}
+    </div>`;
   }
 
-  #warning(warning: Warning) {
-    return html`<div class="warnline" data-part="warning"><b>${warning.lead}</b>${
-      warning.before === null ? nothing : html`, ${warning.before}`}${
-      warning.more === null ? nothing : html`<span class="sep">·</span>${warning.more}`}</div>`;
+  /** Names the open session tabs from what the page has read: the session a tab shows,
+   * and the rows of the Sessions table. */
+  #nameTabs(today: string): void {
+    const name = (ref: { harness: string; session_id: string | null } & Parameters<typeof sessionName>[0]): void => {
+      if (ref.session_id === null) return;
+      const key = sessionTabKey({ harness: ref.harness, session: ref.session_id });
+      if (!openTabs.some((one) => sessionTabKey(one) === key)) return;
+      const named = sessionName(ref, today, LOCAL, launchOf(this.#running(), ref));
+      tabNames.set(key, { label: named.name, title: named.where === null ? named.name : `${named.name} · ${named.where}` });
+    };
+    const ref = this.#placedRead?.value?.ref ?? null;
+    if (ref !== null) name(ref);
+    for (const row of this.#board?.feed.value?.rows ?? []) name(row);
+  }
+
+  /** A session's tab as the strip labels it: its name once a read has named it, else
+   * the start of its id. */
+  #tabLabel(one: SessionKey): { key: string; label: string; title: string | null } {
+    const key = sessionTabKey(one);
+    const named = tabNames.get(key);
+    return { key, label: named?.label ?? one.session.slice(0, 8), title: named?.title ?? null };
+  }
+
+  #band(band: Band) {
+    return html`<div class="band" data-part="band" data-kind=${band.kind} role=${band.kind === "index" ? "alert" : "status"}>
+      <span aria-hidden="true">▲</span><span class="grow"><b>${band.lead}</b>${band.rest === null ? nothing
+        : band.kind === "index" ? html` ${band.rest}` : band.rest}</span>
+      ${band.act === null || (band.kind === "index" && !gatewayActs()) ? nothing : html`<button type="button" data-act=${band.kind}
+        @click=${() => { if (band.kind === "index") void this.#askPass(); else this.open(NOTHING_OPEN); }}>${band.act}</button>`}
+    </div>`;
+  }
+
+  #strip(strip: Strip, meter: StripMeter | null, selected: string) {
+    return html`<moxi-ui-tabs label="Usage views" data-part="strip"
+        @moxi-tab-select=${(event: CustomEvent<TabEvent>) => this.#selectTab(event.detail?.key ?? null)}
+        @moxi-tab-close=${(event: CustomEvent<TabEvent>) => this.#closeTab(event.detail?.key ?? null)}>
+      ${repeat(strip.tabs, (one) => one.key, (one) => html`<moxi-ui-tab key=${one.key} ?selected=${one.key === selected}
+          ?closable=${one.closable} label=${one.name ?? nothing} title=${one.title ?? nothing}>${one.label}${
+          one.mark ? html`<span class="mark" aria-hidden="true">●</span>` : nothing}</moxi-ui-tab>`)}
+      ${strip.open === null ? nothing : html`<button slot="action" type="button" class="tabs-act" data-part="open-session"
+        aria-haspopup="dialog" aria-expanded=${String(this.finder)} title="Open a session (/)"
+        @click=${() => { if (this.finder) this.#closeFinder(); else this.#openFinder(); }}>${strip.open}</button>`}
+      ${meter === null ? nothing : html`<span slot="end" class="rider" data-part="meter" title=${meter.title ?? nothing}>
+        <span>${meter.name} <b>${meter.left}</b></span>
+        <moxi-ui-meter value=${meter.value} tick=${meter.tick ?? nothing} tone=${meter.tone ?? nothing}
+          label=${meter.label}></moxi-ui-meter>${meter.resets === null ? nothing : html`<span>${meter.resets}</span>`}</span>`}
+    </moxi-ui-tabs>`;
+  }
+
+  /** `+ Open…`: a search, then the running sessions and the dearest, each opening its tab. */
+  #finder(today: string) {
+    const read = this.#finderRead?.value ?? null;
+    const running = [...(this.#running() ?? new Map()).entries()].map(([key, launch]) => {
+      const at = key.indexOf("/");
+      return { harness: key.slice(0, at), session: key.slice(at + 1), name: launch.name };
+    });
+    const rows = (read?.rows ?? []).filter((row) => row.session_id !== null).map((row) => ({
+      harness: row.harness, session: row.session_id as string,
+      name: sessionName(row, today, LOCAL, launchOf(this.#running(), row)).name, cost: fmtCost(row.cost),
+    }));
+    const items = finderItems(running, rows, this.finderText.trim().length >= FIND_MIN ? "" : this.finderText);
+    const go = (harness: string, session: string, name: string): void => {
+      tabNames.set(sessionTabKey({ harness, session }), { label: name, title: name });
+      this.#closeFinder();
+      this.open(sessionAddress(harness, session));
+    };
+    const opened = leading(this.#limits?.value ?? null).lead?.opened ?? null;
+    return html`<moxi-ui-popover class="finder" label=${FINDER_TITLE} data-part="finder"
+        @moxi-popover-close=${() => this.#closeFinder()}>
+      <h3>${FINDER_TITLE}</h3>
+      <input type="search" aria-label=${FINDER_FIND} placeholder=${FINDER_FIND} .value=${this.finderText}
+        @input=${(event: Event) => { this.finderText = (event.target as HTMLInputElement).value; }}
+        @keydown=${(event: KeyboardEvent) => {
+          if (event.key !== "Enter" || items.length === 0) return;
+          event.preventDefault();
+          go(items[0].harness, items[0].session, items[0].name);
+        }}>
+      ${items.length === 0 ? (read !== null && !(this.#finderRead?.loading ?? false)
+        ? html`<p class="foot" data-part="finder-none">${FINDER_NONE}</p>` : nothing)
+        : html`<ul>${items.map((item) => html`<li><button type="button" data-session=${`${item.harness}/${item.session}`}
+          @click=${() => go(item.harness, item.session, item.name)}><span class="nm">${item.name}</span>${
+          item.note === null ? nothing : html`<span class="d">${item.note}</span>`}</button></li>`)}</ul>`}
+      <p class="foot">${opened === null ? FINDER_FOOT_DAYS : FINDER_FOOT}</p>
+    </moxi-ui-popover>`;
+  }
+
+  #statusLine(line: StatusLine) {
+    return html`<div class="status" data-part="status" data-state=${line.running ? "running" : "up"}>
+      <span class="last" data-last-pass=${line.lastPass === null ? "" : String(line.lastPass)}
+        title=${line.files ?? nothing}>${line.read ?? nothing}</span>
+      ${line.act === null || !gatewayActs() ? nothing : html`<button type="button" data-act="pass"
+        @click=${() => { void this.#askPass(); }}>${line.act}</button>`}
+      <span class="grow"></span>
+      <span data-part="prices">${line.prices}</span>
+      ${gatewayActs() ? html`<span data-part="keys">${line.keys}</span>` : nothing}
+    </div>`;
   }
 
   #group(group: LimitGroup, opened: { key: string; model: OpenedLimit } | null) {
@@ -1475,8 +1798,7 @@ export class UsagePage extends LitElement {
 
   /** Whether the address opens this section. */
   #isOpen(key: SectionKey): boolean {
-    const piece = this.#at.piece;
-    return piece === key || (key !== "models" && (piece === "projects" || piece === "folders"));
+    return tabOf(this.#at) === (key === "models" ? "prices" : "projects");
   }
 
   /** A section: one row stating its answer, with its count as the link that opens it;
@@ -1496,9 +1818,9 @@ export class UsagePage extends LitElement {
     return html`<section class=${open ? "grp is-open" : "grp"} data-group=${key}>
       <div class="gk">${model.label}</div>
       <div class="gl">
-        <div class="one"><span data-part="closed">${model.closed}</span><a class="t" data-part="count"
-          href=${addressPath(target)} aria-expanded=${String(open)}
-          @click=${(event: MouseEvent) => this.#follow(event, target)}>${open ? CLOSE : model.count}</a></div>
+        <div class="one"><span data-part="closed">${model.closed}</span>${open ? nothing : html`<a class="t" data-part="count"
+          href=${addressPath(target)} aria-expanded="false"
+          @click=${(event: MouseEvent) => this.#follow(event, target)}>${model.count}</a>`}</div>
         ${open ? html`<div class="rows" data-part="rows">${model.rows.map((row) => {
           const cells = html`<span class="nm">${row.name}</span><span class="n d">${row.share ?? nothing}</span>
             <span class="n" title=${row.why ?? nothing}>${row.cost}</span>`;
@@ -1526,7 +1848,7 @@ export class UsagePage extends LitElement {
   /** Sessions: the range's dearest session and how many there are; opened, the session
    * the address named first, then the table of every session of the range. */
   #sessions(model: SessionsClosed | null, today: string) {
-    const open = this.#at.piece === "sessions";
+    const open = tabOf(this.#at) === "sessions";
     if (model === null && open && this.#placed !== null && !(this.#sessionsTop?.loading ?? false)) {
       // The range holds no session, and the address names one: its row stands alone.
       return html`<section class="grp is-open" data-group="sessions">
@@ -1550,9 +1872,9 @@ export class UsagePage extends LitElement {
     return html`<section class=${open ? "grp is-open" : "grp"} data-group="sessions">
       <div class="gk">${SESSIONS_LABEL}</div>
       <div class="gl">
-        <div class="one"><span data-part="closed">${model.closed ?? nothing}</span><a class="t" data-part="count"
-          href=${addressPath(target)} aria-expanded=${String(open)}
-          @click=${(event: MouseEvent) => this.#follow(event, target)}>${open ? CLOSE : model.count}</a></div>
+        <div class="one"><span data-part="closed">${model.closed ?? nothing}</span>${open ? nothing : html`<a class="t"
+          data-part="count" href=${addressPath(target)} aria-expanded="false"
+          @click=${(event: MouseEvent) => this.#follow(event, target)}>${model.count}</a>`}</div>
         ${open ? this.#sessionsBody(today) : nothing}
       </div>
     </section>`;
@@ -1675,12 +1997,8 @@ export class UsagePage extends LitElement {
   /** A table row's session opens as its address opens it: first in the section, over
    * the table, with its whole figures whatever the range, the section scrolled to. */
   #openFromTable(session: { harness: string; id: string }): void {
-    this.#placed = session;
     this.open(sessionAddress(session.harness, session.id));
     this.requestUpdate();
-    void this.updateComplete.then(() => {
-      this.renderRoot.querySelector("section[data-group=sessions]")?.scrollIntoView({ block: "start" });
-    });
   }
 
   /** The session the address named as a two-line row. It opens the session under its
@@ -1898,15 +2216,19 @@ export class UsagePage extends LitElement {
    * reads `Close` while it is open. */
   #head(key: "kinds" | "prices", label: string, closed: unknown, count: string, open: boolean) {
     const target = open ? NOTHING_OPEN : { piece: key } as Address;
-    return html`<div class="gk">${label}</div>
-      <div class="one"><span data-part="closed">${closed}</span><a class="t" data-part="count"
+    // Prices is its tab's own section and does not close; Token kinds opens and closes
+    // on Overview.
+    const toggle = key === "prices" && open ? nothing : html`<a class="t" data-part="count"
         href=${addressPath(target)} aria-expanded=${String(open)}
-        @click=${(event: MouseEvent) => this.#follow(event, target)}>${open ? CLOSE : count}</a></div>`;
+        @click=${(event: MouseEvent) => this.#follow(event, target)}>${open ? CLOSE : count}</a>`;
+    return html`<div class="gk">${label}</div>
+      <div class="one"><span data-part="closed">${closed}</span>${toggle}</div>`;
   }
 
   /** An opened section whose read is still out. */
   #sectionReading(key: "kinds" | "prices", label: string, feed: Feed<unknown> | null) {
-    if (this.#at.piece !== key || feed === null || feed.value !== null || !feed.loading) return nothing;
+    const open = key === "prices" ? tabOf(this.#at) === "prices" : this.#at.piece === key;
+    if (!open || feed === null || feed.value !== null || !feed.loading) return nothing;
     return html`<section class="grp is-open" data-group=${key}>
       <div class="gk">${label}</div>
       <div class="gl"><p class="none" data-part="reading">${READING}</p></div>
@@ -1938,7 +2260,7 @@ export class UsagePage extends LitElement {
     if (model === null || (prices !== null && prices.value === null && prices.loading)) {
       return this.#sectionReading("prices", PRICES_LABEL, model === null ? this.#terms : prices);
     }
-    const open = this.#at.piece === "prices";
+    const open = tabOf(this.#at) === "prices";
     const closed = html`${model.closed} <span class="d">· ${model.note}</span>`;
     const part = this.pricesPart;
     const act = (key: PricesPart, label: string) => html`<button type="button" class="act" data-act=${key}
@@ -2102,14 +2424,6 @@ export class UsagePage extends LitElement {
         ${block.command === null ? nothing : html`<p><code>${block.command}</code><button type="button" class="act x"
           @click=${() => { void this.#copy(block.command as string); }}>${this.copied ? COPIED : COPY}</button></p>`}
       </div>
-    </div>`;
-  }
-
-  #foot(foot: Foot) {
-    return html`<div class="note" data-part="foot" data-state=${foot.running ? "running" : "up"}>
-      <span class="last" data-last-pass=${foot.lastPass === null ? "" : String(foot.lastPass)}>${foot.line ?? nothing}</span>
-      ${foot.act === null ? nothing : html`<button type="button" class="act"
-        @click=${() => { void this.#askPass(); }}>${foot.act}</button>`}
     </div>`;
   }
 
