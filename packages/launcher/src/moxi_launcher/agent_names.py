@@ -27,8 +27,11 @@ lets through (`free` or `standing`) is free. A page-wide read (`snapshot`, for
 giving every project preset's sequence through one free name past the next (`next`, `then`)
 and every seat preset's held/taken state. `listed` reads one project preset as the side
 sheet has it, saved or not, and lists its names further: the project's own list, the
-pattern's first name after it, and on through `then`. When comms does not answer, every
-read falls back to the launcher's own live launches and marks the answer `checked = False`.
+pattern's first name after it, and on through `then`. Every read also counts a name one of
+the launcher's own live launches holds as `running`, even one comms calls free: a launch
+made a moment ago holds its name before its wrapper binds it in comms. When comms does not
+answer, every read falls back to the launcher's own live launches alone and marks the
+answer `checked = False`.
 """
 
 from __future__ import annotations
@@ -381,6 +384,18 @@ def _fallback_classify(held: frozenset[str],
     return classify
 
 
+def _with_own_launches(classify: Callable[[str], str | None],
+                       ours: Callable[[str], str]) -> Callable[[str], str | None]:
+    """`classify` (comms' answer), with a name it calls free counted `running` when `ours`
+    (the launcher's own live launches) holds it: a launch made a moment ago holds its name
+    before its wrapper binds it in comms."""
+    def classify_both(name: str) -> str | None:
+        state = classify(name)
+        return RUNNING if state == FREE and ours(name) == RUNNING else state
+
+    return classify_both
+
+
 def next_name(preset: Any, *, project: Any | None = _UNSET,
               env: Mapping[str, str] | None = None,
               available: Callable[[str], bool] | None = None,
@@ -392,9 +407,10 @@ def next_name(preset: Any, *, project: Any | None = _UNSET,
 
     Each name is checked in `scope` (None for the global scope), the scope the launch
     binds it in. Returns `(None, False)` when `preset` has no sequence (seat preset, or
-    project preset that sets `identity`) or when comms is not installed. When comms does not answer,
-    falls back to the launcher's own running launches (`running`, else read from the launch
-    log) with `checked = False`."""
+    project preset that sets `identity`) or when comms is not installed. A name the
+    launcher's own live launches hold (`running`, else read from the launch log) is never
+    free, even when comms calls it free. When comms does not answer, those launches alone
+    decide, with `checked = False`."""
     if not has_sequence(preset):
         return None, False
     avail = _avail(available)
@@ -403,15 +419,15 @@ def next_name(preset: Any, *, project: Any | None = _UNSET,
         return None, False
     resolved_project = (_project_for_preset(preset, avail) if project is _UNSET
                         else project)
-    if identity.asks(comms_mod):
-        found, ok = _walk_next(
-            preset, resolved_project,
-            lambda name: _comms_state(name, scope, comms_mod, timeout_s=timeout_s))
-        if ok:
-            return found, True
     held = (frozenset(running) if running is not None
             else running_identities(env=env))
-    found, _ = _walk_next(preset, resolved_project, _fallback_classify(held, scope))
+    ours = _fallback_classify(held, scope)
+    if identity.asks(comms_mod):
+        found, ok = _walk_next(preset, resolved_project, _with_own_launches(
+            lambda name: _comms_state(name, scope, comms_mod, timeout_s=timeout_s), ours))
+        if ok:
+            return found, True
+    found, _ = _walk_next(preset, resolved_project, ours)
     return found, False
 
 
@@ -425,8 +441,10 @@ def for_preset(preset: Any, *, project: Any | None = _UNSET,
     """One project preset's sequence in order through one free name past `next` (`then`).
 
     Each name is checked in `scope` (None for the global scope). Returns None when
-    `preset` has no sequence or comms is not installed. Falls back to
-    the launcher's own running launches with `checked = False` when comms does not answer."""
+    `preset` has no sequence or comms is not installed. A name the launcher's own live
+    launches hold is `running` even when comms calls it free, as `next_name` counts it.
+    Falls back to those launches alone with `checked = False` when comms does not
+    answer."""
     if not has_sequence(preset):
         return None
     avail = _avail(available)
@@ -435,17 +453,16 @@ def for_preset(preset: Any, *, project: Any | None = _UNSET,
         return None
     resolved_project = (_project_for_preset(preset, avail) if project is _UNSET
                         else project)
+    held = (frozenset(running) if running is not None
+            else running_identities(env=env))
+    ours = _fallback_classify(held, scope)
     if identity.asks(comms_mod):
-        seq = _walk_sequence(
-            preset, resolved_project,
-            lambda name: _comms_state(name, scope, comms_mod, timeout_s=timeout_s),
+        seq = _walk_sequence(preset, resolved_project, _with_own_launches(
+            lambda name: _comms_state(name, scope, comms_mod, timeout_s=timeout_s), ours),
             checked=True)
         if seq is not None:
             return seq
-    held = (frozenset(running) if running is not None
-            else running_identities(env=env))
-    return _walk_sequence(preset, resolved_project, _fallback_classify(held, scope),
-                          checked=False)
+    return _walk_sequence(preset, resolved_project, ours, checked=False)
 
 
 def _takes_timeout(call: Any) -> bool:
@@ -523,8 +540,12 @@ def _classifier(comms_mod: Any, *, env: Mapping[str, str] | None,
                 timeout_s: float) -> tuple[Callable[[str], str | None], bool]:
     """How one read classifies qualified names, and whether comms answers it: from one
     `comms.roster` call, else (a comms without `roster`) from `identity.check` within the
-    one budget, else from the launcher's own live launches. A classifier that returns None
-    means comms stopped answering part way."""
+    one budget, else from the launcher's own live launches. Where comms answers, a name
+    the launcher's own live launches hold is `running` even when comms calls it free. A
+    classifier that returns None means comms stopped answering part way."""
+    held = (frozenset(running) if running is not None
+            else running_identities(env=env))
+    ours = _fallback_classify(held)
     roster_info = _roster_sets(comms_mod, timeout_s=timeout_s)
     if roster_info is not None:
         bound, reserved = roster_info
@@ -538,7 +559,7 @@ def _classifier(comms_mod: Any, *, env: Mapping[str, str] | None,
                 return TAKEN
             return FREE
 
-        return _classify_from_roster, True
+        return _with_own_launches(_classify_from_roster, ours), True
     if getattr(comms_mod, "roster", None) is None and identity.asks(comms_mod):
         deadline = time.monotonic() + timeout_s
         cache: dict[str, str | None] = {}
@@ -555,10 +576,8 @@ def _classifier(comms_mod: Any, *, env: Mapping[str, str] | None,
             cache[qualified] = state
             return state
 
-        return _classify_checked, True
-    held = (frozenset(running) if running is not None
-            else running_identities(env=env))
-    return _fallback_classify(held), False
+        return _with_own_launches(_classify_checked, ours), True
+    return ours, False
 
 
 def listed(found: Any | None, *, project: str | None, name: str | None,

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A project preset's next comms name skips a name a live launch of this launcher holds,
+  even while comms calls it free, so two launches from one name sequence made one after
+  the other (two jobs in one queue tick) take two names; the second no longer picks the
+  first's name before its wrapper binds it and fails `already bound`. `presets show`,
+  `GET /api/agent-names` and the side sheet count those launches the same way.
 - Home's place menu sorts where a launch can start into tabs by kind: `One-offs`
   (`Scratch`, with notes `+ New inbox folder` and the kept inbox folders, the folders
   launched in, a typed path), `Projects`, `Topics` (projects rows of kind `topic`, with

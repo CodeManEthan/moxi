@@ -388,7 +388,10 @@ A name is free when comms' identity check lets a launch bind it in the launch's 
 the scope typed for the launch, else the preset's, else `[defaults]`'s, else the global
 scope (`GET /api/agent-names` and `presets show` read the preset's, else `[defaults]`'s).
 One held by a live session is `running`, and one comms refuses otherwise (reserved,
-retired or refused) is `taken`. When comms does not answer, the next name is the first no running
+retired or refused) is `taken`. A name a live launch of this launcher holds is `running` too,
+even while comms calls it free: a launch made a moment ago holds its name before its
+wrapper binds it, so two launches made one after the other (two jobs in one queue tick)
+take two names. When comms does not answer, the next name is the first no running
 launch of this launcher holds, marked `checked: false`, and the bind's own check has the
 last word. When the launch mode can't run with a comms name on this install (Codex without
 comms' Codex wrapper or turns' host; headless for a harness comms' headless wrapper doesn't
