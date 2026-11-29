@@ -49,9 +49,9 @@ export interface Segment {
   value: number;
 }
 
-/** One kind a chart's bars are stacked by, with the mark it is drawn in: shades 1 the
- * darkest to 4 the lightest, 5 and 6 lines of the text colour at two angles, and 7 the
- * border's shade. */
+/** One kind a chart's bars are stacked by, with the mark it is drawn in: shades 1 to 4
+ * the theme's series colours 1 to 4, 5 and 6 lines of series 5 and 6 at two angles, and
+ * 7 the border's shade. */
 export interface Series {
   key: string;
   label: string;

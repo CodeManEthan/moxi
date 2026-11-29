@@ -199,8 +199,8 @@ const METER = { width: 96, height: 9 };
 const SEARCH_MS = 200;
 /** The fewest characters a search of the model table takes. */
 const SEARCH_MIN = 2;
-/** The two line fills a stacked bar's fifth and sixth parts are drawn in, set in each
- * svg that draws them. */
+/** The two line fills a stacked bar's fifth and sixth parts are drawn in, series 5 and 6
+ * at two angles, set in each svg that draws them. */
 const SEG_LINES = svg`<defs>
   <pattern id="seg-lines-a" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
     <path d="M1 0V4"></path></pattern>
@@ -369,18 +369,17 @@ const STYLES = css`
   svg.ch text.v { fill: var(--moxi-text); }
   svg.ch .bar { fill: var(--moxi-text); fill-opacity: 0.36; }
   svg.ch .bar.now { fill-opacity: 1; }
-  /* A stacked bar's parts: four shades of the text colour, then lines of it at two
-     angles, then the border's shade; today's at full weight and the other periods' at
-     about half. */
-  svg .seg { fill: var(--moxi-text); }
-  svg .seg.s1 { fill-opacity: 0.55; } svg .seg.s1.now { fill-opacity: 1; }
-  svg .seg.s2 { fill-opacity: 0.4; } svg .seg.s2.now { fill-opacity: 0.72; }
-  svg .seg.s3 { fill-opacity: 0.25; } svg .seg.s3.now { fill-opacity: 0.46; }
-  svg .seg.s4 { fill-opacity: 0.13; } svg .seg.s4.now { fill-opacity: 0.24; }
-  svg .seg.s5 { fill: url(#seg-lines-a); fill-opacity: 0.55; } svg .seg.s5.now { fill-opacity: 1; }
-  svg .seg.s6 { fill: url(#seg-lines-b); fill-opacity: 0.55; } svg .seg.s6.now { fill-opacity: 1; }
-  svg .seg.s7 { fill: var(--moxi-border-strong); fill-opacity: 0.55; } svg .seg.s7.now { fill-opacity: 1; }
-  svg pattern path { stroke: var(--moxi-text); stroke-width: 1.5; }
+  /* A stacked bar's parts: the theme's series colours 1 to 4, then lines of series 5 and
+     6 at two angles (the plain theme's series 4 to 6 are near one grey, and the angle
+     tells them apart), then the border's shade; today's at full weight and the other
+     periods' at about half. */
+  svg .seg { fill-opacity: 0.55; } svg .seg.now { fill-opacity: 1; }
+  svg .seg.s1 { fill: var(--moxi-series-1); } svg .seg.s2 { fill: var(--moxi-series-2); }
+  svg .seg.s3 { fill: var(--moxi-series-3); } svg .seg.s4 { fill: var(--moxi-series-4); }
+  svg .seg.s5 { fill: url(#seg-lines-a); } svg .seg.s6 { fill: url(#seg-lines-b); }
+  svg .seg.s7 { fill: var(--moxi-border-strong); }
+  svg pattern path { stroke-width: 1.5; }
+  svg #seg-lines-a path { stroke: var(--moxi-series-5); } svg #seg-lines-b path { stroke: var(--moxi-series-6); }
   /* The heat map's five steps: the text colour from faint to full; an unused day is a
      border's shade. */
   svg .hc { fill: var(--moxi-text); }
