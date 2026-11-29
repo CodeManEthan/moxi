@@ -99,6 +99,17 @@ test("the curve runs from the window's start to its reset, with a gap named and 
                                                 full_at: "2026-11-20T13:36:00Z" })] });
   assert.deepEqual(curveDraw(full, "day", 780, TODAY, UTC).fan.map((line) => line.end?.text ?? null),
                    [null, "full 13:36"]);
+  // Two that fill half an hour apart, less than their words' width, are kept apart: the
+  // earlier over the 100% line, the later under it.
+  const near = readings({ paces: [pace("recent", { per_hour: 5, at_reset: 100, full_at: "2026-11-20T13:36:00Z" }),
+                                  pace("day", { since: "2026-11-19T06:00:00Z", per_hour: 4.6, at_reset: 100,
+                                                full_at: "2026-11-20T14:06:00Z" })] });
+  const [early, late] = curveDraw(near, "day", 780, TODAY, UTC).fan;
+  assert.deepEqual([early.end.text, late.end.text], ["full 13:36", "full 14:06"]);
+  assert.ok(Math.abs(late.end.x - early.end.x) < "full 13:36".length * 7, "the two ends' words would overlap in place");
+  assert.ok(early.end.y < early.to.y, "the earlier keeps its place over the line");
+  assert.ok(late.end.y - 11 > early.to.y, "the later goes under the line");
+  assert.ok(late.end.y - 11 >= early.end.y + 3, "and clear of the earlier's words");
   const old = curveDraw(readings({ now: at("2026-11-20T09:00:00Z") }), "day", 780, TODAY, UTC);
   assert.equal(old.newest.text, "62% used 06:00", "an old reading says when it was read");
   assert.equal(curveDraw(readings({ opened: null, window_minutes: 0 }), "day", 780, TODAY, UTC), null);

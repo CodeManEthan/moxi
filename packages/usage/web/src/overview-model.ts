@@ -185,6 +185,10 @@ export const EVEN_WORDS = "even pace";
 /** The curve's words are 11 px; a character is taken as this wide, in px, which is wider
  * than most, so two sets of words kept apart by it never touch. */
 const CHAR_PX = 7;
+/** A line of the curve's words, and how far under its place over the 100% line a fill
+ * end's first place under the line is. */
+const LINE_PX = 14;
+const FILL_UNDER = 21;
 
 /** The box words take, from where they are anchored: their right end (`end`), their
  * middle, or their left end (`start`), at their baseline. */
@@ -300,6 +304,19 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
     if (line.end === null) continue;
     if (worded.has(line.end.text)) line.end = null;
     else worded.add(line.end.text);
+  }
+  // Fill ends at the 100% line that would touch are moved apart: from the earliest, each
+  // takes the first of its places, over the line and then under it a line at a time, that
+  // touches no fill end placed before it.
+  const placed: Box[] = [];
+  const filling = fan.flatMap((line) => (line.fills && line.end !== null ? [{ line, end: line.end }] : []))
+    .sort((a, b) => a.end.x - b.end.x);
+  for (const { line, end } of filling) {
+    const places = [end.y, ...filling.map((_, k) => end.y + FILL_UNDER + LINE_PX * k)];
+    const y = places.find((one) => !placed.some((box) => touches(wordsBox(end.text, { x: end.x, y: one }, end.anchor), box)))
+      ?? places[places.length - 1];
+    line.end = { ...end, y };
+    placed.push(wordsBox(end.text, line.end, end.anchor));
   }
   // Ends beside the reset that would touch are moved apart, the lower one down.
   const beside = fan.flatMap((line) => (line.fills || line.end === null ? [] : [{ line, end: line.end }]))
