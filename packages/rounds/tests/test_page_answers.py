@@ -178,6 +178,9 @@ def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kin
     assert "    > nightly, at two" in message
     if kind != EXPLAIN:
         assert receipt["command"].endswith(f"--record comms:{receipt['message']['id']}")
+        # The message tells the agent that SAID is the quoted words, copied unchanged.
+        assert ("TEXT in each command is your wording of the words quoted above it, and "
+                "SAID is those words, copied unchanged:") in message
 
 
 SHELL_WORDS = 'costs $5 and `date` too, "quoted" and \\ a backslash\nline two'
