@@ -6,7 +6,7 @@ A prompt that leaves none runs no first search.
 
 **The first search (`prefetch`).** It runs in parts (`Part`), each searching past
 sessions with `moxi_memory.api.search` for the keywords and keeping the best
-`subconscious.prefetch_hits` hits, leaving out the session itself (the fork holds its
+`recall.prefetch_hits` hits, leaving out the session itself (the fork holds its
 whole conversation) and subagent rows, and reading the notes: the Markdown files under
 the part's notes directories whose text holds the most of the keywords, at most
 `NOTES_SHOWN` of each part, each with its first `NOTES_LINES` matching lines and one line
@@ -16,7 +16,7 @@ are read again for their lines. Directories and files whose names start with a d
 not read; a file larger than `NOTES_FILE_MAX_BYTES`, or one that isn't valid UTF-8, is
 skipped; files that match alike are ordered by path. A notes directory that doesn't exist is none.
 
-`subconscious.scope` says where. `project`: one part, the session's project and its
+`recall.scope` says where. `project`: one part, the session's project and its
 notes directory. `everywhere`: one part, the whole index and the notes root.
 `project-first`: two parts, both run every time: the project's, then everything beyond
 it, which is the whole index's best hits less the sessions the project's part showed and
@@ -76,7 +76,7 @@ PROJECT_PART = "project"
 BEYOND_PART = "beyond"
 PROJECT_HEADING = "In this project, {project}:"
 BEYOND_HEADING = "Beyond this project:"
-NO_SEARCH = "(no first search: subconscious.prefetch_hits is 0)"
+NO_SEARCH = "(no first search: recall.prefetch_hits is 0)"
 
 TEMPLATE = """\
 You are a recall fork of this session. You have its whole conversation so far. {start}

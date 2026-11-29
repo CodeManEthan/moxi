@@ -156,10 +156,11 @@ _reported_error: str | None = None
 
 
 def subconscious_settings() -> dict:
-    """memory's `subconscious.*` settings now, keyed by their last names: the last good
-    ones while the config file is in error, and the defaults when none were ever good.
-    A config error is reported to the process's log as a warning, once per error text,
-    whether or not a good read came before it."""
+    """The settings a recall's child reads now, keyed by their last names
+    (`recall_start.subconscious_settings`): the last good ones while the config file is
+    in error, and the defaults when none were ever good. A config error is reported to
+    the process's log as a warning, once per error text, whether or not a good read came
+    before it."""
     global _good_subconscious, _reported_error
     from moxi.config import ConfigError
 
