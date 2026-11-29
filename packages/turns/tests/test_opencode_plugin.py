@@ -1,6 +1,12 @@
 """turns' OpenCode plugin file, run under node against a fake OpenCode client: it refuses
 what the guards-only ping refuses, falls back to the record when the ping doesn't answer,
-and its copies of the guards' cover rules and reasons equal the Python ones."""
+and its copies of the guards' cover rules and reasons equal the Python ones.
+
+And where turns places it: setup puts it and its settings file in the user's OpenCode
+plugin folder and removal takes them out; a session typed by hand and one under turns'
+host each load it from there, by OpenCode's loading rule under node and, where an
+OpenCode program is on this machine, by that OpenCode's own resolved config; and the
+doctor names a plugin that is missing."""
 
 from __future__ import annotations
 
@@ -14,7 +20,7 @@ import sys
 import pytest
 
 from conftest import write_config
-from moxi_turns import opencode_plugin
+from moxi_turns import doctor, harness_setup, opencode, opencode_plugin
 from moxi_turns.guards import GUARDS, NO_NESTED_AGENTS_DENY, REMOVAL_MATCH, removal, seen
 
 NODE = shutil.which("node")
@@ -181,3 +187,292 @@ def test_the_first_answer_line_counts_though_the_ping_runs_on_past_the_wall(
             "flush=True); time.sleep(11)"]
     out = run_plugin(tmp_path, [SHELL_LS], ping=late, timeout=90)
     assert out["answers"] == ["refused by a guard"]
+
+
+# -- where turns places it ----------------------------------------------------------------
+
+REAL_OPENCODE = shutil.which("opencode")
+needs_opencode = pytest.mark.skipif(REAL_OPENCODE is None, reason="no OpenCode on PATH")
+
+
+def plugins_dir():
+    return opencode_plugin.plugin_dir()
+
+
+def test_the_plugin_dir_is_xdg_config_home_else_dot_config(tmp_path):
+    home = {"HOME": str(tmp_path / "h"), "USERPROFILE": str(tmp_path / "h")}
+    assert opencode_plugin.plugin_dir({**home, "XDG_CONFIG_HOME": str(tmp_path / "x")}) == \
+        tmp_path / "x" / "opencode" / "plugins"
+    for unset in ({}, {"XDG_CONFIG_HOME": ""}):
+        assert opencode_plugin.plugin_dir({**home, **unset}) == \
+            tmp_path / "h" / ".config" / "opencode" / "plugins"
+
+
+@pytest.fixture
+def no_opencode(monkeypatch):
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: None)
+
+
+@pytest.fixture
+def some_opencode(monkeypatch):
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: "/x/opencode")
+
+
+def test_setup_places_the_plugin_and_its_settings_and_teardown_takes_them_out(
+        some_opencode, capsys):
+    # OpenCode's own files in its config folder, and a plugin of the user's.
+    config_dir = plugins_dir().parent
+    plugins_dir().mkdir(parents=True)
+    (config_dir / "package.json").write_text("{}")
+    (config_dir / ".gitignore").write_text("node_modules\n")
+    (config_dir / "node_modules").mkdir()
+    (plugins_dir() / "mine.js").write_text("export const Mine = async () => ({})\n")
+    assert harness_setup.setup() == 0, capsys.readouterr()
+    assert (plugins_dir() / opencode_plugin.PLUGIN_FILE).read_bytes() == \
+        opencode_plugin.plugin_source().read_bytes()
+    assert json.loads((plugins_dir() / opencode_plugin.SETTINGS_FILE).read_text()) == {
+        "ping": opencode_plugin.ping_argv(), "guards_seen": str(seen.record_path())}
+    assert "placed the OpenCode guards plugin" in capsys.readouterr().out
+    # The only script of turns' there is the plugin: OpenCode loads every top-level .js.
+    assert sorted(p.name for p in plugins_dir().iterdir()) == sorted(
+        ["mine.js", opencode_plugin.PLUGIN_FILE, opencode_plugin.SETTINGS_FILE])
+    assert harness_setup.teardown() == 0, capsys.readouterr()
+    assert sorted(p.name for p in plugins_dir().iterdir()) == ["mine.js"]
+    assert sorted(p.name for p in config_dir.iterdir()) == \
+        [".gitignore", "node_modules", "package.json", "plugins"]
+
+
+def test_a_second_place_writes_nothing_and_a_moved_ping_rewrites_the_settings():
+    first = opencode_plugin.place(ping=["/a/moxi-turns-ping"])
+    assert first.startswith("placed")
+    assert opencode_plugin.place(ping=["/a/moxi-turns-ping"]).startswith(
+        "the OpenCode guards plugin is in place")
+    assert opencode_plugin.place(ping=["/b/moxi-turns-ping"]).startswith("placed")
+    settings = json.loads((plugins_dir() / opencode_plugin.SETTINGS_FILE).read_text())
+    assert settings["ping"] == ["/b/moxi-turns-ping"]
+
+
+def test_removal_with_nothing_placed_does_nothing():
+    assert opencode_plugin.remove() == []
+
+
+def test_setup_without_opencode_skips_its_step_and_makes_no_config_dir(no_opencode, capsys):
+    assert not plugins_dir().parent.exists()
+    assert harness_setup.setup() == 0
+    out = capsys.readouterr().out
+    assert f"turns: {opencode_plugin.SKIPPED}" in out
+    assert "moxi install turns again once OpenCode is installed" in opencode_plugin.SKIPPED
+    assert not plugins_dir().parent.exists()
+
+
+def test_installed_is_opencode_found_as_the_host_finds_it(monkeypatch, tmp_path):
+    seen_paths = []
+
+    def resolve(path=None):
+        seen_paths.append(path)
+        return None
+
+    monkeypatch.setattr(opencode, "resolve_binary", resolve)
+    assert not opencode_plugin.installed({"PATH": str(tmp_path)})
+    assert seen_paths == [str(tmp_path)]
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: "/x/opencode")
+    assert opencode_plugin.installed()
+
+
+def test_teardown_removes_the_plugin_once_opencode_is_gone(monkeypatch, capsys):
+    opencode_plugin.place(ping=["/a/moxi-turns-ping"])
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: None)
+    assert not opencode_plugin.installed()
+    assert harness_setup.teardown() == 0, capsys.readouterr()
+    assert not opencode_plugin.is_placed()
+    assert "removed the OpenCode guards plugin" in capsys.readouterr().out
+
+
+def test_setup_that_cannot_place_the_plugin_fails(some_opencode, capsys):
+    plugins_dir().parent.mkdir(parents=True)
+    plugins_dir().write_text("not a folder")
+    assert harness_setup.setup() == 1
+    assert "cannot place the OpenCode guards plugin" in capsys.readouterr().err
+
+
+# -- a session typed by hand and one under turns' host ------------------------------------
+
+#: OpenCode's loading rule, under node: every `*.js`/`*.ts` at the top level of
+#: `{plugin,plugins}` in the global config folder (`XDG_CONFIG_HOME`, else `.config` in
+#: the home folder), with the plugins `OPENCODE_CONFIG_CONTENT` names, deduped by file URL;
+#: none under `OPENCODE_PURE`. Each export is called and its `tool.execute.before` run on
+#: each case, as in `DRIVER`.
+LOADER = r"""
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [casesPath] = process.argv.slice(2)
+const urls = []
+if (!process.env.OPENCODE_PURE) {
+  const base = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'opencode')
+  for (const sub of ['plugin', 'plugins']) {
+    const d = join(base, sub)
+    if (!existsSync(d)) continue
+    for (const f of readdirSync(d).sort())
+      if (/\.(js|ts)$/.test(f)) urls.push(pathToFileURL(join(d, f)).href)
+  }
+  const content = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}')
+  for (const spec of content.plugin || []) urls.push(spec)
+}
+const client = { session: { get: async ({ path: { id } }) => ({ data: { id } }) } }
+const befores = []
+for (const url of [...new Set(urls)]) {
+  const mod = await import(url)
+  for (const fn of Object.values(mod)) {
+    const hooks = await fn({ client, directory: process.cwd() })
+    if (hooks['tool.execute.before']) befores.push(hooks['tool.execute.before'])
+  }
+}
+const out = { loaded: [...new Set(urls)], answers: [] }
+for (const c of JSON.parse(readFileSync(casesPath, 'utf8'))) {
+  try {
+    for (const before of befores)
+      await before({ tool: c.tool, sessionID: c.session, callID: 'c-1' }, { args: c.args })
+    out.answers.push(null)
+  } catch (e) {
+    out.answers.push(String(e.message))
+  }
+}
+console.log(JSON.stringify(out))
+"""
+
+
+def run_opencode_like(tmp_path, env, cases) -> dict:
+    driver = tmp_path / "loader.mjs"
+    driver.write_text(LOADER)
+    cases_path = tmp_path / "cases.json"
+    cases_path.write_text(json.dumps(cases))
+    done = subprocess.run([NODE, str(driver), str(cases_path)], capture_output=True,
+                          text=True, timeout=60, env=env, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def hosted_env(tmp_path) -> dict:
+    """The environment turns' OpenCode host gives the `opencode serve` it starts."""
+    return opencode.OpenCodeHarness(tmp_path, options={"model": "x/y"}).server_env()
+
+
+@needs_node
+@pytest.mark.parametrize("who", ["by hand", "hosted"])
+def test_a_session_typed_by_hand_and_a_hosted_one_each_refuse_a_covered_call(
+        who, turns_env, tmp_path, some_opencode, capsys):
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    assert harness_setup.setup() == 0, capsys.readouterr()
+    env = dict(os.environ) if who == "by hand" else hosted_env(tmp_path)
+    out = run_opencode_like(tmp_path, env, [SHELL_RM, SHELL_LS])
+    # Loaded once, from the user's plugin folder: the host doesn't name it again.
+    assert out["loaded"] == [(plugins_dir() / opencode_plugin.PLUGIN_FILE).as_uri()]
+    assert out["answers"] == [removal.HARNESS_REASONS["opencode"]["T"], None]
+
+
+@needs_node
+def test_after_removal_no_session_loads_it(turns_env, tmp_path, some_opencode, capsys):
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    assert harness_setup.setup() == 0
+    assert harness_setup.teardown() == 0, capsys.readouterr()
+    out = run_opencode_like(tmp_path, dict(os.environ), [SHELL_RM])
+    assert out == {"loaded": [], "answers": [None]}
+
+
+def resolved_plugins(env, cwd) -> list[dict]:
+    """The plugins a real OpenCode resolves for `env`, from `opencode debug config`."""
+    done = subprocess.run([REAL_OPENCODE, "debug", "config"], capture_output=True,
+                          text=True, timeout=90, env=env, cwd=cwd,
+                          stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout).get("plugin_origins") or []
+
+
+@needs_opencode
+@pytest.mark.parametrize("who", ["by hand", "hosted"])
+def test_opencode_itself_loads_the_placed_plugin_once_and_not_its_settings(
+        who, tmp_path):
+    opencode_plugin.place(ping=["/opt/moxi/bin/moxi-turns-ping"])
+    work = tmp_path / "work"
+    work.mkdir()
+    env = dict(os.environ) if who == "by hand" else hosted_env(work)
+    plugin_url = (plugins_dir() / opencode_plugin.PLUGIN_FILE).as_uri()
+    origins = resolved_plugins(env, work)
+    assert [o["spec"] for o in origins] == [plugin_url]
+    assert origins[0]["scope"] == "global"
+    opencode_plugin.remove()
+    assert resolved_plugins(env, work) == []
+
+
+# -- the doctor ----------------------------------------------------------------------------
+
+
+def test_the_row_is_off_with_no_plugin_and_no_opencode(no_opencode):
+    row = opencode_plugin.row()
+    assert (row.name, row.state, row.fix) == ("OpenCode plugin", "off", None)
+    assert row.detail.startswith("OpenCode is not installed here")
+
+
+@pytest.mark.parametrize("left", ["as placed", "ping gone", "edited"])
+def test_a_plugin_left_from_before_reads_off_while_opencode_is_not_installed(
+        left, no_opencode):
+    opencode_plugin.place(ping=["/no/such/moxi-turns-ping"] if left == "ping gone" else None)
+    if left == "edited":
+        with open(plugins_dir() / opencode_plugin.PLUGIN_FILE, "a") as fh:
+            fh.write("// edited\n")
+    row = opencode_plugin.row()
+    assert (row.state, row.fix) == ("off", None), row
+    assert row.detail.startswith("OpenCode is not installed here")
+    assert "from before" in row.detail and str(plugins_dir()) in row.detail
+
+
+def test_the_row_names_a_missing_plugin_where_opencode_is(some_opencode):
+    row = opencode_plugin.row()
+    assert row.state == "fail" and "missing" in row.detail and str(plugins_dir()) in row.detail
+    assert row.fix == "moxi install turns"
+
+
+def test_the_row_passes_once_placed_and_is_among_opencodes_rows(some_opencode):
+    opencode_plugin.place()
+    row = opencode_plugin.row()
+    assert row.state == "ok", row.detail
+    assert [r.name for r in opencode.rows()] == ["OpenCode binary (experimental host)",
+                                                 "OpenCode plugin"]
+
+
+@pytest.mark.parametrize("settings", [None, "not json", {"ping": []},
+                                      {"ping": ["/no/such/moxi-turns-ping"]}],
+                         ids=["none", "garbled", "no ping", "ping gone"])
+def test_the_row_fails_when_the_plugin_cant_start_its_ping(settings, some_opencode):
+    opencode_plugin.place()
+    path = plugins_dir() / opencode_plugin.SETTINGS_FILE
+    if settings is None:
+        path.unlink()
+    else:
+        path.write_text(settings if isinstance(settings, str) else json.dumps(settings))
+    row = opencode_plugin.row()
+    assert row.state == "fail" and "by the record alone" in row.detail
+
+
+def test_the_row_warns_on_a_plugin_other_than_this_turns_ships(some_opencode):
+    opencode_plugin.place()
+    with open(plugins_dir() / opencode_plugin.PLUGIN_FILE, "a") as fh:
+        fh.write("// edited\n")
+    row = opencode_plugin.row()
+    assert row.state == "warn" and "differs" in row.detail
+
+
+def test_a_guard_on_runs_in_the_plugin_once_it_is_placed(turns_env, some_opencode):
+    write_config(turns_env, "[guards]\nremoval = true\n")
+
+    def rows():
+        return {r.name: r for r in doctor.check()}
+
+    before = rows()
+    assert "plugin isn't in place for opencode" in before["guard turns.removal: opencode"].detail
+    opencode_plugin.place()
+    after = rows()
+    assert "guard turns.removal: opencode" not in after
+    assert "opencode in the plugin" in after["guards"].detail

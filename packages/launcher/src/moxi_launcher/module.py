@@ -72,6 +72,9 @@ OPTIONAL = {
     "secrets": "secrets' chat redaction with its personal-data set, which the work "
                "section of the connector's startup tool needs. Without it that section "
                "is off.",
+    "fleet": "The fleet lead: the lead_fleet row stamps the variable that makes a launch "
+             "the fleet lead, whose start text gives its role, its task paths and the "
+             "Moxi modules installed. A fork drops it. Without it the row isn't offered.",
 }
 GATED = {}
 #: Each Moxi variable the launcher reads outside moxi.paths and moxi.config, and why: the
