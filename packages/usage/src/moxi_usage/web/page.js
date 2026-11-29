@@ -670,8 +670,9 @@ ${h.get(D.key)??D.key} ${r.partWords(D.value)}`).join(""),j=l==="month"?Fn(x):x=
   .tr2.th span { white-space: normal; }
   .tbl .d { color: var(--moxi-text-dim); }
   /* A cost that is not whole: a dim mark after it, its reason on hover and, for a screen
-     reader, in the cell's text. */
-  .nw { margin-left: 2px; color: var(--moxi-text-dim); cursor: help; }
+     reader, in the cell's text. The hidden text is placed against the mark, so in a table
+     that scrolls in its box it stays in the box and never widens the page. */
+  .nw { position: relative; margin-left: 2px; color: var(--moxi-text-dim); cursor: help; }
   .vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
         clip-path: inset(50%); white-space: nowrap; border: 0; }
   .tbl td.wrap { min-width: 8em; white-space: normal; overflow-wrap: anywhere; }
