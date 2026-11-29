@@ -722,7 +722,7 @@ def _presets_names(module) -> set[str]:
 def test_the_presets_file_is_written_only_through_save_and_remove():
     readers = {"read", "check", "layered", "harness_of", "Request", "Presets", "Preset",
                "Layered", "ERROR", "DEFAULTS", "PRESET", "TWO_SPELLINGS", "mode_of",
-               "off_posture_rows", "SHIPPED", "TYPED", "LEFT_OUT", "dir_place", "HOME",
+               "off_posture_rows", "SHIPPED", "TYPED", "FILLED", "LEFT_OUT", "dir_place", "HOME",
                "projects_api", "INLINE_TEXT", "spelling", "UNSPELLED", "Unsaved",
                "PresetChanged"}
     writers = {"save", "remove"}

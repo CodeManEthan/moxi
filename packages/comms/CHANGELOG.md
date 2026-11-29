@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `docs/adapters.md` says Moxi places no skills in `~/.agents/skills`, so the skills an
+  OpenCode session finds there are the person's own.
 - The connector's message tools answer a read comms refuses with the code `refused` again,
   not `on_refused`, which a rename of callback names had put there by mistake.
 - With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
