@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The page needs moxi-ui 0.2.9, the first to define the kit's switch that the add
+  panel's choices are drawn with, so the `ui` extra asks for moxi-ui 0.2.9 or later.
 - The add panel's choices of two or three (how it runs, what it is, the schedule, on or
   off) are moxi-ui's `<moxi-ui-switch>`: the chosen one is outlined in the accent, and the
   arrow keys step the choice. Needs the moxi-ui that defines it.

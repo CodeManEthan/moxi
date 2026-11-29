@@ -2,6 +2,8 @@
 
 ## 0.1.6 (unreleased)
 
+- The page needs moxi-ui 0.2.9, the first to define the kit's popover that its record
+  box hangs in, so the `ui` extra asks for moxi-ui 0.2.9 or later.
 - New project setting `generated_files = { paths, commands, timeout_s }`: the files a
   merge rebuilds instead of conflicting on them, the command lines that remake them (run
   in order with no shell, each found on `PATH`), and how long they may run in all, 300
