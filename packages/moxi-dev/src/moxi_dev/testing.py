@@ -172,9 +172,11 @@ on any machine. `change_time_settings()` temporarily chooses a zone offset diffe
 from both the current one and `far_zone()` and chooses the other clock. `move_wall_clock`
 temporarily moves bound wall-clock functions forward by one day and seven hours in the
 modules and clock-bearing instances a test gives it; it also moves `moxi.times`, but not
-monotonic clocks. `assert_no_raw_times(text, clock)` refuses an ISO stamp, a time with
-`Z` or ` UTC`, and under `12-hour` a 24-hour time (an hour from 13 or with a leading zero
-and no AM or PM), under `24-hour` any AM or PM.
+monotonic clocks. It does not move an import made inside a render's own body or a clock
+bound in a default argument, so those remain review checks.
+`assert_no_raw_times(text, clock)` refuses an ISO stamp, a time with `Z` or ` UTC`, and
+under `12-hour` a 24-hour time (an hour from 13 or with a leading zero and no AM or PM),
+under `24-hour` any AM or PM.
 
 The fsync seam: `os.fsync` (and `os.fdatasync`) is a no-op in every test that is not
 marked `honest_fsync`; the no-op still refuses a closed descriptor. Code must call
@@ -2426,7 +2428,8 @@ def move_wall_clock(modules: Iterable[Any], *, instances: Iterable[Any] = ()) \
     `modules` holds modules whose bound `time`, `datetime` and `date` functions or
     classes move. `moxi.times` moves too. Each object in `instances` must have a `clock`
     attribute, which is set to the moved `time.time`. Every binding is restored on exit,
-    and `time.monotonic` is unchanged.
+    and `time.monotonic` is unchanged. An import made inside the body under test and a
+    clock bound in a default argument do not move, so those uses remain review checks.
     """
     import datetime as datetime_module
     import types

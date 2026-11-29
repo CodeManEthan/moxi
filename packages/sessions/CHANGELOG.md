@@ -3,11 +3,12 @@
 ## Unreleased
 
 - The connector's `list_sessions` and `read_session` answers now carry every displayed
-  fact in their structured values and render their text from those values. Times carry
-  the shown zone's offset and a settings-formatted display string; transcript reads also
-  carry their requested time and turn count. Source framing and withheld unscannable
-  strings are explicit, and the connector dependencies now require the releases that
-  provide these time and answer-contract APIs.
+  fact in their structured values and render their text from those values. They add
+  `around`, `around_shown`, `turns`, `heading`, `source`, `unscanned`, `changed_shown`
+  and `at_shown`. Raw `started`, `changed`, `around` and `at` times use ISO 8601 with the
+  shown zone's offset; the `_shown` fields follow the configured zone and clock. The
+  connector dependencies now require the releases that provide these time and
+  answer-contract APIs.
 - `Keep warm` is gone from the running group: a waiting session nothing keeps warm is a
   plain warning with `Open` alone, and keep-warm is set at launch. The page no longer
   posts to launcher's `/api/keep-warm`.

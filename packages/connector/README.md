@@ -210,7 +210,9 @@ Provider tests call `moxi_connector.testing.check_answer` on every answer. It ch
 schema and refusal pair. For a success with a schema, the calling test passes settings
 and wall-clock contexts; the check renders a fresh JSON copy plainly and under each
 context and requires every render to equal the text. A monotonic clock, the environment,
-configuration files and other files remain review checks.
+configuration files and other files remain review checks. So does a render that imports
+`time` or `datetime` inside its own body, or binds a clock in a default argument. The
+wall-clock context does not move those bindings.
 
 Each call gets a `Ctx`: the grant's id and label, the request id, `log(**fields)` to add
 fields to the call's log row (names that could carry a secret or a message body are

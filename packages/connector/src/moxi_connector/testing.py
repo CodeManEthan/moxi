@@ -5,7 +5,9 @@ an output schema, the calling test passes settings and wall-clock contexts. The 
 renders a fresh JSON copy plainly and once under each context. This catches renders that
 read those sources instead of reading the value. The check cannot move a monotonic
 clock, the environment, configuration files or other files, so those remain review
-checks.
+checks. A render that imports `time` or `datetime` inside its own body, or binds a clock
+in a default argument, also remains a review check because the wall-clock context does
+not move that binding.
 """
 
 from __future__ import annotations
