@@ -45,10 +45,7 @@
 // With launcher installed it reads launcher's `/api/running` when it opens, when the roster
 // changes, when its tab is shown again and every 30 s while the tab is visible, and joins
 // each running launch to its bound address (`launched-model.ts`): where it runs, its cache
-// fact, the `Session` line with the model and effort the launch was started with, and
-// `Keep warm` on a row launcher would let a press cover. A press posts to launcher's
-// `/api/keep-warm` and disables the button until the answer and the next value of `running`
-// have come, or for 20 s; a refusal's note leads line three until the next value.
+// fact, and the `Session` line with the model and effort the launch was started with.
 //
 // With sessions installed it reads sessions' `/api/session` for each live address with a
 // session id and a harness that launcher gives no where (`session-model.ts`), once
@@ -88,11 +85,8 @@ import {
 } from "./frame-model.ts";
 import type { Down, Empty, Frame, FrameRow, Placed } from "./frame-model.ts";
 import type { OtherName } from "./agents-model.ts";
-import {
-  answered, expired, joinRunning, KEEP_WARM_PATH, NO_PRESSES, parseRunning, pressBody, pressed, pressNote, PRESS_WAIT_MS,
-  RUNNING_PATH, runningLine, SESSIONS_LINK, valueCame,
-} from "./launched-model.ts";
-import type { Presses, Running } from "./launched-model.ts";
+import { joinRunning, parseRunning, RUNNING_PATH, runningLine, SESSIONS_LINK } from "./launched-model.ts";
+import type { Running } from "./launched-model.ts";
 import { byHim, parseQueue } from "./messages-model.ts";
 import { headerOf, isDue, keyOf, parseSessionHeader, rereadable, rereadAnswered, sessionLine, sessionOf, sessionPath,
   sessionWhere, wantedSessions } from "./session-model.ts";
@@ -138,7 +132,6 @@ const STYLES = css`
   .grp .gl { grid-column: 2; min-width: 0; }
   moxi-ui-row[open] + moxi-ui-row { border-top: 1px solid var(--moxi-border); padding-top: 3px; }
   .do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  .do:disabled { cursor: default; }
   /* The last rows read while the daemon isn't answering: every word dim. */
   .stale moxi-ui-row { --moxi-text: var(--moxi-text-dim); }
 
@@ -294,9 +287,6 @@ export class CommsPage extends LitElement {
   #leadsAsked = false;
   #leadsOut = false;
   #leadsAgain = false;
-  /** The presses of `Keep warm`, and each press's longest wait, by request id. */
-  #presses: Presses = NO_PRESSES;
-  #pressWaits = new Map<string, ReturnType<typeof setTimeout>>();
   /** Which copy act reads `Copied`. */
   #copied: string | null = null;
   #stop: (() => void) | null = null;
@@ -343,7 +333,6 @@ export class CommsPage extends LitElement {
         this.#running = value;
         this.#runningLine = runningLine(result.status, value);
         this.#runningAnswered = true;
-        if (value !== null) this.#presses = valueCame(this.#presses, value);
         this.requestUpdate();
       } while (this.#runningAgain);
     } finally {
@@ -440,29 +429,6 @@ export class CommsPage extends LitElement {
     }
   }
 
-  /** A press of `Keep warm`: posts the launch's request id to launcher and waits, its
-   * button disabled, for the answer and the next value of `running`, or `PRESS_WAIT_MS`;
-   * a press that went reads that value at once. */
-  async #press(request: string): Promise<void> {
-    if (this.#presses.waiting[request] !== undefined) return;
-    this.#presses = pressed(this.#presses, request);
-    clearTimeout(this.#pressWaits.get(request));
-    this.#pressWaits.set(request, setTimeout(() => {
-      this.#pressWaits.delete(request);
-      this.#presses = expired(this.#presses, request);
-      this.requestUpdate();
-    }, PRESS_WAIT_MS));
-    this.requestUpdate();
-    const answer = await api("launcher", KEEP_WARM_PATH, pressBody(request));
-    if (!this.isConnected) return;
-    const note = pressNote(answer);
-    this.#presses = answered(this.#presses, request, note);
-    this.requestUpdate();
-    // A press that went reads the next value at once; a refusal's note stays until the next
-    // read brings one.
-    if (note === null) void this.#readRunning();
-  }
-
   /** Reads again each message the page shows of the days before today, so their read
    * states and `taken back` follow the books as today's do. One at a time. */
   async #rereadDays(): Promise<void> {
@@ -549,9 +515,6 @@ export class CommsPage extends LitElement {
     clearInterval(this.#mailTimer);
     clearTimeout(this.#copyTimer);
     this.#waited.stop();
-    for (const wait of this.#pressWaits.values()) clearTimeout(wait);
-    this.#pressWaits.clear();
-    this.#presses = NO_PRESSES;
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -668,7 +631,7 @@ export class CommsPage extends LitElement {
       roster: feed, kept: this.#kept, mail, now: feed.now(), today: this.#today, hasCache: installed("cache"),
       hasLauncher: installed("launcher"), opensBox: installed("launcher") && !gateway(), waitedMs: this.#waited.waitedMs(), at: this.#at, placed: this.#placed,
       launched: installed("launcher") ? joinRunning(this.#running, this.#kept?.value.rows ?? [], this.#when) : null,
-      presses: this.#presses, runningLine: installed("launcher") ? this.#runningLine : null,
+      runningLine: installed("launcher") ? this.#runningLine : null,
       // The box that sent keeps its row, and so its answer, until the next act in it.
       keep: this.#box !== null && this.#box.lineFrom === "send" ? this.#box.to : null,
       messagesRead: this.#messages !== null && !this.#messages.loading,
@@ -920,11 +883,7 @@ export class CommsPage extends LitElement {
           data-action="message" @click=${() => this.#act({ kind: "message", to: item.to as string })}>${ACT_WORDS.message
           }</button>` : nothing}<button type="button" slot="acts" class="do" data-action="close" aria-expanded="true"
           @click=${toggle}>${CLOSE}</button>`
-        : row.acts.map((act) => act.kind === "keep-warm"
-          ? html`<button type="button" slot="acts" class="do" data-action="keep-warm" title=${act.title}
-            aria-description=${act.title} ?disabled=${item.pressing}
-            @click=${() => void this.#press(act.request_id)}>${ACT_WORDS[act.kind]}</button>`
-          : act.kind === "launch" ? this.#launch(row.name)
+        : row.acts.map((act) => act.kind === "launch" ? this.#launch(row.name)
           : html`<button type="button" slot="acts" class="do" data-action=${act.kind} @click=${() => this.#act(act)}>${
             ACT_WORDS[act.kind]}</button>`)}
       ${item.open && item.to !== null ? mail ? this.#mailPart() : this.opened(item, item.to) : nothing}

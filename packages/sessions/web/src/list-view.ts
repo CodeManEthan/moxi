@@ -36,9 +36,7 @@
 // With launcher installed the list also reads launcher's `/api/running` with each read of
 // the list, and at the desk follows launcher's topic `running`; the running group
 // (`running.ts`, `list.ts`) is drawn first. A running row opens in place as the list's rows
-// do. `Keep warm` posts the launch's request id to launcher's `/api/keep-warm` and is
-// disabled until the answer and the next value of `running` have come, or for 20 s; a
-// refusal's words are the row's third line until the next value.
+// do.
 //
 // With turns installed, at the desk, the list also reads turns' `/api/sessions` with each
 // read of the list and follows turns' topic `sessions`. Each running row then says what
@@ -78,11 +76,8 @@ import type {
 } from "./list.ts";
 import { ListReader, mayWrite, SavedScroll, unreadOpened } from "./restore.ts";
 import type { Act, Change } from "./restore.ts";
-import {
-  answered, canResume, expired, KEEP_WARM, KEEP_WARM_PATH, NO_PRESSES, parseRunning, pastPath, pressBody, pressed,
-  pressNote, PRESS_WAIT_MS, RUNNING_PATH, RUNNING_TOPIC, runningKey, runningRead, valueCame,
-} from "./running.ts";
-import type { Presses, RunningRead } from "./running.ts";
+import { canResume, parseRunning, pastPath, RUNNING_PATH, RUNNING_TOPIC, runningKey, runningRead } from "./running.ts";
+import type { RunningRead } from "./running.ts";
 import { LABELS as LIVE_LABELS, LIVE_PATH, LIVE_TOPIC, liveRead, parseLive } from "./live.ts";
 import type { LiveOpened, LiveRead } from "./live.ts";
 import { CLOCKS_PATH, CLOCKS_TOPIC, clocksRead, clocksTopic, nextCold, serverNow } from "./clocks.ts";
@@ -158,10 +153,7 @@ const STYLES = css`
   .grp .gl { grid-column: 2; min-width: 0; }
   moxi-ui-row[open] + moxi-ui-row { border-top: 1px solid var(--moxi-border); padding-top: 3px; }
   .do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
-  /* Keep warm is set in the text colour: the one act a session going cold uncovered carries. */
-  .do.warm { color: var(--moxi-text); }
   .do:hover:not(:disabled) { text-decoration: underline; }
-  .do:disabled { color: var(--moxi-text-faint); opacity: 0.6; cursor: default; }
   /* A row opened in place: label, what it says, and an act at the right end. */
   .det { margin: 9px 0 3px; padding: 8px 0 0; border-top: 1px solid var(--moxi-border); font-size: 13px; line-height: 18px;
          cursor: auto; }
@@ -269,9 +261,6 @@ export class SessionsList extends LitElement {
   #clocksAgain = false;
   #stopClocks: (() => void) | null = null;
   #coldTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The presses of `Keep warm`, and each press's longest wait, by request id. */
-  #presses: Presses = NO_PRESSES;
-  #pressWaits = new Map<string, ReturnType<typeof setTimeout>>();
   /** Settles at the first answer of launcher's running launches, so the scroll lands
    * after the running group above the list is drawn; settled from the start without
    * launcher. */
@@ -375,9 +364,6 @@ export class SessionsList extends LitElement {
     if (this.#coldTimer !== null) clearTimeout(this.#coldTimer);
     this.#coldTimer = null;
     this.#ranOnce();
-    for (const wait of this.#pressWaits.values()) clearTimeout(wait);
-    this.#pressWaits.clear();
-    this.#presses = NO_PRESSES;
   }
 
   // -- reading -----------------------------------------------------------------------------
@@ -507,7 +493,6 @@ export class SessionsList extends LitElement {
         if (!this.isConnected) return;
         this.#running = runningRead(answer);
         this.#ranOnce();
-        if (this.#running?.value) this.#presses = valueCame(this.#presses, this.#running.value);
         this.#runningChanged();
         this.requestUpdate();
       } while (this.#runningAgain);
@@ -522,30 +507,8 @@ export class SessionsList extends LitElement {
     if (value === null || !this.isConnected) return;
     this.#running = runningRead({ status: 200, data });
     this.#ranOnce();
-    if (value.state === "up") this.#presses = valueCame(this.#presses, value);
     this.#runningChanged();
     this.requestUpdate();
-  }
-
-  /** A press of `Keep warm`: posts the launch's request id to launcher and waits, its
-   * button disabled, for the answer and the next value of `running`, or `PRESS_WAIT_MS`;
-   * a press that went reads that value at once. */
-  async #press(request: string): Promise<void> {
-    if (this.#presses.waiting[request] !== undefined) return;
-    this.#presses = pressed(this.#presses, request);
-    clearTimeout(this.#pressWaits.get(request));
-    this.#pressWaits.set(request, setTimeout(() => {
-      this.#pressWaits.delete(request);
-      this.#presses = expired(this.#presses, request);
-      this.requestUpdate();
-    }, PRESS_WAIT_MS));
-    this.requestUpdate();
-    const answer = await api("launcher", KEEP_WARM_PATH, pressBody(request));
-    if (!this.isConnected) return;
-    const note = pressNote(answer);
-    this.#presses = answered(this.#presses, request, note);
-    this.requestUpdate();
-    if (note === null) void this.#readRunning();
   }
 
   /** After a value of the running launches: when the sessions launcher runs are not those
@@ -876,7 +839,7 @@ export class SessionsList extends LitElement {
     const clocks = this.#readsCache() ? this.#clocks : null;
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
     this.#waitForCold(now);
-    const view = listView(state, { launcher: installed("launcher"), running: this.#running, presses: this.#presses, desk,
+    const view = listView(state, { launcher: installed("launcher"), running: this.#running,
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null });
     const filters = filterLine(state, this.#filters());
@@ -1037,16 +1000,12 @@ export class SessionsList extends LitElement {
   #row(row: RowView, running: RunningRowView | null = null) {
     const toggle = (): void => this.#toggleRow(row);
     const desk = !gateway();
-    const keep = running !== null && running.keepWarm !== null && desk ? running : null;
     return html`<moxi-ui-row ?toggles=${row.act !== null || row.lines === 1} data-key=${row.key}
         data-request=${ifDefined(running?.request)} name=${row.name} where=${ifDefined(row.where ?? undefined)}
         fact=${ifDefined(row.fact ?? undefined)} ?fact-heavy=${row.factHeavy} lead=${ifDefined(row.lead ?? undefined)}
         ?lead-heavy=${row.leadHeavy} lead-more=${ifDefined(running?.leadMore ?? undefined)} time=${ifDefined(row.time ?? undefined)} said-by=${ifDefined(row.saidBy ?? undefined)}
         rest=${ifDefined(row.rest ?? undefined)} note=${ifDefined(running?.note ?? undefined)} ?open=${row.open}
         @moxi-row-toggle=${toggle}>
-      ${keep !== null ? html`<button type="button" slot="acts" class="do warm" data-action="keep-warm"
-        title=${keep.keepWarm as string} aria-description=${keep.keepWarm as string} ?disabled=${keep.pressing}
-        @click=${() => void this.#press(keep.request)}>${KEEP_WARM}</button>` : nothing}
       ${row.act !== null && desk ? html`<button type="button" slot="acts" class="do" data-action="open"
         aria-expanded=${row.open ? "true" : "false"} @click=${toggle}>${row.act}</button>` : nothing}
       ${row.open ? this.opened(row) : nothing}

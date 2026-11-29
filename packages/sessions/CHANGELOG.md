@@ -8,6 +8,9 @@
   a live one, every session without launcher, and every session on the phone, where Home
   seats no box, draw none, and a Claude Code subagent's transcript draws none. The harness command line stays; on a row that links `Resume`
   its label reads `Resume command`.
+- `Keep warm` is gone from the running group: a waiting session nothing keeps warm is a
+  plain warning with `Open` alone, and keep-warm is set at launch. The page no longer
+  posts to launcher's `/api/keep-warm`.
 - A new record kind, `hook`, reads what Claude Code records of its hooks: text a hook
   added, a Stop hook's block, a denied permission request, and a tool call a hook
   refused, whose error result stays a `tool_result` too. `moxi sessions read` prints

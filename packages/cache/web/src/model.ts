@@ -23,9 +23,8 @@ import type { ApiResult } from "/m/ui/client.js";
 import type { ClockRow } from "./band.ts";
 import { costOf, ESTIMATE, IF_COLD_LABEL, ifColdWords, restCost, USAGE_LINK, usageRoute } from "./cost.ts";
 import type { Cost, Rates, UsageFacts } from "./cost.ts";
-import { caseOf, factOf, keepAliveOf, keepWarmLine, keepWarmOf, keepWarmStateOf, launchOf, leadOf, NO_PRESSES, UNLESS_KEPT,
-         whereText } from "./launched.ts";
-import type { KeepWarms, Launch, Launched, Presses } from "./launched.ts";
+import { caseOf, factOf, keepAliveOf, keepWarmLine, keepWarmStateOf, launchOf, leadOf, UNLESS_KEPT, whereText } from "./launched.ts";
+import type { KeepWarms, Launch, Launched } from "./launched.ts";
 import { parseClocks } from "./feed.ts";
 import type { Clocks, Failure } from "./feed.ts";
 import { folderWords, harnessWords, isDay, LOCAL, lifetimeWords, newestDay, sessionName, spanWords,
@@ -467,14 +466,8 @@ export interface RowModel {
   lead: string | null;
   /** Line two's last phrase: what going cold costs. */
   tail: string | null;
-  /** The running launch's request id, which a press of `Keep warm` posts. */
+  /** The running launch's request id, the row's `data-request`. */
   request: string | null;
-  /** `Keep warm`'s title where the act is drawn; null where it is not. */
-  keepWarm: string | null;
-  /** A press of `Keep warm` waits for its answer: the act is disabled. */
-  pressing: boolean;
-  /** The dim third line: a refused press's words. */
-  note: string | null;
   open: boolean;
 }
 
@@ -562,13 +555,10 @@ export interface Others {
   keepWarms: KeepWarms | null;
   /** usage's facts of a record by its key, and the prices; null without usage. */
   usage: { facts: (key: string) => UsageFacts | null; rates: Rates | null } | null;
-  presses: Presses;
-  /** At the desk, where `Keep warm` may be pressed. */
-  desk: boolean;
 }
 
 /** Nothing from another module. */
-export const NO_OTHERS: Others = { launched: null, keepWarms: null, usage: null, presses: NO_PRESSES, desk: true };
+export const NO_OTHERS: Others = { launched: null, keepWarms: null, usage: null };
 
 /** The running launch of a row whose cache is warm by its record, where launcher says it
  * waits: launcher's case is only taken while cache's own clock still counts it warm. */
@@ -630,8 +620,7 @@ export function rowModel(row: ClockRow, now: number, names: Map<string, NameItem
   }
   const request = launch?.request_id ?? null;
   const base = { key: keyOf(row), session: row.session, harness: row.harness, name, where, open, factHeavy: false,
-                 lead: null, tail: null, request, keepWarm: null, pressing: false,
-                 note: request !== null && others.desk ? others.presses.notes[request] ?? null : null };
+                 lead: null, tail: null, request };
   const cold = coldAt(row);
   if (cold === null) return { ...base, fact: untimedFact(row), code: row.code ?? null, rest: null };
   const when = whenWord(cold, today, clock);
@@ -648,9 +637,7 @@ export function rowModel(row: ClockRow, now: number, names: Map<string, NameItem
   const said = factOf(launch as Launch, (at) => whenWord(at, today, clock));
   if (seat === "covered") return { ...own, fact: said?.text ?? own.fact, tail: alive };
   const fact = launch?.cache?.until != null && said !== null ? said.text : `goes cold at ${when}${est}`;
-  const keepWarm = keepWarmOf(launch as Launch, others.desk);
-  return { ...own, fact, factHeavy: true, lead: leadOf(launch as Launch), rest: null, keepWarm,
-           pressing: keepWarm !== null && request !== null && others.presses.waiting[request] !== undefined };
+  return { ...own, fact, factHeavy: true, lead: leadOf(launch as Launch), rest: null };
 }
 
 /**

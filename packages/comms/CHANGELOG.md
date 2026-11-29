@@ -7,6 +7,11 @@
   seat whose identity that name is, with its preset. Without
   launcher, and on the phone, where Home seats no box, the link is absent. `Message`
   stays.
+- `docs/adapters.md` says Moxi places no skills in `~/.agents/skills`, so the skills an
+  OpenCode session finds there are the person's own.
+- `Keep warm` is gone from the agent rows: a waiting session nothing keeps warm is a
+  plain warning with `Message` alone, and keep-warm is set at launch. The page no longer
+  posts to launcher's `/api/keep-warm`.
 - The connector's message tools answer a read comms refuses with the code `refused` again,
   not `on_refused`, which a rename of callback names had put there by mistake.
 - With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
@@ -92,7 +97,7 @@
   fails, neither shows.
 - The launched sessions on the page read launcher's `holds` wait as launcher's Home row
   does: a session whose open holds alone keep it waiting reads `waiting on 1 open hold`,
-  or `kept warm while 1 hold is open`, and gets `Keep warm` where a press would cover it.
+  or `kept warm while 1 hold is open`.
 - Scoped senders, under a new interface of comms' API, 3 (interface 2 plus them): a
   send-only name comms forms from one parent comms name and a word a module declares by
   an entry point in the group `moxi.comms.scoped_senders` (`builder-digest@acme` for
