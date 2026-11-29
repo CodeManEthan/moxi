@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -1400,6 +1400,9 @@ connector = [
 notes = [
     { name = "moxi-notes" },
 ]
+repo = [
+    { name = "moxi-repo" },
+]
 secrets = [
     { name = "moxi-secrets", extra = ["personal-data"] },
 ]
@@ -1428,6 +1431,7 @@ requires-dist = [
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", editable = "packages/projects" },
+    { name = "moxi-repo", marker = "extra == 'repo'", editable = "packages/repo" },
     { name = "moxi-rounds", extras = ["secrets", "sessions"], marker = "extra == 'connector'", editable = "packages/rounds" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-sessions", marker = "extra == 'sessions'", editable = "packages/sessions" },
@@ -1436,7 +1440,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["notes", "turns", "comms", "ui", "connector", "secrets", "sessions"]
+provides-extras = ["notes", "turns", "comms", "repo", "ui", "connector", "secrets", "sessions"]
 
 [package.metadata.requires-dev]
 dev = [

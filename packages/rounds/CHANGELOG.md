@@ -2,6 +2,10 @@
 
 ## 0.1.6 (unreleased)
 
+- With the optional `repo` extra installed, `moxi rounds check` reads commit proof for
+  the build's commits before any check suite starts. A repo with the commit-proof piece
+  refuses an unproved commit and names each repair; a missing repo module or a repo
+  without the piece keeps the existing check behaviour.
 - The lander no longer pushes the target's head for a full run after every landing. It
   pushes a head to the target's `ci` ref only when a red candidate, still red after its
   rerun, needs the target's own failures at its base, or when main is known red and the

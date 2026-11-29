@@ -32,6 +32,8 @@ turns = ["moxi-turns>=0.2.8,<0.3"]
 # comms: with it, the merge queue's lander sends its news to builders, leads and the
 # project's director.
 comms = ["moxi-comms>=0.3,<0.4"]
+# repo: with it, rounds reads commit proof before a check runs.
+repo = ["moxi-repo>=0.1.3,<0.2"]
 # ui: with it, the rounds page shows in the browser UI shell.
 ui = ["moxi-ui>=0.2.4,<0.3"]
 # connector: with it, the connector's startup tool shows a new chat in the Claude apps
