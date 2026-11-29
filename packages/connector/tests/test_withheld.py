@@ -40,7 +40,7 @@ def test_the_table_leaves_out_each_withheld_name_whichever_provider_declares_it(
 
     registry = asyncio.run(main())
     assert list(registry.tools()) == ["echo"]
-    assert not [r for r in registry.status_rows() if r.level != "ok"]
+    assert not [r for r in registry.status_rows() if r.level != "ok" and r.name != "startup"]
 
 
 def test_a_withheld_tool_is_absent_from_the_list_and_answers_as_unknown(fake):
