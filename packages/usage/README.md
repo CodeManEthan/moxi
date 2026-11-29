@@ -95,7 +95,7 @@ A model id is looked up in this order, the first match winning:
 1. `<synthetic>`, a harness's own stand-in for a request no model made, is free;
 2. the id as it is;
 3. the id under a provider prefix the table uses (the request's provider, `anthropic/`,
-   `openai/`);
+   `openai/`, `xai/`, `meta/`);
 4. an id with a bracket suffix such as `[1m]`: the supplement's variant for that suffix
    over the base model's facts, or the base model's facts when the supplement has none;
 5. the id with a date suffix (`-20251001`, `-2025-10-01`) taken off;

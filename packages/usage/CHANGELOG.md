@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A Grok Build or Muse Code session's model now gets its context window and, where the
+  maker publishes one, its price. The lookup tries the `xai/` and `meta/` prefixes after
+  `anthropic/` and `openai/`, so the bare ids these harnesses record (`grok-4.7`,
+  `muse-wonder-1.0`, `muse-spark-1.3-contributor`) find the Grok and Muse rows the LiteLLM
+  snapshot already carried. The supplement adds what the snapshot lacks, each row with its
+  source and date: `grok-4.7-build` (what Grok Build records for Grok 4.7, $2 / $0.50
+  cached / $6, $4 / $1 / $12 from 200k prompt tokens) and `grok-4.7-build-fast` (Grok 4.7
+  Fast, $4 / $1 / $12, $6 / $1.50 / $18 from 200k), both with a 500,000-token window, from
+  xAI's docs; `muse-ember-1.0` ($0.10 / $0.004 / $0.50, $0.30 / $0.012 / $1.50 over 200K,
+  1,048,576-token window) from Meta's docs; and `muse-wonder-1.0-contributor`, Muse Code's
+  Contributor-mode Muse Wonder, with its 1,048,576-token window and no price, since Meta
+  publishes none. Muse Wonder Full has no published id or window and stays unknown.
 - The warn-at mark counts a line as said only once its answer is back in turns' hands in
   time. turns now hands the after-tool event its `deadline`; with less than 50 ms of it
   left, the listener answers nothing, keeps the notice armed and keeps the waiting lines,
