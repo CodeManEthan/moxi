@@ -1134,13 +1134,14 @@ export class LauncherPrompt extends LitElement {
     if (asked === this.#runningAsked && answer.status === 200) this.#takeRunning(answer.data);
   }
 
-  /** Reads `/api/agent-names`; only the latest read's answer is taken. */
+  /** Reads `/api/agent-names`; only the latest read's answer is taken. One that fails, or
+   * that is not up, drops what the last one gave, so no stale name is drawn. */
   async #readAgentNames(): Promise<void> {
     const asked = (this.#agentNamesAsked += 1);
     const answer = await api("launcher", "api/agent-names");
-    if (asked !== this.#agentNamesAsked || answer.status !== 200) return;
-    const read = parseAgentNames(answer.data);
-    if (read !== null && read.state === "up") this.agentNames = read;
+    if (asked !== this.#agentNamesAsked) return;
+    const read = answer.status === 200 ? parseAgentNames(answer.data) : null;
+    this.agentNames = read !== null && read.state === "up" ? read : null;
   }
 
   /** Takes a value of `/api/running` or of the topic `running`. One that can't be read, or

@@ -203,6 +203,25 @@ def test_a_picked_project_preset_names_its_names_under_the_box(page, ui_width_ch
     expect(piece.locator('[data-line="names"]')).to_have_count(0)
 
 
+def test_a_later_read_that_fails_drops_the_names_it_drew(page, size):
+    piece = kit.open_home(page)
+    pick(piece, "project", "project:kestrel")
+    expect(piece.locator('[data-line="names"]')).to_be_visible()
+    menu = open_palette(piece, "project")
+    expect(menu.locator(".nx")).to_have_count(2)
+    menu.locator(".find").press("Escape")
+    expect(menu).to_have_count(0)
+    # comms' names can no longer be read: the next read drops what the last one drew.
+    page.route(f"**{AGENT_NAMES}", lambda route: route.fulfill(status=500, body=""))
+    menu = open_palette(piece, "project")
+    expect(menu.locator(".nx")).to_have_count(0)
+    expect(menu.locator(".psub")).to_have_text("where to work, by project")
+    menu.locator(".find").press("Escape")
+    expect(menu).to_have_count(0)
+    expect(piece.locator('[data-line="names"]')).to_have_count(0)
+    expect(piece.locator(".split .go")).not_to_contain_text("kestrel-helper")
+
+
 def test_a_seat_only_comms_says_is_held_runs_with_no_open_and_one_the_launcher_holds_opens(
         shell, page, ui_width_check, size):
     kit.seed(shell, "builder-running", live=True, slot="3", identity="builder-1")
