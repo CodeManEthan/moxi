@@ -1,8 +1,12 @@
-// The fixture's panel, <moxi-fixture-page>: its count and note from its topics, a read,
-// an act, a confirmed act, its own inline tag, and a link back to the modules view. On the
+// The fixture's panel, <moxi-fixture-page>: its count and note from its topics, one fixed
+// moment in the shell's time settings, a read, an act, a confirmed act, its own inline tag,
+// and a link back to the modules view. On the
 // gateway it hides the two desk-only acts and shows the phone's confirmed act instead.
 // Plain DOM, so it needs no build.
-import { api, confirm, gateway, navigate, place, subscribe } from "/m/ui/client.js";
+import { api, confirm, gateway, navigate, place, subscribe, times } from "/m/ui/client.js";
+
+// The moment the panel shows, through `times`, so a test reads which zone and clock drew it.
+const MADE = "2026-11-08T14:03:09Z";
 
 const sheet = new CSSStyleSheet();
 sheet.replaceSync(`
@@ -56,6 +60,7 @@ class FixturePage extends HTMLElement {
     line(root, "route", `Route: ${this.getAttribute("route") ?? ""}`);
     this.count = line(root, "count", "Count: …");
     this.note = line(root, "note", "Note: …");
+    line(root, "made", `Made ${times.moment(MADE)}`);
     this.summary = line(root, "summary", "");
     this.status = line(root, "status", "");
     const row = document.createElement("div");
