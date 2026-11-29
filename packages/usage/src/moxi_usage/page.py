@@ -452,8 +452,9 @@ STATUS = {
 }
 
 #: One plan window. Times are ISO 8601 UTC; `dollars` holds the dollar figures the
-#: reading gave beside the window. The age of a reading is `now - observed_at`. `opened`
-#: is when the window started, null when the readings cannot say.
+#: reading gave beside the window. The age of a reading is `now` minus `seen_at`, the
+#: last report of those figures, or `observed_at` when the reading was not reported
+#: again. `opened` is when the window started, null when the readings cannot say.
 WINDOW = lb.Out("table", items={
     "harness": _TEXT,
     "limit_id": _TEXT,
@@ -465,6 +466,7 @@ WINDOW = lb.Out("table", items={
     "used_percent": _WHEN,
     "resets_at": _MAYBE,
     "observed_at": _MAYBE,
+    "seen_at": _MAYBE,
     "source": _MAYBE,
     "session_id": _MAYBE,
     "plan_type": _MAYBE,
@@ -524,8 +526,9 @@ OPENED_WINDOW = {
 }
 
 #: Home's Usage row. `limits` is the harness whose main 5-hour and 7-day windows were
-#: read last, with the newest of those readings' times, and each such window that is
-#: `fresh`: `window` is `5h` or `7d`, from its duration; null when no harness has one.
+#: reported last. `seen_at` is that report's time and `observed_at` is the first read of
+#: the winning window, and each such window that is `fresh`: `window` is `5h` or `7d`,
+#: from its duration; null when no harness has one.
 #: `cost` is today's dollars summed over its models, `complete` false when one of them
 #: is unpriced; null when there is no request today or no index. Times are ISO 8601 UTC,
 #: as a limits row's are, but `now`.
@@ -534,6 +537,7 @@ SUMMARY = {
     "limits": lb.Out("table", nullable=True, items={
         "harness": _TEXT,
         "observed_at": _TEXT,
+        "seen_at": _TEXT,
         "windows": lb.Out("list", items=lb.Out("table", items={
             "window": _TEXT, "used_percent": _FLOAT, "resets_at": _TEXT,
             "full_at": _MAYBE}))}),

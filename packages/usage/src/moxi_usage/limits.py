@@ -23,6 +23,10 @@ Then one row per window, a window being `(harness, limit_id, window_minutes)`:
   unmoved) shows its new number. With none, the newest reading's state. Codex: the newest
   `observed_at`, from either source. A reading in another slot never moves a window's
   row: a 7-day reading in `primary` is the 7-day row's, and the 5-hour row keeps its own.
+* **Age.** `age_s` is the time since those figures were last reported, not since they
+  were first read. It is `now` minus the latest `seen_at` (or `observed_at`, when
+  `seen_at` was not set) among the window's readings of the winning percent and reset.
+  The pick, the periods and the projection stay on `observed_at`.
 * **States.** `fresh`, `reset` or `unavailable`, the last two with a reason: no
   `resets_at` is `reset` (the harness reports none just after a five-hour reset), `now`
   at or past `resets_at` is `reset`, no percent is `unavailable` (a reading with neither,
@@ -104,13 +108,17 @@ class Row:
     last two), from its winning reading.
 
     What the reading gives (`window_minutes`, `slot`, `used_percent`, `resets_at`,
-    `observed_at` in epoch seconds, `age_s`, `source`, `session_id`, `plan_type`)
-    is `UNKNOWN` where the reading did not say, and all of it where no reading was found;
-    the state and `reason` say which. `age_s` is `now - observed_at`. `full_at` is
-    the projection's time the window reaches 100%, None with `projection` saying why
-    there is none; `fit` counts the readings it fitted. `opened` is when the window
-    started, None when the readings cannot say (module doc). `reason` and `note` are
-    None when there is nothing to say; `note` says why no newer reading came when one was wanted.
+    `observed_at` and `seen_at` in epoch seconds, `age_s`, `source`, `session_id`,
+    `plan_type`) is `UNKNOWN` where the reading did not say, and all of it where no
+    reading was found; the state and `reason` say which. `observed_at` is when the
+    winning figures were first read. `seen_at` is when a harness last reported them, and
+    `age_s` is `now` minus that time: the latest `seen_at`, or `observed_at` where
+    `seen_at` was not set, among this window's readings of the winning percent and reset.
+    `full_at` is the projection's time the window reaches 100%, None with `projection`
+    saying why there is none; `fit` counts the readings it fitted. `opened` is when the
+    window started, None when the readings cannot say (module doc). `reason` and `note`
+    are None when there is nothing to say; `note` says why no newer reading came when one
+    was wanted.
     `extra` holds what else the reading said (a spend limit's dollars, say);
     `dollars(extra)` picks the dollar figures out of it.
     """
@@ -125,6 +133,7 @@ class Row:
     used_percent: Any = UNKNOWN
     resets_at: Any = UNKNOWN
     observed_at: Any = UNKNOWN
+    seen_at: Any = UNKNOWN
     age_s: Any = UNKNOWN
     source: Any = UNKNOWN
     session_id: Any = UNKNOWN
@@ -148,7 +157,8 @@ class Row:
             "window_minutes": self.window_minutes, "label": self.label,
             "state": self.state, "reason": self.reason, "slot": self.slot,
             "used_percent": self.used_percent, "resets_at": iso(self.resets_at),
-            "observed_at": iso(self.observed_at), "age_s": self.age_s,
+            "observed_at": iso(self.observed_at), "seen_at": iso(self.seen_at),
+            "age_s": self.age_s,
             "source": self.source, "session_id": self.session_id,
             "plan_type": self.plan_type, "full_at": iso(self.full_at),
             "projection": self.projection, "fit": self.fit, "opened": iso(self.opened),
@@ -341,6 +351,7 @@ def window_row(harness: str, found: list[Reading], *, now: float,
     """The row of one window from its readings (all of one window, at least one)."""
     winner = pick(harness, found, now)
     state, reason = row_state(winner.used_percent, winner.resets_at, now)
+    reported = _last_report_at(found, winner)
     full_at = None
     projection = None
     fit = 0
@@ -352,10 +363,23 @@ def window_row(harness: str, found: list[Reading], *, now: float,
                label=label(winner.window_minutes, winner.limit_id, winner.slot),
                state=state, reason=reason, slot=_said(winner.slot),
                used_percent=_said(winner.used_percent), resets_at=_said(winner.resets_at),
-               observed_at=winner.observed_at, age_s=now - winner.observed_at,
+               observed_at=winner.observed_at, seen_at=reported, age_s=now - reported,
                source=winner.source, session_id=_said(winner.session_id),
                plan_type=_said(winner.plan_type), full_at=full_at, projection=projection,
                fit=fit, opened=opened(found, winner), extra=_load_extra(winner.extra))
+
+
+def _reported_at(reading: Reading) -> float:
+    """When this reading's figures were last reported: `seen_at`, else `observed_at`."""
+    return reading.observed_at if reading.seen_at is None else reading.seen_at
+
+
+def _last_report_at(found: list[Reading], winner: Reading) -> float:
+    """The latest report of the winner's percent and reset, among `found`."""
+    times = [_reported_at(reading) for reading in found
+             if reading.used_percent == winner.used_percent
+             and reading.resets_at == winner.resets_at]
+    return max(times) if times else _reported_at(winner)
 
 
 def _said(value: Any) -> Any:

@@ -360,6 +360,8 @@ export interface Window {
   /** ISO 8601 times in UTC. */
   resets_at: string | null;
   observed_at: string | null;
+  /** When the figures were last reported; absent on an older answer. */
+  seen_at?: string | null;
   full_at: string | null;
   /** When the window opened; null when the readings do not say. */
   opened?: string | null;

@@ -155,7 +155,8 @@ function drawn(source: Window, place: number, now: number, today: string | null,
     read: null,
     route: fresh && minutes !== null ? limitRoute(source.harness, source.limit_id, minutes) : null,
   };
-  return { row, harness: source.harness, observed: seconds(source.observed_at), full, resets, place };
+  return { row, harness: source.harness,
+           observed: seconds(source.seen_at) ?? seconds(source.observed_at), full, resets, place };
 }
 
 const soonest = (rows: Drawn[]): number =>

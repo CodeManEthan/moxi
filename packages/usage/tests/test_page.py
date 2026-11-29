@@ -1356,11 +1356,29 @@ def test_the_summary_takes_the_fresh_main_windows_of_the_harness_read_last():
     assert set(body) == {"now", "limits", "cost"} and body["cost"] is None
     assert body["limits"] == {
         "harness": "claude", "observed_at": limits.iso(now - MINUTE),
+        "seen_at": limits.iso(now - MINUTE),
         "windows": [
             {"window": "5h", "used_percent": 49.0, "resets_at": limits.iso(now + 3600),
              "full_at": None},
             {"window": "7d", "used_percent": 12.0, "resets_at": limits.iso(now + 4 * 86400),
              "full_at": None}]}
+
+
+def test_the_summary_counts_from_the_last_report_of_the_figures():
+    now = time.time()
+    reset = now + 3600
+    result = [{"kind": "five_hour", "percentUsed": 49, "resetsAt": reset}]
+    readings.add_claude(result, observed_at=now - 10 * MINUTE, session_id="s", now=now)
+    readings.add_claude(result, observed_at=now - MINUTE, session_id="s", now=now)
+    put_readings(window_reading("codex", 7.0, ago=5 * MINUTE, now=now))
+    found = get("/api/summary")["limits"]
+    assert found["harness"] == "claude"
+    assert found["observed_at"] == limits.iso(now - 10 * MINUTE)
+    assert found["seen_at"] == limits.iso(now - MINUTE)
+    five = [row for row in get("/api/limits")["rows"]
+            if row["harness"] == "claude" and row["label"] == "5h"][0]
+    assert five["observed_at"] == limits.iso(now - 10 * MINUTE)
+    assert five["seen_at"] == limits.iso(now - MINUTE)
 
 
 def test_a_newer_codex_reading_wins_over_an_older_claude_one():
