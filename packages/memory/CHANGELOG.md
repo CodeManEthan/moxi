@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- memory no longer owns the `subconscious` scoped sender or runs recalls through its
+  old slot route. The `subconscious` child preset owns that work now. A session that
+  still carries a `slot` route stamp records `slot route moved to the subconscious
+  preset` once; terminal recalls otherwise run only as Claude Code subagents.
 - memory ships a child preset, `subconscious`: a fork of the session at each of your
   prompts, briefed by `memory.recall`, limited to read, search, `moxi memory search` and
   `moxi sessions read`. It reports to its parent. A session reference in that report is

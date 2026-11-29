@@ -38,7 +38,6 @@ def test_the_chat_names_sit_beside_the_terminals():
     assert recalls.FENCE == "fence"
     assert recall_start.HEADLESS == "headless"
     assert recall_start.HEADLESS not in recall_start.ROUTES       # no launch stamp names it
-    assert recall_start.HEADLESS not in recall_start.BY_COMMS
     assert {"headless_session", "call"} <= set(recalls.LINE_FIELDS)
     assert {"context", "call", "headless_session"} <= set(records.RECORD_FIELDS)
 
