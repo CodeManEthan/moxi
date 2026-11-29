@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  cacheOf, dollars, headOf, launchesOf, launchOf, nameOf, nameOfPath, parseSpans, parseUsage, usagePath, usageWords,
+  busyOf, cacheOf, dollars, headOf, heldWords, launchesOf, launchOf, liveOf, nameOf, nameOfPath, nowWords, parseSenders,
+  parseSpans, parseUsage, questionsWords, risen, rosteredOf, sendersPath, turnMark, usagePath, usageWords, workingWords,
 } from "../src/thread.ts";
 
 /** A zone the tests can read: UTC, with a 24-hour clock. */
@@ -118,4 +119,68 @@ test("the cache line is launcher's fact, else cache's clock", () => {
   assert.equal(cacheOf(null, clock, at("2026-11-08 08:01"), when).value, "warm until 08:05");
   assert.equal(cacheOf(launch(), clock, at("2026-11-08 08:06"), when).value, "cold since 08:05");
   assert.equal(cacheOf(null, null, 0, when), null);
+});
+
+const live = (over = {}, facts = {}) => ({
+  key: "k1", harness: "claude", session_id: ID, capabilities: ["agents"], trouble: null,
+  facts: { session_id: ID, turn_number: 2, turn_open: true, turn_started_at: at("2026-11-08 14:29"), agents: 1, draft: null,
+           ready: null, live_error: null, ...facts },
+  agents: { entries: [{ id: "a1", kind: "subagent", state: "running", final: null, description: "Read the logs" },
+                      { id: "a2", kind: "shell", state: "done", final: true, description: null }], complete: true },
+  read_error: null, ended_at: null, has_box: false, unread_since: null, ...over,
+});
+
+test("Now says turns' turn, then the open questions, which never block it", () => {
+  const session = live();
+  assert.equal(liveOf({ sessions: [session] }, ID), session);
+  assert.equal(liveOf({ sessions: [session, live({ key: "k2" })] }, ID), null);
+  assert.equal(liveOf(null, ID), null);
+  assert.equal(nowWords(session, 0, UTC.clock), "working on turn 2 since 14:29");
+  assert.equal(nowWords(session, 1, UTC.clock), "working on turn 2 since 14:29 · 1 question open, not blocking");
+  assert.equal(nowWords(null, 2, UTC.clock), "2 questions open, not blocking");
+  assert.equal(nowWords(null, 0, UTC.clock), null);
+  assert.equal(nowWords(live({ ended_at: at("2026-11-08 14:31") }, { turn_open: false, turn_started_at: null }), 0, UTC.clock),
+               "idle since 14:31 · turn 2");
+  assert.equal(questionsWords(0), null);
+});
+
+test("a turn's start and end change its mark, and the foot says the session is working while a turn is open", () => {
+  assert.equal(turnMark(live()), "2:open");
+  assert.equal(turnMark(live({}, { turn_open: false })), "2:idle");
+  assert.equal(turnMark(live({ facts: null })), null);
+  assert.equal(turnMark(null), null);
+  assert.equal(workingWords(live(), "builder-1@atlas"), "builder-1@atlas is working…");
+  assert.equal(workingWords(live({}, { turn_open: false }), "builder-1@atlas"), null);
+  assert.equal(workingWords(null, "builder-1@atlas"), null);
+});
+
+test("the dock's Background strip holds the agents turns says are busy", () => {
+  assert.deepEqual(busyOf(live()), [{ id: "a1", kind: "subagent", what: "Read the logs", state: "running" }]);
+  assert.deepEqual(busyOf(live({ agents: null })), []);
+  assert.deepEqual(busyOf(null), []);
+});
+
+test("Mail from reads comms' senders for the span in whole seconds, and a sender's rising count is seen", () => {
+  assert.equal(sendersPath({ qualified: "b@atlas", from: 100.7, until: null }), "api/senders?name=b%40atlas&since=100");
+  assert.equal(sendersPath({ qualified: "b", from: 100.2, until: 200.2 }), "api/senders?name=b&since=100&until=201");
+  const before = parseSenders({ state: "up", senders: [{ qualified: "lead", count: 2, at: 5 }], sent: 1 });
+  assert.deepEqual(before, { senders: [{ qualified: "lead", count: 2, at: 5 }], sent: 1 });
+  const after = parseSenders({ state: "up", senders: [{ qualified: "lead", count: 3, at: 9 }, { qualified: "ops", count: 1, at: 8 },
+                                                      { qualified: "same", count: 1, at: 1 }], sent: 1 });
+  assert.deepEqual(risen(before, after), ["lead", "ops", "same"]);
+  assert.deepEqual(risen(after, after), []);
+  assert.deepEqual(risen(null, after), []);
+  assert.equal(parseSenders({ state: "error", senders: [], sent: 0 }), null);
+  assert.equal(parseSenders({ state: "up", senders: [{ qualified: "lead" }], sent: 0 }), null);
+});
+
+test("the mail held for the name is comms' waiting count, and the name's live row says which session holds it", () => {
+  const roster = { state: "up", rows: [{ qualified: "b@atlas", live: true, session_id: ID }, { qualified: "c", live: true, session_id: "x" }],
+                   waiting: [{ qualified: "b@atlas", count: 2, since: 1 }] };
+  assert.deepEqual(rosteredOf(roster, "b@atlas"), { session: ID, waiting: 2 });
+  assert.equal(heldWords(rosteredOf(roster, "b@atlas")), "2 held");
+  assert.deepEqual(rosteredOf(roster, "gone"), { session: null, waiting: 0 });
+  assert.equal(heldWords(rosteredOf(roster, "gone")), null);
+  assert.equal(rosteredOf({ state: "offline", rows: [], waiting: [] }, "b@atlas"), null);
+  assert.equal(heldWords(null), null);
 });

@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  bgWords, DEFAULT_LEVELS, deliveryWords, firstLine, hookWords, KINDS, kindOf, loadedFrom, mailKind, mailPath,
-  namedPath, parseMailPage, parseNamed, parseOperators, roundWords, spanBounds, startHooksOf, startWords,
-  threadOf, toolsWords, toWords,
+  bgWords, chatOnly, chatPressed, countsOf, DEFAULT_LEVELS, deliveryWords, firstLine, hookWords, JUST_THE_CHAT, KINDS,
+  kindOf, loadedFrom, mailKind, mailPath, namedPath, openQuestions, parseLevels, parseMailPage, parseNamed,
+  parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, spanBounds, startHooksOf, startWords, threadOf,
+  toolsWords, toWords,
 } from "../src/activity.ts";
 import { itemOf } from "../src/views.ts";
 
@@ -185,4 +186,53 @@ test("a first line is the first line with words, cut", () => {
   assert.equal(firstLine("\n  \nhello\nworld"), "hello");
   assert.equal(firstLine("x".repeat(200), 10), `${"x".repeat(9)}…`);
   assert.equal(firstLine(null), "");
+});
+
+test("the levels kept in the browser are read kind by kind, with the defaults for what they don't say", () => {
+  assert.deepEqual(parseLevels(null), DEFAULT_LEVELS);
+  assert.deepEqual(parseLevels("not json"), DEFAULT_LEVELS);
+  assert.deepEqual(parseLevels("[1]"), DEFAULT_LEVELS);
+  assert.deepEqual(parseLevels(JSON.stringify({ mail: "hidden", round: "loud", bg: "shown", other: "hidden" })),
+                   { ...DEFAULT_LEVELS, mail: "hidden", bg: "shown" });
+  // A read never hands back the defaults themselves to be changed.
+  assert.notEqual(parseLevels(null), DEFAULT_LEVELS);
+});
+
+test("Just the chat hides every kind, and once all are hidden the press shows every kind", () => {
+  assert.equal(chatOnly(DEFAULT_LEVELS), false);
+  const chat = chatPressed(DEFAULT_LEVELS);
+  assert.deepEqual(Object.values(chat), ["hidden", "hidden", "hidden", "hidden", "hidden"]);
+  assert.equal(chatOnly(chat), true);
+  assert.deepEqual(Object.values(chatPressed(chat)), ["shown", "shown", "shown", "shown", "shown"]);
+  assert.equal(JUST_THE_CHAT, "Just the chat");
+  assert.equal(SHOW_EVERYTHING, "Show everything");
+});
+
+test("the Activity line counts the thread's items by kind, and the chat and questions count under none", () => {
+  const rows = [say("person", "user", "ask", 100), row("hook", { time: 101, event: "Stop", outcome: "refused" }),
+                say("model", "assistant", "reply", 110)];
+  const items = threadOf(facts(rows, {
+    mail: [{ span: span("b", 0), messages: [mail("1", 102, "a", ["b"]), mail("2", 103, "b", ["operator"]),
+                                           mail("3", 104, "you@desk", ["b"])] }],
+    named: [{ span: span("b", 0), named: { rounds: [], events: [{ round: "a/r", stage: null, step: null, at: 105, words: "" }],
+                                           questions: [{ holder: "a/r", id: "Q1", text: null, at: 106 }] } }],
+  }));
+  assert.deepEqual(countsOf(items), { mail: 1, foryou: 1, round: 1, hook: 1, bg: 0 });
+});
+
+test("rounds' read of a name gives the step of each round it is on, and its open questions once each", () => {
+  const named = parseNamed({ state: "up", events: [], questions: [], rounds: [
+    { round: "atlas/tooltips", step: { step: "build", stage: "B1", state: "waiting" }, ended: null },
+    { round: "atlas/menus", step: { step: "design", stage: "", state: "" }, ended: null },
+    { round: "atlas/old", step: { step: "land", stage: "B2", state: "done" }, ended: { how: "finished", at: "x" } },
+    { round: "atlas/none", step: null, ended: null },
+  ] });
+  assert.deepEqual(named.rounds.map((one) => one.step === null), [false, false, true, true]);
+  assert.equal(roundNowWords(named.rounds), "atlas/tooltips B1 · build, waiting; atlas/menus · design");
+  assert.equal(roundNowWords([]), null);
+  assert.deepEqual(parseNamed({ state: "up", events: [], questions: [] }).rounds, []);
+  const q = (holder, id) => ({ holder, id, text: null, at: 1 });
+  assert.deepEqual(openQuestions([{ named: { rounds: [], events: [], questions: [q("a/r", "Q1"), q("a/r", "Q2")] } },
+                                  { named: { rounds: [], events: [], questions: [q("a/r", "Q1")] } }])
+                     .map((one) => one.id), ["Q1", "Q2"]);
 });

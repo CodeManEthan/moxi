@@ -71,6 +71,56 @@ export const DEFAULT_LEVELS: Readonly<Record<Kind, Level>> = {
   bg: "minimal",
 };
 
+const LEVEL_NAMES: readonly Level[] = ["hidden", "minimal", "shown"];
+
+/** The item of the browser's storage that keeps the levels: one set for every session. */
+export const LEVELS_ITEM = "moxi-sessions-levels";
+
+/** The levels a stored text keeps, each kind it doesn't name, or names with no level,
+ * at its default; the defaults for no text or one that can't be read. */
+export function parseLevels(text: string | null): Record<Kind, Level> {
+  const levels = { ...DEFAULT_LEVELS };
+  if (text === null) return levels;
+  let stored: unknown;
+  try {
+    stored = JSON.parse(text);
+  } catch {
+    return levels;
+  }
+  if (!isRow(stored)) return levels;
+  for (const kind of KINDS) {
+    const level = stored[kind];
+    if (typeof level === "string" && (LEVEL_NAMES as readonly string[]).includes(level)) levels[kind] = level as Level;
+  }
+  return levels;
+}
+
+/** Whether every kind is hidden, so only the chat shows. */
+export function chatOnly(levels: Readonly<Record<Kind, Level>>): boolean {
+  return KINDS.every((kind) => levels[kind] === "hidden");
+}
+
+/** `Just the chat` hides every kind; once all are hidden the same press reads `Show
+ * everything` and shows every kind. */
+export const JUST_THE_CHAT = "Just the chat";
+export const SHOW_EVERYTHING = "Show everything";
+
+/** The levels after that press. */
+export function chatPressed(levels: Readonly<Record<Kind, Level>>): Record<Kind, Level> {
+  const level: Level = chatOnly(levels) ? "shown" : "hidden";
+  return Object.fromEntries(KINDS.map((kind) => [kind, level])) as Record<Kind, Level>;
+}
+
+/** How many of the thread's items are of each kind, drawn or hidden. */
+export function countsOf(items: readonly ThreadItem[]): Record<Kind, number> {
+  const counts = Object.fromEntries(KINDS.map((kind) => [kind, 0])) as Record<Kind, number>;
+  for (const item of items) {
+    const kind = kindOf(item);
+    if (kind !== null) counts[kind] += 1;
+  }
+  return counts;
+}
+
 // -- comms' mail ---------------------------------------------------------------------------
 
 /** One recipient's row of a message in comms' books. */
@@ -208,8 +258,16 @@ export interface Question {
   at: number;
 }
 
+/** A round the name is on, and the step it is at; `step` is null once it has ended or
+ * where rounds gives none. */
+export interface NamedRound {
+  round: string;
+  step: { step: string; stage: string | null; state: string | null } | null;
+}
+
 /** What rounds says of one name in one span. */
 export interface Named {
+  rounds: NamedRound[];
   events: RoundEvent[];
   questions: Question[];
 }
@@ -250,7 +308,37 @@ export function parseNamed(data: unknown): Named | null {
     if (!isRow(item) || at === null || !isText(item.holder) || !isText(item.id)) continue;
     questions.push({ holder: item.holder, id: item.id, text: isText(item.text) ? item.text : null, at });
   }
-  return { events, questions };
+  const rounds: NamedRound[] = [];
+  for (const item of Array.isArray(data.rounds) ? data.rounds : []) {
+    if (!isRow(item) || !isText(item.round)) continue;
+    const step = isRow(item.step) && isText(item.step.step) && item.step.step !== "" && !isRow(item.ended) ? {
+      step: item.step.step,
+      stage: isText(item.step.stage) && item.step.stage !== "" ? item.step.stage : null,
+      state: isText(item.step.state) && item.step.state !== "" ? item.step.state : null,
+    } : null;
+    rounds.push({ round: item.round, step });
+  }
+  return { rounds, events, questions };
+}
+
+/** The steps the rounds a name is on are at: `atlas/tooltips B1 · build, waiting`, one
+ * per round that has one, joined; null with none. */
+export function roundNowWords(rounds: readonly NamedRound[]): string | null {
+  const steps = rounds.flatMap(({ round, step }) => {
+    if (step === null) return [];
+    const where = step.stage !== null ? `${round} ${step.stage}` : round;
+    return [`${where} · ${step.state !== null ? `${step.step}, ${step.state}` : step.step}`];
+  });
+  return steps.length ? steps.join("; ") : null;
+}
+
+/** The open questions of every span read, each once. */
+export function openQuestions(named: readonly { named: Named }[]): Question[] {
+  const seen = new Map<string, Question>();
+  for (const { named: one } of named) {
+    for (const question of one.questions) seen.set(`${question.holder}/${question.id}`, question);
+  }
+  return [...seen.values()];
 }
 
 // -- the thread ----------------------------------------------------------------------------

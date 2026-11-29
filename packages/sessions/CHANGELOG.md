@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A session's address opens its own page. Its head names the session by the name comms
+  bound to it, else by the list's name, with where it runs, launcher's state of a running
+  launch, and its facts: `Session` (with the launch's effort and usage's cost and
+  context), turns' `Now` with the open questions that don't block it, the `Round` step,
+  `Cache`, and `Mail from`, who mailed the name, what it sent and the mail held for it,
+  each name opening its latest message. Under it, the Activity line counts the thread's
+  items in five kinds, with `Just the chat`; the levels are kept in the browser for
+  every session. The thread sets hooks, comms' mail, rounds' events and questions and
+  subagents' starts and ends by time among the session's messages, with the tool calls
+  between two messages folded, each kind's card bordered in its kind's colour. At the
+  desk a dock holds rounds' answers, the busy agents and comms' message box while the
+  session holds its name. Each module's pieces are read and drawn only where it is
+  installed.
 - A new record kind, `hook`, reads what Claude Code records of its hooks: text a hook
   added, a Stop hook's block, a denied permission request, and a tool call a hook
   refused, whose error result stays a `tool_result` too. `moxi sessions read` prints

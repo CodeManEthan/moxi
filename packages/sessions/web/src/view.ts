@@ -136,6 +136,18 @@ export abstract class SessionView extends LitElement {
     }
   }
 
+  /** Reads the page of records before those read so far, as `Earlier turns` does; false
+   * when there is none, a read is already under way, or the read brought nothing. */
+  protected async readEarlier(): Promise<boolean> {
+    const answer = this.#window?.value ?? null;
+    if (answer === null || this.#paging) return false;
+    const shown = pages(answer, this.#earlier);
+    if (!shown.hasEarlier || shown.before === null) return false;
+    const count = this.#earlier.length;
+    await this.#readEarlier(shown.before);
+    return this.#earlier.length > count;
+  }
+
   #toggle(key: string): void {
     if (this.#expanded.has(key)) this.#expanded.delete(key);
     else this.#expanded.add(key);

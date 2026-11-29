@@ -16,6 +16,11 @@
 //   (launcher), when it started (sessions), and its cost and context so far (usage).
 // - `Cache`: a running launch's cache fact (launcher), else cache's clock for the session.
 // - where it runs: a running launch's where (launcher), else the folder's last segment.
+// - `Now`: turns' words for the session's turn, then its open questions (rounds), which
+//   never block it; the foot's `<name> is working…` while a turn is open (turns).
+// - `Mail from`: who mailed the name in the newest span and what it sent (comms'
+//   `/api/senders`), and the mail waiting for it (comms' roster) as `N held`.
+// - the dock's Background strip: the agents turns lists as busy.
 //
 // Every string here goes into the page as text.
 
@@ -27,6 +32,8 @@ import type { CacheLine, ClockRow } from "./clocks.ts";
 import { runningRead, whereText } from "./running.ts";
 import type { RunningEntry } from "./running.ts";
 import { fmtCount } from "./views.ts";
+import { isBusy, nowLine } from "./live.ts";
+import type { Live, LiveSession } from "./live.ts";
 
 // -- comms' name ---------------------------------------------------------------------------
 
@@ -190,4 +197,125 @@ export function cacheOf(launch: RunningEntry | null, clock: ClockRow | null, now
   const launched = launch !== null ? launchedLine(launch, when) : null;
   if (launched !== null) return launched;
   return clock !== null ? clockLine(clock, now, when) : null;
+}
+
+// -- turns' Now, rounds' questions and the busy agents --------------------------------------
+
+/** The one session turns' sessions read holds under `session`; null for none, or for an
+ * id two of them carry (turns' panel pairs neither). */
+export function liveOf(live: Live | null, session: string): LiveSession | null {
+  const found = live?.sessions.filter((one) => one.session_id === session) ?? [];
+  return found.length === 1 ? found[0] : null;
+}
+
+/** What marks a turn's start or end in a session turns reads: its turn number and whether
+ * a turn is open; null where turns read no facts. */
+export function turnMark(session: LiveSession | null): string | null {
+  const facts = session?.facts ?? null;
+  return facts === null ? null : `${facts.turn_number}:${facts.turn_open ? "open" : "idle"}`;
+}
+
+/** `1 question open, not blocking`; null with none. */
+export function questionsWords(count: number): string | null {
+  if (count <= 0) return null;
+  return `${count === 1 ? "1 question" : `${count} questions`} open, not blocking`;
+}
+
+/** The `Now` line: turns' words for the session (`working on turn 2 since 14:29`, `idle
+ * since 14:31 · turn 2`), then its open questions, which never block it; null with
+ * neither. */
+export function nowWords(session: LiveSession | null, questions: number, when: (at: number) => string): string | null {
+  const parts = [session !== null ? nowLine(session, when) : null, questionsWords(questions)]
+    .filter((part): part is string => part !== null);
+  return parts.length ? parts.join(" · ") : null;
+}
+
+/** The foot of a working session's thread: `builder-1@atlas is working…`; null while no
+ * turn is open. */
+export function workingWords(session: LiveSession | null, name: string): string | null {
+  return session?.facts?.turn_open === true ? `${name} is working…` : null;
+}
+
+/** One busy subagent, teammate or shell of the session, as the dock's Background strip
+ * draws it. */
+export interface BusyAgent {
+  id: string;
+  kind: string;
+  what: string | null;
+  state: string;
+}
+
+/** The session's busy agents, as turns lists them; none where turns lists none. */
+export function busyOf(session: LiveSession | null): BusyAgent[] {
+  return (session?.agents?.entries ?? []).filter(isBusy)
+    .map((agent) => ({ id: agent.id, kind: agent.kind, what: agent.description, state: agent.state }));
+}
+
+// -- comms' senders and held mail -----------------------------------------------------------
+
+/** One author of messages into the name, with how many and the newest one's time. */
+export interface Sender {
+  qualified: string;
+  count: number;
+  at: number;
+}
+
+/** comms' count of who mailed the name in a span. */
+export interface Senders {
+  senders: Sender[];
+  sent: number;
+}
+
+/** comms' read of who mailed `name` in `span` (whole seconds, both ends kept), relative to
+ * comms' page; an open span reads to now. */
+export function sendersPath(span: Span): string {
+  const query = new URLSearchParams({ name: span.qualified, since: String(Math.floor(span.from)) });
+  if (span.until !== null) query.set("until", String(Math.ceil(span.until)));
+  return `api/senders?${query}`;
+}
+
+/** A `/api/senders` answer; null for one that isn't one or whose state is not `up`. */
+export function parseSenders(data: unknown): Senders | null {
+  if (!isRow(data) || data.state !== "up" || !Array.isArray(data.senders) || !finite(data.sent)) return null;
+  const senders: Sender[] = [];
+  for (const item of data.senders) {
+    if (!isRow(item) || typeof item.qualified !== "string" || !finite(item.count) || !finite(item.at)) return null;
+    senders.push({ qualified: item.qualified, count: item.count, at: item.at });
+  }
+  return { senders, sent: data.sent };
+}
+
+/** comms' roster read, relative to comms' page, and its topic. */
+export const ROSTER_PATH = "api/roster";
+export const ROSTER_TOPIC = "roster";
+
+/** What comms' roster says of one name: the session its live row holds (null for none)
+ * and how many messages wait for it. */
+export interface Rostered {
+  session: string | null;
+  waiting: number;
+}
+
+/** What a roster answer or topic value says of `name`; null for one that isn't one or
+ * whose state is not `up`. */
+export function rosteredOf(data: unknown, name: string): Rostered | null {
+  if (!isRow(data) || data.state !== "up" || !Array.isArray(data.rows) || !Array.isArray(data.waiting)) return null;
+  const row = data.rows.filter(isRow).find((one) => one.qualified === name && one.live === true);
+  const waiting = data.waiting.filter(isRow).find((one) => one.qualified === name);
+  return {
+    session: typeof row?.session_id === "string" ? row.session_id : null,
+    waiting: finite(waiting?.count) ? waiting.count : 0,
+  };
+}
+
+/** `1 held`: the mail waiting for the name; null with none. */
+export function heldWords(rostered: Rostered | null): string | null {
+  return rostered !== null && rostered.waiting > 0 ? `${rostered.waiting} held` : null;
+}
+
+/** The senders whose count rose from `before` to `after`. */
+export function risen(before: Senders | null, after: Senders): string[] {
+  if (before === null) return [];
+  const was = new Map(before.senders.map((one) => [one.qualified, one.count]));
+  return after.senders.filter((one) => one.count > (was.get(one.qualified) ?? 0)).map((one) => one.qualified);
 }

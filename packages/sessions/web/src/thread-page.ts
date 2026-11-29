@@ -1,21 +1,33 @@
 // <moxi-sessions-thread route="<harness>/<session>">: one session's page, which sessions'
 // page places at a session's address. Its head names the session and says what it runs
-// on; under it the session's turns, `Earlier` to page back, and its subagents (`view.ts`).
+// on; under it the session's thread, `Earlier` to page back, its subagents (`view.ts`) and,
+// at the desk, the dock.
 //
 // The head: the link back to the list, the session's name and where it runs, launcher's
 // state of a running launch (its own `state` component, placed beside the name), and
-// `Refresh` on one line; under it the facts, one line each, `Session` and `Cache`; then
-// `Details`, which shows and hides the header's other facts, `Copy id`, and, for a session
-// no launch runs now, its `Resume` command with `Copy`. What each says, and which module
-// it comes from, is `thread.ts`'s. A module not installed is not read and its fact is
-// left out with no gap; a read that fails drops only its own fact.
+// `Refresh` on one line; under it the facts, one line each: `Session`; `Now`, turns' turn
+// and the open questions, which never block it; `Round`, the step of each round the name
+// is on while the session holds it; `Cache`; and `Mail from`, who mailed the name in the
+// newest span, each pressable to its latest message, what it sent and the mail held for
+// it. Then `Details`, which shows and hides the header's other facts, `Copy id`, and, for
+// a session no launch runs now, its `Resume` command with `Copy`. Then the Activity line:
+// a chip per kind with its count and level, and `Just the chat`. What each says, and which
+// module it comes from, is `thread.ts`'s and `activity.ts`'s. A module not installed is not
+// read and its fact is left out with no gap; a read that fails drops only its own fact.
+//
+// The dock, at the desk only, holds rounds' `answers` block for the session's open
+// questions (folded at first at 720 px and under), the agents turns says are busy, and
+// comms' `send` block while the session holds its name.
 //
 // A session the list does not hold (a subagent, a thread another one started) keeps the
 // view's own heading and its facts in the open, as before.
 //
 // Reads: every one at the page's open, on `Refresh` and when its tab is shown again, and
-// every 30 s while the tab is shown. launcher's running launches and cache's clocks follow
-// their topics as well.
+// every 30 s while the tab is shown. Then each topic reads only its own: launcher's
+// running launches and cache's clocks follow their topics; a turn's start or end on turns'
+// topic reads the records, the head, and comms' mail and senders; comms' topic `roster`
+// reads the names again when the name's row changes and the mail and senders when the
+// mail waiting for it does; rounds' topic `rounds` reads rounds' read of the name.
 //
 // With launcher installed, opening a Claude Code session asks launcher once whether a
 // launch holds it (`/api/state`); where launcher refuses it as never launched and its head
@@ -23,13 +35,15 @@
 // (`startedLine`).
 
 import { css, html, nothing, unsafeCSS } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, installed, navigate, place, subscribe } from "/m/ui/client.js";
+import { api, components, gateway, installed, navigate, place, subscribe } from "/m/ui/client.js";
 
 import {
-  bgWords, DEFAULT_LEVELS, deliveryWords, firstLine, hookWords, KIND_COLOURS, KIND_NAMES, KIND_WORDS, KINDS, kindOf,
-  loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, parseMailPage, parseNamed, parseOperators,
-  roundWords, spanBounds, startHooksOf, startWords, threadOf, toolsWords, toWords,
+  bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, hookWords, JUST_THE_CHAT, KIND_COLOURS, KIND_NAMES,
+  KIND_WORDS, KINDS, kindOf, LEVELS_ITEM, loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, openQuestions,
+  parseLevels, parseMailPage, parseNamed, parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, spanBounds,
+  startHooksOf, startWords, threadOf, toolsWords, toWords,
 } from "./activity.ts";
 import type { Kind, Level, Mail, Named, ThreadItem } from "./activity.ts";
 
@@ -42,8 +56,13 @@ import { folderWords, LOCAL, rowName, timeWords } from "./list.ts";
 import { COPIED, COPY, COPY_ID, openedStatus, RESUME } from "./opened.ts";
 import { notLaunched, RUNNING_PATH, RUNNING_TOPIC, statePath } from "./running.ts";
 import { BASE, VIEW } from "./styles.ts";
-import { cacheOf, headOf, launchesOf, launchOf, nameOfPath, parseSpans, parseUsage, usagePath } from "./thread.ts";
-import type { Launch, Span, UsageFacts } from "./thread.ts";
+import { LIVE_PATH, LIVE_TOPIC, parseLive } from "./live.ts";
+import type { Live, LiveSession } from "./live.ts";
+import {
+  busyOf, cacheOf, headOf, heldWords, launchesOf, launchOf, liveOf, nameOfPath, nowWords, parseSenders, parseSpans,
+  parseUsage, risen, ROSTER_PATH, ROSTER_TOPIC, rosteredOf, sendersPath, turnMark, usagePath, workingWords,
+} from "./thread.ts";
+import type { Launch, Sender, Senders, Span, UsageFacts } from "./thread.ts";
 import type { Row } from "./feed.ts";
 import { detailFields, headPath, headView, startedLine } from "./transcript.ts";
 import { SessionView } from "./view.ts";
@@ -122,12 +141,73 @@ const STYLES = [BASE, VIEW, css`
   .card-body .inj { gap: 4px; }
   .card-body summary { cursor: pointer; }
   ${unsafeCSS(KINDS.map((kind) => `[data-kind="${kind}"] { --kc: ${KIND_COLOURS[kind]}; }`).join("\n"))}
+  .acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; padding: 0 2px 10px;
+          border-bottom: 1px solid var(--moxi-border); font-size: 13px; line-height: 20px; }
+  .acts .lbl0 { margin-right: 2px; color: var(--moxi-text-dim); }
+  .kchip { display: inline-flex; gap: 6px; align-items: center; padding: 0 10px; border: 1px solid var(--moxi-border);
+           border-radius: 14px; white-space: nowrap; }
+  .kchip .lbl { color: var(--kc); font-weight: 600; }
+  .kchip .c, .kchip .lv { color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; }
+  .kchip .lv { font-size: 12px; }
+  .kchip[data-level="hidden"] .lbl { color: var(--moxi-text-dim); text-decoration: line-through; }
+  .kchip[data-level="hidden"] .mk { opacity: 0.45; }
+  .acts > button { margin-left: auto; font-size: 13px; }
+  .strip { display: flex; flex-wrap: wrap; gap: 0 4px; align-items: baseline; }
+  .strip button { padding: 0 6px; margin-left: -6px; margin-right: 6px; border: 0; border-radius: var(--moxi-radius);
+                  background: none; color: var(--moxi-text); font: inherit; cursor: pointer; }
+  .strip button b { font-variant-numeric: tabular-nums; }
+  .strip button.bump { animation: fresh 2.6s ease-out; }
+  .thread > li.flash { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
+  .working { margin: 8px 0 0; padding-left: 2px; color: var(--moxi-text-dim); font-size: 13px; }
+  .dock { position: sticky; bottom: 0; z-index: 3; display: grid; gap: 8px; margin-top: 12px;
+          padding: 8px 0 max(12px, env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--moxi-border);
+          background: var(--moxi-bg); }
+  .dock .placed { min-width: 0; }
+  .ans { margin: 0; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); font-size: 13px; }
+  .ans .ah { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 6px 10px; }
+  .ans .ah .lead { font-weight: 600; }
+  .ans .ah button { margin-left: auto; font-size: 13px; }
+  .ans .ab { display: grid; gap: 8px; max-height: 36vh; overflow-y: auto; padding: 0 10px 10px; }
+  .ans .ab[hidden] { display: none; }
+  .bgstrip { display: flex; gap: 6px; align-items: center; min-width: 0; overflow-x: auto; font-size: 13px; }
+  .bgstrip .lbl { display: inline-flex; gap: 6px; align-items: center; color: var(--kc); font-weight: 600; white-space: nowrap; }
+  .bgstrip .chip { flex: none; display: flex; gap: 6px; align-items: baseline; padding: 0 10px; border: 1px solid var(--moxi-border);
+                   border-radius: 14px; white-space: nowrap; }
+  .bgstrip .chip .kind { color: var(--moxi-text-dim); }
+  .bgstrip .chip .st { font-weight: 600; }
+  @media (prefers-reduced-motion: reduce) { .strip button.bump { animation: none; } }
   @media (max-width: 720px) {
     .card-head { grid-template-columns: minmax(0, 1fr) auto; }
     .card-head .k { grid-column: 1 / -1; }
     .card-body { padding-left: 10px; }
   }
 `];
+
+/** How long a sender whose count rose stays tinted, in milliseconds. */
+const BUMP_MS = 2600;
+
+/** Whether the page reads turns: where it is installed, at the desk (turns' routes are
+ * not the gateway's). */
+const readsTurns = (): boolean => installed("turns") && !gateway();
+
+/** The levels kept in the browser's storage, or the defaults where it holds none or
+ * can't be read. */
+function readLevels(): Record<Kind, Level> {
+  try {
+    return parseLevels(window.localStorage.getItem(LEVELS_ITEM));
+  } catch {
+    return parseLevels(null);
+  }
+}
+
+/** Keeps `levels` in the browser's storage, where it can. */
+function keepLevels(levels: Readonly<Record<Kind, Level>>): void {
+  try {
+    window.localStorage.setItem(LEVELS_ITEM, JSON.stringify(levels));
+  } catch {
+    // The levels hold for this page; the next one starts from the defaults.
+  }
+}
 
 /** What a read gave: its value, or null where its module is not installed, it has not
  * answered yet, or its last read failed (a failed read drops what it showed). */
@@ -161,9 +241,8 @@ export class SessionThread extends SessionView {
   #operators: Kept<string[]> = null;
   #mail: Kept<{ span: Span; messages: Mail[] }[]> = null;
   #named: Kept<{ span: Span; named: Named }[]> = null;
-  /** The oldest record's time the activity was last read back to, and that read's count. */
+  /** The oldest record's time the mail was last read back to. */
   #activityFrom: number | null = null;
-  #activityReads = 0;
   /** Whether the records are drawn as the thread (a session the list holds). */
   #threading = false;
   /** The cards opened or closed by hand, by key. */
@@ -172,6 +251,25 @@ export class SessionThread extends SessionView {
   #seen: Set<string> | null = null;
   /** The name the agent's replies are drawn under. */
   #agentName: string | null = null;
+  /** How many items of each kind the thread drawn last holds; null when it drew none. */
+  #counts: Record<Kind, number> | null = null;
+  /** The level each kind is drawn at, one set for every session, kept in the browser. */
+  #levels: Record<Kind, Level> = readLevels();
+  /** turns' session for the route's session, and the turn it was last seen at. */
+  #live: Kept<LiveSession> = null;
+  #turn: string | null = null;
+  /** comms' roster as last read, and its count of who mailed the name. */
+  #roster: Kept<unknown> = null;
+  #senders: Kept<Senders> = null;
+  /** The senders whose count rose, each until when it is tinted (ms). */
+  #bumped = new Map<string, number>();
+  #mailReads = 0;
+  #roundReads = 0;
+  #senderReads = 0;
+  /** The mail read under way, which a press on a sender waits for. */
+  #mailRead: Promise<void> = Promise.resolve();
+  /** Whether the dock's answers are unfolded; null until first drawn. */
+  #answersOpen: boolean | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -187,6 +285,16 @@ export class SessionThread extends SessionView {
         this.requestUpdate();
       }));
     }
+    if (readsTurns()) {
+      this.#stops.push(subscribe("turns", LIVE_TOPIC, (data) => {
+        const live = parseLive(data);
+        if (live !== null) this.#takeLive(live, true);
+      }));
+    }
+    if (installed("comms")) {
+      this.#stops.push(subscribe("comms", ROSTER_TOPIC, (data) => this.#takeRoster(data, true)));
+    }
+    if (installed("rounds")) this.#stops.push(subscribe("rounds", "rounds", () => void this.#readRounds()));
     this.#timer = setInterval(() => {
       if (document.visibilityState === "visible") this.refreshSession();
     }, EVERY_MS);
@@ -212,8 +320,13 @@ export class SessionThread extends SessionView {
     this.#spans = null;
     this.#usage = null;
     this.#operators = this.#mail = this.#named = null;
+    this.#live = this.#roster = this.#senders = null;
+    this.#turn = null;
+    this.#bumped = new Map();
     this.#activityFrom = null;
-    this.#activityReads += 1;
+    this.#mailReads += 1;
+    this.#roundReads += 1;
+    this.#senderReads += 1;
     this.#cards = new Map();
     this.#seen = null;
     const path = target !== null ? headPath(target) : null;
@@ -225,20 +338,22 @@ export class SessionThread extends SessionView {
     this.openSession(target);
   }
 
+  /** Whether the route still shows what a read made for `route` was for. */
+  #still(route: string): () => boolean {
+    return () => this.isConnected && this.route === route;
+  }
+
   /** Reads the session's routes again, and every other module's read for it. */
   protected refreshSession(): void {
     super.refreshSession();
     void this.#head?.refresh();
     const target = this.target;
     if (target === null || target.agent !== null) return;
-    const route = this.route;
-    const still = (): boolean => this.isConnected && this.route === route;
+    const still = this.#still(this.route);
     if (installed("comms")) {
-      void api("comms", nameOfPath(target.session)).then((answer) => {
-        if (!still()) return;
-        this.#spans = answer.status === 200 ? parseSpans(answer.data) : null;
-        void this.#readActivity();
-        this.requestUpdate();
+      void this.#readName();
+      void api("comms", ROSTER_PATH).then((answer) => {
+        if (still()) this.#takeRoster(answer.status === 200 ? answer.data : null, false);
       });
     }
     if (installed("usage")) {
@@ -261,66 +376,151 @@ export class SessionThread extends SessionView {
         this.requestUpdate();
       });
     }
+    if (readsTurns()) {
+      void api("turns", LIVE_PATH).then((answer) => {
+        if (still()) this.#takeLive(answer.status === 200 ? parseLive(answer.data) : null, false);
+      });
+    }
+  }
+
+  /** Reads the names comms bound to the session, then everything that hangs on them. */
+  async #readName(): Promise<void> {
+    const target = this.target;
+    if (target === null || target.agent !== null || !installed("comms")) return;
+    const still = this.#still(this.route);
+    const answer = await api("comms", nameOfPath(target.session));
+    if (!still()) return;
+    this.#spans = answer.status === 200 ? parseSpans(answer.data) : null;
+    void this.#readMail();
+    void this.#readRounds();
+    void this.#readSenders();
+    this.requestUpdate();
+  }
+
+  /** What turns says of the session now. A turn's start or end, seen on turns' topic,
+   * reads the session's records and head again, and comms' mail and senders for its name,
+   * since a turn's end is when the mail the agent sent in it is complete. */
+  #takeLive(live: Live | null, follow: boolean): void {
+    const target = this.target;
+    if (target === null || target.agent !== null) return;
+    const session = live !== null ? liveOf(live, target.session) : null;
+    const mark = turnMark(session);
+    const moved = follow && this.#turn !== null && mark !== null && mark !== this.#turn;
+    this.#live = session;
+    this.#turn = mark;
+    if (moved) {
+      super.refreshSession();
+      void this.#head?.refresh();
+      void this.#readMail();
+      void this.#readSenders();
+    }
+    this.requestUpdate();
+  }
+
+  /** comms' roster, read or from its topic. On the topic, a change to the name's row reads
+   * the session's names again, and a change to the mail waiting for it its mail and senders. */
+  #takeRoster(data: unknown, follow: boolean): void {
+    const name = this.#spans?.[0]?.qualified ?? null;
+    const before = name !== null && this.#roster !== null ? rosteredOf(this.#roster, name) : null;
+    this.#roster = data;
+    this.requestUpdate();
+    if (!follow || name === null || before === null) return;
+    const after = rosteredOf(data, name);
+    if (after === null) return;
+    if (after.session !== before.session) void this.#readName();
+    else if (after.waiting !== before.waiting) {
+      void this.#readMail();
+      void this.#readSenders();
+    }
   }
 
   protected loaded(): void {
     const from = loadedFrom(this.loadedRows);
     if (from === null || !this.#spans?.length) return;
-    if (this.#activityFrom === null || from < this.#activityFrom) void this.#readActivity();
+    if (this.#activityFrom === null || from < this.#activityFrom) void this.#readMail();
   }
 
-  /** Reads comms' mail and rounds' events for each span the session held its name in,
-   * back to the oldest record read. A session with no name has none of them. */
-  async #readActivity(): Promise<void> {
+  /** Reads comms' mail for each span the session held its name in, back to the oldest
+   * record read. A session with no name has none. */
+  #readMail(): Promise<void> {
+    this.#mailRead = this.#mailFor();
+    return this.#mailRead;
+  }
+
+  async #mailFor(): Promise<void> {
     const spans = this.#spans;
     const from = loadedFrom(this.loadedRows);
-    const read = ++this.#activityReads;
-    if (spans === null || spans.length === 0 || from === null) {
-      this.#operators = this.#mail = this.#named = null;
+    const read = ++this.#mailReads;
+    if (spans === null || spans.length === 0 || from === null || !installed("comms")) {
+      this.#operators = this.#mail = null;
       this.#activityFrom = null;
       return;
     }
     this.#activityFrom = from;
     const route = this.route;
-    const still = (): boolean => this.isConnected && this.route === route && this.#activityReads === read;
+    const still = (): boolean => this.isConnected && this.route === route && this.#mailReads === read;
     const reads = spans.flatMap((span) => {
       const bounds = spanBounds(span, from);
       return bounds !== null ? [{ span, bounds }] : [];
     });
-    const jobs: Promise<void>[] = [];
-    if (installed("comms")) {
-      jobs.push((async () => {
-        const since = new Map<string, number>();
-        for (const { span, bounds } of reads) {
-          since.set(span.qualified, Math.min(since.get(span.qualified) ?? Infinity, bounds.since));
-        }
-        const [state, ...found] = await Promise.all([
-          api("comms", MAIL_STATE_PATH),
-          ...[...since].map(([name, at]) => this.#mailOf(name, at)),
-        ]);
-        if (!still()) return;
-        const names = [...since.keys()];
-        this.#operators = state.status === 200 ? parseOperators(state.data) : null;
-        this.#mail = this.#operators === null ? null : reads.flatMap(({ span }) => {
-          const messages = found[names.indexOf(span.qualified)];
-          return messages !== null ? [{ span, messages }] : [];
-        });
-      })());
+    const since = new Map<string, number>();
+    for (const { span, bounds } of reads) {
+      since.set(span.qualified, Math.min(since.get(span.qualified) ?? Infinity, bounds.since));
     }
-    if (installed("rounds")) {
-      jobs.push((async () => {
-        const answers = await Promise.all(reads.map(({ span, bounds }) =>
-          api("rounds", namedPath(span.qualified, bounds.since, bounds.until))));
-        if (!still()) return;
-        this.#named = reads.flatMap(({ span }, index) => {
-          const answer = answers[index];
-          const named = answer.status === 200 ? parseNamed(answer.data) : null;
-          return named !== null ? [{ span, named }] : [];
-        });
-      })());
+    const [state, ...found] = await Promise.all([
+      api("comms", MAIL_STATE_PATH),
+      ...[...since].map(([name, at]) => this.#mailOf(name, at)),
+    ]);
+    if (!still()) return;
+    const names = [...since.keys()];
+    this.#operators = state.status === 200 ? parseOperators(state.data) : null;
+    this.#mail = this.#operators === null ? null : reads.flatMap(({ span }) => {
+      const messages = found[names.indexOf(span.qualified)];
+      return messages !== null ? [{ span, messages }] : [];
+    });
+    this.requestUpdate();
+  }
+
+  /** Reads rounds' events and open questions for each span the session held its name in,
+   * the whole span: the thread draws those inside the records read, and `Now` and the dock
+   * count every open question. */
+  async #readRounds(): Promise<void> {
+    const spans = this.#spans;
+    const read = ++this.#roundReads;
+    if (spans === null || spans.length === 0 || !installed("rounds")) {
+      this.#named = null;
+      return;
     }
-    await Promise.all(jobs);
-    if (still()) this.requestUpdate();
+    const route = this.route;
+    const answers = await Promise.all(spans.map((span) => api("rounds", namedPath(span.qualified, span.from, span.until))));
+    if (!this.isConnected || this.route !== route || this.#roundReads !== read) return;
+    this.#named = spans.flatMap((span, index) => {
+      const answer = answers[index];
+      const named = answer.status === 200 ? parseNamed(answer.data) : null;
+      return named !== null ? [{ span, named }] : [];
+    });
+    this.requestUpdate();
+  }
+
+  /** Reads who mailed the name in the newest span, and tints a sender whose count rose. */
+  async #readSenders(): Promise<void> {
+    const span = this.#spans?.[0] ?? null;
+    const read = ++this.#senderReads;
+    if (span === null || !installed("comms")) {
+      this.#senders = null;
+      return;
+    }
+    const route = this.route;
+    const answer = await api("comms", sendersPath(span));
+    if (!this.isConnected || this.route !== route || this.#senderReads !== read) return;
+    const after = answer.status === 200 ? parseSenders(answer.data) : null;
+    if (after !== null) {
+      const until = Date.now() + BUMP_MS;
+      for (const name of risen(this.#senders, after)) this.#bumped.set(name, until);
+      if (this.#bumped.size) setTimeout(() => this.requestUpdate(), BUMP_MS + 50);
+    }
+    this.#senders = after;
+    this.requestUpdate();
   }
 
   /** Every message by or to `name` back to `since`, oldest first, paged through comms'
@@ -401,16 +601,129 @@ export class SessionThread extends SessionView {
 
   /** The levels each kind is drawn at. */
   protected get levels(): Readonly<Record<Kind, Level>> {
-    return DEFAULT_LEVELS;
+    return this.#levels;
+  }
+
+  #setLevels(levels: Record<Kind, Level>): void {
+    this.#levels = levels;
+    keepLevels(levels);
+    this.requestUpdate();
+  }
+
+  /** The thread's items as they stand, drawn or hidden. */
+  #items(shown: Pages, rows: readonly Row[]): ThreadItem[] {
+    return threadOf({
+      rows, items: shown.items, atStart: shown.startLine !== null, startHooks: startHooksOf(this.#head?.value ?? null),
+      mail: this.#mail, operators: new Set(this.#operators ?? []), named: this.#named,
+      subagents: this.listed?.entries ?? null,
+    });
+  }
+
+  /** The Activity line: a chip per kind the page reads, with its mark, name, how many of
+   * its items the thread holds and its level where it isn't shown; then `Just the chat`,
+   * or `Show everything` once every kind is hidden. */
+  #activityLine(counts: Record<Kind, number>) {
+    const levels = this.#levels;
+    const read: Record<Kind, boolean> = {
+      mail: this.#mail !== null, foryou: this.#mail !== null, round: this.#named !== null, hook: true, bg: true,
+    };
+    const all = chatOnly(levels);
+    return html`<div class="acts" data-part="activity" role="group" aria-label="Activity">
+      <span class="lbl0">Activity</span>
+      ${KINDS.filter((kind) => read[kind]).map((kind) => html`<span class="kchip" data-kind=${kind} data-level=${levels[kind]}
+        title=${`${KIND_NAMES[kind]}: ${counts[kind]} in this thread, ${levels[kind]}`}><span class="mk" data-m=${kind}
+        aria-hidden="true"></span><span class="lbl">${KIND_NAMES[kind]}</span><span class="c">${counts[kind]}</span>${
+        levels[kind] !== "shown" ? html`<span class="lv">${levels[kind]}</span>` : nothing}</span>`)}
+      <button type="button" class="link" data-action="just-chat" @click=${() => this.#setLevels(chatPressed(levels))}>${
+        all ? SHOW_EVERYTHING : JUST_THE_CHAT}</button>
+    </div>`;
+  }
+
+  /** The `Mail from` line: who mailed the name in the newest span, most first, each
+   * pressable to its latest message; what the name sent; and the mail held for it while
+   * the session holds it. */
+  #mailFrom(held: string | null) {
+    const senders = this.#senders;
+    if (senders === null && held === null) return nothing;
+    const list = senders?.senders ?? [];
+    if (!list.length && !senders?.sent && held === null) return nothing;
+    const now = Date.now();
+    return html`<dt>Mail from</dt><dd class="strip" data-line="senders">${list.map((one) => html`<button type="button"
+        class=${(this.#bumped.get(one.qualified) ?? 0) > now ? "bump" : ""} data-sender=${one.qualified}
+        aria-label=${`${one.qualified}, ${one.count}. Go to the latest`} @click=${() => void this.#jump(one)}>${
+        one.qualified} <b>${one.count}</b></button>`)}${senders !== null && senders.sent > 0
+        ? html`<span class="d" data-line="sent">${list.length ? " · " : ""}sent ${senders.sent}</span>` : nothing}${
+        held !== null ? html`<span class="d" data-line="held">${list.length || senders?.sent ? " · " : ""}${held}</span>`
+        : nothing}</dd>`;
+  }
+
+  /** Opens a sender's latest message in the span: mail at minimal first where it is
+   * hidden, and `Earlier` read until the message's time is among the records. */
+  async #jump(sender: Sender): Promise<void> {
+    if (this.#levels.mail === "hidden") this.#setLevels({ ...this.#levels, mail: "minimal" });
+    const route = this.route;
+    for (;;) {
+      const from = loadedFrom(this.loadedRows);
+      if (from !== null && from <= sender.at) break;
+      if (!(await this.readEarlier())) break;
+      if (this.route !== route) return;
+    }
+    await this.#mailRead;
+    await this.updateComplete;
+    if (this.route !== route) return;
+    const found = this.renderRoot.querySelectorAll<HTMLElement>(
+      `ol.thread > li[data-author="${CSS.escape(sender.qualified)}"]`);
+    const last = found[found.length - 1];
+    if (last === undefined) return;
+    last.scrollIntoView({ block: "center" });
+    last.classList.add("flash");
+    setTimeout(() => last.classList.remove("flash"), BUMP_MS);
+  }
+
+  /** The dock, at the desk only: the answers to the session's open questions (rounds'
+   * block for each span that has one), its busy agents (turns), and comms' message box
+   * while the name is bound to the session. */
+  #dock(spans: readonly Span[] | null) {
+    if (gateway()) return nothing;
+    const offers = (module: string, name: string): boolean =>
+      installed(module) && components(module).some((one) => one.name === name);
+    const asked = offers("rounds", "answers") ? (this.#named ?? []).filter(({ named }) => named.questions.length) : [];
+    const open = asked.length ? openQuestions(asked).length : 0;
+    const busy = busyOf(this.#live);
+    const newest = spans?.[0] ?? null;
+    const to = newest !== null && newest.until === null && offers("comms", "send") ? newest.qualified : null;
+    if (!open && !busy.length && to === null) return nothing;
+    if (open && this.#answersOpen === null) this.#answersOpen = !window.matchMedia("(max-width: 720px)").matches;
+    const unfolded = this.#answersOpen === true;
+    const iso = (at: number): string => new Date(at * 1000).toISOString();
+    return html`<div class="dock" data-part="dock">
+      ${open ? html`<section class="ans" data-part="answers">
+        <div class="ah"><span class="lead">Answer its questions</span><span class="d">${open} open</span>
+          <button type="button" class="link" data-action="fold-answers" aria-expanded=${unfolded ? "true" : "false"}
+            @click=${() => {
+              this.#answersOpen = !unfolded;
+              this.requestUpdate();
+            }}>${unfolded ? "Fold" : "Unfold"}</button></div>
+        <div class="ab" ?hidden=${!unfolded}>${repeat(asked, ({ span }) => `${span.qualified}|${span.from}|${span.until}`,
+          ({ span }) => html`<div class="placed" data-place="rounds:answers" data-attrs=${JSON.stringify(span.until !== null
+            ? { name: span.qualified, since: iso(span.from), until: iso(span.until) }
+            : { name: span.qualified, since: iso(span.from) })}></div>`)}</div>
+      </section>` : nothing}
+      ${busy.length ? html`<div class="bgstrip" data-kind="bg" data-part="busy" role="group" aria-label="Background">
+        <span class="lbl"><span class="mk" data-m="bg" aria-hidden="true"></span>Background</span>
+        ${busy.map((agent) => html`<span class="chip" data-agent=${agent.id}><span class="kind">${agent.kind}</span>${
+          agent.what !== null ? html`<span>${agent.what}</span>` : nothing}<span class="st">${agent.state}</span></span>`)}
+      </div>` : nothing}
+      ${to !== null && this.target !== null ? keyed(to, html`<div class="placed" data-part="send" data-place="comms:send"
+        data-attrs=${JSON.stringify({ to, session: this.target.session })}></div>`) : nothing}
+    </div>`;
   }
 
   protected renderRecords(shown: Pages, rows: readonly Row[]): unknown {
     if (!this.#threading) return super.renderRecords(shown, rows);
     const operators = new Set(this.#operators ?? []);
-    const items = threadOf({
-      rows, items: shown.items, atStart: shown.startLine !== null, startHooks: startHooksOf(this.#head?.value ?? null),
-      mail: this.#mail, operators, named: this.#named, subagents: this.listed?.entries ?? null,
-    });
+    const items = this.#items(shown, rows);
+    this.#counts = countsOf(items);
     const levels = this.levels;
     const drawn = items.filter((item) => {
       const kind = kindOf(item);
@@ -435,16 +748,16 @@ export class SessionThread extends SessionView {
   /** One item of a kind: its one line at `minimal`, else its card, bordered in its kind's
    * colour, whose head opens its body. */
   #kindItem(item: ThreadItem, kind: Kind, level: Level, fresh: boolean, sum: unknown, at: number | null,
-            body: () => unknown, start = false) {
+            body: () => unknown, start = false, author: string | null = null) {
     const mark = html`<span class="mk" data-m=${kind} aria-hidden="true"></span>`;
     const time = at !== null ? html`<span class="t">${LOCAL.clock(at)}</span>` : nothing;
     if (level === "minimal") {
       return html`<li class=${fresh ? "act fresh" : "act"} data-kind=${kind} data-level="minimal" data-key=${item.key}
-        ><div class="mini">${mark}<span class="kl">${KIND_WORDS[kind]}</span><span class="tx">${sum}</span>${time}</div></li>`;
+        data-author=${author ?? nothing}><div class="mini">${mark}<span class="kl">${KIND_WORDS[kind]}</span><span class="tx">${sum}</span>${time}</div></li>`;
     }
     const open = this.#open(item.key, start);
     return html`<li class=${fresh ? "act fresh" : "act"} data-kind=${kind} data-level="shown" data-key=${item.key}
-      ><div class="card">
+      data-author=${author ?? nothing}><div class="card">
         <button type="button" class="card-head" aria-expanded=${open ? "true" : "false"}
           @click=${() => this.#toggleCard(item.key, start)}><span class="k"><span class="ar" aria-hidden="true">${open ? "▾" : "▸"}</span>${
           mark}${KIND_NAMES[kind]}</span><span class="sum">${sum}</span>${time}</button>
@@ -485,10 +798,10 @@ export class SessionThread extends SessionView {
         return this.#kindItem(item, item.kind, levels[item.kind], fresh, sum, mail.at, () => html`
           <dl><dt>From</dt><dd>${mail.author}</dd><dt>To</dt><dd>${toWords(mail, operators)}</dd>${mail.posture !== null
             ? html`<dt>Posture</dt><dd>${mail.posture}</dd>` : nothing}<dt>Id</dt><dd><code>${mail.message_id}</code></dd></dl>
-          <p class="text box">${mail.text ?? "(hidden)"}</p>`);
+          <p class="text box">${mail.text ?? "(hidden)"}</p>`, false, mail.author);
       }
       case "yours":
-        return html`<li class="msg" data-kind="yours" data-role="you" data-key=${item.key}>
+        return html`<li class="msg" data-kind="yours" data-role="you" data-key=${item.key} data-author=${item.mail.author}>
           <div class="who"><span>You</span><span class="tag">to ${item.name}</span><span class="t">${LOCAL.clock(item.at)}</span></div>
           <p class="text" data-line="text">${item.mail.text ?? "(hidden)"}</p>
           <p class="dim" data-line="delivery">${deliveryWords(item.mail, item.name)}</p></li>`;
@@ -579,11 +892,20 @@ export class SessionThread extends SessionView {
       const clocks = this.#clocks;
       const cache = cacheOf(launch, clocks !== null ? clockOf(clocks, target) : null,
                             clocks !== null ? serverNow(clocks, Date.now() / 1000) : Date.now() / 1000, when);
+      const spans = this.#spans;
+      const newest = spans?.[0] ?? null;
+      const open = newest !== null && newest.until === null;
+      const now = nowWords(this.#live, this.#named !== null ? openQuestions(this.#named).length : 0, when);
+      const roundNow = open ? roundNowWords(this.#named?.find((one) => one.span === newest)?.named.rounds ?? []) : null;
+      const held = open && this.#roster !== null ? heldWords(rosteredOf(this.#roster, newest.qualified)) : null;
       facts = html`<dl class="facts" data-part="facts">
         <dt>Session</dt><dd><span data-line="session">${head.session}</span>${head.usage !== null
           ? html`<span class="d" data-line="usage"> · ${head.usage}</span>` : nothing}</dd>
+        ${now !== null ? html`<dt>Now</dt><dd data-line="now">${now}</dd>` : nothing}
+        ${roundNow !== null ? html`<dt>Round</dt><dd data-line="round">${roundNow}</dd>` : nothing}
         ${cache !== null ? html`<dt>Cache</dt><dd data-line="cache">${cache.value}${cache.tail !== null
           ? html` <span class="d">· ${cache.tail}</span>` : nothing}</dd>` : nothing}
+        ${newest !== null ? this.#mailFrom(held) : nothing}
       </dl>`;
       const resume = launch === null && sessionAnswer.resume !== null && sessionAnswer.resume.command !== ""
         ? sessionAnswer.resume : null;
@@ -602,6 +924,11 @@ export class SessionThread extends SessionView {
     }
     this.#threading = sessionAnswer !== null && target.agent === null;
     this.#agentName = name;
+    this.#counts = null;
+    // The records first: drawing them counts the thread's items for the Activity line.
+    const turns = answer !== null ? this.renderTurns(target, answer, fields) : nothing;
+    const counts = this.#counts as Record<Kind, number> | null;
+    const working = this.#threading && name !== null ? workingWords(this.#live, name) : null;
     return html`<div data-part="head">
         <div class="crumb" data-line="crumb"><span class="c"><a href=${`/m/sessions/${plain.back.route}${location.search}`}
           data-action="back" @click=${back}>${plain.back.text}</a>${name !== null
@@ -612,14 +939,16 @@ export class SessionThread extends SessionView {
           <span data-part="state"></span>
           <button type="button" data-action="refresh" ?disabled=${feed.reading}
             @click=${() => this.refreshSession()}>${plain.refresh}</button></div>
-        ${facts}${tools}
+        ${facts}${tools}${counts !== null ? this.#activityLine(counts) : nothing}
       </div>
       <section data-part="window" data-state=${windowView(feed).state}>
         ${status !== null ? html`<p class=${status.state === "waiting" ? "st dim" : "st"} data-line=${status.state}
           role="status">${status.line}</p>` : nothing}
-        ${answer !== null ? this.renderTurns(target, answer, fields) : nothing}
+        ${turns}
+        ${working !== null ? html`<p class="working" data-line="working" aria-live="polite">${working}</p>` : nothing}
       </section>
-      ${this.renderSubagents()}`;
+      ${this.renderSubagents()}
+      ${this.#threading ? this.#dock(this.#spans) : nothing}`;
   }
 }
 

@@ -592,32 +592,105 @@ On a machine with no session the page says so in place of the list.
 
 **One session.** A session's address is `<harness>/<session id>`, or
 `claude/<session id>/<agent id>` for a Claude Code subagent. An OpenCode child session and
-a Codex subagent thread each open at their own id. Over the session, the first line has
-`Sessions`, which goes back to the list (as it was left, when the session was opened from
-it), the session's name as the list names it (a name
-typed for it, else its folder and when it started) and `Refresh`. The second has the
-harness, the model and from when to when, and `Details`, which shows and hides the rest:
-the harness's name, the session's id, its title, directory, last activity, version,
-parent session, entrypoint and the file it was read from. Where the turns reach a Claude Code
-session's start, the line there reads `Started today 07:40 in harbor-infra, by hand` when
-both of these say a person started it: its head names an entrypoint that isn't a
-program's (`by_program` false), and launcher, asked once when the transcript opens,
-refuses the session as never launched. Anywhere else (a Codex or OpenCode session, whose
-record doesn't say who started it, a Claude Code session whose head wasn't read or names
-a program, one a launch holds, or no launcher) the line is the plain `This is the start
-of the session.` A subagent, and a session
-another one started, is not in the list, so it keeps a heading that names it by its id or
-title, with those facts in the open. Under the header come the session's last five turns,
-oldest first. Each message shows as
-text, cut at 2,000 characters with a way to show the rest; each tool call as one line
-naming the tool and what it was called on; each tool result as its size and whether it
-failed; compactions, aborted turns and rollbacks as labelled rules; and each request's
-model and token counts. A result that failed starts with `Failed`, and the message Claude
-Code writes for a request that failed starts with `Error`, each in heavier text: the page
-marks what went wrong with a word, not a colour. "Earlier" shows the turns before. The page lists the session's
-subagents, and opening one shows its turns the same way. While the turns are read the page
-says so. A session that can't be found or read shows why, and only that: the list's line
-for a harness whose sessions were not all read is not repeated over a transcript.
+a Codex subagent thread each open at their own id. A session the list holds opens its own
+page, one thread of what happened in it and around it.
+
+The first line has `Sessions`, which goes back to the list (as it was left, when the
+session was opened from it), the session's name, where it runs and `Refresh`. The name is
+the one comms bound to the session's id, while bound or since (comms' `/api/name-of`; the
+newest, where it held names in more than one span of time); without comms, or for a
+session comms never bound or no longer keeps, it is the list's name for it (a name typed
+for it, else its folder and when it started), and nothing that hangs on a comms name is
+drawn. Where it runs is a running launch's where (`slot 2 · atlas`), else the folder's
+last part. For a session a running launch holds, launcher's own `state` component stands
+beside the name. Under that line, one fact a line, each only where its module is
+installed and its read worked:
+
+- `Session`: the harness, the model, the effort a running launch runs at and when it
+  started, then usage's cost and context (`$4.13 · context 61,200 of 200,000 tokens`).
+- `Now`: turns' words for the session (`working on turn 2 since 14:29`, `idle since 14:31
+  · turn 2`), then its open questions from rounds, which never block it (`1 question open,
+  not blocking`). Turns is read at the desk only.
+- `Round`: while the session holds its name, the step of each round the name leads or
+  builds in, from rounds (`atlas/tooltips B1 · build, waiting`).
+- `Cache`: a running launch's cache fact (launcher), else cache's clock for the session.
+- `Mail from`: who mailed the name since the newest span began, most first, with a count
+  each (comms' `/api/senders`); what the name sent; and, while the session holds the name,
+  the mail waiting for it (`1 held`, comms' roster). A name opens its latest message in the
+  thread, showing mail as one line first if it was hidden and reading earlier turns until
+  the message is among them. A name whose count rises is tinted for a moment.
+
+Then `Details`, which shows and hides the rest of the header (the harness's name, the
+session's id, its title, directory, last activity, version, parent session, entrypoint and
+the file it was read from), `Copy id`, and, for a session no launch runs now, `Resume`
+with the harness's command, the folder to run it in and `Copy`.
+
+The Activity line follows: a chip for each kind the page reads (`Agent mail` and `For you`
+with comms, `Rounds` with rounds, and always `Hooks` and `Background`), each with its mark,
+its name in its kind's colour (ui's kind colours), how many of its items the thread holds
+and its level where it isn't shown; then `Just the chat`, which hides every kind, and
+reads `Show everything` once they all are. Each kind is drawn at a level: hidden, as one
+line, or as a card bordered all round in its kind's colour, which opens to its detail. The
+levels start with agent mail, hooks and background as one line and For you and rounds as
+cards; they are one set for every session, kept in the browser's storage.
+
+The thread covers the turns read so far, the last five at first, with `Earlier turns`
+reading the ones before; every kind is drawn only inside the time those turns cover. Your
+messages show as `You` and the agent's replies under the session's name, at every level;
+the tool calls, results and other records between two messages fold into one line, `3
+tool calls`, which opens to them. Compactions, aborted turns and rollbacks stay as rules.
+Around them, by time:
+
+- Hooks (sessions): what a hook added to the agent (`PostToolUse:Bash added 1.2 KB`) or
+  refused it, a message the harness says a hook wrote, and, once the turns reach the
+  start, `Before turn 1, hooks gave the agent 3 injections · 8.2 KB`; each opens to its
+  exact text and size in bytes.
+- Agent mail and For you (comms): each message by or to the name, inside the span it was
+  bound to this session; one from the name to you is For you. Your own messages to it show
+  at every level, with how each was delivered.
+- Rounds (rounds): one card for each event of a round the name leads or builds in, the
+  newest per round open with rounds' own `round` block; and each open question asked in the
+  span, rounds' `answers` block, at every level.
+- Background (sessions): each subagent's start and, where the harness records it, its
+  end, opening its transcript.
+
+While a turn is open (turns), the thread ends with `builder-1@atlas is working…`. A new
+item is tinted for a moment, except under reduced motion.
+
+At the desk, the dock follows the thread and stays at the foot of the screen: `Answer its
+questions` with rounds' `answers` block for the name's open questions in each span (folded
+at first at 720 px and narrower), the agents turns says are busy, and, only while the name
+is still bound to this session, comms' `send` block written to it. Each piece is drawn only
+where its module offers it.
+
+Everything is read when the page opens, on `Refresh`, when its tab is shown again and
+every 30 seconds while it is shown. Between those, launcher's and cache's topics bring
+their facts; a turn starting or ending on turns' topic reads the turns, the header, and
+comms' mail and senders again; a change on comms' roster to the name's row reads the names
+again, and to the mail waiting for it, the mail and senders; and rounds' topic reads rounds
+again. A module not installed is not read, and its pieces are not drawn, with no gap; a read
+that fails leaves out only its own pieces.
+
+Where the turns reach a Claude Code session's start, the line there reads `Started today
+07:40 in harbor-infra, by hand` when both of these say a person started it: its head names
+an entrypoint that isn't a program's (`by_program` false), and launcher, asked once when the
+page opens, refuses the session as never launched. Anywhere else (a Codex or OpenCode
+session, whose record doesn't say who started it, a Claude Code session whose head wasn't
+read or names a program, one a launch holds, or no launcher) the line is the plain `This is
+the start of the session.`
+
+A subagent, and a session another one started, is not in the list: it keeps a heading that
+names it by its id or title, with the header's facts in the open, and its records drawn one
+a line. Each message shows as text, cut at 2,000 characters with a way to show the rest;
+each tool call as one line naming the tool and what it was called on; each tool result as
+its size and whether it failed; compactions, aborted turns and rollbacks as labelled rules;
+and each request's model and token counts. A result that failed starts with `Failed`, and
+the message Claude Code writes for a request that failed starts with `Error`, each in
+heavier text: the page marks what went wrong with a word, not a colour. Every session's
+page lists its subagents under the thread, and opening one shows its turns. While the
+turns are read the page says so. A session that can't be found or read shows why, and only
+that: the list's line for a harness whose sessions were not all read is not repeated over a
+session.
 
 The page server runs in the shell's environment, so the roots it reads are the ones that
 environment and sessions' settings name, which can differ from your terminal's.

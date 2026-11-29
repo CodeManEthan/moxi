@@ -582,9 +582,9 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
         expect(window).to_contain_text(TOOLTIPS_PROMPT)
         expect(window).to_contain_text(TOOLTIPS_REPLY)
         expect(panel.locator('[data-part="subagents"]')).to_contain_text("Read the tooltip code")
-        # The header's acts are the way back, `Refresh`, `Details`, `Copy id` and the
-        # resume command's `Copy`.
-        expect(head.get_by_role("button")).to_have_text(["Refresh", "Details", "Copy id", "Copy"])
+        # The header's acts are the way back, `Refresh`, `Details`, `Copy id`, the resume
+        # command's `Copy`, and the Activity line's `Just the chat`.
+        expect(head.get_by_role("button")).to_have_text(["Refresh", "Details", "Copy id", "Copy", "Just the chat"])
         # Where the turns reach the start, a full install, whose launcher launched none of
         # these, says the session was started by hand; the small one can't know.
         start = window.locator('[data-line="start"]')
