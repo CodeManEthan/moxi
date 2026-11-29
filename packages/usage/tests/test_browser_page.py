@@ -569,7 +569,8 @@ def test_the_opened_session_says_its_requests_context_cost_agents_and_start(
         r"^Subagents\s*1 subagent · <?\$\d+\.\d\d of the \$\d+\.\d\d\s*Show$"))
     expect(opened.locator("[data-line=session]")).to_have_text(re.compile(
         rf"^Session\s*claude · {MODEL} · started "))
-    # With no measure the restart point has no line, once its read has answered.
+    # The model's row has no cache-read price of its own, so the session's restart point
+    # has none and no line, once its read has answered.
     expect(opened.locator("[data-part=reading]")).to_have_count(0)
     expect(opened.locator("[data-line=restart]")).to_have_count(0)
     acts = opened.locator("[data-part=session-acts]")
@@ -627,14 +628,20 @@ def test_check_against_a_bill_in_the_opened_session_lines_up_each_agents_models(
     expect(lines).to_have_count(0)
 
 
-def test_the_restart_point_says_when_the_session_is_past_it(charted, charted_page):
+def test_the_restart_point_names_the_highest_mark_the_session_is_past(charted, charted_page):
+    marks = [{"mark": mark, "tokens": tokens, "reason": None}
+             for mark, tokens in (("1x", 1_000), ("1.5x", 2_000), ("2x", 900_000))]
     charted_page.route("**/m/usage/api/restart-point?*", lambda route: route.fulfill(
-        json={"model": MODEL, "tokens": 1000, "reason": None}))
-    opened = opened_of(open_view(charted_page, f"sessions/claude/{CHARTED}"))
+        json={"harness": "claude", "session": CHARTED, "model": MODEL, "marks": marks,
+              "reason": None}))
+    with charted_page.expect_request(
+            lambda request: "/m/usage/api/restart-point?" in request.url) as sent:
+        opened = opened_of(open_view(charted_page, f"sessions/claude/{CHARTED}"))
+    assert sent.value.url.endswith(f"?harness=claude&session={CHARTED}"), sent.value.url
     restart = opened.locator("[data-line=restart]")
     expect(restart).to_have_text(re.compile(
-        rf"^Restart point\s*1k tokens for {MODEL} · this session is past it$"))
-    expect(restart.locator(".d")).to_have_text(f"1k tokens for {MODEL}")
+        r"^Restart point\s*1k · 1.5x 2k · 2x 900k for this session · past 1.5x$"))
+    expect(restart.locator(".d")).to_have_text("1k · 1.5x 2k · 2x 900k for this session")
 
 
 def test_a_read_still_out_says_reading_in_its_place(charted, charted_page):
