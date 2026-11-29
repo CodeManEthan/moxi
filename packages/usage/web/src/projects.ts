@@ -77,12 +77,12 @@ export class ProjectsTab {
     this.#shown ||= shown;
     if (!this.#shown) return;
     const paths = projectsPaths(held.range, opened, today, folders);
-    const month = this.#readOf<Report<ProjectRow>>(paths.month)?.value ?? null;
-    const charts = chartedPlaces(month, folders).map((row) => ({
-      key: placeKey(row, folders) as string, name: placeName(row, folders, month?.home),
+    const places = this.#readOf<Report<ProjectRow>>(paths.table)?.value ?? null;
+    const charts = chartedPlaces(places, folders).map((row) => ({
+      key: placeKey(row, folders) as string, name: placeName(row, folders, places?.home),
       path: chartPath(row, folders, held.range, opened, today) as string,
     }));
-    const wanted = new Set([paths.month, paths.table, ...(paths.window === null ? [] : [paths.window]),
+    const wanted = new Set([paths.table, ...(paths.window === null ? [] : [paths.window]),
                             ...charts.map((chart) => chart.path)]);
     const lastTable = this.#paths === null ? null : this.#readOf<Report<ProjectRow>>(this.#paths.table)?.value ?? null;
     for (const [path, feed] of this.#feeds) {
@@ -113,8 +113,7 @@ export class ProjectsTab {
     if (paths === null) return [];
     const noun = this.#folders ? "folders" : "projects";
     const named: [string, string | null][] = [
-      [`The charted ${noun} of the range`, paths.month], [`The ${noun} of this window`, paths.window],
-      [`The ${noun} of the range`, paths.table],
+      [`The ${noun} of this window`, paths.window], [`The ${noun} of the range`, paths.table],
       ...this.#charts.map((chart): [string, string] => [`The chart of ${chart.name}`, chart.path])];
     const seen = new Set<string>();
     return named.flatMap(([what, path]) => {
@@ -142,8 +141,7 @@ export class ProjectsTab {
     if (paths === null) return null;
     const value = (path: string | null) => this.#readOf<Report<ProjectRow>>(path)?.value ?? null;
     return projectsModel({
-      range: held.range, opened, today, folders, month: value(paths.month), window: value(paths.window),
-      table: value(paths.table),
+      range: held.range, opened, today, folders, window: value(paths.window), table: value(paths.table),
       daily: new Map(this.#charts.map((chart) => [chart.key, this.#readOf<Report<DayRow>>(chart.path)?.value ?? null])),
     });
   }
@@ -152,7 +150,6 @@ export class ProjectsTab {
   view(opened: string | null, today: string, folders: boolean, acts: ProjectsActs): TemplateResult | typeof nothing {
     const model = this.model(opened, today, folders);
     if (model === null) return nothing;
-    const month = this.#readOf<unknown>(this.#paths?.month ?? null);
     const table = this.#readOf<unknown>(this.#paths?.table ?? null);
     const toggle = (key: "chartsTable" | "figures", part: string) => html`<button type="button" class="act"
       data-part=${part} aria-expanded=${String(held[key])}
@@ -161,7 +158,7 @@ export class ProjectsTab {
       <section class="pcharts" data-part="charts">
         <p class="ph"><span class="b">${model.chartsHeading}</span> <span class="dim">${model.chartsNote}</span>
           ${model.charts.length ? toggle("chartsTable", "charts-table") : nothing}</p>
-        ${model.charts.length === 0 ? html`<p class="dim">${month?.loading ? READING : nothing}</p>`
+        ${model.charts.length === 0 ? html`<p class="dim">${table?.loading ? READING : nothing}</p>`
           : held.chartsTable ? acts.table(model.chartsTable)
           : html`<div class="mult">${model.charts.map((chart) => this.#chart(chart, model, acts))}</div>`}
       </section>

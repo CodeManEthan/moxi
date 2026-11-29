@@ -94,15 +94,14 @@ export function placesAt(keys: [string, string][], folders: boolean): string {
   return withQuery("api/projects", [...(folders ? [["by", "folder"] as [string, string]] : []), ...keys]);
 }
 
-/** What the tab reads: the places of the range, and those since the leading window opened
- * (none while no window is open). Two the same are one read. */
+/** What the tab reads: the places of the range, which the charts and the table both show,
+ * and those since the leading window opened (none while no window is open). Two the same
+ * are one read. */
 export function projectsPaths(range: TabRange, opened: string | null, today: string, folders: boolean):
-  { month: string; window: string | null; table: string } {
-  const rangePath = placesAt(rangeKeys(range, opened, today), folders);
+  { window: string | null; table: string } {
   return {
-    month: rangePath,
     window: seconds(opened) === null ? null : placesAt([["since", opened as string]], folders),
-    table: rangePath,
+    table: placesAt(rangeKeys(range, opened, today), folders),
   };
 }
 
@@ -161,10 +160,10 @@ export function dearestFirst<R extends Pick<RowSums, "cost" | "tokens">>(rows: R
 }
 
 /** The places the tab charts: the dearest `CHARTS` of the range that a filter can ask for. */
-export function chartedPlaces(month: Report<ProjectRow> | null, folders: boolean): ProjectRow[] {
-  if (month === null) return [];
-  const named = (row: ProjectRow): string => placeName(row, folders, month.home);
-  return dearestFirst(month.rows.filter((row) => placeKey(row, folders) !== null), named).slice(0, CHARTS);
+export function chartedPlaces(places: Report<ProjectRow> | null, folders: boolean): ProjectRow[] {
+  if (places === null) return [];
+  const named = (row: ProjectRow): string => placeName(row, folders, places.home);
+  return dearestFirst(places.rows.filter((row) => placeKey(row, folders) !== null), named).slice(0, CHARTS);
 }
 
 // --- the model -----------------------------------------------------------------------------
@@ -233,8 +232,8 @@ export interface ProjectsFacts {
   opened: string | null;
   today: string;
   folders: boolean;
-  month: Report<ProjectRow> | null;
   window: Report<ProjectRow> | null;
+  /** The places of the range, charted and listed. */
   table: Report<ProjectRow> | null;
   /** Each charted place's daily report by its key; null until it answers. */
   daily: Map<string, Report<DayRow> | null>;
@@ -305,7 +304,7 @@ export function shadeStart(opened: string | null, days: string[], clock: Clock =
 
 /** The Projects tab at its facts. */
 export function projectsModel(facts: ProjectsFacts, clock: Clock = LOCAL): ProjectsModel {
-  const { folders, month, window, table, today } = facts;
+  const { folders, window, table, today } = facts;
   const noun = folders ? "Folders" : "Projects";
   const by = chartBy(facts.range, facts.opened, today);
   const days = chartPeriods(facts, by, clock);
@@ -314,9 +313,9 @@ export function projectsModel(facts: ProjectsFacts, clock: Clock = LOCAL): Proje
   const rangeWords = chartRangeWords(facts.range, facts.opened, today);
   const windowRows = window === null ? null
     : new Map(window.rows.map((row) => [placeKey(row, folders), row] as const));
-  const charts = chartedPlaces(month, folders).map((row): PlaceChart => {
+  const charts = chartedPlaces(table, folders).map((row): PlaceChart => {
     const key = placeKey(row, folders) as string;
-    const name = placeName(row, folders, month?.home);
+    const name = placeName(row, folders, table?.home);
     const sum = sumOf(row);
     const mine = windowRows?.get(key) ?? null;
     const now = inWindow || windowRows === null || shadeFrom === null ? ""
