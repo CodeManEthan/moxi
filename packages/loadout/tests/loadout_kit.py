@@ -52,7 +52,7 @@ def claude(kind: str = "skills") -> Path:
 
 
 def codex_skills() -> Path:
-    return Path(os.environ["HOME"]) / ".agents" / "skills"
+    return Path(os.environ["CODEX_HOME"]) / "skills"
 
 
 def codex_agents() -> Path:

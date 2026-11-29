@@ -8,6 +8,9 @@
   carry their requested time and turn count. Source framing and withheld unscannable
   strings are explicit, and the connector dependencies now require the releases that
   provide these time and answer-contract APIs.
+- `Keep warm` is gone from the running group: a waiting session nothing keeps warm is a
+  plain warning with `Open` alone, and keep-warm is set at launch. The page no longer
+  posts to launcher's `/api/keep-warm`.
 - A new record kind, `hook`, reads what Claude Code records of its hooks: text a hook
   added, a Stop hook's block, a denied permission request, and a tool call a hook
   refused, whose error result stays a `tool_result` too. `moxi sessions read` prints

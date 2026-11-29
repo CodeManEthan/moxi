@@ -333,7 +333,8 @@ def test_a_listing_of_rounds_is_of_the_open_ones_or_of_the_ended_ones(rounds, st
 
 # -- the line between rounds and the modules around it -----------------------------------
 
-#: The modules rounds stands beside and takes nothing from.
+#: The modules rounds stands beside and imports nothing from: each is reached only
+#: through `moxi.modules.load`, by its module name.
 APART = ("moxi_repo", "moxi_turns", "moxi_comms")
 
 
@@ -374,16 +375,15 @@ def test_the_package_requires_none_of_repo_turns_or_comms_and_each_only_as_its_e
     assert not required & {"moxi-repo", "moxi-turns", "moxi-comms"}
     for extra, named in extras.items():
         names = {_name(one) for one in named}
-        assert "moxi-repo" not in names
+        assert ("moxi-repo" in names) == (extra == "repo")
         assert ("moxi-turns" in names) == (extra == "turns")
         assert ("moxi-comms" in names) == (extra == "comms")
-    assert "turns" in extras and "comms" in extras
+    assert "turns" in extras and "comms" in extras and "repo" in extras
 
     installed = metadata.distribution("moxi-rounds").requires or []
     for requirement in installed:
         name = _name(requirement)
-        assert name != "moxi-repo"
-        for module in ("turns", "comms"):
+        for module in ("repo", "turns", "comms"):
             if name == f"moxi-{module}":
                 assert f"extra == '{module}'" in requirement.replace('"', "'")
 
