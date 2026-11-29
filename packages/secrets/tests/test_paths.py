@@ -11,7 +11,8 @@ import pytest
 from moxi_secrets import is_secret_path, secret_path
 
 SECRET = [
-    "auth.json", "home/u/.codex/auth.json",
+    "auth.json", "home/u/.codex/auth.json", "home/u/.grok/auth.json",
+    "home/u/.config/muse/auth.json",
     ".env", ".env.local", "app/.env.production",
     ".bash_history", "home/u/.zsh_history", "python_history",
     ".ssh/id_ed25519", "home/u/.ssh/config", ".ssh/keys/deploy",

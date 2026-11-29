@@ -5,6 +5,13 @@
 // nodes, never HTML strings. On the phone it hides Settings, which only the desk
 // reaches, and its signed-out notice links to the gateway's sign-in page. Every move off
 // the panel runs through the gate (`hold-model.ts`), so a page that holds is asked first.
+//
+// For `/w/<module>/<route>` it places the same page in the window form, which a pop-out
+// opens: the top line is Moxi, then one line naming the page and the item it reads (the
+// item as the page's frame names it, through `setWindowItem`), and `Back into the page` at
+// the right in place of Settings, with no band of pages. `Back into the page` shows the
+// route in the page of the window that opened this one, if that window is still there,
+// and closes this one; else it opens the page here.
 
 import type { ComponentInfo } from "./client.ts";
 import type { Gate } from "./hold-model.ts";
@@ -12,7 +19,7 @@ import { freshN } from "./passkey.ts";
 import type { UpstreamState } from "./push.ts";
 import { placeOnceMore, scriptFailure } from "./place-model.ts";
 import type { Named } from "./place-model.ts";
-import { NAME } from "./rules.ts";
+import { BACK_INTO, backInto, pagePathOf, where as whereIn, windowLine } from "./window-model.ts";
 
 /** One installed module as the band sees it. */
 export interface PanelModule {
@@ -40,11 +47,28 @@ export interface ShellDeps {
   gate: Gate;
 }
 
-/** The module and route the URL path names, or null for a path outside `/m/<module>/`. */
-export function where(pathname: string): { module: string; route: string } | null {
-  const match = /^\/m\/([^/]+)\/(.*)$/.exec(pathname);
-  if (match === null || !NAME.test(match[1])) return null;
-  return { module: match[1], route: match[2] };
+/** The module and route the URL path names, and whether it is the window form
+ * (`/w/<module>/<route>`); null for a path outside `/m/<module>/` and `/w/<module>/`. */
+export function where(pathname: string): { module: string; route: string; windowed: boolean } | null {
+  return whereIn(pathname);
+}
+
+let bandShown = false;
+
+/** Whether the shell's band of pages is open over the page, which then takes no list
+ * key: Escape closes the band alone. */
+export function isBandOpen(): boolean {
+  return bandShown;
+}
+
+let windowItem: string | null = null;
+let windowDrawn: (() => void) | null = null;
+
+/** Names the item the window form reads, on its line and in the document's title; null
+ * names none. Outside the window form it changes nothing shown. */
+export function setWindowItem(item: string | null): void {
+  windowItem = item;
+  windowDrawn?.();
 }
 
 /** A page's group in the band: the pages of a day's work, then the pages that set Moxi up. */
@@ -196,7 +220,10 @@ export function boot(deps: ShellDeps): void {
   const notice = root.querySelector("#moxi-notice") as HTMLElement;
   const reads = root.querySelector("#moxi-reads") as HTMLElement;
   const status = root.querySelector("#moxi-status") as HTMLElement;
+  const windowName = root.querySelector("#moxi-window-name") as HTMLElement;
+  const back = root.querySelector("#moxi-back-into") as HTMLButtonElement;
   let shown = "";
+  let pageTitle: string | null = null;
   let seq = 0;
 
   const { gate } = deps;
@@ -216,14 +243,26 @@ export function boot(deps: ShellDeps): void {
     name(null);
   };
 
-  /** The top line's name for the page, with its caret; `Pages` when none is shown. */
+  /** Whether the URL names the window form. */
+  const inWindowForm = (): boolean => where(location.pathname)?.windowed === true;
+
+  /** The top line's name for the page, with its caret; `Pages` when none is shown. In the
+   * window form, the line naming the page and the item. */
   const name = (title: string | null): void => {
+    pageTitle = title;
     const caret = el("span", "▾");
     caret.className = "moxi-caret";
     caret.setAttribute("aria-hidden", "true");
     button.replaceChildren(title ?? "Pages", caret);
-    document.title = title === null ? "Moxi" : `${title} - Moxi`;
+    const inWindow = inWindowForm();
+    root.toggleAttribute("data-window", inWindow);
+    button.hidden = inWindow;
+    windowName.hidden = back.hidden = !inWindow;
+    windowName.textContent = windowLine(title, windowItem);
+    const item = inWindow ? (windowItem ?? "").trim() : "";
+    document.title = title === null ? "Moxi" : item === "" ? `${title} - Moxi` : `${item} - ${title} - Moxi`;
   };
+  windowDrawn = () => name(pageTitle);
 
   const showStatus = (): void => {
     const at = where(location.pathname);
@@ -292,13 +331,15 @@ export function boot(deps: ShellDeps): void {
         return box;
       });
     band.replaceChildren(...groups);
-    // On the Settings page the top line's `Settings` is hidden, and Tab skips it.
-    settings.hidden = !settingsShown(deps.gateway, at);
+    // On the Settings page and in the window form the top line's `Settings` is hidden,
+    // and Tab skips it.
+    settings.hidden = !settingsShown(deps.gateway, at) || at?.windowed === true;
   };
 
   const isOpen = (): boolean => !band.hidden;
   const setOpen = (open: boolean): void => {
     band.hidden = !open;
+    bandShown = open;
     button.setAttribute("aria-expanded", String(open));
   };
 
@@ -325,6 +366,27 @@ export function boot(deps: ShellDeps): void {
     });
   });
   button.addEventListener("click", () => setOpen(!isOpen()));
+  back.textContent = BACK_INTO;
+  back.addEventListener("click", () => {
+    const at = where(location.pathname);
+    if (at === null || !at.windowed) return;
+    gate.move(() => {
+      const opener = window.opener as Window | null;
+      if (opener !== null && !opener.closed) {
+        try {
+          if (opener.location.origin === location.origin) {
+            opener.postMessage(backInto(at.module, at.route), location.origin);
+            opener.focus();
+            window.close();
+            return;
+          }
+        } catch {
+          // An opener of another origin: open the page here.
+        }
+      }
+      location.assign(pagePathOf(location.pathname));
+    });
+  });
   // The open band closes on Escape, which hands the focus back to its button, and on a
   // click or a focus that lands outside the top line and the band. Tab walks it in the
   // order it is seen (`bandTab`).
@@ -337,6 +399,8 @@ export function boot(deps: ShellDeps): void {
   document.addEventListener("keydown", (event) => {
     if (!isOpen()) return;
     if (event.key === "Escape") {
+      // The band is the top-most thing open: this Escape closes it and nothing under it.
+      event.preventDefault();
       setOpen(false);
       button.focus();
       return;

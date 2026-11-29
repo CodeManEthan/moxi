@@ -2,6 +2,9 @@
 
 ## 0.2.9 (unreleased)
 
+- The list keys are quiet while a `<moxi-ui-popover>` shows, wherever the page placed it:
+  Escape then sends the popover's `moxi-popover-close` alone and leaves the pane open,
+  and `j` and `k` no longer walk the list behind it. A `hidden` popover takes no key.
 - A row component held open may report `bare: true`: Home then draws no line for it, and
   the component, shown at the row's full width, draws its own heading.
 - The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on
@@ -9,6 +12,18 @@
   the core's agent test answers there as it does in the test: a save that turns a timer
   on is judged the same inside an agent's session and in CI.
   ui now needs `moxi>=0.1.12`, the core that exports the name.
+- The kit gains the pieces a list page reads with, each from `/m/ui/client.js`:
+  `<moxi-ui-frame>`, a list with a pane beside it that any control opens, at a width the
+  page may set (`pane-width-px`), the pane taking the list's place under the shell's
+  lines, with a back link, at 720 px and under; `popOut(module, route)` and the shell's
+  window form at `/w/<module>/<route>`, the page alone under a line naming the
+  item, with `Back into the page`, and `inWindow()`; `listKeys(on)`, the list keys `j`,
+  `k`, Enter, `o`, `/` and Escape; `toast(text, action?)`, toasts with at most one action
+  the page names, stacking to three; and `<moxi-ui-markdown>`, a Markdown reader that
+  never runs raw HTML, with heading ids and a contents list.
+- The confirm sheet takes marked lines of a change (`added`, `removed`, `same`) and its
+  confirming button's own words, and `confirmRun(sheet, run)` shows it before an act the
+  page runs itself. `confirm()` is unchanged.
 - New colour tokens `kind-1` to `kind-5`: five muted colours in every colour set, light
   and dark, `plain` included, for the marks and labels of up to five kinds of item in one
   list. They are told apart from each other, from the state colours and from the text and
