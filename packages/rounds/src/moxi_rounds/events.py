@@ -165,10 +165,13 @@ TYPES = _types(
     # entry's `matrix` patterns and `pick` job, and the packages that job picked), the
     # whole reading, and the remote and CI's own ref the tip was pushed to (`pushed`). A
     # queue member's read, which the lander writes, also names the candidate commit, the
-    # batch, the run ids and the failures excused as the target's own.
+    # batch, the run ids and the failures excused as the target's own. A carried landing
+    # also names `carried`: the head it was carried onto (`onto`), the merge (`commit`)
+    # and, where `ci.local` ran at that merge, its exit code (`local`).
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
-               "workflows", "reading", "pushed", "candidate", "batch", "run", "excused")),
+               "workflows", "reading", "pushed", "candidate", "batch", "run", "excused",
+               "carried")),
     # A finding or a waiting item moved to a new state.
     EventType("finding.marked", ("id", "state", "commits", "record")),
     EventType("wait.marked", ("id", "state", "commits", "record")),
@@ -209,9 +212,11 @@ TYPES = _types(
               required=("stage", "batch")),
     # A member landed in its batch, at its landing commit, with the failures its
     # candidate's run had that were the target's own (`excused`); `left_late` when it
-    # left, or joined again, after the candidate reached the target.
+    # left, or joined again, after the candidate reached the target. A carried landing
+    # names `carried`: the head it was carried onto (`onto`), the merge (`commit`) and
+    # the candidate whose run was read (`candidate`).
     EventType("queue.landed", ("stage", "tip", "batch", "landing", "excused",
-                               "left_late"),
+                               "left_late", "carried"),
               required=("stage", "batch")),
     # A member was sent back: a conflict with an earlier member (`blocker`), a commit
     # hook's or the publishing scan's refusal, or a new failure in its batch's CI run.

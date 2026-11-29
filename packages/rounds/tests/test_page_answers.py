@@ -217,7 +217,7 @@ def test_a_refused_record_keeps_its_draft_out_of_the_message_and_the_rest_go_on(
     assert "--supersedes" in first["fix"]
     assert second["state"] == RECORDED
     [message] = comms.to("atlas-lead")
-    assert "Q2" in message and "Q1" not in message
+    assert f"- {ROUND} Q2:" in message and f"- {ROUND} Q1:" not in message
 
 
 def test_the_page_records_before_it_sends(rounds):
@@ -292,7 +292,7 @@ def test_a_batch_over_two_rounds_is_one_message_per_lead(rounds, comms):
           draft(WORDS, OTHER, text="the year before too")], comms=comms)
 
     assert [to for _m, _n, to, _t in comms.sent] == [("atlas-lead",), ("tax-lead",)]
-    assert "Q2" in comms.to("atlas-lead")[0]
+    assert f"- {ROUND} Q2:" in comms.to("atlas-lead")[0]
     assert "the year before too" in comms.to("tax-lead")[0]
 
 
