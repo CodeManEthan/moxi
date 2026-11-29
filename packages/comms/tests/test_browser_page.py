@@ -484,7 +484,7 @@ def test_without_launcher_a_name_with_mail_draws_no_launch(page_shell, rig, ui_c
     row = agent(root, "builder-2")
     expect(row).to_have_attribute("lead", "not running")
     expect(row.locator('[data-action="launch"]')).to_have_count(0)
-    expect(row.locator('[slot="acts"]')).to_have_count(1)
+    expect(row.locator("[data-action]")).to_have_count(1)
     expect(row.locator('[data-action="message"]')).to_have_text("Message")
     expect(root.locator("moxi-launcher-prompt")).to_have_count(0)
 
