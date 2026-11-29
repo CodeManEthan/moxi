@@ -22,24 +22,33 @@
 // says a person started it, the line at the session's start says it was started by hand
 // (`startedLine`).
 
-import { css, html, nothing } from "lit";
+import { css, html, nothing, unsafeCSS } from "lit";
+import { repeat } from "lit/directives/repeat.js";
 import { api, installed, navigate, place, subscribe } from "/m/ui/client.js";
+
+import {
+  bgWords, DEFAULT_LEVELS, deliveryWords, firstLine, hookWords, KIND_COLOURS, KIND_NAMES, KIND_WORDS, KINDS, kindOf,
+  loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, parseMailPage, parseNamed, parseOperators,
+  roundWords, spanBounds, startHooksOf, startWords, threadOf, toolsWords, toWords,
+} from "./activity.ts";
+import type { Kind, Level, Mail, Named, ThreadItem } from "./activity.ts";
 
 import { clockOf, clocksRead, clocksTopic, CLOCKS_PATH, CLOCKS_TOPIC, serverNow } from "./clocks.ts";
 import type { Clocks } from "./clocks.ts";
 import { Feed } from "./feed.ts";
 import { parseSession } from "./list-feed.ts";
 import type { SessionAnswer } from "./list-feed.ts";
-import { folderWords, rowName, timeWords } from "./list.ts";
+import { folderWords, LOCAL, rowName, timeWords } from "./list.ts";
 import { COPIED, COPY, COPY_ID, openedStatus, RESUME } from "./opened.ts";
 import { notLaunched, RUNNING_PATH, RUNNING_TOPIC, statePath } from "./running.ts";
 import { BASE, VIEW } from "./styles.ts";
 import { cacheOf, headOf, launchesOf, launchOf, nameOfPath, parseSpans, parseUsage, usagePath } from "./thread.ts";
 import type { Launch, Span, UsageFacts } from "./thread.ts";
+import type { Row } from "./feed.ts";
 import { detailFields, headPath, headView, startedLine } from "./transcript.ts";
 import { SessionView } from "./view.ts";
-import { headerFields, headingOf, parseRoute, routeOf, windowView } from "./views.ts";
-import type { EntryView, Target } from "./views.ts";
+import { fmtBytes, headerFields, headingOf, parseRoute, routeOf, textView, windowView } from "./views.ts";
+import type { EntryView, Item, Pages, Target } from "./views.ts";
 
 const TAG = "moxi-sessions-thread";
 
@@ -78,6 +87,46 @@ const STYLES = [BASE, VIEW, css`
   .line.result[data-error="true"], .word { color: var(--moxi-text); }
   .rule[data-marker="compaction"], .rule[data-marker="turn_aborted"], .rule[data-marker="rollback"],
   .rule[data-marker="synthetic"] { color: var(--moxi-text-dim); }
+  .thread { gap: 8px; }
+  .thread > li { border-radius: var(--moxi-radius); }
+  .thread > li.fresh { animation: fresh 2.4s ease-out; }
+  @keyframes fresh { from { background-color: var(--moxi-accent-soft); } to { background-color: transparent; } }
+  @media (prefers-reduced-motion: reduce) { .thread > li.fresh { animation: none; } }
+  .msg[data-role="you"] { border-left-color: var(--moxi-border-strong); }
+  .msg .t, .mini .t, .card-head .t { color: var(--moxi-text-dim); font-weight: normal; white-space: nowrap; }
+  .tools { padding-left: 11px; font-size: var(--moxi-font-size-sm); }
+  .tools > .fold { color: var(--moxi-text-dim); }
+  .tools > ol { margin-top: 4px; }
+  .tools > ol[hidden] { display: none; }
+  .mk { flex: none; display: inline-block; width: 9px; height: 9px; background: var(--kc); }
+  .mk[data-m="mail"] { border-radius: 2px; }
+  .mk[data-m="foryou"] { border-radius: 50%; }
+  .mk[data-m="round"] { transform: rotate(45deg) scale(0.82); }
+  .mk[data-m="hook"] { width: 5px; height: 11px; border-radius: 1px; }
+  .mk[data-m="bg"] { background: none; border: 2px solid var(--kc); border-radius: 50%; }
+  .mini { display: flex; gap: 8px; align-items: center; min-width: 0; padding: 0 4px 0 10px; font-size: 13px;
+          line-height: 20px; color: var(--moxi-text-dim); }
+  .mini .kl { color: var(--kc); font-weight: 600; white-space: nowrap; }
+  .mini .tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--moxi-text); }
+  .card { border: 1px solid var(--kc); border-radius: var(--moxi-radius); background: var(--moxi-bg); font-size: 13px; }
+  .card-head { display: grid; grid-template-columns: 8.4em minmax(0, 1fr) auto; gap: 10px; align-items: baseline; width: 100%;
+               padding: 5px 10px; border: 0; border-radius: var(--moxi-radius); background: none; color: var(--moxi-text);
+               text-align: left; }
+  .card-head .k { display: inline-flex; gap: 7px; align-items: center; color: var(--kc); font-weight: 600; white-space: nowrap; }
+  .card-head .ar { width: 0.8em; color: var(--moxi-text-dim); font-weight: normal; }
+  .card-head .sum { min-width: 0; overflow-wrap: anywhere; }
+  .card-body { display: grid; gap: 6px; min-width: 0; padding: 4px 10px 10px calc(8.4em + 20px); }
+  .card-body pre.box, .card-body .box { margin: 0; padding: 6px 8px; border-radius: var(--moxi-radius); background: var(--moxi-bg-sunken);
+                                        white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--moxi-font-mono);
+                                        font-size: var(--moxi-font-size-sm); max-height: 24em; overflow: auto; }
+  .card-body .inj { gap: 4px; }
+  .card-body summary { cursor: pointer; }
+  ${unsafeCSS(KINDS.map((kind) => `[data-kind="${kind}"] { --kc: ${KIND_COLOURS[kind]}; }`).join("\n"))}
+  @media (max-width: 720px) {
+    .card-head { grid-template-columns: minmax(0, 1fr) auto; }
+    .card-head .k { grid-column: 1 / -1; }
+    .card-body { padding-left: 10px; }
+  }
 `];
 
 /** What a read gave: its value, or null where its module is not installed, it has not
@@ -107,6 +156,22 @@ export class SessionThread extends SessionView {
   #copied: string | null = null;
   #stops: (() => void)[] = [];
   #timer: ReturnType<typeof setInterval> | undefined;
+  /** comms' addresses for the operator, and its mail for each span of the session's name
+   * in the records' span; rounds' read of each such span. */
+  #operators: Kept<string[]> = null;
+  #mail: Kept<{ span: Span; messages: Mail[] }[]> = null;
+  #named: Kept<{ span: Span; named: Named }[]> = null;
+  /** The oldest record's time the activity was last read back to, and that read's count. */
+  #activityFrom: number | null = null;
+  #activityReads = 0;
+  /** Whether the records are drawn as the thread (a session the list holds). */
+  #threading = false;
+  /** The cards opened or closed by hand, by key. */
+  #cards = new Map<string, boolean>();
+  /** The keys of the items drawn so far; null before the thread's first drawing. */
+  #seen: Set<string> | null = null;
+  /** The name the agent's replies are drawn under. */
+  #agentName: string | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -146,6 +211,11 @@ export class SessionThread extends SessionView {
     this.#details = false;
     this.#spans = null;
     this.#usage = null;
+    this.#operators = this.#mail = this.#named = null;
+    this.#activityFrom = null;
+    this.#activityReads += 1;
+    this.#cards = new Map();
+    this.#seen = null;
     const path = target !== null ? headPath(target) : null;
     if (path !== null) this.#head = new Feed<SessionAnswer>(() => api("sessions", path), parseSession, () => this.requestUpdate());
     this.#byHand = null;
@@ -167,6 +237,7 @@ export class SessionThread extends SessionView {
       void api("comms", nameOfPath(target.session)).then((answer) => {
         if (!still()) return;
         this.#spans = answer.status === 200 ? parseSpans(answer.data) : null;
+        void this.#readActivity();
         this.requestUpdate();
       });
     }
@@ -190,6 +261,83 @@ export class SessionThread extends SessionView {
         this.requestUpdate();
       });
     }
+  }
+
+  protected loaded(): void {
+    const from = loadedFrom(this.loadedRows);
+    if (from === null || !this.#spans?.length) return;
+    if (this.#activityFrom === null || from < this.#activityFrom) void this.#readActivity();
+  }
+
+  /** Reads comms' mail and rounds' events for each span the session held its name in,
+   * back to the oldest record read. A session with no name has none of them. */
+  async #readActivity(): Promise<void> {
+    const spans = this.#spans;
+    const from = loadedFrom(this.loadedRows);
+    const read = ++this.#activityReads;
+    if (spans === null || spans.length === 0 || from === null) {
+      this.#operators = this.#mail = this.#named = null;
+      this.#activityFrom = null;
+      return;
+    }
+    this.#activityFrom = from;
+    const route = this.route;
+    const still = (): boolean => this.isConnected && this.route === route && this.#activityReads === read;
+    const reads = spans.flatMap((span) => {
+      const bounds = spanBounds(span, from);
+      return bounds !== null ? [{ span, bounds }] : [];
+    });
+    const jobs: Promise<void>[] = [];
+    if (installed("comms")) {
+      jobs.push((async () => {
+        const since = new Map<string, number>();
+        for (const { span, bounds } of reads) {
+          since.set(span.qualified, Math.min(since.get(span.qualified) ?? Infinity, bounds.since));
+        }
+        const [state, ...found] = await Promise.all([
+          api("comms", MAIL_STATE_PATH),
+          ...[...since].map(([name, at]) => this.#mailOf(name, at)),
+        ]);
+        if (!still()) return;
+        const names = [...since.keys()];
+        this.#operators = state.status === 200 ? parseOperators(state.data) : null;
+        this.#mail = this.#operators === null ? null : reads.flatMap(({ span }) => {
+          const messages = found[names.indexOf(span.qualified)];
+          return messages !== null ? [{ span, messages }] : [];
+        });
+      })());
+    }
+    if (installed("rounds")) {
+      jobs.push((async () => {
+        const answers = await Promise.all(reads.map(({ span, bounds }) =>
+          api("rounds", namedPath(span.qualified, bounds.since, bounds.until))));
+        if (!still()) return;
+        this.#named = reads.flatMap(({ span }, index) => {
+          const answer = answers[index];
+          const named = answer.status === 200 ? parseNamed(answer.data) : null;
+          return named !== null ? [{ span, named }] : [];
+        });
+      })());
+    }
+    await Promise.all(jobs);
+    if (still()) this.requestUpdate();
+  }
+
+  /** Every message by or to `name` back to `since`, oldest first, paged through comms'
+   * thread at most `MAIL_PAGES` deep; null when a read fails. */
+  async #mailOf(name: string, since: number): Promise<Mail[] | null> {
+    const all: Mail[] = [];
+    let before: string | null = null;
+    for (let page = 0; page < MAIL_PAGES; page += 1) {
+      const answer = await api("comms", mailPath(name, before));
+      const value = answer.status === 200 ? parseMailPage(answer.data) : null;
+      if (value === null) return null;
+      all.unshift(...value.messages);
+      const oldest = value.messages[0];
+      if (!value.more || oldest === undefined || oldest.at < since) break;
+      before = oldest.message_id;
+    }
+    return all;
   }
 
   #setRunning(sessions: Launch[] | null): void {
@@ -223,6 +371,7 @@ export class SessionThread extends SessionView {
   }
 
   protected updated(): void {
+    this.#placeBlocks();
     const target = this.target;
     const host = this.renderRoot.querySelector('[data-part="state"]');
     const launch = target !== null ? this.#launch(target) : null;
@@ -231,6 +380,154 @@ export class SessionThread extends SessionView {
     host.replaceChildren();
     this.#stateFor = session;
     if (session !== null) void place(host, "launcher", "state", { session });
+  }
+
+  /** Places each owner's block the thread holds a host for and has not placed yet. */
+  #placeBlocks(): void {
+    for (const host of this.renderRoot.querySelectorAll<HTMLElement>("[data-place]:not([data-placed])")) {
+      host.dataset.placed = "true";
+      const [module, name] = (host.dataset.place ?? "").split(":");
+      let attrs: Record<string, string> = {};
+      try {
+        attrs = JSON.parse(host.dataset.attrs ?? "{}") as Record<string, string>;
+      } catch {
+        continue;
+      }
+      void place(host, module, name, attrs);
+    }
+  }
+
+  // -- the thread ----------------------------------------------------------------------------
+
+  /** The levels each kind is drawn at. */
+  protected get levels(): Readonly<Record<Kind, Level>> {
+    return DEFAULT_LEVELS;
+  }
+
+  protected renderRecords(shown: Pages, rows: readonly Row[]): unknown {
+    if (!this.#threading) return super.renderRecords(shown, rows);
+    const operators = new Set(this.#operators ?? []);
+    const items = threadOf({
+      rows, items: shown.items, atStart: shown.startLine !== null, startHooks: startHooksOf(this.#head?.value ?? null),
+      mail: this.#mail, operators, named: this.#named, subagents: this.listed?.entries ?? null,
+    });
+    const levels = this.levels;
+    const drawn = items.filter((item) => {
+      const kind = kindOf(item);
+      return kind === null || levels[kind] !== "hidden";
+    });
+    const seen = this.#seen;
+    const fresh = (key: string): boolean => seen !== null && !seen.has(key);
+    this.#seen = new Set([...(seen ?? []), ...items.map((item) => item.key)]);
+    return html`<ol class="thread" data-part="records" aria-label="The thread, oldest first">
+      ${repeat(drawn, (item) => item.key, (item) => this.#threadItem(item, levels, operators, fresh(item.key)))}</ol>`;
+  }
+
+  #open(key: string, start: boolean): boolean {
+    return this.#cards.get(key) ?? start;
+  }
+
+  #toggleCard(key: string, start: boolean): void {
+    this.#cards.set(key, !this.#open(key, start));
+    this.requestUpdate();
+  }
+
+  /** One item of a kind: its one line at `minimal`, else its card, bordered in its kind's
+   * colour, whose head opens its body. */
+  #kindItem(item: ThreadItem, kind: Kind, level: Level, fresh: boolean, sum: unknown, at: number | null,
+            body: () => unknown, start = false) {
+    const mark = html`<span class="mk" data-m=${kind} aria-hidden="true"></span>`;
+    const time = at !== null ? html`<span class="t">${LOCAL.clock(at)}</span>` : nothing;
+    if (level === "minimal") {
+      return html`<li class=${fresh ? "act fresh" : "act"} data-kind=${kind} data-level="minimal" data-key=${item.key}
+        ><div class="mini">${mark}<span class="kl">${KIND_WORDS[kind]}</span><span class="tx">${sum}</span>${time}</div></li>`;
+    }
+    const open = this.#open(item.key, start);
+    return html`<li class=${fresh ? "act fresh" : "act"} data-kind=${kind} data-level="shown" data-key=${item.key}
+      ><div class="card">
+        <button type="button" class="card-head" aria-expanded=${open ? "true" : "false"}
+          @click=${() => this.#toggleCard(item.key, start)}><span class="k"><span class="ar" aria-hidden="true">${open ? "▾" : "▸"}</span>${
+          mark}${KIND_NAMES[kind]}</span><span class="sum">${sum}</span>${time}</button>
+        ${open ? html`<div class="card-body">${body()}</div>` : nothing}
+      </div></li>`;
+  }
+
+  #threadItem(item: ThreadItem, levels: Readonly<Record<Kind, Level>>, operators: ReadonlySet<string>, fresh: boolean) {
+    switch (item.type) {
+      case "record":
+        return this.renderItem(item.item, item.who === "you" ? "You" : item.who === "agent" ? this.#agentName : null);
+      case "tools": {
+        const open = this.#open(item.key, false);
+        return html`<li class="tools" data-kind="tools" data-key=${item.key}>
+          <button type="button" class="link fold" aria-expanded=${open ? "true" : "false"}
+            @click=${() => this.#toggleCard(item.key, false)}>${toolsWords(item.calls, item.items.length)}</button>
+          <ol ?hidden=${!open}>${item.items.map((one) => this.renderItem(one))}</ol></li>`;
+      }
+      case "hook": {
+        const row = item.row;
+        return this.#kindItem(item, "hook", levels.hook, fresh, this.#hookSum(row), item.at, () => html`
+          <dl><dt>Event</dt><dd>${row.event ?? "not said"}</dd>${row.label !== null && row.label !== undefined
+            ? html`<dt>Label</dt><dd>${row.label}</dd>` : nothing}</dl>
+          ${this.#exact(row.text ?? null, row.text_bytes ?? null, row.truncated === true)}`);
+      }
+      case "delivered":
+        return this.#kindItem(item, "hook", levels.hook, fresh, `delivered between turns: ${firstLine(this.#text(item.item))}`,
+                              item.at, () => this.#exact(this.#text(item.item), item.item.type === "message"
+                                ? item.item.row.text_bytes ?? null : null, false));
+      case "start":
+        return this.#kindItem(item, "hook", levels.hook, fresh, startWords(item.hooks), item.at, () => html`
+          <ul class="inj">${item.hooks.map((hook) => html`<li><details><summary>${hookWords(hook)}</summary>
+            ${this.#exact(hook.text, hook.text_bytes, hook.truncated)}</details></li>`)}</ul>`);
+      case "mail": {
+        const mail = item.mail;
+        const sum = item.kind === "foryou" ? `${mail.author} wrote to you: ${firstLine(mail.text)}`
+          : `${mail.author} messaged ${toWords(mail, operators)}`;
+        return this.#kindItem(item, item.kind, levels[item.kind], fresh, sum, mail.at, () => html`
+          <dl><dt>From</dt><dd>${mail.author}</dd><dt>To</dt><dd>${toWords(mail, operators)}</dd>${mail.posture !== null
+            ? html`<dt>Posture</dt><dd>${mail.posture}</dd>` : nothing}<dt>Id</dt><dd><code>${mail.message_id}</code></dd></dl>
+          <p class="text box">${mail.text ?? "(hidden)"}</p>`);
+      }
+      case "yours":
+        return html`<li class="msg" data-kind="yours" data-role="you" data-key=${item.key}>
+          <div class="who"><span>You</span><span class="tag">to ${item.name}</span><span class="t">${LOCAL.clock(item.at)}</span></div>
+          <p class="text" data-line="text">${item.mail.text ?? "(hidden)"}</p>
+          <p class="dim" data-line="delivery">${deliveryWords(item.mail, item.name)}</p></li>`;
+      case "round": {
+        const event = item.event;
+        return this.#kindItem(item, "round", levels.round, fresh, roundWords(event), event.at, () => html`
+          <div class="placed" data-place="rounds:round" data-attrs=${JSON.stringify(
+            event.stage !== null ? { round: event.round, stage: event.stage } : { round: event.round })}></div>`, item.newest);
+      }
+      case "question":
+        return html`<li class="ask" data-kind="question" data-key=${item.key}>
+          <div class="placed" data-place="rounds:answers"
+            data-attrs=${JSON.stringify({ question: `${item.question.holder}/${item.question.id}` })}></div></li>`;
+      case "bg": {
+        const agent = item.agent;
+        return this.#kindItem(item, "bg", levels.bg, fresh, bgWords(agent, item.ended), item.at, () => html`
+          ${typeof agent.description === "string" && agent.description !== "" ? html`<p>${agent.description}</p>` : nothing}
+          <p><a href=${`/m/sessions/${agent.route}`} data-action="subagent" @click=${(event: MouseEvent) => {
+            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            navigate("sessions", agent.route + location.search);
+          }}>Open its transcript</a></p>`);
+      }
+    }
+  }
+
+  #hookSum(row: Row) {
+    const words = hookWords(row);
+    return row.outcome === "refused" ? html`<strong class="word">${words}</strong>` : words;
+  }
+
+  #text(item: Item): string | null {
+    return item.type === "message" ? textView(item.row, true).shown : null;
+  }
+
+  /** A hook's or a message's exact text, with its size in bytes. */
+  #exact(text: string | null, bytes: number | null, cut: boolean) {
+    return html`${bytes !== null ? html`<p class="dim">Exact text · ${fmtBytes(bytes)}${cut ? " · cut where the page server cut it" : ""}</p>`
+      : nothing}<pre class="box">${text ?? "(hidden)"}</pre>`;
   }
 
   async #copy(key: string, text: string): Promise<void> {
@@ -303,6 +600,8 @@ export class SessionThread extends SessionView {
           : nothing}${copy("resume", resume.command, COPY)}</span>` : nothing}
       </div>`;
     }
+    this.#threading = sessionAnswer !== null && target.agent === null;
+    this.#agentName = name;
     return html`<div data-part="head">
         <div class="crumb" data-line="crumb"><span class="c"><a href=${`/m/sessions/${plain.back.route}${location.search}`}
           data-action="back" @click=${back}>${plain.back.text}</a>${name !== null

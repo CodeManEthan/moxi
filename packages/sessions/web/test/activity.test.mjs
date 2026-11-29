@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  bgWords, DEFAULT_LEVELS, deliveryWords, firstLine, hookWords, KINDS, kindOf, loadedFrom, mailKind, mailPath,
+  namedPath, parseMailPage, parseNamed, parseOperators, roundWords, spanBounds, startHooksOf, startWords,
+  threadOf, toolsWords, toWords,
+} from "../src/activity.ts";
+import { itemOf } from "../src/views.ts";
+
+let line = 0;
+const row = (kind, fields = {}) => ({ kind, raw_kind: kind, at: { line: ++line, offset: line * 100 }, unknown: [], ...fields });
+const say = (writer, role, text, time, fields = {}) => row("message", { role, text, writer, time, ...fields });
+const facts = (rows, over = {}) => ({
+  rows, items: rows.map(itemOf), atStart: false, startHooks: null, mail: null, operators: new Set(["you@desk"]),
+  named: null, subagents: null, ...over,
+});
+const mail = (id, at, author, to, over = {}) => ({
+  message_id: id, at, author, author_tier: "agent", to, posture: null, text: `text ${id}`, withdrawn: false, rows: [], ...over,
+});
+const span = (qualified, from, until = null) => ({ qualified, from, until });
+
+test("the kinds start at A2's levels: mail, hooks and background as one line, For you and rounds as cards", () => {
+  assert.deepEqual([...KINDS], ["mail", "foryou", "round", "hook", "bg"]);
+  assert.deepEqual(DEFAULT_LEVELS, { mail: "minimal", foryou: "shown", round: "shown", hook: "minimal", bg: "minimal" });
+});
+
+test("messages are yours or the agent's by who wrote them, and the records between fold as tool calls", () => {
+  const rows = [
+    say("person", "user", "do it", 100, { turn_id: "p1" }),
+    say("model", "assistant", "on it", 101),
+    row("tool_call", { name: "Read", summary: "Read a.ts", writer: "model", time: 102 }),
+    row("tool_result", { size_bytes: 5, time: 103 }),
+    row("tool_call", { name: "Edit", summary: "Edit a.ts", writer: "model", time: 104 }),
+    row("request", { model: "m", time: 104 }),
+    say("model", "assistant", "done", 105),
+    row("marker", { marker: "turn_end", duration_ms: 1200, time: 106 }),
+    row("marker", { marker: "compaction", time: 107 }),
+  ];
+  const thread = threadOf(facts(rows));
+  assert.deepEqual(thread.map((item) => item.type), ["record", "record", "tools", "record", "tools", "record"]);
+  assert.deepEqual(thread.filter((item) => item.type === "record").map((item) => item.who), ["you", "agent", "agent", null]);
+  const tools = thread[2];
+  assert.equal(tools.calls, 2);
+  assert.equal(toolsWords(tools.calls, tools.items.length), "2 tool calls");
+  assert.equal(toolsWords(thread[4].calls, thread[4].items.length), "1 record");
+  assert.equal(toolsWords(1, 3), "1 tool call");
+  assert.ok(thread.every((item) => kindOf(item) === null));
+});
+
+test("a hook record and a message a hook wrote are Hooks items, and a hook splits a run of tool calls", () => {
+  const rows = [
+    say("person", "user", "go", 100, { turn_id: "p1" }),
+    row("tool_call", { name: "Bash", writer: "model", time: 101 }),
+    row("hook", { event: "PreToolUse", label: "PreToolUse:Bash", outcome: "refused", text: "no", text_bytes: 2, time: 102 }),
+    row("tool_call", { name: "Bash", writer: "model", time: 103 }),
+    say("hook", "user", "mail for you", 104),
+  ];
+  const thread = threadOf(facts(rows));
+  assert.deepEqual(thread.map((item) => item.type), ["record", "tools", "hook", "tools", "delivered"]);
+  assert.equal(kindOf(thread[2]), "hook");
+  assert.equal(kindOf(thread[4]), "hook");
+  assert.equal(hookWords(thread[2].row), "PreToolUse:Bash refused");
+  assert.equal(hookWords({ event: "UserPromptSubmit", label: null, outcome: "added", text_bytes: 8400 }), "UserPromptSubmit added 8.2 KB");
+});
+
+test("at the session's start its start hooks are one item first, in place of the hook records before the first turn", () => {
+  const hooks = [{ time: 90, event: "SessionStart", label: "SessionStart", outcome: "added", text: "a", text_bytes: 6000, truncated: false },
+                 { time: 91, event: "SessionStart", label: "SessionStart", outcome: "added", text: "b", text_bytes: 2400, truncated: false }];
+  const rows = [
+    row("hook", { event: "SessionStart", outcome: "added", text: "a", text_bytes: 6000, time: 90 }),
+    row("hook", { event: "SessionStart", outcome: "added", text: "b", text_bytes: 2400, time: 91 }),
+    say("person", "user", "go", 100, { turn_id: "p1" }),
+    row("hook", { event: "UserPromptSubmit", outcome: "added", text: "c", text_bytes: 10, time: 100, turn_id: "p1" }),
+  ];
+  const at = threadOf(facts(rows, { atStart: true, startHooks: hooks }));
+  assert.deepEqual(at.map((item) => item.type), ["start", "record", "hook"]);
+  assert.equal(startWords(at[0].hooks), "Before turn 1, hooks gave the agent 2 injections · 8.2 KB");
+  // Not at the start, or with no start hooks read, each hook record is its own item.
+  assert.deepEqual(threadOf(facts(rows)).map((item) => item.type), ["hook", "hook", "record", "hook"]);
+  assert.deepEqual(threadOf(facts(rows, { atStart: true })).map((item) => item.type), ["hook", "hook", "record", "hook"]);
+  assert.deepEqual(startHooksOf({ start_hooks: hooks }).map((hook) => hook.text_bytes), [6000, 2400]);
+  assert.equal(startHooksOf({ start_hooks: null }), null);
+});
+
+test("mail is drawn by time among the records, only inside its span and the records' span", () => {
+  const rows = [say("person", "user", "a", 100, { turn_id: "p1" }), say("model", "assistant", "b", 200), say("person", "user", "c", 300)];
+  const messages = [
+    mail("1", 50, "lead@x", ["builder-1@atlas"]),     // before the oldest record: left out
+    mail("2", 150, "lead@x", ["builder-1@atlas"]),
+    mail("3", 250, "builder-1@atlas", ["operator"]),
+    mail("4", 260, "you@desk", ["builder-1@atlas"], { author_tier: "operator" }),
+    mail("5", 400, "lead@x", ["builder-1@atlas"]),    // after the span ended: left out
+  ];
+  const thread = threadOf(facts(rows, { mail: [{ span: span("builder-1@atlas", 0, 350), messages }] }));
+  assert.deepEqual(thread.map((item) => item.key.startsWith("mail:") ? `${item.type}:${item.mail.message_id}` : item.type),
+                   ["record", "mail:2", "record", "mail:3", "yours:4", "record"]);
+  assert.equal(thread[3].kind, "foryou");
+  assert.equal(thread[1].kind, "mail");
+});
+
+test("which mail is whose: yours, for you, or agent mail", () => {
+  const ops = new Set(["you@desk"]);
+  assert.equal(mailKind(mail("1", 1, "you@desk", ["a"]), "a", ops), "yours");
+  assert.equal(mailKind(mail("1", 1, "x", ["a"], { author_tier: "operator" }), "a", ops), "yours");
+  assert.equal(mailKind(mail("1", 1, "a", ["you@desk"]), "a", ops), "foryou");
+  assert.equal(mailKind(mail("1", 1, "a", ["operator"]), "a", ops), "foryou");
+  assert.equal(mailKind(mail("1", 1, "a", ["lead"]), "a", ops), "mail");
+  assert.equal(mailKind(mail("1", 1, "lead", ["a"]), "a", ops), "mail");
+  assert.equal(toWords(mail("1", 1, "a", ["lead", "operator"]), ops), "lead, you");
+});
+
+test("how a message of yours was delivered, from comms' rows", () => {
+  const m = (rows, over = {}) => mail("1", 1, "you", ["a"], { rows, ...over });
+  assert.equal(deliveryWords(m([]), "a"), "delivered");
+  assert.equal(deliveryWords(m([{ qualified: "a", state: "waiting", held: false }]), "a"), "waiting");
+  assert.equal(deliveryWords(m([{ qualified: "a", state: "waiting", held: true }]), "a"), "waiting, held for its next turn");
+  assert.equal(deliveryWords(m([{ qualified: "a", state: "handed", held: false }]), "a"), "in its session, read when the turn ends");
+  assert.equal(deliveryWords(m([{ qualified: "a", state: "expired", held: false }]), "a"), "not delivered: expired");
+  assert.equal(deliveryWords(m([], { withdrawn: true }), "a"), "taken back");
+});
+
+test("rounds' events are one item each, the newest of each round marked, and questions show at every level", () => {
+  const rows = [say("person", "user", "a", 100, { turn_id: "p1" }), say("model", "assistant", "b", 300)];
+  const named = {
+    events: [{ round: "atlas/r1", stage: "B1", step: "build", at: 150, words: "commissioned" },
+             { round: "atlas/r1", stage: "B1", step: "check", at: 250, words: "check running" },
+             { round: "atlas/r2", stage: null, step: null, at: 260, words: "round opened" }],
+    questions: [{ holder: "atlas/r2", id: "Q1", text: "Which?", at: 270 }],
+  };
+  const thread = threadOf(facts(rows, { named: [{ span: span("lead", 0), named }, { span: span("lead", 0, 10), named }] }));
+  const rounds = thread.filter((item) => item.type === "round");
+  // The second span ended before these events: they are its read's only where they fall in it.
+  assert.deepEqual(rounds.map((item) => [item.event.words, item.newest]),
+                   [["commissioned", false], ["check running", true], ["round opened", true]]);
+  assert.deepEqual(thread.map((item) => item.type), ["record", "round", "round", "round", "question", "record"]);
+  assert.equal(thread.filter((item) => item.type === "question").length, 1);
+  assert.equal(kindOf(thread.find((item) => item.type === "question")), null);
+  assert.equal(roundWords(named.events[1]), "atlas/r1 B1 · check running");
+  assert.equal(roundWords(named.events[2]), "atlas/r2 · round opened");
+});
+
+test("a subagent's start and end are Background items where the harness says them", () => {
+  const rows = [say("person", "user", "a", 100, { turn_id: "p1" }), say("model", "assistant", "b", 300)];
+  const agent = { agent_id: "a1", session: "s", agent: "a1", route: "claude/s/a1", path: null, size: null, unknown: [],
+                  agent_type: "Explore", description: "Read the logs", started: 150, last_at: 200,
+                  ended: { at: 210, status: "completed" } };
+  const early = { ...agent, agent_id: "a0", started: 10, ended: null };
+  const thread = threadOf(facts(rows, { subagents: [agent, early] }));
+  assert.deepEqual(thread.map((item) => item.type), ["record", "bg", "bg", "record"]);
+  assert.equal(bgWords(agent, false), "Subagent started · Explore · Read the logs");
+  assert.equal(bgWords(agent, true), "Subagent finished · Explore · completed");
+  assert.equal(bgWords({ ...agent, agent_type: null, ended: { at: 1, status: null } }, true), "Subagent finished · subagent");
+});
+
+test("comms' and rounds' answers are read, and one that isn't up gives nothing", () => {
+  assert.equal(mailPath("builder-1@atlas"), "api/thread?a=builder-1%40atlas&limit=100");
+  assert.equal(mailPath("b", "42"), "api/thread?a=b&limit=100&before=42");
+  const page = parseMailPage({ state: "up", messages: [mail("2", 20, "a", ["b"]), mail("1", 10, "a", ["b"])], earlier: { count: 3, first_at: 1 } });
+  assert.deepEqual(page.messages.map((one) => one.message_id), ["1", "2"]);
+  assert.equal(page.more, true);
+  assert.equal(parseMailPage({ state: "error", messages: [] }), null);
+  assert.equal(parseMailPage({ state: "up", messages: [{ message_id: 1 }] }), null);
+  assert.deepEqual(parseOperators({ state: "up", operator_names: ["operator", "you@desk"] }), ["operator", "you@desk"]);
+  assert.equal(parseOperators({ state: "error", operator_names: ["operator"] }), null);
+  assert.equal(namedPath("lead", 0, 60), "api/name?name=lead&since=1970-01-01T00%3A00%3A00.000Z&until=1970-01-01T00%3A01%3A00.000Z");
+  assert.equal(namedPath("lead", 0, null), "api/name?name=lead&since=1970-01-01T00%3A00%3A00.000Z");
+  const named = parseNamed({ state: "up", events: [{ round: "a/b", stage: "", step: "x", at: "1970-01-01T00:01:00Z", words: "w" },
+                                                   { round: "a/b", at: "not a time" }],
+                             questions: [{ holder: "a/b", id: "Q1", text: "t", at: "1970-01-01T00:02:00+00:00" }] });
+  assert.deepEqual(named.events, [{ round: "a/b", stage: null, step: "x", at: 60, words: "w" }]);
+  assert.deepEqual(named.questions, [{ holder: "a/b", id: "Q1", text: "t", at: 120 }]);
+  assert.equal(parseNamed({ state: "error", events: [], questions: [] }), null);
+});
+
+test("a span's read runs from the later of its start and the oldest record, and a span ended before it is not read", () => {
+  assert.deepEqual(spanBounds(span("a", 10, null), 50), { since: 50, until: null });
+  assert.deepEqual(spanBounds(span("a", 100, 200), 50), { since: 100, until: 200 });
+  assert.equal(spanBounds(span("a", 10, 40), 50), null);
+  assert.equal(loadedFrom([row("other"), row("message", { time: 7 })]), 7);
+  assert.equal(loadedFrom([]), null);
+});
+
+test("a first line is the first line with words, cut", () => {
+  assert.equal(firstLine("\n  \nhello\nworld"), "hello");
+  assert.equal(firstLine("x".repeat(200), 10), `${"x".repeat(9)}…`);
+  assert.equal(firstLine(null), "");
+});

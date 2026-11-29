@@ -21,12 +21,12 @@ import { repeat } from "lit/directives/repeat.js";
 import { api } from "/m/ui/client.js";
 
 import { Feed, failureWhy, parseListing, parseWindow, refusedText } from "./feed.ts";
-import type { Listing, WindowAnswer } from "./feed.ts";
+import type { Listing, Row, WindowAnswer } from "./feed.ts";
 import {
   headerFields, headingOf, keepEarlier, listingView, pages, subagentsPath, textView, unknownLine,
   windowPath, windowView,
 } from "./views.ts";
-import type { EntryView, Field, Item, Target } from "./views.ts";
+import type { EntryView, Field, Item, Pages, Target } from "./views.ts";
 
 export abstract class SessionView extends LitElement {
   #target: Target | null = null;
@@ -106,8 +106,12 @@ export abstract class SessionView extends LitElement {
       }
       this.#latest = value;
     }
+    this.loaded();
     this.requestUpdate();
   }
+
+  /** Called once the window or an earlier page has been read. */
+  protected loaded(): void {}
 
   async #readEarlier(before: string): Promise<void> {
     const target = this.#target;
@@ -120,7 +124,10 @@ export abstract class SessionView extends LitElement {
       const answer = await api("sessions", windowPath(target, before));
       if (this.#window !== window) return;
       const value = answer.status === 200 ? parseWindow(answer.data) : null;
-      if (value !== null) this.#earlier = [value, ...this.#earlier];
+      if (value !== null) {
+        this.#earlier = [value, ...this.#earlier];
+        this.loaded();
+      }
       else if (answer.status === 422) this.#pagingLine = refusedText(answer.data) ?? "sessions' page server refused the read";
       else this.#pagingLine = failureWhy(answer.status, answer.data);
     } finally {
@@ -140,6 +147,18 @@ export abstract class SessionView extends LitElement {
   /** The read of the open session's turns; null when no session is open. */
   protected get windowFeed(): Feed<WindowAnswer> | null {
     return this.#window;
+  }
+
+  /** The open session's subagents as last listed; null before they are, or when they
+   * could not be. */
+  protected get listed(): Listing | null {
+    return this.#listing?.value ?? null;
+  }
+
+  /** The records read so far, oldest first: the earlier pages' and the newest window's. */
+  protected get loadedRows(): Row[] {
+    const latest = this.#window?.value ?? null;
+    return latest !== null ? [...this.#earlier, latest].flatMap((answer) => answer.records) : [];
   }
 
   /** Whether sessions went away while the view was open. */
@@ -195,9 +214,14 @@ export abstract class SessionView extends LitElement {
         ${shown.limitLine !== null ? html`<span class="warn" data-line="limit">${shown.limitLine}</span>` : nothing}
         ${this.#pagingLine !== null ? html`<span class="problem" data-line="earlier" role="status">${this.#pagingLine}</span>` : nothing}
       </div>
-      ${shown.items.length ? html`<ol data-part="records" aria-label="Records, oldest first">
-        ${repeat(shown.items, (item) => item.key, (item) => this.#item(item))}</ol>`
+      ${shown.items.length ? this.renderRecords(shown, [...this.#earlier, answer].flatMap((page) => page.records))
         : html`<p class="dim" data-line="no-records">No records in these turns.</p>`}`;
+  }
+
+  /** The records of `shown`, read as `rows` (one per item), oldest first. */
+  protected renderRecords(shown: Pages, _rows: readonly Row[]): unknown {
+    return html`<ol data-part="records" aria-label="Records, oldest first">
+      ${repeat(shown.items, (item) => item.key, (item) => this.renderItem(item))}</ol>`;
   }
 
   /** A record's word for what went wrong, in the heavier weight, before its line. */
@@ -205,7 +229,8 @@ export abstract class SessionView extends LitElement {
     return word !== null ? html`<strong class="word" data-line="word">${word}</strong> ` : nothing;
   }
 
-  #item(item: Item) {
+  /** One record, drawn as its own line; `label` in place of its own for a message. */
+  protected renderItem(item: Item, label: string | null = null) {
     const unknown = unknownLine(item.unknown) ?? nothing;
     switch (item.type) {
       case "message": {
@@ -213,7 +238,7 @@ export abstract class SessionView extends LitElement {
         const text = textView(item.row, open);
         return html`<li class="msg" data-kind="message" data-key=${item.key} data-role=${item.role}
           data-reasoning=${item.reasoning ? "true" : "false"} title=${unknown}>
-          <div class="who">${this.#word(item.word)}<span>${item.label}</span>${item.tags.map((tag) => html`<span class="tag">${tag}</span>`)}</div>
+          <div class="who">${this.#word(item.word)}<span>${label ?? item.label}</span>${item.tags.map((tag) => html`<span class="tag">${tag}</span>`)}</div>
           ${text.shown !== null ? html`<p class="text" data-line="text">${text.shown}</p>`
             : html`<p class="dim" data-line="text">(hidden)</p>`}
           ${text.long ? html`<p><button type="button" class="link" data-action="expand" aria-expanded=${open ? "true" : "false"}
