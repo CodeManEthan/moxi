@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The connector's message tools answer a read comms refuses with the code `refused` again,
+  not `on_refused`, which a rename of callback names had put there by mistake.
 - Session spans: the daemon keeps which session id each binding served and when, from
   the bind (or the moment the bound session id changed, as on a `/clear`) to the release
   or the next change, in a new table `spans` apart from the binding history. They are
