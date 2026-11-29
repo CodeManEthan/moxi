@@ -1,0 +1,99 @@
+"""The PATH taken from the terminal record for units.
+
+The take rule keeps, in order and once each, entries that are absolute existing
+directories, are not a virtual environment's scripts directory, and contain no character
+the unit formats cannot carry. It leaves out relative, unwritable, missing and virtual
+environment entries. A taken PATH is at most `PATH_BOUND_BYTES` UTF-8 bytes.
+
+There is no PATH to write when the terminal record is absent, unreadable or newer; when it
+holds no PATH or an empty PATH; when no entry can be taken; or when the joined value is over
+the bound. `recorded_path` reads the record and applies this rule.
+"""
+
+from __future__ import annotations
+
+import os
+import posixpath
+import re
+
+from .. import paths
+from ._types import TakenPath
+
+#: The most UTF-8 bytes of a taken PATH; a longer one is not written.
+PATH_BOUND_BYTES = 65_536
+
+#: The words for entries the take rule leaves out.
+LEFT_OUT = ("relative", "unwritable", "missing", "a venv's")
+
+_UNTAKEABLE = re.compile("[\x00-\x1f\x7f\ufffe\uffff\ud800-\udfff]")
+
+
+def _is_dir(entry: str) -> bool:
+    return os.path.isdir(entry)
+
+
+def _is_venv_scripts(entry: str) -> bool:
+    return os.path.isfile(posixpath.join(posixpath.dirname(entry), "pyvenv.cfg"))
+
+
+def take(value: str) -> TakenPath:
+    """Take the entries of `value` that units can safely and durably use."""
+    kept: list[str] = []
+    left_out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for entry in value.split(":"):
+        if entry in seen:
+            continue
+        seen.add(entry)
+        word: str | None = None
+        if not entry or not posixpath.isabs(entry):
+            word = "relative"
+        elif _UNTAKEABLE.search(entry):
+            word = "unwritable"
+        elif not _is_dir(entry):
+            word = "missing"
+        elif _is_venv_scripts(entry):
+            word = "a venv's"
+        if word is None:
+            kept.append(entry)
+        else:
+            left_out.append((entry, word))
+
+    omitted = tuple(left_out)
+    if not kept:
+        return TakenPath(None, omitted,
+                         "no folder on the terminal record's PATH can be taken", "path")
+    joined = ":".join(kept)
+    size = len(joined.encode("utf-8"))
+    if size > PATH_BOUND_BYTES:
+        problem = (f"the PATH taken from the terminal record is {size} bytes, over the "
+                   f"{PATH_BOUND_BYTES}-byte bound")
+        return TakenPath(None, omitted, problem, "path")
+    return TakenPath(joined, omitted)
+
+
+def recorded_path() -> TakenPath:
+    """The PATH units are written with, taken from the terminal record."""
+    from .. import terminal
+
+    try:
+        record = terminal.read()
+    except paths.NoAnchor as exc:
+        return TakenPath(None, (), f"there is no terminal record: {exc.cause}", "record")
+    if isinstance(record, terminal.NoRecord):
+        return TakenPath(None, (), "there is no terminal record", "record")
+    if isinstance(record, terminal.Unreadable):
+        problem = f"the terminal record at {record.path} can't be read ({record.error})"
+        return TakenPath(None, (), problem, "unreadable")
+    if isinstance(record, terminal.NewerFormat):
+        problem = (f"the terminal record at {record.path} was written by a newer moxi "
+                   f"({record.moxi or 'unknown'})")
+        return TakenPath(None, (), problem, "record")
+    if "PATH" not in record.env:
+        return TakenPath(None, (), "the terminal record holds no PATH", "path")
+    if not record.env["PATH"]:
+        return TakenPath(None, (), "the terminal record's PATH is empty", "path")
+    return take(record.env["PATH"])
+
+
+__all__ = ["PATH_BOUND_BYTES", "LEFT_OUT", "recorded_path", "take"]

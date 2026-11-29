@@ -8,6 +8,7 @@ file it did not mark unless told to move it aside (`replace=True`).
     backend()                      the supervisor here: "systemd", "launchd", "schtasks", None
     home_tag()                     the tag in this home's unit names (None: the default home)
     unit_env(module)               the variables the module's units are written with
+    recorded_path()                the PATH units are written with, from the terminal record
     ids(module, name, kind="daemon")
                                    the supervisor's ids for one unit, with this home's tag
     declarations(module)           the module's merged declarations (`Declarations`)
@@ -72,12 +73,13 @@ from ._apply import apply, apply_held, core_lock, remove
 from ._backend import Backend, backend
 from ._declare import UNITS_FROM_SECONDS, declarations, digest, switch_problem
 from ._home import unit_env, home_tag
+from ._path import recorded_path
 from ._fence import TASK_REFS_ENV
 from ._plan import plan
 from ._status import last_runs, status
 from ._types import (
     TASK_STATUS_CODES, Acted, Applied, DeclarationError, Declarations, Stopped, UnitChange,
-    UnitState, Wrapped)
+    PathSource, SearchPath, TakenPath, UnitState, Wrapped)
 from ._wrap import unwrap, wrap, wraps
 
 
@@ -239,9 +241,11 @@ def apply_switch(module: str, key: str, *, runner=None,
 
 
 __all__ = [
-    "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "Stopped",
+    "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "PathSource",
+    "SearchPath", "Stopped", "TakenPath",
     "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped",
     "apply", "apply_switch", "backend", "core_lock", "declarations", "digest", "disable",
-    "enable", "unit_env", "home_tag", "ids", "last_runs", "plan", "remove", "restart",
+    "enable", "unit_env", "home_tag", "ids", "last_runs", "plan", "recorded_path",
+    "remove", "restart",
     "resume", "start", "starts", "status", "stop", "switch_problem", "switched_daemons",
     "switched_timers", "timer_turned_on", "unwrap", "wrap", "wraps"]

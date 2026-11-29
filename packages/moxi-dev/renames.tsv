@@ -2595,6 +2595,9 @@ moxi	packages/moxi/src/moxi/units/_home.py	locators_set	name	environ	effective_e
 moxi	packages/moxi/src/moxi/units/_launchd.py	_load	name	handle	fh
 moxi	packages/moxi/src/moxi/units/_launchd.py	body["EnvironmentVariables"] = {"MOXI_LOG_FILE": log, **dict(spec.environment)}	use	environment	env
 moxi	packages/moxi/src/moxi/units/_launchd.py	body["EnvironmentVariables"] = {LOG_FILE_ENV: log, **dict(spec.environment)}	use	spec.environment	spec.env
+moxi	packages/moxi/src/moxi/units/_path.py	return TakenPath(None, (), "there is no terminal record", "record")	keep	record	record
+moxi	packages/moxi/src/moxi/units/_path.py	return TakenPath(None, (), f"there is no terminal record: {exc.cause}", "record")	keep	record	record
+moxi	packages/moxi/src/moxi/units/_path.py	return TakenPath(None, (), problem, "record")	keep	record	record
 moxi	packages/moxi/src/moxi/units/_plan.py	_Planner.__init__	name	environ	unit_env
 moxi	packages/moxi/src/moxi/units/_plan.py	_Planner.__init__	name	environment	unit_env
 moxi	packages/moxi/src/moxi/units/_plan.py	env=self.environment)	use	environment	unit_env
@@ -2617,6 +2620,7 @@ moxi	packages/moxi/src/moxi/units/_systemd.py	effective_env.get("HOME") or os.pa
 moxi	packages/moxi/src/moxi/units/_systemd.py	return [environment_line(name, value) for name, value in spec.environment]	use	spec.environment	spec.env
 moxi	packages/moxi/src/moxi/units/_systemd.py	unit_dir	name	environ	effective_env
 moxi	packages/moxi/src/moxi/units/_types.py	"""One backend unit that `stop(..., record=...)` stopped, so `resume` can start it	use	record=...	stopped=...
+moxi	packages/moxi/src/moxi/units/_types.py	`record`, `unreadable` or `path` for a missing value, and None for a value.	keep	record	record
 moxi	packages/moxi/tests/conftest.py	-	name	FOLDER_LINK	DIR_LINK
 moxi	packages/moxi/tests/conftest.py	-	name	link_folder	link_dir
 moxi	packages/moxi/tests/fake_backend.py	env = [f"env = {name}={value}" for name, value in spec.environment]	use	spec.environment	spec.env
@@ -3114,6 +3118,9 @@ moxi	packages/moxi/tests/test_units_launchd.py	installed	name	timer	include_time
 moxi	packages/moxi/tests/test_units_launchd.py	monkeypatch.setenv("HOME", "/Users/ana")	keep	HOME	HOME
 moxi	packages/moxi/tests/test_units_launchd.py	test_a_failed_domain_read_stops_nothing_and_records_nothing	name	record	stopped
 moxi	packages/moxi/tests/test_units_launchd.py	test_stop_with_replace_takes_an_unmarked_job_by_its_label_and_resume_starts_it	name	record	stopped
+moxi	packages/moxi/tests/test_units_path.py	None, (), "there is no terminal record", "record")	keep	record	record
+moxi	packages/moxi/tests/test_units_path.py	None, (), "there is no terminal record: cause words", "record")	keep	record	record
+moxi	packages/moxi/tests/test_units_path.py	assert newer.case == "record"	keep	record	record
 moxi	packages/moxi/tests/test_units_ported.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 moxi	packages/moxi/tests/test_units_schtasks.py	-	name	test_a_real_task_under_a_test_folder_is_created_run_read_ended_and_deleted	test_a_real_task_under_a_test_dir_is_created_run_read_ended_and_deleted
 moxi	packages/moxi/tests/test_units_schtasks.py	-	name	test_cwd_is_the_working_directory_and_text_is_escaped	test_cwd_is_the_working_dir_and_text_is_escaped
