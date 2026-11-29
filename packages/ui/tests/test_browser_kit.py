@@ -285,6 +285,38 @@ def test_with_the_band_of_pages_open_escape_closes_the_band_alone(ui_contexts):
     expect(frame).not_to_have_attribute("open", "")
 
 
+def test_with_a_popover_open_escape_is_the_popovers_alone(ui_contexts):
+    page = _kit(ui_contexts, "light", DESK, "kit/item/kestrel")
+    frame = _frame(page)
+    expect(frame).to_have_attribute("open", "")
+    # The page places it in its own shadow root, hung from the pane's heading.
+    page.evaluate("""() => {
+      const root = document.querySelector("moxi-fixture-page").shadowRoot;
+      const pop = document.createElement("moxi-ui-popover");
+      pop.setAttribute("label", "Choices");
+      pop.textContent = "The page's own content.";
+      window.__kit.popoverCloses = [];
+      pop.addEventListener("moxi-popover-close", (event) => window.__kit.popoverCloses.push(event.detail.reason));
+      root.append(pop);
+      pop.anchor = root.querySelector(".head h2");
+    }""")
+    popover = page.locator("moxi-fixture-page moxi-ui-popover")
+    expect(popover).to_be_visible()
+    # The list behind the popover takes no key.
+    page.keyboard.press("j")
+    expect(page).to_have_url(re.compile(r"/kit/item/kestrel$"))
+    expect(page.locator("moxi-fixture-page .item[aria-current='true']")).to_have_text("kestrel")
+    page.keyboard.press("Escape")
+    page.wait_for_function("() => window.__kit.popoverCloses.length > 0")
+    assert page.evaluate("() => window.__kit.popoverCloses") == ["escape"]
+    expect(frame).to_have_attribute("open", "")
+    assert page.evaluate("() => window.__kit.closes") == 0
+    # With the popover removed, the next Escape is the pane's.
+    popover.evaluate("(pop) => pop.remove()")
+    page.keyboard.press("Escape")
+    expect(frame).not_to_have_attribute("open", "")
+
+
 # --- the sheet before the page's own act -------------------------------------------------
 
 @pytest.mark.parametrize("size", [DESK, PHONE], ids=["desk", "narrow"])

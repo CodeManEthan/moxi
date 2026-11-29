@@ -2,6 +2,9 @@
 
 ## 0.2.9 (unreleased)
 
+- The list keys are quiet while a `<moxi-ui-popover>` shows, wherever the page placed it:
+  Escape then sends the popover's `moxi-popover-close` alone and leaves the pane open,
+  and `j` and `k` no longer walk the list behind it. A `hidden` popover takes no key.
 - A row component held open may report `bare: true`: Home then draws no line for it, and
   the component, shown at the row's full width, draws its own heading.
 - The test shell (`moxi_ui.testing.shell`) passes the test kit's `MOXI_TEST_RUN_PID` on

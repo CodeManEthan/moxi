@@ -8,11 +8,23 @@
 // whenever its size, the window's size or any scroll moves it. Escape, or a press outside
 // it and its anchor, makes it send `moxi-popover-close` with the reason; the page removes it.
 // It moves no focus: where the focus goes on close is the page's.
+//
+// The popovers in the document, wherever their shadow root, are kept here while connected,
+// so the list keys stay quiet while one shows.
 
 import { placePopover, POPOVER_CLOSE_EVENT, revealBy } from "./popover-model.ts";
 import type { Box, CloseReason } from "./popover-model.ts";
 
 const TAG = "moxi-ui-popover";
+
+const connected = new Set<HTMLElement>();
+
+/** Whether a popover shows in the document (one that is `hidden` does not), which then
+ * takes the list keys: Escape is the popover's alone. */
+export function isPopoverOpen(): boolean {
+  for (const popover of connected) if (!popover.hidden) return true;
+  return false;
+}
 
 const CSS = `
 :host { position: fixed; z-index: 10; top: -9999px; left: 0; display: block; box-sizing: border-box;
@@ -76,6 +88,7 @@ export function definePopover(): void {
 
     connectedCallback(): void {
       if (!this.hasAttribute("role")) this.setAttribute("role", "dialog");
+      connected.add(this);
       this.#size.observe(this);
       window.addEventListener("resize", this.#onMove);
       window.addEventListener("scroll", this.#onMove, true);
@@ -85,6 +98,7 @@ export function definePopover(): void {
     }
 
     disconnectedCallback(): void {
+      connected.delete(this);
       this.#size.disconnect();
       window.removeEventListener("resize", this.#onMove);
       window.removeEventListener("scroll", this.#onMove, true);
