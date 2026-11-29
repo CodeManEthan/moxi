@@ -161,7 +161,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, components, installed, navigate, place, subscribe } from "/m/ui/client.js";
+import { api, components, installed, navigate, place, setAddress, subscribe } from "/m/ui/client.js";
 import type { ApiResult, FieldDescriptor, FormChange, FormValue } from "/m/ui/client.js";
 
 import {
@@ -193,13 +193,14 @@ import type { Kind, PaletteRow } from "./preset-model.ts";
 import { hrefOf, openPlace, parseRunning } from "./running-model.ts";
 import type { Place as SessionPlace, RunningEntry } from "./running-model.ts";
 import {
-  afterNoAnswer, aroundPage, buttonWords, chipFace, chipMenu, copied, dangerSentences, edited, followed, following, formUnread,
-  handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, hasEffort, IDLE,
+  afterNoAnswer, aroundLaunches, buttonWords, chipFace, chipMenu, copied, dangerSentences, edited, followed, following,
+  formUnread, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, hasEffort, IDLE,
   inFlight, launched, notesOf,
-  LAUNCHER_PAGE, launchRequest, NO_PLACE, notLaunched, openWhere, parsePlaces, parseTargets, pickValues, placed, placeRows, PRESSED, previewed, runMenu,
+  LAUNCHES_LIST, launchRequest, NO_PLACE, notLaunched, openWhere, parsePlaces, parseTargets, pickValues, placed, placeRows, PRESSED, previewed, runMenu,
   placeTime, resumeSent, runOf, SCRATCH, SCRATCH_PICK, SCRATCH_SAYS, SLOTS_UNREAD, STARTING, stopped, takesScratch,
   TARGETS_FRESH_MS, tilde, typedFolder, valueOf, whereFace,
 } from "./prompt-model.ts";
+import { addressOf as launchAddress } from "./launches-model.ts";
 import {
   BRIEF_FILE_FIELD, BRIEF_FROM_FILE, CLEAR_FILE, CONTINUE_LAST, continueWords, HANDOFF_FILE_FIELD, HANDOFF_FROM_FILE,
   lastSession, NONE_TO_CONTINUE, noneToContinue, PLUS_LABEL, resumeBody, SESSIONS_READ, takesBriefFile, takesHandoff,
@@ -2562,15 +2563,20 @@ export class LauncherPrompt extends LitElement {
       @click=${() => { this.sendFor = line.sending ? null : choiceKey(this.preset); }}>${line.act}</button></div>`;
   }
 
-  /** A line's text, with the launcher's page a link where the line names it. */
+  /** A line's text, with Home's Launches list a link to the launch's row where the line
+   * names it. A click writes the row's address in place of Home's own, which the shell
+   * takes as the same page, and tells the list with a `hashchange`, which a written
+   * address does not send. */
   #words(line: Line) {
-    const around = aroundPage(line);
-    if (around === null) return line.text;
-    return html`${around[0]}<a href="/m/launcher/" @click=${(event: MouseEvent) => {
+    const around = aroundLaunches(line);
+    if (around === null || !line.request) return line.text;
+    const address = launchAddress(line.request);
+    return html`${around[0]}<a href=${address} @click=${(event: MouseEvent) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      navigate("launcher");
-    }}>${LAUNCHER_PAGE}</a>${around[1]}`;
+      setAddress("ui", address);
+      dispatchEvent(new HashChangeEvent("hashchange"));
+    }}>${LAUNCHES_LIST}</a>${around[1]}`;
   }
 
   /** The lines under the box: the launch's, or why the launch form can't be read, then a

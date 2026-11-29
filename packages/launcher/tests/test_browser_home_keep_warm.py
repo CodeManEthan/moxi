@@ -36,6 +36,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                  reason="a launch's process is read through the process table")]
 
 ROW, PEER, HEALTH = "launcher.running", "peer.row", "ui.health"
+#: Home's Launches row, last of its rows, which a seeded launch puts there.
+LAUNCHES = "launcher.launches"
 HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
 #: Within this many milliseconds a joiner pass reads a change in a session.
 PASS_MS = 30_000
@@ -177,7 +179,7 @@ def test_only_a_session_a_press_would_cover_offers_keep_warm_and_a_press_turns_i
     ui_page.goto("/m/ui/")
     expect(_line(ui_page).locator(".fact .heavy")).to_have_text(
         re.compile(f"^reviewer goes cold at {HOUR}$"))
-    wait_for(lambda: _shown(ui_page) == [ROW, PEER, HEALTH], WAIT_S, interval=0.05,
+    wait_for(lambda: _shown(ui_page) == [ROW, PEER, HEALTH, LAUNCHES], WAIT_S, interval=0.05,
              what=lambda: f"the Sessions row first; seen {_shown(ui_page)}")
 
     component = _opened(ui_page)
@@ -216,7 +218,7 @@ def test_only_a_session_a_press_would_cover_offers_keep_warm_and_a_press_turns_i
     expect(_line(ui_page)).to_have_attribute("aria-expanded", "false")
     expect(_line(ui_page).locator(".fact .heavy")).to_have_text(
         re.compile(f"^reviewer goes cold at {HOUR}$"))
-    wait_for(lambda: _shown(ui_page) == [ROW, PEER, HEALTH], WAIT_S, interval=0.05,
+    wait_for(lambda: _shown(ui_page) == [ROW, PEER, HEALTH, LAUNCHES], WAIT_S, interval=0.05,
              what=lambda: f"the Sessions row first; seen {_shown(ui_page)}")
 
 
