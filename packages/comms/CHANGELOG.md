@@ -5,6 +5,8 @@
 - `Keep warm` is gone from the agent rows: a waiting session nothing keeps warm is a
   plain warning with `Message` alone, and keep-warm is set at launch. The page no longer
   posts to launcher's `/api/keep-warm`.
+- The connector's message tools answer a read comms refuses with the code `refused` again,
+  not `on_refused`, which a rename of callback names had put there by mistake.
 - With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
   section: one line naming comms' name in the Claude apps, how many messages wait for
   it, how old the oldest is and who sent them, with no message text or id. It reads the

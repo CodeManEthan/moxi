@@ -34,6 +34,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                  reason="a launch's process is read through the process table")]
 
 ROW, PEER, HEALTH = "launcher.running", "peer.row", "ui.health"
+#: Home's Launches row, last of its rows, which a seeded launch puts there.
+LAUNCHES = "launcher.launches"
 HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
 #: Launcher's keep-warm route, which the page never posts to.
 KEEP_WARM_ROUTE = "/m/launcher/api/keep-warm"
@@ -169,7 +171,7 @@ def test_a_loud_row_is_a_plain_warning_with_nothing_to_press_and_the_page_posts_
     ui_page.goto("/m/ui/")
     expect(_line(ui_page).locator(".fact .heavy")).to_have_text(
         re.compile(f"^reviewer goes cold at {HOUR}$"))
-    wait_for(lambda: _shown(ui_page) == [ROW, PEER, HEALTH], WAIT_S, interval=0.05,
+    wait_for(lambda: _shown(ui_page) == [ROW, PEER, HEALTH, LAUNCHES], WAIT_S, interval=0.05,
              what=lambda: f"the Sessions row first; seen {_shown(ui_page)}")
 
     component = _opened(ui_page)

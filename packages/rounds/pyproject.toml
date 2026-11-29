@@ -34,6 +34,10 @@ turns = ["moxi-turns>=0.2.8,<0.3"]
 comms = ["moxi-comms>=0.3,<0.4"]
 # ui: with it, the rounds page shows in the browser UI shell.
 ui = ["moxi-ui>=0.2.4,<0.3"]
+# repo: with it, a merge rounds rebuilds the generated files of (the lander's candidate,
+# moxi rounds merge-target) carries the Commit-Check line repo's api.rules gives for
+# its staged tree, in a repo where the commit-proof piece is registered.
+repo = ["moxi-repo>=0.1.3,<0.2"]
 # connector: with it, the connector's startup tool shows a new chat in the Claude apps
 # what waits on the user's answer, from rounds' provider `moxi_rounds.connector`, which
 # only the host loads, at the host's interface 2; python-stdnum is the personal-data

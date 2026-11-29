@@ -4,7 +4,7 @@ label, each session's where on its second line and no act, time or message; the 
 launcher route the phone reaches, which carries no message text; the row reading that
 route again every 30 s while the page is shown, and when it is shown again; and a session
 a press would keep warm, whose `coverable` the phone reads and draws no act for, the press
-itself refused by the gateway.
+itself refused by the gateway; and Home's Launches row, which shows nothing on the phone.
 
 The shell runs the fake turns in turns' place and reads the real cache and sessions over
 transcripts the tests write; its launches are slot launches whose process is this test's
@@ -301,3 +301,20 @@ def test_on_the_phone_a_session_a_press_would_cover_has_no_act_and_the_press_is_
     with kit.launch_log(shell) as conn:
         assert [e.detail["state"] for e in store.events(conn, request_id)
                 if e.kind == keepwarm.COVER] == ["on"]
+
+
+def test_the_phone_shows_no_launches_row_and_never_asks_for_the_launch_log(gw, phones, seeded):
+    shell, bridge, _ = gw
+    seeded("planner")
+    context = phones(bridge)
+    asked: list[str] = []
+    context.on("request", lambda request: asked.append(request.url))
+    page = pair_page(context, shell)
+    expect(_entry(page).locator(".row .time")).to_have_text("1 running")
+    # The Launches row is placed on the phone's Home too, and reports nothing there: the
+    # launch log is a route the gateway doesn't reach.
+    launches = _home(page).locator(".entry[data-row='launcher.launches']")
+    expect(launches).to_be_attached()
+    expect(launches).to_be_hidden()
+    expect(launches.locator(".row")).to_have_count(0)
+    assert not [url for url in asked if "/api/launches" in url or "/api/state" in url], asked
