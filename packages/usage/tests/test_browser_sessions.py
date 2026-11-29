@@ -246,15 +246,17 @@ def test_two_checked_rows_open_compare(page):
 def test_the_line_on_sessions_not_whole_follows_the_sessions_listed(page):
     panel, tab = sessions(page)
     lines = panel.locator("[data-part=lines]")
+    # With no dim line the page draws no lines part at all, so the line is counted.
+    not_whole = panel.locator("[data-part=lines] p", has_text="not whole")
     # This window lists the session on the model with no price.
     expect(lines).to_contain_text(re.compile(r"These sessions' total is not whole: .*acme-large-1"))
     # proj-a's sessions are all priced: the line goes, and comes back with every project.
     tab.locator("select[data-filter=place]").select_option(label="proj-a")
     expect(tab.locator("[data-part=sentence]")).to_contain_text(", in proj-a,")
-    expect(panel.locator("[data-part=lines]")).not_to_contain_text("not whole")
+    expect(not_whole).to_have_count(0)
     tab.locator("select[data-filter=place]").select_option(label="Every project")
     expect(lines).to_contain_text("These sessions' total is not whole")
     # The line is Sessions' alone.
     panel.get_by_role("tab", name="Projects").click()
     expect(view_of(panel)).to_have_attribute("data-tab", "projects")
-    expect(panel.locator("[data-part=lines]")).not_to_contain_text("not whole")
+    expect(not_whole).to_have_count(0)

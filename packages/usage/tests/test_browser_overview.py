@@ -310,4 +310,5 @@ def test_the_line_on_a_total_not_whole_is_not_on_overview(page):
     it lists; Overview's own figures mark themselves."""
     panel = overview(page)
     expect(view_of(panel).locator("[data-group=dearest]")).to_be_visible()
-    expect(panel.locator("[data-part=lines]")).not_to_contain_text("total is not whole")
+    # With no dim line to draw the page draws no lines part at all, so count the line.
+    expect(panel.locator("[data-part=lines] p", has_text="total is not whole")).to_have_count(0)
