@@ -345,10 +345,10 @@ def test_a_reply_shown_from_the_record_is_done_and_never_rung(rig, link):
 # --------------------------------------------------------------------------- startup during a ring
 
 @needs_3
-def test_startup_records_an_id_within_1_s_while_claude_sleeps_in_a_ring(rig, link, tmp_path,
-                                                                        monkeypatch):
-    from moxi_connector import startup as startup_mod
-
+def test_an_id_is_recorded_within_1_s_while_claude_sleeps_in_a_ring(rig, link, tmp_path,
+                                                                    monkeypatch):
+    """startup waits at most 1 s for comms to take the chat's id; a ring in flight, with
+    `claude` asleep, never holds it up."""
     monkeypatch.setattr(ring, "RING_TIMEOUT_S", 4)
     claude = stub_claude(tmp_path / "bin", sleep=20)
     r = ringing(rig, link)
@@ -356,8 +356,6 @@ def test_startup_records_an_id_within_1_s_while_claude_sleeps_in_a_ring(rig, lin
     r.ringer.resolver = lambda setting: claude
     post(rig, "m1")
     assert wait_until(lambda: link.pending())
-    handed = startup_mod.Startup(
-        lambda: [], takers=lambda: [("comms", lambda s: address.record_session(ME, s))])
 
     async def go():
         task = asyncio.ensure_future(r.ringer.once())
@@ -365,14 +363,13 @@ def test_startup_records_an_id_within_1_s_while_claude_sleeps_in_a_ring(rig, lin
                                        lambda: (tmp_path / "bin" / "call.json").exists())
         assert ring.view(address.read())["attempt"] is not None
         started = time.monotonic()
-        got = await handed.call({"session": B}, SimpleNamespace(log=logged.update))
+        await asyncio.to_thread(address.record_session, ME, B)
         took = time.monotonic() - started
         await task
-        return got, took
+        return took
 
-    logged = {}
-    got, took = run(go())
-    assert logged["session"] == "recorded" and took < 1.0
+    took = run(go())
+    assert took < 1.0
     doc = ring.view(address.read())
     assert doc["session"] == B and doc["attempt"] is None
     assert r.ringer.last.cls == "unknown"

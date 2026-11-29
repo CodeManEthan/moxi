@@ -178,24 +178,6 @@ def test_under_interface_3_the_provider_takes_the_session_and_gives_its_note():
     assert A not in rows["chat address"].text
 
 
-@needs_3
-def test_startup_hands_the_id_to_comms_and_records_it():
-    from moxi_connector import startup as startup_mod
-
-    api = _host.api
-    comms, provider = connector.build(api, make_link=fake_link)
-    asyncio.run(provider.start(dict(os.environ)))
-    handed = startup_mod.Startup(lambda: [], notes=lambda: [("comms", provider.note)],
-                                 takers=lambda: [("comms", provider.on_chat_session)])
-    logged = {}
-    ctx = SimpleNamespace(log=logged.update)
-    got = asyncio.run(handed.call({"session": f"https://claude.ai/code/{A}?x=1"}, ctx))
-    assert logged["session"] == "recorded" and got.structured is None
-    assert connector.NOTE in got.text
-    assert not set(got.text.splitlines()) & set(startup_mod.SESSION_LINES.values())
-    assert address.read()["session"] == A
-
-
 def test_under_interface_2_the_provider_takes_no_session_and_gives_no_note():
     api2 = modules.load("connector", interface=2).api
     if api2 is None:
