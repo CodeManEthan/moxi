@@ -51,11 +51,11 @@ NOT_CARRIED = {
     "identity": "no comms name: comms reaches Claude and Codex sessions only",
     "scope": "no comms scope: comms reaches Claude and Codex sessions only",
     "director": "no directors: comms reaches Claude and Codex sessions only",
-    "posture": "no start posture: the launcher has no way to give it to {harness}",
-    "instructions": "no standing instructions: the launcher has no way to give them to "
-                    "{harness}",
-    "instructions_file": "no standing instructions: the launcher has no way to give them "
-                         "to {harness}",
+    "posture": "no start posture: the launcher gives it to Claude and Codex sessions only",
+    "instructions": "no standing instructions: the launcher gives them to Claude and "
+                    "Codex sessions only",
+    "instructions_file": "no standing instructions: the launcher gives them to Claude "
+                         "and Codex sessions only",
 }
 
 
@@ -95,13 +95,21 @@ def brief_path(runs_dir: str, request_id: str) -> str:
     return str(Path(runs_dir) / f"{request_id}{BRIEF_SUFFIX}")
 
 
+def not_carried(harness: str, name: str) -> tuple[str, str] | None:
+    """Why a `harness` launch can't carry the launcher row `name`, as a refusal's problem
+    and hint; None when it can."""
+    why = NOT_CARRIED.get(name)
+    if why is None:
+        return None
+    return f"{harness} launches take {why}", f"leave {name} out of a {harness} launch"
+
+
 def refuse_not_carried(harness: str, values: Mapping[str, object]) -> None:
     """Raise `NotCarried` for the first row of `NOT_CARRIED` that `values` set."""
-    for name, why in NOT_CARRIED.items():
-        if catalog.is_set(values.get(name)):
-            raise NotCarried(name, f"{harness} launches take "
-                                   + why.format(harness=harness),
-                             f"leave {name} out of a {harness} launch")
+    for name in NOT_CARRIED:
+        why = not_carried(harness, name)
+        if why is not None and catalog.is_set(values.get(name)):
+            raise NotCarried(name, *why)
 
 
 def launch_values(harness: str, values: Mapping[str, object]) -> dict[str, object]:
@@ -175,4 +183,5 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
 
 __all__ = ["BRIEF_SUFFIX", "NOT_CARRIED", "NoFirstTurn", "NoMode", "NotCarried",
-           "brief_path", "compose", "launch_values", "mode_of", "refuse_not_carried"]
+           "brief_path", "compose", "launch_values", "mode_of", "not_carried",
+           "refuse_not_carried"]

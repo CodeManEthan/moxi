@@ -1253,6 +1253,6 @@ __all__ = ["BIND_MARGIN_S", "BIND_POLL_S", "BIND_WAIT_S", "COMMS_FAILED",
            "NoCommand", "NoSlots", "Slot", "SlotMissing", "SlotTaken", "SlotsBusy",
            "STARTED", "SlotsFailed", "SlotsUnsupported", "Started", "Swept", "Target",
            "Terminal", "UNCONFIRMED", "BATCH_ENDINGS", "BatchPrompt",
-           "bind_wait", "command_of", "ends_on_bind_timeout", "exit_of", "fail", "failed_exit", "find",
-           "get", "named_slot",
+           "bind_wait", "command_of", "ends_on_bind_timeout", "exit_of", "fail",
+           "failed_exit", "find", "get", "named_slot",
            "request_file", "run_log", "runs_dir", "settle_bind", "sweep"]

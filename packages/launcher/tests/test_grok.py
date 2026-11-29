@@ -51,7 +51,7 @@ def test_a_slot_launch_puts_the_first_turn_after_the_command(work):
     text = common.first_turn("ann", brief="hi")
     assert list(got.argv) == ["grok", text, "--cwd", str(work), "-m", "grok-4.7",
                               "--permission-mode", "default"]
-    assert got.mode == "interactive" and got.unset_env == ()
+    assert got.mode == "interactive" and got.unset_env == ("GROK_SANDBOX",)
 
 
 def test_a_headless_launch_reads_its_first_turn_from_the_brief_run_file(work):
@@ -136,6 +136,13 @@ def test_a_manual_default_refuses_claude_and_grok_launches_alike():
     got = resolve(typed={"harness": "claude", "permission_mode": "manual"},
                   off_posture=True)
     assert got.values["permission_mode"] == "manual"
+
+
+def test_a_callers_grok_sandbox_never_reaches_the_child(work):
+    got = composed(work, brief="hi", target="headless")
+    assert got.unset_env == ("GROK_SANDBOX",)
+    env = common.child_env({"GROK_SANDBOX": "open", "PATH": "/bin"}, got, is_windows=False)
+    assert "GROK_SANDBOX" not in env and env["PATH"] == "/bin"
 
 
 # -- the doctor ----------------------------------------------------------------------------

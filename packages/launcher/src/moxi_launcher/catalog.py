@@ -2035,13 +2035,20 @@ def _run_help(argv: Sequence[str], *, remove: Sequence[str] = ()) -> str | None:
 
 # -- describing -----------------------------------------------------------------------
 
-def describe(row_: Row, available: Callable[[str], bool] | None = None) -> dict:
+def describe(row_: Row, available: Callable[[str], bool] | None = None,
+             harness: str | None = None) -> dict:
     """One row as plain data, for `moxi launcher catalog --json`. `option` is the
     launcher's option for the row, None for an owned row and for `extra_flags`, which
     takes the words after `--`; `offered` is false for an owned row and for one whose
     module is absent or whose condition does not hold here, and `unoffered` says why.
-    `requires` is a module's name, or a list of several."""
-    why = None if row_.owned else row_.unoffered(available)
+    `requires` is a module's name, or a list of several. With a `harness`, a launcher
+    row is described for that harness's launches: one outside its `links`, or one a
+    plain launch can't carry (`compose.plain.NOT_CARRIED`), is not offered."""
+    why = None if row_.owned else row_.unoffered(available, harness)
+    if why is None and not row_.owned and row_.harness is None and plain(harness):
+        from .compose import plain as plain_compose
+
+        why = plain_compose.not_carried(str(harness), row_.name)
     return {
         "name": row_.name,
         "harness": row_.harness or LAUNCHER,
@@ -2058,7 +2065,7 @@ def describe(row_: Row, available: Callable[[str], bool] | None = None) -> dict:
         "owned": row_.owned,
         "posture": row_.posture,
         "requires": (list(row_.required) if len(row_.required) > 1 else row_.requires),
-        "offered": not row_.owned and row_.offered(available),
+        "offered": not row_.owned and row_.retired is None and why is None,
         "unoffered": why[0] if why is not None and row_.retired is None else None,
     }
 

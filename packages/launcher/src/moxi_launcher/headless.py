@@ -10,8 +10,8 @@ and no `[defaults]` read), so it keeps the row's values and the stamps its reque
 caller's identity when None, as a launch with no actor). A resume keeps the session
 id, so every round of a session continued this way names one transcript. It is refused,
 with nothing written, when no launch holds the id (`not-launched`), the launch is a
-plain harness's (`plain-harness`), the launch was not headless (`not-headless`), or the session is still running or starting (`live`: the
-store's check as the row is written).
+plain harness's (`plain-harness`), the launch was not headless (`not-headless`), or the
+session is still running or starting (`live`: the store's check as the row is written).
 
 **Ending a headless launch** ends its process and every descendant, on every system. The
 row's pid and start time name the process; when `moxi.proc.identity` no longer matches

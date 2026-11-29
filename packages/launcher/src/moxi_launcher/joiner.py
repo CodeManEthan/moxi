@@ -221,9 +221,10 @@ def _epoch(iso: str) -> float:
 def cache_fact(harness: str, clock: Any, now: float,
                kept: float | None = None) -> dict[str, Any] | None:
     """The `cache` fact of a cache read made at `now` (epoch seconds), or None for a kind
-    but `warm` or `cold`, or a plain harness's session (`catalog.plain`). `until` is `now − age + lifetime` to the nearest second, or
-    `kept` (the `until` last published, epoch seconds) when within `UNTIL_SAME_S` of it;
-    None for a cold cache with no lifetime. `estimated`: a Claude lifetime from the
+    but `warm` or `cold`, or a plain harness's session (`catalog.plain`). `until` is
+    `now − age + lifetime` to the nearest second, or `kept` (the `until` last published,
+    epoch seconds) when within `UNTIL_SAME_S` of it; None for a cold cache with no
+    lifetime. `estimated`: a Claude lifetime from the
     setting, no request having named a tier, or a Codex lifetime measured, not
     documented."""
     if clock is None or clock.kind not in CACHE_KINDS or catalog.plain(harness):

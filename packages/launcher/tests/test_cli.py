@@ -849,6 +849,40 @@ def test_catalog_json_for_one_harness(capsys):
     assert rows_["sandbox"]["option"] == "--sandbox"
 
 
+def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(capsys):
+    assert cli.main(["catalog", "grok", "--json"]) == codes.OK
+    rows_ = {row["name"]: row for row in json.loads(capsys.readouterr().out)["launcher"]}
+    for name in ("identity", "scope", "posture", "instructions", "instructions_file"):
+        assert rows_[name]["offered"] is False
+        assert rows_[name]["unoffered"].startswith("grok launches take no ")
+    for name in ("director", "warn_at", "keep_warm", "headless_exit"):
+        assert rows_[name]["offered"] is False
+        assert rows_[name]["unoffered"] == f"{name} is not taken by grok launches"
+    assert all(rows_[name]["offered"] for name in ("harness", "brief", "target", "slot"))
+    assert cli.main(["catalog", "grok"]) == codes.OK
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
+             if line.startswith("  ")}
+    assert "--identity" not in lines["identity"] and "--warn-at" not in lines["warn_at"]
+    assert "--brief" in lines["brief"]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_catalog_for_claude_or_codex_lists_the_launcher_rows_as_before(harness, capsys):
+    assert cli.main(["catalog", "--json"]) == codes.OK
+    every = json.loads(capsys.readouterr().out)["launcher"]
+    assert cli.main(["catalog", harness, "--json"]) == codes.OK
+    assert json.loads(capsys.readouterr().out)["launcher"] == every
+
+
+def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
+    assert cli.main(["catalog"]) == codes.OK
+    out = capsys.readouterr().out.splitlines()
+    left = out[out.index("grok") + 1]
+    assert left.startswith("  grok launches leave out the launcher rows identity, scope, ")
+    assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
+    assert not any("leave out" in line for line in out[:out.index("grok")])
+
+
 def test_catalog_of_an_unknown_harness_exits_2(capsys):
     assert cli.main(["catalog", "opencode"]) == codes.USAGE
     assert "no harness 'opencode'" in capsys.readouterr().err

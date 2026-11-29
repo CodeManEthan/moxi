@@ -1,9 +1,10 @@
 """The composers: one launch's resolved values in, its argv and environment out.
 
 `compose(values, ctx)` is pure. It picks the harness's composer (`compose.claude`,
-`compose.codex`, or `compose.plain` for every plain harness, `catalog.plain`), which works out the launch's mode, applies the modes rule, spells every
-row the mode takes in its fixed order, places the opening prompt before every flag,
-stamps the environment and refuses what is past a size limit. `values` are the launch's
+`compose.codex`, or `compose.plain` for every plain harness, `catalog.plain`), which
+works out the launch's mode, applies the modes rule, spells every row the mode takes in
+its fixed order, places the opening prompt before every flag, stamps the environment and
+refuses what is past a size limit. `values` are the launch's
 resolved values by row name, launcher rows and harness rows together; `ctx` (a `Context`)
 holds everything else a composer reads.
 

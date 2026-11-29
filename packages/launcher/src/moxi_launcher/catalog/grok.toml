@@ -116,6 +116,9 @@ checked = "1.0.92"
 composer = "plain"
 command = "grok"
 links = ["slots", "projects"]
+# grok reads --sandbox from GROK_SANDBOX too; taken out so a caller's value can't set the
+# sandbox_profile posture row past the posture check.
+env_remove = ["GROK_SANDBOX"]
 
 [catalog.modes.interactive]
 words = "grok"
