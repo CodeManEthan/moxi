@@ -246,6 +246,15 @@ def replaying(git_dir: str | os.PathLike) -> bool:
     return any(os.path.lexists(os.path.join(git_dir, name)) for name in _REPLAY_STATE)
 
 
+def replay_pass(text: str, want: str, comment: str, separators: str) -> str:
+    """``line`` when a replay message has exactly one read line holding ``want``;
+    otherwise ``replay``."""
+    read, _ = read_lines(text, comment=comment, separators=separators)
+    if len(read) == 1 and read[0][1] == want:
+        return "line"
+    return "replay"
+
+
 def merge_heads(git_dir: str | os.PathLike) -> list[str]:
     """The commits being merged in the work tree whose git dir is `git_dir`; empty when
     no merge is in progress."""
@@ -277,9 +286,13 @@ def commit_msg(ctx) -> Outcome:
         return Outcome.ok()
     comment, _, separators = git_settings(ctx)
     text = _message(ctx)
-    if ctx.git_dir and replaying(ctx.git_dir):
-        return _passed(ctx, text, comment, separators)
     top = ctx.root or os.getcwd()
+    if ctx.git_dir and replaying(ctx.git_dir):
+        tree, _ = index_tree(top, hook_env=True)
+        salt = salt_of(ctx.settings)
+        want = proof_value(salt, tree) if salt and tree else ""
+        replay_pass(text, want, comment, separators)
+        return _passed(ctx, text, comment, separators)
     tree, why = index_tree(top, hook_env=True)
     if tree is None:
         return Outcome.refuse(f"commit proof: in {top}, {why}, so there is no tree to "
@@ -319,5 +332,5 @@ def _passed(ctx, text: str, comment: str, separators: str, *,
 
 __all__ = ["COMMIT_PROOF", "PIECE_ID", "KEY", "check_message", "clean_merge", "commit_msg",
            "index_tree", "merge_heads", "new_salt", "proof_line", "proof_value",
-           "read_lines", "replaying", "rule_lines", "salt_of", "salt_problem",
+           "read_lines", "replay_pass", "replaying", "rule_lines", "salt_of", "salt_problem",
            "without_lines"]

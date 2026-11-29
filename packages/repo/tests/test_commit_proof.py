@@ -14,7 +14,7 @@ from conftest import POSIX_ONLY, change, commit, git, head
 
 from moxi_repo import api, cli, commit_proof, gitconf, settings
 from moxi_repo.commit_proof import (check_message, proof_line, proof_value, read_lines,
-                                   without_lines)
+                                   replay_pass, without_lines)
 
 pytestmark = POSIX_ONLY
 
@@ -135,6 +135,14 @@ def test_each_refusal_names_the_rules_command_and_the_work_tree():
     assert len(out) == 2 and "line 4 is not read" in out[1]
     # A work tree whose path needs quoting is quoted in the command.
     assert "moxi repo rules '/srv/proj a'" in check_message("Fix it\n", want, "/srv/proj a")[0]
+
+
+def test_a_replay_distinguishes_one_matching_line_from_every_other_message():
+    want = "aaaaaaaaaaaa"
+    assert replay_pass(message(f"Commit-Check: {want}"), want, "#", ":") == "line"
+    for text in (message(), message("Commit-Check: bbbbbbbbbbbb"),
+                 message(f"Commit-Check: {want}", f"Commit-Check: {want}")):
+        assert replay_pass(text, want, "#", ":") == "replay"
 
 
 # -- registering --------------------------------------------------------------------------
@@ -449,6 +457,30 @@ def test_a_rebase_in_progress_passes_without_a_line(demo):
     done = git(repo, "-c", "core.editor=true", "rebase", "--continue", check=False)
     assert done.returncode == 0, done.stderr
     assert git(repo, "log", "-1", "--format=%s").stdout.strip() == "Change it on side"
+
+
+def test_a_rebase_conflict_commit_reads_the_line_for_its_resolved_tree(demo):
+    repo = with_piece(demo)
+    _diverge(repo)
+    git(repo, "checkout", "-q", "side")
+    assert git(repo, "rebase", "main", check=False).returncode != 0
+    _resolve(repo)
+    done = commit(repo, message=message(line_for(repo)))
+    assert done.returncode == 0, done.stderr
+    assert "Commit-Check:" not in message_of(repo)
+    assert git(repo, "-c", "core.editor=true", "rebase", "--continue").returncode == 0
+
+
+def test_a_cherry_pick_conflict_commit_reads_the_line_for_its_resolved_tree(demo):
+    repo = with_piece(demo)
+    _diverge(repo)
+    assert git(repo, "cherry-pick", "side", check=False).returncode != 0
+    _resolve(repo)
+    merge_message = repo / ".git" / "MERGE_MSG"
+    merge_message.write_text(message(line_for(repo)), encoding="utf-8")
+    done = git(repo, "-c", "core.editor=true", "cherry-pick", "--continue", check=False)
+    assert done.returncode == 0, done.stderr
+    assert "Commit-Check:" not in message_of(repo)
 
 
 def test_a_clean_merge_passes_without_a_line(demo):

@@ -2,6 +2,9 @@
 
 ## 0.1.3 (unreleased)
 
+- During a replay, `repo/commit-proof` recognizes a matching line for the resolved tree;
+  other replay messages continue to pass, and every line it reads is dropped.
+
 - A `project-facts` component for the Projects page: `a git hook broke at <time>` on
   the row of a project whose repo has a broken hook, and the opened project's `Git
   hooks` row, linking to the page at `project/<key>`. A refused commit is not counted

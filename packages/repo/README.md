@@ -374,6 +374,8 @@ git commit -m 'notes: add today' -m 'Commit-Check: 3fa1c2d4e5b6'
   with no conflict (`git merge-tree --write-tree`, which git has from 2.38, under the
   2.39 repo needs anyway). A merge with a resolved conflict, or
   with a change added by hand, holds changes of its own and needs the line.
+- During a replay, a resolved commit may carry the line for its newly staged tree. The
+  piece reads and drops a matching line; a missing or wrong line still passes as replay.
 - **What is refused**: no line, more than one, a line that isn't 12 hex characters, and
   a line that doesn't match the tree being committed. Each refusal names the command and
   the work tree to run it in:
