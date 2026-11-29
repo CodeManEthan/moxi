@@ -3,8 +3,9 @@
 Moxi's launcher starts Claude Code, Codex and Grok sessions. A launch is one call: it
 takes at most one preset, lays the flags you type over it, checks the result against a
 catalog of each harness's flags, composes the command, writes a row to the launch log, and
-starts the session in this terminal, headless, or (with slots) in a tmux slot. The CLI calls the same
-library a script can import, in its own process; there is no service and no socket.
+starts the session in this terminal, headless, or (with slots) in a tmux slot. The CLI
+calls the same library a script can import, in its own process; there is no service and
+no socket.
 
     uv tool install moxi
     moxi install launcher
@@ -39,16 +40,17 @@ The flags are the catalog's rows: the launcher's own (`--harness`, `--cwd`, `--p
 `--instructions`, `--identity` and the rest) and the harness's (`--model`,
 `--permission-mode`, `--sandbox`, `--add-dir` and so on). `moxi launcher catalog` lists
 every row this install offers, and marks the rows the launcher sets itself and the rows
-whose module is not installed. `moxi launcher catalog grok` (a plain harness, below)
-also marks the launcher rows a Grok launch doesn't take, each with why. `--name` is the launcher's own row, the session's name
-(below); it used to be passed on to the harness with a warning, which for Claude Code
-set its display name. Claude Code still shows the name you give, and Codex, which has
-no name flag, is no longer handed it. A flag the catalog does not know is passed on to the
-harness, last on its argv, after one warning line; the words after `--` are passed on as
-given. A passed-on flag that would set a row the launcher owns (the session id, a resume)
-or a permission row is refused, so the permission check always sees it. So is one that
-sets what a permission row sets another way: Claude's `--dangerously-skip-permissions`
-and a `--settings` JSON string with a `permissions` mode, allow or deny list; Codex's
+whose module is not installed. `moxi launcher catalog grok` (a plain harness, below) also
+marks the launcher rows a Grok launch doesn't take, each with why. `--name` is the
+launcher's own row, the session's name (below); it used to be passed on to the harness
+with a warning, which for Claude Code set its display name. Claude Code still shows the
+name you give, and Codex, which has no name flag, is no longer handed it. A flag the
+catalog does not know is passed on to the harness, last on its argv, after one warning
+line; the words after `--` are passed on as given. A passed-on flag that would set a row
+the launcher owns (the session id, a resume) or a permission row is refused, so the
+permission check always sees it. So is one that sets what a permission row sets another
+way: Claude's `--dangerously-skip-permissions` and a `--settings` JSON string with a
+`permissions` mode, allow or deny list; Codex's
 `--dangerously-bypass-approvals-and-sandbox` and `--approve-for-me` (and their hidden
 aliases `--yolo` and `--not-so-yolo`), and a config override (passed on, or a `--config`
 item) keyed `sandbox_mode` or `approval_policy`. A settings file, or a Codex profile, is
