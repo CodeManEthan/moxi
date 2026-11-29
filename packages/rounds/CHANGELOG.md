@@ -2,6 +2,57 @@
 
 ## 0.1.6 (unreleased)
 
+- A project's `ci` takes `reach`, a table `{ command, timeout_s }`. The command is
+  one string, split with no shell, and names the packages a change reaches: every
+  unit whose own checks the change could alter, dependents included. It prints one
+  JSON object with `packages`, a list of strings. `{base}` in the command is an
+  ancestor of the commit the command runs at. `timeout_s` defaults to 300 seconds
+  and must be a number above 0. With no `reach`, a moved target ends a batch as
+  before. A carry also reads `shared_paths` and the path of every workflow `ci`
+  names, and does not read `drift_ignore`.
+- A green batch whose target moved is carried onto the new head and landed with
+  no new CI run when `ci.reach` is set and the batch's change is disjoint from
+  main's: no shared path, no path in both, and no package in both reaches. The
+  merges are git's own, on `<branch>-carry`, and any conflict or a hook that
+  refuses a merge ends the carry. So does a reach that fails, a rewritten
+  target, or a `ci.local` that fails at the merge. The batch then ends because
+  the target moved and is built again. A red batch is never carried. The
+  landing records the head it was carried onto and the candidate whose run was
+  read; the member's check records keep naming that candidate. `moxi rounds
+  queue` says `carrying onto` while that landing is still to do, and `carried
+  onto` on the landing line. A red spell's notice names each carried landing
+  first, with the two reaches.
+- The page needs moxi-ui 0.2.9, the first to define the kit's popover that its record
+  box hangs in, so the `ui` extra asks for moxi-ui 0.2.9 or later.
+- New project setting `generated_files = { paths, commands, timeout_s }`: the files a
+  merge rebuilds instead of conflicting on them, the command lines that remake them (run
+  in order with no shell, each found on `PATH`), and how long they may run in all, 300
+  seconds by default. A merge whose every unmerged path matches `paths` is rebuilt: each
+  conflicted path is written as git's merge left it, the commands run, every path they
+  change must match `paths` and every conflicted one must be removed or rewritten with
+  no conflict markers, and the merge is committed with them. Two merges rebuild: the lander's
+  candidate build, where a rebuild that fails ejects the member for the conflict as
+  before, its reason naming the failure, after `git merge --abort` and `git clean -fdq`,
+  and whose `queue.batch` event names the paths a rebuild staged as `rebuilt`; and the
+  new `moxi rounds merge-target`. finish's merge action never rebuilds. Processes a killed
+  rebuild left are ended, by the tag in their environment, before the next reset, merge
+  or rebuild in that checkout. The config check refuses other keys, paths that are no
+  relative globs and commands that are no command lines.
+- New command `moxi rounds merge-target [ROUND B<n>]`: in a repo with `generated_files`,
+  merge the build's target into its branch in the build's worktree, rebuilding the
+  generated files the merge left conflicted. A source conflict is left under way for the
+  builder, and the next run rebuilds and commits; a rebuild that fails commits nothing and
+  puts the generated files back as git's merge left them, the builder's staged
+  resolution kept. The commission block lists it among the builder's commands in such a
+  repo, and finish's drift and target gates, its refusal of a conflicted merge and the
+  lander's ejection and follow-up name it as the way to merge the target.
+- The drift gate leaves out every path `generated_files.paths` matches, as it leaves out
+  `drift_ignore`'s.
+- New optional extra `repo` (moxi-repo 0.1.3 or later): with it, a rebuilt merge carries
+  the `Commit-Check:` line `moxi_repo.api.rules` gives for its staged tree where repo's
+  commit-proof piece is registered; without it, or with no such line, it carries none.
+- The lander reads the paths a stopped merge left unmerged with `-z`, so a conflicted
+  path whose name holds bytes outside ASCII is matched to the member it conflicts with.
 - The lander no longer pushes the target's head for a full run after every landing. It
   pushes a head to the target's `ci` ref only when a red candidate, still red after its
   rerun, needs the target's own failures at its base, or when main is known red and the
@@ -126,6 +177,9 @@
   be read, and the newest items, in at most six lines. Every line passes secrets' chat
   redaction with each local path cut to its last segment; while either can't run the
   section is off and its status row says why. rounds serves no tool there.
+- The page's popover is moxi-ui's `<moxi-ui-popover>`: it hangs from its marker or card as
+  before, under its line, else over it, else beside it, and Escape closes it. Needs the
+  moxi-ui that defines it.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job

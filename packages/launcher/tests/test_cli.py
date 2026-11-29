@@ -156,7 +156,7 @@ def test_every_verb_has_a_handler():
     assert set(cli.VERBS) == {"run", "preview", "declare", "log", "presets", "catalog", "handoff",
                               "handoffs", "deliver", "relaunch", "exit-session", "exits",
                               "sessions", "resume", "fork", "park", "restore", "unpark",
-                              "clear-expired", "keep-warm", "show"}
+                              "clear-expired", "keep-warm", "show", "queue", "wait"}
 
 
 REFUSED = [
@@ -649,8 +649,11 @@ def test_presets_show_one_kind(capsys):
     write_presets(PRESETS)
     code, out, _ = run(["presets", "show", "project.planner", "--json"], capsys)
     assert code == codes.OK
-    assert json.loads(out) == [{"kind": "project", "name": "planner", "harness": "codex",
-                                "values": {"harness": "codex", "scratch": True}}]
+    shown = json.loads(out)
+    assert len(shown) == 1
+    assert shown[0]["kind"] == "project" and shown[0]["name"] == "planner"
+    assert shown[0]["harness"] == "codex"
+    assert shown[0]["values"] == {"harness": "codex", "scratch": True}
 
 
 @pytest.mark.parametrize("name, short", [("nobody", "no-preset"),
@@ -834,7 +837,7 @@ def test_catalog_lists_every_group_with_its_rows(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out
     groups = [line for line in out.splitlines() if not line.startswith(" ")]
-    assert groups == ["launcher", "claude", "codex"]
+    assert groups == ["launcher", "claude", "codex", "grok"]
     assert "--permission-mode" in out
     assert "set by the launcher" in out
 
@@ -847,6 +850,40 @@ def test_catalog_json_for_one_harness(capsys):
     assert rows_["approval"]["modes"] == {"interactive": "-a"}
     assert rows_["cwd"]["owned"] is True and rows_["cwd"]["option"] is None
     assert rows_["sandbox"]["option"] == "--sandbox"
+
+
+def test_catalog_for_a_plain_harness_offers_no_launcher_row_its_launch_refuses(capsys):
+    assert cli.main(["catalog", "grok", "--json"]) == codes.OK
+    rows_ = {row["name"]: row for row in json.loads(capsys.readouterr().out)["launcher"]}
+    for name in ("identity", "scope", "posture", "instructions", "instructions_file"):
+        assert rows_[name]["offered"] is False
+        assert rows_[name]["unoffered"].startswith("grok launches take no ")
+    for name in ("director", "warn_at", "keep_warm", "headless_exit"):
+        assert rows_[name]["offered"] is False
+        assert rows_[name]["unoffered"] == f"{name} is not taken by grok launches"
+    assert all(rows_[name]["offered"] for name in ("harness", "brief", "target", "slot"))
+    assert cli.main(["catalog", "grok"]) == codes.OK
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()
+             if line.startswith("  ")}
+    assert "--identity" not in lines["identity"] and "--warn-at" not in lines["warn_at"]
+    assert "--brief" in lines["brief"]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_catalog_for_claude_or_codex_lists_the_launcher_rows_as_before(harness, capsys):
+    assert cli.main(["catalog", "--json"]) == codes.OK
+    every = json.loads(capsys.readouterr().out)["launcher"]
+    assert cli.main(["catalog", harness, "--json"]) == codes.OK
+    assert json.loads(capsys.readouterr().out)["launcher"] == every
+
+
+def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
+    assert cli.main(["catalog"]) == codes.OK
+    out = capsys.readouterr().out.splitlines()
+    left = out[out.index("grok") + 1]
+    assert left.startswith("  grok launches leave out the launcher rows inbox, identity, scope, ")
+    assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
+    assert not any("leave out" in line for line in out[:out.index("grok")])
 
 
 def test_catalog_of_an_unknown_harness_exits_2(capsys):

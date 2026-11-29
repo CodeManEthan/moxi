@@ -4,16 +4,19 @@ A build verdict records the head its pass read, `V`, and `B0`, the merge-base of
 and `P`, the target as it was before the build reached it (its head while the build is
 off it). `read` takes those with `T`, the tip being finished, and `P` as they read now.
 
-- The **ignored paths** are the paths a glob of the repo's `drift_ignore` list matches
-  (`ignore_globs`). No reading below counts one, and `ignored` names each one a
-  reading left out.
+- The **ignored paths** are the paths a glob of the repo's `drift_ignore` list or of its
+  `generated_files.paths` matches (`ignore_globs`). No reading below counts one, and
+  `ignored` names each one a reading left out. Two builds that change different
+  sources of one generated output meet on that output alone, which a merge rebuilds,
+  so that meeting owes no re-check; their sources still count.
 - The **build's paths** are what the branch changes against the target at `T`: the
   paths that differ between `merge-base(T, P)` and `T`. A fix committed after `V` is in
   them.
 - The **target's paths** are the paths that differ between `B0` and `P`.
 - The **shared paths** are the paths the target changed that match a glob of
   `shared_globs`: the common lockfiles and the repo's own `shared_paths`. An ignored
-  path is not one, a lockfile included: the ignore list wins.
+  path is not one, a lockfile included: the ignore list wins. A carry reads the same
+  globs and does not apply the ignore list.
 
 A glob of either list with no `/` is matched against a path's last part, so a lockfile
 in a subfolder is one too; a glob with a `/` is matched against the whole path.
@@ -123,15 +126,19 @@ class Drift:
 
 def shared_globs(settings, repo: str) -> tuple[str, ...]:
     """The shared globs of builds in `repo`: the lockfiles, then the repo's own
-    `shared_paths`."""
+    `shared_paths`. The drift gate reads them, and so does a carry. The carry does not
+    apply `drift_ignore`. The path of a workflow the repo's `ci` names is shared for a
+    carry too, and this list does not hold it."""
     return tuple(dict.fromkeys(
         (*LOCKFILES, *own.build_setting(settings, repo, "shared_paths"))))
 
 
 def ignore_globs(settings, repo: str) -> tuple[str, ...]:
     """The globs of paths the drift of builds in `repo` leaves out: the repo's own
-    `drift_ignore`."""
-    return tuple(dict.fromkeys(own.build_setting(settings, repo, "drift_ignore")))
+    `drift_ignore`, then its `generated_files.paths`."""
+    generated_files = own.generated_files(settings, repo)
+    return tuple(dict.fromkeys((*own.build_setting(settings, repo, "drift_ignore"),
+                                *(() if generated_files is None else generated_files["paths"]))))
 
 
 def is_shared(path: str, globs: Iterable[str]) -> bool:

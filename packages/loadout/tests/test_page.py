@@ -896,10 +896,13 @@ def test_view_and_drift_leave_out_a_harness_not_present_with_nothing_there(lo, m
     assert install.install().code == 0
     assert read("/api/drift")["count"] == 0
     # Something of loadout's stands in codex's skills folder: codex is drawn and counted.
+    # That folder is inside Codex's home, so placing there makes the home, and codex now
+    # reads as present too.
     kit.manifest(lo, '[user]\nskills = ["review"]\n')
     assert install.install().code == 0
     body = read("/api/view")
-    assert "codex" not in body["present"]
+    assert (tmp_path / "no-codex" / "skills" / "review").is_symlink()
+    assert "codex" in body["present"]
     assert "codex" in body["shown"]
 
 

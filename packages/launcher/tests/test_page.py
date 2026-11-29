@@ -25,7 +25,7 @@ import pytest
 from moxi import modules
 from moxi import proc
 
-from moxi_launcher import catalog, first, page, pagehandlers, presets, slots, store, targets
+from moxi_launcher import catalog, first, names, page, pagehandlers, presets, slots, store, targets
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the web build writes the page's assets.
@@ -34,11 +34,11 @@ TOKEN = "T" * 43
 SERVER_ID = "0123456789abcdef0123456789abcdef"
 PORT = 4321
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
-ROUTES = ["/api/catalog", "/api/presets", "/api/form", "/api/launches", "/api/sessions",
-          "/api/state", "/api/runs", "/api/places", "/api/targets", "/api/last", "/api/recents",
-          "/api/recent", "/api/name", "/api/preview", "/api/launch", "/api/resume",
-          "/api/preset", "/api/preset-remove", "/api/keep-warm", "/api/running",
-          "/api/events"]
+ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api/launches",
+          "/api/sessions", "/api/state", "/api/runs", "/api/places", "/api/targets",
+          "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
+          "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
+          "/api/keep-warm", "/api/running", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
 #: recorded values, argv or brief, and a process's facts.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
@@ -158,8 +158,8 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
 
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
-    assert exported["assets"] == ["build-stamp.txt", "page.js", "project-facts.js", "prompt.js",
-                                  "running.js", "sessions.js", "state.js"]
+    assert exported["assets"] == ["build-stamp.txt", "launches.js", "page.js", "project-facts.js",
+                                  "prompt.js", "running.js", "sessions.js", "state.js"]
 
 
 def test_no_answer_declares_an_env_a_brief_or_a_process():
@@ -177,7 +177,7 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
-                                           catalog.load("codex"))
+                                           catalog.load("codex"), catalog.load("grok"))
                 for row in rows if row.settable}
     assert set(page.VALUES) == set(settable)
     assert {"resume", "session_id", "skip_git_check", "update_check"}.isdisjoint(page.VALUES)
@@ -198,7 +198,7 @@ def catalog_answer() -> dict[str, list[dict]]:
 
 def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     answer = catalog_answer()
-    assert list(answer) == ["claude", "codex"]
+    assert list(answer) == ["claude", "codex", "grok"]
     want = [row.name for row in (*catalog.launcher(), *catalog.load("claude")) if row.settable]
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
@@ -209,7 +209,7 @@ def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     claude = catalog_answer()["claude"]
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
     assert claude["harness"]["default"] == "claude"
-    assert claude["harness"]["values"] == ["claude", "codex"]
+    assert claude["harness"]["values"] == ["claude", "codex", "grok"]
     assert claude["cwd"]["default"] is None and claude["cwd"]["type"] == "path"
     assert claude["add_dir"]["default"] is None and claude["add_dir"]["value_items"] is None
     assert claude["add_dir"]["repeatable"] is True
@@ -560,6 +560,33 @@ def test_launches_come_newest_first_cut_to_what_the_page_shows(conn):
         assert secret not in raw
 
 
+def test_a_launch_carries_its_name_model_and_effort_as_the_running_launches_do(conn):
+    store.insert(conn, request_id="r4", by="ann", harness="codex", target="headless",
+                 cwd="/work/kestrel", values={"model": "gpt-5", "effort": "high",
+                                              "name": "kestrel-helper"},
+                 argv=["codex"], env={}, posture="operator", identity="kestrel-lead",
+                 at="2026-01-04T00:00:00.000000Z")
+    store.insert(conn, request_id="r5", by="ann", harness="claude", target="slot",
+                 cwd="/work/kestrel", values={"effort": ""}, argv=["claude"], env={},
+                 posture="operator", identity="kestrel-lead", session_id=str(uuid.uuid4()),
+                 at="2026-01-05T00:00:00.000000Z")
+    _, said, _ = get("/api/launches")
+    rows = {row["request_id"]: row for row in said["launches"]}
+    assert (rows["r4"]["name"], rows["r4"]["model"], rows["r4"]["effort"]) == (
+        "kestrel-helper", "gpt-5", "high")
+    # With no name, the comms name; an empty value sets nothing.
+    assert (rows["r5"]["name"], rows["r5"]["model"], rows["r5"]["effort"]) == (
+        "kestrel-lead", None, None)
+    assert rows["r1"]["model"] == "opus"
+    # With neither, the folder's name and the time it started on this machine's clock,
+    # as every list of launches names it.
+    assert rows["r1"]["name"] == names.shown(store.get(conn, "r1"))
+    assert rows["r1"]["name"].startswith("work ")
+    # One launch asked by its id carries the same.
+    _, said, _ = get("/api/launches", "request=r4")
+    assert said["launches"][0]["name"] == "kestrel-helper"
+
+
 def test_launches_page_on_by_limit_and_before(conn):
     _, said, _ = get("/api/launches", "limit=1")
     assert [row["request_id"] for row in said["launches"]] == ["r3"]
@@ -725,7 +752,8 @@ def test_places_are_the_actors_own_newest_first_with_the_actor_named(log):
         "places": [
             {"project_key": None, "cwd": "/work/one", "at": "2026-01-01T11:00:00.000000Z"},
             {"project_key": "proj-a", "cwd": "/src/proj-a/docs",
-             "at": "2026-01-01T10:00:00.000000Z"}]})
+             "at": "2026-01-01T10:00:00.000000Z"}],
+        "unread": None})
     assert said["actor"] != "alice"
 
 
@@ -770,7 +798,8 @@ def test_no_launch_log_reads_no_place_and_makes_none():
     status, said, _ = get("/api/places")
     assert (status, said) == (200, {"state": "up", "detail": None, "projects": False,
                                     "actor": first.actor(),
-                                    "home": os.path.expanduser("~"), "places": []})
+                                    "home": os.path.expanduser("~"), "places": [],
+                                    "unread": None})
     assert not store.path().exists()
 
 
@@ -790,6 +819,111 @@ def test_a_failed_places_read_says_only_the_class(log, monkeypatch):
 def test_places_name_the_home_dir_the_page_server_sees(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
     assert get("/api/places")[1]["home"] == str(tmp_path / "elsewhere")
+
+
+class StoreBroken(Exception):
+    """projects' refusal of an unreadable store, with its reason."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def project_row(key: str, kind: str, root: str) -> SimpleNamespace:
+    return SimpleNamespace(key=key, kind=kind, root=root)
+
+
+@pytest.fixture
+def modules_there(monkeypatch):
+    """projects and notes installed, each answering what `there` holds: projects' rows, or
+    an exception its read raises; notes' one-offs, or None for a notes that does not load."""
+    there = {"projects": [], "notes": [], "installed": {"projects", "notes"}}
+
+    def list_projects(kind=None):
+        if isinstance(there["projects"], BaseException):
+            raise there["projects"]
+        return [row for row in there["projects"] if kind is None or row.kind == kind]
+
+    def inbox_list():
+        return there["notes"]
+
+    real = modules.load
+
+    def load(name, interface=None):
+        if name not in ("projects", "notes"):
+            return real(name, interface=interface)
+        if name == "projects":
+            return SimpleNamespace(ok=True, state=modules.PRESENT, reason="",
+                                   api=SimpleNamespace(list_projects=list_projects))
+        if name == "notes" and there["notes"] is not None:
+            return SimpleNamespace(ok=True, state=modules.PRESENT, reason="",
+                                   api=SimpleNamespace(inbox_list=inbox_list))
+        return SimpleNamespace(ok=False, state="broken", reason="its import failed", api=None)
+
+    monkeypatch.setattr(pagehandlers, "_available",
+                        lambda: lambda name: name in there["installed"])
+    monkeypatch.setattr(slots, "links", lambda name: name in there["installed"])
+    monkeypatch.setattr(modules, "load", load)
+    return there
+
+
+def test_places_list_every_projects_row_with_its_kind_and_root(modules_there):
+    modules_there["projects"] = [project_row("atlas", "project", "/src/atlas"),
+                                 project_row("career", "agent", "/home/you/agents/career"),
+                                 project_row("gardening", "topic", "/notes/topics/gardening")]
+    said = get("/api/places")[1]
+    assert said["listed"] == [
+        {"key": "atlas", "kind": "project", "root": "/src/atlas"},
+        {"key": "career", "kind": "agent", "root": "/home/you/agents/career"},
+        {"key": "gardening", "kind": "topic", "root": "/notes/topics/gardening"}]
+    assert said["unread"] is None
+
+
+@pytest.fixture
+def notes_inbox():
+    """notes' own `Inbox`, loaded before `modules_there` stands in for notes; the test
+    skips without notes."""
+    found = modules.load("notes", interface=1)
+    if found.state != modules.PRESENT:
+        pytest.skip(f"notes is not installed: {found.reason}")
+    return found.api.Inbox
+
+
+def test_places_list_notes_inbox_one_offs(notes_inbox, modules_there):
+    modules_there["notes"] = [notes_inbox("2026-11-26-tax-forms",
+                                          Path("/notes/inbox/2026-11-26-tax-forms"),
+                                          "2026-11-26T10:00:00Z")]
+    said = get("/api/places")[1]
+    assert said["inbox"] == [{"slug": "2026-11-26-tax-forms",
+                              "path": "/notes/inbox/2026-11-26-tax-forms",
+                              "modified": "2026-11-26T10:00:00Z"}]
+
+
+def test_without_projects_or_notes_places_carry_neither_list(modules_there):
+    modules_there["installed"] = set()
+    said = get("/api/places")[1]
+    assert "listed" not in said and "inbox" not in said and said["unread"] is None
+
+
+def test_with_projects_and_no_notes_places_list_rows_and_no_inbox(modules_there):
+    modules_there["installed"] = {"projects"}
+    said = get("/api/places")[1]
+    assert said["listed"] == [] and "inbox" not in said
+
+
+def test_projects_that_cant_be_read_list_nothing_and_say_why(modules_there):
+    modules_there["projects"] = StoreBroken("the projects store is locked")
+    said = get("/api/places")[1]
+    assert said["state"] == "up"
+    assert said["listed"] == []
+    assert said["unread"] == "projects can't be read: the projects store is locked"
+
+
+def test_notes_that_does_not_load_lists_no_inbox_and_says_why(modules_there):
+    modules_there["notes"] = None
+    said = get("/api/places")[1]
+    assert said["inbox"] == []
+    assert said["unread"] == "notes can't be read: its import failed"
 
 
 # --- /api/targets -------------------------------------------------------------------------
@@ -1036,11 +1170,11 @@ def test_the_announcement_names_the_page_and_the_ui_link():
 def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_state():
     from moxi_launcher import module
 
-    assert set(module.COMPONENTS) == {"page", "prompt", "running", "sessions", "state",
-                                      "project-facts"}
+    assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "sessions",
+                                      "state", "project-facts"}
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
-        "page": "page", "prompt": "block", "running": "block", "sessions": "block",
-        "state": "inline", "project-facts": "inline"}
+        "page": "page", "prompt": "block", "running": "block", "launches": "block",
+        "sessions": "block", "state": "inline", "project-facts": "inline"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
@@ -1052,6 +1186,11 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
     assert (running["title"], running["home"], running["home_as"], running["order"]) == (
         "Sessions", True, "row", 100)
     assert running["attributes"]["open"]["type"] == "bool"
+    # The Launches row comes after every other row a module may place on Home.
+    launches = module.COMPONENTS["launches"]
+    assert (launches["title"], launches["home"], launches["home_as"], launches["order"]) == (
+        "Launches", True, "row", 999)
+    assert launches["attributes"]["open"]["type"] == "bool"
     assert module.OPTIONAL["sessions"].startswith("The latest thing said in each running")
     assert module.COMPONENTS["state"]["attributes"] == {
         "session": {"type": "string", "required": True, "doc": "a session id"}}
@@ -1059,8 +1198,8 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
         assert decl["contract"] == 1
         assert decl["title"].strip() and "\n" not in decl["doc"]
     found = modules.load("launcher")
-    assert found.ok and set(found.components) == {"page", "prompt", "running", "sessions",
-                                                  "state", "project-facts"}
+    assert found.ok and set(found.components) == {"page", "prompt", "running", "launches",
+                                                  "sessions", "state", "project-facts"}
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():
@@ -1072,8 +1211,10 @@ def test_each_components_script_is_a_built_asset_that_defines_its_element():
         assert decl["script"] in assets
         text = (WEB / decl["script"]).read_text(encoding="utf-8")
         # Each imports only the shared client, by its absolute URL, and defines its
-        # element once.
-        assert re.findall(r'from"([^"]+)"', text) == ["/m/ui/client.js"]
+        # element once. Only an import's or an export's `from` is read: page text that
+        # ends in "from" is not one.
+        assert re.findall(r'\b(?:import|export)\b[^"`;]*?\bfrom\s*"([^"]+)"', text) == ["/m/ui/client.js"]
+        assert re.search(r'\bimport\s*"', text) is None
         assert re.search(r"\bimport\s*\(", text) is None
         assert f'"moxi-launcher-{name}"' in text and "customElements.get(" in text
         # Its own Lit, with Lit's licence kept at the end, in each that draws.
@@ -1093,8 +1234,18 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     # Home's Sessions row reads its one route and follows its topic.
     running = (WEB / "running.js").read_text(encoding="utf-8")
     assert '"api/running"' in running and '"launcher","running"' in running
+    assert "api/keep-warm" not in running and "Keep warm" not in running
     assert "fetch(" not in running and "WebSocket" not in running
     assert "EventSource" not in running
+    # Home's Launches row reads the launch log and the live launches' states as the panel
+    # does, follows both topics, and places a state per opened live launch.
+    launches = (WEB / "launches.js").read_text(encoding="utf-8")
+    for route in ("api/launches", "api/state"):
+        assert f'"{route}"' in launches, route
+    assert '"launcher","launches"' in launches and '"launcher","sessions"' in launches
+    assert '"launcher","state"' in launches
+    assert "fetch(" not in launches and "WebSocket" not in launches
+    assert "EventSource" not in launches
     # The Projects page's facts read the launcher's own routes through the client and
     # follow only its own topic.
     facts = (WEB / "project-facts.js").read_text(encoding="utf-8")

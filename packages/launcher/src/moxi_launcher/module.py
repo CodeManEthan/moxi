@@ -109,7 +109,8 @@ SEGMENT = None
 #: Only that server and loopback's export import it.
 PAGE = "moxi_launcher.page:PAGE"
 #: What the launcher offers the browser UI shell: its panel, the piece for Home's main spot
-#: that starts a session, Home's Sessions row with the launches running now, a block for
+#: that starts a session, Home's Sessions row with the launches running now, Home's
+#: Launches row, last of Home's rows, with the launch log, a block for
 #: the modules view with each launched session's state, one session's state that any host
 #: may place, and its facts for the Projects page.
 #: Each script is a file the page's web build writes beside the page's assets.
@@ -125,6 +126,12 @@ COMPONENTS = {
                 "doc": "The sessions running now: how many, and opened, the first four",
                 "attributes": {"open": {"type": "bool",
                                         "doc": "set by Home while the row is shown opened"}}},
+    "launches": {"script": "launches.js", "title": "Launches", "contract": 1,
+                 "place": "block", "home": True, "home_as": "row", "order": 999,
+                 "doc": "The launch log: each launch's state, why one failed, its folder "
+                        "and its live state, newest first, older pages in place",
+                 "attributes": {"open": {"type": "bool",
+                                         "doc": "set by Home while the row is shown opened"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
@@ -142,8 +149,14 @@ COMPONENTS = {
                                               "doc": "the key of the opened project"}}},
 }
 
-# The announcement's version, and the optional names it declares.
-ANNOUNCES = 1
+# The announcement's version, and the optional names it declares. Schema 3 brings a
+# timer's `stop`.
+ANNOUNCES = 3
+#: The run queue's tick, every minute behind its switch. What a tick starts (a run's
+#: waiter and the harness under it) outlives the tick: `stop = "process"`.
+TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
+                    "switch": "queue.enabled", "stop": "process",
+                    "doc": "run the next queued jobs that have room"}}
 #: The launch log, the per-launch run files (prompt files and headless logs) and the
 #: handoff folder used when notes is absent. Each is made at its first write. The run
 #: files' age is the shipped default of the `runs.keep_days` setting; the sweep that
