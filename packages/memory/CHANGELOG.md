@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- memory ships a child preset, `subconscious`: a fork of the session at each of your
+  prompts, briefed by `memory.recall`, limited to read, search, `moxi memory search` and
+  `moxi sessions read`. It reports to its parent. A session reference in that report is
+  written `[session <id>]` and passes when memory's index holds that id. The preset is
+  off until a launch turns it on.
 - A child preset can take its brief from `memory.recall`. The builder runs the recall's
   first search and returns the brief, or declines when the prompt and the caller's text
   are both empty. It reads `recall.scope`, `recall.prefetch_hits` and `recall.max_points`.

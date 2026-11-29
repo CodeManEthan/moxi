@@ -864,6 +864,22 @@ folder (`~/.local/state/moxi/memory` by default), with the subconscious's log an
 records under `subconscious/` there, the index in the `index` folder of its
 cache folder (`~/.cache/moxi/memory/index`). `moxi paths memory` prints both.
 
+## The shipped child preset
+
+memory ships one child preset, `subconscious`. A launch turns it on for that launch
+with `--child subconscious`, or for a seat with `[seat.NAME.child.subconscious]`. It
+stays off until a launch turns it on.
+
+It is a fork of the session, in a slot, at each of your prompts. Its brief comes from
+`memory.recall`: the first search, where to look further, and an answer of at most
+`recall.max_points` points or the single word `NOTHING`. It may read and search, and
+it may run `moxi memory search` and `moxi sessions read`. It reports to its parent
+before the agent reads the prompt, and it ends once it has reported.
+
+A report's session reference is written `[session <id>]`, with any further note after
+a comma or a space. It is real when memory's index holds that id. A path reference is
+a backticked path, which turns checks.
+
 ## The optional links
 
 | Link | Extra | With it | Without it |

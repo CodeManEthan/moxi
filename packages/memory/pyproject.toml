@@ -84,6 +84,14 @@ subconscious = "moxi_memory.recall_send:SUBCONSCIOUS"
 [project.entry-points."moxi.launcher.briefs"]
 "memory.recall" = "moxi_memory.recall_brief:recall"
 
+# A report's session reference: a session id memory's index holds.
+[project.entry-points."moxi.turns.reference_kinds"]
+session = "moxi_memory.references:SESSION"
+
+# The child preset memory ships (`presets.toml`).
+[project.entry-points."moxi.launcher.presets"]
+memory = "moxi_memory:presets.toml"
+
 # The ingest child, which every trigger starts detached (`moxi_memory.start`).
 # The recall child, which the subconscious starts detached (`moxi_memory.recall_start`).
 [project.scripts]
