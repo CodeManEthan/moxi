@@ -61,12 +61,13 @@ from pathlib import Path
 
 from ..paths import HOME_ENV
 
+from . import _path
 from ._backend import (
     ApplyIO, ReadError, Rendered, RenderError, Spec, UnitRef, enabled_by_socket,
     listen_address, socket_name, socket_place, socket_state)
 from ._fence import Fence, Ran
 from ._home import unit_env, home_tag
-from ._types import Acted, PathSource, UnitChange, UnitState, Wrapped
+from ._types import Acted, PathSource, SearchPath, UnitChange, UnitState, Wrapped
 
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
@@ -270,6 +271,53 @@ def unquote_env_line(line: str) -> tuple[str, str]:  # noqa: MX3 -- reads an Env
     return name, value
 
 
+def shown_env_value(text: str, name: str) -> str | None:
+    """The last value of `name` in systemd's `show-environment` output."""
+    value = None
+    prefix = name + "="
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            value = line[len(prefix):]
+    if value is None or not value.startswith("$'"):
+        return value
+    if len(value) < 3 or not value.endswith("'"):
+        raise ValueError("a dollar-single-quoted value has no closing quote")
+    source = value[2:-1]
+    out: list[str] = []
+    place = 0
+    simple = {"\\": "\\", "'": "'", '"': '"', "n": "\n", "t": "\t", "r": "\r",
+              "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b"}
+    while place < len(source):
+        ch = source[place]
+        if ch == "'":
+            raise ValueError("an unescaped quote in a dollar-single-quoted value")
+        if ch != "\\":
+            out.append(ch)
+            place += 1
+            continue
+        place += 1
+        if place >= len(source):
+            raise ValueError("a trailing backslash in a dollar-single-quoted value")
+        escaped = source[place]
+        if escaped in simple:
+            out.append(simple[escaped])
+            place += 1
+            continue
+        if escaped == "x":
+            found = re.match(r"[0-9A-Fa-f]{1,2}", source[place + 1:])
+            if found:
+                out.append(chr(int(found.group(), 16)))
+                place += 1 + len(found.group())
+                continue
+        if escaped in "01234567":
+            found = re.match(r"[0-7]{1,3}", source[place:])
+            out.append(chr(int(found.group(), 8)))
+            place += len(found.group())
+            continue
+        raise ValueError(f"unknown escape \\{escaped} in a dollar-single-quoted value")
+    return "".join(out)
+
+
 def command_line(argv: Sequence[str]) -> str:
     """An argv as the value of an `Exec*=` line."""
     return " ".join(quote(a) for a in argv)
@@ -417,6 +465,48 @@ class SystemdBackend:
             if name != "PATH":
                 raise ValueError(f"the line assigns {name}, not PATH")
         return value, "".join(rest)
+
+    def search_path(self, module: str, name: str, kind: str, fence: Fence) -> SearchPath:
+        """The PATH the written service starts with, from its file or user manager."""
+        path = self.files(module, name, kind)[0]
+        if not path.exists():
+            return SearchPath(None, "", _path.NOT_INSTALLED)
+        try:
+            text = path.read_text(encoding=self.encoding, errors="replace")
+        except OSError as exc:
+            return SearchPath(None, "the unit file", f"it can't be read: {exc}")
+        try:
+            value = self.split_path(text)[0]
+        except ValueError as exc:
+            return SearchPath(None, "the unit file", f"its PATH line can't be read: {exc}")
+        fix = self._path_fix(module, kind)
+        if value is not None:
+            return SearchPath(value, "the unit file, from your terminal record", None, fix)
+        ran = fence.run("show-environment")
+        if not ran.ok:
+            return SearchPath(None, "the user manager", ran.failure())
+        try:
+            value = shown_env_value(ran.stdout, "PATH")
+        except ValueError as exc:
+            return SearchPath(None, "the user manager", f"its PATH can't be read: {exc}")
+        if value is None:
+            return SearchPath(None, "the user manager", "the user manager has no PATH")
+        return SearchPath(value, "the user manager", None, fix)
+
+    def _path_fix(self, module: str, kind: str) -> str:
+        from ..terminal._lines import RECORD_COMMAND
+        source = self.path_source()
+        if source is not None and source.problem is None:
+            fix = (f"add the folder to {source.file} (PATH=<folder>:$PATH), then run "
+                   "systemctl --user daemon-reload")
+            if kind == "daemon":
+                fix += "; a running daemon takes it at its next start"
+            return fix
+        if source is not None:
+            return f"make {source.file} readable"
+        if _path.recorded_path().value is not None:
+            return f"moxi install {module}"
+        return f"type {RECORD_COMMAND} in your own terminal, then moxi install {module}"
 
     def _stem(self, module: str, name: str) -> str:
         """`moxi-<module>-<name>`, or `moxi-<tag>-<module>-<name>` for a tagged home."""

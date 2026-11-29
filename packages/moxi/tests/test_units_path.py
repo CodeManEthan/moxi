@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import textwrap
 import types
@@ -14,6 +15,7 @@ import moxi.modules
 from moxi import files, paths, terminal, units
 from moxi.units import _backend, _path, _systemd
 from moxi.units._systemd import SystemdBackend, environment_line, unquote_env_line
+from moxi.units._fence import Fence
 from moxi_dev.testing import console_script
 
 from fake_backend import FakeBackend, FakeSupervisor
@@ -440,3 +442,165 @@ def test_launchd_has_no_path_source_and_task_scheduler_names_the_registry():
     assert LaunchdBackend().path_source() is None
     assert SchtasksBackend().path_source() == units.PathSource(
         "the registry: your system then user PATH, read at each start")
+
+
+def _write_systemd_service(backend: SystemdBackend, value: str | None) -> Path:
+    env = () if value is None else (("PATH", value),)
+    group = backend.render(_backend.Spec(
+        module="demo", name="run", kind="daemon", command=("/bin/run",), doc="run",
+        entry={}, env=env))[0]
+    path, text = group.files[0]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def _runner(stdout: str = "", *, code: int = 0, stderr: str = ""):
+    def run(cmd, *, env, timeout):
+        return subprocess.CompletedProcess(cmd, code, stdout, stderr)
+    return run
+
+
+def test_systemd_search_path_reads_the_service_line_first(tmp_path):
+    backend = systemd(tmp_path)
+    _write_systemd_service(backend, "/a:/b")
+
+    def never(cmd, *, env, timeout):
+        pytest.fail("the manager was called")
+
+    found = backend.search_path("demo", "run", "daemon", Fence("systemd", never))
+    assert found.value == "/a:/b"
+    assert found.source == "the unit file, from your terminal record"
+
+
+def test_systemd_search_path_round_trips_an_awkward_path(tmp_path):
+    backend = systemd(tmp_path)
+    value = ":".join(("/a b/bin", "/a$b", "/50%/bin", "/a\\b", '/a"b', r"/a\nb",
+                      r"/a\tb", r"/a\x41b", r"/a\\nb"))
+    _write_systemd_service(backend, value)
+    assert backend.search_path("demo", "run", "daemon",
+                               Fence("systemd", _runner())).value == value
+
+
+@pytest.mark.parametrize("output, value, problem", [
+    ("PATH=/usr/bin:/bin\n", "/usr/bin:/bin", None),
+    (r"PATH=$'/a\tb:/c'" + "\n", "/a\tb:/c", None),
+    ("FOO=1\n", None, "the user manager has no PATH"),
+])
+def test_systemd_search_path_falls_back_to_the_user_manager(
+        tmp_path, output, value, problem):
+    backend = systemd(tmp_path)
+    _write_systemd_service(backend, None)
+    found = backend.search_path("demo", "run", "daemon",
+                                Fence("systemd", _runner(output)))
+    assert found.value == value and found.problem == problem
+    assert found.source == "the user manager"
+    failed = backend.search_path("demo", "run", "daemon", Fence(
+        "systemd", _runner(code=1, stderr="down")))
+    assert failed.value is None and "failed: down" in failed.problem
+
+
+def test_systemd_search_path_of_a_unit_not_written_is_not_installed(tmp_path):
+    found = systemd(tmp_path).search_path(
+        "demo", "run", "daemon", Fence("systemd", _runner()))
+    assert found.problem == units.NOT_INSTALLED
+
+
+def test_systemd_search_path_fix_follows_who_sets_path(tmp_path, dirs, monkeypatch):
+    backend = systemd(tmp_path)
+    _write_systemd_service(backend, None)
+    env_d_dir = tmp_path / "environment.d"
+    env_d_dir.mkdir()
+    source = env_d_dir / "50-path.conf"
+    source.write_text("PATH=/a\n")
+    found = backend.search_path("demo", "run", "daemon", Fence(
+        "systemd", _runner("PATH=/a\n")))
+    assert str(source) in found.fix and "daemon-reload" in found.fix
+    real_read = _systemd._read_conf
+    monkeypatch.setattr(_systemd, "_read_conf",
+                        lambda path: (_ for _ in ()).throw(OSError(5, "Input/output error")))
+    found = backend.search_path("demo", "run", "daemon", Fence(
+        "systemd", _runner("PATH=/a\n")))
+    assert found.fix == f"make {source} readable"
+    monkeypatch.setattr(_systemd, "_read_conf", real_read)
+    source.unlink()
+    _record_path("/a", dirs)
+    assert backend.search_path("demo", "run", "daemon", Fence(
+        "systemd", _runner("PATH=/a\n"))).fix == "moxi install demo"
+    paths.terminal_record().unlink()
+    assert backend.search_path("demo", "run", "daemon", Fence(
+        "systemd", _runner("PATH=/a\n"))).fix == (
+            "type moxi modules in your own terminal, then moxi install demo")
+
+
+def test_launchd_search_path(tmp_path, monkeypatch):
+    from moxi.units._launchd import DEFAULT_PATH, LaunchdBackend
+
+    monkeypatch.setattr(LaunchdBackend, "log_file", staticmethod(
+        lambda module, name: tmp_path / "log"))
+    backend = LaunchdBackend(agents=tmp_path / "agents", uid=501)
+    spec = _backend.Spec(module="demo", name="run", kind="daemon", command=("/bin/run",),
+                         doc="run", entry={}, env=(("PATH", "/a:/b"),))
+    path, text = backend.render(spec)[0].files[0]
+    path.parent.mkdir()
+    path.write_text(text)
+    assert backend.search_path("demo", "run", "daemon", Fence(
+        "launchd", _runner())).value == "/a:/b"
+    path.write_text(backend.render(_backend.Spec(
+        module="demo", name="run", kind="daemon", command=("/bin/run",), doc="run",
+        entry={}))[0].files[0][1])
+    found = backend.search_path("demo", "run", "daemon", Fence("launchd", _runner()))
+    assert found.value == DEFAULT_PATH and found.source == "launchd's default"
+    path.unlink()
+    assert backend.search_path("demo", "run", "daemon", Fence(
+        "launchd", _runner())).problem == units.NOT_INSTALLED
+
+
+def test_task_scheduler_search_path_reads_both_registry_values(tmp_path, monkeypatch):
+    from moxi.units._schtasks import SchtasksBackend
+
+    class Registry:
+        HKEY_LOCAL_MACHINE = "machine"
+        HKEY_CURRENT_USER = "user"
+        REG_EXPAND_SZ = 2
+
+        def __init__(self, values):
+            self.values = values
+            self.opened = []
+
+        def OpenKey(self, root, name):  # noqa: N802 -- winreg protocol
+            self.opened.append((root, name))
+            if root not in self.values:
+                raise FileNotFoundError
+            return root
+
+        def QueryValueEx(self, key, name):  # noqa: N802 -- winreg protocol
+            return self.values[key]
+
+        def ExpandEnvironmentStrings(self, value):  # noqa: N802 -- winreg protocol
+            return value.replace("%SystemRoot%", "C:\\Windows")
+
+    monkeypatch.setattr(SchtasksBackend, "xml_path", staticmethod(
+        lambda module, name: tmp_path / f"{module}-{name}.xml"))
+    path = tmp_path / "demo-run.xml"
+    path.write_text("task")
+    registry = Registry({"machine": (r"C:\Windows\System32", 1),
+                         "user": (r"%SystemRoot%\x", 2)})
+    backend = SchtasksBackend(registry=registry)
+    found = backend.search_path("demo", "run", "daemon", Fence("schtasks", _runner()))
+    assert found.value == r"C:\Windows\System32;C:\Windows\x"
+    registry.values.pop("machine")
+    assert backend.registry_path() == r"C:\Windows\x"
+    registry.values.clear()
+    assert backend.registry_path() is None
+    path.unlink()
+    registry.opened.clear()
+    assert backend.search_path("demo", "run", "daemon", Fence(
+        "schtasks", _runner())).problem == units.NOT_INSTALLED
+    assert registry.opened == []
+
+
+def test_search_path_with_no_backend_says_so(monkeypatch):
+    monkeypatch.setattr(_backend, "implementation", lambda: None)
+    assert units.search_path("demo", "run") == units.SearchPath(
+        None, "", units.NO_SUPERVISOR)

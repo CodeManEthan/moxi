@@ -74,12 +74,15 @@ from ._backend import (
 from ._fence import Fence, Ran
 from ._fence import argv as _argv
 from ._home import home_tag
-from ._types import Acted, UnitChange, UnitState, Wrapped
+from ._types import Acted, SearchPath, UnitChange, UnitState, Wrapped
 
 #: The mark's comment, around `<module>/<name>`.
 MARK = "<!-- moxi unit: {} -->"
 #: The comment under the mark of a unit declared `enabled = false`.
 DISABLED = "<!-- moxi: enabled = false -->"
+
+#: The PATH launchd supplies when a job sets none.
+DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 _HEADER = ('<?xml version="1.0" encoding="UTF-8"?>\n'
            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
@@ -171,6 +174,25 @@ class LaunchdBackend:
             body["EnvironmentVariables"] = variables
         rest = _prologue(text) + plistlib.dumps(body, sort_keys=True).decode("utf-8")
         return value, rest
+
+    def search_path(self, module: str, name: str, kind: str, fence: Fence) -> SearchPath:
+        """The PATH the written plist starts with, or launchd's default."""
+        from ..terminal._lines import RECORD_COMMAND
+        from . import _path
+
+        path = self.files(module, name, kind)[0]
+        if not path.exists():
+            return SearchPath(None, "", _path.NOT_INSTALLED)
+        body = _load(path)
+        if body is None:
+            return SearchPath(None, "the unit file", "it can't be read as a plist")
+        fix = (f"moxi install {module}" if _path.recorded_path().value is not None else
+               f"type {RECORD_COMMAND} in your own terminal, then moxi install {module}")
+        variables = body.get("EnvironmentVariables")
+        if isinstance(variables, dict) and "PATH" in variables:
+            return SearchPath(variables["PATH"],
+                              "the unit file, from your terminal record", None, fix)
+        return SearchPath(DEFAULT_PATH, "launchd's default", None, fix)
 
     def render(self, spec: Spec) -> tuple[Rendered, ...]:
         label = self.label(spec.module, spec.name)

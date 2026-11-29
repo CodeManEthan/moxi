@@ -54,10 +54,15 @@ from ..paths import HOME_ENV
 from ._backend import ApplyIO, ReadError, Rendered, RenderError, Spec, UnitRef
 from ._fence import Fence, Ran, task_refs_env
 from ._home import home_tag
-from ._types import TASK_STATUS_CODES, Acted, PathSource, UnitChange, UnitState, Wrapped
+from ._types import (
+    TASK_STATUS_CODES, Acted, PathSource, SearchPath, UnitChange, UnitState, Wrapped)
 
 #: The task folder that is moxi's namespace on this backend.
 TASK_DIR = "\\Moxi\\"
+#: The registry key holding the system PATH.
+SYSTEM_PATH_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+#: The registry key holding the user's PATH.
+USER_PATH_KEY = "Environment"
 #: The XML's namespace.
 NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 #: The schedule's anchor: a fixed day in the past, local time.
@@ -82,6 +87,9 @@ class SchtasksBackend:
     folder (`\\Moxi\\`; a proof row uses another). `clock` (seconds, monotonic) and
     `sleep` time the reads an act on a foreign daemon task, or the removal of a task,
     makes while it waits for `State` to follow; a test passes its own so nothing waits.
+    `registry` is `winreg` or a stand-in with `OpenKey`, `QueryValueEx`,
+    `ExpandEnvironmentStrings`, `HKEY_LOCAL_MACHINE`, `HKEY_CURRENT_USER` and
+    `REG_EXPAND_SZ`.
     """
 
     name = "schtasks"
@@ -91,11 +99,12 @@ class SchtasksBackend:
 
     def __init__(self, *, user: str | None = None, task_dir: str = TASK_DIR,
                  clock: Callable[[], float] | None = None,
-                 sleep: Callable[[float], object] | None = None):
+                 sleep: Callable[[float], object] | None = None, registry=None):
         self._user = user
         self.task_dir = task_dir
         self._clock = clock or time.monotonic
         self._sleep = sleep or time.sleep
+        self.registry = registry
 
     # -- where things are ------------------------------------------------------------------
 
@@ -106,6 +115,44 @@ class SchtasksBackend:
     def split_path(self, text: str) -> tuple[None, str]:
         """Task XML carries no PATH of its own."""
         return None, text
+
+    def _reg(self):
+        if self.registry is None:
+            import winreg
+
+            self.registry = winreg
+        return self.registry
+
+    def registry_path(self) -> str | None:
+        """The system then user Path values from the registry, expanded and joined."""
+        reg = self._reg()
+        values = []
+        for root, key_name in ((reg.HKEY_LOCAL_MACHINE, SYSTEM_PATH_KEY),
+                               (reg.HKEY_CURRENT_USER, USER_PATH_KEY)):
+            try:
+                key = reg.OpenKey(root, key_name)
+                value, value_type = reg.QueryValueEx(key, "Path")
+            except OSError:
+                continue
+            if value_type == reg.REG_EXPAND_SZ:
+                value = reg.ExpandEnvironmentStrings(value)
+            values.append(value)
+        return ";".join(values) if values else None
+
+    def search_path(self, module: str, name: str, kind: str, fence: Fence) -> SearchPath:
+        """The registry PATH a written task reads at its next start."""
+        from . import _path
+
+        if not self.files(module, name, kind)[0].exists():
+            return SearchPath(None, "", _path.NOT_INSTALLED)
+        value = self.registry_path()
+        if value is None:
+            return SearchPath(None, "the registry",
+                              "the registry holds no Path value, system or user")
+        return SearchPath(
+            value, "the registry: your system then user PATH, read at each start", None,
+            "add the folder to your user PATH in Windows' Environment Variables settings; "
+            "the next run reads it, with no reinstall")
 
     def task(self, module: str, name: str) -> str:
         """The task's path, `\\Moxi\\<module>-<name>`, or `\\Moxi\\<tag>\\<module>-<name>`

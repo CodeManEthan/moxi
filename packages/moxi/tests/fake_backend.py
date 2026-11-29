@@ -50,7 +50,8 @@ _SUFFIXES = (".service", ".timer", ".socket")
 class FakeSupervisor:
     """A runner for the systemd fence that simulates a user manager over `root`.
 
-    `units` maps a unit id to `{"active", "enabled"}`; `loaded` is what the last
+    `units` maps a unit id to `{"active", "enabled"}`; `shown_env` is the output of
+    `show-environment`; `loaded` is what the last
     `daemon-reload` found in `root` (plus `extra`, units a test declares outside it, such
     as a foreign timer's service). `triggers` maps a timer id to the unit it triggers
     (default `<stem>.service`; several separated by spaces, or none). `props` maps a unit
@@ -74,6 +75,7 @@ class FakeSupervisor:
         self.triggers: dict[str, str] = {}
         self.props: dict[str, dict] = {}
         self.version = "256.7-1"
+        self.shown_env = "PATH=/usr/bin:/bin\n"
         self.fail: dict[tuple[str, str | None], str] = {}
         self.calls: list[tuple[str, ...]] = []
         self.linger = linger
@@ -121,6 +123,10 @@ class FakeSupervisor:
             if (verb, None) in self.fail:
                 return subprocess.CompletedProcess(cmd, 1, "", self.fail[(verb, None)])
             return subprocess.CompletedProcess(cmd, 0, self._show(rest), "")
+        if verb == "show-environment":
+            if (verb, None) in self.fail:
+                return subprocess.CompletedProcess(cmd, 1, "", self.fail[(verb, None)])
+            return subprocess.CompletedProcess(cmd, 0, self.shown_env, "")
         now = bool(rest) and rest[0] == "--now"
         names = rest[1:] if now else rest
         for unit in names:
@@ -229,6 +235,27 @@ class FakeBackend:
             else:
                 rest.append(line)
         return value, "".join(rest)
+
+    def search_path(self, module: str, name: str, kind: str, fence: Fence):
+        from moxi.units import SearchPath
+        from moxi.units import _path
+        from moxi.units._systemd import shown_env_value
+
+        path = self.files(module, name, kind)[0]
+        if not path.exists():
+            return SearchPath(None, "", _path.NOT_INSTALLED)
+        text = path.read_text(encoding=self.encoding, errors="replace")
+        value = self.split_path(text)[0]
+        fix = f"moxi install {module}"
+        if value is not None:
+            return SearchPath(value, "the unit file, from your terminal record", None, fix)
+        ran = fence.run("show-environment")
+        if not ran.ok:
+            return SearchPath(None, "the user manager", ran.failure())
+        value = shown_env_value(ran.stdout, "PATH")
+        if value is None:
+            return SearchPath(None, "the user manager", "the user manager has no PATH")
+        return SearchPath(value, "the user manager", None, fix)
 
     def _stem(self, module: str, name: str) -> str:
         tag = home_tag()

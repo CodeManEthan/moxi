@@ -69,7 +69,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from ._fence import Fence, Ran
-from ._types import Acted, Applied, PathSource, UnitChange, UnitState, Wrapped
+from ._types import Acted, Applied, PathSource, SearchPath, UnitChange, UnitState, Wrapped
 
 # The paths `backend()` reads. Tests point them into their tmp.
 _SYSTEMD_INIT = "/run/systemd/system"
@@ -491,6 +491,13 @@ class Backend(Protocol):
 
         The value is None when there is no PATH. Raises `ValueError` when a PATH line
         cannot be read.
+        """
+        ...
+
+    def search_path(self, module: str, name: str, kind: str, fence: Fence) -> SearchPath:
+        """The PATH a written unit of this home starts with, without starting anything.
+
+        Its problem is `NOT_INSTALLED` when the unit's primary file is absent.
         """
         ...
 

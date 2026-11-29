@@ -25,6 +25,11 @@ PATH_BOUND_BYTES = 65_536
 #: The words for entries the take rule leaves out.
 LEFT_OUT = ("relative", "unwritable", "missing", "a venv's")
 
+#: A written unit's file is absent.
+NOT_INSTALLED = "not installed"
+#: No supervisor on this system can have a written unit.
+NO_SUPERVISOR = "no supervisor on this system"
+
 _UNTAKEABLE = re.compile("[\x00-\x1f\x7f\ufffe\uffff\ud800-\udfff]")
 
 
@@ -96,4 +101,5 @@ def recorded_path() -> TakenPath:
     return take(record.env["PATH"])
 
 
-__all__ = ["PATH_BOUND_BYTES", "LEFT_OUT", "recorded_path", "take"]
+__all__ = ["PATH_BOUND_BYTES", "LEFT_OUT", "NOT_INSTALLED", "NO_SUPERVISOR",
+           "recorded_path", "take"]

@@ -2603,6 +2603,7 @@ moxi	packages/moxi/src/moxi/units/_plan.py	_Planner.__init__	name	environment	un
 moxi	packages/moxi/src/moxi/units/_plan.py	env=self.environment)	use	environment	unit_env
 moxi	packages/moxi/src/moxi/units/_plan.py	self.environment = tuple(sorted((unit_env or {}).items()))	use	environment	unit_env
 moxi	packages/moxi/src/moxi/units/_schtasks.py	-	name	FOLDER	TASK_DIR
+moxi	packages/moxi/src/moxi/units/_schtasks.py	USER_PATH_KEY = "Environment"	keep	Environment	Environment
 moxi	packages/moxi/src/moxi/units/_schtasks.py	SchtasksBackend	name	home_folder	home_dir
 moxi	packages/moxi/src/moxi/units/_schtasks.py	SchtasksBackend.__init__	name	folder	task_dir
 moxi	packages/moxi/src/moxi/units/_schtasks.py	SchtasksBackend.marked	name	folder	task_dir
