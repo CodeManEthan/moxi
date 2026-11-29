@@ -13,7 +13,7 @@ from test_queue_batch import (  # noqa: F401 -- fixtures
     OTHER, ROUND, configure, events, fake, lander_pass, queue, ready, repo, round_log_of)
 from test_queue_telling import FakeComms
 
-from moxi_rounds import batching, checking, ci, leads, log, queue_file, queue_view
+from moxi_rounds import batching, checking, ci, leads, log, queue_file, queue_view, rebuilding
 from moxi_rounds import state as states
 
 REACH_PY = """
@@ -158,6 +158,58 @@ def test_a_moved_target_with_no_reach_ends_the_batch_and_rebuilds(
     lander_pass()
     assert queue().running().main == hand
     assert len(fake.pushes) > pushed
+
+
+def test_a_leftover_rebuild_process_holds_the_carry_until_the_next_pass(
+        repo, ready, fake, configure, lander_pass, tmp_path, monkeypatch):
+    _log, answers = install_reach(tmp_path, configure)
+    ready()
+    lander_pass()
+    batch = queue().running()
+    base, candidate = batch.main, str(batch.candidate)
+    repo.commit("hand.txt", "a hand commit on main")
+    head = repo.rev("main")
+    set_answers(answers, {f"{candidate} {base}": ["batch-pkg"],
+                          f"{head} {base}": ["main-pkg"]})
+    left = [4321]
+    monkeypatch.setattr(rebuilding, "end_leftovers", lambda _place: left)
+
+    said = lander_pass()
+
+    assert any("a process of an earlier rebuild of the generated files still runs "
+               "there and could not be ended (pid 4321); the batch is carried at the "
+               "next pass" in line for line in said)
+    assert queue().running().id == batch.id
+    assert carry_events() == [] and reach_events() == []
+
+    left.clear()
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+
+
+def test_a_leftover_found_while_readying_the_carry_waits_without_an_event(
+        repo, ready, fake, configure, lander_pass, tmp_path, monkeypatch):
+    _log, answers = install_reach(tmp_path, configure)
+    ready()
+    lander_pass()
+    batch = queue().running()
+    base, candidate = batch.main, str(batch.candidate)
+    repo.commit("hand.txt", "a hand commit on main")
+    head = repo.rev("main")
+    set_answers(answers, {f"{candidate} {base}": ["batch-pkg"],
+                          f"{head} {base}": ["main-pkg"]})
+    left = iter(([], [4321]))
+    monkeypatch.setattr(rebuilding, "end_leftovers", lambda _place: next(left, []))
+
+    said = lander_pass()
+
+    assert any("the batch is carried at the next pass" in line for line in said)
+    assert queue().running().id == batch.id
+    assert carry_events() == []
+    assert len(reach_events()) == 1
+
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
 
 
 def test_a_reach_that_exits_nonzero_ends_the_batch_with_nothing_to_reuse(

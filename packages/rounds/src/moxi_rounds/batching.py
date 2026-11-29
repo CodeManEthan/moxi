@@ -445,7 +445,7 @@ class _Pass:
         if batch is not None:
             self.check(batch)
 
-    def ready_place(self, branch: str, main: str) -> bool:
+    def ready_place(self, branch: str, main: str, *, action: str = "built") -> bool:
         """The lander's worktree, made when missing, on a new branch `branch` at
         `main`, holding nothing else; False, with nothing done there, while a process of
         an earlier rebuild there can't be ended."""
@@ -456,8 +456,7 @@ class _Pass:
             git.run_git("worktree", "add", "--quiet", "--detach", str(self.place), main)
         left = rebuilding.end_leftovers(self.place)
         if left:
-            self.say(f"lander of {self.repo}: {rebuilding.leftovers_line(left)}; the "
-                     "batch is built at the next pass")
+            self.say_leftovers(left, action)
             return False
         there = QueueGit(self.place)
         if there.merging():
@@ -465,6 +464,11 @@ class _Pass:
         there.run_git("checkout", "--quiet", "--force", "-B", branch, main)
         there.run_git("clean", "-fdq")
         return True
+
+    def say_leftovers(self, left: list[int], action: str) -> None:
+        """Say that the processes in `left` leave the batch for `action` next pass."""
+        self.say(f"lander of {self.repo}: {rebuilding.leftovers_line(left)}; the "
+                 f"batch is {action} at the next pass")
 
     def merge_line(self, target: str) -> str:
         """How a builder is told to merge `target` into the branch."""
@@ -1224,7 +1228,12 @@ class _Pass:
 
     def attempt_carry(self, batch: queue_file.Batch, head: str) -> str | None:
         """One carry of `batch` onto `head`: the merge `K` when it is disjoint and the
-        checks pass, else None after the batch has been ended."""
+        checks pass, else None after the batch has been ended or left for the next
+        pass."""
+        left = rebuilding.end_leftovers(self.place)
+        if left:
+            self.say_leftovers(left, "carried")
+            return None
         packages, reach_why = self.run_batch_reach(batch)
         if reach_why is not None:
             self.record_carry(batch, onto=head, base=batch.main, carried=False,
@@ -1251,6 +1260,8 @@ class _Pass:
             self.end_moved(batch)
             return None
         commit, merge_why = self.merge_onto(batch, head)
+        if commit is None and merge_why is None:
+            return None
         if merge_why is not None:
             self.record_carry(batch, carried=False, why=merge_why, **common)
             self.end_moved(batch)
@@ -1344,8 +1355,10 @@ class _Pass:
 
     def merge_onto(self, batch: queue_file.Batch, head: str) -> tuple[str | None, str | None]:
         """Merge each member's joined tip onto `head` on `<branch>-carry`. The merge,
-        or None and why git or a hook refused one."""
-        self.ready_place(f"{batch.branch}-carry", head)
+        or None and why git or a hook refused one; two Nones when the worktree is left
+        for the next pass."""
+        if not self.ready_place(f"{batch.branch}-carry", head, action="carried"):
+            return None, None
         there = QueueGit(self.place)
         for name, stage, tip in batch.members:
             code, output = there.merge(tip, self.merge_message(name, stage))
