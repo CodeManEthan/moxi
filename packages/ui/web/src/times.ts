@@ -40,6 +40,21 @@ interface Fields {
   second: number;
 }
 
+// --- the settings as a document carries them ----------------------------------------------
+
+const ZONE_NAME = /^[A-Za-z0-9_+/-]{1,64}$/;
+
+/** `value` when it reads as a zone a root may carry (at most 64 characters of
+ * `[A-Za-z0-9_+/-]`), else null. */
+export function checkedZone(value: unknown): string | null {
+  return typeof value === "string" && ZONE_NAME.test(value) ? value : null;
+}
+
+/** `value` when it is `12-hour` or `24-hour`, else null. */
+export function checkedClock(value: unknown): string | null {
+  return value === TWELVE || value === TWENTY_FOUR ? value : null;
+}
+
 // --- the zone's fields -----------------------------------------------------------------
 
 const formats = new Map<string, Intl.DateTimeFormat>();

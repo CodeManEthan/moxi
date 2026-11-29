@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from moxi.paths import Layout
+from moxi_dev.testing import time_settings
 from moxi_ui.loopback.api import app, export, guard, prove
 from moxi_ui import config, document, page
 from moxi_ui.router import Router, shell_profile, shell_table, worker_layer
@@ -100,13 +101,19 @@ def test_the_theme_palette_falls_back_to_the_default():
 # --- the document -----------------------------------------------------------------------
 
 
+#: The root's zone and clock under `time_settings("Asia/Kolkata", "12-hour")`.
+_TIMES = b' data-time-zone="Asia/Kolkata" data-clock="12-hour">'
+
+
 def test_the_document_loads_the_theme_and_the_client_and_holds_no_inline_code():
+    time_settings("Asia/Kolkata", "12-hour")
     status, headers, body = document.answer("dark", "midnight-neon")
     names = {k: v for k, v in headers}
     assert status == 200 and names[b"content-type"].startswith(b"text/html")
     assert names[b"cache-control"] == b"no-store"
     text = body.decode()
-    assert '<html lang="en" data-theme="dark" data-theme-name="midnight-neon">' in text
+    assert ('<html lang="en" data-theme="dark" data-theme-name="midnight-neon"'
+            ' data-time-zone="Asia/Kolkata" data-clock="12-hour">') in text
     assert text.count("<html") == 1
     assert '<link rel="stylesheet" href="/m/ui/theme.css">' in text
     assert '<script type="module" src="/m/ui/client.js"></script>' in text
@@ -121,25 +128,56 @@ def test_the_document_loads_the_theme_and_the_client_and_holds_no_inline_code():
 
 
 def test_the_document_takes_its_mode_and_its_theme_from_the_settings():
-    assert b'<html lang="en" data-theme="system" data-theme-name="plain">' in document.answer()[2]
+    time_settings("Asia/Kolkata", "12-hour")
+    assert b'<html lang="en" data-theme="system" data-theme-name="plain"' + _TIMES in document.answer()[2]
     path = Layout("ui").config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('[theme]\nmode = "light"\n')
-    assert b'<html lang="en" data-theme="light" data-theme-name="plain">' in document.answer()[2]
+    assert b'<html lang="en" data-theme="light" data-theme-name="plain"' + _TIMES in document.answer()[2]
     path.write_text('[theme]\nmode = "dark"\npalette = "midnight-neon"\n')
-    assert (b'<html lang="en" data-theme="dark" data-theme-name="midnight-neon">'
+    assert (b'<html lang="en" data-theme="dark" data-theme-name="midnight-neon"' + _TIMES
             in document.answer()[2])
     path.write_text('[theme]\npalette = "midnight-neon"\n')
-    assert (b'<html lang="en" data-theme="system" data-theme-name="midnight-neon">'
+    assert (b'<html lang="en" data-theme="system" data-theme-name="midnight-neon"' + _TIMES
             in document.answer()[2])
     path.write_text("this is not toml = = =\n")
-    assert b'<html lang="en" data-theme="system" data-theme-name="plain">' in document.answer()[2]
+    assert b'<html lang="en" data-theme="system" data-theme-name="plain"' + _TIMES in document.answer()[2]
     with pytest.raises(ValueError):
         document.body("sepia", "plain")
     with pytest.raises(ValueError):
         document.body("dark", "sepia")
     with pytest.raises(ValueError):
         document.body("dark", 'plain" onload="x')
+
+
+def test_the_document_follows_the_time_settings_each_time_it_is_served():
+    time_settings("America/Chicago", "24-hour")
+    assert b' data-time-zone="America/Chicago" data-clock="24-hour">' in document.answer()[2]
+    time_settings("Asia/Kolkata", "12-hour")
+    assert _TIMES in document.answer()[2]
+
+
+def test_the_document_never_carries_machine_for_a_zone_or_a_clock():
+    from moxi import config as core_config
+    from moxi import times
+
+    for key in ("time.zone", "time.clock"):
+        core_config.unset("moxi", key, by="test")
+    shown = times.read()
+    tag = re.search(rb"<html [^>]*>", document.answer()[2]).group(0)
+    assert b'data-time-zone="%s"' % shown.zone_name.encode() in tag
+    assert b'data-clock="%s"' % shown.clock.encode() in tag
+    assert b"machine" not in tag
+
+
+def test_a_root_attribute_is_passed_to_body_escaped_and_checked():
+    tag = document.root("dark", "plain", {"data-time-zone": 'a"<b', "data-x-y": "1"})
+    assert tag == (b'<html lang="en" data-theme="dark" data-theme-name="plain"'
+                   b' data-time-zone="a&quot;&lt;b" data-x-y="1">')
+    assert document.body("dark", "plain", {"data-x": "1"}).count(b' data-x="1">') == 1
+    for bad in ("onload", "data-theme", "data-theme-name", "data-X", "data-", 'data-a"'):
+        with pytest.raises(ValueError):
+            document.root("dark", "plain", {bad: "1"})
 
 
 def test_the_pages_shown_before_sign_in_name_no_mode_and_no_theme():
