@@ -39,8 +39,8 @@ TURNS = 7
 WINDOW_API = re.compile(r"/api/window\?")
 LIST_API = re.compile(r"/api/list\?")
 SESSION_API = re.compile(r"/api/session\?")
-#: The second line of the header: the harness's id, the model, and from when to when.
-FACTS = re.compile(r"^claude · claude-model-x · (?:today|yesterday) \d.* to (?:today )?\d.*$")
+#: The header's `Session` fact: the harness's id, the model, and when it started.
+FACTS = re.compile(r"^claude · claude-model-x · started (?:today|yesterday) \d[^·]*$")
 
 
 def named(root: Path, home: str, at: float, *, turns: int = TURNS) -> Path:
@@ -141,12 +141,13 @@ def test_a_named_session_has_the_way_back_its_name_and_its_facts_on_two_lines(se
     expect(top.get_by_role("link", name="Sessions")).to_have_attribute("href", "/m/sessions/")
     expect(top.locator('[data-line="name"]')).to_have_text("fix-tooltips")
     expect(top.locator('[data-line="where"]')).to_have_text("proj-a")
-    expect(top.locator('[data-line="facts"]')).to_have_text(FACTS)
+    expect(top.locator('[data-line="session"]')).to_have_text(FACTS)
     expect(top.get_by_role("button", name="Details")).to_have_attribute("aria-expanded", "false")
     expect(top.get_by_role("button", name="Refresh")).to_be_visible()
-    # Neither the id nor a title the harness made names the session, and the page has no
-    # heading over the turns: its facts wait behind Details.
-    expect(top).not_to_contain_text(sid(1))
+    # Neither the id nor a title the harness made names the session (the id is in the
+    # resume command only), and the page has no heading over the turns: its facts wait
+    # behind Details.
+    expect(top.locator('[data-line="crumb"]')).not_to_contain_text(sid(1))
     expect(top).not_to_contain_text("a title the harness made")
     expect(panel.locator("h1")).to_have_count(0)
     expect(window(panel).locator("h2")).to_have_count(0)
@@ -160,8 +161,8 @@ def test_an_unnamed_session_is_named_by_its_dir_and_when_it_started(seeded, ui_p
     top = head(panel)
     expect(top.locator('[data-line="name"]')).to_have_text(re.compile(r"^proj-b · started (?:today|yesterday) \d"))
     expect(top.locator('[data-line="where"]')).to_have_count(0)
-    expect(top.locator('[data-line="facts"]')).to_have_text(FACTS)
-    expect(top).not_to_contain_text(sid(2))
+    expect(top.locator('[data-line="session"]')).to_have_text(FACTS)
+    expect(top.locator('[data-line="crumb"]')).not_to_contain_text(sid(2))
     expect(top).not_to_contain_text("a title the harness made")
 
 
@@ -252,7 +253,7 @@ def test_a_subagent_keeps_the_views_own_heading_and_its_facts_in_the_open(seeded
     expect(top.get_by_role("link", name="Sessions")).to_be_visible()
     expect(top.locator('[data-line="heading"]')).to_have_text(f"Subagent {AGENT} of Claude Code session {sid(1)}")
     expect(top.locator('[data-line="name"]')).to_have_count(0)
-    expect(top.locator('[data-line="facts"]')).to_have_count(0)
+    expect(top.locator('[data-line="session"]')).to_have_count(0)
     expect(top.get_by_role("button", name="Details")).to_have_count(0)
     expect(top.get_by_role("button", name="Refresh")).to_be_visible()
     expect(panel.locator("h1")).to_have_count(0)
@@ -353,7 +354,7 @@ def test_a_transcript_opened_cold_is_named_with_its_turns_and_asks_for_no_list(c
     expect(texts(panel)).to_have_count(5)
     expect(head(panel).locator('[data-line="name"]')).to_have_text("fix-tooltips", timeout=1000)
     expect(head(panel).locator('[data-line="where"]')).to_have_text("proj-a")
-    expect(head(panel).locator('[data-line="facts"]')).to_have_text(FACTS)
+    expect(head(panel).locator('[data-line="session"]')).to_have_text(FACTS)
     # The name comes from the session's own answer, not from a list of every session.
     assert any(SESSION_API.search(url) and f"session={sid(1)}" in url for url in asked)
     assert not any(LIST_API.search(url) for url in asked)
@@ -362,7 +363,7 @@ def test_a_transcript_opened_cold_is_named_with_its_turns_and_asks_for_no_list(c
 def test_the_header_fits_a_phone(seeded, ui_page, ui_width_check):
     ui_width_check(ui_page, module="sessions", route=f"claude/{sid(1)}")
     panel = ui_page.locator(PANEL)
-    expect(head(panel).locator('[data-line="facts"]')).to_have_text(FACTS)
+    expect(head(panel).locator('[data-line="session"]')).to_have_text(FACTS)
     head(panel).get_by_role("button", name="Details").click()
     expect(panel.locator('[data-field="cwd"]')).to_have_text("~/code/proj-a")
     ui_width_check(ui_page)

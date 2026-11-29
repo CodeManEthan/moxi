@@ -5868,6 +5868,7 @@ sessions	packages/sessions/tests/test_browser_questions.py	s = db.session(title=
 sessions	packages/sessions/tests/test_browser_running.py	"where": {"target": "slot", "slot": slot, "project_key": project, "folder": project},	keep	folder	folder
 sessions	packages/sessions/tests/test_browser_transcript.py	-	name	test_a_folder_under_the_home_folder_is_written_with_a_tilde_in_the_list	test_a_dir_under_the_home_dir_is_written_with_a_tilde_in_the_list
 sessions	packages/sessions/tests/test_browser_transcript.py	-	name	test_an_unnamed_session_is_named_by_its_folder_and_when_it_started	test_an_unnamed_session_is_named_by_its_dir_and_when_it_started
+sessions	packages/sessions/tests/test_browser_thread.py	"identity": None, "where": {"target": "slot", "slot": "2", "project_key": "atlas", "folder": "/work/atlas"},	keep	folder	folder
 sessions	packages/sessions/tests/test_catalog.py	-	name	test_a_codex_session_gives_its_folder_start_and_model_and_no_name	test_a_codex_session_gives_its_work_dir_start_and_model_and_no_name
 sessions	packages/sessions/tests/test_catalog.py	-	name	test_a_project_folder_that_cannot_be_listed_is_counted_as_an_unread_part	test_a_project_dir_that_cannot_be_listed_is_counted_as_an_unread_part
 sessions	packages/sessions/tests/test_catalog.py	-	name	test_a_root_the_environment_names_that_does_not_exist_is_absent	test_a_root_the_env_names_that_does_not_exist_is_absent
