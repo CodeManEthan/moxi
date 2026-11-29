@@ -331,6 +331,65 @@ text never sent, with its warnings, or the refusal with every problem the check 
 `POST /api/preset-remove` takes one out, with `was` as a save sends it. Both are desk
 only: the phone's gateway reaches neither.
 
+### Child presets
+
+A child preset is a saved setup for a session another session launches: what it starts
+from, where it runs, what it is told, when it starts, how its report comes back and how
+long it lives. It is a third kind of preset, a `[child.NAME]` table in the same
+`presets.toml`:
+
+```toml
+[child.reviewer]
+target = ["slot"]
+trigger = "prompt-submit"
+hold = "until-report"
+delivery = "with-prompt"
+lifetime = "until-report"
+brief = "Read the agent's last answer and list any claim it did not check."
+
+[child.reviewer.report]
+to = "parent"
+
+[seat.planner]
+harness = "claude"
+
+[seat.planner.child.reviewer]   # turns the child on for this seat
+hold_cap_s = 60                 # a key here wins over the saved preset's
+```
+
+A name is the user's `[child.NAME]` first, else a child preset an installed module ships
+in the `moxi.launcher.presets` entry point group (each entry names a TOML file in the
+module's package holding `[child.NAME]` tables). A name two modules ship is refused for
+both (`child-conflict`) until you save your own table of it; your table of a shipped
+name replaces the shipped one whole. `from = "NAME"` starts a child preset from another,
+one level deep, its own keys winning key by key, its `report` table's too.
+
+A child is on for a launch when its name is in the launch's nested tables:
+`[seat.S.child.NAME]` or `[project.P.child.NAME]` for every launch of that preset,
+`[defaults.child.NAME]` for every launch, or `--child NAME` (repeatable) for one launch
+with its saved settings. `--leave-out child.NAME` takes one out. The layers resolve as
+rows do: the saved preset, then `[defaults.child.NAME]`, then the preset's nested table.
+An empty nested table turns the child on as saved. Installing a module that ships a child
+preset turns nothing on.
+
+A child on for a launch is checked with the launch, and a problem refuses the launch with
+nothing written: an unknown name (`unknown-child`), a key no child takes or a value of
+the wrong type or range (`child-key`), a row a fork copies from its parent set on a fork
+(`child-fork-row`: a fork copies those rows so it reads the parent's prompt cache), a
+module or condition the child needs and the machine lacks (`child-needs`: a report to
+the parent needs comms and turns, a slot target needs slots running here, a `brief_from`
+its module, and the modules in its own `requires`), a report to a parent the launch
+doesn't have (`child-no-parent`) or to a caller it doesn't have (`child-no-caller`), and
+a value this version can't run yet (`not-yet`). Each refusal names the child and hints
+`--leave-out child.NAME`. A child the launch leaves off is never checked. The launch row
+records each child on, with every key resolved, under `children` in its values.
+
+`moxi launcher presets` lists the child presets beside the seats and projects, each with
+where it came from (`user`, or the shipping module); `moxi launcher presets show
+child.NAME` prints one resolved, every key at its value, so you can copy a shipped one;
+`moxi launcher presets check` checks each saved child preset and the children each
+preset and `[defaults]` turn on.
+
 ## The launch log
 
 Every launch writes one row to a SQLite file in the launcher's state directory before the
@@ -1267,6 +1326,7 @@ nothing has used it for a while.
 | `moxi launcher run [--seat N \| --project-preset N] [flags] [--leave-out ROW ...] [-- extra]` | launch a session |
 | `moxi launcher preview ... [--json]` | print the command and environment a launch would use |
 | `--leave-out ROW`, on `run` and `preview`, repeatable | leave a catalog row out of this launch, whatever `[defaults]` or the preset sets |
+| `--child NAME`, on `run` and `preview`, repeatable | turn the child preset NAME on for this launch, with its saved settings; `--leave-out child.NAME` takes one out |
 | `moxi launcher log [--limit N] [--before TIME] [--json]` | the launch log, newest first; `--json` prints one row per line |
 | `moxi launcher log --table runs\|exits\|holds\|declarations [...]` | the runs (with their events), the exit log, every hold, or the declarations, newest first |
 | `moxi launcher declare NAME --owner OWNER --kind lead\|one-off [--approved POINTER] [--json]` | the step before an agent launches another: test the name, record the answers, print the mark |

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Child presets: a `[child.NAME]` table in `presets.toml` saves a session another
+  session launches, and a module can ship them in the `moxi.launcher.presets` entry point
+  group. A seat, project or `[defaults]` turns one on with a nested
+  `[<preset>.child.NAME]` table, a launch with `--child NAME`, and `--leave-out
+  child.NAME` takes one out. A child on is checked with the launch (`unknown-child`,
+  `child-conflict`, `child-key`, `child-fork-row`, `child-needs`, `child-no-parent`,
+  `child-no-caller`, `not-yet`) and recorded under `children` in the launch row's values.
+  `presets` lists them with where each came from, `presets show child.NAME` shows one
+  resolved, and `presets check` checks them. Library: `moxi_launcher.children`.
 - A seat or project preset can be written without editing `presets.toml` by hand. `moxi
   launcher presets set seat|project NAME ROW=VALUE ... [--unset ROW ...]` writes the rows
   given to one preset, making it when the file lacks it, and removes the rows `--unset`

@@ -1263,6 +1263,7 @@ launcher	packages/launcher/src/moxi_launcher/cli.py	handoff_dir, launch = read.f
 launcher	packages/launcher/src/moxi_launcher/cli.py	key, handoff_dir, launch = here.key, here.folder, None	use	folder	handoff_dir
 launcher	packages/launcher/src/moxi_launcher/cli.py	main	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/cli.py	one.add_argument("name", metavar="NAME", help="the hold's name: the work it stands for")	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/cli.py	parser.add_argument("--child", action="append", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	preset.add_argument("--project-preset", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	preset.add_argument("--seat", metavar="NAME", help="launch the seat NAME")	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	presets.add_argument("name", nargs="?", metavar="NAME",	keep	NAME	NAME

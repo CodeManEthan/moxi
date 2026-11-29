@@ -2,14 +2,15 @@
 launched.
 
     moxi launcher run [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
-                      [--declaration ID] [catalog flags] [-- extra]
+                      [--child NAME ...] [--declaration ID] [catalog flags] [-- extra]
     moxi launcher preview [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
-                          [catalog flags] [--json]
+                          [--child NAME ...] [catalog flags] [--json]
     moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
                           [--json]
     moxi launcher log [--table runs|exits|holds|declarations] [--limit N] [--before TIME]
                       [--json]
-    moxi launcher presets [list | show NAME | check] [--project KEY] [--json]
+    moxi launcher presets [list | show NAME | show child.NAME | check] [--project KEY]
+                          [--json]
     moxi launcher presets set seat|project NAME [ROW=VALUE ...] [--unset ROW ...] [--json]
     moxi launcher presets remove seat|project NAME [--json]
     moxi launcher catalog [HARNESS] [--json]
@@ -203,6 +204,7 @@ def _request(args: argparse.Namespace):
                              typed=dict(parsed.values), extra=tuple(parsed.extra),
                              tail=parsed.tail,
                              off_posture=args.off_posture, left_out=left_out,
+                             children=tuple(getattr(args, "child", None) or ()),
                              cwd=os.getcwd(),
                              declaration=getattr(args, "declaration", None))
 
@@ -393,19 +395,36 @@ def _presets(args: argparse.Namespace, prog: str) -> int:
         return _presets_set(args, presets)
     if args.action == "remove":
         return _presets_remove(args, presets)
+    from . import children
+
     found = presets.read()
     if args.action == "show":
         return _presets_show(args, found)
+    cat = children.Catalogue.of(found.children)
+    kids = [_child_row(cat, name) for name in cat.names()]
     if args.json:
         print(_dump({"file": str(found.path), "defaults": dict(found.defaults),
-                     "presets": [_preset_json(p) for p in found.all()]}))
+                     "presets": [_preset_json(p) for p in found.all()],
+                     "children": kids}))
         return codes.OK
-    if not found.all():
+    if not found.all() and not kids:
         print(f"no presets in {found.path}", file=sys.stderr)
         return codes.OK
     for preset in found.all():
         print(f"{preset.where:<28} {str(preset.harness or '-'):<8} {_place(preset)}")
+    for kid in kids:
+        print(f"{'child.' + kid['name']:<28} {'-':<8} {kid['origin']}")
     return codes.OK
+
+
+def _child_row(cat, name: str) -> dict:
+    """A child preset's line: its name and where it came from (`user`, the shipping
+    module, or the modules that ship it twice)."""
+    if name in cat.user:
+        return {"name": name, "origin": "user"}
+    if name in cat.conflicts:
+        return {"name": name, "origin": "conflict: " + ", ".join(cat.conflicts[name])}
+    return {"name": name, "origin": cat.modules[name].origin}
 
 
 def _preset_json(preset) -> dict:
@@ -426,7 +445,23 @@ def _place(preset) -> str:
 def _presets_show(args: argparse.Namespace, found) -> int:
     from . import catalog, presets
 
+    from . import children
+
     kind, _, name = args.name.partition(".")
+    if kind == children.TABLE and name:
+        shown_child = children.show(children.Catalogue.of(found.children), name)
+        if args.json:
+            print(_dump(shown_child))
+            return codes.OK
+        print(f"[child.{name}]   # from {shown_child['origin']}")
+        values = dict(shown_child["values"])
+        report = values.pop("report")
+        for key, value in values.items():
+            print(f"{key} = {catalog.toml_literal(value)}")
+        print(f"\n[child.{name}.report]")
+        for key, value in report.items():
+            print(f"{key} = {catalog.toml_literal(value)}")
+        return codes.OK
     if kind in presets.KINDS and name:
         shown = [found.get(kind, name)]
     else:
@@ -831,7 +866,11 @@ def _launch_flags(parser: argparse.ArgumentParser) -> None:
                         help="allow a permission row that differs from your default")
     parser.add_argument("--leave-out", action="append", metavar="ROW",
                         help="leave the catalog row ROW out of this launch, whatever "
-                             "[defaults] or the preset sets; give it once per row")
+                             "[defaults] or the preset sets, or a child preset turned on "
+                             "there as child.NAME; give it once per row")
+    parser.add_argument("--child", action="append", metavar="NAME",
+                        help="turn the child preset NAME on for this launch, with its "
+                             "saved settings; give it once per child")
 
 
 LAUNCH_EPILOG = ("Any flag of the launcher's or the harness's catalog may follow; "
