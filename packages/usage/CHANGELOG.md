@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- New reads of a window for the page: `/api/readings` (the current period's readings, the
+  newest percent, the recent, day and window paces and the percent an hour that would use
+  the rest by the reset), `/api/per-percent` (what a point of the window cost on this
+  machine, typical and over its climbs, and what the points left buy) and `/api/periods`
+  (the window's last periods, each harness's spend over each, whole and up to the point
+  the current one has reached, with each harness's usual). Each refuses a window with no
+  fresh reading, writes nothing and makes no pull.
+- A session's `context` carries `resume`: what a cold resume would pay to write the
+  context to the cache again, at the 1-hour write price when more than half of the main
+  file's cache writes were at the hour, else the 5-minute one, null with its reason when
+  the model has no such price.
+- `/api/sessions` finds sessions by `q` (a typed name, folder or project key, 2 to 200
+  characters) and sorts by `context`, both over every session of the range. `since` and
+  `until` take a time with its offset as well as a date. The sessions module is asked for
+  names in chunks of 200, so an answer of more than 200 rows is named too.
+- Interface 5 is interface 4 plus `readings`, `per_percent`, `periods` and
+  `session_resume`, each answering as its route does.
+- `room()` says whether a harness has room under a limit rule, and `moxi usage room`
+  prints that answer. It exits 0 when there is room, 1 when there is not, and 2 when the
+  rule's shape is refused. A rule is marks (a window with a percent or a pace), wrap
+  marks (a percent) and `when_unknown` (`wait` or `go`, wait when left out), given as a
+  mapping or a `Rule`, and either is checked by the same shape rules. No marks is
+  room. A harness with no reader, or a main window its reader does not give, is no room.
+  A percent mark is over at its percent, a pace mark only above its line, and a window
+  that has reset is under either, however old the reading. A stale reading under its
+  mark is left to `when_unknown`. Wrap marks use the same test. Interface 6 is interface
+  5 plus `room`, `rule`, `check_rule`, `windows` and their types. usage offers
+  interfaces 1 to 6.
+- A limits reading's age counts from the last report of its figures. The readings store
+  keeps that time in `seen_at`. A Claude result that repeats the session's newest figures
+  moves `seen_at` forward and stores no new row. `limits()`, the room answer, the usage
+  page and `refresh_usage` all count from it. `refresh_usage` still marks a reading stale
+  after 10 minutes.
+- `limits.max_age_s` (900 seconds) is how long a reading stays current for the room
+  answer. A reading older than that, with its reset still ahead, is stale.
+- `moxi doctor usage` gains a `windows` row. It names each main window a reader gives and
+  whether the readings store has read it within `limits.history_days`, and does not
+  create the store. It is ok whichever windows have been read, since a harness the user
+  doesn't run or a window an account never reports is no fault; it warns only when the
+  config or the store cannot be read.
 - The warn-at mark counts a line as said only once its answer is back in turns' hands in
   time. turns now hands the after-tool event its `deadline`; with less than 50 ms of it
   left, the listener answers nothing, keeps the notice armed and keeps the waiting lines,
@@ -56,13 +96,17 @@
 - `refresh_usage`, a tool for the Claude apps through the connector, behind a new
   `connector` extra and the `usage` entry of `moxi.connector.providers`. It answers each
   plan window's percent used, reset and fill time, and today's estimated cost, with how
-  old each figure is: times in UTC in the structured answer and in the machine's zone in
-  the text. It reads through `limits` with no pull and the `daily` report, after running
-  the index pass when the last one is over 10 minutes old (in one child process of the
-  connector's Python, never in the connector's own process, cut off 12 seconds after the
-  call began and ended 2 seconds after that if it still runs, `busy` without waiting when
-  another pass runs). It
-  names today's three dearest sessions from the `sessions` report, each name and folder
+  old each figure is: times in UTC in the structured answer, which names the zone at its
+  top level (`zone` and `utc_offset`) so the model can give them in it, and in that zone
+  in the text. The zone is the one every Moxi time is shown in, by its IANA name, so a
+  time past a daylight-saving change reads at its own offset; usage now asks for moxi
+  0.1.12 or later, for `moxi.times`. Only where the machine names no zone is it the name
+  the system gives its own. It reads through `limits` with no pull and the
+  `daily` report, after running the index pass when the last one is over 10 minutes
+  old (in one child process of the connector's Python, never in the connector's own
+  process, cut off 12 seconds after the call began and ended 2 seconds after that if it
+  still runs, `busy` without waiting when another pass runs). It names today's three
+  dearest sessions from the `sessions` report, each name and folder
   through secrets' chat redaction with paths cut to their last part, which a new
   `secrets` extra installs (`moxi-secrets[personal-data]`) and the `connector` extra
   brings with it; without the redaction the sessions are left out and the rest still

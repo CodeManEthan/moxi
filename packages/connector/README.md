@@ -194,8 +194,9 @@ A `Provider` holds:
 
 - `tools`: each a `Tool` with a name, a description, an input schema, an optional output
   schema and MCP annotations, and `call(args, ctx)`, an async function that returns a
-  `Result`. A refusal is `Result.refused(code, text)`, never an exception. A tool that
-  raises answers "The tool failed" and the exception stays in the connector's log.
+  `Result`. A refusal is `Result.refused(code, text)`, never an exception. Its structured
+  value carries the code as `refusal` and the sentence as `message`. A tool that raises
+  answers "The tool failed" and the exception stays in the connector's log.
 - `start(env)` and `stop()`, async, run once each in the connector's process. A provider
   whose `start` raises serves no tools and shows a `fail` row.
 - `status()`: rows of `(name, level, text)`, the level `ok`, `warn` or `fail`, shown by
@@ -211,7 +212,8 @@ A `Provider` holds:
   can't run returns `off`. A provider that gives a section loads interface 2, and with
   only interface 1 offered builds its `Provider` without one. The interface's doc in
   `moxi_connector.provider` holds the order of kinds and the shape a kind keeps when more
-  than one module may give it.
+  than one module may give it. The connector shows neither a `Reading`'s `counts` nor its
+  `why`.
 - `on_chat_session`, optional, interface 3: a plain function of one `str` returning None.
   When a chat passes `startup` its session id and the id passes the check, the connector
   calls it with the id, in a thread of its own beside the section reads, and waits for it
@@ -223,6 +225,23 @@ A `Provider` holds:
   is refused when the provider loads, and its status row says so. A provider that takes
   the session id or gives a note loads interface 3, and with only interface 2 offered
   builds its `Provider` without them.
+
+If a tool declares an output schema, its structured value carries everything a model
+needs and its text repeats that value. The provider declares only the success schema and
+keeps a `RENDERS` mapping from tool names to functions that render their values. The
+connector widens each schema in `tools/list` so either the success value or a refusal
+with `refusal` and `message` validates. The listed schema has `type: object` and `anyOf`
+at its root, with no root `properties`. A client that reads only root `properties` will
+not see the fields. A tool with no output schema carries no structured value on success,
+as `startup` does.
+
+Provider tests call `moxi_connector.testing.check_answer` on every answer. It checks the
+schema and refusal pair. For a success with a schema, the calling test passes settings
+and wall-clock contexts; the check renders a fresh JSON copy plainly and under each
+context and requires every render to equal the text. A monotonic clock, the environment,
+configuration files and other files remain review checks. So does a render that imports
+`time` or `datetime` inside its own body, or binds a clock in a default argument. The
+wall-clock context does not move those bindings.
 
 Each call gets a `Ctx`: the grant's id and label, the request id, `log(**fields)` to add
 fields to the call's log row (names that could carry a secret or a message body are

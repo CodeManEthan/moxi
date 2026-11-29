@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from connector_kit import check
 from conftest import wait_until, write_config
 from moxi import modules
 
@@ -138,6 +139,7 @@ def call(tools, name, args=None, *, written=True):
     async def go():
         ctx = Ctx()
         got = await getattr(tools, name)(args or {}, ctx)
+        check(tools, name, got)
         await ctx.answered(written=written)
         return got
     return run(go())
@@ -202,6 +204,7 @@ def test_check_messages_during_a_ring_doesnt_return_its_messages_and_counts_them
         assert await asyncio.to_thread(r.run.started.wait, 10)
         ctx = Ctx()
         got = await r.tools.check_messages({}, ctx)
+        check(r.tools, "check_messages", got)
         await ctx.answered(written=True)
         r.run.release.set()
         await task
@@ -265,6 +268,7 @@ def test_no_ring_is_claimed_while_send_and_wait_runs_and_its_reply_never_rings(r
             {"to": "planner@proj-a", "text": "ok?", "wait_s": 5}, ctx))
         await asyncio.to_thread(reply)
         got = await task
+        check(r.tools, "send_and_wait", got)
         await ctx.answered(written=True)
         await stopped(r.ringer)
         return got
@@ -284,6 +288,7 @@ def test_a_reply_after_the_call_gave_up_is_rung_once(rig, link):
         r.ringer.start()
         got = await r.tools.send_and_wait({"to": "planner@proj-a", "text": "ok?",
                                            "wait_s": 1}, Ctx())
+        check(r.tools, "send_and_wait", got)
         late = await asyncio.to_thread(post, rig, "late", reply_to=got.structured[
             "message_id"])
         assert await asyncio.to_thread(wait_until, lambda: r.run.calls)
@@ -319,6 +324,7 @@ def test_a_reply_shown_from_the_record_is_done_and_never_rung(rig, link):
             {"to": "planner@proj-a", "text": "ok?", "wait_s": 5}, ctx))
         await asyncio.to_thread(reply)
         got = await task
+        check(r.tools, "send_and_wait", got)
         await ctx.answered(written=True)
         return got
 

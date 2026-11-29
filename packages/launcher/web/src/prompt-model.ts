@@ -493,8 +493,122 @@ export function runWords(run: Run): string {
   return run.slot === null ? "in a new slot" : `in slot ${run.slot}`;
 }
 
-/** The button's words: the act and where it runs. */
-export function buttonWords(run: Run): string {
+/** One name in a project preset's comms name sequence, as `/api/agent-names` sends it. */
+export interface AgentNameEntry {
+  name: string;
+  state: string;
+  source: string;
+}
+
+/** One project preset's name sequence from `/api/agent-names`. */
+export interface ProjectAgentNames {
+  preset: string;
+  next: string;
+  then: string;
+  names: AgentNameEntry[];
+}
+
+/** One seat preset's held state from `/api/agent-names`. */
+export interface SeatAgentName {
+  preset: string;
+  identity: string;
+  state: string;
+}
+
+/** The value of `/api/agent-names`. */
+export interface AgentNames {
+  state: "up" | "error";
+  detail: string | null;
+  comms: boolean;
+  checked: boolean;
+  projects: ProjectAgentNames[];
+  seats: SeatAgentName[];
+}
+
+/** `/api/agent-names`'s value, or null when it isn't one. */
+export function parseAgentNames(data: unknown): AgentNames | null {
+  if (!isTable(data) || (data.state !== "up" && data.state !== "error")) return null;
+  const projects: ProjectAgentNames[] = [];
+  if (Array.isArray(data.projects)) {
+    for (const item of data.projects) {
+      if (!isTable(item) || typeof item.preset !== "string" || typeof item.next !== "string"
+          || typeof item.then !== "string" || !Array.isArray(item.names)) continue;
+      const names = item.names
+        .filter((row): row is Fields => isTable(row) && typeof row.name === "string"
+          && typeof row.state === "string" && typeof row.source === "string")
+        .map((row) => ({ name: row.name as string, state: row.state as string, source: row.source as string }));
+      projects.push({ preset: item.preset, next: item.next, then: item.then, names });
+    }
+  }
+  const seats: SeatAgentName[] = [];
+  if (Array.isArray(data.seats)) {
+    for (const item of data.seats) {
+      if (!isTable(item) || typeof item.preset !== "string" || typeof item.identity !== "string"
+          || typeof item.state !== "string") continue;
+      seats.push({ preset: item.preset, identity: item.identity, state: item.state });
+    }
+  }
+  return {
+    state: data.state, detail: typeof data.detail === "string" ? data.detail : null,
+    comms: data.comms === true, checked: data.checked === true, projects, seats,
+  };
+}
+
+/** The next free comms name for the applied preset, or null when no project preset is
+ * applied, the form already holds an identity, or `/api/agent-names` gave none (including
+ * when comms is not installed). */
+export function nextAgentName(names: AgentNames | null, choice: Choice, identity: string): string | null {
+  if (choice.kind !== "project" || identity !== "" || names === null || names.state !== "up" || !names.comms) {
+    return null;
+  }
+  return names.projects.find((item) => item.preset === choice.name)?.next ?? null;
+}
+
+/** When a preview resolves another comms name than the button promised, or none, the
+ * button relabels itself for a second press instead of launching. `now` is the preview's
+ * name, null when it fills none (a launch that can't run under a comms name here), and
+ * then the button names none. `taken` says the promised name was taken: false when the
+ * preview's name comes before it in the names `/api/agent-names` listed (one freed since,
+ * or a launch whose scope was typed), so the button says the name changed instead. A
+ * relabel holds for the `harness` and `target` it was made for. */
+export interface NameRelabel {
+  preset: string;
+  was: string;
+  now: string | null;
+  taken: boolean;
+  harness: string;
+  target: string;
+}
+
+/** Returns a relabel when a project preset press promised `expected` and the preview
+ * resolved another sequence-filled identity, or filled none; null when the launch should
+ * proceed as usual. `names` is the `/api/agent-names` read the promise came from. */
+export function relabelOf(expected: string | null, preview: Preview, choice: Choice,
+                          names: AgentNames | null = null): NameRelabel | null {
+  if (choice.kind !== "project" || expected === null) return null;
+  const harness = preview.harness ?? "";
+  const target = preview.target ?? "";
+  if (preview.identity === null) {
+    return { preset: choice.name, was: expected, now: null, taken: false, harness, target };
+  }
+  if (!preview.identity_filled || preview.identity === expected) return null;
+  const listed = (names?.projects.find((item) => item.preset === choice.name)?.names ?? []).map((row) => row.name);
+  const now = listed.indexOf(preview.identity);
+  const taken = now === -1 || now > listed.indexOf(expected);
+  return { preset: choice.name, was: expected, now: preview.identity, taken, harness, target };
+}
+
+/** The button's words: with a project preset's next comms name, `Launch <name>` (or
+ * `<was> was taken · Launch <name>` after a taken-name relabel, `Name changed from <was> ·
+ * Launch <name>` after another), and `Copy command for <name>` in a terminal; otherwise
+ * the act and where it runs. */
+export function buttonWords(run: Run, agentName: string | null = null, was: string | null = null,
+                            taken = true): string {
+  if (agentName !== null) {
+    const base = run.target === "terminal" ? `Copy command for ${agentName}` : `Launch ${agentName}`;
+    if (was === null) return base;
+    return taken ? `${was} was taken · ${base}` : `Name changed from ${was} · ${base}`;
+  }
   return run.target === "terminal" ? "Copy command" : `Launch ${runWords(run)}`;
 }
 
@@ -711,13 +825,15 @@ export function dangerSentences(field: FieldDescriptor, value: string): [string,
 
 /** One line under the box. `name` says which line it is, for the page to mark it; `dim`
  * is a note, `problem` what stopped the launch. `command` is a command drawn under the
- * line for the user to copy by hand. */
+ * line for the user to copy by hand. `request` is the launch the line links to in Home's
+ * Launches list. */
 export interface Line {
   name: "starting" | "started" | "failed" | "refused" | "used" | "late" | "stopped" | "copied" | "not-copied"
     | "warning" | "left-out";
   tone: "plain" | "dim" | "problem";
   text: string;
   command?: string;
+  request?: string;
 }
 
 /**
@@ -814,8 +930,8 @@ export function notesOf(preview: Preview): Line[] {
 /** What a preview's answer asks for next: the launch with its ticket, the command copied,
  * or nothing, with the lines that say why. */
 export type Previewed =
-  | { next: "launch"; ticket: string; notes: Line[] }
-  | { next: "copy"; command: string; notes: Line[] }
+  | { next: "launch"; ticket: string; notes: Line[]; preview: Preview }
+  | { next: "copy"; command: string; notes: Line[]; preview: Preview }
   | { next: "end"; flight: Flight };
 
 function unanswered(result: ApiResult): string {
@@ -833,8 +949,8 @@ export function previewed(result: ApiResult): Previewed {
              flight: ended(preview.refused.map((found) => ({ name: "refused", tone: "problem", text: refusalWords(found) }))) };
   }
   const notes = notesOf(preview);
-  if (preview.command !== null) return { next: "copy", command: preview.command, notes };
-  if (preview.ticket !== null) return { next: "launch", ticket: preview.ticket, notes };
+  if (preview.command !== null) return { next: "copy", command: preview.command, notes, preview };
+  if (preview.ticket !== null) return { next: "launch", ticket: preview.ticket, notes, preview };
   return { next: "end", flight: failed("the launcher's page server gave no ticket to launch with", notes) };
 }
 
@@ -879,17 +995,17 @@ export function launched(result: ApiResult, run: Run, notes: Line[]):
 /** The launch states that mean the session started. */
 export const LAUNCHED: readonly string[] = ["started", "ready", "sending", "first-sent"];
 
-export const LATE = "Not started yet, and it should have been by now. The Launcher page lists it.";
-export const STOPPED = "Stopped watching this launch. The Launcher page lists it.";
+export const LATE = "Not started yet, and it should have been by now. Launches, below, lists it.";
+export const STOPPED = "Stopped watching this launch. Launches, below, lists it.";
 
-/** The launcher's page as those two lines name it. */
-export const LAUNCHER_PAGE = "Launcher page";
+/** Home's Launches list as those two lines name it. */
+export const LAUNCHES_LIST = "Launches";
 
-/** A line's text around the launcher's page's name, for the page to make the name a link;
- * null for a line that does not send the user there. */
-export function aroundPage(line: Line): [string, string] | null {
-  const at = line.name === "late" || line.name === "stopped" ? line.text.indexOf(LAUNCHER_PAGE) : -1;
-  return at < 0 ? null : [line.text.slice(0, at), line.text.slice(at + LAUNCHER_PAGE.length)];
+/** A line's text around the Launches list's name, for the box to make the name a link to
+ * the launch's row; null for a line that does not send the user there. */
+export function aroundLaunches(line: Line): [string, string] | null {
+  const at = (line.name === "late" || line.name === "stopped") && line.request ? line.text.indexOf(LAUNCHES_LIST) : -1;
+  return at < 0 ? null : [line.text.slice(0, at), line.text.slice(at + LAUNCHES_LIST.length)];
 }
 
 /** `Started in slot 2 · 19:06`, or `Started headless · 19:06`, from what the row records;
@@ -927,14 +1043,15 @@ export function followed(flight: Flight, result: ApiResult, hour: Clock = HOUR):
     return fail(read.why || row.reason || "the launcher gave no reason");
   }
   if (row.stale === true && flight.phase === "starting") {
-    return { ...flight, phase: "late", lines: [{ name: "late", tone: "plain", text: LATE }] };
+    return { ...flight, phase: "late", lines: [{ name: "late", tone: "plain", text: LATE, request: row.request_id }] };
   }
   return flight;
 }
 
 /** The end of the follow: the row never came, or never left its first state. */
 export function stopped(flight: Flight): Flight {
-  return following(flight) ? ended([{ name: "stopped", tone: "plain", text: STOPPED }], flight.notes) : flight;
+  if (!following(flight)) return flight;
+  return ended([{ name: "stopped", tone: "plain", text: STOPPED, request: flight.status?.request }], flight.notes);
 }
 
 /** An edit of the box: the lines of a launch that has ended go, and a late launch is no

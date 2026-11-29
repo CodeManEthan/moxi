@@ -1,4 +1,4 @@
-"""comms' interfaces 2 and 3 (`moxi_comms.api`): the announcement, the pins, and the library's
+"""comms' interfaces 2, 3 and 4 (`moxi_comms.api`): the announcement, the pins, and the library's
 send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
@@ -40,10 +40,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_and_3():
-    assert module.INTERFACES == frozenset({2, 3})
+def test_the_announcement_offers_interfaces_2_3_and_4():
+    assert module.INTERFACES == frozenset({2, 3, 4})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 3
+    assert api.INTERFACE == 4
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -111,7 +111,9 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     assert not modules.load("comms", interface=1).ok
     modules.reset()
-    assert not modules.load("comms", interface=4).ok
+    assert modules.load("comms", interface=4).api is api
+    modules.reset()
+    assert not modules.load("comms", interface=5).ok
 
 
 def test_interface_2_holds_its_names():
@@ -130,13 +132,36 @@ def test_interface_2_holds_its_names():
         "SHELL_REACH_ENV", "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
         "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
         "SCOPED_REASONS", "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
-        "RINGING_STATES"}
+        "RINGING_STATES",
+        "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
+        "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
     assert api.GLOBAL == "global" and api.qualify("lead", "proj-a") == "lead@proj-a"
     assert api.split_tag("lead@proj-a") == ("lead", "proj-a")
     assert api.NAME_RE.match("lead") and not api.NAME_RE.match("a b")
+
+
+def test_interface_4_is_the_teller():
+    """The teller's calls, their keyword-only options and their defaults."""
+    params = inspect.signature(api.tell).parameters
+    assert list(params)[:5] == ["module", "name", "key", "to", "text"]
+    assert {name: p.default for name, p in params.items()
+            if p.kind is inspect.Parameter.KEYWORD_ONLY} == {
+        "to_live_agents": False, "to_directors": False, "split": False, "expires": None,
+        "interrupt": False, "bound_s": 3600.0, "hold_s": 0.0, "retry_reserved": False,
+        "keep_days": 30, "fields": None, "why_nobody": "", "dry_run": False}
+    params = inspect.signature(api.retry_told).parameters
+    assert list(params) == ["module", "prefix", "recheck", "hold_s"]
+    assert list(inspect.signature(api.told_records).parameters) == ["module", "key",
+                                                                     "prefix"]
+    assert api.TELL_BOUND_S == 3600.0 and api.TELL_KEEP_DAYS == 30
+    assert api.SENDING_S == 120.0 and api.RETRIED == ("offline", "cache-unread")
+    assert api.TOLD_STATES == ("trying", "sent", "incomplete", "nobody", "would-send")
+    assert api.SEND_STATES == ("sent", "trying", "sending", "unknown", "unsent",
+                               "refused", "error", "would-send")
+    assert api.told_records("nothing-told") == ()
 
 
 def test_the_send_and_check_signatures():

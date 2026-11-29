@@ -2,6 +2,37 @@
 
 ## 0.1.6 (unreleased)
 
+- The page needs moxi-ui 0.2.9, the first to define the kit's popover that its record
+  box hangs in, so the `ui` extra asks for moxi-ui 0.2.9 or later.
+- New project setting `generated_files = { paths, commands, timeout_s }`: the files a
+  merge rebuilds instead of conflicting on them, the command lines that remake them (run
+  in order with no shell, each found on `PATH`), and how long they may run in all, 300
+  seconds by default. A merge whose every unmerged path matches `paths` is rebuilt: each
+  conflicted path is written as git's merge left it, the commands run, every path they
+  change must match `paths` and every conflicted one must be removed or rewritten with
+  no conflict markers, and the merge is committed with them. Two merges rebuild: the lander's
+  candidate build, where a rebuild that fails ejects the member for the conflict as
+  before, its reason naming the failure, after `git merge --abort` and `git clean -fdq`,
+  and whose `queue.batch` event names the paths a rebuild staged as `rebuilt`; and the
+  new `moxi rounds merge-target`. finish's merge action never rebuilds. Processes a killed
+  rebuild left are ended, by the tag in their environment, before the next reset, merge
+  or rebuild in that checkout. The config check refuses other keys, paths that are no
+  relative globs and commands that are no command lines.
+- New command `moxi rounds merge-target [ROUND B<n>]`: in a repo with `generated_files`,
+  merge the build's target into its branch in the build's worktree, rebuilding the
+  generated files the merge left conflicted. A source conflict is left under way for the
+  builder, and the next run rebuilds and commits; a rebuild that fails commits nothing and
+  puts the generated files back as git's merge left them, the builder's staged
+  resolution kept. The commission block lists it among the builder's commands in such a
+  repo, and finish's drift and target gates, its refusal of a conflicted merge and the
+  lander's ejection and follow-up name it as the way to merge the target.
+- The drift gate leaves out every path `generated_files.paths` matches, as it leaves out
+  `drift_ignore`'s.
+- New optional extra `repo` (moxi-repo 0.1.3 or later): with it, a rebuilt merge carries
+  the `Commit-Check:` line `moxi_repo.api.rules` gives for its staged tree where repo's
+  commit-proof piece is registered; without it, or with no such line, it carries none.
+- The lander reads the paths a stopped merge left unmerged with `-z`, so a conflicted
+  path whose name holds bytes outside ASCII is matched to the member it conflicts with.
 - The lander no longer pushes the target's head for a full run after every landing. It
   pushes a head to the target's `ci` ref only when a red candidate, still red after its
   rerun, needs the target's own failures at its base, or when main is known red and the
@@ -115,6 +146,9 @@
 
 ## 0.1.5 (unreleased)
 
+- The page's popover is moxi-ui's `<moxi-ui-popover>`: it hangs from its marker or card as
+  before, under its line, else over it, else beside it, and Escape closes it. Needs the
+  moxi-ui that defines it.
 - The read API gains `operator_items()`: what waits on the operator's answer, read with
   no git and no other process. It gives the open questions and the unruled major
   decisions as items, each with its project, round, id, text and time, and the open
