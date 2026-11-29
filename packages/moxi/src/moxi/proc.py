@@ -221,9 +221,15 @@ def _end_run(proc: subprocess.Popen, job, tag: str | None, *, first_signal: str,
     """End everything a run started, its first process included, and collect what it
     wrote: what `run`'s `end_leftovers` promises. A second interrupt while it waits
     sends SIGKILL to all of it at once, and is raised."""
-    if job is not None:
-        job.terminate()
-        return _drain(proc) if proc.returncode is None else (None, None)
+    if _WINDOWS:
+        if job is not None:
+            job.terminate()
+        if proc.returncode is None:
+            # The job may not hold it, if making the job or putting it there failed; a
+            # child started suspended would then wait for ever.
+            proc.kill()
+            return _drain(proc)
+        return None, None
     import time
 
     from . import _watch

@@ -336,3 +336,51 @@ def test_on_windows_the_run_ends_when_its_caller_dies(tmp_path):
         if holder.poll() is None:
             holder.kill()
             holder.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="Job Objects and suspended starts are Windows's")
+@pytest.mark.parametrize("fails", ["job", "assign"])
+def test_on_windows_a_run_whose_job_fails_kills_the_suspended_child(tmp_path, monkeypatch,
+                                                                     fails):
+    """The child starts suspended and runs only once it is in its job; when making the job
+    or putting the child in it fails, the child is killed and the failure raised, not left
+    suspended for ever."""
+    from moxi import _win
+
+    started: list[subprocess.Popen] = []
+    real_popen = subprocess.Popen
+
+    def recorded(*args, **kwargs):
+        child = real_popen(*args, **kwargs)
+        started.append(child)
+        return child
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("no job here")
+
+    monkeypatch.setattr(subprocess, "Popen", recorded)
+    if fails == "job":
+        monkeypatch.setattr(_win, "Job", refuse)
+    else:
+        monkeypatch.setattr(_win.Job, "assign", refuse)
+    raised: list[BaseException] = []
+
+    def go():
+        try:
+            proc.run([PY, "-c", "import time; time.sleep(60)"], timeout_s=60,
+                     end_leftovers=True)
+        except BaseException as exc:  # noqa: BLE001
+            raised.append(exc)
+
+    runner = threading.Thread(target=go, daemon=True)
+    runner.start()
+    runner.join(timeout=PROC_WAIT_S)
+    hung = runner.is_alive()
+    if hung:
+        for child in started:
+            child.kill()
+        runner.join(timeout=PROC_WAIT_S)
+    assert not hung, "run waited on its suspended child"
+    assert len(raised) == 1 and isinstance(raised[0], OSError), raised
+    assert len(started) == 1 and started[0].returncode is not None
