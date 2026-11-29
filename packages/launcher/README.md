@@ -1086,7 +1086,24 @@ its kind has a preset, one of its kind is applied, or the presets file has a pro
 own. Each opens a palette: typing finds by a preset's name, its project and what it sets;
 the arrow keys move, Enter picks and Shift+Enter launches. A row's `Launch` picks the
 preset and launches at once with no first turn; the text in the box and a brief file stay
-for the next launch. A seat that a running launch holds, one launched from the seat or
+for the next launch. `Edit` on the row the keys have reached, and `e` while the find
+field is empty, open that preset in a side sheet; any other `e` is typed into the find
+field. `+ New project preset` and `+ New seat preset`, at the foot, open the sheet for a
+preset that does not exist yet. The sheet is the same form as Options, opened for the
+preset. A Preset group comes first: the name, the project, a seat's home and its comms
+identity, and, for a new preset, `Start from`, which copies your defaults or another
+preset of the same kind into the new one. Then every row of the preset's harness,
+including the place, the brief and the handoff. A row your defaults or the preset set
+says so under the row, and a row the preset sets offers `Clear`. Where projects is
+installed, a project preset shows that project's agent names on a line that reads `from
+the project`, with no field to edit; a project preset that names no project shows its
+own name on that line. `Save preset` and `Create preset` write the preset. A refusal
+sits under the row it names. When the preset has changed in the file since the sheet
+opened, the sheet says so and offers `Reopen`, which reads it again. `Remove`, on a
+preset that exists, asks once and then takes it out; if that preset is the one the
+launch is using, it comes off. Opening the sheet closes the palette and Options, and
+opening Options closes the sheet. On a phone the sheet fills the screen. A seat that a
+running launch holds, one launched from the seat or
 under the seat's identity, reads `running`, and its `Open` (and Shift+Enter) goes where the
 Sessions row's `Open` goes. A preset with a problem at level `error` reads `needs a fix`,
 and the presets file's own problems show at the palette's foot. On a phone a palette fills

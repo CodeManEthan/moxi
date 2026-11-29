@@ -21,6 +21,21 @@
   an error refuses the save with nothing written. Every other byte of the file is kept,
   an inline brief or instructions among them. Library: `presets.save`,
   `presets.remove`, `presets.check_preset` and `presets.spelling`.
+- Home's box edits a preset in a side sheet. `Edit` on the active row of a palette, and
+  `e` while its find field is empty, open the sheet on that preset. `+ New project
+  preset` and `+ New seat preset` open it for a new one of that kind. The sheet draws a
+  Preset group first (the name, the project, a seat's home and its comms identity, and
+  `Start from` on a new preset, which copies your defaults or another preset of the same
+  kind) and then every catalog row of the preset's harness. A row your defaults or the
+  preset set says so under the row, and a row the preset sets offers `Clear`. `Save
+  preset` and `Create preset` call `POST /api/preset` and show a refusal under the row
+  it names; a table that changed in the file since the sheet opened is `preset-changed`,
+  with `Reopen`. `Remove` asks once, then calls `POST /api/preset-remove`. Where
+  projects is installed, a project preset shows that project's agent names as a line,
+  `from the project`, and its own name when it names no project. Opening the sheet
+  closes Options, and the reverse. On a narrow page the sheet fills the screen.
+- The lines under Home's box separate a label from the text after it with a space, so
+  the two are not read as one word.
 - A launched session's identity lines are reordered so its system prompt caches across
   launches. The session id and the start posture, which change at each launch, moved out
   of the identity block into new closing lines, `--- THIS LAUNCH (new at each launch)
