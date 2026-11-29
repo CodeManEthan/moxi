@@ -38,7 +38,7 @@ ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api
           "/api/sessions", "/api/state", "/api/runs", "/api/places", "/api/targets",
           "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
           "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-          "/api/keep-warm", "/api/running", "/api/events"]
+          "/api/running", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
 #: recorded values, argv or brief, and a process's facts.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
@@ -147,13 +147,18 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
     routes = {route["path"]: route for route in exported["routes"]}
     assert list(routes) == ROUTES
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
-        "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-        "/api/keep-warm"}
+        "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove"}
     assert [p for p, r in routes.items() if r["gateway"]] == ["/api/running"]
     assert [p for p, r in routes.items() if r["stream"]] == ["/api/events"]
     assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running"]
     assert routes["/api/launches"]["query"]["request"]["type"] == "string"
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
+
+
+def test_the_removed_keep_warm_route_is_not_found():
+    status, _ = asyncio.run(_send(served(), "POST", "/api/keep-warm", b"",
+                                  b'{"request_id":"r1"}'))
+    assert status == 404
 
 
 def test_the_export_lists_the_built_assets():

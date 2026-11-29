@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 (unreleased)
+
+- Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
+  kept warm only when its launch has `keep_warm` on. Old cover events stay in the log but
+  are no longer read. The running-page data no longer carries `coverable`; `covered`
+  remains because it reports whether an enabled launch's next keep-warm ask will nudge.
 
 - The launcher launches Grok (`--harness grok`), the first plain harness: one catalog
   file, `grok.toml`, read by a general composer (`compose.plain`) that any harness whose

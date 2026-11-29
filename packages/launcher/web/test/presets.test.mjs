@@ -97,7 +97,7 @@ const facts = (more = {}) => ({ presets: PRESETS, problems: [], running: [], nam
 const entry = (request_id, more = {}) => ({
   request_id, harness: "claude", session_id: `s-${request_id}`, name: request_id, identity: null, seat: null,
   where: { target: "slot", slot: "3", project_key: null, folder: "w" }, started_at: "2026-03-01T10:00:00Z",
-  cache: null, waits: null, covered: false, coverable: null, activity: null, ...more });
+  cache: null, waits: null, covered: false, activity: null, ...more });
 const at = (target) => ({ target, slot: null, project_key: null, folder: "w" });
 
 test("without projects no project preset names a place, and a seat's project key is none", () => {
