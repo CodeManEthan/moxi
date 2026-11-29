@@ -45,12 +45,15 @@ _PLACE = """async (attrs) => {
 
 
 def placed(shell, ui_contexts, attrs: dict[str, str], turns: TurnsStub | None = None) -> tuple[Any, Any]:
-    """A signed-in page on the shell with the block placed; the page and the block."""
+    """A signed-in page on the shell with the block placed; the page and the block. It is
+    placed once the shell has drawn its panel, which would put the host out of it."""
+    from moxi_ui.testing.browser import settled
+
     page = ui_contexts(shell).pages[0]
     if turns is not None:
         turns.attach(page)
     page.goto(HOST_PAGE)
-    page.wait_for_function("() => document.getElementById('moxi-panel') !== null")
+    settled(page)
     assert page.evaluate(_PLACE, attrs) == "moxi-comms-send"
     return page, page.locator("#placed > moxi-comms-send")
 

@@ -83,7 +83,7 @@ config`.
   after the confirm Save shows when the answer can hurt; an answered one is a toggle like
   any setting. While any is unanswered, a line under the
   top line on every page, `N install choices to review`, links to the first. A page
-  opened shows once that count is in, so the line never moves it.
+  opened is drawn once that count is in, so the line never moves it.
 - **Save.** Nothing is written until Save, except an install choice's `Confirm`, which
   answers it at once. Save writes the shown module's changes, each as its own
   `moxi config set` or `unset`, and says what was saved and when each change applies. A
@@ -386,6 +386,8 @@ layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with
 and each `readLater` read from when it is scheduled until its answer has been drawn.
 The press waits until the mark is gone, then clicks, so a late answer never moves a
 control under the click. A page that never settles fails the press with the mark's count.
+The two checks wait the same way before they place a component, so the shell's own draw of
+the panel never takes it out.
 
 The shell's pages allow no eval, so a `page.wait_for_function` predicate is a function,
 `"() => window.done"`, never a bare expression, `"window.done"`. Playwright evaluates a

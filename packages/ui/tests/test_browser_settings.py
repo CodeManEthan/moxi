@@ -1605,13 +1605,13 @@ def asked_paged_site(tmp_path_factory):
     return fixture_kit.install(tmp_path_factory.mktemp("asked-paged-site"), fields=True, questions=True)
 
 
-# Notes each place the panel's top is seen at, frame by frame, from the document's start:
-# a top is noted only while the panel can be seen and holds something.
+# Notes each place the panel's top is at, frame by frame, from the document's start: a top
+# is noted only while the panel holds something.
 _PANEL_TOPS = """
 window.panelTops = [];
 const look = () => {
   const panel = document.getElementById("moxi-panel");
-  if (panel !== null && panel.childElementCount > 0 && getComputedStyle(panel).opacity !== "0") {
+  if (panel !== null && panel.childElementCount > 0) {
     const top = panel.getBoundingClientRect().top;
     if (!window.panelTops.includes(top)) window.panelTops.push(top);
   }
@@ -1634,20 +1634,27 @@ def test_home_never_moves_when_the_install_choices_line_comes_or_stays_away(
     _answer_all_but_the_fixtures(shell, "fixture" if left else "")
     page = ui_contexts(shell).pages[0]
     page.add_init_script(_PANEL_TOPS)
-    # The review answers only once Home is drawn, as it does when its reads are slow.
+    # The review answers late, as it does when its reads are slow. Home's script would be
+    # asked for in the task that sends the review, were Home drawn before the line.
     held = []
+    scripts = []
     page.route(f"**{_REVIEW}", lambda route: held.append(route))
-    page.goto("/m/ui/")
-    expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_attached()
-    wait_for(lambda: len(held) > 0, PROC_WAIT_S, what="the shell's review read")
+    page.on("request", lambda request: scripts.append(request.url)
+            if request.resource_type == "script" else None)
+    with page.expect_request(lambda request: request.url.endswith(_REVIEW)):
+        page.goto("/m/ui/")
     page.wait_for_function(_TWO_FRAMES)
+    assert held, "the shell's review read was not held"
+    # Nothing of the page is there while the review is out, to be seen, pressed or measured.
+    expect(page.locator("#moxi-panel")).to_be_empty()
+    assert not [url for url in scripts if "/m/ui/page" in url], scripts
     with page.expect_response(lambda answer: answer.url.endswith(_REVIEW)):
         for route in list(held):
             route.continue_()
         # A read sent since goes on as it comes.
         page.unroute(f"**{_REVIEW}")
     line = page.locator("#moxi-review")
-    expect(page.locator("#moxi-panel")).not_to_have_class(re.compile(r"\bmoxi-held\b"))
+    expect(page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")).to_be_attached()
     if left:
         expect(line).to_have_text("3 install choices to review")
     else:

@@ -118,9 +118,6 @@ a:focus-visible, button:focus-visible {
 .moxi-review { background: var(--moxi-surface-soft); color: var(--moxi-text); }
 .moxi-review a { color: inherit; font-weight: 600; }
 [hidden] { display: none !important; }
-/* The panel drawn while the install choices' line is still being read: laid out, reading
-   and able to take the focus, but not seen until the line is in its place. */
-.moxi-held { opacity: 0; }
 
 .moxi-panel {
   flex: 1;
