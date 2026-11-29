@@ -341,6 +341,9 @@ export class SessionThread extends SessionView {
   /** The oldest record's time at the thread's first drawing: an item older than it was
    * brought in by `Earlier`, and is not tinted as new. */
   #tintFrom: number | null = null;
+  /** Whether comms' mail and rounds' read have been drawn in the thread yet: what a read
+   * brings the first time it answers was there before the page opened, and is not new. */
+  #drawn = { mail: false, rounds: false };
   /** The name the agent's replies are drawn under. */
   #agentName: string | null = null;
   /** How many items of each kind the thread drawn last holds; null when it drew none. */
@@ -450,6 +453,7 @@ export class SessionThread extends SessionView {
     this.#cards = new Map();
     this.#seen = null;
     this.#tintFrom = null;
+    this.#drawn = { mail: false, rounds: false };
     const path = target !== null ? headPath(target) : null;
     if (path !== null) this.#head = new Feed<SessionAnswer>(() => api("sessions", path), parseSession, () => this.requestUpdate());
     this.#byHand = null;
@@ -1060,7 +1064,12 @@ export class SessionThread extends SessionView {
       return kind === null || levels[kind] !== "hidden";
     });
     this.#tintFrom ??= loadedFrom(rows);
-    const fresh = freshKeys(items, this.#seen, this.#tintFrom);
+    const landing = new Set<ThreadItem["type"]>([
+      ...(this.#mail !== null && !this.#drawn.mail ? ["mail", "yours"] as const : []),
+      ...(this.#named !== null && !this.#drawn.rounds ? ["round", "question"] as const : []),
+    ]);
+    this.#drawn = { mail: this.#drawn.mail || this.#mail !== null, rounds: this.#drawn.rounds || this.#named !== null };
+    const fresh = freshKeys(items, this.#seen, this.#tintFrom, landing);
     this.#seen = new Set([...(this.#seen ?? []), ...items.map((item) => item.key)]);
     return html`<ol class="thread" data-part="records" aria-label="The thread, oldest first">
       ${repeat(drawn, (item) => item.key, (item) => this.#threadItem(item, levels, operators, fresh.has(item.key)))}</ol>`;

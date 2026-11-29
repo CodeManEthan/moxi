@@ -572,12 +572,14 @@ export function threadOf(facts: ThreadFacts): ThreadItem[] {
 
 /** The keys of the items new since the thread was last drawn, which the page tints: a key
  * not drawn before, of an item at or after `from`, the oldest record of the thread's first
- * drawing. An item older than that is one `Earlier` brought in, not a new one. With
- * nothing drawn before (`seen` null), none is new. */
-export function freshKeys(items: readonly ThreadItem[], seen: ReadonlySet<string> | null, from: number | null): Set<string> {
+ * drawing. An item older than that is one `Earlier` brought in, not a new one. An item of
+ * a type in `landing`, whose read is drawn for the first time, was there before the page
+ * opened, and is not new either. With nothing drawn before (`seen` null), none is new. */
+export function freshKeys(items: readonly ThreadItem[], seen: ReadonlySet<string> | null, from: number | null,
+                          landing: ReadonlySet<ThreadItem["type"]> = new Set()): Set<string> {
   if (seen === null) return new Set();
-  return new Set(items.filter((item) => !seen.has(item.key) && (from === null || (item.at !== null && item.at >= from)))
-    .map((item) => item.key));
+  return new Set(items.filter((item) => !seen.has(item.key) && !landing.has(item.type)
+    && (from === null || (item.at !== null && item.at >= from))).map((item) => item.key));
 }
 
 // -- the words of an item ------------------------------------------------------------------

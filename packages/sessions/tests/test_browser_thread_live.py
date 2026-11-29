@@ -378,6 +378,55 @@ def test_earlier_keeps_a_cards_fold_and_tints_none_of_what_it_brings_in(full_she
     expect(rounds.nth(1).locator(".card-head")).to_have_attribute("aria-expanded", "false")
 
 
+@pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
+def test_mail_and_rounds_there_at_their_first_read_are_not_new_and_what_a_later_read_adds_is(full_shell, ui_contexts,
+                                                                                             ui_width_check):
+    page = ui_contexts(full_shell).pages[0]
+    stubs = Around(page)
+    bound(stubs)
+    # comms' mail and rounds' read are held back until the thread has drawn its records.
+    held: list[Any] = []
+    let_through = [False]
+
+    def hold(route: Any) -> None:
+        if let_through[0]:
+            route.fallback()
+        else:
+            held.append(route)
+
+    page.route("**/m/comms/api/thread?*", hold)
+    page.route("**/m/rounds/api/name?*", hold)
+    thread = open_thread(page)
+    expect(thread.locator("li").first).to_be_visible()
+    expect(thread.locator('li[data-kind="mail"], li[data-kind="round"]')).to_have_count(0)
+    # Every item drawn tinted as new from here on, by its key.
+    thread.evaluate("""list => {
+        window.tinted = [];
+        const note = () => list.querySelectorAll(':scope > li.fresh').forEach(li => window.tinted.push(li.dataset.key));
+        new MutationObserver(note).observe(list, { subtree: true, childList: true, attributes: true,
+                                                   attributeFilter: ['class'] });
+    }""")
+    let_through[0] = True
+    for route in held:
+        route.fallback()
+    expect(thread.locator('li[data-kind="mail"]')).to_have_count(1)
+    expect(thread.locator('li[data-kind="foryou"]')).to_have_count(1)
+    expect(thread.locator('li[data-kind="round"]')).to_have_count(1)
+    assert page.evaluate("window.tinted") == []
+    # A message and a round event the next read brings are new.
+    stubs.messages.append(message(5, T["refused"] + 7, "lead@atlas", [NAME], "One more thing."))
+    stubs.named["events"].append({"round": "atlas/tooltips", "stage": "B1", "step": "check", "n": 4,
+                                  "at": iso(T["refused"] + 8), "words": "check running"})
+    head(page).get_by_role("button", name="Refresh", exact=True).click()
+    expect(thread.locator('li[data-key="mail:5"]')).to_have_count(1)
+    added = thread.locator('li[data-kind="round"]').filter(has_text="check running")
+    expect(added).to_have_count(1)
+    page.wait_for_function("keys => keys.every(key => window.tinted.includes(key))",
+                           arg=["mail:5", added.get_attribute("data-key")])
+    assert set(page.evaluate("window.tinted")) == {"mail:5", added.get_attribute("data-key")}
+    ui_width_check(page, width=PHONE)
+
+
 @pytest.mark.skipif(not (has("comms") and has("rounds") and has("turns")), reason="comms, rounds and turns are not installed")
 def test_the_dock_holds_the_answers_the_busy_agents_and_the_message_box_while_bound(full_shell, ui_contexts,
                                                                                     ui_width_check):

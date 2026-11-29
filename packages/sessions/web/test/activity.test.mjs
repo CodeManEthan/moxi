@@ -166,6 +166,16 @@ test("only an item drawn for the first time, and no older than the first drawing
   assert.deepEqual([...freshKeys(items, new Set(["seen"]), null)].sort(), ["edge", "new", "old", "untimed"]);
 });
 
+test("what a read brings the first time it is drawn is not new; what a later read adds is", () => {
+  const item = (type, key, at) => ({ type, key, at });
+  const items = [item("record", "r", 210), item("mail", "mail:1", 220), item("yours", "mail:2", 230),
+                 item("round", "round:a", 240), item("question", "q:a", 250)];
+  const seen = new Set();
+  assert.deepEqual([...freshKeys(items, seen, 100, new Set(["mail", "yours", "round", "question"]))], ["r"]);
+  assert.deepEqual([...freshKeys(items, seen, 100, new Set(["round", "question"]))], ["r", "mail:1", "mail:2"]);
+  assert.deepEqual([...freshKeys(items, seen, 100)], ["r", "mail:1", "mail:2", "round:a", "q:a"]);
+});
+
 test("a subagent's start and end are Background items where the harness says them", () => {
   const rows = [say("person", "user", "a", 100, { turn_id: "p1" }), say("model", "assistant", "b", 300)];
   const agent = { agent_id: "a1", session: "s", agent: "a1", route: "claude/s/a1", path: null, size: null, unknown: [],
