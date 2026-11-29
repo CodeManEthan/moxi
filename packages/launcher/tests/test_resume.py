@@ -781,17 +781,20 @@ def test_a_slot_resume_goes_back_to_its_slot(work, harness, rig):
     assert start["argv"][1:3] == ["--resume", SID]
     assert start["meta"] == {"request_id": "r2", "session_id": SID, "chain": "r2"}
     assert got.exit_code == 0 and got.data["slot"] == "3"
+    assert got.data["slot_made"] is False
 
 
 @pytest.mark.slot_target
 def test_a_slot_resume_takes_the_lowest_when_its_slot_is_occupied(work, harness, rig):
     rig.plan(slots={"3": {"state": "free", "launchable": True}})
     first_launch(work, target="slot", slot="3")
-    rig.plan(slots={"3": {"state": "occupied", "launchable": False}}, placed=1)
+    rig.plan(slots={"3": {"state": "occupied", "launchable": False}}, placed=4,
+             made_new=True)
     got = resume.resume(SID, request_id="r2", turns=None)
     start = rig.calls("start")[-1]
     assert (start["slot"], start["create"]) == (None, True)
-    assert got.data["slot"] == "1"
+    assert (got.data["slot"], got.data["slot_made"]) == ("4", True)
+    assert "made slot 4: no slot was free" in got.lines[-1]
 
 
 @pytest.mark.slot_target

@@ -94,6 +94,7 @@ FIELDS: Mapping[str, tuple[tuple[str, str], ...]] = {
                 ("cost_usd", FLOAT), ("context_window", INT), ("sidechain", BOOL),
                 ("synthetic", BOOL), ("final", BOOL)),
     "limits": (("limit_id", STRING), ("limit_name", STRING), ("plan_type", STRING)),
+    "hook": (("event", STRING), ("label", STRING), ("outcome", STRING)),
     "malformed": (("why", STRING), ("unterminated", BOOL)),
     "other": (("recognised", BOOL),),
 }
@@ -109,7 +110,7 @@ MARKER_FIELDS: Mapping[str, tuple[tuple[str, str, str], ...]] = {
 
 #: The row keys a None cannot fill: those the row declares not nullable.
 NOT_NULL = frozenset({"reasoning", "size_bytes", "request_id", "final", "why",
-                      "unterminated", "recognised", "summary"})
+                      "unterminated", "recognised", "summary", "outcome"})
 
 
 def fits(value: Any, kind: str) -> bool:
@@ -258,9 +259,10 @@ def view_row(record: Record, *, redact: Redact | None = None,
         elif kind == "tool_call" and name in ("name", "server"):
             value = _redacted(value, redact)
         put(row, unknown, name, value, typed)
-    if kind == "message":
+    if kind == "message" or kind == "hook":
         text = record.text if isinstance(record.text, str) else ""
         row["text"], row["text_bytes"], row["truncated"] = cut_text(_redacted(text, redact))
+    if kind == "message":
         row["flags"] = sorted(name for name, value in (record.flags or {}).items()
                               if value is True)
     elif kind == "marker":
@@ -579,6 +581,19 @@ def marker_line(row: Mapping[str, Any]) -> str:
     return f"Marker {marker or row.get('raw_kind')}"
 
 
+def hook_lines(row: Mapping[str, Any], when: str = "") -> list[str]:
+    """A hook row's lines: what the hook did and its label, then its text below."""
+    did = "Hook refused" if row.get("outcome") == "refused" else "Hook added"
+    label = row.get("label") or row.get("event")
+    out = [f"{when}  {did}" + (f" ({label})" if isinstance(label, str) else "")]
+    text = row.get("text") or ""
+    out += [f"  {line}" for line in text.split("\n")] if text else []
+    if row.get("truncated"):
+        out.append(f"  [cut: the text holds {_count(row.get('text_bytes', 0))} bytes; "
+                   f"the first {TEXT_MAX // 1024} KiB are shown]")
+    return out
+
+
 def _limits_line(row: Mapping[str, Any]) -> str:
     name = row.get("limit_name") or row.get("limit_id") or "limits"
     windows = [f"{w['name']} {w['used_percent']}%"
@@ -645,6 +660,8 @@ def lines(row: Mapping[str, Any]) -> list[str]:
         return [f"{when}  -- {marker_line(row)} --"]
     if kind == "request":
         return [f"{when}  {request_line(row)}"]
+    if kind == "hook":
+        return hook_lines(row, when)
     if kind == "limits":
         return [f"{when}  {_limits_line(row)}"]
     if kind == "malformed":

@@ -1010,7 +1010,7 @@ test("the Folder menu narrows by any part of the path, and says when nothing mat
 });
 
 test("the find field's placeholder says what it finds by", () => {
-  assert.equal(FIND_PLACEHOLDER, "Find a session by its id or folder");
+  assert.equal(FIND_PLACEHOLDER, "Find a session by its name, id or folder");
 });
 
 // -- reading and failing -------------------------------------------------------------------------

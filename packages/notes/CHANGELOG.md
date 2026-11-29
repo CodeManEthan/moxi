@@ -17,13 +17,44 @@
   run then took. The root may now start with the home folder itself, and on Windows `\`
   divides a session path as `/` does.
 
-- `list_notes` and `search_notes` show a note changed near the epoch on Windows, which
-  refused that local time in a zone west of UTC; the zone's offset now stands in.
+- On Windows, `list_notes`, `read_note` and `search_notes` give a note changed near the
+  epoch its `modified` time where no zone is set to show times in: Windows refuses that
+  local time in a zone west of UTC, and the zone's offset now stands in.
 - `read_note` and `search_notes` read files on Windows. Their open asked for
   `O_NOFOLLOW`, which Windows lacks, so every read failed there; it now takes each open
   flag where the system has one, and the file read must still be the file judged. The
   search's walk read each file's link count from its folder entry, which on Windows is
   always zero, so it found nothing there; it now reads it from the file.
+- Connector tool values now add `skip`, `next_skip`, `entries_total`, `modified_shown`,
+  `source` and `unscanned`. Raw `modified` times use ISO 8601 with the shown zone's
+  offset, while `modified_shown` follows the configured zone and clock. Every tool's
+  text is rendered from its structured value.
+- `handoff` in the Claude apps files a handoff of a chat into a new `chat-handoffs` folder
+  under the base folder when the user asks for one. Its description tells the app to call
+  it only when the user asks, in the chat or in the user's own instructions to the app,
+  and never on its own. Each handoff restates the whole conversation so far (what was
+  decided, done and left open, and the follow-ups, as short items: lists of 30, the input
+  at most 12,000 characters), redacted before it is written. `request`, the user's words
+  or their first 300 characters, is optional and goes in the header, outside the digest.
+  A call whose state matches the newest handoff of the last hour files nothing and isn't
+  counted, so a retry files once. One cap holds every call as a backstop against a chat
+  calling it in a loop: 90 handoffs in an hour, whatever their title, and the refusal says
+  when the next can be filed. Every handoff's path is at most 180 characters and one the
+  redaction leaves as it is, the slug cut or left out to fit; a prefix that leaves no room
+  refuses `long-path`. A taken name is never overwritten, and nothing is put in place past
+  15 seconds. The header's `type` comes from a new setting, `handoff.type`, empty by
+  default.
+- The resolver reserves `chat-handoffs` beside `topics` and `inbox`: no session's computed
+  notes folder lands there.
+- The README's "In the Claude apps" says how these chat handoffs relate to the seat
+  handoffs agent sessions keep in each notes directory's `handoffs/` folder.
+- notes gives the connector's `startup` tool its `last-handoff` section, `Last
+  handoff`: the newest handoff of the last 7 days, with when it was filed and its
+  title, a count of the items not shown, its path alone on a line, and up to four open
+  items and follow-ups. It shows only a file whose digest proves it is `handoff`'s own and
+  whose path line shows whole and unchanged, else the next older one. The provider loads
+  the connector's interface 2, and without it serves its tools and no section; the
+  `connector` extra now needs connector 0.1.1.
 - With the secrets release whose credentials set finds `sk-` keys and real URL
   passwords, every judge (the snapshot, the pre-commit and push gates, the clean filter)
   refuses a note holding one. A note already committed with one is refused when it is

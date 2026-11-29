@@ -1,5 +1,6 @@
 """usage's doctor rows: the model table's age and gaps, the token index, Codex's import
-marks, the restart-point measure and turns. Every root is in the test's tmp; `now` is an argument."""
+marks, turns, and which main windows the readings store has read. Every root is in the
+test's tmp; `now` is an argument."""
 
 import calendar
 import datetime as dt
@@ -14,7 +15,7 @@ from moxi_dev.testing import toml_string
 import moxi.store
 from moxi import modules
 from moxi_sessions import api as sessions
-from moxi_usage import doctor, index, models, store
+from moxi_usage import doctor, index, models, readings, store
 
 from conftest import doc, write_config
 
@@ -67,7 +68,7 @@ def rollout(thread, **kw):
 def test_the_rows_come_in_order_and_each_is_usages():
     found = list(doctor.rows(now=NOW))
     assert [r.name for r in found] == ["models.snapshot", "models.unpriced", "index",
-                                       "codex.imports", "restart_point", "marks", "turns"]
+                                       "codex.imports", "marks", "turns", "windows"]
     assert {r.module for r in found} == {"usage"}
 
 
@@ -75,6 +76,164 @@ def test_the_rows_write_nothing():
     list(doctor.rows(now=NOW))
     assert not store.index_path().exists()
     assert not models.snapshot_path().exists()
+    assert not readings.path().exists()
+
+
+# --- windows -----------------------------------------------------------------------------
+
+_UNREAD = ("no readings store yet. "
+           "claude 5h: not read in the last 8 days; "
+           "claude 7d: not read in the last 8 days; "
+           "codex 5h: not read in the last 8 days; "
+           "codex 7d: not read in the last 8 days")
+
+
+def _keep(*found):
+    conn = readings.open_store()
+    try:
+        readings.store(conn, found, now=NOW, days=8)
+    finally:
+        conn.close()
+
+
+def _reading(harness, limit_id, minutes, observed):
+    slot = {300: "five_hour", 10080: "seven_day"}.get(minutes, "slot")
+    return readings.Reading(harness, limit_id, minutes, slot, 10.0, NOW + 3600, observed,
+                            "session-usage", "s1")
+
+
+def test_no_readings_store_names_every_main_window_and_creates_nothing():
+    found = row("windows")
+    assert found.state == "ok" and found.detail == _UNREAD
+    assert found.fix is None
+    assert not readings.path().exists()
+
+
+def test_the_history_cap_comes_from_limits_history_days():
+    write_config("[limits]\nhistory_days = 3\n")
+    found = row("windows")
+    assert found.state == "ok"
+    assert found.detail.startswith("no readings store yet. ")
+    assert "not read in the last 3 days" in found.detail
+    assert "8 days" not in found.detail
+
+
+def test_a_config_that_cannot_be_read_warns_and_creates_no_store():
+    write_config("[limits\n")
+    found = row("windows")
+    assert found.state == "warn" and found.fix == "moxi config usage"
+    assert "cannot be read" in found.detail
+    assert not readings.path().exists()
+
+
+def test_one_main_window_read_leaves_the_others_named_and_is_ok():
+    # a harness the user does not run, or a window the account never reports, is
+    # named in the detail and is no fault
+    _keep(_reading("claude", "plan", 300, NOW - 60))
+    found = row("windows")
+    assert found.state == "ok"
+    assert found.detail == (
+        "claude 5h: read; "
+        "claude 7d: not read in the last 8 days; "
+        "codex 5h: not read in the last 8 days; "
+        "codex 7d: not read in the last 8 days")
+
+
+def test_every_main_window_read_is_ok():
+    _keep(_reading("claude", "plan", 300, NOW - 60),
+          _reading("claude", "plan", 10080, NOW - 60),
+          _reading("codex", "codex", 300, NOW - 60),
+          _reading("codex", "codex", 10080, NOW - 60))
+    found = row("windows")
+    assert found.state == "ok"
+    assert found.detail == ("claude 5h: read; claude 7d: read; "
+                            "codex 5h: read; codex 7d: read")
+
+
+def test_a_scoped_reading_does_not_count_as_the_main_window():
+    _keep(_reading("claude", "opus", 10080, NOW - 60))
+    found = row("windows")
+    assert "claude 7d: not read in the last 8 days" in found.detail
+    assert "claude 5h: not read in the last 8 days" in found.detail
+
+
+def test_a_reading_older_than_the_history_is_not_read():
+    import moxi.store
+
+    _keep(_reading("claude", "plan", 10080, NOW - 60))
+    conn = moxi.store.connect(readings.path(), create=False)
+    try:
+        with moxi.store.transaction(conn):
+            conn.execute(
+                "INSERT INTO readings (harness, limit_id, window_minutes, slot, "
+                "used_percent, resets_at, observed_at, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ("claude", "plan", 300, "five_hour", 10.0, NOW, NOW - 9 * DAY,
+                 "session-usage"))
+    finally:
+        conn.close()
+    found = row("windows")
+    assert "claude 5h: not read in the last 8 days" in found.detail
+    assert "claude 7d: read" in found.detail
+    conn = moxi.store.connect(readings.path(), create=False)
+    try:
+        count = conn.execute("SELECT count(*) FROM readings").fetchone()[0]
+    finally:
+        conn.close()
+    assert count == 2
+
+
+def test_a_readings_store_newer_than_this_usage_does_not_guess():
+    import moxi.store
+
+    _keep(_reading("claude", "plan", 300, NOW - 60))
+    conn = moxi.store.connect(readings.path(), create=False)
+    try:
+        conn.execute("PRAGMA user_version = 99")
+        conn.commit()
+    finally:
+        conn.close()
+    found = row("windows")
+    assert found.state == "warn" and found.fix == "upgrade moxi-usage"
+    assert "newer" in found.detail
+    assert "claude" not in found.detail
+
+
+def test_an_older_readings_store_still_says_which_windows_were_read():
+    import moxi.store
+
+    path = readings.path()
+    conn = moxi.store.connect(path)
+    try:
+        moxi.store.migrate(conn, readings.STEPS[:1])
+        with moxi.store.transaction(conn):
+            conn.execute(
+                "INSERT INTO readings (harness, limit_id, window_minutes, slot, "
+                "used_percent, resets_at, observed_at, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ("claude", "plan", 300, "five_hour", 10.0, NOW + 3600, NOW - 60,
+                 "session-usage"))
+    finally:
+        conn.close()
+    found = row("windows")
+    assert found.state == "ok" and "claude 5h: read" in found.detail
+    assert "claude 7d: not read in the last 8 days" in found.detail
+    conn = moxi.store.connect(path, create=False)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        names = [item[1] for item in conn.execute("PRAGMA table_info(readings)")]
+    finally:
+        conn.close()
+    assert "seen_at" not in names
+
+
+def test_a_readings_file_that_cannot_be_opened_warns():
+    path = readings.path()
+    path.parent.mkdir(parents=True)
+    path.write_text("not a database")
+    found = row("windows")
+    assert found.state == "warn"
+    assert "cannot be opened" in found.detail or "cannot be read" in found.detail
 
 
 # --- models.snapshot ---------------------------------------------------------------------
@@ -266,104 +425,6 @@ def test_rollouts_with_the_desktop_originator_alone_are_counted_and_named():
     assert "counted 2 rollouts whose only import mark is the desktop app's" in found.detail
 
 
-# --- restart_point -----------------------------------------------------------------------
-
-def write_measure(*, measured_at="2026-10-28T00:00:00+00:00", models=None):
-    from moxi_usage import thresholds
-
-    path = thresholds.params_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    rows = {"claude-model-x": {"main": {"n": 20, "S": 1.0, "P": 1.0, "g": 1.0, "w": 2.0},
-                               "subagent": {"n": 20, "S": 1.0, "P": 1.0, "g": 1.0, "w": 2.0,
-                                            "fallback": "main"}}}
-    path.write_text(json.dumps({"schema": 1, "measured_at": measured_at,
-                                "models": rows if models is None else models}))
-    return path
-
-
-def test_restart_point_with_nothing_measured_or_seen_is_ok():
-    found = row("restart_point")
-    assert found.state == "ok" and "not measured yet" in found.detail
-
-
-PRICED = '[[model]]\nid = "claude-model-x"\ninput = 4.0\noutput = 20.0\n'
-
-
-def measurable_sessions(count=20, *, entrypoint="cli", first=0):
-    """`count` Claude sessions of 6 requests each, enough for the measure's rules when
-    `count` is 20 or more and they are interactive."""
-    for n in range(first, first + count):
-        t = ClaudeTranscript(Path(sessions.root("claude")),
-                             session_id=f"0190b000-0000-7000-8000-{n:012d}",
-                             entrypoint=entrypoint, start=NOW - 3600)
-        for k in range(1, 7):
-            t.user("go")
-            t.assistant("ok", request_id=f"req_{n}_{k}",
-                        usage=usage(input_tokens=2, cache_read=1000 * k, cache_write=1000,
-                                    output=11))
-        t.write()
-
-
-def test_restart_point_with_a_measurable_model_and_no_measure_warns_naming_it():
-    write_config(PRICED)
-    measurable_sessions()
-    run_pass()
-    found = row("restart_point")
-    assert found.state == "warn" and found.fix == "moxi usage restart-point --measure"
-    assert "has not been measured" in found.detail and "claude-model-x (main)" in found.detail
-
-
-def test_restart_point_does_not_warn_for_what_measuring_again_would_not_give_a_row():
-    """Thin, short and headless populations, and a model the table can't price, are
-    counted in the detail; a measure would give them no row, so they are no warning."""
-    measurable_sessions(19)                               # under 20 files
-    measurable_sessions(20, entrypoint="sdk-cli", first=100)   # headless
-    transcript(sessions.root("claude"), "0190b000-0000-7000-8000-0000000000f1")  # short
-    run_pass()
-    found = row("restart_point")
-    assert found.state == "ok", found.detail
-    assert "not measured yet, and nothing in the token index would give a row" in found.detail
-    assert "1 model and population seen in the last 30 days get no row" in found.detail
-    write_measure(models={})
-    found = row("restart_point")
-    assert found.state == "ok", found.detail
-    assert "every population the measure would give a row has one" in found.detail
-    # Enough interactive files, but the model table doesn't know the model.
-    measurable_sessions(1, first=19)
-    run_pass()
-    found = row("restart_point")
-    assert found.state == "ok", found.detail
-    assert ("1 model of them has no usable input price in the model table (unknown, "
-            "missing or 0), so no write cost" in found.detail)
-    assert "claude-model-x" in found.detail
-
-
-def test_restart_point_with_a_row_for_every_model_seen_is_ok():
-    transcript(sessions.root("claude"))
-    run_pass()
-    write_measure()
-    found = row("restart_point")
-    assert found.state == "ok", found.detail
-    assert "2 days ago: 1 population row for 1 model" in found.detail
-
-
-def test_restart_point_warns_on_a_model_with_no_row_and_on_an_old_measure():
-    write_config(PRICED)
-    measurable_sessions()
-    run_pass()
-    write_measure(measured_at="2026-10-01T00:00:00+00:00", models={})
-    found = row("restart_point")
-    assert found.state == "warn"
-    assert "past 14 days" in found.detail
-    assert "no measured row, so no warn-at mark, for claude-model-x (main)" in found.detail
-
-
-def test_restart_point_warns_on_a_file_it_cannot_read():
-    write_measure().write_text("{")
-    found = row("restart_point")
-    assert found.state == "warn" and "is not JSON" in found.detail
-
-
 # --- turns -------------------------------------------------------------------------------
 
 def test_without_turns_the_row_is_off_and_says_what_needs_it(monkeypatch):
@@ -441,9 +502,9 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert all(entry["private"] and entry["lazy"] for entry in found.stores.values())
     assert set(found.session_env) == {"MOXI_USAGE_WARN_AT", "MOXI_USAGE_CROSSING_AT",
                                       "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFFS"}
-    assert set(found.optional) == {"turns", "projects", "ui"}
+    assert set(found.optional) == {"turns", "projects", "ui", "connector", "secrets"}
     assert dict(found.budgets) == {"hook_ms": 2.0}
-    assert set(found.timers) == {"measure"}
+    assert not found.timers
     # each store's path is the one the code writes
     from moxi.paths import Layout
 
@@ -476,7 +537,7 @@ def test_the_cores_doctor_runs_usages_rows_and_its_stores(capsys):
     assert all(r["state"] != "fail" for r in out if r not in refused), out
     assert code == (1 if refused else 0), out
     assert {"models.snapshot", "models.unpriced", "index", "codex.imports",
-            "restart_point", "marks", "turns"} <= set(names)
+            "marks", "turns"} <= set(names)
     assert names["store index"] == names["store readings"] == "ok"
 
 

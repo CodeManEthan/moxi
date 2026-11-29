@@ -169,6 +169,17 @@ def test_the_schedule_translation(unit_root, bin_dir, schedule, lines):
     assert timer[start + len(lines)] == "AccuracySec=1s"
 
 
+def test_a_timer_with_stop_process_kills_only_the_gate_at_its_end(unit_root, bin_dir):
+    """A run's detached children outlive it: the oneshot's end kills the gate alone."""
+    [group] = SystemdBackend().render(spec("timer", schedule=Schedule(every=1),
+                                           switch="queue.enabled", stop="process"))
+    service = group.files[0][1].splitlines()
+    assert service[-1] == "KillMode=process"
+    assert service[-2].startswith("ExecStart=")
+    [plain] = SystemdBackend().render(spec("timer", schedule=Schedule(every=1)))
+    assert "KillMode" not in plain.files[0][1]
+
+
 def test_a_switchless_timer_runs_its_gate_without_if(unit_root, bin_dir):
     [group] = SystemdBackend().render(spec("timer", schedule=Schedule(every=5),
                                            cwd="/srv/a"))

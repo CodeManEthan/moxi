@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 (unreleased)
 
 - A global block saved with CRLF line endings is loadout's still, as written. A Windows
   editor or git's autocrlf turns LF into CRLF without the text changing, and loadout read
@@ -24,6 +24,33 @@
   for one swapped since it was listed, so it read none: a folder listing's stat holds no
   device or file id there, and the preview compared those with the opened file's. Each
   entry is now read again whole on Windows.
+- A project's Codex skills go to `.codex/skills` by default (`project_folders.codex.skills`),
+  in place of `.agents/skills`, which other harnesses (Antigravity among them) read too.
+  At user scope they follow the core's Codex row, now `$CODEX_HOME/skills`, else
+  `~/.codex/skills`. The next `moxi loadout install` (or `moxi install`) places them in
+  the new folders and removes loadout's own placements, and the ignore file it wrote,
+  from the old ones; a file there loadout didn't place is left alone, and a
+  `project_folders` entry you set yourself is kept.
+- An agent can be a Codex agent's own file, `agents/<name>.toml` in the loadout folder
+  (or an item's `source` ending in `.toml`). Codex gets it as it is, at user scope and in
+  a project's `.codex/agents`; no other harness gets it, and its row for each reads `off`
+  with `<name>.toml is a Codex agent; <harness> doesn't read a .toml agent`, so a
+  Markdown form of the agent placed there before is removed. An agent found in both
+  forms, a `.toml` file that isn't TOML, or one whose `name` isn't the item's is
+  `bad-source`. `moxi loadout list` names the `.toml` source, and the page's Not listed
+  shows a `.toml` agent no section lists, and its empty-state hint names
+  `agents/<name>.toml`.
+- An item's `[agent.<name>.codex]` keys apply to a `.toml` agent too: Codex gets a
+  generated copy of the file with those keys laid over its top-level keys (a key the file
+  has is replaced whole, comments and order kept), and the source file is never written.
+- In a project section, a project's own `.codex/agents/<name>.toml` is found as the
+  agent's source and read where it is, as a project's own Markdown agent in
+  `.claude/agents` is; no other harness gets it, and its `[agent.<name>.codex]` keys
+  aren't used, with a note. A project holding its own agent in both forms reads
+  `bad-source` (clash).
+- `moxi loadout take` takes a `.toml` agent from a Codex agents folder, copying it to
+  `agents/<name>.toml`; it refuses one in another harness's agents folder, and a name
+  the folder holds in either form.
 - `moxi loadout status` lists, after its rows and under `not loadout's:`, each entry of
   a harness's skills or agents folder that no placement holds (not loadout's, not any
   module's, not tracked by git, not a dotted name), as information that changes no exit

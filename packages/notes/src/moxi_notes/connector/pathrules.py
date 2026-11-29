@@ -76,11 +76,13 @@ class Refused(Exception):
     `rel` is the path as given once rule 2 has let it through (so it names no secret),
     else None."""
 
-    def __init__(self, code: str, text: str | None = None, *, rel: str | None = None):
+    def __init__(self, code: str, text: str | None = None, *, rel: str | None = None,
+                 unscanned: bool = False):
         super().__init__(code)
         self.code = code
         self.text = text if text is not None else TEXTS[code]
         self.rel = rel
+        self.unscanned = unscanned
 
 
 class RedactionOff(Exception):
@@ -157,20 +159,29 @@ def redaction_changes(rel: str) -> bool:
     return chat_redact(rel) != rel
 
 
+def _blocked(parts: tuple[str, ...]) -> tuple[bool, bool]:
+    """Whether `parts` are blocked, and whether an unscannable path blocked them."""
+    if not parts:
+        return False, False
+    if any(p.startswith(".") for p in parts):
+        return True, False
+    rel = "/".join(parts)
+    if _is_secret_path(rel):
+        return True, False
+    redacted = chat_redact(rel)
+    return redacted != rel, redacted == UNSCANNED
+
+
 def blocked(parts: tuple[str, ...]) -> bool:
     """Rule 2: whether `parts` hold a dot part, name a secret path, or are a path the chat
     redaction would change. Raises `RedactionOff`."""
-    if not parts:
-        return False
-    if any(p.startswith(".") for p in parts):
-        return True
-    rel = "/".join(parts)
-    return _is_secret_path(rel) or redaction_changes(rel)
+    return _blocked(parts)[0]
 
 
 def _check(parts: tuple[str, ...]) -> None:
-    if blocked(parts):
-        raise Refused("blocked")
+    is_blocked, unscanned = _blocked(parts)
+    if is_blocked:
+        raise Refused("blocked", unscanned=unscanned)
 
 
 # -- rule 3 --------------------------------------------------------------------------------
@@ -298,22 +309,29 @@ class Entry:
     mtime: float
 
 
-def entry(root_dir: str, rel: str, dir_entry: os.DirEntry) -> Entry | None:
-    """The entry `dir_entry` of the folder `rel`, or None when rules 2 to 4 would refuse
-    it: a dot name, a secret path, a name the redaction would change, a link leading out
-    of the root or to a blocked path, or anything not a folder or a one-link file."""
+def entry(root_dir: str, rel: str,
+          dir_entry: os.DirEntry) -> tuple[Entry | None, bool]:
+    """The entry `dir_entry` of the folder `rel`, and whether its path was unscannable.
+
+    The entry is None when rules 2 to 4 would refuse it: a dot name, a secret path, a
+    name the redaction would change, a link leading out of the root or to a blocked path,
+    or anything not a folder or a one-link file.
+    """
     parts = tuple(p for p in rel.split("/") if p) + (dir_entry.name,)
     try:
-        if blocked(parts):
-            return None
+        is_blocked, unscanned = _blocked(parts)
+        if is_blocked:
+            return None, unscanned
         st = os.stat(resolve(root_dir, parts))
-    except (Refused, OSError):
-        return None
+    except Refused as exc:
+        return None, exc.unscanned
+    except OSError:
+        return None, False
     if stat.S_ISDIR(st.st_mode):
-        return Entry(dir_entry.name, "folder", None, st.st_mtime)
+        return Entry(dir_entry.name, "folder", None, st.st_mtime), False
     if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
-        return Entry(dir_entry.name, "file", st.st_size, st.st_mtime)
-    return None
+        return Entry(dir_entry.name, "file", st.st_size, st.st_mtime), False
+    return None, False
 
 
 # -- the search's walk ---------------------------------------------------------------------

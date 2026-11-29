@@ -136,13 +136,13 @@ def _module(name, rows):
 
 
 def test_the_default_order_is_the_schemas_and_an_uninstalled_module_is_skipped():
-    assert listeners.default_order() == ("launcher", "comms", "notes", "memory")
+    assert listeners.default_order() == ("launcher", "comms", "notes", "memory", "fleet")
     reg = listeners.load([Entry("comms", [("start", "listener_targets:comms")])], order=None,
                          limit=0)
     plan = listeners.plan(reg, present=lambda name: name == "comms")
     assert [e.entry for e in plan.entries] == ["comms"]
     assert dict(plan.skipped) == {"launcher": "not installed", "notes": "not installed",
-                                  "memory": "not installed"}
+                                  "memory": "not installed", "fleet": "not installed"}
     assert listeners.ask(reg, event("ready", source="startup"), 2.0) == "comms at start"
 
 
@@ -194,6 +194,24 @@ def test_shares_pass_on_and_a_long_answer_is_cut_on_a_line_with_a_last_line():
     # Equal shares when every answer is long.
     out = listeners.share_out([("a", long), ("b", long)], 400)
     assert out.count("[turns: ") == 2 and len(out) <= 400
+
+
+def test_a_silent_entry_takes_no_room_wherever_it_stands(caplog):
+    long = "\n".join(f"line {i:03d} " + "x" * 30 for i in range(100))
+    answering = [("a", long), ("b", "short"), ("c", long), ("d", long)]
+    for total in (300, 401, 9000):
+        for silent in (None, ""):
+            for at in range(len(answering) + 1):
+                with_silent = answering[:at] + [("quiet", silent)] + answering[at:]
+                assert (listeners.share_out(with_silent, total)
+                        == listeners.share_out(answering, total))
+    assert listeners.share_out([("a", None), ("b", "")], 300) is None
+    # Every entry answering: the share is the total over all of them, as before.
+    out = listeners.share_out([("a", long), ("b", long), ("c", long)], 300)
+    assert out.count("[turns: ") == 3 and len(out) <= 300
+    held = [r.message.rsplit("it held ", 1)[1] for r in caplog.records
+            if r.message.startswith("start context of a cut")]
+    assert held[-1] == "100)"
 
 
 def test_the_limit_is_clamped_to_the_harness_ceiling():
@@ -266,14 +284,14 @@ def test_a_listener_written_for_the_first_events_reads_the_longer_event():
     assert (ev.cwd, ev.text, ev.origin, ev.agent_id, ev.record_path, ev.usage,
             ev.received_at, ev.payload, ev.kind, ev.is_error, ev.point, ev.tool,
             ev.tool_use_id, ev.own, ev.delivery_by, ev.delivery_senders,
-            ev.opens) == (None,) * 17
+            ev.opens, ev.deadline) == (None,) * 18
     names = [f.name for f in dataclasses.fields(turns.SessionEvent)]
     assert names[:8] == ["event", "harness", "session_id", "env", "source", "turn_id",
                          "outcome", "reason"]
     assert names[8:] == ["cwd", "agent_id", "tool", "tool_use_id", "is_error", "point",
                          "record_path", "text", "origin", "usage", "received_at",
                          "payload", "kind", "own", "delivery_by", "delivery_senders",
-                         "opens"]
+                         "opens", "deadline"]
     full = turns.SessionEvent("after-tool", "claude", "s-1", {}, None, None, None, None,
                               "/w", "a-1", "Bash", "tu-1", is_error=False, point="after", record_path="/r.jsonl")
     assert (full.cwd, full.agent_id, full.point, full.record_path) == (
@@ -347,6 +365,23 @@ def test_after_tool_rows_join_in_module_order_and_faults_add_nothing(caplog):
     at.close()
 
 
+def test_an_after_tool_event_carries_its_deadline_the_arrival_plus_the_bound():
+    rows = listeners.after_rows(_after_reg(Entry("u", [("after-tool",
+                                                         "listener_targets:deadline")])))
+    clock = iter([100.0, 100.0, 100.0, 100.0])
+    at = listeners.AfterTool(rows, 0.3, clock=lambda: next(clock, 100.0))
+    ev = event("after-tool", tool="Bash")
+    assert ev.deadline is None
+    assert at.ask(ev) == repr(100.3)
+    at.close()
+    # With the real clock, the deadline is ahead of the listener's own reading.
+    at = listeners.AfterTool(rows, 0.3)
+    before = time.monotonic()
+    got = float(at.ask(ev))
+    assert before + 0.3 <= got <= time.monotonic() + 0.3
+    at.close()
+
+
 def test_four_hung_calls_then_a_new_call_skips_the_row_at_once():
     listener_targets.HOLD.clear()
     rows = listeners.after_rows(_after_reg(Entry("u", [("after-tool",
@@ -399,6 +434,80 @@ def test_floors_read_at_refresh_and_after_a_call_and_are_sent_on_change_only():
     assert sent[-1]["listener_targets:after"] == 0
     fl.after_call(fl.rows["listener_targets:after#2"], event("turn"))  # no floor: no read
     assert len(sent) == 2
+
+
+def _wait_for(call):
+    deadline = time.monotonic() + PROC_WAIT_S
+    while call not in listener_targets.CALLS:
+        assert time.monotonic() < deadline, f"no {call} in {listener_targets.CALLS}"
+        time.sleep(0.005)
+
+
+@pytest.mark.parametrize("source", ["compact", "clear"])
+def test_a_compact_or_clear_ready_reads_the_floor_of_its_own_and_keeps_the_newest(source):
+    import threading
+
+    gates = listener_targets.GATES
+    gates.clear()
+    listener_targets.FLOOR_BY.clear()
+    listener_targets.FLOOR_BY.update({"ready": 50_000, "after-tool": 70_000})
+    fl, sent = _floors("listener_targets:floor_held", wait=PROC_WAIT_S)
+    row = "listener_targets:after"
+    fl.refresh(event("ready", source="startup"))
+    assert fl.values() == {row: 50_000}
+    gates["after-tool"] = threading.Event()            # an after-tool read held open
+    after = threading.Thread(target=fl.after_call,
+                             args=(fl.rows[row], event("after-tool", tool="Bash")))
+    after.start()
+    _wait_for(("floor", "after-tool", None))
+    gates["ready"] = threading.Event()                 # the ready's own read held too
+    listener_targets.FLOOR_BY["ready"] = 30_000
+    ready = threading.Thread(target=fl.refresh, args=(event("ready", source=source),))
+    ready.start()
+    _wait_for(("floor", "ready", source))              # its own read, with its own event
+    assert fl.values() == {row: 0} and sent[-1] == {row: 0}   # 0 until that read answers
+    gates["ready"].set()
+    ready.join(PROC_WAIT_S)
+    assert fl.values() == {row: 30_000}
+    gates["after-tool"].set()                          # the older read finishes later
+    after.join(PROC_WAIT_S)
+    assert fl.values() == {row: 30_000}
+    assert [v[row] for v in sent] == [50_000, 0, 30_000]
+    fl.after_call(fl.rows[row], event("after-tool", tool="Bash"))
+    assert fl.values() == {row: 70_000}                # a later read is the newest again
+
+
+def test_another_ready_shares_a_running_read():
+    import threading
+
+    gates = listener_targets.GATES
+    gates.clear()
+    listener_targets.FLOOR_BY.clear()
+    listener_targets.FLOOR_BY.update({"ready": 50_000, "after-tool": 70_000})
+    fl, sent = _floors("listener_targets:floor_held", wait=PROC_WAIT_S)
+    row = "listener_targets:after"
+    gates["after-tool"] = threading.Event()
+    after = threading.Thread(target=fl.after_call,
+                             args=(fl.rows[row], event("after-tool", tool="Bash")))
+    after.start()
+    _wait_for(("floor", "after-tool", None))
+    began = threading.Event()
+    begin = fl._begin
+
+    def _begin(*args):
+        found = begin(*args)
+        began.set()
+        return found
+
+    fl._begin = _begin
+    ready = threading.Thread(target=fl.refresh, args=(event("ready", source="resume"),))
+    ready.start()
+    assert began.wait(PROC_WAIT_S)
+    gates["after-tool"].set()
+    after.join(PROC_WAIT_S)
+    ready.join(PROC_WAIT_S)
+    assert ("floor", "ready", "resume") not in listener_targets.CALLS
+    assert fl.values() == {row: 70_000} and sent == [{row: 70_000}]
 
 
 @pytest.mark.parametrize("target", ["listener_targets:floor_raises",

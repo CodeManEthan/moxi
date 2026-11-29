@@ -13,8 +13,8 @@
 import { charCount, cutAt, fmtCount, HARNESS_LABELS, isHarness, routeOf } from "./views.ts";
 import type { FeedState } from "./views.ts";
 import type { FoldersAnswer, Group, ListAnswer, ListRow, MoreAnswer, Root } from "./list-feed.ts";
-import { countedKinds, factOf, keepWarmOf, lastAt, leadOf, NO_PRESSES, ordered, whereText } from "./running.ts";
-import type { Presses, RunningEntry, RunningRead } from "./running.ts";
+import { countedKinds, factOf, lastAt, leadOf, ordered, whereText } from "./running.ts";
+import type { RunningEntry, RunningRead } from "./running.ts";
 import { liveOpened, liveRow, pairsOf, unreadRow } from "./live.ts";
 import type { LiveOpened, LiveRead, LiveSession } from "./live.ts";
 import { clockFact, clockLine, clockOf, launchedLine } from "./clocks.ts";
@@ -749,15 +749,11 @@ export interface EmptyView {
 
 /** A launch running now, as its row is drawn: a row of the list, with what launcher adds. */
 export interface RunningRowView extends RowView {
-  /** The launch's request id, which a press of `Keep warm` posts. */
+  /** The launch's request id, the row's `data-request`. */
   request: string;
-  /** `Keep warm`'s title where the act is drawn, else null. */
-  keepWarm: string | null;
-  /** Whether a press of `Keep warm` waits for its answer: the act is disabled. */
-  pressing: boolean;
   /** A second phrase leading line two, after a heavy lead: turns' words there. */
   leadMore: string | null;
-  /** The row's dim third line: a refused press's words, then turns' trouble; null for none. */
+  /** The row's dim third line: turns' trouble; null for none. */
   note: string | null;
   /** turns' lines on the opened row, where turns has the session; null elsewhere. */
   liveLines: LiveOpened | null;
@@ -872,16 +868,16 @@ function runningKey(entry: RunningEntry): string {
  * whose session id is known opens in place as the list's rows do; one without has no act.
  *
  * With turns' part (`turnsPart`), its words lead line two, after launcher's heavy lead where
- * there is one; its trouble is the dim third line, after a refused press's words; and the
+ * there is one; its trouble is the dim third line; and the
  * opened row takes its lines. A launch with a session id says that turns can't read its
  * state when turns' list could not be read.
  *
  * Its cache fact and the opened row's `Cache` line are launcher's; where launcher gives the
  * launch no cache, they are what cache's record for its session says (`cache`), if any.
  */
-export function runningRowView(entry: RunningEntry, state: ListState, presses: Presses,
-                               { desk = true, zone = LOCAL, turnsPart = null, cache = null }:
-                               { desk?: boolean; zone?: Zone; turnsPart?: TurnsPart | null; cache?: CacheRead | null } = {})
+export function runningRowView(entry: RunningEntry, state: ListState,
+                               { zone = LOCAL, turnsPart = null, cache = null }:
+                               { zone?: Zone; turnsPart?: TurnsPart | null; cache?: CacheRead | null } = {})
   : RunningRowView {
   const key = runningKey(entry);
   const fact = factOf(entry, zone.clock);
@@ -896,8 +892,7 @@ export function runningRowView(entry: RunningEntry, state: ListState, presses: P
     : turnsPart.session !== null ? liveRow(turnsPart.session, countedKinds(entry))
       : turnsPart.failure !== null && entry.session_id !== null ? unreadRow(turnsPart.failure) : null;
   const words = said?.words ?? null;
-  const note = [desk ? presses.notes[entry.request_id] ?? null : null, said?.trouble ?? null]
-    .filter((one): one is string => one !== null);
+  const note = said?.trouble ?? null;
   const activity = entry.activity;
   const at = lastAt(entry);
   const text = activity?.text?.replace(/\s+/g, " ").trim() ?? "";
@@ -924,10 +919,8 @@ export function runningRowView(entry: RunningEntry, state: ListState, presses: P
     on: state.today,
     cache: launchedLine(entry, when) ?? (clock !== null && cache !== null ? clockLine(clock, cache.now, when) : null),
     request: entry.request_id,
-    keepWarm: keepWarmOf(entry, desk),
-    pressing: presses.waiting[entry.request_id] !== undefined,
     leadMore: lead !== null ? words : null,
-    note: note.length > 0 ? note.join(" · ") : null,
+    note,
     liveLines: turnsPart?.session != null
       ? liveOpened(turnsPart.session, (when) => timeWords(when, state.today, state.today, zone)) : null,
   };
@@ -960,9 +953,9 @@ function turnsPartOf(entries: readonly RunningEntry[], turnsRead: LiveRead | nul
  * no group at all. `turnsRead` is turns' read, where turns is read: each row then carries what
  * turns says of its session. `cache` is cache's records, where the list reads them.
  */
-export function runningGroup(state: ListState, read: RunningRead | null, presses: Presses = NO_PRESSES,
-                             { desk = true, zone = LOCAL, turnsRead = null, cache = null }:
-                             { desk?: boolean; zone?: Zone; turnsRead?: LiveRead | null; cache?: CacheRead | null } = {})
+export function runningGroup(state: ListState, read: RunningRead | null,
+                             { zone = LOCAL, turnsRead = null, cache = null }:
+                             { zone?: Zone; turnsRead?: LiveRead | null; cache?: CacheRead | null } = {})
   : { group: RunningGroupView | null; taken: Set<string> } {
   const taken = new Set<string>();
   if (read === null || state.query.find !== null) return { group: null, taken };
@@ -972,7 +965,7 @@ export function runningGroup(state: ListState, read: RunningRead | null, presses
   const kept = isFiltered(state.query) ? shownKeys(state.groups) : null;
   const entries = ordered(read.value.sessions).filter((entry) => kept === null || kept.has(runningKey(entry)));
   const partOf = turnsPartOf(entries, turnsRead);
-  const rows = entries.map((entry) => runningRowView(entry, state, presses, { desk, zone, turnsPart: partOf(entry), cache }));
+  const rows = entries.map((entry) => runningRowView(entry, state, { zone, turnsPart: partOf(entry), cache }));
   for (const row of rows) taken.add(row.key);
   if (rows.length === 0) return { group: null, taken };
   return { group: { label: `${fmtCount(rows.length)} running`, rows, line: null, reason: null }, taken };
@@ -1029,12 +1022,12 @@ function groupView(group: GroupState, state: ListState, zone: Zone, taken: Set<s
  * with a record says what it says (`withClock`), and so does a running launch where
  * launcher gives it no cache. The rows of the other groups say nothing of cache.
  */
-export function listView(state: ListState, { launcher = false, zone = LOCAL, running = null, presses = NO_PRESSES, desk = true,
+export function listView(state: ListState, { launcher = false, zone = LOCAL, running = null,
                                             readsTurns = false, turnsRead = null, cache = null }:
-  { launcher?: boolean; zone?: Zone; running?: RunningRead | null; presses?: Presses; desk?: boolean; readsTurns?: boolean;
+  { launcher?: boolean; zone?: Zone; running?: RunningRead | null; readsTurns?: boolean;
     turnsRead?: LiveRead | null; cache?: CacheRead | null } = {}): ListView {
-  const shown = runningGroup(state, launcher ? running : null, presses,
-                             { desk, zone, turnsRead: readsTurns ? turnsRead : null, cache });
+  const shown = runningGroup(state, launcher ? running : null,
+                             { zone, turnsRead: readsTurns ? turnsRead : null, cache });
   const groups = state.groups.map((group) => groupView(group, state, zone, shown.taken, cache))
     .filter((group): group is GroupView => group !== null);
   const notices = state.roots.map(noticeOf);
@@ -1058,7 +1051,7 @@ export function listView(state: ListState, { launcher = false, zone = LOCAL, run
 
 // -- the find field and the filter line -----------------------------------------------------
 
-export const FIND_PLACEHOLDER = "Find a session by its id or folder";
+export const FIND_PLACEHOLDER = "Find a session by its name, id or folder";
 export const FIND_LABEL = "Find a session";
 export const CLEAR = "Clear";
 export const RANGE_FROM = "From";

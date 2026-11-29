@@ -74,15 +74,21 @@ def item(harness: str, session: str, name=None, work_dir=None, started=None) -> 
 
 @pytest.fixture
 def turns_read(monkeypatch):
-    """The arguments of every turn read the catalog makes, in order."""
+    """Every turn read the catalog makes, in order: the reader (a row's `window` or a
+    name's `last_turn_title`) and its arguments."""
     reads = []
-    real = catalog_module.window
 
-    def counted(source, **kw):
-        reads.append(kw)
-        return real(source, **kw)
+    def counting(name):
+        real = getattr(catalog_module, name)
 
-    monkeypatch.setattr(catalog_module, "window", counted)
+        def counted(source, **kw):
+            reads.append((name, kw))
+            return real(source, **kw)
+
+        monkeypatch.setattr(catalog_module, name, counted)
+
+    counting("window")
+    counting("last_turn_title")
     return reads
 
 
@@ -306,7 +312,7 @@ def test_one_turn_is_read_of_each_session_and_none_before_it(roots, turns_read):
 
     name_sessions(cat, [(CLAUDE, sid(1)), (CLAUDE, sid(2)), (CODEX, tid(4))])
 
-    assert turns_read == [{"turns": 1}, {"turns": 1}]
+    assert turns_read == [("last_turn_title", {}), ("last_turn_title", {})]
     assert (heads, cat.head_reads, cat.name_reads, cat.tail_reads) == (0, 3, 2, 0)
 
 

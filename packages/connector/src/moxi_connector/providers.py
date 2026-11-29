@@ -14,6 +14,17 @@ and named in a `fail` row, and less each name of `withheld` (the setting
 `tools.withheld`), which the door serves to no grant: absent from `tools/list`, and a call
 to it answers as a call to a tool that doesn't exist. The table is data built from the
 providers, so it is filtered without touching the provider interface.
+
+The connector's own tool, `startup` (`moxi_connector.startup`), is one more name in that
+table, first, with `connector` as its provider. It is served while at least one started
+provider declares a section the connector takes (`sections()`) and `withheld` doesn't
+name it. Its name wins: while it is served, a provider's tool named `startup` is left out,
+and a `warn` row says so. A section whose kind or title is out of bounds
+(`moxi_connector.provider.section_problem`) is refused: a `warn` row says why, and the
+provider's tools still serve. The `startup` row says which kinds are served, or why the
+tool isn't. The same holds for interface 3's two fields: a note out of bounds
+(`moxi_connector.provider.note_problem`) and an `on_chat_session` that can't be called are
+each refused with a `warn` row, and the rest of the provider serves.
 """
 
 from __future__ import annotations
@@ -22,12 +33,14 @@ import asyncio
 import importlib
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from moxi import modules, names
 
-from .provider import GROUP, LEVELS, Provider, StatusRow, Tool
+from . import startup as startup_mod
+from .provider import (GROUP, LEVELS, Provider, Section, StatusRow, Tool, note_problem,
+                       section_problem)
 
 log = logging.getLogger("moxi.connector.providers")
 
@@ -101,6 +114,12 @@ class Registry:
     entries: list[Loaded] = field(default_factory=list)
     #: The tool names the door serves to no grant, whichever provider declares them.
     withheld: frozenset[str] = frozenset()
+    #: The connector's own tool over the sections, made with the registry.
+    startup: startup_mod.Startup = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.startup = startup_mod.Startup(self.sections, notes=self.notes,
+                                           takers=self.takers)
 
     @classmethod
     def from_group(cls, *, withheld: Iterable[str] = ()) -> Registry:
@@ -152,11 +171,43 @@ class Registry:
                 by_name.setdefault(name, []).append(entry.module)
         return {name: mods for name, mods in by_name.items() if len(mods) > 1}
 
+    def _started(self) -> list[Loaded]:
+        return [e for e in self.entries if e.state == "started" and e.provider is not None]
+
+    def sections(self) -> list[tuple[str, Section]]:
+        """Each started provider's section the connector takes, with its module, in the
+        order `startup` shows them."""
+        return startup_mod.ordered([
+            (e.module, e.provider.section) for e in self._started()
+            if getattr(e.provider, "section", None) is not None
+            and section_problem(e.provider.section) is None])
+
+    def notes(self) -> list[tuple[str, str]]:
+        """Each started provider's note the connector takes, with its module, in
+        module-name order."""
+        return sorted((e.module, e.provider.note) for e in self._started()
+                      if getattr(e.provider, "note", None) is not None
+                      and note_problem(e.provider.note) is None)
+
+    def takers(self) -> list[tuple[str, Callable[[str], None]]]:
+        """Each started provider's `on_chat_session` that can be called, with its module,
+        in module-name order."""
+        return sorted(((e.module, e.provider.on_chat_session) for e in self._started()
+                       if callable(getattr(e.provider, "on_chat_session", None))),
+                      key=lambda pair: pair[0])
+
+    def serves_startup(self) -> bool:
+        """Whether the door serves `startup`: a section to show, and not withheld."""
+        return startup_mod.TOOL_NAME not in self.withheld and bool(self.sections())
+
     def tools(self) -> dict[str, tuple[str, Tool]]:
-        """The tools served: name to (provider module, tool), in provider and tool order,
-        every clashing name and every withheld name left out."""
+        """The tools served: name to (provider module, tool), `startup` first while it is
+        served, then in provider and tool order, every clashing name and every withheld
+        name left out."""
         left_out = set(self.clashes()) | self.withheld
         out: dict[str, tuple[str, Tool]] = {}
+        if self.serves_startup():
+            out[startup_mod.TOOL_NAME] = (startup_mod.OWNER, self.startup.tool)
         for entry in self.entries:
             if entry.state != "started" or entry.provider is None:
                 continue
@@ -193,6 +244,52 @@ class Registry:
             except Exception as exc:  # noqa: BLE001
                 rows.append(StatusRow(entry.module, "fail",
                                       f"its status failed: {type(exc).__name__}"))
+        rows.extend(self._startup_rows())
+        return rows
+
+    def _startup_rows(self) -> list[StatusRow]:
+        """A row per refused section, note and `on_chat_session`, one per provider tool
+        `startup` leaves out, and the `startup` row."""
+        rows: list[StatusRow] = []
+        served = self.serves_startup()
+        for entry in self._started():
+            section = getattr(entry.provider, "section", None)
+            problem = section_problem(section) if section is not None else None
+            if problem is not None:
+                rows.append(StatusRow(f"{entry.module} section", "warn",
+                                      f"its section isn't shown: {problem}"))
+            note = getattr(entry.provider, "note", None)
+            problem = note_problem(note) if note is not None else None
+            if problem is not None:
+                rows.append(StatusRow(f"{entry.module} note", "warn",
+                                      f"its note isn't shown: {problem}"))
+            take = getattr(entry.provider, "on_chat_session", None)
+            if take is not None and not callable(take):
+                rows.append(StatusRow(f"{entry.module} session", "warn",
+                                      "its on_chat_session can't be called, so it is "
+                                      "handed no session id"))
+            if served and any(t.name == startup_mod.TOOL_NAME for t in entry.provider.tools):
+                rows.append(StatusRow(f"{entry.module} tool {startup_mod.TOOL_NAME}", "warn",
+                                      "left out: the connector serves its own startup"))
+        name = startup_mod.TOOL_NAME
+        if name in self.withheld:
+            rows.append(StatusRow(name, "warn", "startup is withheld"))
+            return rows
+        sections = self.sections()
+        if not sections:
+            rows.append(StatusRow(name, "warn",
+                                  "startup isn't served: no module gives a section"))
+            return rows
+        text = "serves the sections " + ", ".join(
+            f"{section.kind} ({module})" for module, section in sections)
+        hung = self.startup.reads.running_longer(startup_mod.HUNG_READ_S)
+        if hung:
+            rows.append(StatusRow(name, "warn", text + "; " + "; ".join(
+                f"the {kind} section's read from {module} has run {age:.0f} s, so it shows "
+                f"late until that read ends or the connector restarts"
+                for module, kind, age in hung)))
+        else:
+            rows.append(StatusRow(name, "ok", text))
         return rows
 
 

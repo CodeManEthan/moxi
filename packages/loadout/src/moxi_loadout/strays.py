@@ -18,12 +18,15 @@ folder it is in. Reads only.
 
 **Taking one** (`take`): the stray is copied into the loadout folder as a source of its
 kind under its name (a skill's folder as `skills/<name>/`, an agent's file as
-`agents/<name>.md`), listed in the section's list (the stray's own section unless one is
-named), and installed with that path named for `--replace`, so loadout's placement
-stands where the stray stood and the stray's bytes are kept under the core's
-`displaced/` folder first, as every loadout write over bytes it didn't write is. It
-refuses a path that is no stray, a name the folder or the section already holds, a skill
-that isn't a folder holding `SKILL.md`, and an agent file that isn't a `.md` source.
+`agents/<name>.md`, or a Codex agent's as `agents/<name>.toml`), listed in the section's
+list (the stray's own section unless one is named), and installed with that path named
+for `--replace`, so loadout's placement stands where the stray stood and the stray's
+bytes are kept under the core's `displaced/` folder first, as every loadout write over
+bytes it didn't write is. It
+refuses a path that is no stray, a name the folder (in either agent form) or the section
+already holds, a skill that isn't a folder holding `SKILL.md`, an agent file that is
+neither `.md` nor `.toml`, and a `.toml` one outside Codex's agents folders: only Codex
+reads a `.toml` agent, so loadout places it for Codex alone.
 
 **Moving one aside** (`move_aside`): the stray moves under `displaced/` by the core's one
 move (`moxi.place.move_aside`), and the outcome names the command that puts it back, as
@@ -36,13 +39,16 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from moxi_loadout import convert
 from moxi_loadout.manifest import USER, ManifestError
 
 #: The folder each kind's sources live in, under the loadout folder, and the folder name a
 #: harness row gives it.
 KIND_DIRS = {"skill": "skills", "agent": "agents"}
-#: What an agent source's file name ends in.
-AGENT_SUFFIX = ".md"
+#: What an agent source's file name ends in: Markdown, or a Codex agent's `.toml`.
+AGENT_SUFFIXES = convert.SOURCE_FORMS
+#: The harness whose agents folders a `.toml` agent may be taken from.
+TOML_HARNESS = convert.TOML_HARNESS
 
 
 @dataclass(frozen=True)
@@ -155,7 +161,7 @@ def stray_at(plan, path: str | os.PathLike) -> Stray:
 
 def source_name(stray: Stray) -> str:
     """The name the stray is taken under: a skill folder's name, an agent file's name
-    less `.md`. `Refused` for what can't be a source of its kind."""
+    less `.md` or `.toml`. `Refused` for what can't be a source of its kind."""
     from moxi_loadout.manifest import name_problem
 
     base = os.path.basename(stray.path)
@@ -165,10 +171,16 @@ def source_name(stray: Stray) -> str:
             raise Refused(f"{stray.path} is not a skill folder holding SKILL.md")
         name = base
     else:
+        stem, suffix = os.path.splitext(base)
         if os.path.islink(stray.path) or not os.path.isfile(stray.path) \
-                or not base.endswith(AGENT_SUFFIX):
-            raise Refused(f"{stray.path} is not an agent file ending in {AGENT_SUFFIX}")
-        name = base[:-len(AGENT_SUFFIX)]
+                or suffix not in AGENT_SUFFIXES:
+            raise Refused(f"{stray.path} is not an agent file ending in "
+                          + " or ".join(AGENT_SUFFIXES))
+        if suffix == convert.TOML_SUFFIX and stray.harness != TOML_HARNESS:
+            raise Refused(f"{stray.path} is a {suffix} agent, which only {TOML_HARNESS} "
+                          f"reads, in {stray.harness}'s agents folder; move it aside, or "
+                          f"put it in {TOML_HARNESS}'s agents folder and take it from there")
+        name = stem
     if problem := name_problem(stray.kind, name):
         raise Refused(f"{stray.path}: {problem}")
     return name
@@ -180,10 +192,15 @@ def copy_in(stray: Stray, name: str, loadout_dir: str | os.PathLike) -> Path:
     import shutil
 
     kind_dir = Path(loadout_dir) / KIND_DIRS[stray.kind]
-    dest = kind_dir / (name if stray.kind == "skill" else name + AGENT_SUFFIX)
-    if os.path.lexists(dest):
-        raise Refused(f"the loadout folder holds {stray.kind} {name} already ({dest}); "
-                      "move the stray aside, or remove that one first")
+    if stray.kind == "skill":
+        dest, held = kind_dir / name, [kind_dir / name]
+    else:
+        dest = kind_dir / (name + os.path.splitext(stray.path)[1])
+        held = [kind_dir / (name + suffix) for suffix in AGENT_SUFFIXES]
+    for there in held:
+        if os.path.lexists(there):
+            raise Refused(f"the loadout folder holds {stray.kind} {name} already ({there}); "
+                          "move the stray aside, or remove that one first")
     kind_dir.mkdir(parents=True, exist_ok=True)
     if stray.kind == "skill":
         shutil.copytree(stray.path, dest, symlinks=True)
@@ -270,5 +287,5 @@ def _remove(path: Path) -> None:
             pass
 
 
-__all__ = ["KIND_DIRS", "AGENT_SUFFIX", "Stray", "Refused", "place_dirs", "find", "stray_at",
-           "source_name", "copy_in", "take", "move_aside"]
+__all__ = ["KIND_DIRS", "AGENT_SUFFIXES", "TOML_HARNESS", "Stray", "Refused", "place_dirs",
+           "find", "stray_at", "source_name", "copy_in", "take", "move_aside"]

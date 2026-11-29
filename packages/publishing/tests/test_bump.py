@@ -73,6 +73,22 @@ def test_bump_refuses_a_changelog_without_unreleased_and_changes_nothing(ws, uv)
     assert not uv.exists()
 
 
+def test_bump_refuses_two_unreleased_sections_a_merge_left_and_changes_nothing(ws, uv):
+    # Both sides of a merge opened `## Unreleased`, and the merge kept both headings.
+    write(ws, "packages/a/CHANGELOG.md",
+          "# Changes\n\n## Unreleased\n\n- Ours.\n\n## Unreleased\n\n- Theirs.\n\n"
+          "## 0.1.0 (2026-01-05)\n\n- First.\n")
+    git(ws, "commit", "-q", "-am", "A merge's two sections")
+    result = release.bump(str(ws), ["proj-a"], today="2026-02-03")
+    assert result.code == 3
+    assert result.lines == [
+        "packages/a/CHANGELOG.md has ## Unreleased on lines 3, 7; join them into one "
+        "section, or the lines under the others stay out of the release",
+        "nothing was changed"]
+    assert git(ws, "status", "--porcelain").stdout == ""
+    assert not uv.exists()
+
+
 def test_bump_refuses_a_dependents_requirement_the_new_version_misses(ws, uv):
     write(ws, "packages/a-extra/pyproject.toml",
           member_toml("proj-a-extra", "0.2.0", ["proj-a>=0.0.9,<0.2"]))

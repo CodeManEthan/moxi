@@ -18,7 +18,7 @@ import moxi_turns as turns
 from claude_runner import FakeRunner, pipe_pair, post
 from conftest import bare, end_endpoint, opener, write_config
 from moxi_turns import claude_leg as leg
-from moxi_turns import client, listeners, protocol
+from moxi_turns import claude_endpoint, claude_stale, client, listeners, protocol
 from moxi_turns.claude_endpoint import ClaudeHarness
 from moxi_turns import endpoint as endpoint_mod
 from moxi_turns.endpoint import Endpoint
@@ -375,14 +375,15 @@ def test_agents_maps_the_runners_list(claude):
     assert a.busy() == 3
 
 
-def _stale_transcripts(runner, root, *agent_ids):
-    """A record under `root`, named at a ready, with a transcript two hours silent for each
-    of `agent_ids`, its last record an `end_turn`."""
+def _transcripts(root, *agent_ids, session="s-1"):
+    """The record `<root>/<session>.jsonl`, with a transcript two hours silent for each of
+    `agent_ids`, its last record an `end_turn`. Returns (the record, the silent time)."""
     import json
     from datetime import datetime, timezone
-    record = root / "s-1.jsonl"
+    record = root / f"{session}.jsonl"
+    record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text("")
-    sub_dir = root / "s-1" / "subagents"
+    sub_dir = root / session / "subagents"
     sub_dir.mkdir(parents=True)
     old = time.time() - 2 * 3600
     for agent_id in agent_ids:
@@ -392,9 +393,104 @@ def _stale_transcripts(runner, root, *agent_ids):
             "timestamp": datetime.fromtimestamp(old, timezone.utc).isoformat(),
             "message": {"stop_reason": "end_turn", "content": []}}) + "\n")
         os.utime(path, (old, old))
+    return record, old
+
+
+def _stale_transcripts(runner, root, *agent_ids):
+    """`_transcripts` under `root`, the record named at a ready."""
+    record, old = _transcripts(root, *agent_ids)
     runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup",
                                    "session_id": "s-1", "transcript_path": str(record)})
     return old
+
+
+STALE = {"id": "old", "type": "general-purpose", "description": "d", "status": "waiting"}
+
+
+def _projects_dir():
+    """The `projects` folder of the Claude Code folder the test's environment places."""
+    from moxi import paths
+    return paths.claude_home() / "projects"
+
+
+def test_a_reload_in_an_open_session_judges_on_the_new_endpoint_from_the_kept_path(
+        claude, tmp_path):
+    # The first endpoint learns the path at the ready, and judges.
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    runner.agent_list = [STALE]
+    _stale_transcripts(runner, tmp_path, "old")
+    first = s.agents()
+    assert (first.judged, first.entries[0].state) == (True, "idle")
+    # The plugin is loaded again: a new endpoint, no SessionStart, so no ready. The runner
+    # sends the path it kept on its session report.
+    end_endpoint(ep)
+    ep2, runner2 = claude(session=None)
+    runner2.session("s-1", transcript_path=str(tmp_path / "s-1.jsonl"))
+    ep2.open()
+    assert ep2.harness.record_path == str(tmp_path / "s-1.jsonl")
+    runner2.agent_list = [STALE]
+    a = turns.find(session_id="s-1").agents()
+    assert (a.judged, a.entries[0].state, a.busy()) == (True, "idle", 0)
+    assert a.entries[0].last_write_at is not None
+
+
+def test_a_new_endpoint_with_no_path_takes_the_one_record_its_session_id_names(claude):
+    # The first reload after the install: the runner that was loaded never kept the path.
+    record, _ = _transcripts(_projects_dir() / "-work-p", "old")
+    ep, runner = claude()
+    assert ep.harness.record_path is None
+    runner.agent_list = [STALE]
+    a = turns.find(session_id="s-1").agents()
+    assert (a.judged, a.entries[0].state, a.busy()) == (True, "idle", 0)
+    assert ep.harness.record_path == str(record)
+
+
+@pytest.mark.parametrize("records", [0, 2])
+def test_with_no_path_and_no_single_record_the_list_is_unjudged_and_never_read(
+        claude, records, monkeypatch):
+    for project in ("-work-a", "-work-b")[:records]:
+        _transcripts(_projects_dir() / project, "old")
+    read = []
+    real = claude_stale._silent
+    monkeypatch.setattr(claude_stale, "_silent",
+                        lambda *args, **kw: read.append(args) or real(*args, **kw))
+    looked = []
+    real_find = claude_endpoint.find_record
+    monkeypatch.setattr(claude_endpoint, "find_record",
+                        lambda *args, **kw: looked.append(args) or real_find(*args, **kw))
+    ep, runner = claude()
+    s = turns.find(session_id="s-1")
+    runner.agent_list = [STALE, {"id": "r", "type": "x", "description": "d",
+                                 "status": "running"}]
+    runner.agents = runner.agent_list            # the live facts read the same list
+    for _ in range(2):
+        a = s.agents()
+        assert a.judged is False and a.complete
+        assert [(e.state, e.last_write_at) for e in a.entries] == [("waiting", None),
+                                                                   ("running", None)]
+        assert a.busy() == 2 and s.facts().agents == 2
+    assert ep.harness.record_path is None and read == []
+    assert len(looked) == 1                      # once per session id
+
+
+def test_a_list_with_no_waiting_subagent_reads_judged_with_no_path(claude):
+    ep, runner = claude()
+    runner.agent_list = [{"id": "r", "type": "x", "description": "d", "status": "running"}]
+    a = turns.find(session_id="s-1").agents()
+    assert a.judged is True and ep.harness.record_path is None
+
+
+def test_the_lookup_takes_only_a_plain_file_name_under_projects_dir(tmp_path):
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path)}
+    (tmp_path / "projects" / "p").mkdir(parents=True)
+    (tmp_path / "projects" / "p" / "s-1.jsonl").write_text("")
+    (tmp_path / "projects" / "q").mkdir()
+    (tmp_path / "projects" / "q" / "s-1.jsonl").mkdir()        # a folder is no record
+    assert claude_endpoint.find_record("s-1", env) == [tmp_path / "projects" / "p" / "s-1.jsonl"]
+    assert claude_endpoint.find_record("../p/s-1", env) == []
+    assert claude_endpoint.find_record("s-2", env) == []
+    assert claude_endpoint.find_record("s-1", {"CLAUDE_CONFIG_DIR": str(tmp_path / "none")}) == []
 
 
 def test_agents_judges_the_waiting_subagents_beside_the_ready_transcript(claude, tmp_path):

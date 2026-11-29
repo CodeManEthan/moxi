@@ -375,6 +375,14 @@ def test_a_switchless_timer_runs_the_gate_without_if(mac):
                     "/opt/tool"]
 
 
+def test_a_timer_with_stop_process_abandons_its_process_group(mac):
+    [group] = mac.backend.render(spec("timer", name="tick", schedule=Schedule(every=1),
+                                      switch="queue.enabled", stop="process"))
+    assert plistlib.loads(group.files[0][1].encode())["AbandonProcessGroup"] is True
+    [plain] = mac.backend.render(spec("timer", name="tick", schedule=Schedule(every=1)))
+    assert "AbandonProcessGroup" not in plistlib.loads(plain.files[0][1].encode())
+
+
 def test_a_timer_with_no_moxi_script_is_refused_with_cause_command(mac):
     moxi.paths.script("moxi").unlink()
     with pytest.raises(RenderError) as caught:

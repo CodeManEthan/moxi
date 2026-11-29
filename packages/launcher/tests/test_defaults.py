@@ -167,14 +167,19 @@ def test_a_wrong_typed_live_row_keeps_its_control_with_the_refusal(conditions):
 
 def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
     for name in ("model", "add_dir"):
-        claude, codex = catalog.load("claude")[name], catalog.load("codex")[name]
+        claude, codex, grok = (catalog.load(h)[name] for h in ("claude", "codex", "grok"))
         assert (claude.type, claude.default) == (codex.type, codex.default)
+        assert (claude.type, claude.default) == (grok.type, grok.default)
     listed = rows()
     assert listed["add_dir"]["line"] == (
-        "Claude and Codex launches both read it. Claude: Another directory the session's "
-        "tools may reach; may be given more than once. Codex: Another directory the "
-        "session may write to; may be given more than once.")
-    assert listed["model"]["line"].startswith(defaults.BOTH + " Claude: The model: ")
+        "Claude, Codex and Grok launches all read it. Claude: Another directory the "
+        "session's tools may reach; may be given more than once. Codex: Another directory "
+        "the session may write to; may be given more than once. Grok: Another directory "
+        "the session's tools may reach; may be given more than once.")
+    assert listed["model"]["line"].startswith(
+        defaults.read_by(["claude", "codex", "grok"]) + " Claude: The model: ")
+    # A name only Claude and Codex have keeps the line both read.
+    assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
 
 
 def test_the_six_rows_with_no_group_sit_under_start(conditions):
@@ -253,6 +258,43 @@ def test_a_new_key_goes_among_the_tables_own_keys_above_any_sub_table(before, af
     # A second save of the same value finds the key and changes nothing.
     assert change("model", "set", "opus") == (False, [])
     assert text() == after
+
+
+#: A valid file whose `[defaults.<x>]` sub-table comes before the `[defaults]` header.
+OUT_OF_ORDER = ('# mine\n[defaults.foo]\nbar = 1  # kept\n\n[seat.a]\nx = 1\n\n'
+                '[defaults]\npermission_mode = "plan"  # mine\n\n# Seats below\n\n'
+                '[seat.b]\ny = 2\n')
+
+
+def test_a_sub_table_before_the_defaults_header_is_written_in_place():
+    write(OUT_OF_ORDER)
+    assert change("model", "set", "opus") == (True, [])
+    now = OUT_OF_ORDER.replace('"plan"  # mine\n', '"plan"  # mine\nmodel = "opus"\n')
+    assert text() == now
+    assert change("permission_mode", "set", "default") == (True, [])
+    now = now.replace('"plan"  # mine', '"default"  # mine')
+    assert text() == now
+    assert change("permission_mode", "unset")[0] is True
+    now = now.replace('permission_mode = "default"  # mine\n', '')
+    assert text() == now
+    assert rows()["model"]["value"] == "opus"
+    assert presets.read().defaults == {"foo": {"bar": 1}, "model": "opus"}
+
+
+def test_moxi_config_set_writes_a_file_whose_sub_table_comes_first(capsys):
+    write(OUT_OF_ORDER)
+    code = cli.main(["config", "set", "launcher", "defaults.model", "opus", "--json"])
+    answer = json.loads(capsys.readouterr().out)
+    assert (code, answer["changed"], answer["problem"]) == (0, True, None)
+    assert text() == OUT_OF_ORDER.replace('"plan"  # mine\n',
+                                          '"plan"  # mine\nmodel = "opus"\n')
+
+
+def test_a_sub_table_before_an_empty_defaults_header_takes_the_key_under_it():
+    write('[defaults.foo]\nbar = 1\n\n[defaults]\n# a note\n\n[seat.a]\nx = 1\n')
+    assert change("model", "set", "opus") == (True, [])
+    assert text() == ('[defaults.foo]\nbar = 1\n\n[defaults]\nmodel = "opus"\n# a note\n\n'
+                      '[seat.a]\nx = 1\n')
 
 
 def test_a_file_without_defaults_gets_the_table_at_its_end():

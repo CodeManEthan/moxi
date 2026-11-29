@@ -4,8 +4,9 @@
 commit: its `[project] version`; its CHANGELOG, whose `## Unreleased` heading becomes the
 version's dated heading under a new empty `## Unreleased`; each README link into the
 repository from the old release tag to the new one; then `uv lock`. It refuses, writing
-nothing, a package whose CHANGELOG has no `## Unreleased`, and a requirement another
-member places on a bumped package that the new version would no longer meet.
+nothing, a package whose CHANGELOG has no `## Unreleased` or has more than one, and a
+requirement another member places on a bumped package that the new version would no
+longer meet.
 
 `tag` runs the tag gate (`moxi_publishing.tags.gate`) at a commit of main and makes the
 package's annotated release tag only when every check passes; it pushes nothing. The
@@ -92,6 +93,12 @@ def _set_version(text: str, old: str, new: str) -> str | None:
     return None
 
 
+def _unreleased_lines(text: str) -> list[int]:
+    """The line numbers, from 1, of each `## Unreleased` heading in `text`. A merge can
+    leave two, when both sides opened the section."""
+    return [i for i, line in enumerate(text.split("\n"), 1) if line.rstrip() == UNRELEASED]
+
+
 def _date_changelog(text: str, version: str, date: str) -> str | None:
     """`text` with its `## Unreleased` heading become `## <version> (<date>)` under a new
     empty `## Unreleased`, or None when it has no such heading."""
@@ -141,8 +148,13 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
         old = member.version
         changelog = member.file(tags.CHANGELOG)
         text = _read(root, changelog)
+        twice = [] if text is None else _unreleased_lines(text)
         dated = None if text is None else _date_changelog(text, new, date)
-        if dated is None:
+        if len(twice) > 1:
+            problems.append(f"{changelog} has {UNRELEASED} on lines "
+                            f"{', '.join(map(str, twice))}; join them into one section, "
+                            "or the lines under the others stay out of the release")
+        elif dated is None:
             problems.append(f"{changelog} has no {UNRELEASED} heading to release")
         else:
             edits[changelog] = dated.encode("utf-8")

@@ -609,11 +609,14 @@ def test_source_dir_names_the_skills_and_agents_no_section_lists(site, lo, tmp_p
     kit.skill(lo / "skills", "bad name")
     kit.agent(lo / "agents" / "helper.md", "helper")
     kit.agent(lo / "agents" / "loose.md", "loose")
+    kit.codex_agent(lo / "agents" / "loose.toml", "loose")
+    kit.codex_agent(lo / "agents" / "coder.toml", "coder")
     (lo / "agents" / "readme.txt").write_text("not an agent\n")
     kit.manifest(lo, f'[user]\nskills = ["review"]\n[project.{toml_string(proj)}]\n'
                      'skills = ["held"]\nagents = ["helper"]\n')
     assert read("/api/folder")["unlisted"] == [
         {"kind": "skill", "name": "spare", "source": str(lo / "skills" / "spare")},
+        {"kind": "agent", "name": "coder", "source": str(lo / "agents" / "coder.toml")},
         {"kind": "agent", "name": "loose", "source": str(lo / "agents" / "loose.md")}]
 
 
@@ -891,10 +894,13 @@ def test_view_and_drift_leave_out_a_harness_not_present_with_nothing_there(lo, m
     assert install.install().code == 0
     assert read("/api/drift")["count"] == 0
     # Something of loadout's stands in codex's skills folder: codex is drawn and counted.
+    # That folder is inside Codex's home, so placing there makes the home, and codex now
+    # reads as present too.
     kit.manifest(lo, '[user]\nskills = ["review"]\n')
     assert install.install().code == 0
     body = read("/api/view")
-    assert "codex" not in body["present"]
+    assert (tmp_path / "no-codex" / "skills" / "review").is_symlink()
+    assert "codex" in body["present"]
     assert "codex" in body["shown"]
 
 

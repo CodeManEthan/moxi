@@ -30,7 +30,9 @@
    `--skills-form` sets the core's `skills.form` before the first settle step.
 4. Offer each optional extra of the module not yet installed, one by one.
 5. Install the chosen extras by step 2's route, and set up each new module.
-6. Report.
+6. Report. With no one at the keyboard (`moxi._settle.keyboard`) the settle steps ask no
+   install question and set none, and the report ends with one line counting the
+   questions the settled modules left at their defaults (`moxi._settle.left_line`).
 
 A module already present skips step 2 and has its settle step run again.
 
@@ -539,6 +541,23 @@ def snapshot(python: str) -> dict:
         raise InstallError("`moxi modules --json` printed no JSON") from None
 
 
+_LEFT = "import sys\nfrom moxi._settle import left_main\nsys.exit(left_main(sys.argv[1:]))\n"
+
+
+def left_count(python: str, modules: list[str]) -> int:
+    """How many install questions `modules` leave unanswered (`moxi._settle.unanswered`),
+    read by a fresh process; 0 when it can't tell."""
+    try:
+        done = subprocess.run([python, "-c", _LEFT, *modules], capture_output=True,
+                              text=True, check=False)
+    except OSError:
+        return 0
+    try:
+        return int(done.stdout.strip()) if done.returncode == 0 else 0
+    except ValueError:
+        return 0
+
+
 def run_settle(python: str, module: str, *, replace: bool = False,
                accept_diff: bool = False, install_skills: bool | None = None):
     """Run module `module`'s settle step in a fresh process under this install's hold of
@@ -670,6 +689,8 @@ class Installer:
         self.installed: list[str] = []
         self.on: list[str] = []
         self.declined: list[str] = []
+        #: The modules whose settle step ran, in order.
+        self.settled: list[str] = []
 
     # step 1 ----------------------------------------------------------------------
     def run(self) -> int:
@@ -881,6 +902,8 @@ class Installer:
             guard_streams()
             outcome = run_settle(self.env.python, name, replace=self.replace,
                                  accept_diff=self.accept_diff, install_skills=self.skills)
+            if name not in self.settled:
+                self.settled.append(name)
             if outcome.interrupted:
                 raise InstallError(f"interrupted in {name}'s settle step; no later step "
                                    f"ran. Run `moxi install {self.module}` again to finish.")
@@ -959,6 +982,19 @@ class Installer:
                 print(f"{name} offers {', '.join(left)} too: moxi install {name}")
         for name in self.setup_failed:
             print(f"setup failed for {name}; see above", file=sys.stderr)
+        self._left()
+
+    def _left(self) -> None:
+        """With no one at the keyboard, the one line for every install question the
+        settled modules left unanswered, counted by a fresh process so it sees what was
+        just installed (`left_count`)."""
+        from ._settle import keyboard, left_line
+
+        if not self.settled or keyboard():
+            return
+        count = left_count(self.env.python, self.settled)
+        if count:
+            print(left_line(count))
 
 
 def _core_lock():
@@ -1039,4 +1075,4 @@ def _setup_order(items: list[dict], last: str) -> list[dict]:
 
 __all__ = ["main", "Installer", "InstallError", "Req", "union", "parse_from",
            "receipt_entry", "receipt_options", "tool_command", "install_env",
-           "installed_source", "snapshot", "run", "run_settle"]
+           "installed_source", "snapshot", "run", "run_settle", "left_count"]

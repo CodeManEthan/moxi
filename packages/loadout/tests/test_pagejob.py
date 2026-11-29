@@ -72,7 +72,7 @@ def test_a_job_with_no_git_places_nothing_in_a_project_work_tree(
     assert "git isn't on PATH here" in end("j1")["lines"][0]
     assert manifest_bytes(lo) == before
     assert ledger.read() == before_ledger
-    assert not (root / ".claude").exists() and not (root / ".agents").exists()
+    assert not (root / ".claude").exists() and not (root / ".codex").exists()
     assert sorted(p.name for p in root.iterdir()) == [".git"]
 
 

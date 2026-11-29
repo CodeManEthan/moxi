@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import sys
 import threading
 import time
@@ -625,6 +626,20 @@ def test_the_hello_carries_claudes_table_and_the_leg_is_5(leg_rig):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
+def test_the_hello_and_each_guards_line_say_whether_the_config_read_and_what_stands_in(
+        leg_rig):
+    ep, runner, r = leg_rig(judged("a", lambda c: None))
+    assert runner.first["guards_ok"] is True and runner.first["stand_in"] == []
+    # removal on whose guard doesn't load: its fact stands in from the next table.
+    r.problems = (Problem("turns.removal", "load", "it does not load", on=True),)
+    runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup",
+                                   "session_id": "s-1"})
+    line = runner.guards_lines.get(timeout=2)
+    assert line["guards_ok"] is True and line["stand_in"] == ["removal"]
+    assert [e["id"] for e in line["table"]] == ["t.a"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_each_ready_sends_the_table_again_and_names_a_load_failure_once(leg_rig):
     problem = Problem("t.bad", "load", "the file does not load: OSError: gone", on=True)
     ep, runner, r = leg_rig(judged("a", lambda c: None), problems=(problem,))
@@ -864,7 +879,7 @@ def test_a_config_that_wont_read_leaves_the_last_record_standing(turns_env, tmp_
     from moxi_turns.guards import seen
 
     path = tmp_path / "guards-seen.json"
-    seen.write_record([{"id": "turns.removal", "step": "call"}], path=path, now=5.0)
+    seen.write_record({"removal": True}, path=path, now=5.0)
 
     def unreadable():
         raise ValueError("turns.toml does not parse")
@@ -880,6 +895,7 @@ def test_a_config_that_wont_read_leaves_the_last_record_standing(turns_env, tmp_
         assert harness.first_line()
         fake.wait_first()
         assert fake.first["guards"] == [] and runner.config_ok is False
+        assert fake.first["guards_ok"] is False and "removal" in fake.first["stand_in"]
         assert seen.read_record(path)["removal"] is True
         assert "turns' config does not read" in caplog.text
     finally:
@@ -888,13 +904,247 @@ def test_a_config_that_wont_read_leaves_the_last_record_standing(turns_env, tmp_
         runner.close()
 
 
-def test_facts_of_reads_ids_and_steps_alone():
-    from moxi_turns.guards import seen
+import moxi_turns.guards as turns_guards  # noqa: E402 - beside the record's tests
+from moxi_turns.guards import seen  # noqa: E402
 
-    assert seen.facts_of([]) == dict.fromkeys(seen.FACTS, False)
-    assert seen.facts_of([{"id": "turns.removal", "step": "call"},
-                          {"id": "x.y", "step": "ask"}]) == {
-        "removal": True, "no_nested_agents": False, "ask_step": True}
+SHIPPED = {g.name: Found(f"turns.{g.name}", g, "module", module="turns")
+           for g in turns_guards.GUARDS}
+ALL_ON = dict.fromkeys(seen.FACTS, True)
+ALL_OFF = dict.fromkeys(seen.FACTS, False)
+
+
+def ask_found(name="prompt", **kw) -> Found:
+    g = Guard(name=name, calls={"claude": ("*",)}, deny="no", step="ask", **kw)
+    return Found(f"file:t.{name}", g, "toml", path="/g/t.toml")
+
+
+def facts_and_stand_in(loaded, last, *, config_ok=True):
+    got = seen.facts(loaded, last, config_ok=config_ok)
+    return got, seen.stand_in(got, loaded, config_ok=config_ok)
+
+
+def test_facts_follow_what_is_configured_on_and_loaded_guards_are_backed():
+    loaded = Loaded(on=(On(SHIPPED["removal"], ("switch",)),
+                        On(SHIPPED["no-nested-agents"], ("list",)),
+                        On(ask_found(), ("list",))))
+    assert facts_and_stand_in(loaded, ALL_OFF) == (ALL_ON, [])
+    assert facts_and_stand_in(Loaded(off=tuple(SHIPPED.values())), ALL_ON) == (ALL_OFF, [])
+
+
+def test_removal_switched_off_writes_removal_false_whatever_the_record():
+    loaded = Loaded(off=(SHIPPED["removal"],))
+    assert seen.facts(loaded, ALL_ON, config_ok=True)["removal"] is False
+
+
+@pytest.mark.parametrize("problem", [
+    Problem("turns.removal", "shape", "calls is wrong", on=True),
+    Problem("turns.removal", "load", "guards.run names turns.removal, but ...", on=True)])
+def test_removal_on_whose_guard_fails_is_true_and_stands_in(problem):
+    loaded = Loaded(problems=(problem,))
+    for last in (None, ALL_OFF):
+        got, standing = facts_and_stand_in(loaded, last)
+        assert got["removal"] is True and standing == ["removal"]
+
+
+def test_removal_on_whose_match_doesnt_compile_stands_in():
+    bad = replace(SHIPPED["removal"].guard, match={"command": "("})
+    loaded = Loaded(on=(On(Found("turns.removal", bad, "module", module="turns"),
+                           ("switch",)),))
+    got, standing = facts_and_stand_in(loaded, ALL_OFF)
+    assert got["removal"] is True and standing == ["removal"]
+
+
+@pytest.mark.parametrize("problem", [
+    Problem("turns.removal", "switch", "switch turns guards.removal reads off: bad"),
+    Problem("turns", "load", "its guards do not load: ImportError: x")])
+def test_removal_that_cant_be_told_keeps_the_record_and_is_true_with_none(
+        problem, monkeypatch):
+    # In the load case turns' config doesn't read either, so its switches can't be told.
+    monkeypatch.setattr(seen, "_own_switch", lambda gid, env: None)
+    loaded = Loaded(off=(SHIPPED["removal"],) if problem.kind == "switch" else (),
+                    problems=(problem,))
+    assert facts_and_stand_in(loaded, {**ALL_ON, "removal": False})[0]["removal"] is False
+    got, standing = facts_and_stand_in(loaded, None)
+    assert got["removal"] is True and "removal" in standing
+    got, standing = facts_and_stand_in(loaded, ALL_ON)
+    assert got["removal"] is True and "removal" in standing
+
+
+def test_when_turns_own_guards_dont_load_its_switches_say_what_is_on(turns_env):
+    loaded = Loaded(problems=(Problem("turns", "load",
+                                      "its guards do not load: ImportError: x"),))
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    got, standing = facts_and_stand_in(loaded, ALL_OFF)
+    assert got["removal"] is True and got["no_nested_agents"] is False
+    assert "removal" in standing and "no_nested_agents" not in standing
+    write_config(turns_env, "[guards]\nremoval = false\nno_nested_agents = true\n")
+    got, standing = facts_and_stand_in(loaded, ALL_ON)
+    assert got["removal"] is False and got["no_nested_agents"] is True
+    assert "no_nested_agents" in standing and "removal" not in standing
+
+
+def test_an_ask_step_file_that_doesnt_load_keeps_ask_step_and_stands_in():
+    loaded = Loaded(problems=(Problem("/g/ask.py", "load", "the file does not load: x",
+                                      on=True),))
+    for last in (None, {**ALL_OFF, "ask_step": True}):
+        got, standing = facts_and_stand_in(loaded, last)
+        assert got["ask_step"] is True and standing == ["ask_step"]
+    got, standing = facts_and_stand_in(loaded, ALL_OFF)
+    assert got["ask_step"] is False and standing == []
+
+
+def test_a_loaded_ask_step_guard_beside_a_broken_one_is_true_and_not_backed():
+    loaded = Loaded(on=(On(ask_found(), ("list",)),),
+                    problems=(Problem("/g/other.py", "load", "x", on=True),))
+    got, standing = facts_and_stand_in(loaded, ALL_OFF)
+    assert got["ask_step"] is True and standing == ["ask_step"]
+
+
+def test_a_shipped_call_step_guard_that_fails_says_nothing_of_the_ask_step():
+    loaded = Loaded(problems=(Problem("turns.removal", "shape", "x", on=True),))
+    assert facts_and_stand_in(loaded, ALL_OFF)[0]["ask_step"] is False
+
+
+def test_a_config_that_doesnt_read_takes_the_record_and_stands_in_for_each_true_fact():
+    last = {**ALL_ON, "no_nested_agents": False}
+    got, standing = facts_and_stand_in(Loaded(), last, config_ok=False)
+    assert got == last and standing == ["removal", "ask_step"]
+    assert facts_and_stand_in(Loaded(), None, config_ok=False) == (ALL_ON, list(seen.FACTS))
+
+
+@pytest.mark.parametrize("harness,shell,spawns", [
+    ("claude", "Bash", ("Agent", "Task")),
+    ("codex", "Bash", ("spawn_agent", "collaborationspawn_agent")),
+    ("opencode", "bash", ("task",))])
+def test_the_stand_ins_refuse_by_the_cover_rules_on_each_harness(harness, shell, spawns):
+    entries = seen.stand_ins(ALL_ON, Loaded(), harness, config_ok=False)
+    assert [e.id for e in entries] == ["stand-in:removal", "stand-in:no_nested_agents"]
+    assert all(e.on_error == "deny" and not e.judge and e.step == "call" for e in entries)
+    rm = decide(entries, shell, None, {"command": "rm -rf build"})
+    assert rm.verdict == "deny" and rm.deny == seen.STAND_IN_REASONS["removal"]
+    assert decide(entries, shell, None, {"command": "ls"}).verdict == "next"
+    for tool in spawns:
+        sub = decide(entries, tool, "sub-1", {"message": "go"})
+        assert sub.deny == seen.STAND_IN_REASONS["no_nested_agents"], tool
+        assert decide(entries, tool, None, {"message": "go"}).verdict == "next", tool
+
+
+def test_no_stand_in_for_a_backed_or_false_fact():
+    loaded = Loaded(on=(On(SHIPPED["removal"], ("switch",)),),
+                    off=(SHIPPED["no-nested-agents"],))
+    assert seen.stand_ins(seen.facts(loaded, None, config_ok=True), loaded, "codex",
+                          config_ok=True) == []
+
+
+def test_each_stand_in_reason_says_the_table_or_the_guard_didnt_load_and_what_to_do():
+    for fact, reason in seen.STAND_IN_REASONS.items():
+        assert reason.startswith("turns' guard table, or ") and "didn't load" in reason
+        assert "operator" not in reason and "/home/" not in reason, fact
+
+
+def test_the_runner_keeps_the_facts_and_writes_them_only_when_the_config_read(
+        turns_env, tmp_path):
+    path = tmp_path / "guards-seen.json"
+    seen.write_record({**ALL_OFF, "removal": True}, path=path, now=5.0)
+    problems = (Problem("turns.no-nested-agents", "shape", "x", on=True),)
+    runner = GuardRunner("codex", settings=lambda: ([], 3000), seen_path=path,
+                         load=lambda on: Loaded(on=(On(SHIPPED["removal"], ("switch",)),),
+                                                problems=problems))
+    try:
+        assert runner.facts == ALL_ON                 # before the first load
+        runner.reload()
+        assert runner.facts == {**ALL_OFF, "removal": True, "no_nested_agents": True}
+        assert runner.stand_in == ["no_nested_agents"]
+        assert runner.record_facts() is True
+        assert {k: seen.read_record(path)[k] for k in seen.FACTS} == runner.facts
+        assert runner.take_notes() == [load_line("turns.no-nested-agents", "x",
+                                                 refused=True)]
+    finally:
+        runner.close()
+
+    def unreadable():
+        raise ValueError("turns.toml does not parse")
+    broken = GuardRunner("codex", settings=unreadable, seen_path=path,
+                         load=lambda on: Loaded())
+    try:
+        before = seen.read_record(path)
+        broken.reload()
+        assert broken.facts == {**ALL_OFF, "removal": True, "no_nested_agents": True}
+        assert broken.stand_in == ["removal", "no_nested_agents"]
+        assert broken.record_facts() is False
+        assert seen.read_record(path) == before         # the good write above stands
+    finally:
+        broken.close()
+
+
+def test_a_loader_that_raises_keeps_the_records_facts_and_stands_in_for_them(
+        turns_env, tmp_path):
+    path = tmp_path / "guards-seen.json"
+    seen.write_record({**ALL_OFF, "removal": True}, path=path, now=5.0)
+
+    def raises(on):
+        raise RuntimeError("boom")
+    runner = GuardRunner("codex", settings=lambda: ([], 3000), seen_path=path, load=raises)
+    try:
+        runner.reload()
+        # No fact is written false by a failure: each keeps the record's value.
+        assert runner.facts == {**ALL_OFF, "removal": True}
+        assert runner.stand_in == ["removal"]
+        assert [e.id for e in runner.entries] == [seen.STAND_IN_PREFIX + "removal"]
+        assert runner.record_facts() is True
+        assert {k: seen.read_record(path)[k] for k in seen.FACTS} == runner.facts
+    finally:
+        runner.close()
+
+
+# -- the three guards: unwatched, and a judge that doesn't import ---------------------------
+
+def unwatched_runner(*founds: Found, watched: bool, harness="claude") -> GuardRunner:
+    runner = GuardRunner(harness, settings=lambda: ([], 3000), watched=watched,
+                         load=lambda on: Loaded(on=tuple(On(f, ("list",)) for f in founds)),
+                         record=lambda *a: None, clear=lambda k: None)
+    runner.reload()
+    return runner
+
+
+def test_unwatched_the_three_guards_entries_carry_deny_and_others_keep_theirs():
+    founds = (SHIPPED["removal"], SHIPPED["no-nested-agents"],
+              ask_found(on_error="allow"), judged("mine", lambda c: None))
+    for watched, want in ((True, "allow"), (False, "deny")):
+        runner = unwatched_runner(*founds, watched=watched)
+        try:
+            by = {e.id: e.on_error for e in runner.entries}
+            assert by["turns.removal"] == want and by["file:t.prompt"] == want
+            assert by["turns.no-nested-agents"] == ("allow" if watched else "deny")
+            assert by["t.mine"] == "allow"
+        finally:
+            runner.close()
+
+
+@pytest.mark.parametrize("watched", [True, False])
+def test_a_judge_of_the_three_that_doesnt_import_refuses_in_both_modes(watched):
+    gone = Found("turns.removal", replace(SHIPPED["removal"].guard,
+                                          judge="no_such_guard_module_x:fn"),
+                 "module", module="turns")
+    other = Found("t.other", Guard(name="other", calls={"claude": ("Bash",)},
+                                   judge="no_such_guard_module_y:fn"), "module", module="t")
+    runner = unwatched_runner(gone, other, watched=watched)
+    try:
+        call = ToolCall("claude", "s-1", None, "Bash", "tu-1", {"command": "cd t && rm *"})
+        got = runner.ask(call, ["turns.removal", "t.other"])
+        assert got.deny is not None and got.deny.startswith(
+            break_deny("turns.removal", "its module did not load")[:-1])
+        assert [b.denied for b in got.breaks] == [True, False]
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and len(runner._notes) < 2:
+            time.sleep(0.01)
+        notes = runner.take_notes()
+        assert any(n.startswith("[turns] guard turns.removal could not load")
+                   and n.endswith("are refused until it loads.") for n in notes)
+        assert any(n.startswith("[turns] guard t.other could not load")
+                   and n.endswith("run unchecked.") for n in notes)
+    finally:
+        runner.close()
 
 
 def test_read_record_takes_only_a_whole_record(turns_env, tmp_path):
@@ -906,7 +1156,106 @@ def test_read_record_takes_only_a_whole_record(turns_env, tmp_path):
     assert seen.read_record(path) is None
     path.write_text('{"removal": true, "no_nested_agents": false}')
     assert seen.read_record(path) is None
-    seen.write_record([{"id": "turns.no-nested-agents", "step": "call"}], path=path, now=5.0)
+    seen.write_record({"no_nested_agents": True}, path=path, now=5.0)
     assert seen.read_record(path) == {"at": 5.0, "removal": False,
                                       "no_nested_agents": True, "ask_step": False}
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
+
+
+# -- the guards-only endpoint ----------------------------------------------------------------
+
+SHIPPED_ON = ("[guards]\nremoval = true\nno_nested_agents = true\n"
+              "question_mode = true\n")
+
+
+@pytest.fixture
+def guards_only(turns_env):
+    from moxi_turns.claude_endpoint import GuardsOnly
+
+    made = []
+
+    def make(**kw):
+        rd, w = pipe_pair()
+        harness = GuardsOnly(w, cwd="/work", **kw)
+        endpoint_dir = harness.make_dir()
+        harness.serve(protocol.endpoint_socket(endpoint_dir, protocol.MOD_SOCK))
+        runner = FakeRunner(rd)
+        assert harness.first_line()
+        runner.wait_first()
+        made.append((harness, w))
+        return harness, runner
+
+    yield make
+    for harness, w in made:
+        harness.close()
+        w.close()
+
+
+def test_a_guards_only_endpoint_sends_the_unwatched_table_and_writes_the_record(
+        turns_env, guards_only):
+    from moxi_turns.guards import seen
+
+    write_config(turns_env, SHIPPED_ON)
+    harness, runner = guards_only()
+    first = runner.first
+    assert set(first) == {"op", "leg", "mod_sock", "endpoint_version", "pid", "guards",
+                          "guards_ok", "stand_in"}
+    assert first["op"] == leg.LINE_HELLO and first["leg"] == leg.LEG
+    # Question mode is left out; the three guards' entries refuse when they can't check.
+    assert [(e["id"], e["on_error"]) for e in first["guards"]] == [
+        ("turns.removal", "deny"), ("turns.no-nested-agents", "deny")]
+    assert first["guards_ok"] is True and first["stand_in"] == []
+    record = seen.read_record()
+    assert {k: record[k] for k in seen.FACTS} == {
+        "removal": True, "no_nested_agents": True, "ask_step": False}
+    # No caller finds the session, and nothing but the guards is served.
+    runner.session("s-g")
+    assert moxi_turns.find(session_id="s-g") is None
+    assert harness.session_id == "s-g"
+    answer = runner.post(leg.PATH_GUARD, {
+        "call": {"tool": "Bash", "input": {"command": "cd /tmp/x && rm -rf *"}},
+        "guards": ["turns.removal"]})
+    assert answer["deny"]
+    assert runner.post(leg.PATH_GUARD, {"call": {"tool": "Bash",
+                                                 "input": {"command": "ls"}},
+                                        "guards": ["turns.removal"]}) == {
+        "ok": True, "lines": [], "broken": []}
+    for path in (leg.PATH_CONTEXT, leg.PATH_STOP, leg.PATH_AFTER_TOOL, leg.PATH_USAGE,
+                 leg.PATH_GATE_ENTRY):
+        status, _ = post(runner.mod_sock, path, {})
+        assert status == 400, path
+    with pytest.raises(queue.Empty):
+        runner.lines.get(timeout=0.2)
+
+
+def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_env):
+    write_config(turns_env, SHIPPED_ON)
+    rd, w = pipe_pair()
+    harness = ClaudeHarness(w, pid=os.getpid(), cwd="/work")
+    ep = Endpoint(harness, registry=Registry())
+    try:
+        ep.prepare()
+        harness.serve(str(ep.dir / protocol.MOD_SOCK))
+        runner = FakeRunner(rd)
+        assert harness.first_line()
+        runner.wait_first()
+        by = {e["id"]: e["on_error"] for e in runner.first["guards"]}
+        assert by == {"turns.removal": "allow", "turns.no-nested-agents": "allow",
+                      "turns.question-mode": "deny"}
+        assert runner.first["guards_ok"] is True and runner.first["stand_in"] == []
+    finally:
+        ep.stop("the test ended")
+        w.close()
+
+
+def test_a_guards_only_endpoint_whose_config_doesnt_read_stands_in_by_the_record(
+        turns_env, guards_only):
+    from moxi_turns.guards import seen
+
+    seen.write_record({"removal": True}, now=5.0)
+    write_config(turns_env, "[guards\n")
+    harness, runner = guards_only()
+    assert runner.first["guards"] == [] and runner.first["guards_ok"] is False
+    assert runner.first["stand_in"] == ["removal"]
+    # Nothing is written over the record a config that reads left.
+    assert seen.read_record()["at"] == 5.0

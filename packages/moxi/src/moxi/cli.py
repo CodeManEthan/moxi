@@ -77,16 +77,18 @@ CMD_SHORTCUT_MARKER = "rem moxi shortcut: "
 def main(argv: list[str] | None = None) -> int:
     """The `moxi` console script. Returns the exit code.
 
-    Run as the console script (no `argv` given), every command but `help`, `version` and
+    Run as the console script (no `argv` given), a `TZ` in its environment sets the run's
+    time zone (`moxi.times.use_run_zone`), and every command but `help`, `version` and
     `run` first tells each stray not told before (`moxi.strays`), then records the
     terminal's environment when it changed and a person typed the command
-    (`_record_terminal`). A caller passing `argv` in process runs the command alone, and
-    records nothing.
+    (`_record_terminal`). A caller passing `argv` in process runs the command alone, in
+    the zone the settings give, and records nothing.
     """
     console = argv is None
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
         if console:
+            _use_run_zone()
             _tell_strays(argv)
             _record_terminal(argv)
         return _main(argv)
@@ -122,6 +124,16 @@ def _main(argv: list[str]) -> int:
         sys.stderr.write(USAGE)
         return 2
     return dispatch(first, rest)
+
+
+def _use_run_zone() -> None:
+    """Show this run's times in the zone a `TZ` in the console script's environment names;
+    a value the zone database can't load is ignored, and the doctor's time row says so."""
+    value = os.environ.get("TZ")
+    if value:
+        from . import times
+
+        times.use_run_zone(value)
 
 
 #: The first words that skip the stray check, and the terminal record step.
@@ -828,8 +840,8 @@ def _config(argv: list[str]) -> int:
         return 0
     if args.action == "check":
         try:
-            checked = config._check_config(module, schema, None if found is None
-                                           else found.config_check)
+            checked = config._check_config(module, schema,
+                                           config._check_target(module, found))
         except config.ConfigError as exc:
             _error(str(exc))
             return 1
@@ -873,11 +885,18 @@ def _show_keys(module: str, schema, path) -> int:
         record = last.get(key.name)
         if record is not None:
             print(f"    last {_DONE.get(record.get('op'), 'changed')} by "
-                  f"{record.get('by')} at {record.get('at')}")
+                  f"{record.get('by')} at {_shown_at(record.get('at'))}")
     return 0
 
 
 _DONE = {"set": "set", "unset": "unset", "add": "added to", "remove": "removed from"}
+
+
+def _shown_at(at) -> str:
+    """A history line's stamp as the time settings show it."""
+    from . import times
+
+    return times.moment(at) if at else "an unknown time"
 
 
 def _show_tables(module: str, found) -> int:
@@ -912,7 +931,7 @@ def _show_tables(module: str, found) -> int:
         record = last.get(item["name"])
         if record is not None:
             print(f"    last {_DONE.get(record.get('op'), 'changed')} by "
-                  f"{record.get('by')} at {record.get('at')}")
+                  f"{record.get('by')} at {_shown_at(record.get('at'))}")
     return 1 if failed else 0
 
 

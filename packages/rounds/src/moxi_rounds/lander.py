@@ -28,9 +28,13 @@ from the user manager's environment and not the caller's. Its output goes to
 `lander.log` in the repo's queue folder.
 
 **When it exits** (`run`): when `settled` says nothing keeps it: no member waits, no
-message comms could not take is still being tried, and the target's head has a full run
-that has ended and been read (or one the lander gave up on: pushed twice with no run,
-or, with no ref to push to, read with no run for `batching.ABSENT_S`). To exit it
+batch runs, no message comms could not take is still being tried, and no head the
+lander pushed for a full run is still owed a read (`batching.owed_heads`). Each owed
+head is read or given up within one full run, or two `batching.ABSENT_S` windows after
+its pushes. A full run at the target's head the lander did not push keeps it for
+nothing: it is read while the lander runs. A red batch waiting on a given-up `M` is a
+running batch, so the lander stays until a run there is read (pushed by hand) or the
+target moves; the director was told when `M` was given up. To exit it
 releases the lock, then reads the queue again: if a member waits and the lock is free,
 it takes the lock again and goes on. A `finish` that appends after that read starts its
 own lander, which finds the lock free. So while a member waits, a lander
@@ -194,11 +198,10 @@ def queue_repos(settings=None) -> list[str]:
 def settled(repo: str, queue: queue_file.Queue, *, env=None) -> bool:
     """Whether nothing keeps the lander: no member waits, no batch runs (one whose
     members all left runs until the lander ends it), no message comms could not take is
-    still being tried (`telling.trying`, bounded by `telling.UNSENT_S`), and the
-    target's head has a full run that has ended and been read, or one given up on
-    (`batching.main_owed`)."""
+    still being tried (`telling.trying`, bounded by `telling.UNSENT_S`), and no head
+    the lander pushed is still owed a read (`batching.main_owed`)."""
     return (not queue.queued() and not queue.running_batches()
-            and not telling.trying(queue) and not batching.main_owed(repo, queue))
+            and not telling.trying(queue) and not batching.main_owed(queue))
 
 
 def run(repo: str, *, say: Callable[[str], None] = print,

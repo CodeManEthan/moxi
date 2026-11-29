@@ -66,6 +66,33 @@ code { font-family: var(--moxi-font-mono); }
 
 .moxi-settings:hover { color: var(--moxi-text); }
 
+/* The window form: the page's name and the item it reads, and the way back at the right. */
+.moxi-window-name {
+  min-width: 0;
+  margin-left: 20px;
+  overflow: hidden;
+  color: var(--moxi-text-dim);
+  font-size: 14px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.moxi-back-into {
+  flex: none;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--moxi-text-dim);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.moxi-back-into:hover { color: var(--moxi-text); }
+#moxi-shell[data-window] .moxi-panel { max-width: 1180px; }
+
 /* The band: a layer over the page from the top edge, its names under the top line.
    Names that do not fit one row wrap onto further rows; none splits. */
 .moxi-pages {
@@ -132,6 +159,8 @@ a:focus-visible, button:focus-visible {
 /* At a phone's width the band is one name per line. */
 @media (max-width: 720px) {
   .moxi-top { height: 40px; padding: 16px 16px 0; }
+  .moxi-window-name { margin-left: 12px; }
+  .moxi-back-into { margin-left: 12px; }
   .moxi-pages { display: block; padding: 52px 16px 10px; }
   .moxi-pages-group { display: block; }
   .moxi-pages-group + .moxi-pages-group { margin-top: 16px; }

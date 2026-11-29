@@ -22,6 +22,7 @@ from moxi_comms.connector.link import BOUND, HELD, Link
 from moxi_comms.mcp import tools as mcp_tools
 from moxi_comms.paths import comms_db, daemon_socket
 
+from connector_kit import check
 from conftest import wait_until, write_transcript
 
 _host = modules.load("connector", interface=1)
@@ -95,6 +96,7 @@ def call(tools, name, args=None, *, written=True):
     async def go():
         ctx = Ctx()
         got = await getattr(tools, name)(args or {}, ctx)
+        check(tools, name, got)
         await ctx.answered(written=written)
         return got, ctx
     return run(go())
@@ -181,12 +183,13 @@ def test_a_send_to_a_session_with_no_endpoint_says_it_is_held_and_names_no_comma
     got, _ = call(tools, "send", {"to": "reviewer@proj-a", "text": "x", "posture": "none"})
     assert not got.is_error, got.text
     assert got.structured["recipients"] == [{"name": "reviewer@proj-a",
-                                             "delivery": "waiting"}]
+                                             "delivery": "waiting",
+                                             "reason": HELD_UNTIL_REACHABLE}]
     assert got.structured["notes"] == [HELD_UNTIL_REACHABLE]
     assert got.text.split("\n")[1:] == [HELD_UNTIL_REACHABLE]
     waited = wait_call(tools, {"to": "reviewer@proj-a", "text": "ok?", "wait_s": 5})
     assert waited.structured["outcome"] == "not-delivered"
-    assert waited.structured["notes"] == [HELD_UNTIL_REACHABLE]
+    assert waited.structured["notes"] == [HELD_UNTIL_REACHABLE, tools_mod.LATER]
     for text in (got.text, waited.text):
         assert "moxi" not in text and "doctor" not in text, text
         assert_connector_words(text)
@@ -219,7 +222,7 @@ def ask(rig, text="which branch?"):
 def open_note(result):
     """The one note of a sent answer that lists open asks, as lines."""
     [note] = [n for n in result.structured["notes"] if n.startswith("Still open:")]
-    assert result.text.endswith(note)
+    assert note in result.text
     return note.split("\n")
 
 
@@ -453,6 +456,26 @@ def test_a_failed_count_read_answers_an_error_and_reads_nothing(rig, tools, link
     assert [m["id"] for m in got.structured["messages"]] == ids
 
 
+def test_a_count_read_the_daemon_refuses_answers_the_code_refused(rig, tools, link):
+    ids = [post(rig, [ME], f"m{i}") for i in range(2)]
+    assert wait_until(lambda: len(link.pending()) == 2)
+    real = link.read
+
+    def refusing(method, params=None):
+        if method == "agents":
+            raise DaemonError("no", code=-32000, data={"reason": "the read was refused"})
+        return real(method, params)
+
+    link.read = refusing
+    try:
+        got, _ = call(tools, "check_messages")
+    finally:
+        link.read = real
+    assert got.is_error and got.refusal == "refused"
+    assert got.text == "comms refused the read: the read was refused"
+    assert unread(rig) == set(ids)
+
+
 def test_a_cancel_while_the_digest_opens_leaves_the_mail_unread(rig, tools, link):
     """The connector cancels a call whose caller hung up. A cancel that lands while the
     daemon opens the digest must not leave the messages in a digest nothing settles."""
@@ -514,6 +537,8 @@ def test_two_overlapping_checks_never_return_the_same_mail(rig, tools, link):
         await asyncio.sleep(0.3)                     # its count read, then the lock
         go_on.set()
         r1, r2 = await asyncio.gather(first, second)
+        check(tools, "check_messages", r1)
+        check(tools, "check_messages", r2)
         await c1.answered(written=True)
         await c2.answered(written=True)
         return r1, r2
@@ -555,6 +580,7 @@ def wait_call(tools, args, during=None):
         if during is not None:
             await asyncio.to_thread(during)
         got = await task
+        check(tools, "send_and_wait", got)
         await ctx.answered(written=True)
         return got
     return run(go())
@@ -667,6 +693,7 @@ def test_send_and_wait_gets_a_reply_during_the_wait(rig, tools):
     assert got.structured["outcome"] == "replied", got.text
     assert got.structured["reply"]["text"] == "yes"
     assert got.structured["other_new"] == 0
+    assert got.structured["wait_s"] == 5
     assert got.text.startswith("Reply from planner@proj-a:")
 
 
@@ -690,6 +717,8 @@ def test_send_and_wait_times_out(rig, tools):
     planner(rig)
     got = wait_call(tools, {"to": "planner@proj-a", "text": "ok?", "wait_s": 1})
     assert got.structured["outcome"] == "no-reply"
+    assert got.structured["wait_s"] == 1
+    assert got.structured["notes"][-1] == tools_mod.LATER
     assert got.text.startswith("No reply within 1 second. The message was sent, msg ")
     assert tools.waiting == 0
 
@@ -762,8 +791,10 @@ def test_send_and_wait_never_shows_a_reply_withdrawn_before_the_open(rig, tools,
 def test_send_and_wait_to_a_recipient_that_cant_read_now_answers_at_once(rig, tools):
     got = wait_call(tools, {"to": "main@proj-b", "text": "ok?", "wait_s": 5})
     assert got.structured["outcome"] == "not-delivered"
+    assert got.structured["wait_s"] is None
+    assert got.structured["notes"][-1] == tools_mod.LATER
     first, *notes = got.text.split("\n")
-    assert first.endswith(tools_mod.LATER)
+    assert first.startswith("Sent, msg ")
     assert notes == got.structured["notes"] and notes[0].startswith("NOTE: main@proj-b is not")
 
 
@@ -775,6 +806,37 @@ def test_send_and_wait_to_a_held_recipient_answers_at_once(rig, tools):
     assert got.structured["outcome"] == "not-delivered"
     assert "lead@proj-a: held for its next turn" in got.text
     assert got.text.endswith(tools_mod.LATER)
+
+
+def reads_no_row(monkeypatch):
+    """The daemon's read of a claude-shim binding: `no-cache`, no lifetime row."""
+    from moxi_comms import cache
+    real = cache.clock_state
+
+    def reads(adapter, session_id, **kw):
+        if adapter == "claude-shim":
+            return cache.Clock(cache.NO_CACHE, reason="no lifetime row for this model",
+                               code=cache.NO_ROW)
+        return real(adapter, session_id, **kw)
+
+    monkeypatch.setattr(cache, "clock_state", reads)
+
+
+def test_a_send_to_a_cache_comms_cant_read_says_unchecked_and_send_and_wait_waits(
+        rig, tools, monkeypatch):
+    """A recipient delivered with no clock to read its cache by is `unchecked`, said as
+    delivered with the doubt; `send_and_wait` waits on it as on a live one."""
+    planner(rig)
+    reads_no_row(monkeypatch)
+    got, _ = call(tools, "send", {"to": "planner@proj-a", "text": "status?",
+                                  "posture": "none"})
+    assert not got.is_error, got.text
+    (r,) = got.structured["recipients"]
+    assert (r["name"], r["delivery"]) == ("planner@proj-a", "unchecked")
+    assert ("planner@proj-a: delivered now, but comms can't tell whether its cache is "
+            "warm") in got.text
+    waited = wait_call(tools, {"to": "planner@proj-a", "text": "ok?", "wait_s": 1})
+    assert waited.structured["outcome"] == "no-reply", waited.text
 
 
 def test_other_new_messages_never_count_the_reply_found_in_the_pushes(rig, tools, link):
@@ -830,6 +892,7 @@ def test_a_wait_over_wait_max_waits_wait_max_and_the_schema_says_so(rig, tools):
     tools.wait_max = 1
     got = wait_call(tools, {"to": "planner@proj-a", "text": "x", "wait_s": 6})
     assert got.structured["outcome"] == "no-reply"
+    assert got.structured["wait_s"] == 1
     assert got.text.startswith("No reply within 1 second.")
     schema = tools_mod.inputs()["send_and_wait"]["properties"]["wait_s"]
     assert schema["maximum"] == CONNECTOR_WAIT_CEILING
@@ -878,9 +941,26 @@ def test_a_message_to_both_names_comes_once(rig, tools, link):
 def test_agents_lists_who_can_be_messaged_without_send_only_names(rig, tools):
     planner(rig)
     got, _ = call(tools, "agents")
-    names = {r["name"] for r in got.structured["agents"]}
-    assert {"planner@proj-a", ME, "main@proj-b"} <= names
+    agents = {r["name"]: r for r in got.structured["agents"]}
+    assert {"planner@proj-a", ME, "main@proj-b"} <= set(agents)
+    assert agents["planner@proj-a"]["tier"] == "chosen"
+    assert agents[ME]["tier"] == "standing"
+    assert agents["main@proj-b"]["tier"] is None
     assert "planner@proj-a" in got.text
+    assert "main@proj-b" in got.text and "not running" in got.text
+
+
+def test_agents_empty_roster_says_nothing_is_addressable():
+    assert tools_mod.render_agents({"agents": []}) == (
+        "no live bindings — nothing is addressable right now.")
+
+
+def test_every_schema_bearing_tool_has_one_render():
+    from moxi_comms import connector
+
+    expected = {tool.name for tool in connector.PROVIDER.tools
+                if tool.output_schema is not None}
+    assert set(connector.RENDERS) == expected
 
 
 def test_the_annotations_are_truthful():
@@ -956,6 +1036,7 @@ def test_the_host_finds_comms_provider_and_its_tools_answer_through_it(rig, link
         return await by_name["agents"].call({}, ctx)
 
     got = run(go())
+    check(comms.tools, "agents", got)
     assert isinstance(got, provider_api.Result) and not got.is_error
     assert ME in {r["name"] for r in got.structured["agents"]}
     rows = provider.status()

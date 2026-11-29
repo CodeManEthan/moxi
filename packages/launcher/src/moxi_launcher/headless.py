@@ -9,9 +9,9 @@ and no `[defaults]` read), so it keeps the row's values and the stamps its reque
 (`STAMPS`, kept in its values), under a request id of its own, launched by `by` (the
 caller's identity when None, as a launch with no actor). A resume keeps the session
 id, so every round of a session continued this way names one transcript. It is refused,
-with nothing written, when no launch holds the id (`not-launched`), the launch was not
-headless (`not-headless`), or the session is still running or starting (`live`: the
-store's check as the row is written).
+with nothing written, when no launch holds the id (`not-launched`), the launch is a
+plain harness's (`plain-harness`), the launch was not headless (`not-headless`), or the
+session is still running or starting (`live`: the store's check as the row is written).
 
 **Ending a headless launch** ends its process and every descendant, on every system. The
 row's pid and start time name the process; when `moxi.proc.identity` no longer matches
@@ -91,6 +91,7 @@ def continue_headless(session_id: str, text: str, *, request_id: str | None = No
         row = store.resolve(conn, session_id) if conn is not None else None
     if row is None:
         raise target.NotLaunched()
+    catalog.refuse_plain(row.harness, "continue")
     if row.target != "headless":
         raise NotHeadless("target", f"launch {row.request_id} ran in its {row.target}, and "
                                     "only a headless launch is continued headless",
@@ -129,9 +130,10 @@ def end_headless(request_id: str, *, env: Mapping[str, str] | None = None) -> En
     return Ended(ENDED) if not proc.alive(root) else Ended(FAILED, "it still runs")
 
 
-def end_tree(root: proc.ProcId) -> None:
+def end_tree(root: proc.ProcId, *, reap: bool = True) -> None:
     """End the process `root` names and every descendant, TERM first and KILL to what is
-    left after `KILL_GRACE_S`; nothing when its pid no longer names that process."""
+    left after `KILL_GRACE_S`; nothing when its pid no longer names that process. With
+    `reap` false, a root that is this process's child is left for its caller to read."""
     import psutil
 
     if not proc.alive(root):
@@ -154,7 +156,8 @@ def end_tree(root: proc.ProcId) -> None:
         _signal_group(root.pid, signal.SIGKILL)
     for item in ([top] if top is not None and proc.alive(root) else []) + below:
         _quiet(item.kill)
-    _reap(root.pid)
+    if reap:
+        _reap(root.pid)
 
 
 def _signal_group(pgid: int, signum: int) -> None:

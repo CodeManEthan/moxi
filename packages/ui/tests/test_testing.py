@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from moxi_dev.testing import short_dir, wait_for
 from moxi_ui.session import LIMIT
-from moxi_ui.testing import WAIT_S
+from moxi_ui.testing import LANDING_PATH, WAIT_S
 from moxi_ui.testing.shell import Session
 from playwright.sync_api import expect
 
@@ -186,6 +186,21 @@ def test_ui_shells_anchors_a_wider_fixture_s_shell_at_its_home(wider_fixture_say
     assert testing._in_wider_fixture() is False
 
 
+def test_a_shell_and_what_it_starts_carry_the_test_kits_run_name(tmp_path, monkeypatch):
+    from moxi.terminal import TEST_RUN_PID_ENV
+    from moxi_ui.testing.shell import shell_env
+
+    assert shell_env(tmp_path)[TEST_RUN_PID_ENV] == os.environ[TEST_RUN_PID_ENV]
+    # As the shell starts its page servers and the `moxi` commands a save runs.
+    done = subprocess.run([sys.executable, "-P", "-c",
+                           "import moxi.terminal as t; print(t.agent())"],
+                          env=shell_env(tmp_path), capture_output=True, text=True,
+                          timeout=60)
+    assert done.stdout.strip() == "None", done.stderr
+    monkeypatch.delenv(TEST_RUN_PID_ENV)
+    assert TEST_RUN_PID_ENV not in shell_env(tmp_path)
+
+
 def test_a_shells_env_cant_move_it_out_of_its_home(tmp_path):
     from moxi_ui.testing.shell import TestShell, shell_env
 
@@ -223,7 +238,7 @@ def test_the_fixture_components_keep_the_contract_and_fit_a_phone(ui_page, ui_co
                                                                  ui_width_check):
     block = ui_component_check(ui_page, "fixture", "block")
     assert block.element == "moxi-fixture-block" and block.tokens == ["accent"]
-    # The modules view placed the block already; the tag's script is fetched now.
+    # The landed page placed no component, so the check fetches the tag's script itself.
     tag = ui_component_check(ui_page, "fixture", "tag", {"label": "x"}, keep=True)
     assert any(url.endswith("/m/fixture/tag.js") for url in tag.requests)
     assert tag.locator.evaluate("e => e.shadowRoot.textContent") == "x"
@@ -429,6 +444,21 @@ def test_each_context_is_fresh_from_one_stored_sign_in_and_a_refused_one_signs_i
                                      "{headers: {'X-Moxi-Key': localStorage.getItem("
                                      "'moxi-ui-key')}})).status")
     assert status == 200
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_a_signed_in_context_lands_where_no_server_starts_and_home_then_starts_the_fixtures(
+        ui_shells, fixture_site, ui_contexts):
+    # A fresh shell, so its one sign-in runs here too: the fixture has two Home rows, so
+    # landing on Home or signing in through it would start the fixture's server.
+    shell = ui_shells(site=[fixture_site])
+    page = ui_contexts(shell).pages[0]
+    assert page.url == shell.url + LANDING_PATH
+    expect(page.locator("#moxi-panel > moxi-ui-page")).to_be_attached()
+    assert {row["module"]: row["starts"] for row in shell.servers() if row["starts"]} == {}
+    page.goto("/m/ui/")
+    assert shell.wait_server("fixture", "running")["starts"] == 1
 
 
 def test_the_testing_extra_needs_a_platformdirs_that_reads_the_windows_overrides():

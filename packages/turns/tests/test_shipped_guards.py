@@ -58,13 +58,16 @@ def guards_switches() -> set[str]:
 
 
 def test_the_declarations_match_the_design():
-    assert REMOVAL.calls == {"claude": ("Bash",)} and REMOVAL.who == "any"
+    assert REMOVAL.calls == {"claude": ("Bash",), "codex": ("Bash",),
+                             "opencode": ("bash",)} and REMOVAL.who == "any"
     assert REMOVAL.match == {"command": guards.REMOVAL_MATCH} and REMOVAL.match_flags == "i"
     assert regex_problem(guards.REMOVAL_MATCH) is None
     assert (REMOVAL.judge, REMOVAL.on_error, REMOVAL.switch) == (
         "moxi_turns.guards.removal:judge", "allow", "guards.removal")
     nested = BY_NAME["no-nested-agents"]
-    assert nested.calls == {"claude": ("Agent", "Task"), "codex": ("spawn_agent",)}
+    assert nested.calls == {"claude": ("Agent", "Task"),
+                            "codex": ("spawn_agent", "collaborationspawn_agent"),
+                            "opencode": ("task",)}
     assert (nested.who, nested.judge, nested.switch) == ("agents", None,
                                                          "guards.no_nested_agents")
     assert nested.deny == guards.NO_NESTED_AGENTS_DENY
@@ -233,6 +236,34 @@ def test_the_reason_gives_two_fixes_and_names_no_ones_paths():
     assert "hook" not in answer.reason
 
 
+@pytest.mark.parametrize("harness,tool", [("codex", "Bash"), ("opencode", "bash")])
+def test_removal_refuses_a_codex_and_an_opencode_shell_call_with_that_harness_reason(
+        harness, tool):
+    on = guards.On(found(REMOVAL), ("switch",))
+    entry = entry_for(on, harness, 3000)
+    assert entry is not None and entry.judge is True and entry.calls == (tool,)
+    command = "cd t && rm -rf *"
+    assert decide([entry], tool, None, {"command": command}).verdict == "ask"
+    assert decide([entry], tool, None, {"command": "ls -la"}).verdict == "next"
+    answer = removal.judge(ToolCall(harness, "s-1", None, tool, "tu-1", {"command": command}))
+    assert isinstance(answer, Deny) and answer.reason == removal.REASON_T_UNWATCHED
+    assert removal.HARNESS_REASONS[harness] == {"T": removal.REASON_T_UNWATCHED}
+    assert removal.judge(ToolCall(harness, "s-1", None, tool,
+                                  input={"command": "rm -rf ~/tmp/x/*"})) is None
+
+
+def test_the_unwatched_reason_drops_the_approval_stop_and_keeps_the_fixes():
+    reason = removal.REASON_T_UNWATCHED
+    assert reason.startswith("Refused before it ran (turns removal guard")
+    assert "Claude Code" not in reason and "approval" not in reason
+    assert "nobody watching" in reason and "a folder nobody checked" in reason
+    assert "(1) Drop the cd and use full paths" in reason and "git -C DIR" in reason
+    assert "(2) If the text is file content" in reason
+    assert "/home/" not in reason and "operator" not in reason and "hook" not in reason
+    assert removal.refusal("cd t && rm -rf *") == removal.REASON_T
+    assert removal.refusal("cd t && rm -rf *", "codex") == removal.REASON_T_UNWATCHED
+
+
 def test_the_checked_claude_code_version_is_a_constant():
     assert removal.CHECKED_CLAUDE == "2.1.325"
 
@@ -244,8 +275,13 @@ def test_the_checked_claude_code_version_is_a_constant():
     ("claude", "Agent", None, "next"), ("claude", "Agent", "", "next"),
     ("claude", "Bash", "a-1", "next"),
     ("codex", "spawn_agent", "a-1", "deny"), ("codex", "spawn_agent", None, "next"),
-    ("codex", "Agent", "a-1", "next")])
-def test_no_nested_agents_is_data_only_on_both_harnesses(harness, tool, agent, want):
+    ("codex", "collaborationspawn_agent", "a-1", "deny"),
+    ("codex", "collaborationspawn_agent", None, "next"),
+    ("codex", "collaborationwait_agent", "a-1", "next"),
+    ("codex", "Agent", "a-1", "next"),
+    ("opencode", "task", "ses_child", "deny"), ("opencode", "task", None, "next"),
+    ("opencode", "bash", "ses_child", "next")])
+def test_no_nested_agents_is_data_only_on_every_harness(harness, tool, agent, want):
     on = guards.On(found(BY_NAME["no-nested-agents"]), ("switch",))
     entry = entry_for(on, harness, 3000)
     assert entry is not None and entry.judge is False
@@ -255,9 +291,12 @@ def test_no_nested_agents_is_data_only_on_both_harnesses(harness, tool, agent, w
         assert d.deny == guards.NO_NESTED_AGENTS_DENY and not d.ask
 
 
-def test_no_nested_agents_covers_nothing_on_opencode():
-    on = guards.On(found(BY_NAME["no-nested-agents"]), ("switch",))
-    assert entry_for(on, "opencode", 3000) is None
+def test_the_codex_matcher_names_both_spawn_names_exactly():
+    from moxi_turns import codex_hooks
+
+    nested = BY_NAME["no-nested-agents"]
+    assert codex_hooks.matcher(nested.patterns("codex")) == \
+        "spawn_agent|collaborationspawn_agent"
 
 
 # -- question mode ---------------------------------------------------------------------------

@@ -1,0 +1,91 @@
+"""turns' `SETUP` and `TEARDOWN`: a step per harness, each in its own module.
+
+`setup()` runs, in order:
+
+1. Claude's step (`claude_setup.setup`): the placed plugin copy, its `endpoint.json`
+   and the user-scope plugins.
+2. Codex's step (`codex_user.place`): turns' guards hook and its trust in the user's
+   Codex config, so every Codex run on the machine is judged.
+3. OpenCode's step (`opencode_plugin.place`): turns' guards plugin and its settings file
+   in the user's OpenCode plugin folder, so every OpenCode run on the machine is judged.
+
+Each step is skipped, with one line, when its harness isn't installed here (Claude Code's
+when `claude` isn't on PATH, Codex's when `codex_user.installed` says no, OpenCode's when
+`opencode_plugin.installed` says no), and writes nothing then: run `moxi install turns`
+again once that harness is installed. Each step runs whatever the one before it did, and
+`setup()` returns 1 when any failed.
+
+`teardown()` takes turns' hook out of the user's Codex config and its plugin out of the
+user's OpenCode plugin folder, whether or not that harness is still installed, then runs
+Claude's teardown, which removes the marketplace and every placement of turns'. A step
+that fails stops the uninstall.
+"""
+
+from __future__ import annotations
+
+import sys
+
+from . import claude_setup, codex_user, opencode_plugin
+
+
+def setup() -> int:
+    """turns' `SETUP`. Safe to repeat. Prints what it did; returns 0, or 1 when a step
+    failed."""
+    failed = claude_setup.setup() != 0
+    failed = _codex_step() or failed
+    failed = _opencode_step() or failed
+    return 1 if failed else 0
+
+
+def _codex_step() -> bool:
+    """Codex's step; True when it failed."""
+    if not codex_user.installed():
+        print(f"turns: {codex_user.SKIPPED}")
+        return False
+    try:
+        print(f"turns: {codex_user.place()}")
+    except (codex_user.CodexConfigError, OSError, LookupError) as exc:
+        print(f"turns: cannot place the Codex guards hook: {exc}. Codex runs every call "
+              "unguarded until it is placed; fix that and run moxi install turns again",
+              file=sys.stderr)
+        return True
+    return False
+
+
+def _opencode_step() -> bool:
+    """OpenCode's step; True when it failed."""
+    if not opencode_plugin.installed():
+        print(f"turns: {opencode_plugin.SKIPPED}")
+        return False
+    try:
+        print(f"turns: {opencode_plugin.place()}")
+    except (OSError, LookupError) as exc:
+        print(f"turns: cannot place the OpenCode guards plugin: {exc}. OpenCode runs every "
+              "call unguarded until it is placed; fix that and run moxi install turns again",
+              file=sys.stderr)
+        return True
+    return False
+
+
+def teardown() -> int:
+    """turns' `TEARDOWN`. Returns 0, or 1 when a step failed, which stops the uninstall."""
+    try:
+        for line in codex_user.remove():
+            print(f"turns: {line}")
+    except (codex_user.CodexConfigError, OSError, LookupError) as exc:
+        print(f"turns: cannot remove the Codex guards hook: {exc}. Fix that and uninstall "
+              "again, or uninstall without it: moxi uninstall turns --skip-teardown",
+              file=sys.stderr)
+        return 1
+    try:
+        for line in opencode_plugin.remove():
+            print(f"turns: {line}")
+    except OSError as exc:
+        print(f"turns: cannot remove the OpenCode guards plugin: {exc}. Fix that and "
+              "uninstall again, or uninstall without it: moxi uninstall turns --skip-teardown",
+              file=sys.stderr)
+        return 1
+    return claude_setup.teardown()
+
+
+__all__ = ["setup", "teardown"]

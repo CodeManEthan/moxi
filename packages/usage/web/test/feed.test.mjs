@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  Feed, parseIndexEvent, parseLimits, parseReport, parseStatus, passOutcome, RETRIES,
+  Feed, parseIndexEvent, parseLimits, parseReport, parseRestartPoint, parseStatus, passOutcome, RETRIES,
 } from "../src/feed.ts";
 
 const SUMS = { requests: 2, input: 300, fresh_input: 100, cache_read: 150, cache_write: 50,
@@ -180,6 +180,19 @@ test("the parsers take their shapes and refuse others", () => {
                    { running: false, last_pass: 7, note: null });
   assert.equal(parseIndexEvent({ running: "no", last_pass: 7 }), null);
   assert.equal(parseIndexEvent({ running: true, last_pass: null, note: 5 }), null);
+});
+
+test("a restart point's answer is read with its marks, and refused when a part is the wrong type", () => {
+  const point = { harness: "claude", session: "s-1", model: "m-opus", reason: null,
+                  marks: [{ mark: "1x", tokens: 115_000, reason: null }, { mark: "1.5x", tokens: 220_000, reason: null }] };
+  assert.deepEqual(parseRestartPoint(point), point);
+  const none = { harness: "claude", session: "s-1", model: null, reason: "no calls",
+                 marks: [{ mark: "1x", tokens: null, reason: "no calls" }] };
+  assert.deepEqual(parseRestartPoint(none), none);
+  assert.equal(parseRestartPoint({ ...point, marks: null }), null);
+  assert.equal(parseRestartPoint({ ...point, model: 5 }), null);
+  assert.equal(parseRestartPoint({ ...point, marks: [{ mark: "1x", tokens: "115k", reason: null }] }), null);
+  assert.equal(parseRestartPoint({ model: "m-opus", tokens: 1, reason: null }), null);
 });
 
 test("the pass act's answers", () => {

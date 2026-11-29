@@ -15,11 +15,12 @@ one of these of a name:
 
 comms raises `ValueError` for what is not a name a launch can claim (refused with its
 words), and `DaemonError` for an answer it can't read as a state (a try-again refusal
-naming the comms daemon). A comms without `identity_state` is not asked.
+naming the comms daemon). A comms without `identity_state` is not asked (`asks`).
 """
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 from moxi import exit as exits
@@ -120,27 +121,56 @@ def shown(name: str, scope: str | None) -> str:
     return f"{name}@{scope}" if scope and "@" not in name else name
 
 
-def ask(name: str, scope: str | None, comms: Any) -> Any:
+def _takes_timeout(call: Any) -> bool:
+    """Whether `call` accepts a `timeout_s` keyword argument."""
+    try:
+        params = inspect.signature(call).parameters
+    except (TypeError, ValueError):
+        return False
+    return ("timeout_s" in params
+            or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()))
+
+
+def ask(name: str, scope: str | None, comms: Any, *,
+        timeout_s: float | None = None) -> Any:
     """comms' state of the name, or None when this comms has no identity check. Raises
     what `identity_state` raises."""
     call = getattr(comms, "identity_state", None) if comms is not None else None
-    return None if call is None else call(name, scope=scope)
+    if call is None:
+        return None
+    if timeout_s is not None and _takes_timeout(call):
+        return call(name, scope=scope, timeout_s=timeout_s)
+    return call(name, scope=scope)
+
+
+def asks(comms: Any) -> bool:
+    """Whether `comms` (comms' API, or None) can be asked about a name: comms is there and
+    has `identity_state`. A launch's identity check, `moxi launcher declare` and the
+    declare guard each read comms as absent when it can't."""
+    return comms is not None and getattr(comms, "identity_state", None) is not None
 
 
 def check(name: str, scope: str | None, comms: Any, *,
-          replacing: str | None = None) -> Refused | None:
+          replacing: str | None = None,
+          timeout_s: float | None = None) -> Refused | None:
     """The refusal a launch claiming `name` in `scope` meets, from `comms` (comms' API, or
     None), or None when the launch goes on. See the module's text. `replacing` is the
     session a relaunch takes over: the name held by it is not refused."""
-    if comms is None or getattr(comms, "identity_state", None) is None:
+    if not asks(comms):
         return None
     named = shown(name, scope)
     try:
-        state = ask(name, scope, comms)
+        state = ask(name, scope, comms, timeout_s=timeout_s)
     except ValueError as exc:
         return IdentityRefused(named, str(exc))
     except daemon_errors(comms) as exc:
         return CommsUnanswered(named, str(exc))
+    return judged(named, state, replacing=replacing)
+
+
+def judged(named: str, state: Any, *, replacing: str | None = None) -> Refused | None:
+    """The refusal comms' `state` of the name `named` gives a launch, or None when it goes
+    on: offline is a try-again, and held, reserved and retired refuse."""
     if state.state == "offline":
         return CommsOffline(getattr(state, "qualified", None) or named,
                             getattr(state, "reason", None))
@@ -171,4 +201,5 @@ def daemon_errors(comms: Any) -> tuple[type[BaseException], ...]:
 
 
 __all__ = ["NO_SESSION_YET", "TAKEN", "CommsOffline", "CommsUnanswered", "IdentityRefused",
-           "IdentityTaken", "ask", "check", "daemon_errors", "shown", "words"]
+           "IdentityTaken", "ask", "asks", "check", "daemon_errors", "judged", "shown",
+           "words"]

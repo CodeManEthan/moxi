@@ -30,11 +30,11 @@ Four properties this module exists to keep:
     import graph to say so.
   * **A card is untrusted text rendered into a peer's context.** It gets the frame line's
     treatment: an envelope opened AND closed, every comms-authored line inside it, C0
-    control characters stripped (so no card can drive a terminal), no interpretation of
-    any kind, and a two-space body indent that is load-bearing -- it is the only thing
-    that stops a body line reading `[comms card] end · …` from forging the footer.
-    Those three pieces live in `envelope.py` and are SHARED with delivered message
-    bodies.
+    control characters stripped (so no card can drive a terminal), every line break a
+    reader could take for one splitting a line, no interpretation of any kind, and a
+    two-space body indent that is load-bearing -- it is the only thing that stops a body
+    line reading `[comms card] end · …` from forging the footer. Those pieces live in
+    `envelope.py` and are SHARED with delivered message bodies.
 
 Honesty, twice over: the header says *claims to be* self-authored, because nothing proves
 a card's author is its subject any more than anything proves a name's claimant is its
@@ -55,10 +55,11 @@ from pathlib import Path
 
 from .constants import (CARD_MAX_CHARS, CARD_MAX_LINES, CARD_NATIVE_MAX, CARD_READ_LIMIT,
                         GLOBAL_ENV, NAME_ENV, SCOPE_ENV)
-# The indent, the scrub and the closed-envelope rule are SHARED with the delivery
-# adapter's message bodies (`adapters/claude_shim.py`). `envelope` imports nothing from
-# the package, so the card reader's import closure is unchanged in kind by using it.
-from .envelope import INDENT, indent, scrub
+# The indent, the line split, the scrub and the closed-envelope rule are SHARED with the
+# delivery adapter's message bodies (`adapters/claude_shim.py`). `envelope` imports
+# nothing from the package, so the card reader's import closure is unchanged in kind by
+# using it.
+from .envelope import INDENT, indent, lines as split_lines, scrub
 from .paths import cards_dir
 from .scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 
@@ -279,7 +280,7 @@ def render(qualified: str, path: Path, text: str, *, truncated: bool, note: str 
     out = [_header(qualified, path)]
     claimed = False
     for line in shown:
-        clean = scrub(line.rstrip("\r"))
+        clean = scrub(line)
         if not claimed:
             clean, claimed = _native(clean)
         out.append(indent(clean))
@@ -299,12 +300,16 @@ def _header(qualified: str, path: Path) -> str:
 def _budget(text: str, *, truncated: bool) -> tuple[list[str], str]:
     """The lines to show, and the over-budget notice (empty when the card fits).
 
-    What counts as a line is fixed so the holder and the test agree: a single trailing
-    newline is not a line, blank lines count, the native-session line counts, and nothing
-    is exempt -- an exempt header is how a budget starts growing.
+    What counts as a line is fixed so the holder and the test agree: every line break
+    `envelope.lines` splits on ends a line, a single trailing break is not a line, blank
+    lines count, the native-session line counts, and nothing is exempt -- an exempt
+    header is how a budget starts growing.
     """
-    body = text[:-1] if text.endswith("\n") else text
-    lines = body.split("\n") if body else []
+    lines = split_lines(text)
+    if lines[-1] == "":
+        lines.pop()
+    if lines == [""]:
+        lines = []
     eligible = "\n".join(lines[:CARD_MAX_LINES])
     kept = eligible[:CARD_MAX_CHARS]
     over_lines = len(lines) > CARD_MAX_LINES

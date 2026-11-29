@@ -266,7 +266,7 @@ def test_a_changed_row_is_named_by_its_label_under_the_box_and_reset_puts_it_bac
     mode.select_option("plan")
     line = changed_line(piece)
     expect(line.locator("b")).to_have_text(["Permission mode"])
-    expect(line).to_have_text("ChangedPermission modeReset")
+    expect(line).to_have_text("Changed Permission modeReset")
     expect(word).to_have_text("Options · 1")
     kit.assert_colour(word, "text")
     kit.assert_colour(line, "text-dim")

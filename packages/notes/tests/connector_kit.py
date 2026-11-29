@@ -7,14 +7,17 @@ import asyncio
 import os
 import random
 import string
+import sys
 from pathlib import Path
 
 import pytest
 from moxi import modules
+from moxi_dev.testing import change_time_settings, move_wall_clock
 from notes_kit import configure
 
 HOST = modules.load("connector", interface=1)
 API = HOST.api if HOST.ok else None
+check_answer = pytest.importorskip("moxi_connector.testing").check_answer
 
 
 def make_root(tmp_path: Path) -> Path:
@@ -78,8 +81,33 @@ class Ctx:
         self.fields.update(fields)
 
 
-def call(tool, args: dict | None = None):
-    """`(result, logged fields)` of one call of `tool` (a `Tool`), with `args`."""
+def move_connector_clock():
+    """Move the wall clock in every loaded module of notes' connector."""
+    from moxi_notes import connector
+
+    prefix = connector.__name__
+    loaded = tuple(module for name, module in sorted(sys.modules.items())
+                   if module is not None and (name == prefix or name.startswith(prefix + ".")))
+    return move_wall_clock(loaded)
+
+
+def check(tool, result) -> None:
+    """Check `result` against `tool` and notes' declared render."""
+    from moxi_notes import connector
+
+    check_answer(result, output_schema=tool.output_schema,
+                 render=connector.RENDERS.get(tool.name),
+                 settings=change_time_settings, clock=move_connector_clock)
+
+
+async def call_async(tool, args: dict | None = None):
+    """Call `tool`, check its answer, and return it with its logged fields."""
     ctx = Ctx()
-    result = asyncio.run(tool.call(dict(args or {}), ctx))
+    result = await tool.call(dict(args or {}), ctx)
+    check(tool, result)
     return result, ctx.fields
+
+
+def call(tool, args: dict | None = None):
+    """`(result, logged fields)` of one checked call of `tool`, with `args`."""
+    return asyncio.run(call_async(tool, args))

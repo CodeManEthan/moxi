@@ -673,8 +673,9 @@ def test_a_launch_whose_server_never_listens_fails_with_the_reason(turns_env, tm
 def test_the_doctor_names_the_opencode_binary(monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
-    [row] = opencode.rows()
+    row, plugin = opencode.rows()
     assert row.state == "off" and "experimental" in row.name
+    assert (plugin.name, plugin.state) == ("OpenCode plugin", "off")
 
 
 # -- after a tool: observe only ------------------------------------------------------------

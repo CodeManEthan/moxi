@@ -243,10 +243,10 @@ def test_load_never_raises(site, monkeypatch):
 
 def test_importing_the_core_loads_no_metadata_machinery():
     # The package itself sets the start mark and imports nothing else: every import of the
-    # core runs it, so it stays standard library and cheap. The two standard modules it
-    # may use are loaded first (what they pull in differs by system: on Windows
-    # `collections` is not loaded at start).
-    code = ("import sys, __future__, collections.abc; before = set(sys.modules); "
+    # core runs it, so it stays standard library and cheap. The one standard module it
+    # may use is loaded first, so only the core's own modules are counted, on every
+    # system.
+    code = ("import sys, __future__; before = set(sys.modules); "
             "import moxi; print(*sorted(set(sys.modules) - before))")
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
                          text=True, check=True)

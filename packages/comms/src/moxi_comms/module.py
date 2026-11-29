@@ -4,8 +4,10 @@ Standard library only, and imports nothing of comms: the umbrella reads it to li
 module, dispatch `moxi comms`, offer its extras and check its contract.
 """
 
-#: Interface 3 is interface 2 plus scoped senders (`api.send_scoped` and its reads).
-INTERFACES = frozenset({2, 3})
+#: Interface 3 is interface 2 plus scoped senders (`api.send_scoped` and its reads) and
+#: rings (`api.ring_chat` and its answer, `Ringing`); interface 4 is interface 3 plus the
+#: teller (`api.tell`, `api.retry_told`, `api.told_records`).
+INTERFACES = frozenset({2, 3, 4})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.
@@ -17,10 +19,16 @@ OPTIONAL = {
              "through turns' Codex host, which needs the websockets package.",
     "cache": "The cold-send hold: mail to an agent whose prompt cache went cold waits for "
              "its next turn, and a cache comms cannot read refuses the send. Without it "
-             "every agent reads as having no cache and gets its mail live.",
+             "every agent reads as having no cache, gets its mail at once, and each "
+             "send reports it unchecked.",
     "ui": "The comms panel, its roster of agents and its row on Home, in the browser UI shell.",
     "connector": "comms' tools in the Claude apps, text chat and voice mode, through the "
-                 "public MCP host",
+                 "public MCP host, and the mail waiting for them in its startup tool; it "
+                 "brings the secrets extra with it, and while secrets can't redact that "
+                 "line is off",
+    "secrets": "The chat redaction of the mail line comms gives the connector's startup "
+               "tool and of the mail a ring carries into a chat; without it that line is "
+               "off and a ring carries only Moxi's notice, with no names.",
     "services": "One list of every daemon and timer: with it, a doctor row whose cure is a "
                 "restart of comms' daemon names `moxi services restart comms/daemon`.",
 }
@@ -67,7 +75,10 @@ SEGMENT = None
 #: `check`, so the verb never writes a file comms would refuse.
 CONFIG_CHECK = "moxi_comms.config:check_text"
 #: What comms keeps, for `moxi paths comms`, the doctor's checks and `moxi uninstall
-#: --purge`. comms.db is the one SQLite store; the rest are folders a holder or an
+#: --purge`. comms.db is the one SQLite store; chat-address.json is the connector
+#: identity's chat address, written when a chat first gives `startup` its session id, and
+#: chat-address.json.lock the lock file its writes take; ring is the empty folder a ring
+#: runs `claude` in, which holds nothing private; the rest are folders a holder or an
 #: adapter makes on first use.
 STORES = {
     "comms": {"root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
@@ -80,6 +91,14 @@ STORES = {
               "retention": "keep", "rebuildable": False, "lazy": True},
     "opencode": {"root": "state", "path": "opencode", "kind": "dir", "private": True,
                  "retention": "keep", "rebuildable": False, "lazy": True},
+    "chat-address": {"root": "state", "path": "chat-address.json", "kind": "file",
+                     "private": True, "retention": "keep", "rebuildable": False,
+                     "lazy": True},
+    "chat-address-lock": {"root": "state", "path": "chat-address.json.lock",
+                          "kind": "file", "private": True, "retention": "keep",
+                          "rebuildable": True, "lazy": True},
+    "ring": {"root": "state", "path": "ring", "kind": "dir", "private": False,
+             "retention": "keep", "rebuildable": True, "lazy": True},
 }
 #: The delivery daemon, which `moxi install comms` writes as a unit through the core's
 #: writer.
@@ -101,8 +120,8 @@ BUDGETS = {"idle_cpu": 0.01, "rss": "150M", "fds": 64}
 #: comms' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_comms.page:PAGE"
 #: What comms offers the browser UI shell: its panel, the roster any home view or page
-#: may place, and its row on Home, which says how much mail waits for names no session
-#: holds.
+#: may place, its row on Home, which says how much mail waits for names no session
+#: holds, and its send box, which any page may place for one address (desk only).
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Comms", "contract": 1, "place": "page",
              "group": "daily", "order": 40,
@@ -112,6 +131,15 @@ COMPONENTS = {
     "mail": {"script": "mail.js", "title": "Comms", "contract": 1, "place": "block",
              "home": True, "home_as": "row", "order": 200,
              "doc": "Mail waiting for names no session runs, on one line"},
+    "send": {"script": "send.js", "title": "Message", "contract": 1, "place": "block",
+             "doc": "A message to one address as the operator, checked before it is sent",
+             "attributes": {
+                 "to": {"type": "string", "required": True,
+                        "doc": "the address the message goes to, a qualified name"},
+                 "session": {"type": "string",
+                             "doc": "the session id that holds the address, so the check "
+                                    "can say when that session is working"},
+             }},
     "project-facts": {"script": "project-facts.js", "title": "Comms",
                       "doc": "Which of the opened project's agents no session holds, for the "
                              "Projects page",

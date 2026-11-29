@@ -32,6 +32,7 @@ def test_comms_locations(monkeypatch, tmp_path):
     assert p.cards_dir() == tmp_path / "data" / "comms" / "cards"
     assert p.cursors_dir() == tmp_path / "state" / "comms" / "cursors"
     assert p.tokens_dir() == tmp_path / "state" / "comms" / "tokens"
+    assert p.told_dir() == tmp_path / "state" / "comms" / "told"
     # comms writes only under its own five directories, so its logs are in STATE/comms
     assert p.log_dir() == tmp_path / "state" / "comms" / "logs"
     # and its sockets in RUNTIME/comms

@@ -111,6 +111,8 @@ test("would-send: one phrase per recipient by its delivery", () => {
   assert.equal(words("operator").text, "");
   assert.equal(deliveryWords({ qualified: "x", delivery: "live", cold_at: null }, when),
                "Delivered. x reads it at its next turn boundary.");
+  assert.equal(deliveryWords({ qualified: "x", delivery: "unchecked", cold_at: null }, when),
+               "Delivered, unchecked: comms can't read x's cache, so this may wake it from a cold cache.");
 });
 
 test("would-send to a session whose turn is open: it is working and reads it when the turn ends", () => {
@@ -197,6 +199,10 @@ test("sent: the time, the delivery, how many now wait, and take back", () => {
                "You can take a message back until reviewer has read it.");
   assert.equal(sendWords(answer("sent", "unbound"), sent, when).dim,
                "You can take a message back until reviewer has read it.");
+  // Where the page offers no Take back, the receipt doesn't promise one.
+  assert.equal(sendWords(answer("sent", "live"), sent, when, 3, null, { offersTakeBack: false }).dim, null);
+  assert.equal(sendWords(answer("sent", "waiting"), sent, when, 1, null, { offersTakeBack: false }).dim,
+               "1 message now waits for it.");
 });
 
 // --- take back --------------------------------------------------------------------------------

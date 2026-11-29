@@ -177,9 +177,50 @@ def test_the_socket_names_every_op_it_answers(rig, tmp_path):
     from moxi import ipc
 
     h = _holder(tmp_path)
-    with pytest.raises(ipc.RpcError, match="claim, state, end"):
+    with pytest.raises(ipc.RpcError, match="claim, state, mail, end"):
         h.dispatch("stop", os.getpid())
     h.close()
+
+
+def test_mail_answers_any_caller_with_ids_and_times_only(rig, tmp_path):
+    """`mail` answers a caller outside the session: what the ledger owes and the last
+    refusal, with no body and no token."""
+    h = _holder(tmp_path)
+    h.token = "tok-secret"
+    answer = h.dispatch("mail", None)
+    assert answer == {"ok": True, "kind": "codex", "key": "end-test", "owed": None,
+                      "last_refusal": None}
+    h.owed_reader = lambda: [{"message_id": "101", "author": "lead@proj-a",
+                              "delivered_at": 1000.0, "why": "peer", "text": "body"}]
+    h.note_refusal("lead@proj-a is held by another session", at=2000.0)
+    answer = h.dispatch("mail", None)
+    assert answer["owed"] == [{"message_id": "101", "author": "lead@proj-a",
+                               "delivered_at": 1000.0, "why": "peer"}]
+    assert answer["last_refusal"] == {"words": "lead@proj-a is held by another session",
+                                      "at": 2000.0}
+    assert "body" not in str(answer) and "tok-secret" not in str(answer)
+    h.close()
+
+
+def test_a_claim_servers_refused_register_is_its_last_refusal(rig, tmp_path):
+    from moxi_comms.claimhold import ClaimServer
+    from moxi_comms.paths import daemon_socket
+
+    first = ClaimServer("keeper", "proj-a", kind="codex", arm=True,
+                        daemon_socket=daemon_socket()).start()
+    second = ClaimServer("keeper", "proj-a", kind="codex",
+                         daemon_socket=daemon_socket())
+    try:
+        assert first.holder.state == claimfile.BOUND
+        second.start()
+        assert second._register_once() is False
+        answer = second.holder.dispatch("mail", None)
+        assert answer["owed"] is None
+        assert "keeper@proj-a" in answer["last_refusal"]["words"]
+        assert first.holder.dispatch("mail", None)["last_refusal"] is None
+    finally:
+        second.stop()
+        first.stop()
 
 
 # --------------------------------------------------------------------------- transitions

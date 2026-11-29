@@ -38,6 +38,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                  reason="a launch's process is read through the process table")]
 
 ROW, PEER, HEALTH = "launcher.running", "peer.row", "ui.health"
+#: Home's Launches row, last of its rows, which a seeded launch puts there.
+LAUNCHES = "launcher.launches"
 RUNNING = "/m/launcher/api/running"
 #: What the seeded transcript's agent said last.
 ANSWER = "The login form is fixed."
@@ -164,6 +166,7 @@ def _opened(page):
 
 def test_with_nothing_running_there_is_no_row_and_a_launch_brings_it_with_its_count(
         ui_page, ui_shell, launches):
+    ui_page.goto("/m/ui/")
     expect(_line(ui_page, HEALTH)).to_be_visible()
     expect(_component(ui_page)).to_be_attached()
     expect(_entry(ui_page)).to_be_hidden()
@@ -241,7 +244,7 @@ def test_the_three_cases_read_in_their_order_and_the_uncovered_one_raises_the_ro
     expect(_line(ui_page).locator(".fact .heavy")).to_have_text(
         re.compile(f"^curator goes cold at {HOUR}$"))
     expect(_line(ui_page).locator(".time")).to_have_text("3 running")
-    _expect_order(ui_page, [ROW, PEER, HEALTH])
+    _expect_order(ui_page, [ROW, PEER, HEALTH, LAUNCHES])
 
     component = _opened(ui_page)
     # Opened, the fact is the count alone.
@@ -285,14 +288,14 @@ def test_home_sorts_by_need_before_order_a_waiting_session_rises_above_a_row_ord
     expect(_line(ui_page).locator(".fact")).to_have_text("1 running")
     expect(_line(ui_page, PEER).locator(".fact")).to_have_text("quiet")
     # Neither needs anything: peer's row is ordered first.
-    _expect_order(ui_page, [PEER, ROW, HEALTH])
+    _expect_order(ui_page, [PEER, ROW, HEALTH, LAUNCHES])
     # The session waits on a subagent while its cache is warm and nothing keeps it warm:
     # the row needs the user and rises above peer's.
     launches.sessions[sid] = kit.waiting()
     launches.turns.script(sessions=launches.sessions)
     expect(_line(ui_page).locator(".fact .heavy")).to_have_text(
         re.compile(f"^planner goes cold at {HOUR}$"), timeout=PASS_MS)
-    _expect_order(ui_page, [ROW, PEER, HEALTH])
+    _expect_order(ui_page, [ROW, PEER, HEALTH, LAUNCHES])
 
 
 # --- a small install -----------------------------------------------------------------------

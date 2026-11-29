@@ -95,12 +95,20 @@ def unplace(path: Path) -> None:
         path.unlink()
 
 
+def codex_agent(path: Path, name: str) -> Path:
+    """A Codex agent's own `.toml` file at `path`, named `name`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'name = "{name}"\ndescription = "A Codex agent."\n'
+                    'developer_instructions = "You help."\n', encoding="utf-8")
+    return path
+
+
 def claude(kind: str = "skills") -> Path:
     return Path(os.environ["CLAUDE_CONFIG_DIR"]) / kind
 
 
 def codex_skills() -> Path:
-    return Path(os.environ["HOME"]) / ".agents" / "skills"
+    return Path(os.environ["CODEX_HOME"]) / "skills"
 
 
 def codex_agents() -> Path:

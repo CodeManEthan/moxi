@@ -40,7 +40,8 @@ The write is one `moxi.files.edit_toml` block on `presets.path(env)`, under
 `presets.toml.lock`, which reads the file again inside the lock and keeps every other byte:
 a changed value keeps its place and trailing comment, a new key goes straight after the
 table's last own key, above any `[defaults.<x>]` sub-table (or straight under its header
-when it holds none, so it lands above a comment block that follows the table), a cleared
+when it holds none, so it lands above a comment block that follows the table), the same
+holds when a `[defaults.<x>]` sub-table comes before the `[defaults]` header, a cleared
 key goes with its line, the header stays
 when its last key goes, a file with no `[defaults]` gets one at its end, an inline
 `defaults = {...}` is edited in place, and a missing file is made (0600 on POSIX).
@@ -48,8 +49,7 @@ when its last key goes, a file with no `[defaults]` gets one at its end, an inli
 
 from __future__ import annotations
 
-import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -68,11 +68,15 @@ NEEDS_FIX = "needs a fix"
 START = "start"
 #: The headings, in the order their rows are listed.
 GROUPS = (NEEDS_FIX, START, *catalog.GROUPS)
-#: What the line of a name both harnesses have starts with.
-BOTH = "Claude and Codex launches both read it."
-#: The text a bool row takes, as `moxi config` reads it.
-_TRUE = ("true", "yes", "on", "1")
-_FALSE = ("false", "no", "off", "0")
+
+
+def read_by(harnesses: Sequence[object]) -> str:
+    """What the line of a name several harnesses have starts with, naming each in catalog
+    order: "Claude and Codex launches both read it." for two."""
+    names = [str(h).capitalize() for h in harnesses]
+    listed = ", ".join(names[:-1]) + " and " + names[-1]
+    return f"{listed} launches {'both' if len(names) == 2 else 'all'} read it."
+
 #: The table `[defaults]` is, in the file.
 _TABLE = "defaults"
 
@@ -223,15 +227,16 @@ def _rows_named(name: str) -> list[catalog.Row]:
 
 
 def _doc(rows: tuple[catalog.Row, ...]) -> str:
-    """A row's line: its doc; for a name both harnesses have, each harness's, named, or
-    the one when they match."""
+    """A row's line: its doc; for a name several harnesses have, the harnesses that have
+    it (`read_by`), then each harness's doc, named, or the one when they match."""
     if len(rows) == 1:
         return rows[0].doc
+    shared = read_by([row.harness for row in rows])
     docs = {row.doc for row in rows}
     if len(docs) == 1:
-        return f"{BOTH} {rows[0].doc}"
-    return " ".join([BOTH, *(f"{str(row.harness).capitalize()}: {_sentence(row.doc)}"
-                             for row in rows)])
+        return f"{shared} {rows[0].doc}"
+    return " ".join([shared, *(f"{str(row.harness).capitalize()}: {_sentence(row.doc)}"
+                               for row in rows)])
 
 
 def _held_elsewhere(name: str, held: Mapping[str, object]) -> list[str]:
@@ -367,34 +372,14 @@ def _own_words(name: str, value: object, avail) -> tuple[str, str]:
 
 def _typed(row: catalog.Row, name: str, value: object, path: Path) -> object:
     """`value` read as `row`'s type when it is text, as `moxi config` reads the command
-    line; any other value as it is, for the row's check to judge. A row whose flag takes
-    an optional value reads `true` and `false` as the bare flag on and off."""
+    line (`presets._typed_text`); any other value as it is, for the row's check to
+    judge."""
     if not isinstance(value, str):
         return value
-    if row.optional_value and value in ("true", "false"):
-        return value == "true"
-    if row.type == "bool":
-        word = value.strip().lower()
-        if word in _TRUE + _FALSE:
-            return word in _TRUE
-        raise ConfigError(path, name, f"cannot be {value!r}, which is not a bool",
-                          "give true or false (yes/no, on/off and 1/0 also do)")
-    if row.type in ("int", "float"):
-        try:
-            return int(value) if row.type == "int" else float(value)
-        except ValueError:
-            raise ConfigError(path, name, f"cannot be {value!r}, which is not "
-                              f"{'an int' if row.type == 'int' else 'a float'}",
-                              f"give {'an int' if row.type == 'int' else 'a float'}"
-                              ) from None
-    if row.type == "list":
-        try:
-            return tomllib.loads(f"v = {value}")["v"]
-        except tomllib.TOMLDecodeError:
-            raise ConfigError(path, name, f"cannot be {value!r}, which is not one TOML "
-                              "list", "give the whole list as one TOML value, such as "
-                              "'[\"a\", \"b\"]'") from None
-    return value
+    try:
+        return presets._typed_text(row, value)
+    except catalog.Refused as exc:
+        raise ConfigError(path, name, exc.problem, exc.hint) from None
 
 
 def _same(old: object, new: object) -> bool:
@@ -402,33 +387,28 @@ def _same(old: object, new: object) -> bool:
 
 
 def _write(doc, name: str, op: str, value: object) -> None:
-    """Change key `name` of the document's `[defaults]`, keeping every other byte."""
+    """Change key `name` of the document's `[defaults]`, keeping every other byte
+    (`presets._put_key`)."""
     if _TABLE not in doc:
         doc[_TABLE] = {}
-    table = doc[_TABLE]
+    table = _own_table(doc)
     if op != "set":
         del table[name]
-    elif (name in table or table.as_string().lstrip().startswith("{")
-          or not table.value.body):
-        table[name] = value
     else:
-        body = table.value
-        keys = [key for key, item in body.body if _own_key(key, item)]
-        if keys:
-            body._insert_after(keys[-1], name, value)
-        else:
-            body._insert_at(0, name, value)
+        presets._put_key(table, name, value)
 
 
-def _own_key(key, item) -> bool:
-    """Whether a body entry of `[defaults]` is one of the table's own keys: a key line,
-    dotted or not, and not a `[defaults.<x>]` or `[[defaults.<x>]]` under its own header,
-    which tomlkit keeps in the same body. A new key goes after the last own key, so it
-    never lands inside such a sub-table."""
-    if key is None:
-        return False
-    return key.is_dotted() or type(item).__name__ not in ("Table", "AoT")
+def _own_table(doc):
+    """The document's `[defaults]` table to write in. When a `[defaults.<x>]` sub-table
+    comes before the `[defaults]` header, tomlkit hands back one view over every piece of
+    the table, which can't be placed in; the write then goes to the piece under the
+    `[defaults]` header, or to the first piece when no piece has that header."""
+    table = doc[_TABLE]
+    if type(table).__name__ != "OutOfOrderTableProxy":
+        return table
+    pieces = [item for key, item in doc.body if key is not None and key.key == _TABLE]
+    return next((piece for piece in pieces if not piece.is_super_table()), pieces[0])
 
 
-__all__ = ["APPLIES", "BOTH", "GROUPS", "LINE", "NEEDS_FIX", "START", "TABLE", "TITLE",
-           "Table", "offered_rows", "offered_values"]
+__all__ = ["APPLIES", "GROUPS", "LINE", "NEEDS_FIX", "START", "TABLE", "TITLE",
+           "Table", "offered_rows", "offered_values", "read_by"]
