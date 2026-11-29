@@ -17,7 +17,7 @@ import posixpath
 import re
 
 from .. import paths
-from ._types import TakenPath
+from ._types import TakenPath, UnitChange
 
 #: The most UTF-8 bytes of a taken PATH; a longer one is not written.
 PATH_BOUND_BYTES = 65_536
@@ -101,5 +101,34 @@ def recorded_path() -> TakenPath:
     return take(record.env["PATH"])
 
 
+def path_change(change: UnitChange) -> tuple[str | None, str | None] | None:
+    """The old and new PATH when that is all `change` changes, else None."""
+    from . import _backend
+
+    if not change.paths or len(change.paths) != len(change.texts):
+        return None
+    impl = _backend.implementation()
+    if impl is None:
+        return None
+    old_path = new_path = None
+    differs = False
+    for path, new in zip(change.paths, change.texts):
+        try:
+            old = path.read_bytes().decode(impl.encoding, errors="replace")
+            old_value, old_rest = impl.split_path(old)
+            new_value, new_rest = impl.split_path(new)
+        except (OSError, ValueError):
+            return None
+        if old_rest != new_rest:
+            return None
+        if old_value != new_value:
+            differs = True
+        if old_path is None and old_value is not None:
+            old_path = old_value
+        if new_path is None and new_value is not None:
+            new_path = new_value
+    return (old_path, new_path) if differs else None
+
+
 __all__ = ["PATH_BOUND_BYTES", "LEFT_OUT", "NOT_INSTALLED", "NO_SUPERVISOR",
-           "recorded_path", "take"]
+           "path_change", "recorded_path", "take"]

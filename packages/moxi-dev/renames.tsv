@@ -2390,6 +2390,9 @@ moxi	packages/moxi/src/moxi/doctor/_run.py	_placement_row	kwonly	present	present
 moxi	packages/moxi/src/moxi/doctor/_run.py	_unwritable	name	folder	check_dir
 moxi	packages/moxi/src/moxi/doctor/_run.py	f"the record at {record} can't be read ({_record._reason(held.exc)})",	use	held.exc	held.error
 moxi	packages/moxi/src/moxi/doctor/_run.py	terminal_row	name	no	exc
+moxi	packages/moxi/src/moxi/doctor/_run.py	f"{'folder' if count == 1 else 'folders'}")	keep	folder	folder
+moxi	packages/moxi/src/moxi/doctor/_run.py	f"{'folder' if count == 1 else 'folders'}")	keep	folders	folders
+moxi	packages/moxi/src/moxi/doctor/_run.py	"record": (f"type {RECORD_COMMAND} in your own terminal, then moxi install each "	keep	record	record
 moxi	packages/moxi/src/moxi/files.py	"""Append `record` to the log `path` as one JSON line.	keep	record	record
 moxi	packages/moxi/src/moxi/files.py	-	name	CLAIM_VARIABLE	LOCK_FD_ENV
 moxi	packages/moxi/src/moxi/files.py	Collapse._take	kwonly	durable	durable

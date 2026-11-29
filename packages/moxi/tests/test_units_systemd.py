@@ -346,6 +346,28 @@ def test_systemd_analyze_verifies_every_generated_file(tmp_path, unit_root, bin_
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
 
 
+@pytest.mark.skipif(shutil.which("systemd-analyze") is None, reason="no systemd-analyze")
+def test_systemd_analyze_reads_the_path_line(tmp_path, unit_root, bin_dir):
+    tool = _script(bin_dir / "moxi-demo-path")
+    value = ":".join(("/a b/bin", "/a$b", "/50%/bin", "/a\\b", '/a"b',
+                      "/a\\nb", "/a\\tb", "/a\\x41b", "/a\\\\nb"))
+    [group] = SystemdBackend().render(spec(module="demo", name="path",
+                                             command=(str(tool),),
+                                             env=(("PATH", value),)))
+    [(path, text)] = group.files
+    path.write_text(text)
+    runtime = tempfile.mkdtemp(prefix="moxi-sa-")
+    try:
+        env = {"HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+               "XDG_RUNTIME_DIR": runtime, "PATH": "/usr/bin:/bin",
+               "SYSTEMD_LOG_LEVEL": "notice"}
+        done = subprocess.run(["systemd-analyze", "--user", "verify", str(path)], env=env,
+                              capture_output=True, text=True, timeout=60)
+    finally:
+        shutil.rmtree(runtime, ignore_errors=True)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
 # -- marks and the marked units ---------------------------------------------------------------
 
 def test_marked_reads_this_modules_units_from_their_files(unit_root, bin_dir):
