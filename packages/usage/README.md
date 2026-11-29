@@ -31,7 +31,8 @@ the `moxi` command.
 ## Requirements
 
 - Python 3.12 or later, with [uv](https://docs.astral.sh/uv/) to install, on Windows, macOS
-  and Linux. usage keeps times in UTC and shows them in the machine's zone. A live
+  and Linux. usage keeps times in UTC. Its commands show them in the machine's zone, and its
+  page in the browser's. A live
   reading comes through sessions and turns, which find the harness's files on that
   system. The core's README treats macOS and Windows as untested.
 - `moxi`, Moxi's core, 0.1.6 or later, and `moxi-sessions` 0.2.8 or later.
@@ -727,9 +728,9 @@ A session is shown by the name typed for it in its harness, else by its folder's
 segment and when it started (`proj-a · started today 09:14`, `proj-a · started Nov 3
 08:52`: the start's day is worded as the Sessions page words it), never by its id; `Copy id`
 copies the id. A sum that is not whole reads `at least $19.54`, and one nothing in which
-could be priced, `no price`. In a table such a cost carries a dim `*` in its own cell,
-why on hover and, for a screen reader, in the cell's text (`no price, not whole: nothing
-here could be priced`); no table has a column for it. A time is shown in the browser's
+could be priced, `no price`. Some tables, Sessions' among them, also put a dim `*` after
+such a cost, with why on hover and, for a screen reader, in the cell's text (`no price,
+not whole: nothing here could be priced`); no table has a column for it. A time is shown in the browser's
 zone and its way of writing a time, and its day is worded against the page server's date:
 nothing for the same day, `yesterday` or `tomorrow`, the weekday within six days, else the
 date. A range that holds nothing says `Nothing was used in this range.` A piece is drawn

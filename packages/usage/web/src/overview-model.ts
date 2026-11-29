@@ -15,7 +15,7 @@ import type { Clock } from "./days.ts";
 import type {
   DayRow, ModelRow, Pace, Periods, PeriodSums, PerPercent, PointRate, ProjectRow, Readings, Report, SessionRow, Window,
 } from "./feed.ts";
-import { SPLIT_OFF } from "./filter-model.ts";
+import { SPLIT_OFF, tilde } from "./filter-model.ts";
 import { leftOf, recentWords, windowWord } from "./frame-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
@@ -725,7 +725,7 @@ export function chartProjects(report: Report<ProjectRow> | null, folders: boolea
     .map((row) => {
       const key = (folders ? row.cwd : row.project) as string;
       const home = report.home ?? null;
-      const label = folders && home !== null && (key === home || key.startsWith(`${home}/`)) ? `~${key.slice(home.length)}` : key;
+      const label = folders ? tilde(key, home) : key;
       return { key, label };
     });
 }
