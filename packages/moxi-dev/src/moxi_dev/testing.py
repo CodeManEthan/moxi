@@ -465,7 +465,7 @@ AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE", "GROK_", "MUSE_")
 #: The names a harness sets outside its prefix, which the clear removes too. Claude Code
 #: sets `AI_AGENT`, and on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN` and
 #: `NoDefaultCurrentDirectoryInExePath`. Grok sets on its shell commands the pagers, the
-#: color switches, git's prompt and sequence editor, and the progress settings of cargo,
+#: color switches, git's editor, prompt and sequence editor, and the progress settings of cargo,
 #: npm and pip. Muse passes its trace on to its shell commands (`TRACEPARENT`,
 #: `TRACESTATE`). Left alone: `TERM` and `GPG_TTY`, which describe the terminal, and the
 #: build options `GRADLE_OPTS` and `MAVEN_OPTS`, which Grok also sets but which may hold
