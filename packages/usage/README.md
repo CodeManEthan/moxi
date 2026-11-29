@@ -619,8 +619,12 @@ limits' own pieces.
 - The cost of this window: `This window so far, Claude` over `$4,178`, its trend against the
   last window at the same point (`▲ 54% on last window at this point`), and a sparkline of
   each of the last windows to that point.
-- `Needs a look`: a model with tokens and no price in the last 30 days, and what that does
-  to the totals.
+- `Needs a look`: first, where the launcher module is installed, the sessions running now
+  that are past their own 2× restart mark, their names heavy (`builder-1 and planner are
+  running past their 2× restart mark`); where the cache module says one went cold, it says
+  so and what resuming it costs (`builder-1 went cold. Resuming it costs $3.25.`), and for
+  exactly two, `Compare them` opens them side by side. Then a model with tokens and no price
+  in the last 30 days, and what that does to the totals.
 - `What the rest buys`: `38% left buys about 31.0M output, about $2,560 at API prices, at
   this window's rate; $840 to $5,430 at the rates its climbs ran at.`, with `how this is
   worked out`, which lists the window's sums and each climb. It is drawn once the window
@@ -675,8 +679,10 @@ every session of the range. A sentence says what is listed (`54 sessions since C
 week opened Mon 11:00 PM, dearest first.`; `The 2 sessions running now.`).
 
 Its columns: Session (its name, with a `codex` badge on a Codex session), Project or
-Folder, Started, Active, Requests, Output, Context (a bar, with how full it is on hover)
-and Cost (a bar); Running now leaves out Active and Output. Where the cache module is
+Folder, Started, Active, Requests, Output, Context (a bar with a tick at each of the
+session's own 1×, 1.5× and 2× restart marks that falls within its window, how full it is
+and the marks on hover, and `past 2×` beside it naming the highest mark it is at or over,
+in the warning colour past 2×) and Cost (a bar); Running now leaves out Active and Output. Where the cache module is
 installed, two more: Cache (`warm for 56 m more`, `cold 9 h`) and To resume, what a cold
 resume would pay to write the context to the cache again (`$3.25`, `warm, no cost` while
 it is warm). A header sorts by it, highest first, and again the other way. The rows sit in
@@ -710,19 +716,30 @@ name doesn't carry it), its models, the effort a launch set, its span and its re
 (`proj-a · <model> · Tue 8:23 PM to Wed 3:16 PM (18 h 52 m) · 5,355 requests, 666 by the
 main agent`), with `Compare with…` and, where the Sessions page is in
 the shell, `Open in Sessions`. Under it `Each request, and the context it carried`, the
-main agent's requests as bars over its context, the context window and its compactions;
-its restart point (`Restart point 115k · 1.5x 220k · 2x 292k for this session`, and the
-highest mark it is past); `Went to`, its cost by class; and its subagents (`2 subagents,
+main agent's requests as bars over its context, the context window and its compactions,
+and a line at each of the session's own marks (`1× 116k`, `1.5× 220k`, `2× mark 279k`)
+with `passed 2×` where the context last went over the highest mark it passed; its restart
+point (`Restart point 115k · 1.5x 220k · 2x 292k for this session`, and the highest mark it
+is past); where its context ended (`Ended at 766k of 1.00M: 6.6× the restart point (116k
+for this session).`, adding, past the 2× mark, that a call's read cost is over twice the
+least it can be); `Went to`, its cost by class; and its subagents (`2 subagents,
 $260 of $334`), a map with a cell each, named by its model and start time, which opens
 that subagent's requests, and `Show` for their rows. Where the cache module is installed,
 a line says whether its cache is warm or cold. At its foot, `Table`, `Check against a
 bill` and `Copy id`. A session usage holds no requests for says so.
 
 **Compare** puts two sessions side by side: each side's requests and context on shared
-scales (hours since each started, the same cost and context scales), each side's
-subagents, and `On one scale`: Cost, Cost an hour, Active, Requests, Output, Context at the
-end, Subagents and, with the cache module, To resume, the larger of each in bold. A side's
-name opens its own tab.
+scales (hours since each started, the same cost and context scales), each side's marks on
+its curve, each side's subagents, and `On one scale`: Cost, Cost an hour, Active,
+Requests, Output, Context at the end, Subagents and, with the cache module, To resume, the
+larger of each in bold. Under it a sentence says which of the two is past its 2× restart
+mark (`Both are past their 2× restart mark.`, `builder-1 is past its 2× restart mark and
+cold.`, cold only where cache says so), and there is none when neither is. A side's name
+opens its own tab.
+
+A session's marks are its own restart point's (see "Context and the restart point"),
+worked out from its main agent's requests in the index; a session whose point gives none
+has no marks, ticks or sentence, and nothing stands in for them.
 
 A session is shown by the name typed for it in its harness, else by its folder's last
 segment and when it started (`proj-a · started today 09:14`, `proj-a · started Nov 3
@@ -752,16 +769,17 @@ launcher's `/api/running` when it opens and when its tab is shown again, and fol
 launcher's `running` topic. A session one of those running launches holds (the same
 harness and session id) is shown, where no name was typed for it, by the launch's name as
 the launcher gives it (`builder-1`), in its rows, its tab and `+ Open…`; Sessions' `Running
-now` lists them. Where the cache module is installed, the page reads cache's `/api/clocks`
-and follows its `clocks` topic for the Cache and To resume columns and the cold or warm
-words. Each fails alone: while the launcher's or cache's read fails, only its pieces are
+now` lists them, and Overview reads each one's session for its `Needs a look` row. Where
+the cache module is installed, the page reads cache's `/api/clocks` and follows its
+`clocks` topic for the Cache and To resume columns and the cold or warm words. Each fails alone: while the launcher's or cache's read fails, only its pieces are
 gone, nothing stands in their place and no line names it, and the next good answer puts
 them back.
 
 **A small install.** Without turns there are no Claude readings, so Codex leads when it
 has one, else cost does. Without projects the tab, the select and the split are by folder.
-Without the launcher there is no `Running now` and no launch's name; without cache, no
-Cache or To resume and no cold or warm words; without the Sessions page, no `Open in
+Without the launcher there is no `Running now`, no launch's name and no `Needs a look` row
+for running sessions past their 2× mark; without cache, no Cache or To resume and no cold
+or warm words or resume cost; without the Sessions page, no `Open in
 Sessions`. Nothing says why, and the page reads nothing from a module that is not there.
 
 **Phone width.** Nothing on any tab scrolls the page sideways at 390 px. Below 880 px of

@@ -55,6 +55,17 @@
   context to the cache again, at the 1-hour write price when more than half of the main
   file's cache writes were at the hour, else the 5-minute one, null with its reason when
   the model has no such price.
+- The page draws each session's own 1×, 1.5× and 2× restart marks: a tick at each on
+  Sessions' context bar with `past 2×` (the highest mark passed) beside it, a line at each
+  on a session's context curve with `passed 2×` where the context went over the highest,
+  and under the chart where its context ended against its restart point; Compare draws
+  both sides' marks and says which is past its 2× mark. Overview's `Needs a look` puts
+  first the sessions running now past their 2× mark, with `cold` and the resume cost
+  where cache says one went cold, and `Compare them` for two. A session whose restart
+  point gives no marks has none drawn.
+- `/api/sessions` rows sent and `/api/session` carry `marks`, the session's own restart
+  point's marks worked out from its main agent's requests in the index as
+  `/api/restart-point` works them out, with `marks_reason` when there are none.
 - `/api/sessions` finds sessions by `q` (a typed name, folder or project key, 2 to 200
   characters) and sorts by `context`, both over every session of the range. `since` and
   `until` take a time with its offset as well as a date. The sessions module is asked for

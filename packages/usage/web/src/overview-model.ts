@@ -13,13 +13,16 @@ import { countWords, sumRows } from "./cost-model.ts";
 import { atWords, dayPart, LOCAL, seconds, spanShort, weekday, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type {
-  DayRow, ModelRow, Pace, Periods, PeriodSums, PerPercent, PointRate, ProjectRow, Readings, Report, SessionRow, Window,
+  AgentRow, DayRow, ModelRow, Pace, Periods, PeriodSums, PerPercent, PointRate, ProjectRow, Readings, Report,
+  SessionMark, SessionRow, Window,
 } from "./feed.ts";
 import { SPLIT_OFF, tilde } from "./filter-model.ts";
 import { leftOf, recentWords, windowWord } from "./frame-model.ts";
 import type { SessionKey } from "./address-model.ts";
+import { resumeOf } from "./cache-model.ts";
+import type { CacheState } from "./cache-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
-import { LAST_MARK, markName } from "./marks-model.ts";
+import { LAST_MARK, markName, pastLast } from "./marks-model.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
 
 const HOUR = 3600;
@@ -547,9 +550,25 @@ export interface PastSession {
   /** Null without cache's word on it. */
   cold: boolean | null;
   resume: number | null;
+  /** Its context over its 2× mark: 1.4 is 40% past it. */
+  over: number;
 }
 
 export const COMPARE_THEM = "Compare them";
+
+/** A running session as the needs-a-look row takes it, from its `/api/session` read:
+ * null unless its context is at or over its 2× mark. `cache` is cache's word on it, null
+ * without cache or with no word; the resume cost is kept only where cache says cold. */
+export function pastSession(key: SessionKey, name: string, report: Report<AgentRow> | null,
+                            cache: CacheState | null): PastSession | null {
+  const context = report?.context ?? null;
+  const marks = report?.marks ?? [];
+  if (report === null || context === null || !pastLast(marks, context.tokens)) return null;
+  const last = marks.find((mark) => mark.mark === LAST_MARK) as SessionMark;
+  const cold = cache === null ? null : cache.cold;
+  return { key: { ...key }, name, cold, resume: cold === true ? resumeOf(context)?.dollars ?? null : null,
+           over: context.tokens / last.tokens };
+}
 
 /** `a`, `a and b`, `a, b and c`. */
 function listWords(items: readonly string[]): string {
@@ -558,12 +577,13 @@ function listWords(items: readonly string[]): string {
 
 /**
  * The row for the running sessions past their 2× mark, first among the rows since it asks
- * for an act: their names, heavy, then `is running past its 2× restart mark` and, where
+ * for an act: their names, heavy, the furthest past first, then `is running past its 2× restart mark` and, where
  * cache says one is cold, that it went cold and what resuming it costs. With exactly two,
  * `Compare them` opens them side by side. Null with none.
  */
-export function pastLook(sessions: readonly PastSession[]): Look | null {
-  if (sessions.length === 0) return null;
+export function pastLook(given: readonly PastSession[]): Look | null {
+  if (given.length === 0) return null;
+  const sessions = [...given].sort((a, b) => b.over - a.over);
   const one = sessions.length === 1;
   const mark = `${markName(LAST_MARK)} restart mark`;
   let rest = one ? ` is running past its ${mark}` : ` are running past their ${mark}`;
