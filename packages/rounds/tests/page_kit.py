@@ -4,7 +4,7 @@ browser tests share: seeding under a test shell's home, and a short wait.
 In the project `kestrel`:
 
 - `billing-export` on the `staged` flow (a step of the user's own): stages B1 to B6, so
-  its other stages fold; a question with options and a huge one, a ruling not yet shown,
+  its other stages fold; a question with options and a huge one, a ruling,
   B1 commissioned with its check failed, CI red, a verdict sent back with an open finding,
   a major decision that forecloses and a job for the operator; B2 commissioned and dropped.
 - `ledger`, fresh: no stage in its plan.

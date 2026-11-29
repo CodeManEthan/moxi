@@ -35,7 +35,7 @@ function round(name, group, more = {}) {
   const [project, slug] = name.split("/");
   return {
     name, project, slug, description: null, flow: "full", standing: null, version: 1,
-    step: { step: "docket", stage: null, state: "ready" }, counts: { open: 0, parked: 0, not_shown: 0 },
+    step: { step: "docket", stage: null, state: "ready" }, counts: { open: 0, parked: 0 },
     group, phrase: [], mine: 0, last_at: "2026-11-21T10:00:00Z", rev: "r1",
     lines: [line("round", "B1", [cell("done", { word: "v2" }), cell("done", { word: "pub" }),
                                  cell("yours", { count: 2, here: true }), ...stageCells(["waiting", "todo", "todo", "todo", "todo"]).slice(3, 8),
@@ -48,7 +48,7 @@ function board(more = {}) {
   return {
     today: "2026-11-21", home: "/home/u", read_at: "2026-11-21T12:00:00Z", state: "up", detail: null,
     columns: COLUMNS,
-    waiting: { questions: [], decisions: [], waits: [], not_shown: [], parked: 0 },
+    waiting: { questions: [], decisions: [], waits: [], parked: 0 },
     recent: [], rounds: [], closed: [], unreadable: [], ...more,
   };
 }
@@ -93,12 +93,12 @@ test("a mark's attributes: flags set or left off, the key with its stage, nothin
 });
 
 test("a phrase shows its first three parts, and nothing owed when it has none", () => {
-  const phrase = ["15 questions", "1 to read back", "CI linux red on B13", "check owed (builder)"]
+  const phrase = ["15 questions", "1 decision", "CI linux red on B13", "check owed (builder)"]
     .map((text) => ({ text, weight: "moves" }));
   assert.equal(phraseShown(phrase).length, 3);
   assert.deepEqual(phraseShown([]), [{ text: "nothing owed", weight: "quiet" }]);
   assert.deepEqual(phraseShown([], { roundLine: false }), []);
-  assert.equal(phraseText(phrase), "15 questions, 1 to read back, CI linux red on B13");
+  assert.equal(phraseText(phrase), "15 questions, 1 decision, CI linux red on B13");
   assert.equal(phraseText([]), "nothing owed");
 });
 
@@ -180,25 +180,24 @@ function waitingBoard() {
                   { holder: "kestrel", id: "Q9", text: "Project?" }, { holder: "kestrel/a", id: "Q2", text: "Why?" }],
       decisions: [{ holder: "kestrel/a", id: "B1.M1", text: "kept" }],
       waits: [{ round: "kestrel/b", id: "B1.W1", stage: "B1", text: "restart", report: null, by: null, at: null }],
-      not_shown: [{ project: "kestrel", through: null, rows: [{ holder: "kestrel/a", id: "C1", text: "ruled" }] }],
       parked: 2,
     },
   });
 }
 
-test("the walk's order: rounds in the board's order, each its questions, read-backs, decisions, jobs; then the project's", () => {
+test("the walk's order: rounds in the board's order, each its questions, decisions, jobs; then the project's", () => {
   const items = itemsOf(waitingBoard());
   assert.deepEqual(items.map((one) => `${one.kind}:${one.holder}:${one.id}`), [
     "question:kestrel/b:Q3", "wait:kestrel/b:B1.W1",
-    "question:kestrel/a:Q1", "question:kestrel/a:Q2", "shown:kestrel/a:C1", "decision:kestrel/a:B1.M1",
+    "question:kestrel/a:Q1", "question:kestrel/a:Q2", "decision:kestrel/a:B1.M1",
     "question:kestrel:Q9",
   ]);
-  assert.equal(items[6].round, null);
+  assert.equal(items[5].round, null);
   assert.deepEqual(itemsOf(waitingBoard(), ["kestrel/a", "kestrel/b"]).map((one) => one.id).slice(0, 2), ["Q1", "Q2"]);
   assert.deepEqual(itemMarker(items[0]), { round: "kestrel/b", key: "docket" });
-  assert.deepEqual(itemMarker(items[5]), { round: "kestrel/a", key: "ratify" });
+  assert.deepEqual(itemMarker(items[4]), { round: "kestrel/a", key: "ratify" });
   assert.deepEqual(itemMarker(items[1]), { round: "kestrel/b", key: "close" });
-  assert.equal(itemMarker(items[6]), null);
+  assert.equal(itemMarker(items[5]), null);
   assert.equal(walkFoot(0, 38), "1 of 38");
   assert.equal(walkStep(0, -1, 7), 0);
   assert.equal(walkStep(5, 1, 7), 6);
@@ -208,10 +207,9 @@ test("the walk's order: rounds in the board's order, each its questions, read-ba
 test("the waiting line counts each kind, leaving out a kind with none", () => {
   assert.deepEqual(waitingCounts(waitingBoard()), [
     { n: "4", words: "questions in 3 rounds" }, { n: "1", words: "decision" }, { n: "1", words: "job" },
-    { n: "1", words: "ruling to read back" },
   ]);
   assert.deepEqual(waitingCounts(board()), []);
-  assert.equal(phoneWaiting(waitingBoard()), "7 wait on you in 3 rounds");
+  assert.equal(phoneWaiting(waitingBoard()), "6 wait on you in 3 rounds");
   assert.equal(phoneWaiting(board()), "Nothing waits on you.");
 });
 
@@ -230,7 +228,8 @@ test("addresses both ways, each segment encoded", () => {
     [{ kind: "question", holder: "kestrel/a", id: "Q2" }, "question/kestrel/a/Q2"],
     [{ kind: "wait", holder: "kestrel/a", id: "B2.M1" }, "wait/kestrel/a/B2.M1"],
     [{ kind: "question", holder: "kestrel", id: "Q9" }, "question/kestrel/-/Q9"],
-    [{ kind: "shown", holder: "kestrel/a b", id: "C1" }, "shown/kestrel/a%20b/C1"],
+    [{ kind: "ruling", holder: "kestrel/a b", id: "C1" }, "ruling/kestrel/a%20b/C1"],
+    [{ kind: "ruling", holder: "kestrel", id: "S2" }, "ruling/kestrel/-/S2"],
     [{ kind: "walk", item: null }, "walk"],
     [{ kind: "walk", item: { kind: "decision", holder: "kestrel/a", id: "B1.M1" } }, "walk/decision/kestrel/a/B1.M1"],
     [{ kind: "key" }, "key"],
@@ -241,9 +240,11 @@ test("addresses both ways, each segment encoded", () => {
   }
   assert.equal(addressRoute(null), "");
   for (const bad of ["", "nothing", "round/kestrel", "round/kestrel/-", "step/kestrel/a", "question/kestrel/a",
-                     "walk/round/kestrel/a", "walk/nothing", "key/x", "round/%E0%A4%A"]) {
+                     "walk/round/kestrel/a", "walk/nothing", "walk/ruling/kestrel/a/C1", "key/x", "round/%E0%A4%A"]) {
     assert.equal(parseAddress(bad), null, bad);
   }
+  // A ruling's older `shown/` address opens the same view.
+  assert.deepEqual(parseAddress("shown/kestrel/a/C1"), { kind: "ruling", holder: "kestrel/a", id: "C1" });
 });
 
 test("an address's record query, and what the foot says when it is no longer open", () => {
@@ -254,6 +255,9 @@ test("an address's record query, and what the foot says when it is no longer ope
   assert.equal(recordQuery({ kind: "key" }), null);
   assert.equal(rulingQuery("kestrel/billing-export", "C3"), "api/record?what=ruling&round=kestrel%2Fbilling-export&id=C3");
   assert.equal(rulingQuery("kestrel", "S2"), "api/record?what=ruling&round=kestrel&id=S2");
+  // A ruling's address reads the same record its correction does.
+  assert.equal(recordQuery({ kind: "ruling", holder: "kestrel/a", id: "C3" }), rulingQuery("kestrel/a", "C3"));
+  assert.equal(noLongerOpen({ kind: "ruling", holder: "kestrel/a", id: "C3" }), "Ruling C3 of kestrel/a is no longer open");
   assert.equal(noLongerOpen({ kind: "step", round: "kestrel/a", column: "check", stage: "B1" }),
                "check of B1 on kestrel/a is no longer open");
   assert.equal(noLongerOpen({ kind: "question", holder: "kestrel/a", id: "Q2" }), "Question Q2 of kestrel/a is no longer open");
@@ -263,6 +267,8 @@ test("an address's record query, and what the foot says when it is no longer ope
   assert.equal(isOpenNow({ kind: "question", holder: "kestrel/a", id: "Q7" }, value), false);
   assert.equal(isOpenNow({ kind: "round", round: "kestrel/gone" }, value), false);
   assert.equal(isOpenNow({ kind: "walk", item: null }, board()), false);
+  // A ruling is on no list of what waits: its address opens, and its record says if it is there.
+  assert.equal(isOpenNow({ kind: "ruling", holder: "kestrel/a", id: "C9" }, board()), true);
 });
 
 test("a step record's sections in order, with CI red first and green folded", () => {
@@ -322,16 +328,16 @@ test("the drift section shows the paths both changed and the ignored ones, and n
 
 test("pending CI jobs fold past three; findings open first by severity; docket items open their own popover", () => {
   const jobs = [1, 2, 3, 4].map((n) => ({ name: `j${n}`, reading: "pending" }));
-  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, kindOf: (_r, id) => (id.startsWith("Q") ? "question" : "shown") };
+  const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC, kindOf: (_r, id) => (id.startsWith("Q") ? "question" : "decision") };
   const [ci] = stepSections({ round: "kestrel/a", column: "check", stage: "B1", ci: { commit: null, at: null, reading: "pending", jobs } }, ctx);
   assert.deepEqual(ci.folds.map((one) => one.label), ["4 jobs pending"]);
   const [findings] = stepSections({ round: "kestrel/a", findings: { rest: 2, open: [
     { id: "F2", severity: "minor", text: "small" }, { id: "F1", severity: "blocker", text: "big" }] } }, ctx);
   assert.equal(findings.head, "2 open findings");
   assert.deepEqual(findings.rows.map((row) => row[0].text.trim()), ["F1", "F2", "and 2 not open"]);
-  const [items] = stepSections({ round: "kestrel/a", column: "docket", items: ["Q1", "C1"] }, ctx);
+  const [items] = stepSections({ round: "kestrel/a", column: "docket", items: ["Q1", "B1.M1"] }, ctx);
   assert.deepEqual(items.rows.map((row) => row[0].open), [{ kind: "question", holder: "kestrel/a", id: "Q1" },
-                                                         { kind: "shown", holder: "kestrel/a", id: "C1" }]);
+                                                         { kind: "decision", holder: "kestrel/a", id: "B1.M1" }]);
 });
 
 test("a question's popover: holds and age, its options, its passage and the command", () => {
@@ -349,7 +355,7 @@ test("a question's popover: holds and age, its options, its passage and the comm
   assert.equal(pointerPath("file:versions/design-v1.md#Q1"), "versions/design-v1.md");
 });
 
-test("a decision's, a job's and a read-back's popover words", () => {
+test("a decision's, a job's and a ruling's popover words", () => {
   const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
   const decision = itemView({ what: "decision", answer: "x", item: { holder: "kestrel/a", id: "B1.M1", text: "kept",
                                                                      from: "verify-1.md", by: "checker", forecloses: true } }, ctx);
@@ -360,21 +366,29 @@ test("a decision's, a job's and a read-back's popover words", () => {
                                                             by: "B1 build checker", report: "build/v1.md", at: null } }, ctx);
   assert.deepEqual([job.title, job.sub, job.lines], ["Job B1.W1", "a", ["Asked by B1 build checker in build/v1.md.",
                                                                        "It holds the round's close."]]);
-  const shown = itemView({ what: "shown", answer: "x", item: { holder: "kestrel", id: "C1", text: "ruled",
-                                                               record: "abc@2026", at: "2026-11-21T09:00:00Z" } }, ctx);
-  assert.deepEqual([shown.title, shown.sub, shown.lines], ["Ruling C1, to read back", "kestrel, the project",
-                                                           ["Recorded abc@2026.", "Ruled 09:00."]]);
+  const one = { id: "C1", text: "ruled", record: "abc@2026", actor: "lead", at: "2026-11-21T09:00:00Z" };
+  const ruling = itemView({ what: "ruling", holder: "kestrel", ruling: one, replaced_by: null }, ctx);
+  assert.deepEqual([ruling.title, ruling.sub, ruling.text, ruling.lines],
+                   ["Ruling C1", "kestrel, the project", "ruled", ["Recorded abc@2026.", "Ruled 09:00."]]);
+  const replaced = itemView({ what: "ruling", holder: "kestrel/a", ruling: one,
+                              replaced_by: { ...one, id: "C4", text: "ruled again" } }, ctx);
+  assert.deepEqual([replaced.title, replaced.sub, replaced.lines.at(-1)], ["Ruling C1", "a", "Replaced by C4: ruled again"]);
 });
 
 test("a round's card, open and closed", () => {
   const ctx = { today: "2026-11-21", home: null, now: NOW, clock: UTC };
   const open = cardView({ name: "kestrel/a", project: "kestrel", description: "a thing", flow: "full", opened: null,
                           standing: "none", stages: { finished: 1, building: 1, not_started: 2 }, rulings: 3,
-                          newest_rulings: [], phrase: [{ text: "2 questions", weight: "yours" }, { text: "check owed", weight: "moves" }],
+                          newest_rulings: [{ id: "C3", text: "keep it", at: "2026-11-21T09:00:00Z" }],
+                          phrase: [{ text: "2 questions", weight: "yours" }, { text: "check owed", weight: "moves" }],
                           ended: null, ends: [], events: [] }, ctx);
   assert.equal(open.title, "a");
-  assert.deepEqual(open.sections.map((one) => one.head), [null, null, "Where it is"]);
+  assert.deepEqual(open.sections.map((one) => one.head), [null, null, "Where it is", "Newest rulings"]);
   assert.equal(open.sections[2].rows[0].map((one) => one.text).join(""), "2 questions, check owed");
+  // Each of the newest rulings opens its own view, which offers its correction.
+  const [ruling] = open.sections[3].rows;
+  assert.deepEqual(ruling[0], { text: "C3", tone: "strong", open: { kind: "ruling", holder: "kestrel/a", id: "C3" } });
+  assert.equal(ruling.slice(1).map((one) => one.text).join(""), "keep it 09:00");
   const closed = cardView({ name: "kestrel/b", project: "kestrel", ended: { how: "closed", at: "2026-11-20T09:00:00Z" },
                             ends: [{ stage: "B1", how: "landed" }, { stage: "B2", how: "dropped" }] }, ctx);
   assert.equal(closed.sections[1].head, "Ended Nov 20 09:00, closed");
@@ -491,7 +505,7 @@ test("parked questions: listed round by round, each with what it waits for, and 
   assert.equal(isOpenNow({ kind: "decision", holder: "kestrel/a", id: "Q5" }, value), false);
   const record = { what: "question", item: { holder: "kestrel/a", id: "Q5", state: "parked", until: "B1 finished" },
                    ruling: { id: "C3", text: "park:Q5", record: "page:rounds/x@t", actor: "atlas",
-                             at: "2026-11-21T11:40:00Z", shown: false } };
+                             at: "2026-11-21T11:40:00Z" } };
   assert.equal(parkingWords(record, "2026-11-21", UTC), "Parked by C3 at 11:40, until B1 finished");
   assert.equal(parkingWords({ ...record, item: { ...record.item, state: "open" } }, "2026-11-21", UTC), "");
 });
