@@ -2,6 +2,10 @@
 
 ## 0.1.2 (unreleased)
 
+- The times slots shows follow the core's time settings (`time.zone`, `time.clock`)
+  through `moxi.times`: `list`'s and `show`'s hold, last launch, end and creation, and a
+  hold's "until" in refusals and launch notices, to the second. The registry and
+  `--json` keep epoch seconds. slots requires `moxi>=0.1.12`.
 - A new setting, `max_slots` (1 to 999, default 999), caps how many slots there may be.
   Under the module lock, a start with `create=True` that finds no slot to take,
   `create`, and `attach_argv` for a number that isn't a slot refuse `no-free-slot` when

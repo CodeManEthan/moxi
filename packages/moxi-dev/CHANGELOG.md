@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi-dev timed show` names a machine's newest tick and each result's run in the
+  core's time settings (`time.zone`, `time.clock`) through `moxi.times`; the records
+  and `--json` keep their UTC stamps.
 - Git merges `renames.tsv` by keeping both sides' lines (`merge=union` in the root
   `.gitattributes`), so two branches that each append rows merge without a conflict.
   `moxi-dev rename` and the check's renames step read the rows in whatever order the

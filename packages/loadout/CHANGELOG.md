@@ -2,6 +2,9 @@
 
 ## 0.1.5 (unreleased)
 
+- `status`'s line for a failed automatic reinstall shows its time in the core's time
+  settings (`time.zone`, `time.clock`) through `moxi.times`; `--json` keeps the record's
+  UTC stamp. loadout requires `moxi>=0.1.12`.
 - An agent can be a Codex agent's own file, `agents/<name>.toml` in the loadout folder
   (or an item's `source` ending in `.toml`). Codex gets it as it is, at user scope and in
   a project's `.codex/agents`; no other harness gets it, and its row for each reads `off`

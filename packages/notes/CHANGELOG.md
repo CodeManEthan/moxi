@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Shown times follow the core's time settings (`time.zone`, `time.clock`) through
+  `moxi.times`: `moxi notes inbox list` shows when each one-off changed (`--json` keeps
+  the UTC stamp), and `handoff`'s refusal after a full hour names when the next can be
+  filed, with its weekday and date when that is the next day, in place of a UTC time.
+  notes requires `moxi>=0.1.12`.
 - `handoff` in the Claude apps files a handoff of a chat into a new `chat-handoffs` folder
   under the base folder when the user asks for one. Its description tells the app to call
   it only when the user asks, in the chat or in the user's own instructions to the app,
