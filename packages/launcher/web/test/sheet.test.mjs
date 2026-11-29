@@ -247,7 +247,7 @@ test("preset-changed keeps the sheet and names Reopen; another refusal sits unde
     rows: ["model"], changed: false, preset: null, problems: [],
   });
   const stayed = applyAnswer(sheet, changed);
-  assert.equal(bannerText(stayed), "planner has changed reopen it");
+  assert.equal(bannerText(stayed), "planner has changed. reopen it.");
   assert.equal(stayed.differ[0], "model");
   assert.equal(problemText(stayed, "model"), null);
   const bad = parseSaved({
@@ -258,7 +258,7 @@ test("preset-changed keeps the sheet and names Reopen; another refusal sits unde
   });
   const refused = applyAnswer(sheet, bad);
   assert.equal(bannerText(refused), null);
-  assert.equal(problemText(refused, "effort"), "effort cannot be that pick one");
+  assert.equal(problemText(refused, "effort"), "effort cannot be that. pick one.");
   const saved = parseSaved({
     refused: null, rows: [], changed: true, problems: [],
     preset: { kind: "seat", name: "planner", harness: "claude", values: [] },
@@ -361,7 +361,7 @@ test("a new preset copies another preset's own rows and writes only what the use
     rows: [], changed: false, preset: null, problems: [],
   }));
   assert.equal(bannerText(exists), null);
-  assert.equal(problemText(exists, "name"), "a project preset named 'fresh' already exists pick another name");
+  assert.equal(problemText(exists, "name"), "a project preset named 'fresh' already exists. pick another name.");
   assert.equal(problemText(exists, "model"), null);
 });
 

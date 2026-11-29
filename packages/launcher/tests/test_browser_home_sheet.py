@@ -309,13 +309,13 @@ def test_a_refusal_sits_under_its_row_and_a_changed_table_offers_reopen(page, pr
     try:
         sheet.get_by_role("button", name="Save preset").click()
         expect(sheet.locator('[data-row="model"] [data-problem="model"]')).to_have_text(
-            "opus is not a model this harness offers pick one it offers")
+            "opus is not a model this harness offers. pick one it offers.")
         expect(sheet.locator("[data-banner]")).to_have_count(0)
         expect(sheet).to_be_visible()
         held[0] = CHANGED
         sheet.get_by_role("button", name="Save preset").click()
         banner = sheet.locator('[data-banner="preset-changed"]')
-        expect(banner).to_contain_text("model differs")
+        expect(banner).to_contain_text("model differs. reopen it")
         expect(banner.get_by_role("button", name="Reopen")).to_be_visible()
         expect(sheet.locator('[data-problem="model"]')).to_have_count(0)
         banner.get_by_role("button", name="Reopen").click()

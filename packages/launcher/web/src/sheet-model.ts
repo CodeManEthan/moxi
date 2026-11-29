@@ -37,6 +37,7 @@
 import type { FormChange, FormValue } from "/m/ui/client.js";
 
 import type { Refusal } from "./feed.ts";
+import { refusalNote } from "./fill-model.ts";
 import { changedValue, isDanger, PANEL_GROUPS, rowLabel, summaryWords } from "./options-model.ts";
 import type { PanelField, Word } from "./options-model.ts";
 import {
@@ -821,23 +822,20 @@ export function bannerText(sheet: Sheet): string | null {
   if (refusal.code !== CHANGED_CODE && sheet.problems.some((problem) => problem.key && problem.level === "error")) {
     return null;
   }
-  return [refusal.problem, refusal.hint].filter((text) => text !== "").join(" ");
+  return refusalNote(refusal);
 }
 
 /** The words under the row `name`, from the save's problems or its refusal; null for none. */
 export function problemText(sheet: Sheet, name: string): string | null {
   if (sheet.refusal?.code === CHANGED_CODE) return null;
   if (sheet.refusal?.code === EXISTS_CODE) {
-    if (name !== NAME) return null;
-    const hint = sheet.refusal.hint;
-    return hint === "" ? sheet.refusal.problem : `${sheet.refusal.problem} ${sheet.refusal.hint}`;
+    return name === NAME ? refusalNote(sheet.refusal) : null;
   }
   const found = sheet.problems.find((problem) => problem.key === name && problem.level === "error");
   const refusal = found === undefined && sheet.refusal?.row === name ? sheet.refusal : null;
   const problem = found?.problem ?? refusal?.problem;
   if (problem === undefined) return null;
-  const hint = found?.hint ?? refusal?.hint ?? "";
-  return hint === "" ? problem : `${problem} ${hint}`;
+  return refusalNote({ problem, hint: found?.hint ?? refusal?.hint ?? "" });
 }
 
 /** The sheet's title: `Seat preset <name>`, or `New seat preset` while creating. */
