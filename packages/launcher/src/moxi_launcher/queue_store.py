@@ -348,6 +348,24 @@ def update(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str] | None =
         return new
 
 
+def mark_last_run(conn: sqlite3.Connection, seq: int, *, expect: Iterable[str],
+                  at: str | None = None, **marks: Any) -> Job | None:
+    """Set `marks` on job `seq`'s last run, the job read and written in one transaction
+    while its state is one of `expect`, so a settling written in between is never
+    overwritten by a stale list of runs. None, and nothing changed, otherwise or when the
+    job has no run."""
+    when = at or store.now()
+    with store._writing(conn):
+        job = get(conn, seq)
+        if job is None or job.state not in tuple(expect) or not job.runs:
+            return None
+        runs = [dict(r) for r in job.runs]
+        runs[-1].update(marks)
+        conn.execute("UPDATE queue_jobs SET runs_json = ?, updated_at = ? WHERE seq = ?",
+                     (_encode(runs), when, seq))
+        return get(conn, seq)
+
+
 def add_event(conn: sqlite3.Connection, job: Job | None, kind: str,
               detail: Mapping[str, Any] | None = None, *, once_key: str | None = None,
               at: str | None = None) -> bool:
@@ -418,4 +436,4 @@ def event_line(event: QueueEvent) -> str:
 __all__ = ["ENDED", "HOLDING", "PICKABLE", "STATES", "IdInUse", "Job", "NewEvent",
            "QueueEvent", "add", "add_event", "event_line", "events", "events_log", "find",
            "get", "get_event", "has_once", "ids_like", "jobs", "last_event", "last_once",
-           "of_request", "set_told", "sweep", "trying", "untold", "update"]
+           "mark_last_run", "of_request", "set_told", "sweep", "trying", "untold", "update"]

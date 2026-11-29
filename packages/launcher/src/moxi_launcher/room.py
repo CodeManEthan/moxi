@@ -23,6 +23,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 from moxi import modules
@@ -135,24 +136,52 @@ def ask(harness: str, limit: Mapping[str, object] | None, *, api: Any = ...,
 
 def at_limit(harness: str, *, api: Any = ..., timeout_s: float = ASK_S) -> bool:
     """Whether usage reads a window of `harness` at its limit (100%)."""
+    return limit_reached(harness, api=api, timeout_s=timeout_s) is not None
+
+
+def limit_reached(harness: str, *, api: Any = ...,
+                  timeout_s: float = ASK_S) -> Answer | None:
+    """usage's answer when it reads a window of `harness` at its limit (100%), its
+    `room_at` saying when room is expected; None when it does not, or can't say."""
     if api is ...:
         api = usage_api()
     if api is None:
-        return False
+        return None
     try:
         names = _bounded(lambda: tuple(api.windows(harness)), timeout_s)
         if not names:
-            return False
+            return None
         full = {"marks": [{"window": name, "percent": 100} for name in names],
                 "when_unknown": "wait"}
         room = _bounded(lambda: api.room(harness, full), timeout_s)
     except BaseException as exc:  # noqa: BLE001 -- not known to be at its limit
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
-        return False
-    reason = room.get("reason") if isinstance(room, Mapping) else getattr(room, "reason",
-                                                                          None)
-    return reason == "at-mark"
+        return None
+    get = (room.get if isinstance(room, Mapping)
+           else (lambda name, default=None: getattr(room, name, default)))
+    if get("reason") != "at-mark":
+        return None
+    return Answer(has_room=False, wrap=bool(get("wrap", False)), reason="at-mark",
+                  why=str(get("why", "") or ""), window=get("window"),
+                  used_percent=get("used_percent"), room_at=get("room_at"))
+
+
+def expected(room_at: Any) -> str:
+    """`room_at` as the queue prints it: a time usage gives as epoch seconds (or a
+    datetime) in UTC to the minute, `2026-11-29 14:20Z`; any other value as it is."""
+    if isinstance(room_at, bool):
+        return str(room_at)
+    if isinstance(room_at, (int, float)):
+        try:
+            moment = datetime.fromtimestamp(float(room_at), tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return str(room_at)
+    elif isinstance(room_at, datetime):
+        moment = (room_at if room_at.tzinfo else room_at.replace(tzinfo=timezone.utc))
+    else:
+        return str(room_at)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%MZ")
 
 
 def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[str]]:
@@ -170,4 +199,5 @@ def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[s
 
 
 __all__ = ["ASK_S", "NO_RULE", "USAGE_ERROR", "USAGE_INTERFACE", "USAGE_MISSING", "Answer",
-           "UsageMissing", "ask", "at_limit", "has_rule", "rule_checker", "usage_api"]
+           "UsageMissing", "ask", "at_limit", "expected", "has_rule", "limit_reached",
+           "rule_checker", "usage_api"]

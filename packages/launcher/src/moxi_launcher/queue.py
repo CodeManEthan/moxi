@@ -673,13 +673,14 @@ def run_still_runs(conn, job: queue_store.Job) -> bool:
 def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None) -> str:
     """End a running job's run, and say how: a slot by the launcher's exit, a headless
     run by the tree ender. The run is marked as ended by hand first, so its settling
-    reads `removed`."""
+    reads `removed`. The mark is written only while the job is still `launching` or
+    `running`, read and written at once, so an end its waiter settled meanwhile is kept;
+    then nothing is ended."""
     run = job.last_run or {}
     request_id = run.get("request_id") or job.request_id
-    runs = [dict(r) for r in job.runs]
-    if runs:
-        runs[-1]["ended_by_hand"] = True
-        queue_store.update(conn, job.seq, runs=runs)
+    if job.runs and queue_store.mark_last_run(conn, job.seq, expect=("launching", "running"),
+                                              ended_by_hand=True) is None:
+        return "its run had already ended"
     if not request_id:
         return "no run to end"
     row = store.get(conn, request_id)

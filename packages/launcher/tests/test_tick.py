@@ -702,15 +702,44 @@ def test_a_stall_is_told_once_per_cause_whatever_usage_says(usage, brief, tmp_pa
         "queue: j: 1 job(s) wait on a1: 5h at 95% (room expected 14:20)."]
 
 
-def test_a_job_held_before_the_walk_is_stall_told_too(usage, brief, tmp_path):
+def test_a_job_held_by_an_entry_is_stall_told_with_the_jobs_behind_it(usage, brief,
+                                                                       tmp_path):
+    """A hold no entry can lift is a stall like no room; the count is the job and the
+    jobs held behind it."""
     write_rotation(("a1", HARNESS_A, 1))
-    add(brief, tmp_path, "--id", "j", "--after", "never", "--notify", "lead")
+    rotation.save("a1", {"accepts": ["check"]})
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    add(brief, tmp_path, "--id", "k", "--after", "j", "--notify", "lead")
     start = datetime.now(timezone.utc)
     comms = Comms()
     run_tick(usage, comms=comms, at=start)
     run_tick(usage, comms=comms, at=start + timedelta(minutes=61))
     assert [t for _, _, t in comms.sent if "wait on" in t] == [
-        "queue: j: 1 job(s) wait on after-unknown never."]
+        "queue: j: 2 job(s) wait on no-entry-accepts build."]
+
+
+def test_a_job_held_by_its_chain_by_hand_or_by_a_busy_place_is_no_stall(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j", "--after", "never", "--notify", "lead")
+    add(brief, tmp_path, "--id", "first", "--notify", "lead")
+    add(brief, tmp_path, "--id", "next", "--after", "first", "--notify", "lead")
+    add(brief, tmp_path, "--id", "mine", "--notify", "lead")
+    queue.hold("mine")
+    shared_dir = tmp_path / "shared"
+    shared_dir.mkdir()
+    for job_id in ("one", "two"):
+        queue.add(queue.Asked(brief_file=str(brief), cwd=str(shared_dir), job_id=job_id,
+                              one_per=queue.ONE_PER[1], caller_cwd=str(tmp_path),
+                              notify="lead"))
+    write_rotation(("a1", HARNESS_A, 3))
+    start = datetime.now(timezone.utc)
+    comms = Comms()
+    run_tick(usage, comms=comms, at=start)
+    assert find("two").reason == "folder-busy one"
+    for minutes in (61, 1500):
+        run_tick(usage, comms=comms, at=start + timedelta(minutes=minutes))
+    assert [t for _, _, t in comms.sent if "wait on" in t and "job(s)" in t] == []
 
 
 def test_the_cause_holds_codes_and_names_not_words():
@@ -1172,17 +1201,389 @@ def test_a_run_gone_with_no_end_and_no_live_waiter_is_lost_slot_included(
     assert find("j").runs[0]["end"]["outcome"] == ("done" if seen else "lost")
 
 
-def test_a_slots_server_answers_only_when_its_slot_is_listed_and_not_crashed(monkeypatch):
+def listed(number=2, state="ended", *, crashed=False, **more):
+    """One slot as slots' listing gives it."""
+    return SimpleNamespace(number=number, state=state, crashed=crashed,
+                           **{"pane_id": None, "pane_pid": None, **more})
+
+
+def test_a_slots_server_answers_only_when_its_slot_is_listed_live_and_not_crashed(
+        monkeypatch):
+    """A registered slot reads `missing` with no tmux server up, never crashed: that is
+    a server gone, not one answering."""
     from moxi_launcher import slots
 
     row = SimpleNamespace(slot=2)
     for listing, answers in (
-            (SimpleNamespace(ok=True, slots=[SimpleNamespace(number=2, crashed=False)]), True),
-            (SimpleNamespace(ok=True, slots=[SimpleNamespace(number=2, crashed=True)]), False),
-            (SimpleNamespace(ok=True, slots=[SimpleNamespace(number=1, crashed=False)]), False),
+            (SimpleNamespace(ok=True, slots=[listed()]), True),
+            (SimpleNamespace(ok=True, slots=[listed(state="occupied")]), True),
+            (SimpleNamespace(ok=True, slots=[listed(crashed=True)]), False),
+            (SimpleNamespace(ok=True, slots=[listed(state="missing")]), False),
+            (SimpleNamespace(ok=True, slots=[listed(number=1)]), False),
             (SimpleNamespace(ok=False, slots=[]), False)):
         monkeypatch.setattr(slots, "api", lambda listing=listing: SimpleNamespace(
             list_slots=lambda: listing))
         assert tick.slot_server_answers(row) is answers
     monkeypatch.setattr(slots, "api", lambda: None)
     assert tick.slot_server_answers(row) is False
+
+
+# -- a slot run's end against a real tmux server --------------------------------------------
+
+
+@pytest.fixture
+def own_tmux(monkeypatch):
+    """slots, on a tmux server of the test's own whose socket is under the test's short
+    temp dir, reached by the launcher through its slots seam. Skipped where tmux or
+    slots is not there. At teardown the server, its process group and its socket go."""
+    import shutil
+    import signal
+
+    from moxi import config, paths
+    from moxi_dev.testing import wait_for
+
+    if sys.platform == "win32":
+        pytest.skip("slots runs on Linux, macOS and WSL2, not native Windows")
+    tmux = shutil.which("tmux")
+    if tmux is None:
+        pytest.skip("tmux is not on PATH")
+    pytest.importorskip("moxi_slots.api")
+    from moxi_launcher import slots as launcher_slots
+
+    for name in [n for n in os.environ if n.startswith("MOXI_SLOTS_")] + ["TMUX",
+                                                                          "TMUX_PANE"]:
+        monkeypatch.delenv(name, raising=False)
+    # The server runs in the fence's scratch home: no keychain of the machine's is
+    # reached from it.
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    monkeypatch.setenv(launcher_slots.SLOTS_ENV, "moxi_slots.api")
+    socket = paths.socket_path("slots", "tmux")
+    monkeypatch.setenv("TMUX_TMPDIR", os.path.dirname(socket))
+    config.set_value("slots", "tmux", tmux, by="launcher queue test")
+    config.set_value("slots", "tmux_conf", os.devnull, by="launcher queue test")
+    server = subprocess.Popen([str(paths.script("moxi-slots-server"))], env=dict(os.environ),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def call(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([tmux, "-S", socket, *args], capture_output=True, text=True,
+                              env=dict(os.environ), timeout=10)
+
+    try:
+        wait_for(lambda: call("display-message", "-p", "#{pid}").returncode == 0,
+                 timeout=20, interval=0.1, what="the test's own tmux server")
+        yield call
+    finally:
+        call("kill-server")
+        if server.poll() is None:
+            try:
+                os.killpg(server.pid, signal.SIGTERM)
+            except OSError:
+                pass
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(server.pid, signal.SIGKILL)
+                server.wait(timeout=10)
+        if os.path.exists(socket):
+            os.remove(socket)
+
+
+def _slot_harness(call) -> tuple[str, int]:
+    """A run window in a new slot 2 running `sleep`, made as a slot start makes one
+    (marked, kept when its pane dies); returns its pane id and pid."""
+    from moxi_slots import slots as real_slots
+
+    assert real_slots.create([2]) == [2]
+    made = call("new-window", "-d", "-P", "-F", "#{window_id} #{pane_id} #{pane_pid}",
+                "-t", "=slot-2:", "sleep", "300")
+    window, pane, pid = made.stdout.split()
+    call("set-option", "-w", "-t", window, "@moxi_slot_run", "on", ";",
+         "set-option", "-w", "-t", window, "remain-on-exit", "on")
+    return pane, int(pid)
+
+
+@pytest.mark.parametrize("server_lives, outcome", [(True, "done"), (False, "lost")])
+def test_a_slot_run_whose_tmux_server_went_down_reads_lost_with_its_waiter_alive(
+        usage, brief, tmp_path, monkeypatch, own_tmux, server_lives, outcome):
+    """Against a real tmux server: a harness that exits while its slot's server answers
+    is an end its live waiter saw, `done`; the server going down takes the harness with
+    it, and slots then lists the slot `missing`, so the waiter writes nothing and the run
+    reads `lost`."""
+    from moxi import proc
+    from moxi_dev.testing import wait_for
+
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
+    job = launched(usage, brief, tmp_path, "--target", "slot")
+    pane, pid = _slot_harness(own_tmux)
+    ident = proc.identity(pid)
+    conn = store.connect()
+    try:
+        store.set_facts(conn, job.request_id, pid=pid, pid_started=ident.started,
+                        slot="2", pane_id=pane)
+    finally:
+        conn.close()
+    row = _row(job.request_id)
+    assert tick.slot_server_answers(row) is True
+    if server_lives:
+        os.kill(pid, 15)
+    else:
+        own_tmux("kill-server")
+    wait_for(lambda: not proc.alive(ident), timeout=20, interval=0.05,
+             what="the slot's harness to end")
+    assert tick.slot_server_answers(row) is server_lives
+    settled = []
+    assert tick.follow_slot(job.request_id, db=str(store.path()), poll_s=0.05,
+                            after=lambda conn, rid, end: settled.append(end)) == codes.OK
+    conn = store.connect()
+    try:
+        ended = [e.detail for e in store.events(conn, job.request_id) if e.kind == "ended"]
+        store.add_values(conn, job.request_id, **{waiter.WAITER: {"pid": 0}})
+    finally:
+        conn.close()
+    assert [(e["slot"], e["status"]) for e in ended] == ([(True, None)] if server_lives
+                                                         else [])
+    assert settled == ended
+    run_tick(usage, Launcher())
+    assert find("j").runs[0]["end"]["outcome"] == outcome
+
+
+# -- a slot row that recorded no pid ---------------------------------------------------------
+
+
+def _no_pid_slot_job(usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
+    job = launched(usage, brief, tmp_path, "--target", "slot")
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET pid = NULL, pid_started = NULL, slot = '2', "
+                     "pane_id = '%7' WHERE request_id = ?", (job.request_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    return job
+
+
+def _listing(monkeypatch, *found) -> list:
+    """slots answering with each listing in turn, the last one for ever."""
+    from moxi_launcher import slots
+
+    seen = list(found)
+
+    def list_slots():
+        return seen.pop(0) if len(seen) > 1 else seen[0]
+
+    monkeypatch.setattr(slots, "api", lambda: SimpleNamespace(list_slots=list_slots))
+    return seen
+
+
+def _ended(request_id: str) -> list[dict]:
+    conn = store.connect()
+    try:
+        return [e.detail for e in store.events(conn, request_id) if e.kind == "ended"]
+    finally:
+        conn.close()
+
+
+def test_a_slot_row_with_no_pid_takes_its_harness_pid_from_the_slot(usage, brief, tmp_path,
+                                                                    monkeypatch):
+    """The waiter does not read a row with no pid as a harness gone: it reads the pid
+    from the slot's run pane, writes it on the row, and waits on it."""
+    from moxi import proc
+
+    job = _no_pid_slot_job(usage, brief, tmp_path, monkeypatch)
+    harness = sleeper()
+    try:
+        _listing(monkeypatch, SimpleNamespace(ok=False, slots=[]),
+                 SimpleNamespace(ok=True, slots=[listed(state="occupied", pane_id="%7",
+                                                        pane_pid=harness.pid)]))
+        seen = {}
+
+        def poll_then_end(conn, rid, end):
+            seen["end"] = end
+
+        import threading
+
+        follow = threading.Thread(target=tick.follow_slot, args=(job.request_id,),
+                                  kwargs={"db": str(store.path()), "poll_s": 0.05,
+                                          "after": poll_then_end})
+        follow.start()
+        try:
+            from moxi_dev.testing import wait_for
+
+            wait_for(lambda: _row(job.request_id).pid == harness.pid, timeout=20,
+                     interval=0.05, what="the waiter to write the pane's pid")
+            assert _ended(job.request_id) == []
+            row = _row(job.request_id)
+            assert row.pid_started == proc.identity(harness.pid).started
+        finally:
+            harness.kill()
+            harness.wait(timeout=30)
+            follow.join(timeout=30)
+        assert not follow.is_alive()
+    finally:
+        if harness.poll() is None:
+            harness.kill()
+            harness.wait(timeout=30)
+    assert [(e["slot"], e["status"]) for e in _ended(job.request_id)] == [(True, None)]
+
+
+@pytest.mark.parametrize("slot, written", [
+    (listed(state="ended", pane_id="%7"), True),
+    (listed(state="occupied", pane_id="%9", pane_pid=os.getpid()), True),
+    (listed(state="missing"), False)])
+def test_a_slot_row_with_no_pid_ends_only_by_its_pane_seen_ended(usage, brief, tmp_path,
+                                                                 monkeypatch, slot, written):
+    """With no pid, an end is seen only from the pane: dead, or no longer the row's, while
+    its server answers. A server gone (every slot `missing`) is no end seen."""
+    job = _no_pid_slot_job(usage, brief, tmp_path, monkeypatch)
+    _listing(monkeypatch, SimpleNamespace(ok=True, slots=[slot]))
+    assert tick.follow_slot(job.request_id, db=str(store.path()), poll_s=0.05) == codes.OK
+    assert len(_ended(job.request_id)) == (1 if written else 0)
+
+
+# -- a waiter that can't take the lock -------------------------------------------------------
+
+
+def test_a_waiter_that_wrote_its_end_but_not_the_lock_is_settled_by_the_next_tick(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, 0)
+    conn = store.connect()
+    try:
+        with held_lock():
+            left = tick.on_run_end(conn, job.request_id, {"status": 0, "signal": None},
+                                   lock=tick.lock_path(), room_api=usage, teller=None,
+                                   wait_s=0)
+            assert find("j").state == "running"
+    finally:
+        conn.close()
+    assert left is None
+    run_tick(usage)
+    job = find("j")
+    assert (job.state, job.runs[0]["end"]["outcome"]) == ("done", "done")
+
+
+# -- a launch left spawning ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("age_s, outcome", [(5, None), (tick.SPAWN_GRACE_S + 60, "lost")])
+def test_a_launch_left_spawning_with_no_pid_is_lost_past_its_grace(usage, brief, tmp_path,
+                                                                   age_s, outcome):
+    job = launched(usage, brief, tmp_path)
+    written = store.stamp(datetime.now(timezone.utc) - timedelta(seconds=age_s))
+    conn = store.connect()
+    try:
+        conn.execute("UPDATE launches SET state = 'spawning', pid = NULL, "
+                     "pid_started = NULL, updated_at = ? WHERE request_id = ?",
+                     (written, job.request_id))
+        conn.commit()
+    finally:
+        conn.close()
+    run_tick(usage, Launcher())
+    end = find("j").runs[0].get("end")
+    assert (end or {}).get("outcome") == outcome
+
+
+# -- the switch off ----------------------------------------------------------------------------
+
+
+def test_a_tick_by_hand_with_the_switch_off_launches_no_job_again(usage, brief, tmp_path,
+                                                                  monkeypatch):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, state="launching", request_id="rid-1",
+                           entry="a1", runs=[{"n": 1, "request_id": "rid-1",
+                                              "entry": "a1", "harness": HARNESS_A}])
+    finally:
+        conn.close()
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": False})
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert launcher.requests == [] and find("j").state == "launching"
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
+    run_tick(usage, launcher)
+    assert [r.request_id for r in launcher.requests] == ["rid-1"]
+
+
+# -- a job with no --cwd and its preset's folder ---------------------------------------------
+
+
+def test_two_jobs_with_no_cwd_never_share_the_place_their_preset_resolves_to(usage, brief, tmp_path):
+    shared_dir = tmp_path / "shared"
+    shared_dir.mkdir()
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(f'[project.web]\nharness = "{HARNESS_A}"\ncwd = "{shared_dir}"\n\n'
+                    f'[rotation.a1]\nharness = "{HARNESS_A}"\nmax_running = 3\n'
+                    'preset = "project.web"\n')
+    for job_id in ("one", "two"):
+        here = tmp_path / "added" / job_id
+        here.mkdir(parents=True)
+        queue.add(queue.Asked(brief_file=str(brief), job_id=job_id, caller_cwd=str(here),
+                              one_per=queue.ONE_PER[1]))
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert find("one").state == "running"
+    assert (find("two").state, find("two").reason) == ("waiting", "folder-busy one")
+    assert len(launcher.requests) == 1
+
+
+# -- usage's room_at, as printed -------------------------------------------------------------
+
+
+def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, brief,
+                                                                         tmp_path):
+    from moxi_launcher import room
+
+    at = datetime(2026, 11, 29, 14, 20, tzinfo=timezone.utc)
+    assert room.expected(at.timestamp()) == "2026-11-29 14:20Z"
+    assert room.expected(at) == "2026-11-29 14:20Z"
+    assert room.expected("14:20") == "14:20"
+
+    class Epoch(Usage):
+        def room(self, harness, rule):
+            found = super().room(harness, rule)
+            if "room_at" in found or found.get("reason") == "at-mark":
+                found["room_at"] = at.timestamp()
+            return found
+
+    epoch = Epoch()
+    job = launched(epoch, brief, tmp_path)
+    epoch.at_limit = {HARNESS_A}
+    end_row(job.request_id, 1)
+    comms = Comms()
+    run_tick(epoch, Launcher(), comms=comms)
+    assert any("j was cut off by claude's limit; it continues when room returns "
+               "(expected 2026-11-29 14:20Z)." in t for _, _, t in comms.sent)
+    epoch.full = {HARNESS_A}
+    add(brief, tmp_path, "--id", "k", "--harness", HARNESS_A)
+    write_rotation(("a1", HARNESS_A, 3))
+    run_tick(epoch, Launcher())
+    assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20Z)"
+
+
+# -- queue remove --end and a waiter settling meanwhile --------------------------------------
+
+
+def test_a_hand_end_never_overwrites_an_end_settled_meanwhile(usage, brief, tmp_path,
+                                                              monkeypatch):
+    job = launched(usage, brief, tmp_path)
+    stale = find("j")
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    settled = find("j")
+    assert settled.state == "done"
+    from moxi_launcher import api
+
+    monkeypatch.setattr(api, "end_headless", lambda *a, **kw: pytest.fail("ended again"))
+    conn = store.connect()
+    try:
+        assert queue.end_run(conn, stale) == "its run had already ended"
+    finally:
+        conn.close()
+    after = find("j")
+    assert after.runs == settled.runs and "ended_by_hand" not in after.runs[-1]

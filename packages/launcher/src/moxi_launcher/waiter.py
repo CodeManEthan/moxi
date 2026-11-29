@@ -26,7 +26,12 @@ start time, so a pid used again is never ended), reads the exit and writes the `
 event with `cause = "wall-clock"`, the bound and who ended it, `waiter`. A launch with no
 bound is waited on for as long as it runs.
 
-A slot run has no waiter of this kind: its end is the launcher's own record.
+A queued slot run has a waiter too (`moxi launcher wait REQUEST_ID --slot`,
+`tick.follow_slot`), started by the tick beside the slot launch. It is not the harness's
+parent, so it watches the row's pid and start time, and when it sees the harness gone
+while the slot's tmux server still answers it writes the run's `ended` event with no
+status; with the server gone too it writes nothing, and the run reads lost. It ends a run
+at its bound as this waiter does.
 """
 
 from __future__ import annotations

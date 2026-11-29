@@ -1104,13 +1104,14 @@ is never refused). What a tick starts outlives it on every system (the timer's
 `stop = "process"`). A tick takes the queue's lock (`queue.lock` beside the launch log)
 without waiting, so a slow tick never runs twice, then:
 
-1. settles each run that ended and was not settled by its waiter, and launches again,
-   with the same request id, a job whose launch never got its row;
+1. settles each run that ended and was not settled by its waiter, and, with the switch
+   on, launches again, with the same request id, a job whose launch never got its row;
 2. sweeps ended jobs past `queue.keep_days` and sends the notices not yet sent;
 3. with the switch on, picks: `continuing` jobs first, then waiting ones in the order
    added. A job waits, before the walk, on `after <id>`, `after-failed <id>`,
    `after-unknown <id>`, `folder-busy <id>` (one unfinished job per repository, or per
-   folder with `--one-per folder`), `person-only <h>`, `harness-not-in-rotation <h>...`
+   folder with `--one-per folder`; a job with no `--cwd` is checked once the walk gives it
+   an entry, against the folder its preset resolves to), `person-only <h>`, `harness-not-in-rotation <h>...`
    (only when no harness of its list has a rotation entry in rotation) or
    `no-entry-accepts <work>`. Then the walk: its harnesses in its order (every entry, for
    `any`), each harness's entries in rotation order. A harness with no entry is skipped,
@@ -1120,7 +1121,14 @@ without waiting, so a slow tick never runs twice, then:
    entry with a place and room, its request id stored on the job before the launch, its
    declaration on its first run only;
 4. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
-   for each set of reasons (their codes and entries, never usage's words).
+   for each set of reasons (their codes and entries, never usage's words), when room or
+   an entry holds it: the walk's reasons, `person-only`, `harness-not-in-rotation` or
+   `no-entry-accepts`. A job held by hand, behind its `after` chain or by a busy folder
+   is not told a stall.
+
+Turning the switch off launches nothing more; a run already going runs to its end.
+`queue.on_switch_off` (`wrap` or `finish`) is kept for the wrap-up a later version asks
+of running jobs; today both let them finish.
 
 A queued run's waiter settles its own job when the run ends (a slot run gets a waiter of
 its own too), under the lock. The outcomes, first match wins: off its branch, or its
@@ -1132,7 +1140,9 @@ reads a window of its harness at its limit, `continuing` as a cut-off; any other
 wrote when it saw it end: the headless waiter, the slot waiter seeing the session gone
 while the slot's tmux server still answers (no status, so `done`), or the ender at the
 bound. A run gone with no such event and no live waiter, headless or slot (a machine
-restart, a crashed tmux server), is `lost`. A cut-off writes a `cut-off` event naming its reason, `limit` or `wall-clock`. Failures,
+restart, a crashed tmux server), is `lost`; so is a slot run whose tmux server went down
+while its waiter lived, since the waiter writes an end only while the server answers, and
+a launch left starting with no process for two minutes. A cut-off writes a `cut-off` event naming its reason, `limit` or `wall-clock`. Failures,
 cut-offs, lost runs, an `after` that can't be met, a chain's end and stalls are told under the launcher's name `console` to the job's notify name (and, for a
 failure, every chain held behind it), through comms' shared teller: each notice once,
 keyed by the queue event it tells, one send per name. The teller tries a send again only

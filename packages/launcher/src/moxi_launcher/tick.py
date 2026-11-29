@@ -7,8 +7,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 1. takes the queue's lock (`queue.lock` beside the launch log) without waiting; a tick
    that finds it held does nothing;
 2. reaps: a `launching` job whose launch row is missing launches again with the same
-   request id (the launcher starts nothing twice for one id); a run that has ended and was
-   not settled by its waiter is settled here (`settle`);
+   request id (the launcher starts nothing twice for one id), once the switch is on; a
+   run that has ended and was not settled by its waiter is settled here (`settle`);
 3. sweeps ended jobs older than `queue.keep_days`, lets the teller try again the
    queue's sends it still holds, and tells the notices not yet told; this runs at every
    tick, the switch on or off, so a send held over the switch-off is tried on;
@@ -27,7 +27,10 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    launcher's `launch` is called, the declaration on the first run only. A refusal before
    the launch row, or a launch row that fails, ends the job `failed`, told;
 7. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
-   per cause (the set of its reasons' codes and entries, never usage's words).
+   per cause (the set of its reasons' codes and entries, never usage's words), when what
+   holds it is room or an entry: the walk's reasons, or a hold no entry can lift
+   (`person-only`, `harness-not-in-rotation`, `no-entry-accepts`). A job held by hand,
+   behind its `after` chain or by a busy folder is not told a stall.
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
@@ -90,6 +93,10 @@ ROOM_NAME = "queue-room.json"
 SETTLE_WAIT_S = 60.0
 #: How often a slot run's waiter reads whether its session still runs, in seconds.
 SLOT_POLL_S = 5.0
+#: How long a launch row may stay `spawning` with no pid before the reap reads its run
+#: lost: a launch is made under the queue's lock, so a tick that finds one past this saw
+#: the process making it die.
+SPAWN_GRACE_S = 120.0
 #: The bounds of `queue.stall_notice_minutes` and `queue.keep_days`.
 STALL_MINUTES = (10, 1440)
 KEEP_DAYS = (1, 365)
@@ -111,6 +118,9 @@ ENDED_WITHOUT_POST = ("refused", "error", "unknown", "unsent")
 #: The reasons that hold a job before the walk, by their code.
 HOLDS = ("held", "after", "after-failed", "after-unknown", "folder-busy", "person-only",
          "harness-not-in-rotation", "no-entry-accepts")
+#: The holds that are no stall: a job held by hand, behind its chain or by a busy folder
+#: waits on a person or a job, not on room or an entry, so it is never stall-told.
+NOT_STALLS = ("held", "after", "after-failed", "after-unknown", "folder-busy")
 
 
 @dataclass(frozen=True)
@@ -193,6 +203,7 @@ class _Tick:
         self.found: presets.Presets | None = None
         self.entries: list[rotation.Entry] = []
         self.refused: dict[str, list[str]] = {}
+        self.held_places: dict[str, str] = {}
 
     # -- steps ---------------------------------------------------------------------------
 
@@ -200,7 +211,7 @@ class _Tick:
         enabled = _get(self.settings, "queue.enabled", default=False) is True
         self._read_rotation()
         for job in queue_store.jobs(self.conn, ("launching", "running")):
-            self._reap(job)
+            self._reap(job, enabled=enabled)
         keep = _clamp(_get(self.settings, "queue.keep_days", 90), KEEP_DAYS, 90)
         gone = queue_store.sweep(self.conn, keep, at=store.stamp(self.at))
         if gone.get("queue_jobs"):
@@ -242,12 +253,18 @@ class _Tick:
 
     # -- reap ----------------------------------------------------------------------------
 
-    def _reap(self, job: queue_store.Job) -> None:
+    def _reap(self, job: queue_store.Job, *, enabled: bool = True) -> None:
         run = job.last_run or {}
         request_id = run.get("request_id") or job.request_id
         row = store.get(self.conn, request_id) if request_id else None
         if row is None:
             if job.state == "launching" and request_id:
+                if not enabled:
+                    # A tick with the switch off launches nothing: the first tick with
+                    # it on launches again with the same request id.
+                    self.lines.append(f"{job.job_id}: launching again once the queue "
+                                      "is on")
+                    return
                 item = next((e for e in self.entries if e.name == run.get("entry")), None)
                 if item is None:
                     self._fail(job, "entry-gone", f"its entry {run.get('entry')} is no "
@@ -306,6 +323,7 @@ class _Tick:
                 running[job.entry] = running.get(job.entry, 0) + 1
             if job.place:
                 held_places[job.place] = job.job_id
+        self.held_places = held_places
         pickable = queue_store.jobs(self.conn, queue_store.PICKABLE)
         order = ([j for j in pickable if j.state == "continuing"]
                  + [j for j in pickable if j.state == "waiting"])
@@ -327,18 +345,15 @@ class _Tick:
                 if started.place:
                     held_places[started.place] = started.job_id
                 self.answers.pop(item.name, None)
-        for job in queue_store.jobs(self.conn, ("held",)):
-            stalled.append((job, ["held"]))
         self._stalls(stalled)
 
     def _holds(self, job: queue_store.Job, held_places: Mapping[str, str]) -> list[str]:
         out: list[str] = []
         out += self._after(job)
         place = job.place or job_place(job, env=self.env)
-        for other_place, other in held_places.items():
-            if other != job.job_id and _overlap(place, other_place):
-                out.append(f"folder-busy {other}")
-                break
+        busy = _busy(place, job, held_places) if place else None
+        if busy:
+            out.append(f"folder-busy {busy}")
         harnesses = job.harnesses
         for name in harnesses or ():
             if rotation.person_only(name):
@@ -405,7 +420,7 @@ class _Tick:
                 answer = self._room(item)
                 if not answer.has_room:
                     why = answer.why or answer.reason or "no room"
-                    expected = (f" (room expected {answer.room_at})"
+                    expected = (f" (room expected {room.expected(answer.room_at)})"
                                 if answer.room_at else "")
                     reasons.append(f"no-room {item.name}: {why}{expected}")
                     continue
@@ -443,13 +458,15 @@ class _Tick:
         minutes = _clamp(_get(self.settings, "queue.stall_notice_minutes", 60),
                          STALL_MINUTES, 60)
         for job, reasons in stalled:
-            since = job.settings.get("waits_since") or (
-                job.updated_at if job.state == "held" else None)
+            if any(r.split(" ", 1)[0] in NOT_STALLS for r in reasons):
+                continue
+            since = job.settings.get("waits_since")
             if not since or (self.at - store.parse_time(since)).total_seconds() < \
                     minutes * 60:
                 continue
             said = "; ".join(_stall_words(r) for r in reasons)
-            text = f"queue: {job.chain}: 1 job(s) wait on {said}."
+            count = 1 + len(_held_behind(self.conn, job))
+            text = f"queue: {job.chain}: {count} job(s) wait on {said}."
             key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
             _add_notices(self.conn, job, text, key)
 
@@ -473,6 +490,11 @@ class _Tick:
             return None
         if not again:
             place = held_place(cwd, job.settings.get("one_per") or "repo")
+            busy = _busy(place, job, self.held_places)
+            if busy:
+                # Its place known only now, from the folder its preset resolved to.
+                self._waits(job, [f"folder-busy {busy}"])
+                return None
             bound_s, bound_from = bound_for(job, item)
             runs.append({"n": len(runs) + 1, "request_id": request_id, "entry": item.name,
                          "harness": item.harness, "cwd": cwd, "bound_s": bound_s,
@@ -604,10 +626,22 @@ def row_refused(job: queue_store.Job, item: rotation.Entry,
     return None
 
 
-def job_place(job: queue_store.Job, *, env: Mapping[str, str] | None = None) -> str:
-    """The place a waiting job would hold: its `--cwd`, else the folder it was added in."""
-    work_dir = job.settings.get("cwd") or job.cwd
+def job_place(job: queue_store.Job, *, env: Mapping[str, str] | None = None) -> str | None:
+    """The place a waiting job would hold, when it is known before the walk: its
+    `--cwd`'s. A job with no `--cwd` runs where its entry's preset resolves to, so its
+    place is known only once the walk gives it an entry, and is checked then (`_start`)."""
+    work_dir = job.settings.get("cwd")
+    if not work_dir:
+        return None
     return held_place(str(work_dir), job.settings.get("one_per") or "repo")
+
+
+def _busy(place: str, job: queue_store.Job, held_places: Mapping[str, str]) -> str | None:
+    """The job holding a place that overlaps `place`, other than `job`, or None."""
+    for other_place, other in held_places.items():
+        if other != job.job_id and _overlap(place, other_place):
+            return other
+    return None
 
 
 def held_place(work_dir: str, one_per: str) -> str:
@@ -684,20 +718,32 @@ def end_of(conn, row: store.LaunchRow) -> dict[str, Any] | None:
     """How a queued run's launch ended, or None while it runs, read in this order: its
     one `ended` event (a headless waiter's, a slot waiter's that saw the session end, or
     the ender's at the bound); a live harness; a live recorded waiter, left to write the
-    end; otherwise `lost`, headless and slot alike: the run ended where nobody saw it."""
+    end; a row still `spawning` with no pid for `SPAWN_GRACE_S` after its last write;
+    otherwise `lost`, headless and slot alike: the run ended where nobody saw it. A row
+    left `spawning` past that (the process launching it died before the harness or its
+    waiter started) is lost too, so its job does not keep its place and folder for ever.
+    """
     event = waiter.ended_event(conn, row.request_id)
     if event is not None:
         return dict(event.detail)
     if live.alive(row):
         return None
-    if row.state == "spawning" and not row.pid:
-        return None
     if waiter_alive(row):
+        return None
+    if row.state == "spawning" and not row.pid and _younger_than(row, SPAWN_GRACE_S):
         return None
     event = waiter.ended_event(conn, row.request_id)
     if event is not None:
         return dict(event.detail)
     return {"lost": True}
+
+
+def _younger_than(row: store.LaunchRow, seconds: float) -> bool:
+    try:
+        written = store.parse_time(row.updated_at)
+    except (TypeError, ValueError):
+        return False
+    return (datetime.now(timezone.utc) - written).total_seconds() < seconds
 
 
 def waiter_alive(row: store.LaunchRow) -> bool:
@@ -774,10 +820,11 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                     "room.")
     elif status == 0 or end.get("slot"):
         state, reason, outcome = "done", None, "done"
-    elif harness and room.at_limit(harness, api=room_api):
+    elif harness and (limit := room.limit_reached(harness, api=room_api)) is not None:
         state, reason, outcome = "continuing", "cut-off", "cut-off"
         cut = {"reason": "limit", "harness": harness}
-        tell = (f"was cut off by {harness}'s limit; it continues when room returns.")
+        when = (f" (expected {room.expected(limit.room_at)})" if limit.room_at else "")
+        tell = f"was cut off by {harness}'s limit; it continues when room returns{when}."
     else:
         word = (f"signal {signal}" if signal else
                 f"exit {status}" if status is not None else "exit unknown")
@@ -1135,24 +1182,67 @@ def start_slot_waiter(request_id: str, *, env: Mapping[str, str] | None = None,
             "pid": ident.pid, "started": ident.started}})
 
 
-def slot_server_answers(row: store.LaunchRow) -> bool:
-    """Whether the tmux server of launch `row`'s slot still answers: slots lists its
-    slots, the run's slot among them, and it does not read crashed. False without slots,
-    when slots can't list them, or when the run's slot is not listed."""
+#: The state slots gives a registered slot with no session: what every slot reads when
+#: no tmux server answers.
+SLOT_MISSING = "missing"
+
+
+def listed_slot(row: store.LaunchRow) -> tuple[bool, Any]:
+    """Launch `row`'s slot as slots lists it now: (read, slot). `read` is False when
+    slots could not read its slots this time (nothing can be said yet); `slot` is None
+    when the listing has no such slot, or slots is not there to list it."""
     from . import slots
 
     try:
         found = slots.api()
-        listing = found.list_slots() if found is not None else None
-    except Exception:  # noqa: BLE001 -- a slots that can't answer: no server seen
-        return False
+        if found is None:
+            return True, None
+        listing = found.list_slots()
+    except Exception:  # noqa: BLE001 -- a slots that can't answer: nothing read
+        return False, None
     if listing is None or not getattr(listing, "ok", False):
-        return False
-    number = row.slot
+        return False, None
     for slot in getattr(listing, "slots", ()):
-        if str(getattr(slot, "number", "")) == str(number):
-            return not getattr(slot, "crashed", False)
-    return False
+        if str(getattr(slot, "number", "")) == str(row.slot):
+            return True, slot
+    return True, None
+
+
+def _slot_live(slot: Any) -> bool:
+    return (slot is not None and getattr(slot, "state", SLOT_MISSING) != SLOT_MISSING
+            and not getattr(slot, "crashed", False))
+
+
+def slot_server_answers(row: store.LaunchRow) -> bool:
+    """Whether the tmux server of launch `row`'s slot still answers: slots lists the
+    run's slot with a session (not `missing`, which is how every registered slot reads
+    with no server up) and not crashed. False without slots, when slots can't list its
+    slots, or when the run's slot is not listed."""
+    read, slot = listed_slot(row)
+    return read and _slot_live(slot)
+
+
+def pane_now(conn, row: store.LaunchRow) -> tuple[str, store.LaunchRow | None]:
+    """What the slots' listing says of the harness of slot row `row`, which recorded no
+    pid: `unread` (slots could not read its slots: ask again), `gone` (the slot has no
+    session or crashed, or slots is not there: its server went down, so no end was
+    seen), `ended` (the slot answers and its run pane is dead or is no longer the row's:
+    an end seen), or `running` with the row, the run pane's pid and start time now
+    written on it."""
+    from moxi import proc
+
+    read, slot = listed_slot(row)
+    if not read:
+        return "unread", None
+    if not _slot_live(slot):
+        return "gone", None
+    same = row.pane_id is None or getattr(slot, "pane_id", None) == row.pane_id
+    pid = getattr(slot, "pane_pid", None) if same else None
+    ident = proc.identity(int(pid)) if pid else None
+    if ident is None:
+        return "ended", None
+    store.set_facts(conn, row.request_id, pid=ident.pid, pid_started=ident.started)
+    return "running", store.get(conn, row.request_id)
 
 
 def follow_slot(request_id: str, *, db: str,
@@ -1160,13 +1250,19 @@ def follow_slot(request_id: str, *, db: str,
                 poll_s: float = SLOT_POLL_S) -> int:
     """`moxi launcher wait REQUEST_ID --slot`: record this waiter on the row, wait while
     the slot run's session runs, write the run's one `ended` event, then
-    `after(conn, request_id, end)`. Seeing the harness gone while the slot's tmux server
-    still answers, it writes the end with `slot` true and no status; with the server gone
-    too (a crash or a restart) it writes nothing and settles nothing, and the run reads
-    `lost`. At the row's wall-clock bound, read at each poll, it ends the harness's tree
-    from the pid in the slot (never by `exit-session`) and writes the end with its cause.
-    The end is written before the settling, so a waiter that can't take the lock leaves
-    it for the next tick."""
+    `after(conn, request_id, end)`. Seeing the harness gone, it then reads the slot from
+    slots: only with the slot still listed with a session and not crashed (its tmux
+    server answers) does it write the end, with `slot` true and no status. With the server
+    gone (a crash or a restart, when slots lists every slot `missing`), or slots unable to
+    read its slots, it writes nothing and settles nothing, and the run reads `lost`.
+
+    A row that recorded no pid has its harness's pid read from the slot's run pane and
+    written on it (`pane_now`); until one is read the waiter writes no end from the row,
+    only from the pane: a run pane dead or replaced while its server answers is an end
+    seen, a server gone is not. At the row's wall-clock bound, read at each poll, it ends
+    the harness's tree from the pid in the slot (never by `exit-session`) and writes the
+    end with its cause. The end is written before the settling, so a waiter that can't
+    take the lock leaves it for the next tick."""
     from moxi import proc
 
     conn = store.connect(db)
@@ -1179,12 +1275,21 @@ def follow_slot(request_id: str, *, db: str,
             row = store.get(conn, request_id)
             if row is None or row.state == "failed":
                 break
+            if not row.pid:
+                seen, found = pane_now(conn, row)
+                if seen == "unread":
+                    time.sleep(poll_s)
+                    continue
+                if seen != "running" or found is None:
+                    if seen == "ended" and waiter.ended_event(conn, request_id) is None:
+                        end = _write_slot_end(conn, request_id)
+                    break
+                row = found
             if not live.alive(row):
                 if waiter.ended_event(conn, request_id) is None and slot_server_answers(row):
-                    end = {"status": None, "signal": None, "slot": True, "at": store.now()}
-                    store.add_event(conn, waiter.ENDED, end, request_id=request_id)
+                    end = _write_slot_end(conn, request_id)
                 break
-            if waiter.past_bound(row) and row.pid:
+            if waiter.past_bound(row):
                 end = end_at_bound(conn, row, by=waiter.WAITER)
                 break
             time.sleep(poll_s)
@@ -1193,6 +1298,13 @@ def follow_slot(request_id: str, *, db: str,
         return codes.OK
     finally:
         conn.close()
+
+
+def _write_slot_end(conn, request_id: str) -> dict[str, Any]:
+    """Write a slot run's one `ended` event, as its waiter saw it: no status."""
+    end = {"status": None, "signal": None, "slot": True, "at": store.now()}
+    store.add_event(conn, waiter.ENDED, end, request_id=request_id)
+    return end
 
 
 # -- queue list ----------------------------------------------------------------------------
@@ -1233,7 +1345,7 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
                 f"no room: {answer.get('why') or answer.get('reason')}" if answer else
                 "unread")
         if answer and answer.get("room_at"):
-            said += f", room expected {answer['room_at']}"
+            said += f", room expected {room.expected(answer['room_at'])}"
         where = "in rotation" if item.in_rotation else "out of rotation"
         line = (f"  {item.name}  {item.harness}, {where}, running {count} of "
                 f"{item.max_running}, {said}")
@@ -1280,10 +1392,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     return done.exit_code
 
 
-__all__ = ["ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME", "ROOM_NAME", "SETTLE_WAIT_S",
-           "SLOT_POLL_S", "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE", "Ticked", "bound_for", "cause", "end_at_bound",
+__all__ = ["ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME", "NOT_STALLS", "ROOM_NAME", "SETTLE_WAIT_S",
+           "SLOT_POLL_S", "SPAWN_GRACE_S", "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE", "Ticked", "bound_for", "cause", "end_at_bound",
            "end_of", "follow_slot", "git_at", "handoff_path", "handoff_state", "held_place",
            "job_place", "launch_request", "listing", "lock_path", "main", "notices",
            "off_branch", "on_run_end", "read_room", "row_refused", "settle",
-           "slot_server_answers", "start_slot_waiter", "state_dir", "tell_notices", "teller_api", "teller_key",
+           "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "tell_notices", "teller_api", "teller_key",
            "tick", "waiter_alive", "wall_clock_cutoffs"]

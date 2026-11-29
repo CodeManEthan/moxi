@@ -21,6 +21,20 @@
   keeps a job whose run still runs `running`, ended by hand and holding its folder, until
   the run's end settles it `removed`.
   `--keep-open` is refused `not-yet` for now. The tree ender takes `reap`.
+- A slot run whose tmux server went down while its waiter lived settles `lost`, not
+  `done`: the waiter writes the end only while slots lists the run's slot with a session
+  and not crashed (with no server every registered slot reads `missing`). A slot row that
+  recorded no pid has its harness's pid read from the slot's run pane by its waiter, and
+  ends only when that pane is seen dead or replaced while the server answers. A launch row
+  left `spawning` with no pid for two minutes reads `lost`, so its job no longer keeps its
+  place. A tick run by hand with the switch off launches no job again. A job with no
+  `--cwd` is held `folder-busy` against the folder its entry's preset resolves to, once
+  the walk gives it an entry. Stalls are told only for jobs held by room or an entry, not
+  by hand, by an `after` chain or by a busy folder, and count the jobs held behind. usage's
+  `room_at` prints as a UTC time, and the limit cut-off notice says when room is expected.
+  `queue remove --end` marks the run ended by hand only while the job still runs, so an
+  end its waiter settled meanwhile is kept. `queue.on_switch_off` says that running jobs
+  finish for now. The launcher needs moxi 0.1.12.
 
 - The run queue runs: the launcher's timer `queue` (`moxi-launcher-queue`, every minute,
   behind `queue.enabled`, with `stop = "process"` so its runs outlive it; announcement
