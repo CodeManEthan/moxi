@@ -2,6 +2,10 @@
 
 ## 0.1.12 (unreleased)
 
+- `moxi doctor`'s clear hint for a record quotes the key for this system's shell: double
+  quotes on Windows, which cmd.exe and PowerShell both read, and POSIX quotes elsewhere.
+  A key with a space, such as a repo record under a folder with a space, used to split
+  when pasted into cmd.exe.
 - `moxi.files.toml_item` makes a value to set in `edit_toml`'s document, a table inside a
   list written inline, so a module writes an inline table without the core's vendored
   tomlkit. An array inside an inline table now stays on one line, as TOML requires.

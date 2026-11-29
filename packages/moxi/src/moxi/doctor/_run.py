@@ -834,9 +834,22 @@ def _check_setup(ctx: _Context) -> list[Row]:
     return rows
 
 
+def _command_word(text: str) -> str:
+    """`text` as one word of a command line a person pastes on this system: on Windows
+    as `subprocess.list2cmdline` quotes it (double quotes, which cmd.exe and PowerShell
+    both read), elsewhere by `shlex.quote`. `moxi.units._fence.Ran.command` prints a
+    command by the same rule."""
+    if _WINDOWS:
+        import subprocess
+
+        return subprocess.list2cmdline([text])
+    import shlex
+
+    return shlex.quote(text)
+
+
 def _check_records(ctx: _Context) -> list[Row]:
     import json
-    import shlex
 
     from .. import names, paths
 
@@ -857,7 +870,7 @@ def _check_records(ctx: _Context) -> list[Row]:
             continue
         for key, record in sorted(held.items()):
             record = record if isinstance(record, dict) else {"text": str(record)}
-            clear = f"moxi doctor --clear {module} {shlex.quote(key)}"
+            clear = f"moxi doctor --clear {module} {_command_word(key)}"
             fix = record.get("fix")
             at = record.get("at")
             if at:
