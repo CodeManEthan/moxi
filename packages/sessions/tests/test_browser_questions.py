@@ -14,7 +14,9 @@ a full one, which holds every module of this environment. The two shells read th
 records, written with `moxi_sessions.testing` under each shell's own home, and a walk
 keeps what the page showed at each step: the two installs must show the same, piece for
 piece, but for the list's link to turns' page, which the full install shows on every step
-of the list when it holds turns; and the page must place no element that is not its own.
+of the list when it holds turns, and for `Resume` into Home's box, which the full install
+shows on an opened row and on a session's transcript when it holds launcher; and the page
+must place no element that is not its own.
 
 The records look like a few weeks of use: three folders; named and unnamed sessions;
 sessions with a typed message and without; sessions a program started; subagents; a day
@@ -126,6 +128,24 @@ def without_turns_link(step: list[str]) -> list[str]:
             if step[at:at + len(link)] == link:
                 return step[:at] + step[at + len(link):]
     raise AssertionError(f"no link to turns' page: {step}")
+
+
+def without_box_resume(step: list[str]) -> list[str]:
+    """`step` with every `Resume` link into Home's box taken out."""
+    out = []
+    at = 0
+    while at < len(step):
+        if at + 1 < len(step) and step[at] == "[a]" and step[at + 1] == "Resume":
+            at += 2
+            continue
+        out.append(step[at])
+        at += 1
+    return out
+
+
+def holds(shell, name: str) -> bool:
+    """Whether `shell` kept `name` and this environment has that module."""
+    return name not in shell.leave_out and name in {found.name for found in modules.scan()}
 
 
 def others() -> list[str]:
@@ -262,8 +282,8 @@ def on_both(installs, ui_contexts):
     """`on_both(walk, **context_args)` runs `walk(page, shell)` on the small install and
     on the full one, each in a context of its own. A walk returns what the page showed at
     each of its steps; the two must be the same but for the full install's link to turns'
-    page, and hold no element that is not sessions' own or the row. Returns what was
-    shown."""
+    page and its `Resume` link into Home's box, and hold no element that is not sessions'
+    own or the row. Returns what was shown."""
     def run(walk, **context_args) -> list:
         seen = {}
         for name, shell in installs.items():
@@ -276,6 +296,8 @@ def on_both(installs, ui_contexts):
         full = seen["full"]
         if "turns" in {found.name for found in modules.scan()}:
             full = [without_turns_link(step) if "<moxi-sessions-list>" in step else step for step in full]
+        if "launcher" in {found.name for found in modules.scan()}:
+            full = [without_box_resume(step) for step in full]
         assert seen["small"] == full
         for step in seen["full"]:
             placed = {line for line in step if line.startswith("<")}
@@ -409,9 +431,12 @@ def test_an_opened_row_says_which_session_it_was_and_where_it_stopped_without_th
         expect(other.locator('[data-line="reply"]')).to_contain_text(OPENCODE_REPLY)
         expect(other.locator('[data-line="session"]')).to_have_text(re.compile(r"^\s*Session\s*opencode · "))
 
-        # Each opened row ends with the same two acts, and none offers more.
+        # Each opened row ends with the same acts. `Resume` is there only with launcher,
+        # and nothing stands in its place without it.
+        foot = (["Resume", "Read the transcript", "Copy id"] if holds(shell, "launcher")
+                else ["Read the transcript", "Copy id"])
         for det in (first, second, thread, other):
-            expect(det.locator(".foot > *")).to_have_text(["Read the transcript", "Copy id"])
+            expect(det.locator(".foot > *")).to_have_text(foot)
             expect(det.get_by_role("button")).to_have_text(["Copy", "Copy id"])
         return [step_one, shown(page)]
 
@@ -581,8 +606,13 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
         expect(window).to_contain_text(TOOLTIPS_PROMPT)
         expect(window).to_contain_text(TOOLTIPS_REPLY)
         expect(panel.locator('[data-part="subagents"]')).to_contain_text("Read the tooltip code")
-        # The header's acts are the way back, `Refresh` and `Details`.
+        # The header's buttons are `Refresh` and `Details`. `Resume` is a link, and only
+        # with launcher.
         expect(head.get_by_role("button")).to_have_text(["Refresh", "Details"])
+        resume = head.get_by_role("link", name="Resume", exact=True)
+        expect(resume).to_have_count(1 if holds(shell, "launcher") else 0)
+        if holds(shell, "launcher"):
+            expect(resume).to_have_attribute("href", f"/m/ui/box/resume/{sid(TOOLTIPS)}")
         # Where the turns reach the start, a full install, whose launcher launched none of
         # these, says the session was started by hand; the small one can't know.
         start = window.locator('[data-line="start"]')
@@ -602,5 +632,7 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
     seen = on_both(walk, **({"permissions": ["clipboard-read", "clipboard-write"]} if clipboard else {}))
     for step in seen:
         assert not any(re.search(r"\bResume\b", line) and line != "Resume" for line in step)
-        assert step.count("Resume") == sum(1 for line in step if line.startswith(("claude --resume ", "codex resume ",
-                                                                                 "opencode --session ")))
+        links = sum(1 for at in range(len(step) - 1) if step[at] == "[a]" and step[at + 1] == "Resume")
+        commands = sum(1 for line in step if line.startswith(
+            ("claude --resume ", "codex resume ", "opencode --session ")))
+        assert step.count("Resume") == commands + links

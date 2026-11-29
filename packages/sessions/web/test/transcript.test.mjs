@@ -3,6 +3,8 @@ import test from "node:test";
 
 import { openedStatus, OPENED_WAITING } from "../src/opened.ts";
 import { notLaunched, statePath } from "../src/running.ts";
+import { boxRoute } from "../../../launcher/web/src/address-model.ts";
+import { boxResumeRoute } from "../src/opened.ts";
 import { BACK, DETAILS, detailFields, headPath, headView, REFRESH, startedLine } from "../src/transcript.ts";
 
 // -- fixtures -----------------------------------------------------------------------------------
@@ -60,6 +62,7 @@ test("an unnamed session is named by its folder and start, with its harness, mod
     facts: "claude · model-1 · today 07:40 to 08:55",
     details: "Details",
     refresh: "Refresh",
+    box: null,
     home: "/home/alice",
   });
   assert.deepEqual([BACK, DETAILS, REFRESH], ["Sessions", "Details", "Refresh"]);
@@ -93,6 +96,17 @@ test("the span says each end's day, and a part that was not read is left out", (
 });
 
 // -- sessions the list does not hold, and the list on its way --------------------------------------
+
+test("with launcher a session's transcript links Home's box, and a subagent's does not", () => {
+  const view = headView(TARGET, read(answer(row())), UTC, true);
+  assert.deepEqual(view.box, { text: "Resume", route: boxRoute("resume", ID) });
+  assert.equal(view.box.route, boxResumeRoute(ID));
+  const slash = headView({ ...TARGET, session: "a/b c" }, read(answer(row({ session: "a/b c" }))), UTC, true);
+  assert.equal(slash.box.route, boxRoute("resume", "a/b c"));
+  assert.equal(head(answer(row())).box, null);
+  assert.equal(headView({ ...TARGET, agent: "a1" }, read(answer(row())), UTC, true).box, null);
+  assert.equal(headView(TARGET, null, UTC, true).box.route, boxRoute("resume", ID));
+});
 
 test("a subagent keeps the viewer's own header, whatever the list holds", () => {
   const view = head(answer(row()), { ...TARGET, agent: "a1" });

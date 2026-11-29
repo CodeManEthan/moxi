@@ -2,11 +2,13 @@
 // and no request so the Node tests can read it. From `/api/session`'s answer to the lines
 // drawn under the row: the newest typed message, the newest reply, the subagents, the
 // `Session` line, the `Cache` line, the harness's own command for picking the session up
-// again, and under them the link to the transcript and `Copy id`.
+// again, and under them the link to the transcript, `Resume` into Home's box when launcher
+// is installed, and `Copy id`.
 //
 // A piece whose fact the answer does not carry is null and is not drawn. The `Cache` line,
-// the link to the transcript and `Copy id` come from the row itself, so they are there
-// while the answer is on its way and when it does not come.
+// the link to the transcript, `Resume` and `Copy id` come from the row itself, so they are
+// there while the answer is on its way and when it does not come. `Resume` is absent
+// without launcher, and nothing stands in its place. The harness command line stays.
 //
 // Every string here goes into the page as text.
 
@@ -94,7 +96,15 @@ export interface OpenedView {
   } | null;
   /** The link to the session's transcript; null for a harness the page has no view for. */
   transcript: { text: string; route: string } | null;
+  /** The link that opens Home's box on this session. Null without launcher. */
+  box: { text: string; route: string } | null;
   copyId: { text: string; id: string };
+}
+
+/** The route that opens Home's box on `session`. Launcher owns the address; this is the
+ * path the page asks the shell to open. */
+export function boxResumeRoute(session: string): string {
+  return `box/resume/${encodeURIComponent(session)}`;
 }
 
 /** A message's text as an opened row shows it: runs of whitespace made one space, cut at
@@ -187,8 +197,8 @@ export function openedStatus(feed: FeedState<unknown> | null): StatusLine | null
  * read the line that says so stands under the subagents.
  */
 export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
-                           { today, roots = [], zone = LOCAL, cacheLink = false }:
-                           { today: string; roots?: Root[]; zone?: Zone; cacheLink?: boolean }): OpenedView {
+                           { today, roots = [], zone = LOCAL, cacheLink = false, box = false }:
+                           { today: string; roots?: Root[]; zone?: Zone; cacheLink?: boolean; box?: boolean }): OpenedView {
   const answer = feed?.value ?? null;
   const view: OpenedView = {
     status: openedStatus(feed),
@@ -200,6 +210,7 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
       : { label: CACHE_LABEL, value: row.cache.value, tail: row.cache.tail, link: cacheLink ? CACHE_LINK : null },
     resume: null,
     transcript: row.route !== null ? { text: READ_TRANSCRIPT, route: row.route } : null,
+    box: box ? { text: RESUME, route: boxResumeRoute(row.session) } : null,
     copyId: { text: COPY_ID, id: row.session },
   };
   if (answer === null) return view;

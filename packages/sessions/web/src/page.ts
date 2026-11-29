@@ -21,7 +21,10 @@
 // Over the turns the page draws its own header, from the header's model
 // (`transcript.ts`): the link back to the list, the session's name as the list names it
 // and `Refresh` on one line; under it the harness, the model and from when to when, with
-// `Details`, which shows and hides the header's other facts. A session the list does not
+// `Details`, which shows and hides the header's other facts. With launcher installed the
+// same line links `Resume`, which opens Home's box on this session and sends nothing
+// until that box's button is pressed. A subagent's transcript has no such link. A session
+// the list does not
 // hold (a subagent, a thread another one started) keeps the view's own heading, in the
 // name's place, and its facts in the open. The name and the facts come from the answer an
 // opened row of the list reads (`/api/session`), asked for the route's one session when it
@@ -39,6 +42,7 @@ import { css, html, nothing } from "lit";
 import { api, installed, navigate } from "/m/ui/client.js";
 
 import { Feed } from "./feed.ts";
+import { LOCAL } from "./list.ts";
 import { parseSession } from "./list-feed.ts";
 import type { SessionAnswer } from "./list-feed.ts";
 import { openedStatus } from "./opened.ts";
@@ -66,6 +70,7 @@ const STYLES = [BASE, VIEW, css`
   .crumb .wh { margin-left: 8px; font-size: 13px; }
   .vhead { font-size: 13px; line-height: 18px; padding: 5px 2px 0; }
   .vhead .f { min-width: 0; overflow-wrap: anywhere; }
+  .crumb .acts { display: flex; flex: none; align-items: baseline; gap: 14px; }
   .crumb a, .crumb button, .vhead button { flex: none; padding: 0; border: 0; border-radius: 0; background: none;
                                            color: inherit; font: inherit; text-decoration: none; cursor: pointer; }
   .crumb button:hover:not(:disabled), .vhead button:hover:not(:disabled) { background: none; }
@@ -164,7 +169,7 @@ export class SessionsPage extends SessionView {
     if (this.sessionGone || feed === null || status?.state === "gone") {
       return html`<p class="st" data-line="gone" role="status">${status?.line ?? "sessions is no longer installed."}</p>`;
     }
-    const head = headView(target, this.#head);
+    const head = headView(target, this.#head, LOCAL, installed("launcher"));
     const answer = feed.value;
     const fields = answer === null ? null
       : head.mode === "plain" ? headerFields(answer)
@@ -174,6 +179,12 @@ export class SessionsPage extends SessionView {
       event.preventDefault();
       navigate("sessions", head.back.route + location.search);
     };
+    const box = head.box;
+    const openBox = (event: MouseEvent): void => {
+      if (box === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigate("ui", box.route);
+    };
     return html`<div data-part="head">
         <div class="crumb" data-line="crumb"><span class="c"><a href=${`/m/sessions/${head.back.route}${location.search}`} data-action="back"
           @click=${back}>${head.back.text}</a>${head.name !== null ? html`<span class="sep" aria-hidden="true">›</span><span
@@ -181,8 +192,9 @@ export class SessionsPage extends SessionView {
             ? html`<span class="wh" data-line="where">${head.where}</span>` : nothing}`
           : head.mode === "plain" ? html`<span class="sep" aria-hidden="true">›</span><span class="nm"
             data-line="heading">${headingOf(answer, target)}</span>` : nothing}</span>
-          <button type="button" data-action="refresh" ?disabled=${feed.reading}
-            @click=${() => this.refreshSession()}>${head.refresh}</button></div>
+          <span class="acts">${box !== null ? html`<a href=${`/m/ui/${box.route}`} data-action="box"
+            @click=${openBox}>${box.text}</a>` : nothing}<button type="button" data-action="refresh" ?disabled=${feed.reading}
+            @click=${() => this.refreshSession()}>${head.refresh}</button></span></div>
         ${head.facts !== null || head.details !== null ? html`<div class="vhead" data-line="session">
           <span class="f" data-line="facts">${head.facts ?? ""}</span>
           ${head.details !== null ? html`<button type="button" data-action="details"

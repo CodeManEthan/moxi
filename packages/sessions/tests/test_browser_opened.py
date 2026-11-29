@@ -148,6 +148,8 @@ def test_an_opened_row_shows_every_piece_and_is_read_only_once_opened(seeded, ui
     expect(resume.locator('[data-line="where"]')).to_have_text("run it in /work/proj-a")
     expect(resume.get_by_role("button", name="Copy", exact=True)).to_be_visible()
     expect(det.get_by_role("link", name="Read the transcript")).to_have_attribute("href", f"/m/sessions/claude/{sid(1)}")
+    expect(det.get_by_role("link", name="Resume", exact=True)).to_have_attribute(
+        "href", f"/m/ui/box/resume/{sid(1)}")
     expect(det.get_by_role("button", name="Copy id")).to_be_visible()
     expect(det.locator('[role="status"]')).to_have_count(0)
     expect(det.locator('[data-line]').first).to_have_attribute("data-line", "you")
@@ -324,9 +326,9 @@ def test_a_row_is_opened_read_and_left_for_its_transcript_by_keyboard(seeded, ui
     expect(det.locator('[data-line="session"]')).to_be_visible()
     expect(line).to_have_attribute("aria-expanded", "true")
     # From the line: the row's act, then what the opened row offers, in the order drawn.
-    for name in ("Close", "Copy", "Read the transcript", "Copy id"):
+    for name in ("Close", "Copy", "Resume", "Read the transcript", "Copy id"):
         ui_page.keyboard.press("Tab")
-        focused = one.get_by_role("link" if name == "Read the transcript" else "button", name=name, exact=True)
+        focused = one.get_by_role("link" if name in ("Read the transcript", "Resume") else "button", name=name, exact=True)
         expect(focused).to_be_focused()
         ring = focused.evaluate("el => { const s = getComputedStyle(el); return [el.matches(':focus-visible'),"
                                 " s.outlineStyle, s.outlineWidth]; }")

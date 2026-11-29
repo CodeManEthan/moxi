@@ -18,7 +18,8 @@
 // (`opened.ts`) makes of `/api/session`: the route is read when the row is opened and not
 // before, and again after a newer list only when that list shows the session changed.
 // Several rows can be open at once. `Read the transcript` goes to the session's route,
-// and `Copy` puts the harness's resume command on the clipboard.
+// and `Copy` puts the harness's resume command on the clipboard. With launcher installed
+// the foot also links `Resume`, which opens Home's box on that session.
 //
 // At its own address, `/m/sessions/`, the list keeps its state in the query of that
 // address (`address.ts`): the filters, the find text as sent and how far each group was
@@ -722,7 +723,8 @@ export class SessionsList extends LitElement {
     const state = this.#reader?.state ?? null;
     if (state === null) return nothing;
     const view = openedView(row, this.#sessions.get(row.key) ?? null,
-                            { today: state.today, roots: state.roots, cacheLink: this.#readsCache() });
+                            { today: state.today, roots: state.roots, cacheLink: this.#readsCache(),
+                              box: installed("launcher") });
     const said = (line: SaidView | null, name: string) => (line === null ? nothing
       : html`<div class="r" data-line=${name}><span class="k">${line.label}</span><span class="f">${
           line.time !== null ? html`<span class="tm">${line.time}</span>` : nothing}${line.text}</span><span></span></div>`);
@@ -731,7 +733,13 @@ export class SessionsList extends LitElement {
       return html`<button type="button" class=${tone} data-action=${`copy-${what}`}
         @click=${() => void this.#copy(key, text)}>${this.#copied === key ? COPIED : words}</button>`;
     };
-    const { status, subagents, session, cache, resume, transcript } = view;
+    const { status, subagents, session, cache, resume, transcript, box } = view;
+    const openBox = (event: MouseEvent): void => {
+      if (box === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      this.#remember();
+      navigate("ui", box.route);
+    };
     return html`<div class="det" data-part="opened">
       ${status !== null ? html`<p class=${status.state === "waiting" ? "st dim" : "st"} data-line=${status.state}
         role="status">${status.line}</p>` : nothing}
@@ -758,6 +766,7 @@ export class SessionsList extends LitElement {
         resume.command}</code>${resume.where !== null ? html`<br><span class="d" data-line="where">${resume.where}</span>` : nothing
         }</span>${copy("resume", resume.command, resume.copy, "x")}</div>` : nothing}
       <div class="foot">
+        ${box !== null ? html`<a href=${`/m/ui/${box.route}`} data-action="box" @click=${openBox}>${box.text}</a>` : nothing}
         ${transcript !== null ? html`<a href=${`/m/sessions/${transcript.route}${this.#search()}`} data-action="transcript"
           @click=${(event: MouseEvent) => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
