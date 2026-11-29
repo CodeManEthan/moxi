@@ -78,6 +78,11 @@ comms = "moxi_comms.listeners"
 [project.entry-points."moxi.turns.additions"]
 comms = "moxi_comms.mcp.additions:additions"
 
+# A granted sender's report. turns loads the route named `session` and posts through
+# its claim(grant) and deliver(claim, invocation, text), strings both ways.
+[project.entry-points."moxi.turns.report_routes"]
+session = "moxi_comms.grants:ROUTE"
+
 # The adapter kinds a binding may register as. comms declares its own here, as any module
 # declares one (see moxi_comms/kinds.py).
 [project.entry-points."moxi.comms.kinds"]

@@ -93,6 +93,7 @@ from .attribution import Author
 from .machine_line import COLD_AT_LIVE, POSTURE_ONCE, parse as parse_machine_line
 from .record import AUTHOR_IDENTITY, AUTHOR_OPERATOR, Message
 from . import kinds as kinds_mod
+from . import grants as grants_mod
 from . import reserved as reserved_mod
 from . import scoped as scoped_mod
 from .paths import comms_db, daemon_socket
@@ -667,7 +668,8 @@ class Daemon:
             self.mcp_tokens.load()
         # boot: the reserved names, brought in line with what the installed modules
         # declare, which catches a module installed before comms and a store restored
-        # from a backup. A failure is logged; the names stay as they were.
+        # from a backup, and revokes a granted sender whose claim has ended. A failure
+        # is logged; the names stay as they were.
         self._reconcile_reserved()
         # boot: an older comms' record named in `[archive] record` keeps its own message
         # ids: the counter moves past them once, so an id there is the archive's
@@ -1190,6 +1192,11 @@ class Daemon:
                 # held before or not: a holder that had it keeps it until it releases.
                 raise Refusal(scoped_mod.bind_refusal(scoped_form), code=wire.NAME_RESERVED,
                               name=q)
+            grant = grants_mod.lookup(db, q)
+            if grant is not None:
+                # An unrevoked grant holds the name for one launch. No session binds it.
+                raise Refusal(grants_mod.bind_refusal(grant), code=wire.NAME_RESERVED,
+                              name=q)
             if q in self.bindings:
                 held = self.bindings[q]
                 raise Refusal(
@@ -1281,10 +1288,17 @@ class Daemon:
             # session's, and sends as any binding does; otherwise it is a scoped sender.
             found = (None if row is not None or who in self.bindings
                      else scoped_mod.form_of(db, who))
+            # A granted name is neither: the unrevoked grant, or the newest revoked
+            # one when the name is free, so a send under a revoked grant is refused
+            # before the binding check.
+            grant = (None if row is not None or found is not None or who in self.bindings
+                     else grants_mod.for_send(db, who))
         if row is not None:
             return self._send_reserved(conn, row, token, content)
         if found is not None:
             return self._send_scoped(conn, found, token, content)
+        if grant is not None:
+            return self._send_granted(grant, token, content, params.get("report"))
         with self._lock, self._db() as db:
             if self._stopping:
                 raise DaemonStopping()
@@ -1386,6 +1400,35 @@ class Daemon:
         message = self.record.post_as_reserved(name, self._names_channel(), content)
         log.info("send %s under %s, %s's scoped sender for %s", message.id, name,
                  row["module"], found.parent)
+        return {"message_id": str(message.id)}
+
+    def _send_granted(self, row, token, content: str, invocation) -> dict:
+        """A `send` under a granted sender (`grants.py`): its claim's credential, to
+        its recipient alone, with the invocation id in `report`. A revoked grant, a
+        wrong credential, a send that names anyone else, or a send that names no
+        invocation, is refused before anything is posted. The caller may be inside
+        the recipient's session: that is who claims the grant."""
+        name = row["name"]
+        if row["revoked"]:
+            raise Refusal(f"{name} is revoked", code=wire.GRANT_REFUSED, name=name)
+        if not grants_mod.credential_matches(row["credential_hash"], token):
+            raise Refusal("posting credential refused", code=wire.GRANT_REFUSED,
+                          name=name)
+        if not isinstance(invocation, str) or not invocation.strip():
+            raise Refusal(f"{name} sends a report, and this send names none",
+                          code=wire.GRANT_REFUSED, name=name)
+        ml = parse_machine_line(content)
+        named = {identity_of(t) for t in ml.recipients} if ml is not None else set()
+        recipient = row["recipient"]
+        if named != {recipient}:
+            others = sorted(named - {recipient})
+            said = (f"it names {', '.join(others)}" if others else "it names no recipient")
+            raise Refusal(f"{name} sends only to {recipient}, and {said}: nothing was "
+                          "posted", code=wire.GRANT_REFUSED, name=name)
+        message = self.record.post_as_granted(
+            name, self._names_channel(), content, grant_id=row["id"],
+            invocation=invocation)
+        log.info("send %s under %s, granted to %s", message.id, name, recipient)
         return {"message_id": str(message.id)}
 
     def _refuse_session_peer(self, conn, name: str) -> None:
@@ -2156,6 +2199,10 @@ class Daemon:
             # bind it, and its scoped sender receives nothing.
             elif (r.resolvable and r.binding is None
                   and scoped_mod.unmailable(db, r.qualified)):
+                r.send_only = True
+            elif (r.resolvable and r.binding is None
+                  and grants_mod.unmailable(db, r.qualified)):
+                # An unrevoked grant's name receives nothing.
                 r.send_only = True
             return r
 
@@ -3558,6 +3605,17 @@ class Daemon:
             # line zero's `[expires:...]`, a Unix second; None never expires.
             "expires_at": ml.expires_at,
         }
+        # A granted send's invocation id, kept beside the message. Ordinary mail has
+        # none, and the field stays off the payload. A read that fails costs the
+        # field, never the delivery.
+        try:
+            report = self.record.report_of(msg.id)
+        except Exception:  # noqa: BLE001 - the delivery stands without the field
+            log.exception("report fill-in failed for msg=%s; delivering it without one",
+                          msg.id)
+            report = None
+        if isinstance(report, str) and report:
+            payload["report"] = report
         if ml.thread_mark:
             # "one-left" or "last", the thread mark the send verb wrote on a reply in an
             # open thread; absent otherwise.

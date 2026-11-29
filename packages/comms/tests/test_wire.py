@@ -192,7 +192,8 @@ def test_the_hello_agrees_the_version_and_answers_the_daemons_own_capabilities(r
     answer = result(line.hello(capabilities={"x-not-comms"}))
     assert answer["version"] == wire.VERSIONS[1]
     assert set(answer["capabilities"]) == {"remove", "expiry", "interrupt", "reserved-names",
-                                           "mcp", "connector", "scoped-senders"}
+                                           "mcp", "connector", "scoped-senders",
+                                           "granted-senders"}
     # Each side holds the other's set: the daemon's connection holds what the client
     # offered, not an intersection.
     bound(line)
@@ -249,6 +250,7 @@ def test_the_codes_are_the_tables_and_their_ranges():
         1108: "not-sender", 1109: "already-delivered", 1110: "unknown-message",
         1111: "unknown-adapter", 1112: "not-bound", 1113: "mcp-token-taken",
         1114: "mcp-token-revoked", 1115: "scoped-conflict", 1116: "scoped-recipient",
+        1117: "grant-refused",
         1150: "stopping", 1151: "failed", 1152: "busy",
         1153: "store-busy"}
     for code in wire.CODE_NAMES:

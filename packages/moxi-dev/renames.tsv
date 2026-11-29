@@ -619,6 +619,8 @@ comms	packages/comms/src/moxi_comms/secrets.py	StoreResolver.get	name	e	exc
 comms	packages/comms/src/moxi_comms/secrets.py	StoreResolver.put	name	e	exc
 comms	packages/comms/src/moxi_comms/sender.py	-	name	OPERATOR_VAR	OPERATOR_ENV
 comms	packages/comms/src/moxi_comms/sender.py	_bounded	name	e	exc
+comms	packages/comms/src/moxi_comms/grants.py	POSTED, REFUSED, UNKNOWN = "posted", "refused", "unknown"	keep	refused	refused
+comms	packages/comms/src/moxi_comms/grants.py	answer = client.send(row["name"], credential, content, report=invocation)	keep	fail	fail
 comms	packages/comms/src/moxi_comms/sending.py	"sent", "would-send", "refused", "cache-unread")	keep	refused	refused
 comms	packages/comms/src/moxi_comms/sending.py	"withdrawn": list(self.withdrawn), "delivered": list(self.delivered),	keep	delivered	delivered
 comms	packages/comms/src/moxi_comms/sending.py	#: Each outcome's exit code. A `refused` send exits `REFUSED`, or `USAGE` when what was	keep	refused	refused
@@ -916,6 +918,12 @@ comms	packages/comms/tests/test_frame.py	-	name	test_a_live_frame_in_a_mixed_bat
 comms	packages/comms/tests/test_frame.py	-	name	test_a_live_single_message_STILL_GETS_ITS_COUNT	test_a_live_single_message_still_gets_its_count
 comms	packages/comms/tests/test_frame.py	-	name	test_the_body_treatment_IS_the_card_treatment_and_never_a_second_copy	test_the_body_treatment_is_the_card_treatment_and_never_a_second_copy
 comms	packages/comms/tests/test_frame.py	-	name	test_the_header_note_SUPPRESSES_the_per_frame_marks_inside_that_digest	test_the_header_note_suppresses_the_per_frame_marks_inside_that_digest
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, "not-the-secret", right, report="inv-1")	keep	fail	fail
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, got.credential, both, report="inv-1")	keep	fail	fail
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, got.credential, line, report="inv-1")	keep	fail	fail
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, got.credential, right)	keep	fail	fail
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, got.credential, right, report="   ")	keep	fail	fail
+comms	packages/comms/tests/test_grant_send.py	client.send(got.name, got.credential, right, report="inv-1")	keep	fail	fail
 comms	packages/comms/tests/test_guards.py	-	name	test_a_cursor_folder_an_earlier_build_left_beside_the_store_is_not_read	test_a_cursor_dir_an_earlier_build_left_beside_the_store_is_not_read
 comms	packages/comms/tests/test_guards.py	-	name	test_a_full_delivery_writes_nothing_under_the_cursor_folder	test_a_full_delivery_writes_nothing_under_the_cursor_dir
 comms	packages/comms/tests/test_guards.py	-	name	test_no_comms_source_names_the_cursor_folder_but_the_move	test_no_comms_source_names_the_cursor_dir_but_the_move
