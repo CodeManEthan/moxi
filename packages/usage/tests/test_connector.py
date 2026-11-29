@@ -279,6 +279,16 @@ def test_without_turns_claudes_rows_say_no_turns(env, turns):
     assert rows[("codex", "codex", "7d")]["state"] == "fresh"
 
 
+def test_a_repeated_claude_report_ages_from_the_repeat(env):
+    reset = NOW + 3600
+    result = [{"kind": "five_hour", "percentUsed": 40, "resetsAt": reset}]
+    assert readings.add_claude(result, observed_at=NOW - 700, session_id="s", now=NOW) == 1
+    assert readings.add_claude(result, observed_at=NOW - 30, session_id="s", now=NOW) == 0
+    row = rows_of(answer.limits_part(env, NOW))[("claude", "plan", "5h")]
+    assert (row["read_at"], row["read_age_s"], row["stale"]) == (answer.utc(NOW - 30), 30,
+                                                                 False)
+
+
 @pytest.mark.parametrize("age, stale", [(600, False), (601, True)])
 def test_a_reading_past_600_s_is_stale(env, age, stale):
     put(codex(10.0, 300, NOW + 3600, NOW - age))
@@ -883,6 +893,32 @@ def test_the_status_rows_on_an_empty_home_create_no_file(env, tmp_path):
     assert rows[0].text == "no readings store yet"
     assert "moxi usage index" in rows[1].text
     assert _files_under(tmp_path) == before
+
+
+def test_the_status_row_ages_a_store_from_before_seen_at(env):
+    path = readings.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = moxi.store.connect(path)
+    try:
+        moxi.store.migrate(conn, readings.STEPS[:1])
+        conn.execute(
+            "INSERT INTO readings (harness, limit_id, window_minutes, used_percent, "
+            "resets_at, observed_at, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("claude", "plan", 300, 10.0, NOW + 3600, NOW - 90, "session-usage"))
+    finally:
+        conn.close()
+    _usage, provider = started(env)
+    row = provider.status()[0]
+    assert (row.level, row.text) == ("ok", "claude read 1 min ago")
+
+
+def test_the_status_row_ages_a_repeated_claude_report(env):
+    result = [{"kind": "five_hour", "percentUsed": 40, "resetsAt": NOW + 3600}]
+    readings.add_claude(result, observed_at=NOW - 700, session_id="s", now=NOW)
+    readings.add_claude(result, observed_at=NOW - 30, session_id="s", now=NOW)
+    _usage, provider = started(env)
+    row = provider.status()[0]
+    assert row.text.startswith("claude read just now")
 
 
 def test_the_status_rows_say_each_age(env, turns):

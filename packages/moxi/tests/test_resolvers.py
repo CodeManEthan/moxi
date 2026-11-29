@@ -212,7 +212,7 @@ def test_what_the_mapping_places_on_linux_and_macos(platform, poisoned, tmp_path
     assert got["folders"] == {
         "claude's skills folder": Path(values["CLAUDE_CONFIG_DIR"], "skills"),
         "claude's agents folder": Path(values["CLAUDE_CONFIG_DIR"], "agents"),
-        "codex's skills folder": Path(values["HOME"], ".agents", "skills"),
+        "codex's skills folder": Path(values["CODEX_HOME"], "skills"),
         "codex's agents folder": Path(values["CODEX_HOME"], "agents"),
         "given's skills folder": Path(values["HOME"], ".given", "skills")}
     account = pwd.getpwuid(os.getuid()).pw_dir

@@ -482,6 +482,7 @@ def skilled(fake, capsys, monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(user))
     monkeypatch.setenv("USERPROFILE", str(user))  # what `~` reads on Windows
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setitem(CATALOG, "moxi-turns",
                         {**CATALOG["moxi-turns"], "TEARDOWN": "'moxi_turns.down:run'",
                          "SKILLS": "'skills'"})
@@ -495,7 +496,7 @@ def skilled(fake, capsys, monkeypatch, tmp_path):
     fake.runs.clear()
     fake.place = place
     fake.claude = lambda name: user / ".claude" / "skills" / name
-    fake.codex = lambda name: user / ".agents" / "skills" / name
+    fake.codex = lambda name: user / ".codex" / "skills" / name
     return fake
 
 
