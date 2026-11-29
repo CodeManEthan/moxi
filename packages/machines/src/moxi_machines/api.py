@@ -14,6 +14,8 @@ machines is optional for them. Every function here reads; none writes. The write
 - `client_found(machine)`: whether the machine's ssh client is here.
 - `check(machine)`: ask one machine whether it answers, as a `Checked`; never raises for
   one that doesn't.
+- `start_line(env=None)`: the line every session started here reads about the machines,
+  or None with none recorded.
 - `RecordError`: a `moxi.config.ConfigError`, raised by every read when the record can't
   be read, naming the file, the key and the fix.
 """
@@ -39,5 +41,13 @@ def machine(name: str, env: Mapping[str, str] | None = None) -> Machine | None:
     return next((m for m in machines(env) if m.name.casefold() == wanted), None)
 
 
+def start_line(env: Mapping[str, str] | None = None) -> str | None:
+    """The start line for the record (its text is `moxi_machines.start`'s), or None with
+    no machine recorded. A record that can't be read gives a line saying so."""
+    from . import start
+
+    return start.start_line(env)
+
+
 __all__ = ["Machine", "RecordError", "Checked", "Unreached", "machines", "machine",
-           "ssh_argv", "unreached", "client_found", "check"]
+           "ssh_argv", "unreached", "client_found", "check", "start_line"]

@@ -2,6 +2,10 @@
 
 ## 0.2.10 (unreleased)
 
+- `start.order`'s default gains `machines`, after `memory`: `["launcher", "comms",
+  "notes", "memory", "machines", "fleet"]`. With machines installed and a machine
+  recorded, every session's start names your machines and which run checks for their
+  systems. A list you set is yours: machines' first install adds itself to it once.
 - Every Codex run on the machine is guarded, one typed by hand and `codex exec`
   included: `moxi install turns` writes a `PreToolUse` hook running
   `moxi-turns-ping --guards-only --harness codex` into your Codex config folder

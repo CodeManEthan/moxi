@@ -1,6 +1,6 @@
 """`moxi machines`: the record of your machines, from the command line.
 
-    moxi machines list [--role ROLE]
+    moxi machines list [--role ROLE] [--start-line]
     moxi machines show NAME
     moxi machines add NAME [--reach ssh|none] [--host HOST] [--ssh WORD]...
                            [--connect-timeout-s N] [--moxi COMMAND] [--os OS]
@@ -12,7 +12,9 @@
 `add` asks a machine reached by ssh for its system and shell first, unless `--no-check`;
 `check` asks each named machine, or every one, and writes nothing. A write prints the
 machine as it now stands (`remove` prints it as it was). Every verb takes `--json`, which
-prints the read API's field names instead. Warnings and notes go to stderr.
+prints the read API's field names instead. Warnings and notes go to stderr. `list
+--start-line` prints exactly the line a session started here reads, or nothing: what a
+lead pastes into the brief of a worker that turns doesn't reach.
 
 A refusal prints its reason and the command that fixes it to stderr, and exits 1 (an
 error: the record can't be read, or `check` found a machine that doesn't answer or
@@ -94,6 +96,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
 
     p = verb("list", "list every machine, in the record's order")
     p.add_argument("--role", metavar="ROLE", help="only machines with this role")
+    p.add_argument("--start-line", action="store_true",
+                   help="print the line a session started here reads, or nothing")
 
     p = verb("show", "show one machine, every field, each default marked")
     p.add_argument("name", metavar=NAME_METAVAR)
@@ -166,6 +170,18 @@ def _given(args) -> dict:
 
 
 def _list(args, out) -> int:
+    if args.start_line:
+        if args.role is not None:
+            raise MachinesError("--start-line prints the whole line; it takes no --role",
+                                "leave out --role", exit_code=codes.USAGE)
+        from . import start
+
+        line = start.text(acts.named(()))
+        if args.json:
+            print(json.dumps({"start_line": line}), file=out)
+        elif line is not None:
+            print(line, file=out)
+        return codes.OK
     machines = acts.named(())
     if args.role is not None:
         machines = [m for m in machines if args.role in m.roles]

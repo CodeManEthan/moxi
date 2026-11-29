@@ -24,3 +24,15 @@ The first version.
   `connect_timeout_s` plus 15 s. It fails a machine that doesn't answer or answers with
   another system or shell than the record's, gives a fix of its own for no ssh client,
   a refused key and a host key never accepted, and writes nothing.
+- The start line: with turns installed and `machines` on its `start.order`, every
+  session's start reads one paragraph (this machine's system, which checks go to a test
+  machine over ssh, that only a step needing the person is "user required", and that a
+  check waits for a machine only when it doesn't answer), then one line per machine, at
+  most 12. It reads the record and asks no machine; with none recorded it adds nothing.
+  `moxi machines list --start-line` prints the same text, for a worker's brief; the api
+  gains `start_line()`.
+- `SETUP`: the first install of machines in a home adds `machines` to a turns
+  `start.order` you set (after `memory`, or at the end), once, printing one line; later
+  installs and upgrades leave the list alone. A marker in machines' state directory (the
+  `start-list` store) says the step has run. With turns' config not reading, the list is
+  left alone and the next install tries again.

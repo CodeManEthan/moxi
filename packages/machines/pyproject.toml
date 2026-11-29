@@ -41,6 +41,10 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 machines = "moxi_machines.module"
 
+# The start line's row, read by turns' endpoint (standard library only).
+[project.entry-points."moxi.turns.listeners"]
+machines = "moxi_machines.listeners"
+
 [dependency-groups]
 dev = ["pytest", "moxi-dev", "moxi-turns"]
 
