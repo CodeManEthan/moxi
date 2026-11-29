@@ -1,5 +1,5 @@
-// <moxi-ui-meter>: a small bar with its used part, a tick and a label beside it, defined
-// by client.js so that every page can place it. Like the rail, it is built with DOM calls
+// <moxi-ui-meter>: a small bar with its used part, one or more ticks and a label beside
+// it, defined by client.js so that every page can place it. Like the rail, it is built with DOM calls
 // and styled by one adopted stylesheet in its own shadow root.
 //
 // It draws what its attributes carry and reads nothing: `value` of `max` is the used part,
