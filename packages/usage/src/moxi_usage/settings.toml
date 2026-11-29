@@ -63,6 +63,15 @@ label = "Ask Codex again after"
 group = "Limits"
 unit = "seconds"
 
+[limits.max_age_s]
+type = "int"
+default = 900
+doc = "Seconds a limits reading counts as current; 0 or more. A reading older than this is stale."
+read = "use"
+label = "A reading stays current for"
+group = "Limits"
+unit = "seconds"
+
 [limits.history_days]
 type = "int"
 default = 8

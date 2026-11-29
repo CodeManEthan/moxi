@@ -34,11 +34,11 @@ TOKEN = "T" * 43
 SERVER_ID = "0123456789abcdef0123456789abcdef"
 PORT = 4321
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
-ROUTES = ["/api/catalog", "/api/presets", "/api/form", "/api/launches", "/api/sessions",
-          "/api/state", "/api/runs", "/api/places", "/api/targets", "/api/last", "/api/recents",
-          "/api/recent", "/api/name", "/api/preview", "/api/launch", "/api/resume",
-          "/api/preset", "/api/preset-remove", "/api/keep-warm", "/api/running",
-          "/api/events"]
+ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api/launches",
+          "/api/sessions", "/api/state", "/api/runs", "/api/places", "/api/targets",
+          "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
+          "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
+          "/api/keep-warm", "/api/running", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
 #: recorded values, argv or brief, and a process's facts.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
@@ -177,7 +177,7 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
-                                           catalog.load("codex"))
+                                           catalog.load("codex"), catalog.load("grok"))
                 for row in rows if row.settable}
     assert set(page.VALUES) == set(settable)
     assert {"resume", "session_id", "skip_git_check", "update_check"}.isdisjoint(page.VALUES)
@@ -198,7 +198,7 @@ def catalog_answer() -> dict[str, list[dict]]:
 
 def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     answer = catalog_answer()
-    assert list(answer) == ["claude", "codex"]
+    assert list(answer) == ["claude", "codex", "grok"]
     want = [row.name for row in (*catalog.launcher(), *catalog.load("claude")) if row.settable]
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
@@ -209,7 +209,7 @@ def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     claude = catalog_answer()["claude"]
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
     assert claude["harness"]["default"] == "claude"
-    assert claude["harness"]["values"] == ["claude", "codex"]
+    assert claude["harness"]["values"] == ["claude", "codex", "grok"]
     assert claude["cwd"]["default"] is None and claude["cwd"]["type"] == "path"
     assert claude["add_dir"]["default"] is None and claude["add_dir"]["value_items"] is None
     assert claude["add_dir"]["repeatable"] is True
@@ -1104,8 +1104,10 @@ def test_each_components_script_is_a_built_asset_that_defines_its_element():
         assert decl["script"] in assets
         text = (WEB / decl["script"]).read_text(encoding="utf-8")
         # Each imports only the shared client, by its absolute URL, and defines its
-        # element once.
-        assert re.findall(r'from"([^"]+)"', text) == ["/m/ui/client.js"]
+        # element once. Only an import's or an export's `from` is read: page text that
+        # ends in "from" is not one.
+        assert re.findall(r'\b(?:import|export)\b[^"`;]*?\bfrom\s*"([^"]+)"', text) == ["/m/ui/client.js"]
+        assert re.search(r'\bimport\s*"', text) is None
         assert re.search(r"\bimport\s*\(", text) is None
         assert f'"moxi-launcher-{name}"' in text and "customElements.get(" in text
         # Its own Lit, with Lit's licence kept at the end, in each that draws.
@@ -1125,6 +1127,7 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     # Home's Sessions row reads its one route and follows its topic.
     running = (WEB / "running.js").read_text(encoding="utf-8")
     assert '"api/running"' in running and '"launcher","running"' in running
+    assert "api/keep-warm" not in running and "Keep warm" not in running
     assert "fetch(" not in running and "WebSocket" not in running
     assert "EventSource" not in running
     # Home's Launches row reads the launch log and the live launches' states as the panel

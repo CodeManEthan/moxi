@@ -123,6 +123,12 @@ its environment after the scrub, under a fork's rule: each one a present module 
 its `SESSION_ENV` under its own prefix, never the launcher's or turns'. Its values keep
 them (`headless.STAMPS`), so a headless resume (`continue_headless`) stamps them again.
 
+**A run's wall-clock bound**: a `LaunchRequest`'s `wall_clock_s` (seconds; the run
+queue sets it on each launch it makes) goes in the row's values (`waiter.BOUND`), where the
+headless or slot waiter reads it and ends the run's tree once the harness has run that
+long. No catalog composes it into a flag, and a replay of the row (a relaunch, resume or
+fork) does not carry it: a launch the queue did not make is bounded by nothing.
+
 **A session's launch kind** (interface 1) is read from the launch log: `fork`, `scratch`,
 `seat`, `project` or `one-off` for the launch a session id belongs to, by the order in
 `store.LaunchRow.kind`, and None for a session the launcher didn't start (`store.kinds`).
@@ -163,7 +169,7 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 
 from . import (catalog, compose, first, handoffs, headless, identity, live, names, parks,
-               presets, recycle, slots, store, targets)
+               presets, recycle, slots, store, targets, waiter)
 from .compose import Composition, common
 from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
 from .first import TURNS_ENV
@@ -267,6 +273,7 @@ class LaunchRequest:
     filled: Sequence[str] = ()
     stamps: Mapping[str, str] = field(default_factory=dict)
     declaration: str | None = None
+    wall_clock_s: int | None = None
 
 
 @dataclass(frozen=True)
@@ -405,7 +412,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         # Crashed slots become park entries with reservations before any slot is chosen,
         # so the target's check and slots' choice both see them held.
         parks.discover_before_launch(by=_actor(request, caller), env=env)
-    refusals = _check(resolved, caller)
+    refusals = _check(resolved, caller, filled_identity=_is_filled_identity(request, resolved))
     if refusals:
         raise refusals[0]
     declaration = getattr(request, "declaration", None)
@@ -505,7 +512,7 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
         resolved = _resolve(request, env)
     except Refusal as exc:
         return [exc]
-    return _check(resolved, caller)
+    return _check(resolved, caller, filled_identity=_is_filled_identity(request, resolved))
 
 
 def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
@@ -634,6 +641,7 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     `filled` (see the module's text)."""
     stamps = dict(getattr(request, "stamps", None) or {})
     if getattr(request, "replay", False):
+        values = {k: v for k, v in values.items() if k != waiter.BOUND}
         if stamps and not request.fork_of:
             # A headless resume's stamps, kept for the next one.
             values = {**values, headless.STAMPS: stamps}
@@ -653,8 +661,16 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     filled = [str(name) for name in dict.fromkeys(getattr(request, "filled", None) or ())
               if sources.get(str(name)) == presets.TYPED]
     for name in filled:
-        sources[name] = LAST
-    kept = {headless.STAMPS: stamps} if stamps else {}
+        if name == "identity" and getattr(request, "project_preset", None):
+            sources[name] = presets.FILLED
+        else:
+            sources[name] = LAST
+    if sources.get("identity") == presets.FILLED and "identity" not in filled:
+        filled.append("identity")
+    kept: dict[str, object] = {headless.STAMPS: stamps} if stamps else {}
+    bound = getattr(request, "wall_clock_s", None)
+    if bound is not None:
+        kept[waiter.BOUND] = int(bound)
     return {**values, "sources": sources, "filled": filled, **kept}
 
 
@@ -900,7 +916,23 @@ def _known(request_id: str | None,
         conn.close()
 
 
-def _check(resolved, caller: Mapping[str, str]) -> list[Refusal]:
+#: The hint when a project preset's sequence-filled comms name was taken since preview.
+PREVIEW_AGAIN_HINT = "preview again for the next free name"
+
+
+def _is_filled_identity(request, resolved) -> bool:
+    """Whether `resolved.identity` came from a project preset's name sequence (filled by
+    `presets.resolve` now, or signed back by the page in `request.filled`)."""
+    if getattr(request, "replay", False):
+        return False
+    if resolved.sources.get("identity") == presets.FILLED:
+        return True
+    return bool(getattr(request, "project_preset", None)
+                and "identity" in (getattr(request, "filled", None) or ()))
+
+
+def _check(resolved, caller: Mapping[str, str], *,
+           filled_identity: bool = False) -> list[Refusal]:
     found: list[Refusal] = []
     if not resolved.scratch and resolved.cwd and not os.path.isdir(resolved.cwd):
         found.append(NoDirectory("cwd", f"the directory {resolved.cwd} does not exist",
@@ -925,6 +957,8 @@ def _check(resolved, caller: Mapping[str, str]) -> list[Refusal]:
         taken = _identity_taken(resolved.identity, resolved.scope,
                                 replacing=getattr(resolved, "replacing", None))
         if taken is not None:
+            if filled_identity and isinstance(taken, IdentityTaken):
+                taken.hint = PREVIEW_AGAIN_HINT
             found.append(taken)
     found += targets.get(resolved.target).check(resolved)
     return found
@@ -1031,7 +1065,7 @@ def _actor(request, caller: Mapping[str, str]) -> str:
 def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
                 handoff_key: str | None = None) -> None:
     """What a launch makes before its start: Claude's system prompt file and settings run
-    file, a scratch
+    file, a plain launch's first-turn run file, a scratch
     launch's directory (0700, never removed by the launcher), and the handoff folder its
     identity block names when it has a handoff key. The scratch folder's parent is made
     private first, which refuses one that is a link or another user's, in case one turned
@@ -1050,6 +1084,8 @@ def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
         common.write_prompt(composition.prompt_file)
     if composition.settings_file is not None:
         common.write_settings(composition.settings_file)
+    if composition.brief_file is not None:
+        common.write_prompt(composition.brief_file)
 
 
 def open_hold(request_id: str, name: str, *,

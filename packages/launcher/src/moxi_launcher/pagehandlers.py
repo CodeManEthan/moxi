@@ -194,8 +194,9 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
-from . import (api, catalog, first, identity, job, joiner, keepwarm, names, parks, presets,
-               recycle, relaunch, settings, slots, state, store, target, targets, waits)
+from . import (agent_names, api, catalog, first, identity, job, joiner, keepwarm, names,
+               parks, presets, recycle, relaunch, settings, slots, state, store, target,
+               targets, waits)
 from . import resume as resuming
 from .compose import common
 from .live import alive, live
@@ -387,6 +388,50 @@ def read_presets(call: Any) -> dict[str, Any]:
                        problems=[p.as_json() for p in problems])
         except Exception as exc:
             return _failed(exc, "reading the presets failed", presets=[], problems=[])
+
+
+def read_agent_names(call: Any) -> dict[str, Any]:
+    """`GET /api/agent-names`: each project preset's comms name sequence in order through
+    one free name past `next` (`running`, `taken`, `next`, `then`) and each seat preset's
+    held state (`running`, `taken`, `free`), from one comms read bounded at
+    `agent_names.COMMS_TIMEOUT_S`. Falls back to this launcher's own live launches with
+    `checked` false when comms does not answer; answers no names without comms.
+
+    With `project` or `name` in the query, it answers only `asked`: the names of a project
+    preset as the side sheet has it, saved or not (`agent_names.listed`), with `projects`
+    and `seats` empty. `asked` is null without that query, without comms, and for a preset
+    with no sequence."""
+    query = call.query
+    project, name = query.get("project"), query.get("name")
+    with call.busy("read"):
+        try:
+            avail = _available()
+            if not avail("comms"):
+                return _up(comms=False, checked=False, projects=[], seats=[], asked=None)
+            try:
+                found = presets.read()
+            except ConfigError:
+                found = None
+            if project is not None or name is not None:
+                listed = agent_names.listed(found, project=project, name=name,
+                                            available=avail)
+                return _up(comms=True,
+                           checked=listed is not None and listed.sequence.checked,
+                           projects=[], seats=[],
+                           asked=None if listed is None else listed.as_json())
+            if found is None:
+                return _up(comms=True, checked=False, projects=[], seats=[], asked=None)
+            snap = agent_names.snapshot(found, available=avail)
+            return _up(
+                comms=snap.comms,
+                checked=snap.checked,
+                projects=[seq.as_json(name) for name, seq in snap.projects],
+                seats=[seat.as_json() for seat in snap.seats],
+                asked=None,
+            )
+        except Exception as exc:
+            return _failed(exc, "reading the agent names failed",
+                           comms=False, checked=False, projects=[], seats=[], asked=None)
 
 
 # -- /api/preset and /api/preset-remove ---------------------------------------------------
@@ -1613,8 +1658,10 @@ def launches_of(conn: sqlite3.Connection | None, key: str, value: str, *,
 #: The rows of a launch's comms identity, which `/api/last` hands back in `identities`,
 #: never as the newest launch's request gave them.
 IDENTITY_ROWS = ("identity", "scope")
-#: The harnesses a default identity is offered for: every one but Codex.
-DEFAULT_HARNESSES = tuple(h for h in catalog.HARNESSES if h != "codex")
+def default_harnesses() -> tuple[str, ...]:
+    """The harnesses a default identity is offered for: every one but Codex and the plain
+    harnesses (`catalog.plain`), whose launches carry no identity."""
+    return tuple(h for h in catalog.HARNESSES if h != "codex" and not catalog.plain(h))
 #: The launch states of a launch that has not yet started, whose identity is not yet
 #: bound.
 NOT_STARTED = ("spawning", "failed")
@@ -1652,7 +1699,7 @@ def identities_of(found: list[store.LaunchRow], query: Mapping[str, Any],
     """The comms identity a form drawn for each harness fills with, for the launches
     `found` (newest first) of what `query` asks for (`key`): the name the newest launch of
     that harness bound (`binding_launch`) and when that launch was made, whatever comms
-    says of it now; else, for a harness in `DEFAULT_HARNESSES`, `default_identity` with no
+    says of it now; else, for a harness in `default_harnesses()`, `default_identity` with no
     time. Each carries comms' refusal of a launch under that name (`comms_refusal`), a
     retired name's among them, null when comms lets it through, and the note a live
     namesake in a project scope gives (`namesake_note`), null with none. A harness whose
@@ -1680,7 +1727,7 @@ def identities_of(found: list[store.LaunchRow], query: Mapping[str, Any],
         name = _bare(row.identity) if row is not None else ""
         if row is not None and name:
             out.append(identity_entry(harness, name, row.created_at))
-        elif harness in DEFAULT_HARNESSES:
+        elif harness in default_harnesses():
             unbound.append(harness)
     default = default_identity(query, *key) if unbound else None
     if default is not None:
@@ -1834,10 +1881,29 @@ NOT_ON_PATH_HINT = ("install it in a folder on that PATH, or give the UI shell a
 
 
 def _previewed(**answer: Any) -> dict[str, Any]:
-    empty = {"refused": [], "harness": None, "mode": None, "target": None, "argv": [],
+    empty = {"refused": [], "harness": None, "mode": None, "target": None,
+             "identity": None, "scope": None, "identity_filled": False, "argv": [],
              "stamps": [], "first_turn": None, "not_applied": [], "warnings": [],
              "left_out": [], "command": None, "request_id": None, "ticket": None, "expires_at": None}
     return {**empty, **answer}
+
+
+def _with_filled_identity(body: Mapping[str, Any], name: str) -> dict[str, Any]:
+    """`body` with a project preset's sequence-filled comms identity added to `values` and
+    `filled` and removed from `leave_out`, which the ticket signs."""
+    values = {**(body.get("values") or {}), "identity": name}
+    leave_out = [row for row in (body.get("leave_out") or ()) if row != "identity"]
+    filled = list(dict.fromkeys([*(body.get("filled") or ()), "identity"]))
+    return {**body, "values": values, "leave_out": leave_out, "filled": filled}
+
+
+def _with_identity_flag(words: list[str], name: str) -> list[str]:
+    """`words` (`moxi launcher run ...`) carrying `--identity <name>` before any `--`."""
+    flag = ["--identity", name]
+    if "--" in words:
+        at = words.index("--")
+        return [*words[:at], *flag, *words[at:]]
+    return [*words, *flag]
 
 
 def on_path(composition: Any) -> dict[str, Any] | None:
@@ -1857,13 +1923,26 @@ def on_path(composition: Any) -> dict[str, Any] | None:
 
 def _previewing(body: Mapping[str, Any], request_id: str):
     """The page's `body` as a launch under `request_id`: the request and its command's
-    words, its resolved values, its composition, and the refusals `api.check` finds.
-    Raises a refusal the request, the resolver or the composer meets."""
+    words, its resolved values, its composition, the refusals `api.check` finds, and
+    whether a project preset's name sequence filled its identity. When it did, that same
+    identity is pinned onto the preview and check requests and added as `--identity <name>`
+    to the copied command. Raises a refusal the request, the resolver or the composer
+    meets."""
     request, words = launch_request(body, request_id)
     resolved = job.placed(request)
-    composition = api.preview(request)
-    checked = [_refusal(found) for found in api.check(request)]
-    return request, words, resolved, composition, checked
+    identity_filled = bool(resolved.identity
+                           and resolved.sources.get("identity") == presets.FILLED)
+    pinned = request
+    if identity_filled and resolved.identity:
+        pinned = replace(
+            request,
+            typed={**request.typed, "identity": resolved.identity},
+            filled=tuple(dict.fromkeys([*request.filled, "identity"])),
+        )
+        words = _with_identity_flag(words, resolved.identity)
+    composition = api.preview(pinned)
+    checked = [_refusal(found) for found in api.check(pinned)]
+    return request, words, resolved, composition, checked, identity_filled
 
 
 def _refusals(checked: list[dict[str, Any]], composition: Any) -> list[dict[str, Any]]:
@@ -1884,15 +1963,22 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
     copy instead."""
     request_id = str(uuid.uuid4())
     try:
-        request, words, _, composition, checked = _previewing(body, request_id)
+        request, words, resolved, composition, checked, identity_filled = _previewing(
+            body, request_id)
     except REFUSALS as exc:
         return _previewed(refused=[_refusal(exc)])
     terminal = composition.target == "terminal"
     refused = _refusals(checked, composition)
-    issued, expires_at = (None, None) if refused or terminal else ticket(body, request_id)
+    bound = resolved.identity or None
+    scope = (resolved.scope if bound and resolved.scope not in (None, "", "global")
+             else None)
+    signed = (_with_filled_identity(body, resolved.identity)
+              if identity_filled and resolved.identity else body)
+    issued, expires_at = (None, None) if refused or terminal else ticket(signed, request_id)
     return _previewed(
         refused=refused, harness=composition.harness, mode=composition.mode,
-        target=composition.target, argv=list(composition.argv),
+        target=composition.target, identity=bound, scope=scope,
+        identity_filled=identity_filled, argv=list(composition.argv),
         stamps=[{"name": str(k), "value": str(v)} for k, v in composition.env.items()],
         first_turn=composition.first, not_applied=list(composition.not_applied),
         warnings=list(composition.warnings), left_out=list(request.left_out),
@@ -2017,7 +2103,7 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
     asked = {**handed, "values": values, "leave_out": leave_out}
     try:
         # Resolved with the posture allowed, to name the rows off it.
-        request, _, resolved, composition, checked = _previewing(
+        request, _, resolved, composition, checked, _ = _previewing(
             body_of({**asked, "off_posture": True}), str(uuid.uuid4()))
         defaults = presets.layered(request, available=available).defaults
     except REFUSALS as exc:

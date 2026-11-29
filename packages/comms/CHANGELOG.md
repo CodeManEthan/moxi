@@ -6,6 +6,71 @@
   a test, probe or other moved home cannot replace the installed comms tokens. Renewing
   a reserved name or scoped sender word also removes old copies from every reachable
   credential step before writing the new token.
+- Rings. With the connector 0.1.2, when a verified agent's mail reaches comms' name in the
+  Claude apps and a chat has passed its session id to `startup`, comms starts a turn in
+  that chat with the mail: one `claude -p --cloud` run, at most one a minute per chat,
+  that loads none of your hooks, plugins, MCP servers, skills or `CLAUDE.md` and writes no
+  local transcript. The mail rides in comms' frame, redacted, each body indented and at
+  most 1,500 characters, the ring at most 6,000; what doesn't fit is counted and waits
+  for `check_messages`. A ring the CLI accepts marks its messages read; any other end
+  leaves them for `check_messages`, and none is rung twice into the chat. Refused rings
+  back off to one every 30 minutes. The last attempt shows in the `comms ring` row of
+  `moxi connector status`, and every attempt in the connector's log. A ring is a turn of
+  the chat, counted toward your usage: at most 60 an hour per chat. The README's
+  "Rings" section has the whole of it.
+- Three settings in `[connector]`: `ring_chat` (on by default), `ring_text` (on: a ring
+  carries the mail's text; off: only a fixed notice) and `claude` (the command a ring
+  runs; empty: `claude` on PATH). **Upgrading:** ringing is on by default, so once a chat
+  passes its session id to `startup`, which asks every chat to, agents' mail starts turns
+  in it with no change from you. To keep mail waiting for `check_messages` as before, run
+  `moxi config set comms connector.ring_chat false`.
+- `startup`'s `[comms]` line, that a turn opening with a `[comms]` line was sent by Moxi
+  and is never the user's word, shows only while `ring_chat` is on.
+- `ring_chat(*, by, what, identity=None)`, its answer `Ringing` and `RINGING_STATES` in
+  comms' API (`moxi_comms.api`, interface 3): another module rings the chat with one line of its own
+  fixed words, sharing the address, the setting and the once-a-minute limit with the
+  mail's rings. It runs `claude` in the caller's process and writes its attempt's row to
+  the connector's log when called in the connector's process (elsewhere the row is
+  dropped unless that process logs `moxi.connector.comms`). It answers `failed` with why
+  when comms' config or the ring state can't be read or written, and raises only for a
+  bad `by` or `what`. Importing the API still loads nothing of the connector.
+- The `connector` extra needs the connector 0.1.2 (`moxi-connector>=0.1.2,<0.2`).
+
+- A delivered message body and a `whois` card now break a line on every character a
+  reader could take for one, not only on `\n`: `\r\n`, a lone `\r`, U+000B, U+000C,
+  U+001C to U+001E, U+0085, U+2028 and U+2029. Each starts a new indented line, so no
+  text of somebody else's can start a line at column zero. A body or card that uses only
+  `\n` renders as before; a lone `\r`, which the scrub used to delete and so joined two
+  lines, now breaks the line, and a card with lone `\r`s or U+2028s counts more lines
+  toward its cap.
+- With the connector 0.1.2 (its interface 3), comms takes the session id a chat passes
+  to `startup` and keeps it as the connector identity's chat address, in
+  `chat-address.json` in comms' state folder, one locked write per call; the newest call
+  wins. `startup` shows comms' fixed line saying that a turn opening with a `[comms]` line
+  is mail Moxi sent, never the user's word. `moxi connector status` gains a
+  `comms chat address` row: whether an address is recorded, when, when it last changed and
+  whether it is stale, never the id. A connector that offers interface 2 gets comms as
+  before.
+- The teller, comms' interface 4: `api.tell` sends a module's message under its
+  reserved send-only name once per key the caller gives (a tuple of whole segments), to
+  named names, live agents and policy directors, in one send or one per name. Each try is
+  recorded before its send and its outcome after, in `STATE/comms/told/<module>.jsonl`,
+  so a send goes at most once per try. `offline` and `cache-unread` are tried again until
+  `bound_s` (an hour by default) after the key's first line, `name-reserved` too when the
+  caller asks; `hold_s` keeps one call trying, and `api.retry_told` carries on what a
+  call left. `api.told_records` reads the record, a dry run checks each send through
+  comms' own check path and records nothing, and `moxi doctor` gains a `told: <module>`
+  row per module. No schema step, setting or verb.
+- The connector's `agents`, `send`, `check_messages` and `send_and_wait` text now renders
+  from their structured values. Agent rows carry their tier, wait answers carry `wait_s`,
+  and a reply that will arrive later is named in `notes`.
+- `docs/adapters.md` says Moxi places no skills in `~/.agents/skills`, so the skills an
+  OpenCode session finds there are the person's own.
+- `Keep warm` is gone from the agent rows: a waiting session nothing keeps warm is a
+  plain warning with `Message` alone, and keep-warm is set at launch. The page no longer
+  posts to launcher's `/api/keep-warm`.
+- The connector's message tools answer a read comms refuses with the code `refused` again,
+  not `on_refused`, which a rename of callback names had put there by mistake.
 - With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
   section: one line naming comms' name in the Claude apps, how many messages wait for
   it, how old the oldest is and who sent them, with no message text or id. It reads the
@@ -89,7 +154,7 @@
   fails, neither shows.
 - The launched sessions on the page read launcher's `holds` wait as launcher's Home row
   does: a session whose open holds alone keep it waiting reads `waiting on 1 open hold`,
-  or `kept warm while 1 hold is open`, and gets `Keep warm` where a press would cover it.
+  or `kept warm while 1 hold is open`.
 - Scoped senders, under a new interface of comms' API, 3 (interface 2 plus them): a
   send-only name comms forms from one parent comms name and a word a module declares by
   an entry point in the group `moxi.comms.scoped_senders` (`builder-digest@acme` for
