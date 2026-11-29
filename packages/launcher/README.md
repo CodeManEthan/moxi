@@ -1134,14 +1134,14 @@ settings, each a flag of `queue add`:
 | flag | default | what |
 |---|---|---|
 | `--brief-file FILE` | required | the brief |
-| `--id ID` | the brief's file stem, then `-<n>` | the job's name: letters, digits, `.`, `_`, `-` |
+| `--id ID` | the brief's file stem, then `-<n>` | the job's name: letters, digits, `.`, `_`, `-`; it names the job's hand-off folder, so it may not be all dots, end in a dot, or be a name Windows keeps for a device (`CON`, `NUL`, `COM1` and the like, with or without an extension). A job not yet ended holds its id in any case (`id-in-use`) |
 | `--harness H[,H...]` | `any` | the harnesses it may run on, in the order you prefer them; `any` is every rotation entry in rotation order, and one harness pins the job to it. Each is one the catalog has, named once; one only a person may start is refused (`person-only`) |
 | `--model M`, `--effort E` | the preset's | checked by the catalog's rows on every harness the job may run on (below); `--model` takes a one-harness list (`needs-one-harness`) |
 | `--cwd DIR`, `--add-dir DIR` | the preset's place, none | the working folder, and more folders the session may reach |
 | `--target headless\|slot` | the rotation entry's | `terminal` is refused (`no-terminal`): the tick that starts a job has none |
 | `--work W` | `build` | a label: `build`, `check`, `recheck`, `draft`, `bookkeeping`, `trial`, or a name of your own; a rotation entry takes only the work it accepts |
 | `--after ID` | none | launch only once that job ended `done` (repeatable); bound at add to the job holding the id then |
-| `--pre-merge REF` | none | merge these refs together in the job's folder before its first run; a conflict is left for the job to resolve |
+| `--pre-merge REF` | none | merge these refs together in the job's folder before its first run; a conflict is left for the job to resolve. A ref may not start with `-`. With `--cwd`, the folder must be in a git repository (`pre-merge-needs-git`); with no `--cwd` the folder is known only at the pick, where one outside git fails the job `pre-merge-failed` |
 | `--one-per repo\|folder` | `repo` | what one unfinished job holds: its folder's git repository, or only its folder |
 | `--chain C` | the job's id | the chain its end notices count in |
 | `--notify NAME` | `queue.notify_default` | who is told of its failure, a cut-off and its chain's end; where comms is installed one is required (`no-notify`) |
@@ -1194,7 +1194,12 @@ until someone ends it (the person or the agent in it, `moxi launcher exit-sessio
 and a job `--after` it waits.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
-`queue/<job>/<run>.md`. The first turn names it through the general `handoff_to` launch
+`queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the
+file before the run launches (on a job's first run, the job's whole folder, so a job
+given an ended or swept job's id never reads that job's files), and the sweep removes
+the folders of the jobs it deletes. A folder that can't be made fails that job
+`handoff-folder`. The first line is read as UTF-8, with or without a byte-order mark. The
+first turn names it through the general `handoff_to` launch
 row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
 `blocked` fails and is told before any exit-status outcome; `left` continues, and three
 unasked hand-offs in a row fail `hand-off-loop`. A continuation is a fresh launch with
@@ -1203,8 +1208,12 @@ declaration.
 
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;
-another git failure ends the job `pre-merge-failed`, told, without launching. A
-continuation never merges again.
+another git failure ends the job `pre-merge-failed`, told, without launching. A merge
+still running after 15 minutes is stopped and aborted, leaving no lock or merge in
+progress, and fails the job the same way. A merge an earlier try of the same job left in
+progress (the tick stopped, or the job was held, between the merge and the launch) is
+aborted and made again; a merge of other commits in progress is left alone and fails the
+job. A continuation never merges again.
 
 **The wall-clock bound.** Every queued run, on every harness and either target, has one:
 the job's `--wall-clock-s`, else its rotation entry's `wall_clock_s` (seconds, 60 to
@@ -1284,7 +1293,8 @@ answer), then the jobs running, waiting (with their walk positions and reasons, 
 jobs marked `first`, and held jobs with no position) and the last ended.
 
 `queue show JOB` shows a job's settings, state, why it waits, its walk position and
-whether it was moved first, its runs and its events. Launching, running and ended jobs
+whether it was moved first, its runs (each with its hand-off file and that file's first
+line, or `none written`) and its events; `--json` gives them as `handoffs`. Launching, running and ended jobs
 have no position.
 `queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
 it go. `queue remove JOB` takes out a job with no run going; a running one is refused

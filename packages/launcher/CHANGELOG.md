@@ -10,15 +10,27 @@
   includes `position`, `walked` and `moved_first`.
 - The launcher has a general `handoff_to` row. Its first turn tells the session where to
   write a hand-off and that the first line is `state: left`, `state: blocked: <why>`, or
-  `state: done`. Every queued run gets a distinct file. `blocked` fails and is told;
-  `left` continues, with three unasked hand-offs in a row ending `hand-off-loop`.
+  `state: done`. Every queued run gets its own file and reads only what that run wrote:
+  the tick clears it before the launch (the job's whole folder on its first run, so a
+  reused or swept job's id never carries an old hand-off), and the sweep removes swept
+  jobs' folders. The first line is read with or without a UTF-8 byte-order mark.
+  `blocked` fails and is told; `left` continues, with three unasked hand-offs in a row
+  ending `hand-off-loop`. A wall-clock cut-off's notice adds `, from its hand-off` when
+  the run wrote one, and `queue show` prints each run's hand-off file and first line
+  (`handoffs` in `--json`).
+- A job id must be safe as a folder name on Windows, macOS and Linux: not all dots, not
+  ending in a dot, not a Windows device name such as `CON` or `NUL`; a job not yet ended
+  holds its id in any case.
 - A continuation is a fresh launch with the job's original brief, the last run's written
   hand-off, a new hand-off destination and no declaration. A continuation with no file
-  carries no hand-off.
+  carries no hand-off. One launched again with its request id keeps the hand-off it was
+  launched from.
 - `queue add --pre-merge REF` is available. Before the first run, the launcher starts one
   `git merge --no-ff --no-commit` with the refs in their given order. Conflicts are left
   for the run; another failure ends the job `pre-merge-failed` and launches nothing.
-  Continuations do not merge again.
+  Continuations do not merge again. A ref may not start with `-`. With no `--cwd` the
+  git check waits for the pick. A merge past 15 minutes is stopped and aborted; one an
+  earlier try of the job left in progress is aborted and made again.
 
 - Home's place menu sorts where a launch can start into tabs by kind: `One-offs`
   (`Scratch`, with notes `+ New inbox folder` and the kept inbox folders, the folders

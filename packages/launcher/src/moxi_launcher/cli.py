@@ -1398,7 +1398,8 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--brief-file", metavar="FILE", help="the brief (required unless "
                      "--again copies one)")
     add.add_argument("--id", metavar="ID", help="the job's id: letters, digits, '.', '_' "
-                     "and '-'; default the brief's file stem, then -<n>")
+                     "and '-', not ending in '.' nor a Windows device name such as CON; "
+                     "default the brief's file stem, then -<n>")
     add.add_argument("--harness", metavar="H[,H...]",
                      help="the harnesses it may run on, in the order you prefer them, "
                           "comma-separated; or any (the default), every rotation entry")
@@ -1416,8 +1417,8 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--after", metavar="ID", action="append",
                      help="launch only once that job ended done (repeatable)")
     add.add_argument("--pre-merge", metavar="REF", action="append",
-                     help="merge these into the folder before the first run; refused "
-                          "for now (not-yet)")
+                     help="merge these refs into the folder before the first run "
+                          "(repeatable); a conflict is left for the job")
     add.add_argument("--one-per", metavar="W", help="what one unfinished job holds: repo "
                      "(the default) or folder")
     add.add_argument("--chain", metavar="C", help="the chain its end notices count in; "

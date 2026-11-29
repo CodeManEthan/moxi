@@ -4,13 +4,14 @@
 list comma-joined in the job's order, or `any`), chain,
 notify name and folder, its state, the brief text copied at add, the rest of its settings
 as JSON (`settings`), and its runs (`runs`, one mapping per run, oldest first: the run's
-number, the request id minted for it before its launch, its rotation entry, its hand-off
-file, the branch and HEAD it started on, its waiter and its end). `seq` orders the jobs
+number, the request id minted for it before its launch, its rotation entry, the branch
+and HEAD it started on, its waiter and its end; its hand-off file is not stored, it is
+`queue/<job id>/<run number>.md` beside the launch log). `seq` orders the jobs
 as they were added. The `first_rank` settings key puts a job before those in added order;
 within the continuing and waiting groups, `walk_order` sorts ranked jobs by rank and then
 the rest by `seq`. Only `write_first_ranks` writes or removes that key. `update` keeps the
 stored value through every other settings write. A job id is held by at most one job not
-yet ended; an ended job's id may be taken again.
+yet ended, compared without case; an ended job's id may be taken again.
 
 A job's states: `waiting`, `held` (by hand), `launching` (its request id stored, its
 launch not yet known to have started), `running`, `continuing` (waiting again to go on),
@@ -331,12 +332,19 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
         chain: str, notify: str | None, cwd: str, brief: str,
         settings: Mapping[str, Any], at: str | None = None) -> Job:
     """Add a waiting job and its `added` event. Raises `IdInUse` when a job not yet ended
-    holds `job_id`, and `store.TooLarge` for a brief past the store's cap."""
+    holds `job_id` in any case (its hand-off folder is named by its id, and Windows and
+    macOS name folders without case), and `store.TooLarge` for a brief past the store's
+    cap."""
     store._check_size("brief", brief)
     when = at or store.now()
     kept_settings = {k: v for k, v in settings.items() if k != FIRST_RANK}
     try:
         with store._writing(conn):
+            held = conn.execute(
+                "SELECT job_id FROM queue_jobs WHERE state NOT IN ('done','failed','removed') "
+                "AND lower(job_id) = lower(?) LIMIT 1", (job_id,)).fetchone()
+            if held is not None:
+                raise IdInUse(held[0])
             cursor = conn.execute(
                 "INSERT INTO queue_jobs (job_id, created_at, actor, work, harness, chain, "
                 "notify, cwd, state, brief, settings_json, runs_json, updated_at) "

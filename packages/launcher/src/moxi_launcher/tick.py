@@ -9,9 +9,10 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 2. reaps: a `launching` job whose launch row is missing launches again with the same
    request id (the launcher starts nothing twice for one id), once the switch is on; a
    run that has ended and was not settled by its waiter is settled here (`settle`);
-3. sweeps ended jobs older than `queue.keep_days`, lets the teller try again the
-   queue's sends it still holds, and tells the notices not yet told; this runs at every
-   tick, the switch on or off, so a send held over the switch-off is tried on;
+3. sweeps ended jobs older than `queue.keep_days` and their hand-off folders, lets the
+   teller try again the queue's sends it still holds, and tells the notices not yet
+   told; this runs at every tick, the switch on or off, so a send held over the
+   switch-off is tried on;
 4. stops here while the switch is off;
 5. picks: `continuing` jobs first, then waiting ones, each by rank and then added order.
    Those places are the positions `queue list` prints. A job is held, before the walk,
@@ -24,9 +25,13 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    accepting the job's work is not walked; one whose harness can't carry a row the job
    sets is passed over (`row-refused <entry>: <row>`); then `full <entry>` or
    `no-room <entry>: <why>`. The job goes to the first entry with a place and room;
-6. launches it: the request id minted and stored on the job (`launching`) before the
-   launcher's `launch` is called, the declaration on the first run only. A refusal before
-   the launch row, or a launch row that fails, ends the job `failed`, told;
+6. launches it: on a job's first run its `--pre-merge` refs merged first (a conflict is
+   left for the run; another failure, or a merge past `MERGE_WAIT_S`, which is ended and
+   aborted, ends the job `failed` `pre-merge-failed`, told); the request id minted and
+   stored on the job (`launching`) before the launcher's `launch` is called, the run's
+   hand-off file cleared, the declaration on the first run only. A refusal before the
+   launch row, a hand-off folder that can't be made, or a launch row that fails, ends the
+   job `failed`, told;
 7. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    per cause (the set of its reasons' codes and entries, never usage's words), when what
    holds it is room or an entry: the walk's reasons, or a hold no entry can lift
@@ -35,18 +40,30 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
+Each run has its own hand-off file, `queue/<job id>/<run n>.md` beside the launch log,
+named on its launch as `handoff_to`. A run reads only a hand-off written by that run: the
+tick removes the run's file before it launches (on a job's first run, the job's whole
+folder, so a job given an ended or swept job's id never reads that job's files), and a
+sweep removes the folders of the jobs it deletes. Only the file's first line is read:
+`state: done`, `state: left` or `state: blocked: <why>`.
+
 The outcomes, first match wins: off its branch or with its history rewritten, `failed`
 `off-branch`; ended by `queue remove --end`, `removed`; ended with no end written, the
-first time `continuing` `lost`, the second `failed` `lost`; ended at its wall-clock bound,
-`done` when its hand-off file's first line is `state: done`, else `continuing` as a
-cut-off, reason `cut-off (wall-clock)`, and the cut-off that makes
-`queue.wall_clock_cutoffs` (default 3) in a row `failed` `wall-clock-loop`; status 0,
-`done`; non-zero while usage reads a window of its harness at its limit, `continuing` as a
-cut-off; other non-zero, `failed` `exit <n>` (or `signal <n>`). A slot run's end has no
-status: it is `done`. A run is ended only by its one `ended` event, written by a live
-process that saw it end; one gone with no such event and no live waiter is `lost`,
-headless or slot. A cut-off writes a `cut-off` event naming its reason, `limit` or
-`wall-clock` (with the bound, where it came from, `job` or `entry`, and who ended the run).
+first time `continuing` `lost`, the second `failed` `lost`; a hand-off that reads
+`state: blocked`, `failed` `blocked`; ended at its wall-clock bound, `done` when its
+hand-off reads `state: done`, else `continuing` as a cut-off, reason
+`cut-off (wall-clock)`, told (", from its hand-off" when the run wrote one), and the
+cut-off that makes `queue.wall_clock_cutoffs` (default 3) in a row `failed`
+`wall-clock-loop`; a hand-off that reads `state: left`, `continuing` `left`, and the
+third such hand-off in a row that no wrap-up asked for `failed` `hand-off-loop`; status
+0, or a slot run's end (which has no status), `done`; non-zero while usage reads a window
+of its harness at its limit, `continuing` as a cut-off; other non-zero, `failed`
+`exit <n>` (or `signal <n>`). A continuation starts fresh with the brief and the last
+run's hand-off when it wrote one. A run is ended only by its one `ended` event, written
+by a live process that saw it end; one gone with no such event and no live waiter is
+`lost`, headless or slot. A cut-off writes a `cut-off` event naming its reason, `limit`
+or `wall-clock` (with the bound, where it came from, `job` or `entry`, and who ended the
+run).
 
 Each run is launched with its wall-clock bound (the job's `--wall-clock-s`, else its
 entry's `wall_clock_s`), which its waiter enforces. A running job whose waiter is gone and
@@ -69,6 +86,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -106,7 +124,13 @@ WALL_CLOCK_CUTOFFS = (1, 20)
 WALL_CLOCK_CUTOFFS_DEFAULT = 3
 #: How many ended jobs `queue list` shows.
 LIST_ENDED = 10
+#: How long a quick git read (a branch, a HEAD, an ancestor) may take.
 GIT_WAIT_S = 10.0
+#: How long a pre-merge's `git merge` may run before it is stopped and aborted: a merge in
+#: a large repository, or one a virus scanner slows, takes far longer than a read.
+MERGE_WAIT_S = 900.0
+#: How long a stopped merge is given to exit, once asked and once ended.
+MERGE_STOP_S = 10.0
 #: comms' interface that offers the shared teller (`tell`, `retry_told`). None: no teller
 #: is named, so every notice is kept in the queue's events, `not-sent`.
 TELLER_INTERFACE: int | None = 4
@@ -216,6 +240,7 @@ class _Tick:
         gone = queue_store.sweep(self.conn, keep, at=store.stamp(self.at))
         if gone.get("queue_jobs"):
             self.lines.append(f"swept {gone['queue_jobs']} ended job(s)")
+            sweep_handoffs(self.conn, env=self.env)
         if not enabled:
             self.data["told"] = tell_notices(self.conn, self.teller)
             self.lines.append("the queue is off (queue.enabled): nothing launched")
@@ -516,7 +541,14 @@ class _Tick:
                 return None
             job = stored
         launch_call = self.launch_call or api.launch
-        files.private_dir(handoff_path(job, {"n": len(job.runs)}).parent)
+        current = job.runs[-1] if job.runs else {"n": 1}
+        try:
+            clear_handoff(job, current)
+        except OSError as exc:
+            self._fail(job, "handoff-folder", f"its hand-off file "
+                       f"{handoff_path(job, current)} can't be made ready: {exc}",
+                       expect=("launching",))
+            return None
         try:
             result = launch_call(request, env=self.env)
         except (catalog.Refused, core_store.StoreError, ConfigError) as exc:
@@ -572,8 +604,10 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         "handoff_to": str(handoff_path(job, run)),
         "target": found.get("target") or item.target,
     }
-    if not first and job.last_run is not None:
-        last_handoff = handoff_path(job, job.last_run)
+    if not first and run["n"] > 1:
+        # The run before this one: on a launch made again with its request id, the job's
+        # runs already hold this run, so it is not the last of them.
+        last_handoff = handoff_path(job, {"n": run["n"] - 1})
         if last_handoff.is_file():
             typed["handoff"] = str(last_handoff)
     if not catalog.plain(item.harness) or plain.not_carried(item.harness, "posture") is None:
@@ -705,25 +739,96 @@ def git_at(work_dir: str) -> dict[str, str]:
     return {"branch": branch, "head": head} if branch and head else {}
 
 
-def pre_merge(work_dir: str, refs: Sequence[str]) -> str | None:
+def pre_merge(work_dir: str, refs: Sequence[str], *,
+              wait_s: float = MERGE_WAIT_S) -> str | None:
     """Begin one no-commit merge of `refs` in `work_dir`. A conflict is left for the
-    queued run and counts as success; another git failure returns git's words."""
+    queued run and counts as success; another git failure returns git's words.
+
+    A merge an earlier try of this job left in progress (its `MERGE_HEAD` names exactly
+    the commits `refs` name now) is aborted first and made again; a merge of anything
+    else in progress is not touched, and git's refusal is returned. A merge still running
+    after `wait_s` is stopped (asked first, then ended) and aborted, its index lock
+    removed, so the folder is left with no merge in progress."""
+    if any(str(ref).startswith("-") for ref in refs):
+        return "a --pre-merge ref starts with '-', which git would read as an option"
+    left = _merge_head(work_dir)
+    if left and left == _commits(work_dir, refs):
+        _git(work_dir, "merge", "--abort", wait_s=wait_s)
+    began = time.time()
     try:
-        found = subprocess.run(
-            ["git", "-C", work_dir, "merge", "--no-ff", "--no-commit", *refs],
-            capture_output=True, text=True, timeout=GIT_WAIT_S, check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
+        merging = subprocess.Popen(
+            ["git", "-C", work_dir, "merge", "--no-ff", "--no-commit", "--", *refs],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True)
+    except OSError as exc:
         return str(exc)
-    if found.returncode == 0 or _git(work_dir, "ls-files", "-u"):
+    try:
+        out, err = merging.communicate(timeout=wait_s)
+    except subprocess.TimeoutExpired:
+        _stop(merging)
+        _abort_cut_merge(work_dir, began)
+        return (f"git merge was still running after {wait_s:g} s; it was stopped and "
+                "aborted")
+    if merging.returncode == 0 or _git(work_dir, "ls-files", "-u"):
         return None
-    return (found.stderr.strip() or found.stdout.strip()
-            or f"git merge exited {found.returncode}")
+    return (err.strip() or out.strip() or f"git merge exited {merging.returncode}")
 
 
-def _git(work_dir: str, *args: str) -> str | None:
+def _stop(process: subprocess.Popen) -> None:
+    """Ask `process` to stop, then end it after `MERGE_STOP_S`, and reap it."""
+    process.terminate()
+    try:
+        process.communicate(timeout=MERGE_STOP_S)
+        return
+    except subprocess.TimeoutExpired:
+        process.kill()
+    try:
+        process.communicate(timeout=MERGE_STOP_S)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _abort_cut_merge(work_dir: str, began: float) -> None:
+    """Leave no lock and no merge in progress after a merge stopped part-way: remove the
+    index lock it took (one made since it began; git removes its own when it is asked to
+    stop, and a process ended outright can't), then abort the merge if it got as far as
+    `MERGE_HEAD`."""
+    lock = _git_path(work_dir, "index.lock")
+    try:
+        if lock is not None and lock.stat().st_mtime >= began - 1:
+            lock.unlink()
+    except OSError:
+        pass
+    if _merge_head(work_dir):
+        _git(work_dir, "merge", "--abort", wait_s=MERGE_WAIT_S)
+
+
+def _git_path(work_dir: str, name: str) -> Path | None:
+    """Where file `name` of `work_dir`'s git directory is (`git rev-parse --git-path`)."""
+    found = _git(work_dir, "rev-parse", "--git-path", name)
+    return Path(work_dir, found) if found else None
+
+
+def _merge_head(work_dir: str) -> list[str]:
+    """The commits a merge in progress in `work_dir` merges, or none."""
+    path = _git_path(work_dir, "MERGE_HEAD")
+    try:
+        return path.read_text(encoding="utf-8").split() if path is not None else []
+    except OSError:
+        return []
+
+
+def _commits(work_dir: str, refs: Sequence[str]) -> list[str]:
+    """The commit each of `refs` names in `work_dir`, in order; a ref that names none
+    gives an empty entry."""
+    return [_git(work_dir, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}") or ""
+            for ref in refs]
+
+
+def _git(work_dir: str, *args: str, wait_s: float = GIT_WAIT_S) -> str | None:
     try:
         found = subprocess.run(["git", "-C", work_dir, *args], capture_output=True,
-                               text=True, timeout=GIT_WAIT_S, check=False)
+                               text=True, timeout=wait_s, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     return found.stdout.strip() if found.returncode == 0 else None
@@ -852,9 +957,11 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             tell, behind = f"failed ({word}).", True
         else:
             state, reason = "continuing", "cut-off (wall-clock)"
+            carried = (", from its hand-off" if run and handoff_path(job, run, env).is_file()
+                       else "")
             tell = (f"was cut off at its wall-clock limit ({bound} s, from its {source}) on "
                     f"{run.get('entry') or job.entry}; it continues at the next tick with "
-                    "room.")
+                    f"room{carried}.")
     elif handoff.state == "left":
         outcome = "left"
         state, reason = "continuing", "left"
@@ -940,17 +1047,59 @@ def handoff_path(job: queue_store.Job, run: Mapping[str, Any],
     return state_dir(env) / "queue" / job.job_id / f"{run.get('n') or 1}.md"
 
 
+def clear_handoff(job: queue_store.Job, run: Mapping[str, Any]) -> Path:
+    """Make run `run`'s hand-off file ready before its launch, so that the run reads only
+    what it writes itself: on a job's first run, its whole folder removed (a job given an
+    ended or swept job's id never reads that job's files), else the run's own file; then
+    the folder made. Returns the file's path; raises `OSError` when it can't."""
+    path = handoff_path(job, run)
+    if int(run.get("n") or 1) == 1:
+        if path.parent.is_dir():
+            shutil.rmtree(path.parent)
+    elif path.is_file():
+        path.unlink()
+    files.private_dir(path.parent)
+    return path
+
+
+def sweep_handoffs(conn, *, env: Mapping[str, str] | None = None) -> int:
+    """Remove each hand-off folder under `queue/` whose name no job in the store holds,
+    as the sweep deletes the jobs: an id is compared without case, as Windows and macOS
+    name folders. Returns how many went; a folder that can't be removed is left."""
+    root = state_dir(env) / "queue"
+    try:
+        found = [p for p in root.iterdir() if p.is_dir()]
+    except OSError:
+        return 0
+    held = {job.job_id.casefold() for job in queue_store.jobs(conn)}
+    gone = 0
+    for job_dir in found:
+        if job_dir.name.casefold() in held:
+            continue
+        try:
+            shutil.rmtree(job_dir)
+        except OSError:
+            continue
+        gone += 1
+    return gone
+
+
 @dataclass(frozen=True)
 class HandoffResult:
+    """What a run's hand-off file's first line says: its `state` (`done`, `left` or
+    `blocked`; None for no file, or a first line that names none of them) and, for
+    `blocked`, the reason after it (`why`), when one is given."""
+
     state: str | None
     why: str | None = None
 
 
 def handoff_result(job: queue_store.Job, run: Mapping[str, Any],
                    env: Mapping[str, str] | None = None) -> HandoffResult:
-    """The state and blocked reason named by a run's hand-off first line."""
+    """The state and blocked reason named by a run's hand-off first line. The file is
+    read as UTF-8 with or without a byte-order mark, as Windows tools may write one."""
     try:
-        with handoff_path(job, run, env).open(encoding="utf-8") as handoff_fh:
+        with handoff_path(job, run, env).open(encoding="utf-8-sig") as handoff_fh:
             first = handoff_fh.readline().strip()
     except (OSError, UnicodeDecodeError):
         return HandoffResult(None)
@@ -962,12 +1111,6 @@ def handoff_result(job: queue_store.Job, run: Mapping[str, Any],
     if state not in ("done", "left", "blocked"):
         return HandoffResult(None)
     return HandoffResult(state, why.strip() if separator and why.strip() else None)
-
-
-def handoff_state(job: queue_store.Job, run: Mapping[str, Any],
-                  env: Mapping[str, str] | None = None) -> str | None:
-    """Compatibility read of only a run hand-off's state."""
-    return handoff_result(job, run, env).state
 
 
 def _held_behind(conn, job: queue_store.Job) -> list[queue_store.Job]:
@@ -1488,9 +1631,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = ["ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME", "NOT_STALLS", "ROOM_NAME", "SETTLE_WAIT_S",
-           "SLOT_POLL_S", "SPAWN_GRACE_S", "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE", "Ticked", "bound_for", "cause", "end_at_bound",
-           "end_of", "follow_slot", "git_at", "handoff_path", "handoff_state", "held_place",
+           "SLOT_POLL_S", "SPAWN_GRACE_S", "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE", "HandoffResult", "MERGE_WAIT_S", "Ticked", "bound_for", "cause", "clear_handoff", "end_at_bound",
+           "end_of", "follow_slot", "git_at", "handoff_path", "handoff_result", "held_place",
            "job_place", "launch_request", "listing", "lock_path", "main", "notices",
-           "off_branch", "on_run_end", "read_room", "row_refused", "settle",
-           "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "tell_notices", "teller_api", "teller_key",
+           "off_branch", "on_run_end", "pre_merge", "read_room", "row_refused", "settle",
+           "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "sweep_handoffs", "tell_notices", "teller_api", "teller_key",
            "tick", "waiter_alive", "wall_clock_cutoffs"]

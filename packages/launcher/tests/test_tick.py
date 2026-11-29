@@ -12,6 +12,7 @@ import subprocess
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -1349,7 +1350,7 @@ def test_a_run_at_its_bound_whose_hand_off_says_done_is_done(usage, brief, tmp_p
     job = find("j")
     assert (job.state, job.runs[0]["end"]["reason"]) == ("done", "wall-clock")
     handoff.write_text("state: left\n")
-    assert tick.handoff_state(job, job.runs[0]) == "left"
+    assert tick.handoff_result(job, job.runs[0]).state == "left"
 
 
 def sleeper() -> subprocess.Popen:
@@ -1899,3 +1900,201 @@ def test_a_hand_end_never_overwrites_an_end_settled_meanwhile(usage, brief, tmp_
         conn.close()
     after = find("j")
     assert after.runs == settled.runs and "ended_by_hand" not in after.runs[-1]
+
+
+# -- a run's own hand-off ------------------------------------------------------------------
+
+
+def _end_job(job_id: str, status: int = 0) -> queue_store.Job:
+    job = find(job_id)
+    end_row(job.request_id, status)
+    return job
+
+
+def test_a_job_given_an_ended_jobs_id_settles_from_its_own_run_only(usage, brief, tmp_path):
+    old = launched(usage, brief, tmp_path)
+    stale = tick.handoff_path(old, old.last_run)
+    stale.write_text("state: blocked: old\n")
+    (stale.parent / "2.md").write_text("state: left\n")
+    _end_job("j")
+    run_tick(usage)
+    assert (find("j").state, find("j").reason) == ("failed", "blocked")
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    run_tick(usage)
+    new = find("j")
+    assert new.seq != old.seq and new.state == "running"
+    assert stale.parent.is_dir() and list(stale.parent.iterdir()) == []
+    _end_job("j")
+    run_tick(usage)
+    new = find("j")
+    assert (new.state, new.reason, len(new.runs)) == ("done", None, 1)
+
+
+def test_a_swept_jobs_hand_offs_go_and_its_minted_id_starts_clean(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    work = tmp_path / "work"
+    work.mkdir()
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), caller_cwd=str(tmp_path)))
+    run_tick(usage)
+    old = find("job-1")
+    path = tick.handoff_path(old, old.last_run)
+    _end_job("job-1")
+    run_tick(usage)
+    assert find("job-1").state == "done"
+    path.write_text("state: blocked: old\n")
+    # A job still in the store keeps its folder, its id compared without case.
+    add(brief, tmp_path, "--id", "Keep")
+    queue.hold("Keep")
+    kept = tick.state_dir() / "queue" / "keep"
+    kept.mkdir(parents=True)
+    run_tick(usage, at=datetime.now(timezone.utc) + timedelta(days=100))
+    assert find("job-1") is None and not path.parent.exists()
+    assert kept.is_dir()
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), caller_cwd=str(tmp_path)))
+    run_tick(usage)
+    assert find("job-1").state == "running"
+    _end_job("job-1")
+    run_tick(usage)
+    assert find("job-1").state == "done"
+
+
+def test_a_hand_off_with_a_byte_order_mark_is_read(usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    tick.handoff_path(job, job.last_run).write_text(
+        "\ufeffstate: blocked: no token\n", encoding="utf-8")
+    _end_job("j")
+    run_tick(usage)
+    assert (find("j").state, find("j").reason) == ("failed", "blocked")
+
+
+def test_a_wall_clock_cut_off_with_a_hand_off_says_it_goes_on_from_it(usage, brief,
+                                                                       tmp_path):
+    write_bounded(600)
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    run_tick(usage)
+    job = find("j")
+    tick.handoff_path(job, job.last_run).write_text("state: left\n\nNext: the docs.\n")
+    end_at_wall_clock(job.request_id)
+    end_row_dead(job.request_id)
+    comms = Comms()
+    launcher = Launcher()
+    run_tick(usage, launcher, comms=comms)
+    assert ("queue: j: j was cut off at its wall-clock limit (600 s, from its entry) on a1; "
+            "it continues at the next tick with room, from its hand-off.") in [
+        t for _, _, t in comms.sent]
+    assert launcher.requests[0].typed["handoff"] == str(tick.handoff_path(job, job.runs[0]))
+
+
+def test_a_continuation_launched_again_keeps_the_hand_off_it_was_launched_from(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    runs = [{"n": 1, "request_id": "rid-1", "entry": "a1", "harness": HARNESS_A,
+             "end": {"outcome": "left"}},
+            {"n": 2, "request_id": "rid-2", "entry": "a1", "harness": HARNESS_A}]
+    conn = store.connect()
+    try:
+        job = queue_store.update(conn, job.seq, state="launching", request_id="rid-2",
+                                 entry="a1", runs=runs)
+    finally:
+        conn.close()
+    first = tick.handoff_path(job, runs[0])
+    first.parent.mkdir(parents=True, exist_ok=True)
+    first.write_text("state: left\n")
+    stale = tick.handoff_path(job, runs[1])
+    stale.write_text("state: done\n")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    [request] = launcher.requests
+    assert request.request_id == "rid-2" and request.declaration is None
+    assert request.typed["handoff"] == str(first)
+    assert request.typed["handoff_to"] == str(stale)
+    assert first.is_file() and not stale.exists()
+
+
+def test_a_hand_off_place_that_cant_be_made_fails_that_job_not_the_tick(
+        usage, brief, tmp_path, monkeypatch):
+    write_rotation(("a1", HARNESS_A, 2))
+    job = add(brief, tmp_path, "--id", "j")
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, state="launching", request_id="rid-1",
+                           entry="a1", runs=[{"n": 1, "request_id": "rid-1",
+                                              "entry": "a1", "harness": HARNESS_A}])
+    finally:
+        conn.close()
+    add(brief, tmp_path, "--id", "k")
+    real = tick.clear_handoff
+
+    def refuse(job, run):
+        if job.job_id == "j":
+            raise PermissionError("access denied")
+        return real(job, run)
+
+    monkeypatch.setattr(tick, "clear_handoff", refuse)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert (find("j").state, find("j").reason) == ("failed", "handoff-folder")
+    assert find("k").state == "running"
+    assert [r.request_id for r in launcher.requests] == [find("k").request_id]
+    run_tick(usage, launcher)
+    assert find("j").state == "failed"
+
+
+# -- pre-merge's git -----------------------------------------------------------------------
+
+
+def _two_branch_repo(tmp_path, *, conflict: bool = False):
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    git(repo_dir, "init", "-q", "-b", "main")
+    git(repo_dir, "config", "user.name", "t")
+    git(repo_dir, "config", "user.email", "t@t")
+    (repo_dir / "same.txt").write_text("base\n")
+    git(repo_dir, "add", "same.txt")
+    git(repo_dir, "commit", "-q", "-m", "base")
+    git(repo_dir, "checkout", "-q", "-b", "topic")
+    (repo_dir / "same.txt").write_text("topic\n")
+    git(repo_dir, "commit", "-q", "-am", "topic")
+    git(repo_dir, "checkout", "-q", "-b", "other", "main")
+    (repo_dir / "other.txt").write_text("other\n")
+    git(repo_dir, "add", "other.txt")
+    git(repo_dir, "commit", "-q", "-m", "other")
+    git(repo_dir, "checkout", "-q", "main")
+    if conflict:
+        (repo_dir / "same.txt").write_text("main\n")
+        git(repo_dir, "commit", "-q", "-am", "main")
+    return repo_dir
+
+
+def test_a_pre_merge_an_earlier_try_left_is_aborted_and_made_again(tmp_path):
+    repo_dir = _two_branch_repo(tmp_path)
+    assert tick.pre_merge(str(repo_dir), ["topic"]) is None
+    merging = tick._merge_head(str(repo_dir))
+    assert merging == [tick._git(str(repo_dir), "rev-parse", "topic")]
+    assert tick.pre_merge(str(repo_dir), ["topic"]) is None
+    assert tick._merge_head(str(repo_dir)) == merging
+    # Another merge in progress is not this job's: left alone, and the job fails.
+    words = tick.pre_merge(str(repo_dir), ["other"])
+    assert words and tick._merge_head(str(repo_dir)) == merging
+
+
+def test_a_pre_merge_ref_that_starts_with_a_dash_never_reaches_git(tmp_path):
+    repo_dir = _two_branch_repo(tmp_path)
+    assert "starts with '-'" in tick.pre_merge(str(repo_dir), ["-s", "ours"])
+    assert tick._merge_head(str(repo_dir)) == []
+
+
+def test_a_pre_merge_past_its_bound_is_stopped_and_aborted(tmp_path):
+    repo_dir = _two_branch_repo(tmp_path, conflict=True)
+    slow = f'"{Path(sys.executable).as_posix()}" -c "import time; time.sleep(8)"'
+    git(repo_dir, "config", "merge.slow.driver", slow)
+    (repo_dir / ".git" / "info" / "attributes").write_text("* merge=slow\n")
+    head = tick._git(str(repo_dir), "rev-parse", "HEAD")
+    words = tick.pre_merge(str(repo_dir), ["topic"], wait_s=1)
+    assert words and "still running after 1 s" in words
+    assert not (repo_dir / ".git" / "index.lock").exists()
+    assert tick._merge_head(str(repo_dir)) == []
+    assert tick._git(str(repo_dir), "rev-parse", "HEAD") == head
+    assert (repo_dir / "same.txt").read_text() == "main\n"
+

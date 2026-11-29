@@ -28,9 +28,16 @@ every setting before it writes anything:
   entry's `wall_clock_s`. A run limit the bound would cut short is refused
   (`wall-clock-under-run-limit`): a `--wall-clock-s` at or under `--run-limit-s`, or, with
   no `--wall-clock-s`, an entry the job may run on whose `wall_clock_s` is;
-- `--pre-merge` needs a folder in a git repository; the run limit and `--keep-open` are
-  not built yet (`not-yet`). A slot run stays open until someone ends it or its wall-clock
-  bound does.
+- the id: letters, digits, '.', '_' and '-', and safe as a folder name on every system:
+  not all dots, not ending in a dot, not (before its first dot, in any case) a name
+  Windows keeps for a device (`bad-value`); not held by a job not yet ended, in any case
+  (`id-in-use`);
+- `--pre-merge`: refs that don't start with '-' (`bad-value`), and with `--cwd`, a folder
+  in a git repository (`pre-merge-needs-git`); a job with no `--cwd` runs where its preset
+  resolves to, known only at the pick, where a folder outside git fails it
+  `pre-merge-failed`;
+- the run limit and `--keep-open` are not built yet (`not-yet`). A slot run stays open
+  until someone ends it or its wall-clock bound does.
 
 `--after ID` binds at add to the job that holds that id then: the one not yet ended, else
 the newest ended one. An id no job holds is kept unbound and read again at each tick.
@@ -41,6 +48,9 @@ list); its `after` bindings, declaration and walk rank are not copied.
 `move_first` gives waiting, held or continuing jobs ranks that put them ahead of the
 other jobs in their walk group, in the order named. With `clear`, it removes their ranks
 and puts them back in added order.
+
+`show` prints a job with each run's hand-off file and its first line (or that the run
+wrote none).
 
 `hold` holds a waiting or continuing job by hand and `release` lets it go back to what it
 was. `remove` takes out a job that has no run going; `remove --end` first ends a running
@@ -73,6 +83,10 @@ NOT_YET = {"run_limit_s": "--run-limit-s",
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to.
 NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
+#: The names Windows keeps for devices: no file or folder may be one of them, with or
+#: without an extension, in any case.
+DEVICE_NAMES = frozenset(["CON", "PRN", "AUX", "NUL",
+                          *(f"COM{n}" for n in range(10)), *(f"LPT{n}" for n in range(10))])
 _ANY = "any"
 
 
@@ -182,8 +196,11 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         elif settings.get("cwd"):
             settings["cwd"] = _cwd_dir(str(settings["cwd"]), here)
         if asked.pre_merge:
-            settings["pre_merge"] = list(asked.pre_merge)
-        if settings.get("pre_merge") and not _in_git(str(settings.get("cwd") or here)):
+            settings["pre_merge"] = [_ref_ok(ref) for ref in asked.pre_merge]
+        # A job with no --cwd runs where its preset resolves to, known only at the pick:
+        # its pre-merge is checked there, and a folder outside git fails it then.
+        if settings.get("pre_merge") and settings.get("cwd") \
+                and not _in_git(str(settings["cwd"])):
             raise QueueRefused("pre-merge-needs-git", "--pre-merge needs a folder in a "
                                "git repository", "give --cwd in a git repository, or "
                                "leave --pre-merge out", row="pre_merge")
@@ -205,7 +222,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if base is not None:
             settings["again_of"] = base.job_id
         job_id = asked.job_id or _default_id(conn, asked.brief_file, base)
-        _name_ok("id", job_id)
+        _id_ok(job_id)
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
         job_dir = str(settings.get("cwd") or here)
         job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env),
@@ -393,6 +410,25 @@ def _name_ok(what: str, value: str) -> None:
                            exit_code=codes.USAGE)
 
 
+def _id_ok(job_id: str) -> None:
+    """Refuse a job id that can't name its hand-off folder on every system: besides
+    letters, digits, '.', '_' and '-', no id that is all dots, ends in a dot, or is (before
+    its first dot, in any case) a name Windows keeps for a device."""
+    _name_ok("id", job_id)
+    if job_id.endswith(".") or job_id.split(".", 1)[0].upper() in DEVICE_NAMES:
+        raise QueueRefused("bad-value", f"the id {job_id!r} can't name a folder on every "
+                           "system: it ends in '.' or is a name Windows keeps for a device",
+                           "give another id", row="id", exit_code=codes.USAGE)
+
+
+def _ref_ok(ref: str) -> str:
+    if not ref or ref.startswith("-"):
+        raise QueueRefused("bad-value", f"the --pre-merge ref {ref!r} is empty or starts "
+                           "with '-'", "give a branch, tag or commit", row="pre_merge",
+                           exit_code=codes.USAGE)
+    return ref
+
+
 def _absolute(path: str, here: str) -> str:
     return os.path.normpath(os.path.join(here, os.path.expanduser(path)))
 
@@ -497,7 +533,9 @@ def _default_id(conn, brief_file: str | None, base: queue_store.Job | None) -> s
         stem = Path(brief_file).stem
     else:
         stem = re.sub(r"-\d+$", "", base.job_id) if base else "job"
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-") or "job"
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-.") or "job"
+    if stem.split(".", 1)[0].upper() in DEVICE_NAMES:
+        stem = f"job-{stem}"
     taken = 0
     for job_id in queue_store.ids_like(conn, stem):
         tail = job_id[len(stem) + 1:]
@@ -580,8 +618,11 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
         job = _found(conn, job_id)
         events = queue_store.events(conn, job.seq)
         walked = queue_store.positions(queue_store.jobs(conn, queue_store.PICKABLE))
+        later = any(other.seq > job.seq and other.job_id.casefold() == job.job_id.casefold()
+                    for other in queue_store.jobs(conn))
     finally:
         conn.close()
+    handoffs = [handoff_shown(job, run, given_on=later) for run in job.runs]
     by_hand = job.state == "running" and (job.last_run or {}).get("ended_by_hand")
     reason = "ended by hand; its session still runs" if by_hand else job.reason
     lines = [f"{job.job_id}  {job.state}" + (f"  ({reason})" if reason else ""),
@@ -608,19 +649,46 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
     own = job.settings.get("wall_clock_s")
     lines.append(f"  wall clock: {own} s, the job's own" if own is not None
                  else "  wall clock: its entry's wall_clock_s")
-    for run in job.runs:
+    for run, handoff in zip(job.runs, handoffs):
         lines.append("  run " + ", ".join(f"{k} {_word(v)}" for k, v in run.items()
                                           if v not in (None, "") and k not in BOUND_KEYS))
         if run.get("bound_s") is not None:
             lines.append("    " + bound_words(run))
+        lines.append(f"    hand-off {handoff['path']}: " + (
+            handoff["first_line"] or "written, its first line empty"
+            if handoff["first_line"] is not None else
+            "its id was given to a later job, whose files these are" if later else
+            "none written"))
     lines.append("  events:")
     lines += ["    " + queue_store.event_line(event) for event in events]
     first_line = job.brief.strip().splitlines()[0] if job.brief.strip() else ""
     lines.append(f"  brief: {first_line}")
     data = {"outcome": "shown", "job": job.as_json(), "position": position,
             "walked": len(walked), "moved_first": job.first_rank is not None,
-            "events": [event.as_json() for event in events]}
+            "events": [event.as_json() for event in events], "handoffs": handoffs}
     return Said(tuple(lines), data)
+
+
+#: How much of a hand-off's first line `queue show` prints.
+HANDOFF_LINE_CHARS = 200
+
+
+def handoff_shown(job: queue_store.Job, run: Mapping[str, Any], *,
+                  given_on: bool = False) -> dict[str, Any]:
+    """A run's hand-off as `queue show` gives it: its run number, its file's path, and
+    the file's first line (None when the run wrote none, or when `given_on`: a later job
+    holds the id, so the file at that path is not this job's)."""
+    from . import tick
+
+    path = tick.handoff_path(job, run)
+    first_line = None
+    if not given_on:
+        try:
+            with path.open(encoding="utf-8-sig", errors="replace") as handoff_fh:
+                first_line = handoff_fh.readline().strip()[:HANDOFF_LINE_CHARS]
+        except OSError:
+            first_line = None
+    return {"run": run.get("n"), "path": str(path), "first_line": first_line}
 
 
 #: The keys of a run that hold its wall-clock bound: seconds, `job` or `entry`, and when
@@ -772,8 +840,8 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
     return ended.outcome + (f": {ended.error}" if ended.error else "")
 
 
-__all__ = ["BOUND_KEYS", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
-           "QueueRefused", "Said",
+__all__ = ["BOUND_KEYS", "DEVICE_NAMES", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
+           "HANDOFF_LINE_CHARS", "QueueRefused", "Said",
            "add", "bound_words", "check_row", "end_run", "harness_column", "harness_list",
-           "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
+           "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
            "show"]
