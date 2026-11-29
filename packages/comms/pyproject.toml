@@ -78,6 +78,11 @@ comms = "moxi_comms.listeners"
 [project.entry-points."moxi.turns.additions"]
 comms = "moxi_comms.mcp.additions:additions"
 
+# A granted sender's report. turns posts it through this route: one call of
+# deliver(claim, invocation, text).
+[project.entry-points."moxi.turns.report_routes"]
+comms = "moxi_comms.grants:deliver"
+
 # The adapter kinds a binding may register as. comms declares its own here, as any module
 # declares one (see moxi_comms/kinds.py).
 [project.entry-points."moxi.comms.kinds"]

@@ -152,6 +152,22 @@ def test_comms_registers_its_listener_with_turns():
     assert group == {"comms": "moxi_comms.listeners"}
 
 
+def test_comms_registers_deliver_as_a_report_route():
+    """A report is posted through turns' report-route group, which names `deliver`."""
+    import importlib
+    import inspect
+
+    from moxi_comms import api, grants
+
+    group = PYPROJECT["project"]["entry-points"]["moxi.turns.report_routes"]
+    assert group == {"comms": "moxi_comms.grants:deliver"}
+    module_name, _, attr = group["comms"].partition(":")
+    loaded = getattr(importlib.import_module(module_name), attr)
+    assert loaded is grants.deliver
+    assert list(inspect.signature(api.deliver).parameters) == [
+        "claim", "invocation", "text"]
+
+
 def test_the_config_schema_ships_in_the_package():
     assert PYPROJECT["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == \
         ["src/moxi_comms"]

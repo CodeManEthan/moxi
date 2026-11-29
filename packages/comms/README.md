@@ -215,7 +215,9 @@ bound it was given is revoked. A second claim, a revoked grant or an unknown one
 refused `grant-refused`. `deliver` posts one message from that sender to its
 recipient, with `[no reply]`, and hands the invocation id to the recipient with the
 message. The result says whether the daemon accepted it, why nothing was posted, or
-that the post left and no answer came back. `revoke_grant` revokes one grant and frees
+that the post left and no answer came back. turns posts that message through the
+entry point group `moxi.turns.report_routes`, whose `comms` entry is `deliver`.
+`revoke_grant` revokes one grant and frees
 its name; an unknown id does nothing. comms also revokes a grant when the daemon
 starts, when it reconciles send-only names, and in `moxi doctor`: one whose claiming
 process is gone, one whose launch has ended, or one still unclaimed past the bound it

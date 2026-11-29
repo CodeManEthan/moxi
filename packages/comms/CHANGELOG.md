@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `deliver` is the `comms` entry of the group `moxi.turns.report_routes`, the
+  route a granted sender's report is posted through.
 - `revoke_grant` revokes a granted sender and frees its name. An unknown id does
   nothing. The daemon's start, the reconcile of send-only names, and `moxi doctor`
   revoke a grant whose claiming process is gone, whose launch has ended, or which

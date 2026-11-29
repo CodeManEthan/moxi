@@ -89,7 +89,8 @@ scoped sender: no module declares its word, and it is not a send-only name in `r
   or the daemon's own refusal), or unknown when the post left this process and no
   answer came back, in which case it may have been posted. Raises `ValueError` when
   `claim` is not a `Claim`, or `invocation` or `text` is not a string, or
-  `invocation` is empty.
+  `invocation` is empty. The group `moxi.turns.report_routes` carries this post:
+  its `comms` entry is `moxi_comms.grants:deliver`.
 * `revoke_grant(grant_id)` revokes that grant and frees its name. An unknown id, an
   empty string, and a grant already revoked do nothing; an empty string does not
   open the store. Raises `ValueError` when `grant_id` is not a string. The daemon's
