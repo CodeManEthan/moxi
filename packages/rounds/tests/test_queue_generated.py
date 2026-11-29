@@ -80,6 +80,28 @@ def test_a_failed_rebuild_ejects_for_the_conflict_and_leaves_nothing_for_the_nex
     assert kit.status(type(repo)(place)) == ""
 
 
+def test_a_rebuild_that_raises_ejects_the_member_in_the_same_pass(
+        repo, ready, configure, fake, lander_pass, tmp_path, monkeypatch):
+    with_generated(configure)
+    first, second = branches(repo, "a", "b")
+    ready(base=first, file=None)
+    ready(OTHER, branch="other", base=second, file=None)
+
+    def unwritable(place, generated):
+        raise PermissionError(13, "Permission denied", "the tag file")
+
+    monkeypatch.setattr(rebuilding, "run_commands", unwritable)
+    lander_pass()
+    ejected = events(tmp_path, OTHER, "queue.ejected")[-1]
+    assert ejected["blocker"] == f"{ROUND} B1"
+    assert ejected["reason"].endswith(
+        "; the rebuild of the generated files failed: the rebuild could not read or write "
+        "a file: [Errno 13] Permission denied: 'the tag file'")
+    assert [one[:2] for one in queue().running().members] == [(ROUND, "B1")]
+    place = batching.place_of(settings.load(), "proj-a")
+    assert kit.status(type(repo)(place)) == ""
+
+
 def test_a_source_conflict_is_ejected_as_today_naming_merge_target(
         repo, ready, configure, fake, lander_pass, tmp_path):
     with_generated(configure)

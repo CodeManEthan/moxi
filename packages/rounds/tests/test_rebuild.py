@@ -196,6 +196,36 @@ def test_a_hook_that_refuses_the_commit_fails_the_rebuild_with_its_output(git_re
         "rev-parse", "--verify", "--quiet", "MERGE_HEAD", ok=(0, 1))[0] == 0
 
 
+def test_a_file_error_or_a_process_error_fails_the_rebuild_with_the_merge_under_way(
+        git_repo, no_repo, monkeypatch):
+    import psutil
+
+    side = kit.diverge(git_repo)
+    assert kit.merge(git_repo, side) != 0
+
+    def no_tag(path, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rebuilding.files, "atomic_write", no_tag)
+        done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+    assert done.state == rebuilding.FAILED
+    assert done.failure.startswith("the rebuild could not read or write a file: "
+                                   "[Errno 13] Permission denied")
+    assert done.generated == (kit.STAMP,)
+
+    def unreadable(place):
+        raise psutil.AccessDenied(4321)
+
+    monkeypatch.setattr(rebuilding, "end_leftovers", unreadable)
+    done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+    assert done.state == rebuilding.FAILED
+    assert done.failure.startswith("the processes of an earlier rebuild could not be read "
+                                   "or ended: ")
+    assert rebuilding.Git(git_repo.root)._run(
+        "rev-parse", "--verify", "--quiet", "MERGE_HEAD", ok=(0, 1))[0] == 0
+
+
 # -- the commit line -----------------------------------------------------------------------
 
 REFUSE_NO_LINE = (

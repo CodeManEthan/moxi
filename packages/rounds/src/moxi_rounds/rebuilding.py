@@ -39,7 +39,9 @@ in a build's worktree (`merging`). No other merge rounds makes rebuilds.
 
 Any failure is `FAILED`, with a one-line reason and the failing step's whole output, and
 leaves the checkout as the failure found it: the caller puts it back (the lander aborts
-and cleans; `merging` restores what `snapshot` saved).
+and cleans; `merging` restores what `snapshot` saved). A git command that fails, a file
+that can't be read or written (the tag's among them), and an error reading or ending an
+earlier rebuild's processes are failures too, never raised.
 
 **The commit line.** A rebuilt merge's tree is not what `git merge-tree` makes of its two
 heads, so it carries the `Commit-Check:` line for its own staged tree where the repo
@@ -376,6 +378,8 @@ def rebuild(place: str | os.PathLike, generated: Mapping, message: str) -> Rebui
     and commit it with `message`, by the steps of this module's docstring. `generated`
     is the project's `settings.generated_files`. A failure leaves the checkout as it
     found it after the step that failed."""
+    import psutil
+
     place = Path(place)
     git = Git(place)
     globs = list(generated["paths"])
@@ -415,6 +419,12 @@ def rebuild(place: str | os.PathLike, generated: Mapping, message: str) -> Rebui
         code, said = _commit(place, with_line(message, line))
     except GitError as exc:
         return _failed(exc.reason, generated=ours)
+    except OSError as exc:
+        return _failed(f"the rebuild could not read or write a file: {exc}",
+                       generated=ours)
+    except psutil.Error as exc:
+        return _failed(f"the processes of an earlier rebuild could not be read or ended: "
+                       f"{exc}", generated=ours)
     if code != 0:
         first = _first(said)
         why = "the commit was refused" + (f": {first}" if first else "")
