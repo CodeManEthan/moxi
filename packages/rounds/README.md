@@ -1001,9 +1001,20 @@ five failed reads in a row. A repo with no `ci` setting pauses its queue. When t
 green and `ci.local` passed, the lander takes the repo's finish lock and reads again:
 the target still at the candidate's base, the checkout that has it clean, and each
 member still in the batch at its tip with every finish gate but the check, drift and
-target. A target that moved rebuilds the batch on it; a member that fails leaves with
+target. A target that moved, when the project declares `reach`, is carried: the batch
+is merged onto the new head and fast-forwarded there with no new CI run, when main's
+change and the batch's share no path, main's change holds no shared path, and the two
+reaches name no package in common. Shared paths are the drift globs (`drift_ignore`
+does not apply) and the path of every workflow `ci` names. The batch's reach runs once
+at the candidate and is reused; main's reach runs at the new head over the whole of
+main's change. The merges are git's own, on `<batch branch>-carry`, and any conflict
+or a hook that refuses a merge ends the carry, as does a `ci.local` that fails at the
+merge where one is declared. Anything short of that, a project with no `reach`, and a
+red batch, rebuild the batch on the new head with a new run. A red batch is never
+carried. A member that fails the re-read leaves with
 the gate, and the rest are rebuilt; a checkout not clean is waited on. Then it
-fast-forwards that checkout to the candidate (`git merge --ff-only`), writes each
+fast-forwards that checkout to the candidate, or to the merge when the batch was
+carried (`git merge --ff-only`), writes each
 member's `ci.read` and `check.local` records at its joined tip naming the candidate,
 which meet the check gate, and finishes each one with its own merge found as its
 landing. A lander that dies after the fast-forward is finished by the next one from the
@@ -1018,7 +1029,10 @@ the packages `moxi-dev check --pick --with-dependents` picks on a `picked:` line
 browser matrix on a `picked for browser (*):` line, and hands them on; the matrix runs
 only theirs and is skipped when there are none; `scoped` runs `moxi-dev check
 --with-dependents --base` that head; `web` runs as on any `ci/` branch. No job of it is named `linux`, so a
-candidate's run never meets the check `main` waits for. The project reads it with a
+candidate's run never meets the check `main` waits for. `reach`, when set, is that
+same scope: the command whose packages are what a candidate's run checks. For moxi it
+is the pick command `queue.yml` already runs, `moxi-dev check --pick
+--with-dependents --base {base}`. A project with no `reach` never carries. The project reads it with a
 second entry, whose `stands_for` says that the scoped job's failures are compared with
 the full run's `linux` job:
 
@@ -1046,7 +1060,8 @@ any job; a job of that run failing with no test named excuses no test. A job nam
 naming no test either, so a red target never excuses a candidate's whole-tree failure
 for a test it fails, nor a candidate's new test for a whole-tree failure of its own. A
 base whose full run was read already is taken from the queue file. Else, if the target
-moved off the base, the batch is rebuilt on it and nothing is pushed; otherwise the base
+moved off the base, the batch is rebuilt on it and nothing is pushed. A red batch is
+never carried onto that head. Otherwise the base
 is pushed to the target's `ci` ref for its full run, only now that the rerun stayed red,
 since a rerun that goes green would have spent a full run for nothing. Until the target's
 run is known the batch waits, and `queue` says on what; if the target moves meanwhile,
@@ -1064,7 +1079,10 @@ known red (the newest full run read on it is red) and the target's head is a lan
 pushed, so the fix's landing gets a run whose green read ends the spell. A green landing
 pushes nothing, and nothing in rounds gives a full run after every landing: the queue
 never pushes the target, so a project that wants one pushes its target after each landing
-itself. A head is pushed, forced, to the target's own `ci` ref (`ci/main` for moxi), but
+itself. A landing that was carried is a landing like any other. While main is red its
+head is pushed for one run, and that run's `covers` names the landing carried. The
+notice that starts a red spell names each carried landing first, with the batch's
+reach and main's reach, so a red main can be traced to a carry. A head is pushed, forced, to the target's own `ci` ref (`ci/main` for moxi), but
 not while a run pushed there earlier is still going (or red and awaiting its rerun),
 since a newer push cancels it; when several landings come while one runs, only the newest
 head is pushed after it. A push that shows no run after ten minutes is made once more
@@ -1115,10 +1133,12 @@ said. Without comms nothing is sent, and `next` and `queue` are where the news s
 
 `moxi rounds queue [--repo KEY]` shows each queue project's queue: whether a lander
 runs, a pause and its reason, each running batch and its CI reading (a run still
-running is named), the members still in the queue in the order they are taken, the
+running is named; a batch carried and not yet landed says `carrying onto` the head),
+the members still in the queue in the order they are taken, the
 target's last full run (with the ref of the candidate whose run it was, where it was
 one; it is only as new as the last run something needed, and a red spell's line says how
-many landings came after it unread), the last landing with its candidate's run, and the
+many landings came after it unread), the last landing with its candidate's run (one
+that was carried says `carried onto` the head), and the
 messages no
 name received, each send named, with a fix for a name comms has never seen bound and for
 a refused credential. `--resume` lifts a pause.
@@ -1422,6 +1442,18 @@ the job of the target's full run its failures are compared with
 (`stands_for = { scoped = "linux" }`; a job it leaves out is compared with the job of
 its own name). A build's check and the target's full run are read by the
 workflows not so marked, and at least one must not be. `local` is required: the command, or `"none"` written out where CI does all of it.
+Its words take the build placeholders above. When the lander runs `ci.local`, it also
+fills `{base}` with the candidate's base, or with the new head for a carried candidate.
+A build's own `ci.local` run leaves `{base}` as written.
+`reach`, left out by default, is the command that names the packages a change reaches,
+so a green batch can land on a target that moved without a new CI run (see The merge
+queue). It is `{ command, timeout_s }`, shaped as `local` is: `command` is one string,
+split with no shell, and `{base}` in it is filled with an ancestor of the commit the
+command runs at; `timeout_s` bounds the run and defaults to 300 seconds. The command
+prints one JSON object whose `packages` is a list of strings. That list holds every
+unit whose own checks the change could alter, dependents included, and a change to a
+file every unit's checks read names every unit. A path no unit's checks read may name
+no unit. With no `reach`, a moved target ends the batch and it is built again.
 `remote`, when set, is where `check` pushes the tip before it reads, as a plain push to
 the build's own branch name; where `git ls-remote` shows the branch already at the tip
 at every push URL of the remote (`git remote get-url --push --all`), it pushes nothing,
@@ -1520,9 +1552,12 @@ and nothing in this version reads them. The `[sweep]` table is this machine's an
 (false: every sweep of leftover folders is a dry run), `at_start` (false) and
 `grace_hours` (2, at least 1). A project's `shared_paths` lists globs of paths every build of its repo shares,
 beside the common lockfiles: a change to one on the target owes a build a re-check.
+A carry reads the same globs, and also the path of every workflow the project's `ci`
+names, which counts as shared for the carry without being listed in `shared_paths`.
+`drift_ignore` does not apply to a carry, so a lockfile on that list still blocks one.
 A project's `drift_ignore` lists globs of paths the drift rule leaves out, such as a
 ledger every build appends to: `drift_ignore = ["docs/ledger.tsv"]`. A path on the
-list wins over the lockfiles and `shared_paths`. Each entry is relative to the repo's
+list wins over the lockfiles and `shared_paths` for the drift gate. Each entry is relative to the repo's
 root, written with `/`; one that is empty, holds a backslash, starts with `/` or `./`,
 or would match every path is refused.
 

@@ -434,7 +434,7 @@ export function launchBody(choice: Choice, request: FormRequest, offPosture: boo
 
 /** The rows of which a launch takes one: the place rows, and each text's two spellings. */
 export const GROUPS: readonly (readonly string[])[] = [
-  ["cwd", "project", "scratch"], ["brief", "brief_file"], ["instructions", "instructions_file"],
+  ["cwd", "project", "scratch", "inbox"], ["brief", "brief_file"], ["instructions", "instructions_file"],
 ];
 
 /** What a field shows before the user touches it, as the form would send it. */

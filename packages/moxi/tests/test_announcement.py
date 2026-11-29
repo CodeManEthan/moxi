@@ -159,12 +159,12 @@ def test_units_from_is_kept_as_a_string_and_never_called(site):
 # --- ANNOUNCES ---------------------------------------------------------------------------
 
 def test_a_newer_schema_is_broken_and_says_to_upgrade(site):
-    site.module("alpha", ANNOUNCES="3",
-                DAEMONS="{'relay': {'command': 'x', 'a_key_from_schema_three': 1}}")
+    site.module("alpha", ANNOUNCES="4",
+                DAEMONS="{'relay': {'command': 'x', 'a_key_from_schema_four': 1}}")
     found = modules.load("alpha")
     assert found.state == BROKEN
-    assert found.reason == "announces schema 3; this moxi knows up to 2; upgrade moxi"
-    assert modules.ANNOUNCES == 2
+    assert found.reason == "announces schema 4; this moxi knows up to 3; upgrade moxi"
+    assert modules.ANNOUNCES == 3
 
 
 SWITCHED = ("{'relay': {'command': 'moxi-alpha-relay', 'socket': {'setting': 'port', "
@@ -188,6 +188,32 @@ def test_a_switch_form_start_is_refused_under_schema_one_and_read_under_two(site
     assert found.state == PRESENT and found.announces == 2
     assert found.daemons["relay"]["socket"]["start"] == {"login": "gate.on"}
     assert modules.login_switch(found.daemons["relay"]) == "gate.on"
+
+
+STOPPED = ("{'tick': {'command': 'moxi-alpha-tick', 'every': '1m', 'switch': 'tick.on', "
+           "'stop': 'process'}}")
+
+
+def test_a_timers_stop_is_refused_under_schema_two_and_read_under_three(site):
+    """A timer's `stop` came with schema 3: a module that announces less can't mean it."""
+    site.module("alpha", ANNOUNCES="2", TIMERS=STOPPED)
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert found.reason == (
+        "its announcement moxi_alpha.module has TIMERS['tick'] stop = 'process', a timer "
+        "key that comes with ANNOUNCES = 3; the module announces 2")
+    site.module("alpha", ANNOUNCES="3", TIMERS=STOPPED)
+    sys.modules.pop("moxi_alpha.module", None)
+    modules.reset()
+    found = modules.load("alpha")
+    assert found.state == PRESENT and found.timers["tick"]["stop"] == "process"
+
+
+def test_a_timers_stop_is_group_or_process(site):
+    site.module("alpha", ANNOUNCES="3", TIMERS=STOPPED.replace("'process'", "'tree'"))
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert "TIMERS['tick'] stop = 'tree'; it must be 'group' or 'process'" in found.reason
 
 
 @pytest.mark.parametrize("value", ["0", "True", "'1'", "1.0", "-3"])

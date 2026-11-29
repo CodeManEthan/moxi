@@ -31,7 +31,7 @@ SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
 
 #: Where each settable row is drawn: group, then subgroup, then the rows in it.
 ASSIGNED = {
-    ("model", None): {"harness", "model", "effort"},
+    ("model", None): {"harness", "model", "effort", "max_budget_usd"},
     ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
@@ -55,13 +55,14 @@ ASSIGNED = {
     ("config", None): {"scratch"},
 }
 #: The settable rows with no group: another control of the page sets each.
-ELSEWHERE = {"cwd", "project", "target", "slot", "brief", "brief_file"}
+ELSEWHERE = {"cwd", "project", "inbox", "target", "slot", "brief", "brief_file"}
 #: The rows never filled from an earlier launch.
-NOT_CARRIED = {"cwd", "project", "scratch", "brief", "brief_file", "handoff", "target", "slot",
-               "name"}
+NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "handoff", "target",
+               "slot", "name"}
 LABELS = {
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
-    "cwd": "Folder", "project": "Project", "scratch": "Scratch folder",
+    "max_budget_usd": "Budget (USD)",
+    "cwd": "Folder", "project": "Project", "scratch": "Scratch folder", "inbox": "Inbox folder",
     "identity": "Comms identity", "scope": "Comms scope", "director": "Directors",
     "takes_policy_directors": "Takes policy directors",
     "posture": "Start posture", "instructions": "Standing instructions (inline)",

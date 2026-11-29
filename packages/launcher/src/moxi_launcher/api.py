@@ -123,6 +123,12 @@ its environment after the scrub, under a fork's rule: each one a present module 
 its `SESSION_ENV` under its own prefix, never the launcher's or turns'. Its values keep
 them (`headless.STAMPS`), so a headless resume (`continue_headless`) stamps them again.
 
+**A run's wall-clock bound**: a `LaunchRequest`'s `wall_clock_s` (seconds; the run
+queue sets it on each launch it makes) goes in the row's values (`waiter.BOUND`), where the
+headless or slot waiter reads it and ends the run's tree once the harness has run that
+long. No catalog composes it into a flag, and a replay of the row (a relaunch, resume or
+fork) does not carry it: a launch the queue did not make is bounded by nothing.
+
 **A session's launch kind** (interface 1) is read from the launch log: `fork`, `scratch`,
 `seat`, `project` or `one-off` for the launch a session id belongs to, by the order in
 `store.LaunchRow.kind`, and None for a session the launcher didn't start (`store.kinds`).
@@ -163,7 +169,7 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 
 from . import (catalog, compose, first, handoffs, headless, identity, live, names, parks,
-               presets, recycle, slots, store, targets)
+               presets, recycle, slots, store, targets, waiter)
 from .compose import Composition, common
 from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
 from .first import TURNS_ENV
@@ -267,6 +273,7 @@ class LaunchRequest:
     filled: Sequence[str] = ()
     stamps: Mapping[str, str] = field(default_factory=dict)
     declaration: str | None = None
+    wall_clock_s: int | None = None
 
 
 @dataclass(frozen=True)
@@ -624,8 +631,10 @@ LAST = "last"
 MODEL_PIN = "model-pin"
 #: What a replay does not take from the stored values as values: the composer's own
 #: record of the mode and the rows it left out, `--off-posture`, which goes back on
-#: its own field, and a fresh launch's record of what its request gave.
-_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps")
+#: its own field, a fresh launch's record of what its request gave, and a new inbox
+#: one-off's slug, whose folder the row's directory already is.
+_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
+                 presets.INBOX)
 
 
 def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, object]:
@@ -634,6 +643,7 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
     `filled` (see the module's text)."""
     stamps = dict(getattr(request, "stamps", None) or {})
     if getattr(request, "replay", False):
+        values = {k: v for k, v in values.items() if k != waiter.BOUND}
         if stamps and not request.fork_of:
             # A headless resume's stamps, kept for the next one.
             values = {**values, headless.STAMPS: stamps}
@@ -659,7 +669,10 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
             sources[name] = LAST
     if sources.get("identity") == presets.FILLED and "identity" not in filled:
         filled.append("identity")
-    kept = {headless.STAMPS: stamps} if stamps else {}
+    kept: dict[str, object] = {headless.STAMPS: stamps} if stamps else {}
+    bound = getattr(request, "wall_clock_s", None)
+    if bound is not None:
+        kept[waiter.BOUND] = int(bound)
     return {**values, "sources": sources, "filled": filled, **kept}
 
 
@@ -923,7 +936,10 @@ def _is_filled_identity(request, resolved) -> bool:
 def _check(resolved, caller: Mapping[str, str], *,
            filled_identity: bool = False) -> list[Refusal]:
     found: list[Refusal] = []
-    if not resolved.scratch and resolved.cwd and not os.path.isdir(resolved.cwd):
+    values = getattr(resolved, "values", {}) or {}
+    # A new inbox one-off's folder is made at launch, so it need not exist yet.
+    if (not resolved.scratch and not values.get(presets.INBOX) and resolved.cwd
+            and not os.path.isdir(resolved.cwd)):
         found.append(NoDirectory("cwd", f"the directory {resolved.cwd} does not exist",
                                  "make it, or launch from another directory"))
     if resolved.scratch:
@@ -1055,16 +1071,19 @@ def _make_files(composition: Composition, env: Mapping[str, str] | None = None,
                 handoff_key: str | None = None) -> None:
     """What a launch makes before its start: Claude's system prompt file and settings run
     file, a plain launch's first-turn run file, a scratch
-    launch's directory (0700, never removed by the launcher), and the handoff folder its
+    launch's directory (0700, never removed by the launcher), a new inbox one-off's
+    folder (made by notes, `make_inbox`), and the handoff folder its
     identity block names when it has a handoff key. The scratch folder's parent is made
     private first, which refuses one that is a link or another user's, in case one turned
-    up since the check. The launcher's own handoff folder is made only here, after the row,
-    so a refusal leaves it unmade."""
+    up since the check. The launcher's own handoff folder and an inbox folder are made
+    only here, after the row, so a refusal leaves them unmade."""
     values = composition.values
     if values.get("scratch"):
         where = Path(str(values["cwd"]))
         files.private_dir(common.scratch_root())
         files.private_dir(where)
+    if values.get(presets.INBOX):
+        presets.make_inbox(str(values[presets.INBOX]))
     if handoff_key and values.get("cwd"):
         with contextlib.suppress(handoffs.NoNotesDir):
             handoffs.handoff_dir(str(values["cwd"]), notes_dir=values.get("notes_dir") or None,
