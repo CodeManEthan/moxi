@@ -52,7 +52,7 @@ from pathlib import Path
 
 from moxi import store
 
-from . import builds, decisions, folders, log, paths, questions, readback, state, versions
+from . import builds, decisions, folders, log, paths, questions, state, versions
 from .errors import NoLog, Unreadable
 
 #: The schema, one step per version of it (`moxi.store.migrate`). A step is never
@@ -111,13 +111,11 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 28
+DERIVED = 29
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
-#: recorded as open or parked, and a ruling while no mark says it was shown. A
-#: project's read-backs are here too: a ruling they cover is shown with no mark, so
-#: the rulings not yet shown are read from the two kinds together.
+#: recorded as open or parked.
 QUESTION = "question"
 RULING = "ruling"
 READ_BACK = "read-back"
@@ -173,8 +171,7 @@ def _waits(folded: state.State):
 
 
 ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
-    QUESTION: questions.waiting, RULING: readback.unmarked,
-    READ_BACK: readback.read_backs, STAGE: _stages, VERSION: versions.newest,
+    QUESTION: questions.waiting, STAGE: _stages, VERSION: versions.newest,
     PENDING: versions.waiting, VERDICT: versions.verdicts,
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
     DECISION: decisions.items}
