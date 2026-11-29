@@ -319,7 +319,8 @@ class Context:
 
 @dataclass(frozen=True)
 class PromptFile:
-    """The system prompt file a Claude launch appends: where it goes and what it holds."""
+    """A run file a launch's harness reads: Claude's system prompt file, or a plain
+    launch's first turn. Where it goes and what it holds."""
 
     path: str
     text: str
@@ -346,8 +347,11 @@ class Composition:
     launch log keeps for the sender. `values` are the launch's values as the launch
     records them (`values_json`): the resolved values with the `mode` and the rows
     `not_applied`. `prompt_file` is Claude's system prompt file, and `settings_file` the
-    settings file a bypass slot launch passes, each written before the start. `warnings`
-    are one line each.
+    settings file a bypass slot launch passes, each written before the start;
+    `brief_file` the run file a plain launch's first turn goes in, when its mode takes it
+    in a file, also written before the start. `unset_env` names the variables taken out of
+    the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
+    one line each.
     """
 
     harness: str
@@ -361,7 +365,9 @@ class Composition:
     brief: str | None = None
     prompt_file: PromptFile | None = None
     settings_file: SettingsFile | None = None
+    brief_file: PromptFile | None = None
     not_applied: tuple[str, ...] = ()
+    unset_env: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
 
 
@@ -450,7 +456,8 @@ def prompt_path(runs_dir: str | os.PathLike, request_id: str) -> str:
 
 
 def write_prompt(prompt_file: PromptFile) -> None:
-    """Write a launch's system prompt file, readable by its owner only, its folder 0700."""
+    """Write a launch's prompt run file (Claude's system prompt, or a plain launch's first
+    turn), readable by its owner only, its folder 0700."""
     files.private_dir(Path(prompt_file.path).parent)
     files.atomic_write(prompt_file.path, prompt_file.text, mode=0o600)
 
@@ -802,9 +809,14 @@ def child_env(caller_env: Mapping[str, str], composition: Composition,
                 session_env: frozenset[str] | set[str] = frozenset(), *,
                 is_windows: bool = os.name == "nt") -> dict[str, str]:
     """The whole environment the child gets: `environ` scrubbed, then the launch's
-    stamps."""
+    stamps, less every name the composition takes out (`unset_env`), compared as the
+    scrub compares, case-blind on Windows."""
     env = scrub(caller_env, session_env, is_windows=is_windows)
     env.update(composition.env)
+    if composition.unset_env:
+        norm = str.upper if is_windows else (lambda name: name)
+        dropped = {norm(name) for name in composition.unset_env}
+        env = {name: value for name, value in env.items() if norm(name) not in dropped}
     return env
 
 

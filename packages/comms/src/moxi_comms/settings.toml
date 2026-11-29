@@ -157,6 +157,30 @@ label = "A connector call waits, at most"
 line = "1 to 99, under Cloudflare's 100 s limit on an answer."
 unit = "seconds"
 
+[connector.ring_chat]
+type = "bool"
+default = true
+doc = "Ring the chat's recorded address when a verified agent's mail reaches comms' identity in the Claude apps: a turn starts in that chat with the mail, at most one a minute. Off, the mail waits for check_messages."
+read = "start"
+label = "Ring the chat with agents' mail"
+line = "A ring is a turn of the chat, counted toward your usage; at most 60 an hour per chat."
+
+[connector.ring_text]
+type = "bool"
+default = true
+doc = "A ring carries the messages' text in comms' frame, redacted and capped. Off, a ring carries only Moxi's fixed notice and the chat reads the mail with check_messages."
+read = "start"
+label = "A ring carries the mail's text"
+line = "On, an agent's text reaches the chat as a turn; off, only a fixed notice does."
+
+[connector.claude]
+type = "string"
+default = ""
+doc = "The claude command, or its path, that a ring runs. Empty: claude on PATH. Set it where the connector's service environment has no claude on PATH."
+read = "start"
+label = "The claude command a ring runs"
+line = "Empty: claude on PATH."
+
 [block]
 type = "bool"
 default = false

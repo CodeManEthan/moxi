@@ -55,7 +55,7 @@ from moxi import proc
 from moxi import store as core_store
 from moxi.paths import Layout
 
-from . import store
+from . import catalog, store
 
 log = logging.getLogger("moxi.launcher.first")
 
@@ -373,7 +373,10 @@ def _waits(ready_wait_s: float | None, first_wait_s: float | None) -> tuple[floa
 
 def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
                 timeout: float) -> Any:
-    """The ready `Session`, or a string saying why there is none."""
+    """The ready `Session`, or a string saying why there is none: always a string for a
+    plain harness's launch (`catalog.plain`), which no turns host reads."""
+    if catalog.plain(row.harness):
+        return f"turns reads no {row.harness} session"
     if row.harness == "codex":
         pid = row.pid if pid is None else pid
         if not pid:
