@@ -3,9 +3,10 @@ import test from "node:test";
 
 import {
   checkWords, chipsModel, countPath, filterWords, findOf, findRunning, heldScope, holdScope, listPath, nextTabOrder,
-  orderWords, rangeWords, runningReads, runningRow, scopeOf, sentence, sortRows, stepCursor, TAB_START, tabTable,
-  toggleChecked,
+  orderWords, rangeWords, rowWindow, runningReads, runningRow, scopeOf, sentence, sortRows, stepCursor, TAB_PAGE, TAB_ROW,
+  TAB_START, tabTable, toggleChecked,
 } from "../src/sessions-tab-model.ts";
+import { TOP_MAX } from "../src/sessions-model.ts";
 import { START } from "../src/filter-model.ts";
 import { FIND_MIN, finderPath } from "../src/frame-model.ts";
 
@@ -179,11 +180,68 @@ test("the table: its columns, Running drawing Requests alone, and Cache and To r
   assert.equal(run.rows[0].resume.text, "warm, no cost");
 });
 
-test("j and k step the cursor within the rows", () => {
+test("j and k, and the arrow keys, step the cursor within the rows", () => {
   assert.equal(stepCursor(0, "j", 3), 1);
   assert.equal(stepCursor(2, "j", 3), 2);
   assert.equal(stepCursor(0, "k", 3), 0);
   assert.equal(stepCursor(1, "x", 3), 1);
+  assert.equal(stepCursor(0, "ArrowDown", 3), 1);
+  assert.equal(stepCursor(2, "ArrowDown", 3), 2);
+  assert.equal(stepCursor(2, "ArrowUp", 3), 1);
+  assert.equal(stepCursor(0, "ArrowUp", 3), 0);
+  assert.equal(stepCursor(0, "ArrowLeft", 3), 0);
+  assert.equal(stepCursor(0, "j", 0), 0);
+});
+
+test("the list reads 500 rows at a time, the most one read sends", () => {
+  assert.equal(TAB_PAGE, 500);
+  assert.equal(TAB_PAGE, TOP_MAX);
+  assert.match(listPath(START, TODAY, null, TAB_START, null, TAB_PAGE), /&top=500$/);
+  assert.match(listPath(START, TODAY, null, TAB_START, null, TAB_PAGE, 500), /&top=500&skip=500$/);
+});
+
+test("the box draws the rows in view and a few more, and says when the end is near", () => {
+  const { height, overscan, prefetch } = TAB_ROW;
+  // At the top of 500 rows in a 400 px box: the ten in view and the overscan below them.
+  const top = rowWindow(500, 0, 400);
+  assert.deepEqual(top, { start: 0, end: 10 + overscan * 2, above: 0, below: (500 - 10 - overscan * 2) * height, near: false });
+  // Scrolled to row 200: the overscan above it too, and the pads keep the box as tall as every row.
+  const mid = rowWindow(500, 200 * height, 400);
+  assert.equal(mid.start, 200 - overscan);
+  assert.equal(mid.end, mid.start + 10 + overscan * 2);
+  assert.equal(mid.above + (mid.end - mid.start) * height + mid.below, 500 * height);
+  assert.equal(mid.near, false);
+  // At the bottom the last row is drawn and the next page is due.
+  const end = rowWindow(500, 500 * height - 400, 400);
+  assert.equal(end.end, 500);
+  assert.equal(end.below, 0);
+  assert.equal(end.near, true);
+  // Within `prefetch` rows of the end counts as near; one more row away does not.
+  const viewRows = 10 + overscan * 2;
+  const justNear = 500 - prefetch - viewRows + overscan;
+  assert.equal(rowWindow(500, justNear * height, 400).near, true);
+  assert.equal(rowWindow(500, (justNear - 1) * height, 400).near, false);
+  // A short list draws every row and is at its end.
+  assert.deepEqual(rowWindow(5, 0, 400), { start: 0, end: 5, above: 0, below: 0, near: true });
+  assert.deepEqual(rowWindow(0, 0, 400), { start: 0, end: 0, above: 0, below: 0, near: true });
+});
+
+test("a scroll held from a longer list never leaves the box empty", () => {
+  const win = rowWindow(30, 400 * TAB_ROW.height, 400);
+  assert.equal(win.end, 30);
+  assert.ok(win.end - win.start >= 10, `${win.start}..${win.end}`);
+  assert.equal(win.above + (win.end - win.start) * TAB_ROW.height + win.below, 30 * TAB_ROW.height);
+});
+
+test("the box measures in the height a drawn row was found to be", () => {
+  // Rows that wrap on a phone, 64 px each: fewer fit the box, and the pads follow.
+  const win = rowWindow(500, 100 * 64, 560, 64);
+  assert.equal(win.start, 100 - TAB_ROW.overscan);
+  assert.equal(win.end, win.start + Math.ceil(560 / 64) + TAB_ROW.overscan * 2);
+  assert.equal(win.above, win.start * 64);
+  assert.equal(win.below, (500 - win.end) * 64);
+  // No measure yet, or no viewport yet, falls back to the defaults.
+  assert.deepEqual(rowWindow(500, 0, 0, 0), rowWindow(500, 0, TAB_ROW.box));
 });
 
 test("the range menu while a chip holds, and the selects drawn from the filter line's menus", async () => {

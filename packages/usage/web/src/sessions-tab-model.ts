@@ -24,7 +24,7 @@ import { FIND_MIN, windowWord } from "./frame-model.ts";
 import type { Launch, Launched } from "./launched-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
 import { placedRow } from "./opened-session.ts";
-import { lastSegment, rowKey, sessionName } from "./sessions-model.ts";
+import { lastSegment, rowKey, sessionName, TOP_MAX } from "./sessions-model.ts";
 import { cacheState, cacheWords, resumeCell, resumeOf } from "./cache-model.ts";
 import type { Clocks, ResumeCell } from "./cache-model.ts";
 import { fmtSpan, fmtTokens } from "./views.ts";
@@ -430,10 +430,50 @@ export function tabTable(facts: TableFacts): TabTable {
   return { columns, rows };
 }
 
-/** The cursor after `j` or `k`, kept within the rows; any other key leaves it. */
+/** The keys that move the cursor: one row down, one row up. */
+export const CURSOR_KEYS: Readonly<Record<string, 1 | -1>> = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 };
+
+/** The cursor after a key: one down for `j` or the down arrow, one up for `k` or the up
+ * arrow, kept within the rows; any other key leaves it. */
 export function stepCursor(at: number, key: string, count: number): number {
-  const step = key === "j" ? 1 : key === "k" ? -1 : 0;
+  const step = CURSOR_KEYS[key] ?? 0;
   return Math.max(0, Math.min(count - 1, at + step));
+}
+
+// --- paging and the rows drawn -----------------------------------------------------------------
+
+/** How many rows the list reads first, and each page after: the most one read sends. */
+export const TAB_PAGE = TOP_MAX;
+
+/** The rows in their box: `height` px each until a drawn row is measured; `overscan` more
+ * drawn on each side of those in view; the next page read once the last drawn is within
+ * `prefetch` rows of the end. `box` is the box's tallest, in px. */
+export const TAB_ROW = { height: 40, overscan: 6, prefetch: 20, box: 560 };
+
+/** The rows drawn, `[start, end)`, with the px left above and below them. */
+export interface RowWindow {
+  start: number;
+  end: number;
+  above: number;
+  below: number;
+  /** The last row drawn is near the end: the next page is to be read. */
+  near: boolean;
+}
+
+/**
+ * Which of `count` rows a box `viewport` px tall, scrolled `top` px down, draws, with rows
+ * `height` px tall. A `top` past the rows (a scroll held from a longer list) is taken as
+ * the end, so a shorter list never draws an empty box.
+ */
+export function rowWindow(count: number, top: number, viewport: number, height: number = TAB_ROW.height): RowWindow {
+  const { overscan, prefetch } = TAB_ROW;
+  const tall = height > 0 ? height : TAB_ROW.height;
+  const view = Math.max(tall, viewport > 0 ? viewport : TAB_ROW.box);
+  const scrolled = Math.max(0, Math.min(top, count * tall - view));
+  const visible = Math.ceil(view / tall);
+  const start = Math.min(count, Math.max(0, Math.floor(scrolled / tall) - overscan));
+  const end = Math.min(count, start + visible + overscan * 2);
+  return { start, end, above: start * tall, below: Math.max(0, (count - end) * tall), near: end >= count - prefetch };
 }
 
 // --- the filters ------------------------------------------------------------------------------

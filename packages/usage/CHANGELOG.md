@@ -19,7 +19,8 @@
   Windows has a bar a window, the calendar, an inspector for the window picked and the
   53-week map. Sessions lists this window's sessions, those running now, or a range, with
   a harness switch, project and model selects, `Find a session`, a sort on each column,
-  `Load more`, and two checked rows to compare. Prices holds the rates, the Models table,
+  rows read 500 at a time as you scroll near the end, a row cursor on `j`, `k` and the
+  arrow keys, and two checked rows to compare. Prices holds the rates, the Models table,
   `Find a model`, `Check against a bill` and `Details`. A session's tab has its requests
   and context, its restart point, where its cost went and its subagents. The old addresses
   still open what they named: `models` opens Prices at the Models table, `kinds` opens
