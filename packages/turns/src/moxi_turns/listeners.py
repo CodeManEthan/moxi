@@ -68,12 +68,13 @@ entries: when the bound passes first, turns stops waiting and kills the program'
 group. A program with work past the bound starts that work in a session of its own and
 exits, and gives it other output than its own stdout: turns reads stdout until it closes,
 so a program that exits while a process it started holds stdout open adds nothing, and the
-log says so. The total is `start.limit_chars`, at most the harness's ceiling. Each entry on the
-effective list gets an equal share; in list order, an answer shorter than what it holds
-passes the rest on to the entries after it, and one longer is cut on a line boundary,
-with a last line `[turns: <entry> cut at <n> characters]`. `start_plan` reads the list
-and its shares as a session of a harness would get them, running nothing: no listener and
-no run entry.
+log says so. The total is `start.limit_chars`, at most the harness's ceiling. An entry with
+nothing to say takes no room: the total is shared equally over the entries that answered,
+as if a silent entry weren't on the list. In list order, an answer shorter than what it
+holds passes the rest on to the answers after it, and one longer is cut on a line
+boundary, with a last line `[turns: <entry> cut at <n> characters]`. `start_plan` reads
+the list and its shares as a session of a harness would get them, running nothing: no
+listener and no run entry.
 
 Asking: every function that names the event runs in its own thread; all start together
 and are bounded together by one `listen.wait_ms`, or for `prompt` by the session's prompt
@@ -490,14 +491,15 @@ def start_total(registry: Registry, harness: str) -> int:
 class StartEntry:
     """One entry of a start plan.
 
-    `kind` is `"file"`, `"run"` or `"listener"` (a module's `start` rows). `share` is what the entry
-    holds when every entry before it fills its own: the total split equally as the start
-    does it, the first entry taking the remainder and each later one giving up the
-    two-character separator before it. It is a floor, not a promise: an earlier entry
-    that answers short passes its room on. `size` is a file's present length in
-    characters, read up to the total (a longer file reads as the total; one that cannot
-    be read now as 0), and None for a listener or run entry, whose length is known only by
-    running it.
+    `kind` is `"file"`, `"run"` or `"listener"` (a module's `start` rows). `share` is what
+    the entry holds when every entry before it fills its own: the total split equally as
+    the start does it, the first entry taking the remainder and each later one giving up
+    the two-character separator before it. It is a floor, not a promise: an earlier entry
+    that answers short passes its room on, and an entry with nothing to say takes no room,
+    so the entries that answer split the total among fewer. `size` is a file's present
+    length in characters, read up to the total (a longer file reads as the total; one that
+    cannot be read now as 0), and None for a listener or run entry, whose length is known
+    only by running it.
     """
 
     name: str
@@ -527,9 +529,9 @@ class StartPlan:
 def start_plan(harness: str, env=None) -> StartPlan:
     """The start plan of a session of `harness` in the environment `env` (this process's
     when None): the start list from turns' config there and the listener group installed
-    here, each entry's nominal share of the total, and a file entry's present size. A read
-    only: it runs no listener and opens no endpoint. Raises `ValueError` for a harness
-    turns does not know."""
+    here, each entry's nominal share of the total (what it holds when every entry answers),
+    and a file entry's present size. A read only: it runs no listener and opens no
+    endpoint. Raises `ValueError` for a harness turns does not know."""
     from moxi import modules
 
     if harness not in START_CEILINGS:
@@ -614,19 +616,18 @@ def cut(text: str, holds: int, entry: str) -> str:
 
 
 def share_out(answers: list[tuple[str, str | None]], total: int) -> str | None:
-    """Join the entries' answers, in list order, within `total` characters. Each entry
-    holds an equal share plus what the entries before it left; the separator between two
-    answers comes out of the later one's."""
-    if not answers:
+    """Join the entries' answers, in list order, within `total` characters. A silent entry
+    (None or empty) takes no room: each entry that answered holds an equal share of the
+    total, taken over the answering entries alone, plus what the answers before it left;
+    the separator between two answers comes out of the later one's."""
+    answered = [(entry, text) for entry, text in answers if text]
+    if not answered:
         return None
-    share = total // len(answers)
-    carry = total - share * len(answers)
+    share = total // len(answered)
+    carry = total - share * len(answered)
     parts: list[str] = []
-    for entry, text in answers:
+    for entry, text in answered:
         holds = share + carry
-        if not text:
-            carry = holds
-            continue
         if parts:
             holds -= len(JOIN)
         kept = cut(text, max(0, holds), entry)
