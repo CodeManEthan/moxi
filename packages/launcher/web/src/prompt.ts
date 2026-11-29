@@ -76,17 +76,21 @@
 //
 // The side sheet is that same panel's frame and form renderer, opened for one preset, or
 // for a new one of either kind. A Preset group comes first: Name, Project where this
-// install shows it or the preset sets it, Home for a seat, and Identity for a seat where
-// it is shown or already set. A new preset then offers Start from, which copies another
-// preset of the same kind, or the user's defaults with no rows set. Then every catalog
-// row of the harness, in the catalog's groups, including the rows the Options panel
-// leaves out. Each row says where its value came from, and a row the preset sets offers
-// Clear. A new preset's own rows read "set in this preset" until it is saved. Save preset
-// and Create preset write through `/api/preset`. A refusal sits under the row it names; a
-// name already taken sits under Name. A table that changed on disk since the sheet opened
-// is answered with Reopen, which reads the preset again. Opening the sheet closes
-// Options, and opening Options closes the sheet. The sheet tells Home the same width the
-// Options panel does. On a narrow page the sheet fills the screen.
+// install shows it or the preset sets it, and, where projects is installed, a project
+// preset's agent names as a line with no field. That line reads `from the project` when
+// the preset names one (its lead and associated agents, read from projects), and the
+// preset's own name when it names none. Home for a seat, and Identity for a seat where
+// it is shown or already set, sit in that group too. A new preset then offers Start from,
+// which copies another preset of the same kind, or the user's defaults with no rows set.
+// Then every catalog row of the harness, in the catalog's groups, including the rows the
+// Options panel leaves out. Each row says where its value came from, and a row the
+// preset sets offers Clear. A new preset's own rows read "set in this preset" until it
+// is saved. Save preset and Create preset write through `/api/preset`. A refusal sits
+// under the row it names; a name already taken sits under Name. A table that changed on
+// disk since the sheet opened is answered with Reopen, which reads the preset again.
+// Opening the sheet closes Options, and opening Options closes the sheet. The sheet
+// tells Home the same width the Options panel does. On a narrow page the sheet fills
+// the screen.
 //
 // `Options`, beside the chip, opens a panel at the window's right edge, drawn here and
 // fixed to the window, with the box and the button still in use beside it. The piece tells
@@ -237,12 +241,13 @@ import { inlineBrief, PREVIEW_STALE, previewEntry, PREVIEWING, sendForAt, sentRo
 import type { InlineBrief } from "./preview-model.ts";
 import {
   adoptForms, applyAnswer, askRemove, bannerText, canSave, CHANGED_CODE, clearRow, CREATE_PRESET, EDIT, editField, editName,
-  editsOnKey, INLINE_KEPT, openNew, openSheet, overlayOwn, parseSaved, presentFields, presetSave, problemText,
+  editsOnKey, FROM_PROJECT, INLINE_KEPT, NAMES_LABEL, openNew, openSheet, overlayOwn, ownStem, parseProjectNames,
+  parseSaved, presentFields, presetSave, problemText, projectKey,
   presetRemove, REMOVE, REMOVE_ASK, reopenSheet, REPLACE, replaceRow, REOPEN, SAVE_PRESET, setQuery, setStart,
-  sheetBlocks, sheetMatches, sheetSub,
+  sheetBlocks, sheetMatches, sheetSub, shownNames,
   sheetTitle, START_FROM, toggleOpen, YOUR_DEFAULTS,
 } from "./sheet-model.ts";
-import type { Saved, Sheet, SheetBlock, SheetLine, SheetSub } from "./sheet-model.ts";
+import type { ProjectNames, Saved, Sheet, SheetBlock, SheetLine, SheetSub } from "./sheet-model.ts";
 
 const TAG = "moxi-launcher-prompt";
 /** The id of the card under a recent, which names the recent it is for. */
@@ -800,6 +805,12 @@ export class LauncherPrompt extends LitElement {
   #opened = 0;
   /** Counts sheet reads and saves, so an answer for a sheet that has since closed is dropped. */
   #sheetAsked = 0;
+  /** Counts reads of the project a preset names, so a late answer is dropped. */
+  #namesAsked = 0;
+  /** The project `#namedProject` was read for, or is being read for. "" for none. */
+  #namesFor = "";
+  /** The project the names line was read for; null until that read answers. */
+  #namedProject: ProjectNames | null = null;
 
   #shown = (): void => {
     if (document.visibilityState !== "visible") return;
@@ -1199,6 +1210,7 @@ export class LauncherPrompt extends LitElement {
     const [where] = await Promise.all([openWhere(api, picker), this.#readPresets(), this.#readRunning()]);
     if (mine !== this.#opened) return;
     this.#withProjects = where.withProjects;
+    if (this.sheet !== null) this.#readNames();
     this.#home = where.home;
     this.#actor = where.actor;
     this.places = where.places;
@@ -1590,6 +1602,9 @@ export class LauncherPrompt extends LitElement {
   #closeSheet(focus = true): void {
     if (this.sheet === null) return;
     this.#sheetAsked += 1;
+    this.#namesAsked += 1;
+    this.#namesFor = "";
+    this.#namedProject = null;
     this.sheet = null;
     if (focus) void this.updateComplete.then(() => this.#box()?.focus());
   }
@@ -2067,6 +2082,7 @@ export class LauncherPrompt extends LitElement {
   async #loadSheet(harnessAsked = "", focusName = true): Promise<void> {
     const sheet = this.sheet;
     if (sheet === null) return;
+    this.#readNames();
     const asked = (this.#sheetAsked += 1);
     const named = sheet.named;
     const kind = sheet.kind;
@@ -2133,6 +2149,7 @@ export class LauncherPrompt extends LitElement {
     if (sheet === null) return;
     const next = editField(sheet, field, event.detail);
     this.sheet = next;
+    this.#readNames();
     const harness = next.edited.harness;
     const loaded = next.form?.harness ?? "";
     if (typeof harness === "string" && harness !== "" && harness !== loaded) void this.#loadSheet(harness);
@@ -2141,6 +2158,38 @@ export class LauncherPrompt extends LitElement {
   #sheetClear(name: string): void {
     if (this.sheet === null) return;
     this.sheet = clearRow(this.sheet, name);
+    this.#readNames();
+  }
+
+  /** Reads the project the open project preset names, for the names line. A sheet that
+   * has since closed, or that names another project, drops the answer. An answer already
+   * held for this project is kept. */
+  #readNames(): void {
+    const sheet = this.sheet;
+    if (sheet === null || sheet.kind !== "project" || !this.#withProjects) {
+      this.#namesAsked += 1;
+      this.#namesFor = "";
+      this.#namedProject = null;
+      return;
+    }
+    const key = projectKey(sheet);
+    if (key === "") {
+      this.#namesAsked += 1;
+      this.#namesFor = "";
+      this.#namedProject = null;
+      return;
+    }
+    if (key === this.#namesFor) return;
+    const asked = (this.#namesAsked += 1);
+    this.#namesFor = key;
+    this.#namedProject = null;
+    void api("projects", `api/project?key=${encodeURIComponent(key)}`).then((answer) => {
+      if (asked !== this.#namesAsked || !this.isConnected || this.sheet === null) return;
+      if (this.sheet.kind !== "project" || projectKey(this.sheet) !== key) return;
+      this.#namedProject = answer.status === 200 ? parseProjectNames(answer.data) : null;
+      this.#namesFor = key;
+      this.requestUpdate();
+    });
   }
 
   #sheetReplace(name: string): void {
@@ -2319,16 +2368,31 @@ export class LauncherPrompt extends LitElement {
     void this.#loadSheet("", false);
   }
 
-  /** The rows of a sheet group that have no subgroup. A new preset's Preset group draws
-   * Start from after Name, Project, Home and Identity. */
+  /** The names line of a project preset, where projects is installed: the project's
+   * agents, or the preset's own name when it names no project. */
+  #namesRow() {
+    const sheet = this.sheet;
+    if (sheet === null) return nothing;
+    const key = projectKey(sheet);
+    const record = key !== "" && this.#namesFor === key ? this.#namedProject : null;
+    const names = key === "" ? shownNames(null, ownStem(sheet)) : shownNames(record, "");
+    return html`<div class="prow" data-row="names"><div class="kept"><span class="k">${NAMES_LABEL}</span> ${
+      names.join(", ")}</div>${key === "" ? nothing : html`<div class="src" data-source="names"><span>${
+      FROM_PROJECT}</span></div>`}</div>`;
+  }
+
+  /** The rows of a sheet group that have no subgroup. A project preset's names line sits
+   * after Name and Project. A new preset's Preset group draws Start from after those. */
   #sheetLoose(block: SheetBlock, lines: readonly SheetLine[]) {
+    const sheet = this.sheet;
     const lead = new Set(["name", "project", "home", "identity"]);
-    const split = this.sheet?.creating === true && block.key === "preset";
-    if (!split) return html`<div class="loose">${lines.map((line) => this.#sheetLine(line))}</div>`;
+    const creating = sheet?.creating === true && block.key === "preset";
+    const names = sheet !== null && block.key === "preset" && sheet.kind === "project" && this.#withProjects;
+    if (!creating && !names) return html`<div class="loose">${lines.map((line) => this.#sheetLine(line))}</div>`;
     const heads = lines.filter((line) => lead.has(line.name));
     const rest = lines.filter((line) => !lead.has(line.name));
-    return html`<div class="loose">${heads.map((line) => this.#sheetLine(line))}${this.#startFrom()}${
-      rest.map((line) => this.#sheetLine(line))}</div>`;
+    return html`<div class="loose">${heads.map((line) => this.#sheetLine(line))}${names ? this.#namesRow() : nothing}${
+      creating ? this.#startFrom() : nothing}${rest.map((line) => this.#sheetLine(line))}</div>`;
   }
 
   /** A subgroup of the sheet. The rows with no subgroup are drawn under the group. */

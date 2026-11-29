@@ -24,6 +24,11 @@
 // Name. A table that changed on disk since the open is `preset-changed`, and Reopen reads
 // it again. Rows of which a launch takes one: setting one clears the others the preset holds.
 //
+// A project preset's agent names are not a row it stores. `projectKey` is the
+// project the sheet names now. `shownNames` is that project's first name (an agent
+// project's own key, else its lead, else `<key>-lead`) and then its associated
+// agents. With no project, the names are the preset's own name.
+//
 // Every string here goes into the page as text.
 
 import type { FormChange, FormValue } from "/m/ui/client.js";
@@ -96,6 +101,15 @@ export const CHANGED_CODE = "preset-changed";
 
 /** A new preset, or a rename, whose name that kind already holds. */
 export const EXISTS_CODE = "preset-exists";
+
+/** The line that names a project preset's agents. It is not a field. */
+export const NAMES_LABEL = "Agent names";
+
+/** Where a project preset's names come from, when it names a project. */
+export const FROM_PROJECT = "from the project";
+
+/** The projects kind whose own key is its first agent name. */
+const AGENT_KIND = "agent";
 
 /** Catalog rows drawn in the Preset group, not again in their own group. */
 const LEAD_ROWS = ["project", "identity"] as const;
@@ -335,6 +349,63 @@ export function sheetSource(sheet: Sheet, name: string): Source {
   if (name === NAME) return "preset";
   const source = formRow(sheet.form, name)?.source;
   return source === "preset" || source === "defaults" ? source : "shipped";
+}
+
+/** One project, as projects' read of it gives the names line. */
+export interface ProjectNames {
+  key: string;
+  kind: string;
+  lead: string | null;
+  associated: readonly string[];
+}
+
+function namedKey(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** The project the sheet names now: a value set here, else the preset's own, else none. */
+export function projectKey(sheet: Sheet): string {
+  if (Object.hasOwn(sheet.edited, "project")) return namedKey(sheet.edited.project);
+  if (sheet.cleared.includes("project")) return "";
+  return namedKey(heldRow(sheet.held, "project")?.value);
+}
+
+/** The preset's own name: the Name field once it has text, else the name it opened on. */
+export function ownStem(sheet: Sheet): string {
+  return sheet.name.trim() || sheet.named;
+}
+
+/**
+ * The names a project preset shows. With no project, that is `stem` alone, or nothing
+ * when `stem` is empty. With a project, the first name is an agent project's own key,
+ * else its lead, else `<key>-lead`, and the associated agents follow in the order given,
+ * a name already listed left out.
+ */
+export function shownNames(project: ProjectNames | null, stem: string): string[] {
+  if (project === null) return stem === "" ? [] : [stem];
+  const first = project.kind === AGENT_KIND ? project.key
+    : (project.lead !== null && project.lead !== "" ? project.lead : `${project.key}-lead`);
+  const rest: string[] = [];
+  const seen = new Set<string>([first]);
+  for (const name of project.associated) {
+    if (name === "" || seen.has(name)) continue;
+    seen.add(name);
+    rest.push(name);
+  }
+  return [first, ...rest];
+}
+
+/** `GET /api/project`'s answer, or null when it names no project. */
+export function parseProjectNames(data: unknown): ProjectNames | null {
+  if (!isTable(data) || !isTable(data.project)) return null;
+  const project = data.project;
+  const key = namedKey(project.key);
+  if (key === "") return null;
+  const lead = namedKey(project.lead);
+  const associated = Array.isArray(project.associated)
+    ? project.associated.map(namedKey).filter((name) => name !== "")
+    : [];
+  return { key, kind: namedKey(project.kind), lead: lead === "" ? null : lead, associated };
 }
 
 /** The line under a row; null when the value is the shipped one. */

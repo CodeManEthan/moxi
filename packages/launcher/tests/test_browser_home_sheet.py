@@ -5,7 +5,9 @@ the sheet on that preset. `+ New project preset` and `+ New seat preset` open it
 for a preset that does not exist yet. Start from copies another preset of the same
 kind, or starts from the user's defaults with no rows set. The sheet draws the
 preset's own rows and every catalog row of its harness, each with where the value
-came from and `Clear` where the preset sets it. `Save preset` and `Create preset`
+came from and `Clear` where the preset sets it. A project preset, where projects is
+installed, shows that project's agent names as a line, `from the project`, and its
+own name when it names no project. `Save preset` and `Create preset`
 write the preset; `Cancel` leaves it; a refusal sits under the row it names; a
 table that changed on disk is answered with `Reopen`. Opening the sheet closes
 Options, and the reverse. On a narrow page the sheet fills the screen.
@@ -395,6 +397,64 @@ def test_new_seat_preset_copies_another_seat_and_a_taken_name_sits_under_name(pa
     expect(sheet.locator('[data-problem="name"]')).to_contain_text("already exists")
     expect(sheet.locator(".pbanner")).to_have_count(0)
     assert tomllib.loads(preset_file.read_text())["seat"]["planner"]["brief"] == "plan the week"
+
+
+def test_a_project_preset_shows_the_projects_names(page, shell):
+    """The names line follows the project the sheet names, and the preset's own name
+    when it names none. A seat has no such line."""
+    lead = shell.moxi("projects", "set", "proj-a", "--lead", "lead-a")
+    assert lead.returncode == 0, lead.stdout + lead.stderr
+    added = shell.moxi("projects", "agents", "add", "proj-a", "helper")
+    assert added.returncode == 0, added.stdout + added.stderr
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "project", "proj-a")
+    rows = sheet.locator('[data-body="preset"] [data-row]')
+    expect(rows.nth(2)).to_have_attribute("data-row", "names")
+    names = sheet.locator('[data-row="names"]')
+    expect(names).to_contain_text("lead-a, helper")
+    expect(names).to_contain_text("from the project")
+    expect(names.locator("input, select, textarea")).to_have_count(0)
+
+    sheet = open_sheet(piece, "project", "anywhere")
+    names = sheet.locator('[data-row="names"]')
+    expect(names).to_contain_text("anywhere")
+    expect(names.locator('[data-source="names"]')).to_have_count(0)
+    expect(names).not_to_contain_text("lead-a")
+    expect(names).not_to_contain_text("from the project")
+
+    sheet = open_sheet(piece, "seat", "planner")
+    expect(sheet.locator('[data-row="names"]')).to_have_count(0)
+
+    sheet = open_new(piece, "project")
+    rows = sheet.locator('[data-body="preset"] [data-row]')
+    expect(rows.nth(2)).to_have_attribute("data-row", "names")
+    expect(rows.nth(3)).to_have_attribute("data-row", "start_from")
+    names = sheet.locator('[data-row="names"]')
+    expect(names.locator('[data-source="names"]')).to_have_count(0)
+    name = sheet.locator('[data-row="name"] [data-control="name"]')
+    name.fill("fresh")
+    name.blur()
+    expect(names).to_contain_text("fresh")
+    project = sheet.locator('[data-row="project"] [data-control="project"]')
+    project.fill("proj-a")
+    project.blur()
+    expect(names).to_contain_text("lead-a, helper")
+    expect(names).to_contain_text("from the project")
+    sheet.locator('[data-row="project"]').get_by_role("button", name="Clear Project").click()
+    expect(names).to_contain_text("fresh")
+    expect(names.locator('[data-source="names"]')).to_have_count(0)
+    sheet.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_have_count(0)
+
+
+def test_without_projects_a_project_preset_draws_no_names_line(ui_shells, ui_contexts, module_fake, on_path):
+    shell = ui_shells(leave_out=["comms", "projects"], **module_fake.options())
+    write_presets(shell, PRESETS)
+    page = ui_contexts(shell, viewport=DESK).pages[0]
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "project", "proj-a")
+    expect(sheet.locator('[data-row="names"]')).to_have_count(0)
+    expect(sheet.locator('[data-row="project"] [data-control="project"]')).to_have_value("proj-a")
 
 
 def test_remove_asks_once_then_takes_the_preset_out(page, preset_file):
