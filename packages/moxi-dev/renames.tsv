@@ -5001,6 +5001,9 @@ rounds	packages/rounds/tests/test_queue_batch.py	queue_file.append("proj-a", {"e
 rounds	packages/rounds/tests/test_queue_batch.py	for event in ({"event": queue_file.LEFT, "round": ROUND, "stage": "B1", "tip": old,	keep	round	round
 rounds	packages/rounds/tests/test_queue_batch.py	{"event": queue_file.JOIN, "round": ROUND, "stage": "B1", "tip": new,	keep	round	round
 rounds	packages/rounds/tests/test_queue_batch.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	landed = {"event": queue_file.LANDED, "round": ROUND, "stage": "B1", "tip": "t" * 40,	keep	round	round
 rounds	packages/rounds/tests/test_queue_join.py	"members": [{"round": ROUND, "stage": "B1", "tip": tree.rev()}]})	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND]	keep	round	round
@@ -7835,6 +7838,8 @@ launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_ACTIONS = ("list", "s
 launcher	packages/launcher/src/moxi_launcher/cli.py	PRESET_WRITES = ("set", "remove")	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	if args.action == "set":	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"	keep	changed	changed
+launcher	packages/launcher/src/moxi_launcher/cli.py	"file": str(_presets_path()), "set": list(values), "unset": unset,	keep	set	set
+launcher	packages/launcher/src/moxi_launcher/cli.py	elif not saved.changed:	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/cli.py	"file": str(presets.path()), "set": list(values), "unset": unset,	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/cli.py	if not saved.changed:	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/cli.py	print(f"{where}: {'made' if saved.is_new else 'changed'}"	keep	changed	changed
@@ -7955,6 +7960,8 @@ moxi	packages/moxi/tools/cldr.py	parser.add_argument("tag", help="a cldr-json re
 moxi	packages/moxi/tools/cldr.py	parser.add_argument("--from", dest="from_dir", type=Path,	keep	type	type
 moxi	packages/moxi/tools/cldr.py	help="read the three JSON files and backward from this folder")	keep	help	help
 launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+launcher	packages/launcher/src/moxi_launcher/cli.py	add.add_argument("--notify", metavar="NAME", help="the comms name told of its failure, "	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/queue.py	ONE_PER = ("repo", "folder")	keep	folder	folder
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": [], "changed": False, "preset": None,	keep	changed	changed
 launcher	packages/launcher/tests/test_browser_home_sheet.py	"rows": ["model"], "changed": False, "preset": None, "problems": [],	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale

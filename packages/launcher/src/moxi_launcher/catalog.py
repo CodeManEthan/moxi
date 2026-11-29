@@ -1246,8 +1246,8 @@ def _row(name, spec, harness, source, mode_names: Sequence[str] = ()) -> Row:
             raise bad(f"has an unset value that does not fit: {exc.problem}") from None
     if retired is None:
         try:
-            checked = (built.check(default) if not (kind == "path" and default == "")
-                       else None)
+            checked = (built.check(default)
+                       if not (kind in ("path", "float") and default == "") else None)
         except BadValue as exc:
             raise bad(f"has a default that does not fit: {exc.problem}") from None
         if kind == "enum" and default != "" and checked not in values:

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import names
+from moxi import modules, names
 from moxi_dev import contract
 from moxi_dev.contract import CheckError, check
 from moxi_dev.testing import need_symlinks
@@ -607,10 +607,12 @@ def test_every_new_name_that_keeps_the_contract_passes(repo):
 
 
 def test_a_newer_schema_is_one_finding(repo):
-    repo.src("module.py", announcement(ANNOUNCES="3", DAEMONS="{'x': {'later': 1}}"))
+    known = modules.ANNOUNCES
+    repo.src("module.py", announcement(ANNOUNCES=str(known + 1),
+                                       DAEMONS="{'x': {'later': 1}}"))
     assert repo.findings("7") == [
-        "src/moxi_alpha/module.py:0: the announcement announces schema 3; this moxi "
-        "knows up to 2; upgrade moxi"]
+        f"src/moxi_alpha/module.py:0: the announcement announces schema {known + 1}; "
+        f"this moxi knows up to {known}; upgrade moxi"]
 
 
 @pytest.mark.parametrize("name", ["installs", "runtime", "set", "unset", "test", "anchor"])

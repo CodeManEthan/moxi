@@ -156,7 +156,7 @@ def test_every_verb_has_a_handler():
     assert set(cli.VERBS) == {"run", "preview", "declare", "log", "presets", "catalog", "handoff",
                               "handoffs", "deliver", "relaunch", "exit-session", "exits",
                               "sessions", "resume", "fork", "park", "restore", "unpark",
-                              "clear-expired", "keep-warm", "show"}
+                              "clear-expired", "keep-warm", "show", "queue", "wait"}
 
 
 REFUSED = [
@@ -881,7 +881,7 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out.splitlines()
     left = out[out.index("grok") + 1]
-    assert left.startswith("  grok launches leave out the launcher rows identity, scope, ")
+    assert left.startswith("  grok launches leave out the launcher rows inbox, identity, scope, ")
     assert "warn_at" in left and left.endswith("moxi launcher catalog grok says why")
     assert not any("leave out" in line for line in out[:out.index("grok")])
 
