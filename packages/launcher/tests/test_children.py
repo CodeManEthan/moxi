@@ -33,9 +33,10 @@ RUNS = {"target": ["slot"], "trigger": "prompt-submit", "hold": "until-report",
         "report": {"to": "parent"}}
 
 
-def check(values, *, harness="claude", available=every, conditions=every, **kw):
+def check(values, *, harness="claude", available=every, conditions=every, briefs=every,
+          **kw):
     return children.check_child("probe", values, harness, available=available,
-                                conditions=conditions, **kw)
+                                conditions=conditions, briefs=briefs, **kw)
 
 
 def refused(values, **kw) -> children.ChildRefused:
@@ -431,3 +432,72 @@ def test_presets_show_an_unknown_child_is_refused(shipping, capsys):
 def test_the_child_flag_reaches_the_request():
     args = cli.parse(["run", "--child", "a", "--child", "b"])
     assert cli._request(args).children == ("a", "b")
+
+
+# -- the brief -----------------------------------------------------------------------------
+
+FACTS = children.BriefFacts(prompt="fix the build", session="s-1", harness="claude",
+                            cwd="/work", child="probe")
+
+
+def builder(name, fn):
+    return SimpleNamespace(name=name, module=name.split(".")[0], target="x:y",
+                           load=lambda: fn)
+
+
+def built(values, *entries, bound_s=None):
+    return children.build_brief(check({**RUNS, **values}), FACTS, entries=entries,
+                                bound_s=bound_s)
+
+
+def test_a_brief_from_no_registered_builder_is_refused():
+    got = refused({**RUNS, "brief_from": "memory.recall"}, briefs=lambda name: False)
+    assert got.code == "child-key" and "no brief builder" in got.problem
+
+
+def test_builders_are_the_groups_entries_by_full_name():
+    found = children.builders([builder("memory.recall", str), builder("odd", str)])
+    assert list(found) == ["memory.recall"]
+
+
+def test_a_builder_is_called_with_the_facts_and_its_text_is_the_brief():
+    seen = []
+    got = built({"brief_from": "memory.recall"},
+                builder("memory.recall", lambda facts: seen.append(facts) or "go look"))
+    assert got == children.Brief(children.BUILT, "go look") and seen == [FACTS]
+
+
+def test_a_builder_returning_none_declines():
+    got = built({"brief_from": "memory.recall"}, builder("memory.recall", lambda f: None))
+    assert got.outcome == children.DECLINED
+
+
+@pytest.mark.parametrize("fn, words", [
+    (lambda f: 1 / 0, "failed"),
+    (lambda f: "  ", "gave no text"),
+    (lambda f: __import__("time").sleep(2), "ran past"),
+])
+def test_a_builder_that_fails_fails_the_launch(fn, words, caplog):
+    got = built({"brief_from": "memory.recall"}, builder("memory.recall", fn), bound_s=0.2)
+    assert got.outcome == children.LAUNCH_FAILED and words in got.reason
+    assert "memory.recall" in caplog.text
+
+
+def test_an_inline_brief_and_a_brief_file(tmp_path):
+    assert built({"brief": "read it"}).text == "read it"
+    file = tmp_path / "b.md"
+    file.write_text("from a file", encoding="utf-8")
+    assert built({"brief_file": str(file)}).text == "from a file"
+    assert built({"brief_file": str(tmp_path / "gone.md")}).outcome == children.LAUNCH_FAILED
+
+
+def test_the_brief_is_bounded_by_the_hold_cap_or_thirty_seconds():
+    assert children.brief_bound_s({"hold": "until-report", "hold_cap_s": 45}) == 45
+    assert children.brief_bound_s({"hold": "none"}) == children.BRIEF_BOUND_S
+
+
+def test_a_session_child_is_named_after_itself_and_its_parent():
+    assert children.session_name("probe", "20261129-0900-moxi-planner") == \
+        "probe-20261129-0900-moxi-planner"
+    assert len(children.session_name("probe", "x" * 200)) <= 63
+    assert children.session_name("probe", "") == "probe"

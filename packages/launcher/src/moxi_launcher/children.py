@@ -388,20 +388,21 @@ def _copy(value):
 def check_child(name: str, values: Mapping[str, object], harness: str, *,
                 available: Callable[[str], bool], conditions: Callable[[str], bool],
                 parent: bool = True, caller: bool = False,
-                origin: str = USER) -> Child:
+                origin: str = USER, briefs: Callable[[str], bool] | None = None) -> Child:
     """One child's resolved values checked for a launch on `harness`. `available(module)`
     says whether a module is installed, `conditions(name)` whether a catalog condition
     holds here; `parent` whether the launch has a parent session, `caller` whether a
-    caller launched it. Raises `ChildRefused`."""
+    caller launched it; `briefs(name)` whether a brief builder is registered under `name`
+    (`registered`, when None). Raises `ChildRefused`."""
     from . import catalog
 
     settings = _check_keys(name, values, harness)
     rows = settings["rows"]
     report = settings["report"]
-    briefs = [k for k in ("brief", "brief_file", "brief_from") if settings[k]]
-    if len(briefs) > 1:
+    ways = [k for k in ("brief", "brief_file", "brief_from") if settings[k]]
+    if len(ways) > 1:
         raise ChildRefused("child-key", name, f"the brief is set two ways "
-                           f"({', '.join(briefs)})", "keep one of them")
+                           f"({', '.join(ways)})", "keep one of them")
     if settings["brief_from"] and not _BRIEF_FROM.fullmatch(str(settings["brief_from"])):
         raise ChildRefused("child-key", name, f"brief_from {settings['brief_from']!r} must "
                            "be <module>.<name>", "name a module's brief builder")
@@ -458,6 +459,11 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
     if settings["target"][0] == "slot" and not conditions("slots-here"):
         raise ChildRefused("child-needs", name, f"child.{name} runs in a slot, and slots "
                            "don't run here", _hint_leave_out(name))
+    brief_from = str(settings["brief_from"])
+    if brief_from and not (briefs or registered)(brief_from):
+        raise ChildRefused("child-key", name, f"no brief builder is registered as "
+                           f"{brief_from!r}", f"upgrade the module {brief_from.split('.')[0]}, "
+                           "or set brief or brief_file")
     _check_tools(name, harness, settings)
     return Child(name, MappingProxyType(settings), origin)
 
@@ -510,6 +516,138 @@ def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
     return list(dict.fromkeys(out))
 
 
+# -- the brief ---------------------------------------------------------------------------
+
+#: How long a brief builder may run for a child that holds nothing.
+BRIEF_BOUND_S = 30.0
+#: How a brief's build ends: a brief, the builder's decline, or a launch that failed.
+BUILT, DECLINED, LAUNCH_FAILED = "built", "declined", "launch-failed"
+
+
+@dataclass(frozen=True)
+class BriefFacts:
+    """What a brief builder is called with: the trigger's facts. `prompt` is the prompt's
+    text, `session` the parent's session id, `cwd` its starting folder, `child` the
+    child's name; `recent_turns` when the child asks for them, and `caller_text` for a
+    launch with no parent."""
+
+    prompt: str
+    session: str | None
+    harness: str
+    cwd: str
+    child: str
+    recent_turns: tuple = ()
+    caller_text: str | None = None
+
+
+@dataclass(frozen=True)
+class Brief:
+    """A brief's build: `outcome` `built` (with `text`), `declined` (the builder returned
+    None: no child this time), or `launch-failed` (with `reason`)."""
+
+    outcome: str
+    text: str | None = None
+    reason: str | None = None
+
+
+def _brief_entries(entries: Iterable | None) -> list:
+    if entries is not None:
+        return list(entries)
+    from moxi import modules
+
+    return list(modules.extensions(BRIEFS_GROUP))
+
+
+def builders(entries: Iterable | None = None) -> dict:
+    """The brief builders installed modules register in `BRIEFS_GROUP`, by entry name
+    (`<module>.<name>`, `memory.recall`). `entries` stand in for the group (tests)."""
+    return {str(ep.name): ep for ep in _brief_entries(entries)
+            if _BRIEF_FROM.fullmatch(str(ep.name))}
+
+
+def registered(name: str) -> bool:
+    """Whether a brief builder is registered as `name`."""
+    return name in builders()
+
+
+def brief_bound_s(settings: Mapping[str, object]) -> float:
+    """How long a child's brief may take to build: its hold's cap while it holds the
+    prompt, else `BRIEF_BOUND_S`."""
+    if settings.get("hold") != "none":
+        return float(settings.get("hold_cap_s") or BRIEF_BOUND_S)
+    return BRIEF_BOUND_S
+
+
+def build_brief(child: Child, facts: BriefFacts, *, entries: Iterable | None = None,
+                bound_s: float | None = None) -> Brief:
+    """The child's brief for one firing: its `brief`, its `brief_file` read, or its
+    `brief_from` builder called with `facts` and bounded by `bound_s`
+    (`brief_bound_s`). A builder that returns None declines; one that raises, overruns
+    or returns no text fails the launch, and is logged. Never raises."""
+    import logging
+    from pathlib import Path
+
+    log = logging.getLogger("moxi.launcher")
+    settings = child.settings
+    if settings.get("brief"):
+        return Brief(BUILT, str(settings["brief"]))
+    if settings.get("brief_file"):
+        try:
+            return Brief(BUILT, Path(str(settings["brief_file"])).expanduser()
+                         .read_text(encoding="utf-8"))
+        except OSError as exc:
+            log.warning("child %s: its brief_file does not read: %s", child.name, exc)
+            return Brief(LAUNCH_FAILED, reason=f"brief_file does not read: {exc}")
+    name = str(settings.get("brief_from") or "")
+    if not name:
+        return Brief(LAUNCH_FAILED, reason="the child has no brief")
+    entry = builders(entries).get(name)
+    if entry is None:
+        return Brief(LAUNCH_FAILED, reason=f"no brief builder is registered as {name!r}")
+    bound_s = brief_bound_s(settings) if bound_s is None else bound_s
+    return _call_bounded(child.name, name, entry, facts, bound_s, log)
+
+
+def _call_bounded(child: str, name: str, entry, facts: BriefFacts, bound_s: float,
+                  log) -> Brief:
+    import threading
+
+    done: dict[str, object] = {}
+
+    def call() -> None:
+        try:
+            done["text"] = entry.load()(facts)
+        except Exception as exc:  # noqa: BLE001 - a builder's failure fails one launch
+            done["error"] = exc
+
+    worker = threading.Thread(target=call, name=f"brief-{child}", daemon=True)
+    worker.start()
+    worker.join(bound_s)
+    if worker.is_alive():
+        log.warning("child %s: brief builder %s ran past %.0f s", child, name, bound_s)
+        return Brief(LAUNCH_FAILED, reason=f"the brief builder {name} ran past "
+                                           f"{bound_s:.0f} s")
+    if "error" in done:
+        log.warning("child %s: brief builder %s failed: %s", child, name, done["error"])
+        return Brief(LAUNCH_FAILED, reason=f"the brief builder {name} failed: "
+                                           f"{done['error']}")
+    text = done.get("text")
+    if text is None:
+        return Brief(DECLINED)
+    if not isinstance(text, str) or not text.strip():
+        log.warning("child %s: brief builder %s gave no text", child, name)
+        return Brief(LAUNCH_FAILED, reason=f"the brief builder {name} gave no text")
+    return Brief(BUILT, text)
+
+
+def session_name(child: str, parent: str) -> str:
+    """A session child's session name: `<child>-<parent's session name>`, cleaned and cut
+    as every session name is (`names.clean`)."""
+    from . import names
+
+    return names.clean(f"{child}-{parent}" if parent else child)
+
+
 # -- a launch's children -----------------------------------------------------------------
 
 def nested(table: Mapping[str, object] | None) -> dict[str, Mapping[str, object]]:
@@ -526,7 +664,8 @@ def resolve_on(cat: Catalogue, *, harness: str,
                preset: Mapping[str, Mapping[str, object]] | None = None,
                typed: Sequence[str] = (), left_out: Sequence[str] = (),
                available: Callable[[str], bool], conditions: Callable[[str], bool],
-               parent: bool = True) -> list[Child]:
+               parent: bool = True,
+               briefs: Callable[[str], bool] | None = None) -> list[Child]:
     """The children on for one launch, in name order, each resolved over its layers (the
     saved preset, `[defaults.child.NAME]`, the preset's `child.NAME`) and checked.
     `defaults` and `preset` are the nested tables (`nested`); `typed` the names `--child`
@@ -546,7 +685,7 @@ def resolve_on(cat: Catalogue, *, harness: str,
         values = merge(merge(saved.values, defaults.get(name, {})), preset.get(name, {}))
         out.append(check_child(name, values, harness, available=available,
                                conditions=conditions, parent=parent,
-                               origin=saved.origin))
+                               origin=saved.origin, briefs=briefs))
     seen: dict[str, str] = {}
     for child in out:
         if child.name in seen:
@@ -576,4 +715,6 @@ def show(cat: Catalogue, name: str) -> dict[str, object]:
 __all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpec", "KEYS",
            "REPORT_KEYS", "FORK_ROWS", "NOT_YET", "NAME_FORM", "ChildRefused", "Saved",
            "Child", "shipped", "Catalogue", "merge", "check_child", "needs", "nested",
-           "resolve_on", "show", "tool_rows"]
+           "resolve_on", "show", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
+           "LAUNCH_FAILED", "BriefFacts", "Brief", "builders", "registered", "brief_bound_s",
+           "build_brief", "session_name"]

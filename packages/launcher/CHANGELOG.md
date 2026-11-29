@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A child preset's `brief_from = "<module>.<name>"` names a brief builder a module
+  registers in the `moxi.launcher.briefs` entry point group; one no module registers is
+  refused at check. The builder is called with the trigger's facts and bounded by the
+  child's hold cap, or 30 seconds; it may decline. Library: `children.build_brief`,
+  `children.BriefFacts`, `children.session_name`.
 - Tool limits: the `tool_limit` row (`none`, `read-only`, `listed`) and `tool_limit_list`
   (entries `read`, `search`, `edit`, `command:<words>`) limit what a session may do. On
   Claude Code a limit composes `--permission-mode dontAsk` with the allowed tools turns'

@@ -418,6 +418,16 @@ a value this version can't run yet (`not-yet`). Each refusal names the child and
 `--leave-out child.NAME`. A child the launch leaves off is never checked. The launch row
 records each child on, with every key resolved, under `children` in its values.
 
+A child's brief is `brief` (text), `brief_file` (read at launch), or `brief_from =
+"<module>.<name>"`: a brief builder a module registers in the `moxi.launcher.briefs`
+entry point group, as `<module>.<name> = "package.module:function"`. The builder is
+called with the trigger's facts (the prompt's text, the parent's session id, harness and
+folder, the child's name) and returns the brief's text, or None to launch no child this
+time. It may run for the child's `hold_cap_s` while the child holds the prompt, else 30
+seconds; one that raises or runs past that launches nothing and is logged. A `brief_from`
+naming no registered builder is refused at check. A session child is named
+`<name>-<parent's session name>`.
+
 `moxi launcher presets` lists the child presets beside the seats and projects, each with
 where it came from (`user`, or the shipping module); `moxi launcher presets show
 child.NAME` prints one resolved, every key at its value, so you can copy a shipped one;
