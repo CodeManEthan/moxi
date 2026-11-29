@@ -5,11 +5,12 @@ The structured value is for an agent to parse: every time in it is ISO 8601 UTC 
 in `Z`, every duration whole seconds in a field whose name ends in _s, every amount US
 dollars in a field whose name ends in _usd. Every string in it is a fixed word of this
 module, a value it formats, or an id that matches its pattern (`LIMIT_ID`, `SESSION_ID`),
-but a session's name and folder; no text of usage's reasons or notes, no exception, path
+but the zone's name and a session's name and folder; no text of usage's reasons or notes, no exception, path
 or model id reaches it. A session's name and folder are text from records: each goes out
 only through secrets' chat redaction, the name with each local path in it cut to its last
 part and the folder cut to its last part, the cut run between the redaction's two passes,
-as sessions' `list_sessions` sends them.
+as sessions' `list_sessions` sends them. The zone's name is the zone the text's times are
+in, as `zone_name` gives it: an IANA key, or the name the zone gives itself.
 
 * `limits_part(env, now)` gives one row per plan window from `limits.limits(pull=False)`,
   which never asks a harness for a new reading. A row's state is usage's own
@@ -47,7 +48,9 @@ as sessions' `list_sessions` sends them.
   off, `redaction-off`, while the rest of the answer still goes out.
 * `build(env, now=..., tz=..., pass_step=..., redaction=...)` reads usage's config
   first, so a config it can't read raises `moxi.config.ConfigError` before anything is
-  read, then gives the `Answer`: the structured value under `OUTPUT` and its text.
+  read, then gives the `Answer`: the structured value under `OUTPUT` and its text. The
+  value's top level names the zone `tz` names (the machine's when None), `zone` and
+  `utc_offset`, so a reader of the value alone can give its times in that zone.
 """
 
 from __future__ import annotations
@@ -145,6 +148,8 @@ OUTPUT: dict[str, Any] = {
     "type": "object",
     "properties": {
         "now": {**_TIME, "type": "string"},
+        "zone": {"type": "string", "minLength": 1},
+        "utc_offset": {"type": "string", "pattern": r"^[+-]\d{2}:\d{2}$"},
         "limits": {"type": ["array", "null"], "items": {
             "type": "object",
             "properties": {
@@ -212,7 +217,8 @@ OUTPUT: dict[str, Any] = {
             "additionalProperties": False,
         },
     },
-    "required": ["now", "limits", "limits_off", "today", "sessions", "sessions_off"],
+    "required": ["now", "zone", "utc_offset", "limits", "limits_off", "today", "sessions",
+                 "sessions_off"],
 }
 
 
@@ -262,6 +268,15 @@ def local_moment(now: float, tz: dt.tzinfo | None) -> dt.datetime:
     if tz is None:
         return dt.datetime.fromtimestamp(now).astimezone()
     return dt.datetime.fromtimestamp(now, tz)
+
+
+def zone_name(moment: dt.datetime) -> str:
+    """The name of `moment`'s zone: its IANA key when the zone has one (a `ZoneInfo`),
+    else the name `tzname()` gives, else its offset as `UTC+02:00`."""
+    key = getattr(moment.tzinfo, "key", None)
+    if isinstance(key, str) and key:
+        return key
+    return moment.tzname() or f"UTC{offset_text(moment.utcoffset())}"
 
 
 def limit_id(value: Any) -> str:
@@ -811,7 +826,7 @@ def text(value: Mapping[str, Any], *, now: float, tz: dt.tzinfo | None = None,
          history_days: int) -> str:
     """The text part of the structured value `value`, built from it alone."""
     clock = _Clock(now, tz)
-    offset = value["today"]["utc_offset"]
+    offset = value["utc_offset"]
     zone = f"this machine's, UTC{offset}" if tz is None else f"UTC{offset}"
     lines = [f"Usage on this machine, from Moxi usage's records. Times are {zone}."]
     rows = value["limits"]
@@ -868,9 +883,11 @@ def build(env: Mapping[str, str] | None, *, now: float, tz: dt.tzinfo | None = N
                                                redaction=redaction)
     else:
         sessions, sessions_off = None, INDEX_OFF
+    moment = local_moment(now, tz)
     value: dict[str, Any] = {
-        "now": utc(now), "limits": rows, "limits_off": off, "today": today,
-        "sessions": sessions, "sessions_off": sessions_off,
+        "now": utc(now), "zone": zone_name(moment),
+        "utc_offset": offset_text(moment.utcoffset()), "limits": rows, "limits_off": off,
+        "today": today, "sessions": sessions, "sessions_off": sessions_off,
     }
     return Answer(value, text(value, now=now, tz=tz, history_days=history_days))
 
@@ -884,6 +901,6 @@ __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "r
            "HARNESSES", "INDEX_STATES", "LIMIT_ID", "OTHER_LIMIT", "PASSES", "READ_FAILED",
            "STALE_S", "TOO_NEW", "WHYS", "index_state", "last_pass", "limit_id",
            "limit_row", "limits_part", "local_moment", "money", "number", "offset_text",
-           "pass_step", "today_part", "utc", "whole_s", "why",
+           "pass_step", "today_part", "utc", "whole_s", "why", "zone_name",
            "CHILD", "CHILD_ERROR_LOGGED_CHARS", "CHILD_LINES", "GRACE_S", "KILL_S",
            "child_command", "end_child", "run_pass"]

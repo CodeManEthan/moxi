@@ -17,6 +17,7 @@ import sys
 import textwrap
 import threading
 import time
+import zoneinfo
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
@@ -585,9 +586,44 @@ def test_the_texts_times_follow_the_zone_handed_in_and_the_value_stays_utc(env):
 
 
 def test_the_machines_zone_is_named_by_default(env):
-    first = answer.build(env, now=NOW).text.splitlines()[0]
-    offset = answer.offset_text(dt.datetime.fromtimestamp(NOW).astimezone().utcoffset())
+    found = answer.build(env, now=NOW)
+    first = found.text.splitlines()[0]
+    local = dt.datetime.fromtimestamp(NOW).astimezone()
+    offset = answer.offset_text(local.utcoffset())
     assert first.endswith(f"Times are this machine's, UTC{offset}.")
+    assert found.structured["utc_offset"] == offset
+    assert found.structured["zone"] == local.tzname()
+
+
+@pytest.mark.parametrize("tz, zone, offset", [
+    (zoneinfo.ZoneInfo("America/Chicago"), "America/Chicago", "-05:00"),
+    (dt.timezone(dt.timedelta(hours=5, minutes=30)), "UTC+05:30", "+05:30"),
+    (UTC, "UTC", "+00:00"),
+])
+def test_the_value_names_the_zone_the_text_gives_its_times_in(env, tz, zone, offset):
+    example_readings()
+    example_index()
+    found = answer.build(env, now=NOW, tz=tz)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    value = found.structured
+    assert (value["zone"], value["utc_offset"]) == (zone, offset)
+    assert value["today"]["utc_offset"] == offset
+    assert found.text.splitlines()[0].endswith(f"Times are UTC{value['utc_offset']}.")
+
+
+def test_a_zone_with_no_key_or_name_is_named_by_its_offset():
+    class Unnamed(dt.tzinfo):
+        def utcoffset(self, when):
+            return dt.timedelta(hours=-3)
+
+        def dst(self, when):
+            return dt.timedelta(0)
+
+        def tzname(self, when):
+            return None
+
+    moment = answer.local_moment(NOW, Unnamed())
+    assert answer.zone_name(moment) == "UTC-03:00"
 
 
 # --- the strings rule -----------------------------------------------------------------
@@ -606,6 +642,8 @@ PATTERNS = [re.compile(p) for p in (
 
 #: The fields that hold redacted text from records, which the sessions tests check.
 REDACTED_FIELDS = {"name", "folder"}
+#: The fields that hold the zone's name, which the zone tests check.
+ZONE_FIELDS = {"zone"}
 
 
 def _strings(value):
@@ -614,7 +652,7 @@ def _strings(value):
     elif isinstance(value, dict):
         for key, inner in value.items():
             yield key
-            if key not in REDACTED_FIELDS:
+            if key not in REDACTED_FIELDS | ZONE_FIELDS:
                 yield from _strings(inner)
     elif isinstance(value, list):
         for inner in value:

@@ -754,9 +754,10 @@ answers from usage's own records on this machine:
   digits, `_` and `-`, is left out.
 
 A Claude window is read from Claude Code sessions, so use since its last reading, the
-chat's own included, isn't counted. The structured answer gives every time in UTC; the
-text gives them in this machine's time zone, 24-hour, and names the zone. The day is
-this machine's local day.
+chat's own included, isn't counted. The structured answer gives every time in UTC and
+names this machine's time zone at its top level: `zone`, its name as the system gives
+it (such as `CST`), and `utc_offset`, as `-06:00`. The text gives the times in that
+zone, 24-hour, and names it. The day is this machine's local day.
 
 What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
 limits readings store (creating it on first use), copies in the readings the newest Codex
@@ -767,9 +768,9 @@ for a new reading and starts no harness, app-server or network request: the one 
 it starts is the pass's own child above, which reads this machine's files only, so it
 reaches nothing off the machine.
 
-What it sends: numbers, times, fixed words, a limit's id (1 to 32 lowercase letters,
-digits and underscores, else `other`), session ids, and the redacted session names and
-folders above. No reason text, exception, full path or model id from usage's records goes
+What it sends: numbers, times, fixed words, the time zone's name, a limit's id (1 to 32
+lowercase letters, digits and underscores, else `other`), session ids, and the redacted
+session names and folders above. No reason text, exception, full path or model id from usage's records goes
 out, and the connector's own scrub still runs over the answer. The redaction is opened for
 each call: when secrets can't redact, the session rows are left out (`sessions_off` is
 `redaction-off`, and the text says so and that `moxi doctor secrets` says why) and the
