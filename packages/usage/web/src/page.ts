@@ -180,6 +180,12 @@ import { cacheState, clockOf, CLOCKS_PATH, CLOCKS_TOPIC, parseClocks } from "./c
 import type { Clocks } from "./cache-model.ts";
 
 const TAG = "moxi-usage-page";
+
+/** Whether the page offers its acts here: always at the desk, and on the gateway only
+ * while the shell mounts them. */
+function actsHere(): boolean {
+  return !gateway() || gatewayActs();
+}
 /** What each of Overview's reads under its head is, where one fails. */
 const OVERVIEW_READS: Record<string, string> = {
   perPercent: "What a point of the leading window cost", dearest: "The leading window's dearest sessions",
@@ -1821,7 +1827,7 @@ export class UsagePage extends LitElement {
     return html`<div class="band" data-part="band" data-kind=${band.kind} role=${band.kind === "index" ? "alert" : "status"}>
       <span aria-hidden="true">▲</span><span class="grow"><b>${band.lead}</b>${band.rest === null ? nothing
         : band.kind === "index" ? html` ${band.rest}` : band.rest}</span>
-      ${band.act === null || (band.kind === "index" && !gatewayActs()) ? nothing : html`<button type="button" data-act=${band.kind}
+      ${band.act === null || (band.kind === "index" && !actsHere()) ? nothing : html`<button type="button" data-act=${band.kind}
         @click=${() => { if (band.kind === "index") void this.#askPass(); else this.open(NOTHING_OPEN); }}>${band.act}</button>`}
     </div>`;
   }
@@ -1893,11 +1899,11 @@ export class UsagePage extends LitElement {
     return html`<div class="status" data-part="status" data-state=${line.running ? "running" : "up"}>
       <span class="last" data-last-pass=${line.lastPass === null ? "" : String(line.lastPass)}
         title=${line.files ?? nothing}>${line.read ?? nothing}</span>
-      ${line.act === null || !gatewayActs() ? nothing : html`<button type="button" data-act="pass"
+      ${line.act === null || !actsHere() ? nothing : html`<button type="button" data-act="pass"
         @click=${() => { void this.#askPass(); }}>${line.act}</button>`}
       <span class="grow"></span>
       <span data-part="prices">${line.prices}</span>
-      ${gatewayActs() ? html`<span data-part="keys">${line.keys}</span>` : nothing}
+      ${actsHere() ? html`<span data-part="keys">${line.keys}</span>` : nothing}
     </div>`;
   }
 
@@ -2693,7 +2699,7 @@ export class UsagePage extends LitElement {
       <p class="quietline">${block.title}</p>
       <div class="first">
         <p>${block.text}</p>
-        ${block.act === null ? nothing : html`<p><button type="button" class="act x"
+        ${block.act === null || !actsHere() ? nothing : html`<p><button type="button" class="act x"
           @click=${() => { void this.#askPass(); }}>${block.act}</button></p>`}
         ${block.running === null ? nothing : html`<p data-part="running">${block.running}</p>`}
         ${block.command === null ? nothing : html`<p><code>${block.command}</code><button type="button" class="act x"
