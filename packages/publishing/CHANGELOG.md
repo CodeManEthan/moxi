@@ -144,3 +144,7 @@ The first version.
   `MOXI_PUBLISHING_SITE_CHECK_NAMES`, in `RUN_INPUT_ENV`, so a test kit that clears an
   agent session's variables when a run starts keeps it and the check reads the wheel's
   names.
+- A merge can leave a CHANGELOG heading twice. `moxi publishing bump` refuses, changing
+  nothing, a CHANGELOG with more than one `## Unreleased` heading, naming their lines,
+  and the tag gate's check 2 refuses one with a second heading for the release's
+  version, since the notes would carry only the first.

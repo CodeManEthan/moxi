@@ -383,10 +383,12 @@ def test_without_slots_the_button_copies_and_offers_the_terminal_and_headless_al
     expect(go).to_have_attribute("data-target", "terminal")
     piece.locator(".more").click()
     menu = piece.locator('[data-menu="run"]')
-    expect(menu.locator(".row")).to_have_count(2)
-    assert menu.locator(".row").evaluate_all("rows => rows.map((row) => row.dataset.run)") == [
+    expect(menu.locator(".row[data-run]")).to_have_count(2)
+    assert menu.locator(".row[data-run]").evaluate_all("rows => rows.map((row) => row.dataset.run)") == [
         "Your terminal", "Headless"]
-    expect(menu.locator("hr")).to_have_count(0)
+    # No rule over the places with no slot listed: the one rule is Preview's, under them.
+    expect(menu.locator("hr")).to_have_count(1)
+    expect(menu.locator('hr + [data-act="preview"]')).to_have_count(1)
     expect(menu.locator('[data-run="Your terminal"]')).to_have_attribute("data-current", "true")
     # Nothing on the piece names a module this install lacks.
     said = piece.inner_text().lower()
