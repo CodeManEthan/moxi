@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.13 (unreleased)
+
+- One harness table (`moxi.harnesses`): each harness's name, display name, programs, home
+  variable (`own_dir_env`), own folder (`own_dir`) and tool marks. The core ships rows for
+  Claude Code, Codex, OpenCode, Grok Build, Muse Code and Antigravity (the agy CLI) in
+  `moxi._harness_rows`, and the `harnesses` setting's rows join them: a new name adds a
+  harness; a shipped name's row may rename it and add programs and tool marks, and its
+  home variable and folder are not read. A program or mark another shipped harness has is
+  not read from any row. `built_in()`, `table()`, `known()`, `display_name()` and
+  `own_dir()` read it; `known()` falls back to the shipped rows when the settings can't be
+  read.
+- The agent test and the walk read the table's programs and tool marks, the setting's
+  rows' too. Grok, Muse and Antigravity are named: `grok`, `muse` and, for an `agy`
+  process, `antigravity`. `walk()` and `agent()` read the core config once per call.
+  `moxi._mark` keeps the names of the start environment (`start_names`) in place of
+  `TOOL_MARKS` and `tool_marks`, and `Run.here()` takes the table's rows. `_walk.HARNESSES`
+  is gone.
+- The terminal record's set takes its harness names from the shipped rows' home
+  variables, so `GROK_HOME` joins it; a record written before lacks it, and on a machine
+  where it is set the next typed command records again. The doctor's terminal words name
+  an agent by its display name from the table.
+- `paths.claude_home` is the folder rule (`paths._own_dir`) over the `claude` row; the
+  placer's built-in claude and codex folders come from `moxi.harnesses.own_dir`.
+- The `harnesses` setting is labelled Harnesses, and its doc and comment say what a row
+  may hold. The doctor warns of each row or key the harness table skips, a row of yours
+  with no program and no tool mark, and a program or mark of yours this process's tree or
+  start environment holds; one `ok` row lists the harnesses it knows.
+
 ## 0.1.12 (unreleased)
 
 - A module's announcement may name `QUESTIONS_YES`: the `QUESTIONS` keys whose install
