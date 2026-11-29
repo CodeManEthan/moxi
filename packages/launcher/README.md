@@ -999,9 +999,12 @@ cache would go cold: at most 5 short `moxi-launcher-job keep-warm` runs per idle
 stretch, each ending at its read of the launch log when the launch is off.
 
 **State.** `moxi launcher show [SESSION_ID]` shows a launched session's relaunch,
-recycle and keep-warm state (this session's when none is named). It reads red, with
-`failed` or `blocked` and why, when the latest run on the launch failed or was blocked
-and nothing has gone well since; a session merely waiting is never red.
+recycle and keep-warm state (this session's when none is named). It reads keep-warm
+off wherever keep-warm can't act on this install (turns or cache missing, or a system
+where cache can't read a session's environment), as the launch's stamp and start text
+do. It reads red, with `failed` or `blocked` and why, when the latest run on the launch
+failed or was blocked and nothing has gone well since; a session merely waiting is never
+red.
 
 ## The wake guard
 
@@ -1822,7 +1825,7 @@ After upgrading to this version, restart cache's watcher so it asks about runnin
 sessions: `moxi services restart cache/watch` with services installed, or stop `moxi
 cache watch` and start it again. It is harmless where the upgrade already restarted it,
 and the asks it started keep running. Until it restarts, a session launched with
-`--keep-warm on` is not kept warm.
+`--keep-warm on` is kept warm as before.
 `moxi doctor`'s row `keep-warm.timer` warns while the restart is still needed and a
 launched session is there to read it by. If it says moxi-cache is older than 0.1.6,
 upgrade moxi-cache first: a restart alone doesn't help.
