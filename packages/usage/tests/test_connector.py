@@ -880,6 +880,16 @@ def test_a_call_answers_the_whole_answer_and_logs_its_fields(env):
     assert not set(fields) & HOST.HOST_FIELDS
 
 
+def test_a_default_zone_render_stays_with_the_value_under_changed_settings(env):
+    time_settings("Asia/Kolkata", "24-hour")
+    example_readings()
+    example_index()
+    _usage, provider = started(env, tz=None)
+    result, _fields = call(provider)
+    assert result.text.splitlines()[0].endswith("Times are this machine's, UTC+05:30.")
+    assert "resets 21:35" in result.text
+
+
 def test_a_config_usage_cant_read_refuses_usage_config(env):
     write_config("limits = [unclosed")
     _usage, provider = started(env)
