@@ -1186,18 +1186,30 @@ launch is using, it comes off. Opening the sheet closes the palette and Options,
 opening Options closes the sheet. On a phone the sheet fills the screen. A seat that a
 running launch holds, one launched from the seat or
 under the seat's identity, reads `running`, and its `Open` (and Shift+Enter) goes where the
-Sessions row's `Open` goes. A preset with a problem at level `error` reads `needs a fix`,
-and the presets file's own problems show at the palette's foot. On a phone a palette fills
-the screen, with `Close`. While a seat is applied a line under the box names it and says
-where it runs (`Seat ui-lead · running in slot 3 · Open`), or `not running`. A preset
-applies only when it is picked: picking a project on the line applies none and takes off
+Sessions row's `Open` goes. With comms installed, a seat whose identity comms says a live
+session holds, with no launch of the launcher holding it, reads `running` too, with the
+line `held by a session this launcher did not start` and no `Launch`. With sessions
+installed as well, Home reads comms' roster for that session's harness and id, and the
+row's `Open` (and Shift+Enter) goes to it on the Sessions page, as comms' own page links
+it; without sessions, or while the roster names no session for the name, the row has no
+`Open`. With comms the Project palette's `Next name` column says `next <name>` on each
+project preset, read from `/api/agent-names` when a palette opens, when a project preset
+is applied and as launches start and end. A preset with a problem at level `error` reads
+`needs a fix`, and the presets file's own problems show at the palette's foot. On a phone
+a palette fills the screen, with `Close`. While a seat is applied a line under the box
+names it and says where it runs (`Seat ui-lead · running in slot 3 · Open`), that a
+session the launcher did not start holds its name (with `Open` to that session where the
+roster names it), or `not running`. A preset applies only when it is picked: picking a project on the line applies none and takes off
 a project preset picked before (a seat stays), and Home opens with none. A preset that
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
 harness, the model and the effort. The button names where the launch runs, and its caret
 opens the choices: each slot with its state, your terminal, or headless. While a project
 preset without a fixed `identity` is applied and comms is installed, Home suppresses
 earlier or default comms name fill and labels the button with the preset's next free comms
-name from `/api/agent-names` (`Launch <name>`). If `/api/preview` resolves a different
+name from `/api/agent-names` (`Launch <name>`), and a Names line under the box lists the
+preset's names in order as far as one past the next (`Names kestrel-lead running ·
+kestrel-helper next · then kestrel-worker-1`). Without comms, or when that read fails,
+neither the column nor the line is drawn and the button names no name. If `/api/preview` resolves a different
 name because that name was taken since, the box does not launch and relabels the button
 (`<was> was taken · Launch <now>`) for a second press. A missing slot
 reads `missing, made again at launch` and can be picked; a slot the next launch reserves
@@ -1291,7 +1303,8 @@ Each entry also carries `model` and `effort`, the values the launch was made wit
 command line spells them, each null where the launch set none; neither is marked, so the
 phone gets them as the desk does. `seat` names the seat preset the launch was made from,
 null for any other launch; it is a name, as `identity` is, and not marked either. Home's
-Seat palette reads it, with `identity`, to say which seats run. `next_keep_alive_at` says when keep-warm's next nudge
+Seat palette reads it, with `identity`, to say which seats run; `/api/agent-names` adds the
+seats comms says a session the launcher did not start holds. `next_keep_alive_at` says when keep-warm's next nudge
 is due for a session it covers (`covered`): the moment its window opens, 900 seconds
 before `cache.until`, written as `until` is (`2026-11-26T14:32:07Z`). A time already
 past means the nudge goes at the timer's next ask, within about two minutes. It is null
