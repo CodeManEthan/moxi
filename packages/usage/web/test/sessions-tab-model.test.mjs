@@ -7,6 +7,7 @@ import {
   toggleChecked,
 } from "../src/sessions-tab-model.ts";
 import { START } from "../src/filter-model.ts";
+import { FIND_MIN, finderPath } from "../src/frame-model.ts";
 
 const UTC = {
   time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
@@ -100,6 +101,15 @@ test("a find is sent from 2 to 200 characters, trimmed", () => {
   assert.equal(findOf(" a "), null);
   assert.equal(findOf(" at "), "at");
   assert.equal(findOf("x".repeat(201)), null);
+});
+
+test("Sessions' find and + Open…'s search start at the same length", () => {
+  const short = "x".repeat(FIND_MIN - 1);
+  const enough = "x".repeat(FIND_MIN);
+  assert.equal(findOf(short), null);
+  assert.equal(findOf(enough), enough);
+  assert.ok(!finderPath(null, TODAY, short).includes("q="));
+  assert.ok(finderPath(null, TODAY, enough).includes(`q=${enough}`));
 });
 
 test("each running launch is read on its own under the filters but the range; another harness's is not", () => {
