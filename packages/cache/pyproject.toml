@@ -65,4 +65,4 @@ addopts = "-m 'not browser and not slow and not build and not live'"
 
 [tool.moxi-dev.operating-system-classifier-exception]
 reason = "The package requires Linux."
-pointer = "unowned"
+pointer = "moxi/cache-every-os"

@@ -138,4 +138,4 @@ addopts = "-m 'not browser and not slow and not build and not live'"
 
 [tool.moxi-dev.operating-system-classifier-exception]
 reason = "macOS and Windows are not supported yet."
-pointer = "unowned"
+pointer = "moxi/comms-cross-platform"

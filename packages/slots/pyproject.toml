@@ -59,4 +59,4 @@ addopts = "-m 'not browser and not slow and not build and not live'"
 
 [tool.moxi-dev.operating-system-classifier-exception]
 reason = "macOS is treated as untested, and native Windows commands exit 3."
-pointer = "unowned"
+pointer = "moxi/slots-every-os"
