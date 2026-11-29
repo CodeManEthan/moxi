@@ -2,6 +2,9 @@
 
 ## 0.2.10 (unreleased)
 
+- A child's report that failed its check, for an invocation with no hold open, is told to
+  the session that fired it: the line `[child NAME failed to report: REASON]` is steered
+  into the running turn, or handed in as a turn of its own when none runs.
 - Wire method `invocation {invocation}` reads an invocation's state and end, writing
   nothing (`Session.invocation`). Library: `report_flight_s(env)`, turns' flight bound,
   and `CODEX_HOOK_LIMIT_S`, the most Codex lets a turns hook run.

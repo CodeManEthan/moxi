@@ -806,7 +806,10 @@ flight past turns' `report.flight_s` (config, default 10 s). `no-word` comes whe
 bound its firing named. `superseded` comes when a newer firing of the same child that
 lives until its report is registered while the earlier one is `open`. Each end is logged
 for the session and told to its listeners as an `invocation` event. When the endpoint
-ends, every invocation still open or in flight is logged `parent-gone`.
+ends, every invocation still open or in flight is logged `parent-gone`. An invocation
+that ends `failed` with no hold of a prompt open on it is told to the session: the line
+`[child NAME failed to report: REASON]` is steered into the running turn, or handed in as
+a turn of its own when none runs.
 
 ### `report`
 

@@ -2113,13 +2113,27 @@ class Endpoint:
                             cwd=getattr(self.harness, "cwd", None) or None, **extra)
 
     def _invocation_ended(self, inv: turns_invocations.Invocation) -> None:
-        """An invocation ended: tell the session's listeners, and wake what waits."""
+        """An invocation ended: tell the session's listeners, and wake what waits. A
+        report that failed with no hold open on it is told to the session: its line is
+        steered into the running turn, or handed in as a turn of its own when none runs."""
         with self._lock:
             self._cond.notify_all()
             gone = self._gone is not None
-        if not gone:
-            self._ask(self._event("invocation", invocation=inv.id, child=inv.child,
-                                  end=inv.end, reason=inv.reason))
+            hold = self._holds.get(inv.id)
+            held = hold is not None and hold.open
+            turn = self.ledger.open
+            running = turn is not None and not turn.ending
+        if gone:
+            return
+        if inv.end == "failed" and not held:
+            line = f"[child {inv.child} failed to report: {inv.reason}]"
+            d = (self.steer(line, by="turns") if running
+                 else self.deliver(line, by="turns"))
+            log.info("report.failed-told session=%s invocation=%s how=%s delivery=%s",
+                     self.ledger.session_id, inv.id, "steer" if running else "deliver",
+                     d.id)
+        self._ask(self._event("invocation", invocation=inv.id, child=inv.child,
+                              end=inv.end, reason=inv.reason))
 
     def _rewrite_hello(self) -> None:
         if self._server is None or self._gone is not None:

@@ -80,3 +80,27 @@ def test_a_report_for_an_ended_invocation_goes_nowhere(parent):
     d = s.deliver("late text", report="i5")
     assert d.wait_ended(5).outcome == "answer"
     s.close()
+
+
+def test_a_failed_report_with_no_hold_open_is_handed_in(parent, monkeypatch):
+    told = []
+    monkeypatch.setattr(parent, "deliver",
+                        lambda text, by=None: told.append(("deliver", text, by))
+                        or type("D", (), {"id": "d1"})())
+    monkeypatch.setattr(parent, "steer", lambda text, by=None: pytest.fail("steered"))
+    parent.invocations.register("i6", "sub", launch_s=30)
+    parent.invocations.ended("i6", "failed", "no field", by="child")
+    assert told == [("deliver", "[child sub failed to report: no field]", "turns")]
+    parent.invocations.register("i7", "sub", launch_s=30, lifetime="with-parent")
+    parent.invocations.ended("i7", "capped", by="hold")
+    assert len(told) == 1
+
+
+def test_a_failed_report_under_an_open_hold_is_not_handed_in_again(parent, monkeypatch):
+    told = []
+    monkeypatch.setattr(parent, "deliver", lambda text, by=None: told.append(text))
+    FIRED.append(Fired("i8", "sub", "until-report", wait_s=10))
+    threading.Timer(0.2, lambda: parent.invocations.ended("i8", "failed", "no field",
+                                                          by="child")).start()
+    assert parent.prompt("hi", "composer").endswith("[child sub failed to report: no field]")
+    assert told == []
