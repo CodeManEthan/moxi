@@ -41,8 +41,9 @@ def tools():
 
 
 def test_the_tools_their_schemas_titles_and_hints(tools):
-    assert list(tools) == list(tools_mod.NAMES)
-    for name, tool in tools.items():
+    assert list(tools) == [*tools_mod.NAMES, "handoff"]
+    for name in tools_mod.NAMES:
+        tool = tools[name]
         assert tool.annotations == HINTS, name
         assert tool.title and tool.input_schema["additionalProperties"] is False
         assert tool.description.endswith(tools_mod.UNTRUSTED), name
