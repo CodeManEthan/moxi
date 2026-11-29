@@ -122,6 +122,15 @@ group = "seat"
 label = "Handoff file as first turn"
 carry = false
 
+[handoff_to]
+type = "path"
+default = ""
+doc = "The file the session writes its hand-off to before it stops."
+fork = "drop"
+group = "seat"
+label = "Write hand-off to"
+carry = false
+
 [posture]
 type = "string"
 default = ""

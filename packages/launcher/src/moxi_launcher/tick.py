@@ -479,7 +479,8 @@ class _Tick:
         request_id = request_id or str(uuid.uuid4())
         runs = [dict(r) for r in job.runs]
         first = not runs or (again and len(runs) == 1)
-        request = launch_request(job, item, request_id, first=first)
+        request = launch_request(job, item, request_id, first=first,
+                                 run_n=len(runs) if again else len(runs) + 1)
         try:
             resolved = presets.resolve(request, env=self.env)
             cwd = str(resolved.values.get("cwd") or job.cwd)
@@ -510,6 +511,7 @@ class _Tick:
                 return None
             job = stored
         launch_call = self.launch_call or api.launch
+        files.private_dir(handoff_path(job, {"n": len(job.runs)}).parent)
         try:
             result = launch_call(request, env=self.env)
         except (catalog.Refused, core_store.StoreError, ConfigError) as exc:
@@ -548,7 +550,7 @@ class _Tick:
 
 
 def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, *,
-                   first: bool):
+                   first: bool, run_n: int | None = None):
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
     entry's; the job's rows typed; its brief with posture `go` where the harness carries a
     start posture (a plain harness carries none); off-posture only through the entry's
@@ -559,8 +561,12 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     found = job.settings
     preset = found.get("preset") or item.preset
     kind, _, name = (preset or "").partition(".")
-    typed: dict[str, object] = {"harness": item.harness, "brief": job.brief,
-                                "target": found.get("target") or item.target}
+    run = {"n": run_n or len(job.runs) + 1}
+    typed: dict[str, object] = {
+        "harness": item.harness, "brief": job.brief,
+        "handoff_to": str(handoff_path(job, run)),
+        "target": found.get("target") or item.target,
+    }
     if not catalog.plain(item.harness) or plain.not_carried(item.harness, "posture") is None:
         typed["posture"] = "go"
     for row in queue.TYPED_ROWS:
@@ -788,6 +794,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     tell, behind = None, False
     cut: dict[str, Any] | None = None
     moved = off_branch(run)
+    handoff = handoff_result(job, run, env)
     if moved:
         state, reason, outcome = "failed", "off-branch", "off-branch"
         tell, behind = f"failed (off-branch: {moved}).", True
@@ -802,7 +809,11 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             state, reason = "continuing", "lost"
             tell = ("was lost: its run ended with no end written; it goes on once more, "
                     "fresh.")
-    elif end.get("cause") == waiter.WALL_CLOCK and handoff_state(job, run, env) == "done":
+    elif handoff.state == "blocked":
+        state, reason, outcome = "failed", "blocked", "blocked"
+        why = f": {handoff.why}" if handoff.why else ""
+        tell, behind = f"failed (blocked{why}).", True
+    elif end.get("cause") == waiter.WALL_CLOCK and handoff.state == "done":
         state, reason, outcome = "done", None, "done"
     elif end.get("cause") == waiter.WALL_CLOCK:
         outcome = "cut-off"
@@ -820,6 +831,15 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             tell = (f"was cut off at its wall-clock limit ({bound} s, from its {source}) on "
                     f"{run.get('entry') or job.entry}; it continues at the next tick with "
                     "room.")
+    elif handoff.state == "left":
+        outcome = "left"
+        state, reason = "continuing", "left"
+        if not run.get("wrap_asked"):
+            row_of = 1 + _self_handoffs(runs[:-1])
+            if row_of >= 3:
+                state, reason, outcome = "failed", "hand-off-loop", "hand-off-loop"
+                tell, behind = ("failed (hand-off-loop: 3 runs in a row handed off "
+                                "without being asked).", True)
     elif status == 0 or end.get("slot"):
         state, reason, outcome = "done", None, "done"
     elif harness and (limit := room.limit_reached(harness, api=room_api)) is not None:
@@ -879,25 +899,51 @@ def _wall_clock_row(runs: Sequence[Mapping[str, Any]]) -> int:
     return count
 
 
+def _self_handoffs(runs: Sequence[Mapping[str, Any]]) -> int:
+    """How many runs back ended with an unasked hand-off."""
+    count = 0
+    for one in reversed(runs):
+        end = one.get("end") or {}
+        if end.get("outcome") != "left" or one.get("wrap_asked"):
+            break
+        count += 1
+    return count
+
+
 def handoff_path(job: queue_store.Job, run: Mapping[str, Any],
                  env: Mapping[str, str] | None = None) -> Path:
     """A run's own hand-off file: `queue/<job id>/<run n>.md` beside the launch log."""
     return state_dir(env) / "queue" / job.job_id / f"{run.get('n') or 1}.md"
 
 
-def handoff_state(job: queue_store.Job, run: Mapping[str, Any],
-                  env: Mapping[str, str] | None = None) -> str | None:
-    """The state the first line of a run's hand-off file names (`state: done` gives
-    `done`), or None when the run wrote none."""
+@dataclass(frozen=True)
+class HandoffResult:
+    state: str | None
+    why: str | None = None
+
+
+def handoff_result(job: queue_store.Job, run: Mapping[str, Any],
+                   env: Mapping[str, str] | None = None) -> HandoffResult:
+    """The state and blocked reason named by a run's hand-off first line."""
     try:
         with handoff_path(job, run, env).open(encoding="utf-8") as handoff_fh:
             first = handoff_fh.readline().strip()
     except (OSError, UnicodeDecodeError):
-        return None
+        return HandoffResult(None)
     word, colon, rest = first.partition(":")
     if not colon or word.strip() != "state":
-        return None
-    return rest.strip().split(":", 1)[0].strip() or None
+        return HandoffResult(None)
+    state, separator, why = rest.strip().partition(":")
+    state = state.strip()
+    if state not in ("done", "left", "blocked"):
+        return HandoffResult(None)
+    return HandoffResult(state, why.strip() if separator and why.strip() else None)
+
+
+def handoff_state(job: queue_store.Job, run: Mapping[str, Any],
+                  env: Mapping[str, str] | None = None) -> str | None:
+    """Compatibility read of only a run hand-off's state."""
+    return handoff_result(job, run, env).state
 
 
 def _held_behind(conn, job: queue_store.Job) -> list[queue_store.Job]:

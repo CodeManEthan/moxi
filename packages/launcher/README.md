@@ -36,7 +36,7 @@ name that is no row of any harness, are refused. A row the harness doesn't offer
 sets a Codex row can still be launched under Claude.
 
 The flags are the catalog's rows: the launcher's own (`--harness`, `--cwd`, `--project`,
-`--scratch`, `--brief`, `--brief-file`, `--handoff`, `--target`, `--slot`,
+`--scratch`, `--brief`, `--brief-file`, `--handoff`, `--handoff-to`, `--target`, `--slot`,
 `--instructions`, `--identity` and the rest) and the harness's (`--model`,
 `--permission-mode`, `--sandbox`, `--add-dir` and so on). `moxi launcher catalog` lists
 every row this install offers, and marks the rows the launcher sets itself and the rows
@@ -1156,6 +1156,12 @@ until someone ends it (the person or the agent in it, `moxi launcher exit-sessio
 `queue remove --end`) or its wall-clock bound does; while it runs, its job holds its folder
 and a job `--after` it waits.
 
+Every queued run gets its own hand-off destination under the launcher's state directory,
+`queue/<job>/<run>.md`. The first turn names it through the general `handoff_to` launch
+row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
+`blocked` fails and is told before any exit-status outcome; `left` continues, and three
+unasked hand-offs in a row fail `hand-off-loop`.
+
 **The wall-clock bound.** Every queued run, on every harness and either target, has one:
 the job's `--wall-clock-s`, else its rotation entry's `wall_clock_s` (seconds, 60 to
 86400, default 14400, four hours). Its waiter ends the run once the harness has run that
@@ -1165,7 +1171,8 @@ the tree ended), then writes the run's end with the cause `wall-clock`. A waiter
 leaves the run to the next tick, which ends it the same way once it is past its bound. An
 entry whose own preset sets a run limit, `run_limit_s`, at or over its `wall_clock_s` gets
 the warning `wall-clock-under-run-limit`. The run is settled by its hand-off file's first
-line like any end: `state: done` makes the job `done`; otherwise it is a cut-off,
+line like any end: `state: blocked: <why>` fails `blocked`, `state: done` makes the job
+`done`; otherwise it is a cut-off,
 `continuing`, told, and runs again fresh at a later tick. The setting
 `queue.wall_clock_cutoffs` (1 to 20, default 3) caps the cut-offs in a row: the one that
 reaches it ends the job `failed`, `wall-clock-loop`, told. `queue show` prints each run's

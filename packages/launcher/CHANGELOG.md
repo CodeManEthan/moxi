@@ -2,13 +2,19 @@
 
 ## Unreleased
 
+- The launcher has a general `handoff_to` row. Its first turn tells the session where to
+  write a hand-off and that the first line is `state: left`, `state: blocked: <why>`, or
+  `state: done`. Every queued run gets a distinct file. `blocked` fails and is told;
+  `left` continues, with three unasked hand-offs in a row ending `hand-off-loop`.
+
 - Every queued run has a wall-clock bound: a rotation entry's `wall_clock_s` (seconds, 60
   to 86400, default 14400) or the job's `queue add --wall-clock-s`, copied by `--again`.
   The tick passes it on the launch (`LaunchRequest.wall_clock_s`, kept in the row's values
   and never in a replay's), and the headless and slot waiters end the harness's tree at
   it with the tree ender and write the `ended` event with `cause = "wall-clock"`. A tick
   ends a run past its bound whose waiter is gone. The run settles by its hand-off file's
-  first line (`state: done` is `done`), else as a cut-off, `continuing`, told; the new
+  first line (`state: blocked: <why>` fails before the cut-off outcome and `state: done`
+  is `done`), else as a cut-off, `continuing`, told; the new
   setting `queue.wall_clock_cutoffs` (default 3) ends the job `failed`, `wall-clock-loop`,
   at that many cut-offs in a row. A cut-off writes a `cut-off` event naming its reason
   (`limit` or `wall-clock`). `queue show` prints each run's bound, its source and when it

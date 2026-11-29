@@ -464,6 +464,16 @@ def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
     assert tick.launch_request(job, item, "r", first=False).declaration is None
 
 
+def test_each_run_gets_its_own_hand_off_destination(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    item = rotation.entry("a1", {"harness": HARNESS_A})
+    first_request = tick.launch_request(job, item, "r1", first=True, run_n=1)
+    second_request = tick.launch_request(job, item, "r2", first=False, run_n=2)
+    assert first_request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/1.md")
+    assert second_request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/2.md")
+
+
 def test_a_refused_launch_ends_the_job_failed_and_told(usage, brief, tmp_path):
     from moxi_launcher import catalog
 
@@ -535,6 +545,58 @@ def test_a_run_ending_non_zero_fails_told_with_its_run_log(usage, brief, tmp_pat
     comms2 = Comms()
     run_tick(usage, comms=comms2)
     assert comms2.sent == []
+
+
+def test_a_blocked_hand_off_fails_before_other_outcomes(usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("state: blocked: waiting for access\n\nWhat remains.\n")
+    end_row(job.request_id, 0)
+    comms = Comms()
+    run_tick(usage, comms=comms)
+    job = find("j")
+    assert (job.state, job.reason, job.runs[0]["end"]["outcome"]) == (
+        "failed", "blocked", "blocked")
+    assert any("blocked: waiting for access" in text for _, _, text in comms.sent)
+
+
+def test_three_unasked_hand_offs_end_the_job(usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    launcher = Launcher()
+    for run_n in range(1, 4):
+        path = tick.handoff_path(job, job.last_run)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"state: left\n\nRun {run_n} left.\n")
+        end_row(job.request_id, 0)
+        comms = Comms()
+        run_tick(usage, launcher=launcher, comms=comms)
+        job = find("j")
+    assert (job.state, job.reason) == ("failed", "hand-off-loop")
+    assert [run["end"]["outcome"] for run in job.runs] == [
+        "left", "left", "hand-off-loop"]
+    assert any("hand-off-loop" in text for _, _, text in comms.sent)
+
+
+@pytest.mark.parametrize(("state", "expected"), [
+    ("blocked: no token", ("failed", "blocked")),
+    ("done", ("done", None)),
+])
+def test_wall_clock_reads_blocked_and_done_before_continuing(
+        usage, brief, tmp_path, state, expected):
+    job = launched(usage, brief, tmp_path)
+    path = tick.handoff_path(job, job.last_run)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"state: {state}\n")
+    conn = store.connect()
+    try:
+        row = store.get(conn, job.request_id)
+        end = {"status": None, "signal": 15, "cause": waiter.WALL_CLOCK,
+               "bound_s": 60, "by": "waiter", "at": store.now()}
+        new = tick.settle(conn, job, row, end, room_api=usage)
+    finally:
+        conn.close()
+    assert (new.state, new.reason) == expected
 
 
 def test_a_non_zero_end_at_the_limit_is_a_cut_off(usage, brief, tmp_path):
@@ -1088,7 +1150,7 @@ def test_a_run_at_its_bound_whose_hand_off_says_done_is_done(usage, brief, tmp_p
     run_tick(usage)
     job = find("j")
     handoff = tick.handoff_path(job, job.runs[0])
-    handoff.parent.mkdir(parents=True)
+    handoff.parent.mkdir(parents=True, exist_ok=True)
     handoff.write_text("state: done\nall of it\n")
     end_at_wall_clock(job.request_id)
     end_row_dead(job.request_id)
