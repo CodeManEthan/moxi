@@ -115,7 +115,7 @@ def test_the_head_names_the_leading_window_and_says_when_it_fills_and_resets(pag
     expect(head.locator("[data-part=left]")).to_have_text("40% left")
     expect(head.locator(".ov-of")).to_have_text("of Claude's week")
     expect(head.locator("[data-part=sub]")).to_have_text(re.compile(
-        rf"^Resets {WHEN}, in \d+ d \d+ h\. Fills at {TIME} at the last hour's pace\. "
+        rf"^Resets {WHEN}, in \d+ d \d+ h\. Fills {WHEN} at the last hour's pace\. "
         rf"Read today {TIME} from .+\.how this is worked out$"))
     # The curve and the pace say when it fills too.
     expect(head.locator("[data-part=curve]")).to_be_visible()
