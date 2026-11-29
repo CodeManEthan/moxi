@@ -1,8 +1,34 @@
 """machines' library, interface 1: the record of the user's machines, read.
 
-Other modules reach it through `moxi.modules.load("machines", interface=1).api`.
+Other modules reach it through `moxi.modules.load("machines", interface=1).api` while
+machines is optional for them. Every function here reads; none writes. The writes are
+`moxi_machines.acts`, which is not part of interface 1.
+
+- `Machine`: one machine, each default filled in, with `is_test` and `by_ssh`.
+- `machines(env=None)`: every machine, in the record's order.
+- `machine(name, env=None)`: one machine by name, ignoring case, or None.
+- `RecordError`: a `moxi.config.ConfigError`, raised by every read when the record can't
+  be read, naming the file, the key and the fix.
 """
 
 from __future__ import annotations
 
-__all__: list[str] = []
+from collections.abc import Mapping
+
+from .record import Machine, RecordError
+
+
+def machines(env: Mapping[str, str] | None = None) -> list[Machine]:
+    """Every machine of the record, in its order. Raises `RecordError`."""
+    from . import settings
+
+    return settings.read(env)
+
+
+def machine(name: str, env: Mapping[str, str] | None = None) -> Machine | None:
+    """The machine named `name`, ignoring case, or None. Raises `RecordError`."""
+    wanted = name.casefold() if isinstance(name, str) else None
+    return next((m for m in machines(env) if m.name.casefold() == wanted), None)
+
+
+__all__ = ["Machine", "RecordError", "machines", "machine"]
