@@ -342,13 +342,14 @@ def _log(args: argparse.Namespace, prog: str) -> int:
         print("no launches", file=sys.stderr)
         return codes.OK
     after = store.stale_after_s()
-    for row in rows:
-        print(log_line(row, stale=row.stale(after)))
+    for row, end in rows:
+        print(log_line(row, stale=row.stale(after), end=end))
     return codes.OK
 
 
-def _log_rows(limit: int | None, before: str | None) -> list:
-    from . import store
+def _log_rows(limit: int | None, before: str | None
+              ) -> list[tuple[store.LaunchRow, str | None]]:
+    from . import live, store
 
     try:
         conn = store.connect(create=False)
@@ -357,7 +358,8 @@ def _log_rows(limit: int | None, before: str | None) -> list:
     except core_store.StoreError:
         return []
     try:
-        return store.log(conn, limit=limit, before=before)
+        return [(row, live.end_words(conn, row))
+                for row in store.log(conn, limit=limit, before=before)]
     finally:
         conn.close()
 
@@ -412,12 +414,15 @@ def table_line(table: str, row) -> str:
     return f"{row.opened_at[:19]}Z  {row.name}  launch {row.request_id}  {shut}"
 
 
-def log_line(row, *, stale: bool = False) -> str:
+def log_line(row, *, stale: bool = False, end: str | None = None) -> str:
     """One launch as `log` prints it: when, request id, harness and target, the state
-    (its reason, and whether it reads as stale), the preset and the directory."""
+    (its reason, whether it reads as stale, and how its process ended), the preset and
+    the directory."""
     state = row.state + (f" ({row.reason})" if row.reason else "")
     if stale:
         state += ", stale"
+    if end:
+        state += f", {end}"
     preset = f"{row.preset_kind}.{row.preset_name}" if row.preset_name else "-"
     return (f"{row.created_at[:19]}Z  {row.request_id}  {row.harness}/{row.target}  "
             f"{state}  {preset}  {row.cwd}")

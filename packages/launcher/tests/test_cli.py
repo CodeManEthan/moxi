@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import exit as codes
-from moxi import modules
+from moxi import modules, proc
 from moxi import store as core_store
 from moxi.config import ConfigError
 
@@ -560,6 +560,41 @@ def test_log_lists_newest_first(capsys):
 def test_log_marks_a_row_stale(capsys):
     stored("r-1", state="spawning", created="2026-10-01T10:00:00.000000Z")
     assert "spawning, stale" in run(["log"], capsys)[1]
+
+
+def test_log_says_a_launch_ended(capsys):
+    stored("r-1")
+    conn = store.connect()
+    try:
+        store.set_facts(conn, "r-1", pid=os.getpid(), pid_started=1.0)
+    finally:
+        conn.close()
+    assert "started, ended" in run(["log"], capsys)[1]
+    conn = store.connect()
+    try:
+        store.add_event(conn, "ended", {"status": 3, "signal": None},
+                        request_id="r-1")
+    finally:
+        conn.close()
+    assert "started, ended, status 3" in run(["log"], capsys)[1]
+
+
+def test_log_json_says_how_a_launch_ended(capsys):
+    ident = proc.identity(os.getpid())
+    stored("ended")
+    stored("running")
+    conn = store.connect()
+    try:
+        store.set_facts(conn, "ended", pid=ident.pid, pid_started=ident.started)
+        store.add_event(conn, "ended", {"status": 3, "signal": None},
+                        request_id="ended")
+        store.set_facts(conn, "running", pid=ident.pid, pid_started=ident.started)
+    finally:
+        conn.close()
+    rows = {row["request_id"]: row
+            for row in map(json.loads, run(["log", "--json"], capsys)[1].splitlines())}
+    assert rows["ended"]["end"] == "ended, status 3"
+    assert rows["running"]["end"] is None
 
 
 def test_log_json_and_paging_go_to_the_store(monkeypatch, capsys):
