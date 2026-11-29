@@ -50,6 +50,7 @@
   every end. A caller that passes them needs `moxi>=0.1.12`.
 - The ending of a set of processes is one piece of code, shared by the watchdog of
   `spawn(..., lifeline="watch")` and `run`'s `end_leftovers`.
+- The catalogue lists fleet, the fleet lead, marked `unreleased`. Its version is 8.
 
 ## 0.1.11 (unreleased)
 

@@ -29,6 +29,7 @@ from pathlib import Path
 import pytest
 from moxi import modules
 from moxi_dev.testing import PROC_WAIT_S, wait_for
+from moxi_ui.testing import LANDING_PATH
 from moxi_ui.testing.browser import copied, ready_copying
 from playwright.sync_api import expect
 
@@ -242,7 +243,7 @@ def test_the_page_writes_its_own_address_and_back_leaves_it(ui_shell, ui_page):
     expect(view.locator("[data-part=pane][data-module=fixture]")).to_be_visible()
     # Back from the page leaves it: the address it wrote replaced its entry.
     ui_page.go_back()
-    expect(ui_page).to_have_url(ui_shell.url + "/m/ui/")
+    expect(ui_page).to_have_url(ui_shell.url + LANDING_PATH)
 
 
 def test_an_address_naming_no_listed_module_opens_the_core_and_says_so(ui_page):
@@ -505,7 +506,7 @@ def test_theme_palette_switches_the_colours_on_the_root_and_inside_a_shadow_root
 def test_changes_are_kept_across_modules_and_leaving_asks_in_the_save_line(ui_shells, ui_contexts, fixture_site):
     shell = ui_shells(site=[fixture_site])
     page = ui_contexts(shell).pages[0]
-    # Opened from Home inside the one document, so Back stays in it.
+    # Opened from the signed-in page inside the one document, so Back stays in it.
     page.locator("#moxi-settings").click()
     view = _view(page)
     _list(view).and_(page.locator("[data-list=fixture]")).click()

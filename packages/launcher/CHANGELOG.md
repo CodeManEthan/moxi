@@ -12,6 +12,19 @@
   one. A key an earlier install wrote into the config file counts as answered and is not
   asked again. The launcher needs moxi 0.1.12, whose install leaves a question whose
   setting needs an absent module alone.
+- A seat or project preset can be written without editing `presets.toml` by hand. `moxi
+  launcher presets set seat|project NAME ROW=VALUE ... [--unset ROW ...]` writes the rows
+  given to one preset, making it when the file lacks it, and removes the rows `--unset`
+  names; `moxi launcher presets remove seat|project NAME` takes one out. Both take
+  `--json`. The page server's `POST /api/preset` and `POST /api/preset-remove` do the
+  same for the page, refusing `preset-changed`, with the rows that differ, a save over a
+  table changed in the file since the page read it, and `preset-exists` a new preset
+  whose name is taken; a save can rename a preset and start a new one from another's own
+  rows. A preset holds only the rows set in it: nothing from `[defaults]` or the shipped
+  values is copied in. The new table is checked as `presets check` checks a preset, and
+  an error refuses the save with nothing written. Every other byte of the file is kept,
+  an inline brief or instructions among them. Library: `presets.save`,
+  `presets.remove`, `presets.check_preset` and `presets.spelling`.
 - A launched session's identity lines are reordered so its system prompt caches across
   launches. The session id and the start posture, which change at each launch, moved out
   of the identity block into new closing lines, `--- THIS LAUNCH (new at each launch)
@@ -43,6 +56,11 @@
 - `moxi config set` and the launch defaults writer no longer crash on a valid
   `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
   written under `[defaults]`, and the file keeps its order and comments.
+- The `lead_fleet` row (`--lead-fleet`, off by default, needs turns and fleet) stamps
+  `MOXI_FLEET_LEAD=1`, the variable fleet's API names, so fleet's start row makes the
+  session the fleet lead. A relaunch and a resume keep it; a fork drops it. A new extra,
+  `fleet`, installs moxi-fleet; without fleet the row is not offered. The page draws the
+  row under the seat's Role.
 - New `moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
   [--json]`, the step an agent runs before it launches another agent. It prints the
   name's comms state, whether a seat of that name is in `presets.toml` and whether any

@@ -33,6 +33,12 @@ output lets the call run, so every refusal is printed here.
 
 It writes the record of the last table when turns' config read and the facts differ from
 the record's (`guards.seen`).
+
+A Codex call under turns' host. Codex runs the hook turns places in the user's config
+(`codex_user`) beside the host's own. So on Codex the ping first asks the host its
+environment names (`codex_hooks.host_answers`, within a second) whether it holds the
+call's thread and its matcher names the call's tool; on a yes it passes the call at once,
+since the host's hook judges it, and on anything else it judges the call itself.
 """
 
 from __future__ import annotations
@@ -211,6 +217,10 @@ class Ping:
 
         try:
             data = self.read(stream)
+            if self.harness == "codex" and self._hosted(data):
+                # A host that holds the call's thread and names its tool judges it.
+                self.say(None)
+                return
             last = seen.read_record(self.seen_path)
             line = self.judge(data)
         except Exception:  # noqa: BLE001 - a failure is no answer; the wall's rule decides
@@ -221,6 +231,13 @@ class Ping:
             self.record(last)
         except Exception:  # noqa: BLE001 - the record is best effort past the answer
             log.exception("the guards-only ping could not write the record")
+
+    def _hosted(self, data: Mapping[str, Any]) -> bool:
+        """Whether a Codex host answers for this call (`codex_hooks.host_answers`), asked
+        through the socket the call's environment names."""
+        from .codex_hooks import host_answers
+
+        return host_answers(dict(data), self.env)
 
     def unanswered(self) -> str | None:
         """The answer when the ping didn't answer in time: a refusal when the payload
