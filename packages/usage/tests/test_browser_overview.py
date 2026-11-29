@@ -153,6 +153,9 @@ def test_with_no_fill_time_on_its_row_the_head_says_none(page):
         route.fulfill(response=answer, json=body)
 
     page.route(re.compile(r"/m/usage/api/limits(\?|$)"), without_fill)
+    # The topic `limits` opens with the server's own value, fill times and all, and replaces
+    # the read's; with the push stream refused the read's value is the one the page keeps.
+    page.route(re.compile(r"/m/ui/api/push(\?|$)"), lambda route: route.abort())
     panel = overview(page)
     head = view_of(panel).locator("[data-part=head]")
     expect(head.locator("[data-part=sub]")).to_have_text(re.compile(rf"^Resets {WHEN}, in \d+ d \d+ h\. Read today"))
