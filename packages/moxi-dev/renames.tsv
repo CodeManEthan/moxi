@@ -7889,3 +7889,11 @@ moxi	packages/moxi/tools/cldr.py	parser.add_argument("tag", help="a cldr-json re
 moxi	packages/moxi/tools/cldr.py	parser.add_argument("--from", dest="from_dir", type=Path,	keep	type	type
 moxi	packages/moxi/tools/cldr.py	help="read the three JSON files and backward from this folder")	keep	help	help
 launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+launcher	packages/launcher/src/moxi_launcher/pagehandlers.py	return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),	keep	stale	stale
+launcher	packages/launcher/tests/test_browser_home_launches.py	return lambda data: any(row["request_id"] == request_id for row in data["sessions"])	keep	any	any
+launcher	packages/launcher/tests/test_browser_home_launches.py	assert any(url.endswith("/m/launcher/api/launches") for url in check.requests), check.requests	keep	any	any
+launcher	packages/launcher/tests/test_page.py	assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "sessions",	keep	set	set
+launcher	packages/launcher/tests/test_page.py	assert found.ok and set(found.components) == {"page", "prompt", "running", "launches",	keep	set	set
+launcher	packages/launcher/tests/test_browser_home_launches.py	running = seed(ui_shell, "opened", live=True, identity="kestrel-lead")	keep	opened	opened
+comms	packages/comms/src/moxi_comms/connector/tools.py	return self.on_refused("refused", f"comms refused the read: {reason}")	keep	refused	refused
+comms	packages/comms/tests/test_connector_tools.py	assert got.is_error and got.refusal == "refused"	keep	refused	refused
