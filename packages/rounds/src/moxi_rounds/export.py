@@ -164,6 +164,8 @@ class Entry:
     #: `questions.mark_data` gives it, or None.
     answered: Mapping | None = None
     replied: Mapping | None = None
+    #: The records whose messages put this question to the operator.
+    put: tuple[str, ...] = ()
 
     @property
     def is_answered(self) -> bool:
@@ -213,6 +215,8 @@ class Entry:
             data["answered"] = dict(self.answered)
         if self.replied is not None:
             data["replied"] = dict(self.replied)
+        if self.put:
+            data["put"] = list(self.put)
         return data
 
 
@@ -341,7 +345,7 @@ def _question(holder: str, item: index.Item, on_closed: Callable[[str], bool]) -
                       for one in body.get("options", ())),
         moved_from=body.get("moved_from"), held=_blocks(body.get("held")),
         prepared=body.get("prepared"), answered=body.get("answered"),
-        replied=body.get("replied"))
+        replied=body.get("replied"), put=tuple(body.get("put") or ()))
 
 
 def _decision(holder: str, item: index.Item, on_closed: Callable[[str], bool]) -> Entry:

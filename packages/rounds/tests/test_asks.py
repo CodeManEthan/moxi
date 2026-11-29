@@ -9,7 +9,7 @@ from test_page_acts import (  # noqa: F401 -- the kit is a fixture
     ENDED, PROJECT, ROUND, kit)
 from test_page_answers import OTHER, Comms, rounds  # noqa: F401 -- the fixtures
 
-from moxi_rounds import (answering, asks, folders, index, log, questions, ruling,
+from moxi_rounds import (answering, api, asks, folders, index, log, questions, ruling,
                          telling)
 
 SENDER = "asker-1"
@@ -159,6 +159,9 @@ def test_record_puts_each_ref_with_the_message(rounds):
     kept = index.read(home.project, home.rounds_dir, ROUND.partition("/")[2])
     assert next(one.body["put"] for one in kept.of(index.QUESTION)
                 if one.id == "Q1") == ["comms:4243"]
+    exported = next(one for one in api.questions(ROUND)["entries"]
+                    if one["id"] == "Q1")
+    assert exported["put"] == ["comms:4243"]
 
 
 def test_a_record_that_fails_gives_the_command(rounds, monkeypatch):

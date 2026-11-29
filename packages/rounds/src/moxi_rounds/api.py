@@ -172,10 +172,11 @@ def operator_items() -> dict:
     "not_shown", "unreadable", "jobs", "answered", "owed"}`.
 
     `open` holds every open question and `decisions` every major decision of an open
-    round not yet ruled, as `waiting()` lists them, each as `{"project", "round", "id",
+    round not yet ruled, as `waiting()` lists them. Both keep `{"project", "round", "id",
     "text", "at"}`: `round` is the round, `<project>/<slug>`, or None for a question on
-    the project's own list. Each open question also carries `since`, the rulings made
-    since it was asked, and `replied`, its newest unpaired reply or None. `jobs` holds
+    the project's own list. Each open question also carries its kind, blocks, option
+    keys and lines, current prepared lean, asker, origin, asked time, records that put it
+    to the operator, `since` rulings and newest unpaired `replied` mark. `jobs` holds
     each open waiting item only the operator can do as `{"holder", "id", "text", "at"}`;
     `answered` holds the open questions the operator answered and an agent owes. `owed`
     counts those questions' other owed work: fixes for rejected decisions and waits
@@ -211,9 +212,23 @@ def _item(entry: dict) -> dict:
 
 
 def _open_item(entry: dict) -> dict:
-    """An open question with what may have happened since it was asked."""
-    return {**_item(entry), "since": entry.get("since"),
-            "replied": entry.get("replied")}
+    """An open question with its asking context and what happened after it."""
+    prepared = entry.get("prepared") or {}
+    lean = prepared.get("recommend") if prepared.get("current") else None
+    return {
+        **_item(entry),
+        "kind": "question",
+        "blocks": entry.get("blocks"),
+        "options": [{"key": option["key"], "line": option.get("text")}
+                    for option in entry.get("options") or ()],
+        "lean": lean,
+        "asked_by": entry.get("by"),
+        "from": entry.get("from"),
+        "asked_at": entry.get("at"),
+        "put": list(entry.get("put") or ()),
+        "since": entry.get("since"),
+        "replied": entry.get("replied"),
+    }
 
 
 def _wait_item(entry: dict) -> dict:

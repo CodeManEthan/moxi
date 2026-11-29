@@ -31,7 +31,8 @@ B = "proj-a/b-round"
 C = "proj-b/c-round"
 T1, T2, T3, T4 = (f"2026-01-02T03:04:0{second}Z" for second in range(1, 5))
 NOW = "2026-01-05T03:04:01Z"
-ITEM_KEYS = {"project", "round", "id", "text", "at", "since", "replied"}
+ITEM_KEYS = {"project", "round", "id", "text", "at", "kind", "blocks", "options",
+             "lean", "asked_by", "from", "asked_at", "put", "since", "replied"}
 
 
 def plain(text: str, *, between=None) -> str:
@@ -76,6 +77,9 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
     asked = []
     question = {"holder": A, "id": "Q1", "text": "Which way?", "from": "comms:1",
                 "blocks": "all", "state": "open", "by": "scout", "at": T1,
+                "options": [{"key": "a", "text": "First"}],
+                "prepared": {"current": True, "recommend": "a"},
+                "put": ["comms:2"],
                 "since": {"count": 1, "newest": [{"holder": A, "id": "C1"}]},
                 "replied": {"record": "comms:8"}}
     listed = {
@@ -107,8 +111,16 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
                         "jobs", "answered", "owed"}
     assert got["open"] == [
         {"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1,
+         "kind": "question", "blocks": "all",
+         "options": [{"key": "a", "line": "First"}], "lean": "a",
+         "asked_by": "scout", "from": "comms:1", "asked_at": T1,
+         "put": ["comms:2"],
          "since": question["since"], "replied": {"record": "comms:8"}},
         {"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2,
+         "kind": "question", "blocks": "all",
+         "options": [{"key": "a", "line": "First"}], "lean": "a",
+         "asked_by": "scout", "from": "comms:1", "asked_at": T2,
+         "put": ["comms:2"],
          "since": question["since"], "replied": {"record": "comms:8"}}]
     assert got["decisions"] == [
         {"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]
@@ -187,6 +199,19 @@ def test_the_lines_count_then_name_the_rounds_then_show_the_newest():
         "b-round B1.M1, 2 days ago: Keep the flag?",
         "a-round Q2, 2 days ago: Second?",
         "b-round Q1, 2 days ago: Third?"]
+
+
+def test_the_startup_lines_ignore_the_open_questions_extra_fields():
+    plain_item = item(A, "Q1", "Which way?", T1)
+    enriched = {**plain_item, "kind": "question", "blocks": ["B2"],
+                "options": [{"key": "a", "line": "First"}], "lean": "a",
+                "asked_by": "scout", "from": "comms:1", "asked_at": T1,
+                "put": ["comms:2"], "since": None, "replied": None}
+
+    before, _ = connector.section_lines(found([plain_item]), NOW, plain)
+    after, _ = connector.section_lines(found([enriched]), NOW, plain)
+
+    assert after == before
 
 
 def test_a_round_carries_its_project_only_when_two_projects_have_items():
@@ -368,7 +393,7 @@ def test_the_entry_is_named_for_rounds_and_declares_the_questions_section():
     assert entry.dist.name == "moxi-rounds"
     provider = entry.load()
     assert provider is connector.PROVIDER and isinstance(provider, API.Provider)
-    assert tuple(provider.tools) == ()
+    assert [tool.name for tool in provider.tools] == ["open_questions"]
     section = provider.section
     assert (section.kind, section.title) == ("questions", "Questions and decisions for you")
     assert API.section_problem(section) is None
@@ -419,7 +444,8 @@ def test_the_status_row_says_the_section_reads(monkeypatch):
 def test_with_only_interface_1_the_provider_gives_no_section_and_says_why():
     state, provider = connector.build(API, interface=1)
 
-    assert provider.section is None and tuple(provider.tools) == ()
+    assert provider.section is None
+    assert [tool.name for tool in provider.tools] == ["open_questions"]
     [row] = state.status()
     assert row[:2] == ("questions", "warn") and "0.1.1" in row[2]
 
