@@ -1,0 +1,163 @@
+"""The Windows tab of usage's page in a browser, through a real shell that starts usage's
+real page server: the heading that names the leading window's periods; a bar a period with
+the open one picked and its percent over it, the measure switch and the bars' table; the
+calendar of the last windows, a cell picking its window; the inspector on the period
+picked, its figures, models and dearest sessions, each opening its own tab; and the
+53-week map under them, a day opening Sessions over that day.
+
+The shell is `tab_shells`' (see there for what it holds). No test changes what it holds,
+so the tests hold under pytest-xdist in any order.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+
+import pytest
+from playwright.sync_api import expect
+
+from tab_shells import DEAREST, SESSIONS, open_tab, seed_shell, view_of
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
+              pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                 reason="usage's page is checked in a browser on Linux; the "
+                                        "Windows and macOS runs are owed")]
+
+TIME = r"\d{1,2}:\d\d(?: [AP]M)?"
+MONEY = r"(?:at least )?\$\d[\d,]*\.\d\d"
+DAY = r"[A-Z][a-z]{2} \d{1,2}"
+#: How many hours ago the session of the window before this one started.
+LAST_WEEKS = 24 * 9
+
+
+@pytest.fixture(scope="module")
+def shell(ui_shells, ui_shell_options):
+    return seed_shell(ui_shells, SESSIONS, **ui_shell_options)
+
+
+@pytest.fixture
+def page(shell, ui_contexts):
+    return ui_contexts(shell).pages[0]
+
+
+def windows(page):
+    panel = open_tab(page, "windows")
+    view = view_of(panel)
+    expect(view).to_have_attribute("data-tab", "windows")
+    expect(view.locator("[data-part=inspector] [data-part=sessions]")).to_be_visible()
+    return panel, view
+
+
+def bars_of(view):
+    return view.locator("svg[data-part=bars]").get_by_role("button")
+
+
+def local_day(page, hours_ago: float) -> str:
+    """The browser's local date `hours_ago` hours before now, as the page keys a day."""
+    return page.evaluate("""(hours) => { const d = new Date(Date.now() - hours * 3600e3);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }""",
+                         hours_ago)
+
+
+def test_the_heading_names_the_leading_windows_periods_and_a_bar_each(page):
+    _panel, view = windows(page)
+    expect(view.locator("[data-part=heading]")).to_have_text(
+        re.compile(rf"^Weekly windows, [A-Z][a-z]+day to [A-Z][a-z]+day, cut at the {TIME} reset$"))
+    bars = bars_of(view)
+    expect(bars).to_have_count(13)
+    # The open period is picked and carries its plan percent; the others are not.
+    last = bars.nth(12)
+    expect(last).to_have_attribute("aria-pressed", "true")
+    expect(last).to_have_attribute("aria-label", re.compile(rf"^{DAY} to {DAY}: {MONEY}, 60% so far$"))
+    expect(last.locator("text.pc")).to_have_text("60% so far")
+    expect(bars.nth(0)).to_have_attribute("aria-pressed", "false")
+    expect(view.locator("[data-part=percent-note]")).to_have_text(
+        "Plan percent only for this window: readings are kept 8 days.")
+    expect(view.locator(".wmain [data-part=legend] li")).to_have_text(["Claude"])
+
+
+def test_the_bars_show_output_tokens_on_the_switch_and_their_table_on_table(page):
+    _panel, view = windows(page)
+    switch = view.get_by_role("radiogroup", name="Bars show")
+    switch.get_by_role("radio", name="Output tokens").click()
+    expect(view.locator("svg[data-part=bars]")).to_have_attribute("aria-label", "Each window's output tokens, oldest first")
+    expect(bars_of(view).nth(12)).to_have_attribute("aria-label", re.compile(rf"^{DAY} to {DAY}: [\d.]+k, 60% so far$"))
+    switch.get_by_role("radio", name="Cost").click()
+    expect(view.locator("svg[data-part=bars]")).to_have_attribute("aria-label", "Each window's cost, oldest first")
+    main = view.locator(".wmain")
+    main.get_by_role("button", name="Table").first.click()
+    expect(main.locator("table[data-part=table]").first.locator("tbody tr")).to_have_count(13)
+    main.get_by_role("button", name="Chart").first.click()
+    expect(bars_of(view)).to_have_count(13)
+
+
+def test_the_inspector_gives_the_open_periods_figures_models_and_dearest_sessions(page):
+    _panel, view = windows(page)
+    inspector = view.locator("[data-part=inspector]")
+    expect(inspector.locator("h3")).to_have_text(re.compile(rf"^{DAY} to {DAY}$"))
+    expect(inspector.locator("[data-part=period-status]")).to_have_text(
+        re.compile(rf"^Open now\. Claude at 60%, resets [A-Z][a-z]{{2}} {TIME}\.$"))
+    for line in ("Output", "Requests"):
+        expect(inspector.locator("dt", has_text=line)).to_be_visible()
+    models = inspector.locator("[data-part=models] dt")
+    expect(models).to_have_text(["claude-sonnet-4-5", "claude-haiku-4-5", "acme-large-1"])
+    expect(inspector.locator("[data-part=models] dd").nth(2)).to_contain_text("unpriced")
+    sessions = inspector.locator("[data-part=sessions] li")
+    expect(sessions).to_have_count(4)
+    expect(sessions.first.get_by_role("link")).to_have_text("fix the tests")
+    expect(inspector.locator("[data-part=sessions-all]")).to_have_text(
+        re.compile(rf"^4 Claude sessions, {MONEY} in all\.$"))
+    sessions.first.get_by_role("link").click()
+    expect(page).to_have_url(re.compile(rf"/m/usage/sessions/claude/{DEAREST}$"))
+    expect(view.locator("[data-part=session-name]")).to_have_text("fix the tests")
+
+
+def test_a_bar_picks_its_period_for_the_inspector(page):
+    _panel, view = windows(page)
+    inspector = view.locator("[data-part=inspector]")
+    open_title = inspector.locator("h3").inner_text()
+    before = bars_of(view).nth(11)
+    before.click()
+    expect(before).to_have_attribute("aria-pressed", "true")
+    expect(bars_of(view).nth(12)).to_have_attribute("aria-pressed", "false")
+    expect(inspector.locator("h3")).not_to_have_text(open_title)
+    expect(inspector.locator("[data-part=period-status]")).to_have_text(re.compile(r"^Closed "))
+    # The window before holds the one session of nine days ago.
+    expect(inspector.locator("[data-part=sessions] li")).to_have_count(1)
+    expect(inspector.locator("[data-part=sessions] li")).to_contain_text("proj-b")
+    # The pick is held for the document's life: the tab opens again on it.
+    _panel.get_by_role("tab", name="Sessions").click()
+    expect(view).to_have_attribute("data-tab", "sessions")
+    _panel.get_by_role("tab", name="Windows").click()
+    expect(bars_of(view).nth(11)).to_have_attribute("aria-pressed", "true")
+    bars_of(view).nth(12).press("Enter")
+    expect(bars_of(view).nth(12)).to_have_attribute("aria-pressed", "true")
+
+
+def test_a_calendar_day_picks_its_window(page):
+    _panel, view = windows(page)
+    group = view.locator("[data-part=calendar-group]")
+    expect(group.locator(".chartn")).to_have_text(re.compile(r"^13 windows"))
+    day = local_day(page, LAST_WEEKS)
+    cell = group.get_by_role("button", name=re.compile(rf"^{day}: "))
+    cell.click()
+    expect(bars_of(view).nth(11)).to_have_attribute("aria-pressed", "true")
+    expect(view.locator("[data-part=inspector] [data-part=sessions] li")).to_have_count(1)
+    group.get_by_role("button", name="Table").click()
+    rows = group.locator("table tbody tr")
+    expect(rows.filter(has_text=day)).to_have_count(1)
+
+
+def test_the_53_week_map_opens_sessions_over_the_day_picked(page):
+    panel, view = windows(page)
+    heat = view.locator("[data-group=heat]")
+    expect(heat.locator("[data-part=chart-name]")).to_have_text("Daily estimated cost — trailing 53 weeks")
+    expect(heat.locator("[data-part=sentence]")).to_contain_text("Click a day to open its sessions.")
+    day = local_day(page, LAST_WEEKS)
+    heat.get_by_role("button", name=re.compile(rf"^{day}: [\d.]+ USD$")).click()
+    expect(page).to_have_url(re.compile(r"/m/usage/sessions$"))
+    tab = view_of(panel)
+    expect(tab).to_have_attribute("data-tab", "sessions")
+    expect(tab.locator("[data-part=sentence]")).to_have_text(re.compile(r"^1 session "))
+    expect(tab.locator("table[data-table=sessions-tab] tbody tr")).to_have_count(1)
