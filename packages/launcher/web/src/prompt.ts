@@ -236,9 +236,10 @@ import { copyView, PREVIEW_STYLES, previewView } from "./preview.ts";
 import { inlineBrief, PREVIEW_STALE, previewEntry, PREVIEWING, sendForAt, sentRows } from "./preview-model.ts";
 import type { InlineBrief } from "./preview-model.ts";
 import {
-  adoptForms, applyAnswer, bannerText, canSave, CHANGED_CODE, clearRow, CREATE_PRESET, EDIT, editField, editName,
+  adoptForms, applyAnswer, askRemove, bannerText, canSave, CHANGED_CODE, clearRow, CREATE_PRESET, EDIT, editField, editName,
   editsOnKey, INLINE_KEPT, openNew, openSheet, overlayOwn, parseSaved, presentFields, presetSave, problemText,
-  reopenSheet, REPLACE, replaceRow, REOPEN, SAVE_PRESET, setQuery, setStart, sheetBlocks, sheetMatches, sheetSub,
+  presetRemove, REMOVE, REMOVE_ASK, reopenSheet, REPLACE, replaceRow, REOPEN, SAVE_PRESET, setQuery, setStart,
+  sheetBlocks, sheetMatches, sheetSub,
   sheetTitle, START_FROM, toggleOpen, YOUR_DEFAULTS,
 } from "./sheet-model.ts";
 import type { Saved, Sheet, SheetBlock, SheetLine, SheetSub } from "./sheet-model.ts";
@@ -441,10 +442,12 @@ const STYLES = css`
   .panel[data-sheet] { display: flex; flex-direction: column; overflow: hidden; }
   .panel[data-sheet] .ssub { margin: -8px 0 12px; color: var(--moxi-text-dim); font-size: 13px; }
   .panel[data-sheet] .sheetbody { flex: 1 1 auto; min-height: 0; overflow: auto; }
-  .panel[data-sheet] .sfoot { display: flex; flex: none; justify-content: flex-end; gap: 18px;
+  .panel[data-sheet] .sfoot { display: flex; flex: none; align-items: baseline; gap: 18px;
                               margin: 12px -20px 0; padding: 12px 20px; border-top: 1px solid var(--moxi-border); }
-  .panel[data-sheet] .sfoot button { padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit; }
-  .panel[data-sheet] .sfoot button:first-child { color: var(--moxi-text-dim); }
+  .panel[data-sheet] .sfoot .grow { flex: 1; }
+  .panel[data-sheet] .sfoot .askrm { color: var(--moxi-text-dim); }
+  .panel[data-sheet] .sfoot button { padding: 0; border: 0; background: none; color: var(--moxi-text-dim); font: inherit; }
+  .panel[data-sheet] .sfoot button[data-act="save"] { color: var(--moxi-text); }
   .panel[data-sheet] .sfoot button:disabled, .panel[data-sheet] .sfoot button.wait {
     cursor: default; opacity: 0.5; }
   .startfrom { display: flex; flex-direction: column; gap: 4px; }
@@ -2200,6 +2203,41 @@ export class LauncherPrompt extends LitElement {
     void this.updateComplete.then(() => this.#box()?.focus());
   }
 
+  /** The first press asks. The next press takes the preset out through
+   * `/api/preset-remove`. A table that changed on disk is `preset-changed`, with Reopen.
+   * Taking out the applied preset takes it off the launch. */
+  async #removeSheet(): Promise<void> {
+    const sheet = this.sheet;
+    if (sheet === null || sheet.creating || sheet.saving) return;
+    if (!sheet.asking) {
+      this.sheet = askRemove(sheet);
+      return;
+    }
+    const body = presetRemove(sheet);
+    if (body === null) return;
+    const named = sheet.named;
+    const kind = sheet.kind;
+    const asked = this.#sheetAsked;
+    this.sheet = { ...sheet, saving: true, asking: false };
+    const answer = await api("launcher", "api/preset-remove", body);
+    if (!this.#sheetStill(asked, kind, named) || this.sheet === null) return;
+    const saved = answer.status === 200 ? parseSaved(answer.data) : null;
+    const taken: Saved = saved ?? {
+      refused: { code: "no-answer", row: null, problem: "the preset was not removed", hint: "try again" },
+      rows: [], changed: false, preset: null, problems: [],
+    };
+    const next = applyAnswer(this.sheet, taken);
+    if (next !== null) {
+      this.sheet = next.asking ? { ...next, asking: false } : next;
+      return;
+    }
+    const applied = sameChoice(this.preset, { kind, name: named });
+    this.#closeSheet(false);
+    await this.#readPresets();
+    if (applied) this.#apply(NO_PRESET);
+    void this.updateComplete.then(() => this.#box()?.focus());
+  }
+
   /** Reads the preset again after `preset-changed` and lets go of the unsaved edits. */
   async #reopenSheet(): Promise<void> {
     const sheet = this.sheet;
@@ -2234,8 +2272,11 @@ export class LauncherPrompt extends LitElement {
       ${banner === null ? nothing : html`<p class="pbanner" role="status" data-banner=${sheet.refusal?.code ?? ""}>${banner}${
         sheet.refusal?.code === CHANGED_CODE ? html`<button type="button" @click=${() => void this.#reopenSheet()}>${REOPEN}</button>` : nothing}</p>`}
       <div class="sheetbody">${finding ? this.#sheetFound(sheet) : blocks}</div>
-      <div class="sfoot"><button type="button" @click=${() => this.#closeSheet()}>${CANCEL}</button><button type="button"
-        data-act="save" class=${canSave(sheet) ? "" : "wait"} ?disabled=${sheet.form === null || sheet.saving}
+      <div class="sfoot">${sheet.creating ? nothing : html`<button type="button" data-act="remove"
+        ?disabled=${sheet.saving} @click=${() => void this.#removeSheet()}>${REMOVE}</button>`}${
+        sheet.asking ? html`<span class="askrm" role="status">${REMOVE_ASK}</span>` : nothing}<span class="grow"></span><button
+        type="button" @click=${() => this.#closeSheet()}>${CANCEL}</button><button type="button" data-act="save"
+        class=${canSave(sheet) ? "" : "wait"} ?disabled=${sheet.form === null || sheet.saving}
         @click=${() => void this.#saveSheet()}>${sheet.creating ? CREATE_PRESET : SAVE_PRESET}</button></div>
     </aside>`;
   }

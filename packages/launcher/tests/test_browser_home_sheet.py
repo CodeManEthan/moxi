@@ -395,3 +395,54 @@ def test_new_seat_preset_copies_another_seat_and_a_taken_name_sits_under_name(pa
     expect(sheet.locator('[data-problem="name"]')).to_contain_text("already exists")
     expect(sheet.locator(".pbanner")).to_have_count(0)
     assert tomllib.loads(preset_file.read_text())["seat"]["planner"]["brief"] == "plan the week"
+
+
+def test_remove_asks_once_then_takes_the_preset_out(page, preset_file):
+    piece = kit.open_home(page)
+    sheet = open_new(piece, "project")
+    expect(sheet.locator('[data-act="remove"]')).to_have_count(0)
+    sheet.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_have_count(0)
+
+    sheet = open_sheet(piece, "project", "anywhere")
+    remove = sheet.locator('[data-act="remove"]')
+    expect(remove).to_have_text("Remove")
+    remove.click()
+    expect(sheet.locator(".askrm")).to_have_text("Remove this preset?")
+    assert "anywhere" in tomllib.loads(preset_file.read_text())["project"]
+    remove.click()
+    expect(sheet).to_have_count(0)
+    expect(piece.locator("textarea")).to_be_focused()
+    assert "anywhere" not in tomllib.loads(preset_file.read_text())["project"]
+
+    menu = open_palette(piece, "seat")
+    menu.locator('.pr[data-preset="seat:planner"] .nm').click()
+    expect(piece.locator('[data-item="seat-preset"] button.pre')).to_contain_text("planner")
+    sheet = open_sheet(piece, "seat", "planner")
+    sheet.locator('[data-act="remove"]').click()
+    sheet.locator('[data-act="remove"]').click()
+    expect(sheet).to_have_count(0)
+    expect(piece.locator('[data-item="seat-preset"] button.pre')).to_contain_text("none")
+    assert "planner" not in tomllib.loads(preset_file.read_text())["seat"]
+
+    sheet = open_sheet(piece, "project", "proj-a")
+
+    def answer(route):
+        if route.request.method != "POST":
+            route.continue_()
+            return
+        route.fulfill(status=200, content_type="application/json", json=CHANGED)
+
+    page.route("**/m/launcher/api/preset-remove", answer)
+    try:
+        sheet.locator('[data-act="remove"]').click()
+        sheet.locator('[data-act="remove"]').click()
+        banner = sheet.locator('[data-banner="preset-changed"]')
+        expect(banner).to_contain_text("model differs")
+        expect(banner.get_by_role("button", name="Reopen")).to_be_visible()
+        expect(sheet.locator(".askrm")).to_have_count(0)
+        banner.get_by_role("button", name="Reopen").click()
+        expect(banner).to_have_count(0)
+        assert tomllib.loads(preset_file.read_text())["project"]["proj-a"]["model"] == "sonnet"
+    finally:
+        page.unroute("**/m/launcher/api/preset-remove", answer)

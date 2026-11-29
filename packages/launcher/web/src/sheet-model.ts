@@ -55,6 +55,12 @@ export const YOUR_DEFAULTS = "Your defaults";
 /** What a new preset's own rows read as, before it has a saved name. */
 export const SET_HERE = "set in this preset";
 
+/** Takes the preset out of the file. The first press asks; the next press does it. */
+export const REMOVE = "Remove";
+
+/** The question the first press of Remove shows. */
+export const REMOVE_ASK = "Remove this preset?";
+
 /** Reads the preset again after `preset-changed`. */
 export const REOPEN = "Reopen";
 
@@ -143,6 +149,8 @@ export interface Sheet {
   creating: boolean;
   /** `seat.NAME` or `project.NAME` to copy, or "" for the user's defaults. */
   startFrom: string;
+  /** Remove has been pressed once and is waiting for the press that does it. */
+  asking: boolean;
 }
 
 /** One row as the sheet draws it. */
@@ -201,6 +209,7 @@ export function openSheet(preset: Preset): Sheet {
     kind, named: preset.name, name: preset.name, fields: [], form: null, base: null, held: preset,
     edited: {}, cleared: [], replacing: [], query: "", opened: [PRESET_GROUP.toLowerCase()],
     refusal: null, differ: [], problems: [], saving: false, creating: false, startFrom: "",
+    asking: false,
   };
 }
 
@@ -211,6 +220,7 @@ export function openNew(kind: Kind): Sheet {
     held: { kind, name: "", harness: null, values: [] },
     edited: {}, cleared: [], replacing: [], query: "", opened: [PRESET_GROUP.toLowerCase()],
     refusal: null, differ: [], problems: [], saving: false, creating: true, startFrom: "",
+    asking: false,
   };
 }
 
@@ -459,8 +469,8 @@ export function sheetMatches(sheet: Sheet, query: string): SheetLine[] {
   return out;
 }
 
-function dropRefusal(sheet: Sheet): Pick<Sheet, "refusal" | "differ" | "problems"> {
-  return { refusal: null, differ: [], problems: [] };
+function dropRefusal(sheet: Sheet): Pick<Sheet, "refusal" | "differ" | "problems" | "asking"> {
+  return { refusal: null, differ: [], problems: [], asking: false };
 }
 
 /** The name field takes `name`. */
@@ -576,6 +586,19 @@ export function adoptForms(sheet: Sheet, fields: readonly PanelField[], form: Fo
 export function reopenSheet(sheet: Sheet, preset: Preset): Sheet {
   const fresh = openSheet(preset);
   return { ...fresh, query: sheet.query, opened: sheet.opened };
+}
+
+/** The first press of Remove: the sheet asks, and the next press is the one that does it.
+ * An edit of a row lets the question go. */
+export function askRemove(sheet: Sheet): Sheet {
+  return sheet.creating ? sheet : { ...sheet, asking: true };
+}
+
+/** The body of `POST /api/preset-remove` for the preset the sheet opened on, or null
+ * while creating. `was` is that preset's table. */
+export function presetRemove(sheet: Sheet): Record<string, unknown> | null {
+  if (sheet.creating || sheet.named === "") return null;
+  return { kind: sheet.kind, name: sheet.named, ...wasOf(sheet.held) };
 }
 
 /** Whether Save can be pressed: the form has arrived, a save is not already in flight, and

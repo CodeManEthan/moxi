@@ -3,8 +3,10 @@ import test from "node:test";
 
 import { parsePresets } from "../src/panel.ts";
 import {
-  adoptForms, applyAnswer, bannerText, canSave, clearRow, CREATE_PRESET, editField, editName, editsOnKey, fieldValue,
-  isWithheld, leadLines, openNew, openSheet, overlayOwn, parseSaved, presentFields, presetSave, problemText,
+  adoptForms, applyAnswer, askRemove, bannerText, canSave, clearRow, CREATE_PRESET, editField, editName, editsOnKey,
+  fieldValue,
+  isWithheld, leadLines, openNew, openSheet, overlayOwn, parseSaved, presentFields, presetRemove, presetSave,
+  problemText,
   reopenSheet, replaceRow, setStart, sheetBlocks, sheetMatches, sheetSource, sheetTitle, sourceLine, SAVE_PRESET, EDIT,
 } from "../src/sheet-model.ts";
 import { PALETTES } from "../src/preset-model.ts";
@@ -360,4 +362,19 @@ test("a new preset copies another preset's own rows and writes only what the use
   assert.equal(bannerText(exists), null);
   assert.equal(problemText(exists, "name"), "a project preset named 'fresh' already exists pick another name");
   assert.equal(problemText(exists, "model"), null);
+});
+
+test("remove asks once and sends the table the sheet opened on", () => {
+  const sheet = askRemove(seatSheet());
+  assert.equal(sheet.asking, true);
+  const body = presetRemove(sheet);
+  assert.equal(body.kind, "seat");
+  assert.equal(body.name, "planner");
+  assert.equal(body.was.model, "opus");
+  assert.ok(body.was_rows.includes("brief"));
+  const renamed = editName(sheet, "architect");
+  assert.equal(renamed.asking, false);
+  assert.equal(presetRemove(renamed).name, "planner");
+  assert.equal(presetRemove(openNew("project")), null);
+  assert.equal(askRemove(openNew("seat")).asking, false);
 });
