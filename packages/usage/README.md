@@ -720,7 +720,7 @@ the shell, `Open in Sessions`. Under it `Each request, and the context it carrie
 main agent's requests as bars over its context, the context window and its compactions,
 and a line at each of the session's own marks (`1× 116k`, `1.5× 220k`, `2× mark 279k`)
 with `passed 2×` where the context last went over the highest mark it passed; its restart
-point (`Restart point 115k · 1.5x 220k · 2x 292k for this session`, and the highest mark it
+point (`Restart point 116k · 1.5x 220k · 2x 279k for this session`, and the highest mark it
 is past); where its context ended (`Ended at 766k of 1.00M: 6.6× the restart point (116k
 for this session).`, adding, past the 2× mark, that a call's read cost is over twice the
 least it can be); `Went to`, its cost by class; and its subagents (`2 subagents,
