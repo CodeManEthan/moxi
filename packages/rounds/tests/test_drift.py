@@ -358,6 +358,26 @@ def test_an_ignored_path_both_sides_changed_owes_no_recheck(built, write_config)
         showing.as_text(showing.show(ROUND)))
 
 
+def test_a_generated_path_both_sides_changed_owes_no_recheck_and_sources_still_count(
+        built, write_config):
+    round_dir, repo, tree = built
+    write_config("[projects.proj-a]\ndrift_ignore = [\"docs/ledger.tsv\"]\n"
+                 'generated_files = { paths = ["web/out/*"], commands = ["make web"] }\n')
+    tree.commit("web/src/a.ts", "the build's source")
+    tree.commit("web/out/stamp.txt", "the build's stamp")
+    verify(round_dir, tree.rev())
+    repo.commit("web/src/b.ts", "main's source")
+    repo.commit("web/out/stamp.txt", "main's stamp")
+
+    read = drift_now(round_dir, repo)
+
+    assert (read.rule, read.owed, read.meeting, read.ignored) == (
+        drift.APART, False, (), ("web/out/stamp.txt",))
+    assert drift.ignore_globs(_settings(), "proj-a") == (LEDGER, "web/out/*")
+    repo.commit("web/src/a.ts", "main's change to the build's source")
+    assert drift_now(round_dir, repo).meeting == ("web/src/a.ts",)
+
+
 def test_an_ignored_path_beside_one_that_meets_still_owes_the_recheck(built, write_config):
     round_dir, repo, tree = built
     ignoring(write_config, LEDGER)
