@@ -44,6 +44,7 @@ from dataclasses import asdict
 from typing import Any, TextIO
 
 from moxi import exit as codes
+from moxi import times
 from moxi.config import ConfigError
 
 from . import calllog, checks, doctor, probe, startup
@@ -197,7 +198,8 @@ def _status(args, out: TextIO) -> int:
               + (f", {snap.grants.stale} stale" if snap.grants.stale else ""), file=out)
     call = snap.last_call
     if call is not None:
-        print(f"last call: {call.get('at')} {call.get('route')} {call.get('status')}"
+        print(f"last call: {times.moment(call.get('at'), show_seconds=True)} "
+              f"{call.get('route')} {call.get('status')}"
               + (f" {call['tool']}" if call.get("tool") else ""), file=out)
     for row in rows:
         if row.state in ("warn", "fail"):
@@ -285,7 +287,8 @@ def _log(args, out: TextIO) -> int:
         if args.json:
             print(json.dumps(row, sort_keys=True), file=out)
         else:
-            print(f"{row.get('at', '?')} {row.get('kind', '?')} {calllog.detail(row)}"
+            print(f"{times.moment(row.get('at', '?'), show_seconds=True)} "
+                  f"{row.get('kind', '?')} {calllog.detail(row)}"
                   .rstrip(), file=out)
     return codes.OK
 
@@ -314,7 +317,6 @@ def _refused_row(**fields: Any) -> None:
 
 def _code(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int:
     import os
-    import time
 
     from moxi import ipc
 
@@ -356,7 +358,7 @@ def _code(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int
         print(f"{name}: the connector answered something that isn't a code.",
               file=sys.stderr)
         return codes.ERROR
-    until = time.strftime("%H:%M:%S", time.localtime(float(got.get("expires") or 0)))
+    until = times.clock(float(got.get("expires") or 0), show_seconds=True)
     print(got["code"], file=out)
     label = f", label {got['label']}" if got.get("label") else ""
     print(f"It works once, until {until}{label}.", file=out)
@@ -365,10 +367,6 @@ def _code(args, out: TextIO, *, source_env: dict[str, str] | None = None) -> int
 
 
 # -- grants and revoke -----------------------------------------------------------------------
-
-def _when(t: float | None) -> str:
-    return calllog.stamp(t)[:16].replace("T", " ") if t else "never"
-
 
 def _grants(args, out: TextIO) -> int:
     import time
@@ -388,7 +386,8 @@ def _grants(args, out: TextIO) -> int:
     for r in rows:
         state = r["state"] + (", stale" if r["stale"] else "")
         print(f"{r['id']}  {r['label'] or '-'}  client {r['client_name'] or r['client']}  "
-              f"made {_when(r['made'])}  used {_when(r['used'])}  {state}", file=out)
+              f"made {times.moment(r['made']) if r['made'] else 'never'}  "
+              f"used {times.moment(r['used']) if r['used'] else 'never'}  {state}", file=out)
     if any(r["stale"] for r in rows):
         print(doctor.STALE, file=out)
     return codes.OK
