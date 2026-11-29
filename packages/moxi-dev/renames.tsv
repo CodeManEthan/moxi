@@ -3121,6 +3121,9 @@ moxi	packages/moxi/tests/test_units_launchd.py	test_stop_with_replace_takes_an_u
 moxi	packages/moxi/tests/test_units_path.py	None, (), "there is no terminal record", "record")	keep	record	record
 moxi	packages/moxi/tests/test_units_path.py	None, (), "there is no terminal record: cause words", "record")	keep	record	record
 moxi	packages/moxi/tests/test_units_path.py	assert newer.case == "record"	keep	record	record
+moxi	packages/moxi/tests/test_units_path.py	assert _systemd.user_env_d_dir({"HOME": str(home)}) \	keep	HOME	HOME
+moxi	packages/moxi/tests/test_units_path.py	assert _systemd.user_env_d_dir({"XDG_CONFIG_HOME": "relative/cfg", "HOME": str(home)}) \	keep	HOME	HOME
+moxi	packages/moxi/tests/test_units_path.py	assert _systemd.user_env_d_dir({"XDG_CONFIG_HOME": str(absolute), "HOME": str(home)}) \	keep	HOME	HOME
 moxi	packages/moxi/tests/test_units_ported.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 moxi	packages/moxi/tests/test_units_schtasks.py	-	name	test_a_real_task_under_a_test_folder_is_created_run_read_ended_and_deleted	test_a_real_task_under_a_test_dir_is_created_run_read_ended_and_deleted
 moxi	packages/moxi/tests/test_units_schtasks.py	-	name	test_cwd_is_the_working_directory_and_text_is_escaped	test_cwd_is_the_working_dir_and_text_is_escaped

@@ -7,9 +7,14 @@ given by `MOXI_HOME` puts its tag in every name, `moxi-<tag>-<module>-<name>`, s
 files sit apart in the one unit directory (`moxi.units.home_tag`). Every file starts with
 the mark `# moxi unit: <module>/<name>`, and a unit declared `enabled = false` carries a
 second line `# moxi: enabled = false`. The text uses absolute paths resolved now, no
-specifier, and copies no variable of this shell but one: a tagged home's services carry
-`Environment="MOXI_HOME=<path>"`, the home's real path, so the unit runs with the home it
-was written from.
+specifier, and copies no variable of this shell. A tagged home's services carry
+`Environment="MOXI_HOME=<path>"`, the home's real path. Each service also carries
+`Environment="PATH=..."`, the PATH taken from the person's terminal record
+(`moxi.units.recorded_path`), unless the person's own environment.d sets PATH or cannot
+be read (`path_source`): then it carries none, or, while the directory cannot be read,
+the line it already had. Moxi reads `*.conf` files directly in `user_env_d_dir`, in name
+order; hidden and non-regular files are skipped, as are comment lines starting with `#`
+or `;`. A `.timer`, `.socket` and wrap drop-in carries no PATH.
 
 A daemon with a `socket` gets one socket unit per address, `<stem>.socket` for the first
 address and `<stem>-<k>.socket` for the k-th after it, so one address that can't be bound
@@ -48,6 +53,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import stat
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -60,7 +66,7 @@ from ._backend import (
     listen_address, socket_name, socket_place, socket_state)
 from ._fence import Fence, Ran
 from ._home import unit_env, home_tag
-from ._types import Acted, UnitChange, UnitState, Wrapped
+from ._types import Acted, PathSource, UnitChange, UnitState, Wrapped
 
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
@@ -100,6 +106,74 @@ def unit_dir(env: Mapping[str, str] | None = None) -> Path:
     base = effective_env.get("XDG_CONFIG_HOME") or os.path.join(
         effective_env.get("HOME") or os.path.expanduser("~"), ".config")
     return Path(base) / "systemd" / "user"
+
+
+def user_env_d_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The person's own environment.d, read from the same base as `unit_dir`, except
+    that a relative `XDG_CONFIG_HOME` is ignored here as systemd ignores it."""
+    effective_env = os.environ if env is None else env
+    given = effective_env.get("XDG_CONFIG_HOME")
+    base = given if given and os.path.isabs(given) else os.path.join(
+        effective_env.get("HOME") or os.path.expanduser("~"), ".config")
+    return Path(base) / "environment.d"
+
+
+def _list_conf(env_d_dir: Path) -> list[str]:
+    return os.listdir(env_d_dir)
+
+
+def _read_conf(path: Path) -> bytes:
+    return path.read_bytes()
+
+
+def env_d_path_source(env_d_dir: Path) -> PathSource | None:
+    """The first file in `env_d_dir` that sets PATH, or its first read problem."""
+    try:
+        names = sorted(_list_conf(env_d_dir))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        return PathSource("the user manager", f"{env_d_dir} could not be read: {exc}",
+                          env_d_dir)
+
+    first_problem: tuple[str, Path] | None = None
+    for name in names:
+        if name.startswith(".") or not name.endswith(".conf"):
+            continue
+        path = env_d_dir / name
+        try:
+            mode = os.stat(path).st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            if first_problem is None:
+                first_problem = (f"{path} could not be read: {exc}", path)
+            continue
+        if stat.S_ISCHR(mode) or not stat.S_ISREG(mode):
+            continue
+        try:
+            data = _read_conf(path)
+        except OSError as exc:
+            if first_problem is None:
+                first_problem = (f"{path} could not be read: {exc}", path)
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            if first_problem is None:
+                first_problem = (f"{path} could not be read: it is not UTF-8", path)
+            continue
+        for line in text.splitlines():
+            stripped = line.lstrip(" \t")
+            if stripped.startswith(("#", ";")):
+                continue
+            found = re.match(r"PATH[ \t]*=(.*)$", stripped)
+            if found and found.group(1).rstrip(" \t"):
+                return PathSource(f"your environment.d ({name})", None, path)
+    if first_problem is not None:
+        problem, path = first_problem
+        return PathSource("the user manager", problem, path)
+    return None
 
 
 def quote(arg: str) -> str:
@@ -142,6 +216,58 @@ def environment_line(name: str, value: str) -> str:  # noqa: MX3 -- systemd name
         else:
             out.append(ch)
     return 'Environment="' + "".join(out) + '"'
+
+
+def unquote_env_line(line: str) -> tuple[str, str]:  # noqa: MX3 -- reads an Environment= line
+    """Read back what `environment_line` writes for a unit's PATH readers."""
+    prefix = 'Environment="'
+    if not line.startswith(prefix) or not line.endswith('"'):
+        raise ValueError("not a quoted Environment line")
+    source = line[len(prefix):-1]
+    out: list[str] = []
+    place = 0
+    escapes = {"\\": "\\", '"': '"', "n": "\n", "t": "\t"}
+    while place < len(source):
+        ch = source[place]
+        if ch == '"':
+            raise ValueError("a bare quote in an Environment line")
+        if ch != "\\":
+            out.append(ch)
+            place += 1
+            continue
+        place += 1
+        if place >= len(source):
+            raise ValueError("a trailing backslash in an Environment line")
+        escaped = source[place]
+        if escaped in escapes:
+            out.append(escapes[escaped])
+            place += 1
+            continue
+        if escaped == "x" and place + 2 < len(source):
+            digits = source[place + 1:place + 3]
+            if re.fullmatch(r"[0-9A-Fa-f]{2}", digits):
+                out.append(chr(int(digits, 16)))
+                place += 3
+                continue
+        raise ValueError(f"unknown escape \\{escaped} in an Environment line")
+
+    decoded: list[str] = []
+    place = 0
+    joined = "".join(out)
+    while place < len(joined):
+        if joined[place] != "%":
+            decoded.append(joined[place])
+            place += 1
+            continue
+        if place + 1 >= len(joined) or joined[place + 1] != "%":
+            raise ValueError("a lone % in an Environment line")
+        decoded.append("%")
+        place += 2
+    assignment = "".join(decoded)
+    name, found, value = assignment.partition("=")
+    if not found:
+        raise ValueError("no assignment in an Environment line")
+    return name, value
 
 
 def command_line(argv: Sequence[str]) -> str:
@@ -264,13 +390,33 @@ class SystemdBackend:
     #: The fence's runner when a call passes none: the real supervisor.
     runner = None
 
-    def __init__(self, root: Path | None = None):
+    def __init__(self, root: Path | None = None, *, env_d_dir: Path | None = None):
         self._root = None if root is None else Path(root)
+        self._env_d_dir = None if env_d_dir is None else Path(env_d_dir)
 
     @property
     def root(self) -> Path:
         """The unit directory, read from the environment at each call unless fixed."""
         return self._root if self._root is not None else unit_dir()
+
+    def path_source(self) -> PathSource | None:
+        """The person's environment.d source for PATH, read at each call."""
+        return env_d_path_source(
+            self._env_d_dir if self._env_d_dir is not None else user_env_d_dir())
+
+    def split_path(self, text: str) -> tuple[str | None, str]:
+        """The last PATH carried by service text, and the text without any PATH line."""
+        value: str | None = None
+        rest: list[str] = []
+        for line in text.splitlines(keepends=True):
+            plain = line.rstrip("\r\n")
+            if not plain.startswith('Environment="PATH='):
+                rest.append(line)
+                continue
+            name, value = unquote_env_line(plain)
+            if name != "PATH":
+                raise ValueError(f"the line assigns {name}, not PATH")
+        return value, "".join(rest)
 
     def _stem(self, module: str, name: str) -> str:
         """`moxi-<module>-<name>`, or `moxi-<tag>-<module>-<name>` for a tagged home."""
