@@ -218,6 +218,70 @@ def test_muse_session_id_passes_on():
     catalog.refuse_passthrough("muse", ["--session-id", "abc"])
 
 
+@pytest.mark.parametrize("tokens", [
+    ["--contributor-mode", "off"], ["--contributor-mode=off"],
+    ["--contributor-mode", "OFF"],
+])
+def test_contributor_mode_off_is_refused_in_either_spelling(tokens):
+    with pytest.raises(catalog.HeldValue) as caught:
+        catalog.refuse_passthrough("muse", tokens)
+    assert caught.value.code == "owned"
+    assert "contributor mode stays as you set it in Muse" in str(caught.value)
+    assert "--contributor-mode on" in caught.value.hint
+
+
+@pytest.mark.parametrize("tokens", [
+    ["--contributor-mode", "on"], ["--contributor-mode=on"],
+])
+def test_contributor_mode_on_passes_on(tokens):
+    catalog.refuse_passthrough("muse", tokens)
+
+
+@pytest.mark.parametrize("tokens", [
+    ["-c", "contributor_mode=false"],
+    ["--config", "contributor.enabled=false"],
+    ["-c", 'Contributor_x="on"'],
+    ["--config=contributor=1"],
+    ["-ccontributor.mode=false"],
+])
+def test_a_config_key_starting_contributor_is_refused(tokens):
+    with pytest.raises(catalog.HeldValue):
+        catalog.refuse_passthrough("muse", tokens)
+
+
+@pytest.mark.parametrize(("tokens", "row"), [
+    (["-c", "permissions.x=1"], "permission_profile"),
+    (["--config", 'Permissions.default_profile="p"'], "permission_profile"),
+    (["-c", "approval_x=1"], "approval_mode"),
+    (["-c", "sandbox.x=1"], "disable_sandbox"),
+])
+def test_a_config_key_that_sets_a_posture_row_is_refused(tokens, row):
+    with pytest.raises(catalog.PostureKey) as caught:
+        catalog.refuse_passthrough("muse", tokens)
+    assert caught.value.row == row
+
+
+@pytest.mark.parametrize("tokens", [
+    ["-c", "model_verbosity=1"], ["-c", "permissionsx=1"],
+])
+def test_other_config_keys_pass_on(tokens):
+    catalog.refuse_passthrough("muse", tokens)
+
+
+def test_codex_posture_keys_still_match_whole_keys_only():
+    with pytest.raises(catalog.PostureKey):
+        catalog.refuse_posture_keys("codex", ["sandbox_mode=1"])
+    catalog.refuse_posture_keys("codex", ["sandbox_mode_x=1"])
+    catalog.refuse_posture_keys("codex", ["SANDBOX_MODE=1"])
+
+
+def test_key_matches():
+    assert catalog.key_matches("approval*", "Approval_X")
+    assert not catalog.key_matches("approval*", "xapproval")
+    assert catalog.key_matches("sandbox_mode", "sandbox_mode")
+    assert not catalog.key_matches("sandbox_mode", "SANDBOX_MODE")
+
+
 def help_text(first_line, usage, options, safety):
     return (f"{first_line}\n\nUsage: {usage}\n\nOptions:\n"
             + "".join(f"      {flag}\n" for flag in options)
