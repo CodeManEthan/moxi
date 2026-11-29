@@ -250,6 +250,12 @@ const STYLES = css`
   .finder li .d, .finder .foot { color: var(--moxi-text-dim); }
   .finder .foot { margin: 6px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; }
   * { box-sizing: border-box; }
+  /* A field or a select takes the theme's colours, not the browser's; a check box takes
+     the accent, as an act. A part's own rule for one wins over these. */
+  :where(select, input:not([type=checkbox], [type=radio])) {
+    font: inherit; color: var(--moxi-text); background-color: var(--moxi-bg);
+    border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
+  :where(input[type=checkbox], input[type=radio]) { accent-color: var(--moxi-accent); }
   p { margin: 0; }
   a, button.act { color: var(--moxi-text); text-decoration: none; cursor: pointer; }
   button.act { padding: 0; border: 0; background: none; font: inherit; }
