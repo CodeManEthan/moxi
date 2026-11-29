@@ -39,7 +39,7 @@ and cleans; `merging` restores what `snapshot` saved).
 **The commit line.** A rebuilt merge's tree is not what `git merge-tree` makes of its two
 heads, so it carries the `Commit-Check:` line for its own staged tree where the repo
 module gives one: rounds loads repo through `moxi.modules.load` and takes the one line of
-`moxi_repo.api.rules(<checkout>)` that starts `Commit-Check:`, reading no other. With repo
+repo's `api.rules(<checkout>)` that starts `Commit-Check:`, reading no other. With repo
 not installed, no commit-proof piece registered, or `rules` raising, there is no line, and
 the commit is made without one; the reason `rules` gave is kept for a hook's refusal.
 
@@ -55,6 +55,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -63,9 +64,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from moxi import proc
+from moxi import files, proc
 
 from . import drift
+from .errors import UnfencedTest
 from .gitreads import Git, GitError, git_env
 
 #: The file in a checkout's git folder that holds the tag of the rebuild running there.
@@ -248,6 +250,8 @@ def commit_line(place: Path) -> tuple[str | None, str | None]:
         return None, f"the repo module did not load: {found.reason}"
     try:
         lines = found.api.rules(place)
+    except UnfencedTest:
+        raise
     except Exception as exc:  # noqa: BLE001 - every failure of rules means no line
         return None, f"moxi repo rules gave no line: {exc}"
     line = next((one for one in lines if one.startswith(CHECK_TRAILER)), None)
@@ -292,7 +296,7 @@ def run_commands(place: Path, generated: Mapping) -> tuple[str | None, str]:
         return leftovers_line(left), ""
     tag_file = git_dir(place) / TAG_FILE
     tag = f"rounds-rebuild-{uuid.uuid4().hex}"
-    tag_file.write_text(tag + "\n", encoding="utf-8")
+    files.atomic_write(tag_file, tag + "\n", mode=0o644)
     deadline = time.monotonic() + float(generated["timeout_s"])
     try:
         for command in generated["commands"]:
@@ -444,7 +448,11 @@ def restore(place: str | os.PathLike, saved: Snapshot) -> None:
             target.unlink(missing_ok=True)
         elif _read(place, path) != data:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+            try:
+                mode = stat.S_IMODE(target.stat().st_mode)
+            except OSError:
+                mode = 0o644
+            files.atomic_write(target, data, mode=mode)
 
 
 __all__ = ["TAG_FILE", "MERGE_TARGET", "COMMITTED", "SOURCE", "FAILED", "CHECK_TRAILER",
