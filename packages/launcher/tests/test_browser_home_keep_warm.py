@@ -1,8 +1,7 @@
-"""`Keep warm` on Home's Sessions row in a browser, through a real shell that starts the
-launcher's real page server: of three waiting sessions only the one a press would cover
-has the button; a press turns its row quiet, moves it down the list and hands the focus to
-its `Open`, while Home's row still names the session that goes cold soonest; and a press
-the launcher refuses leaves its reason on the row's third line.
+"""Keep-warm on Home's Sessions row in a browser, through a real shell that starts the
+launcher's real page server: a waiting session nothing keeps warm is a loud row, a plain
+warning with nothing to press, even where launcher's `/api/running` says keep-warm could
+cover it; its only act is `Open`, and the page posts nothing to launcher's keep-warm route.
 
 The shell runs the fake turns in turns' place and reads the real cache and sessions over
 transcripts the tests write, as `test_browser_home_running.py` does. Each launch is a
@@ -22,7 +21,6 @@ import pytest
 from moxi_dev.testing import wait_for
 from playwright.sync_api import expect
 
-import launcher_fake_turns
 import launcher_page_kit as kit
 
 from moxi_launcher import cachetimers, keepwarm, store
@@ -36,13 +34,11 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
                                  reason="a launch's process is read through the process table")]
 
 ROW, PEER, HEALTH = "launcher.running", "peer.row", "ui.health"
+#: Home's Launches row, last of its rows, which a seeded launch puts there.
+LAUNCHES = "launcher.launches"
 HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
-#: Within this many milliseconds a joiner pass reads a change in a session.
-PASS_MS = 30_000
-#: How long a pressed button waits for a value before it is enabled again, with a margin.
-PRESS_WAIT_MS = 25_000
-COST = "Sends a short turn before each cold time while it waits, at most 3 in a row."
-DRAFT = "Not kept warm: there is text typed in the session's prompt box"
+#: Launcher's keep-warm route, which the page never posts to.
+KEEP_WARM_ROUTE = "/m/launcher/api/keep-warm"
 
 
 @pytest.fixture(scope="module")
@@ -77,14 +73,9 @@ class Launches:
         kit.transcript(config, sid, ago_s=ago_s, hour=True)
         kit.timed(self.shell, sid, asks=[cachetimers.KEEP_WARM] if asks else None)
         self.ids.append(request_id)
-        self.script(sid, draft=False)
-        return request_id, sid
-
-    def script(self, sid: str, *, draft: bool) -> None:
-        """`sid` waits on one subagent from now on, with a draft in its prompt box when
-        `draft`."""
-        self.sessions[sid] = kit.waiting(draft=draft)
+        self.sessions[sid] = kit.waiting(draft=False)
         self.turns.script(sessions=self.sessions)
+        return request_id, sid
 
     def close(self) -> None:
         self.turns.script()
@@ -164,93 +155,44 @@ def _covers(shell, request_id: str) -> list[str]:
 WAITS = {"kind": "subagents", "count": 1}
 
 
-def test_only_a_session_a_press_would_cover_offers_keep_warm_and_a_press_turns_its_row_quiet(
-        ui_page, ui_shell, turns, launches):
+def test_a_loud_row_is_a_plain_warning_with_nothing_to_press_and_the_page_posts_no_keep_warm(
+        ui_page, ui_shell, launches):
+    posts: list[str] = []
+    ui_page.on("request", lambda request: posts.append(request.url)
+               if request.method == "POST" and KEEP_WARM_ROUTE in request.url else None)
     coverable, _ = launches.seed("planner", ago_s=600)
     late, _ = launches.seed("reviewer", ago_s=3200)
     unasked, _ = launches.seed("curator", ago_s=600, asks=False)
+    # Launcher still says keep-warm could cover the first; the page draws nothing for it.
     assert _joined(ui_shell, coverable, waits=WAITS)["coverable"] == {"cap": 3}
-    # Too close to cold for an ask to come, and a watcher that says nothing of asking.
-    assert _joined(ui_shell, late, waits=WAITS, covered=False)["coverable"] is None
-    assert _joined(ui_shell, unasked, waits=WAITS, covered=False)["coverable"] is None
+    _joined(ui_shell, late, waits=WAITS, covered=False)
+    _joined(ui_shell, unasked, waits=WAITS, covered=False)
 
     ui_page.goto("/m/ui/")
     expect(_line(ui_page).locator(".fact .heavy")).to_have_text(
         re.compile(f"^reviewer goes cold at {HOUR}$"))
-    wait_for(lambda: _shown(ui_page) == [ROW, PEER, HEALTH], WAIT_S, interval=0.05,
+    wait_for(lambda: _shown(ui_page) == [ROW, PEER, HEALTH, LAUNCHES], WAIT_S, interval=0.05,
              what=lambda: f"the Sessions row first; seen {_shown(ui_page)}")
 
     component = _opened(ui_page)
     wait_for(lambda: _listed(ui_page)[:1] == [late], WAIT_S, interval=0.05,
              what=lambda: f"the soonest cold first; seen {_listed(ui_page)}")
-    # All three are loud; only the first has `Keep warm`, before its `Open`, with the cost.
+    # All three are loud, each with `Open` alone: no button, no note, no title of a cost.
     for request_id in (coverable, late, unasked):
         row = _session(ui_page, request_id)
         expect(row.locator(".fact.strong")).to_have_text(
             re.compile(f"^goes cold at {HOUR}$"))
         expect(row.locator(".lead.strong")).to_have_text("waiting on 1 subagent")
-    expect(component.get_by_role("button", name="Keep warm")).to_have_count(1)
-    row = _session(ui_page, coverable)
-    press = row.get_by_role("button", name="Keep warm")
-    expect(press).to_have_attribute("title", COST)
-    expect(press).to_have_attribute("aria-description", COST)
-    assert row.locator("[slot='acts']").evaluate_all(
-        "acts => acts.map((act) => act.textContent.trim())") == ["Keep warm", "Open"]
+        assert row.locator("[slot='acts']").evaluate_all(
+            "acts => acts.map((act) => act.textContent.trim())") == ["Open"]
+        expect(row).not_to_have_attribute("note", re.compile("."))
+    expect(component.get_by_role("button")).to_have_count(0)
+    expect(component.locator("[data-act='keep-warm']")).to_have_count(0)
 
-    press.click()
-    expect(row.locator(".fact")).to_have_text("kept warm while 1 subagent runs",
-                                              timeout=PASS_MS)
-    expect(row.locator(".strong")).to_have_count(0)
-    expect(row.get_by_role("button")).to_have_count(0)
-    expect(row.get_by_role("link", name="Open")).to_have_count(1)
-    # The pressed button has left: the focus is on the same session's `Open`.
-    expect(row.get_by_role("link", name="Open")).to_be_focused()
-    # It leaves the top for its place by activity, below the two still loud.
-    wait_for(lambda: _listed(ui_page) == [late, unasked, coverable], WAIT_S, interval=0.05,
-             what=lambda: f"the quiet session last; seen {_listed(ui_page)}")
-    assert _covers(ui_shell, coverable) == ["on"]
-    assert not [c for c in launcher_fake_turns.calls(turns.dir) if c.get("call") == "deliver"]
-
-    # Closed, the row stays heavy, names the session that goes cold soonest and stays first.
+    # Closed again, the row still names the session that goes cold soonest; nothing was posted.
     _line(ui_page).click()
     expect(_line(ui_page)).to_have_attribute("aria-expanded", "false")
     expect(_line(ui_page).locator(".fact .heavy")).to_have_text(
         re.compile(f"^reviewer goes cold at {HOUR}$"))
-    wait_for(lambda: _shown(ui_page) == [ROW, PEER, HEALTH], WAIT_S, interval=0.05,
-             what=lambda: f"the Sessions row first; seen {_shown(ui_page)}")
-
-
-def test_a_refused_press_shows_its_reason_on_the_row_which_stays_loud(
-        ui_page, ui_shell, launches):
-    request_id, sid = launches.seed("planner", ago_s=600)
-    _joined(ui_shell, request_id, waits=WAITS, coverable={"cap": 3})
-    _opened(ui_page)
-    row = _session(ui_page, request_id)
-    press = row.get_by_role("button", name="Keep warm")
-    expect(press).to_be_enabled()
-    looks = "b => [getComputedStyle(b).color, getComputedStyle(b).opacity].join(' ')"
-    enabled_look = press.evaluate(looks)
-
-    # A launch that starts wakes the joiner; once that pass has published, the next comes
-    # no sooner than its interval, so the draft below is typed and cleared again before
-    # any pass reads it, and the row's value does not change.
-    other, _ = launches.seed("scout", ago_s=600)
-    _joined(ui_shell, other, waits=WAITS)
-
-    launches.script(sid, draft=True)
-    press.click()
-    expect(row).to_have_attribute("note", DRAFT)
-    expect(row.locator(".l3")).to_have_text(DRAFT)
-    launches.script(sid, draft=False)
-    expect(row.locator(".fact.strong")).to_have_text(
-        re.compile(f"^goes cold at {HOUR}$"))
-    expect(row.locator(".lead.strong")).to_have_text("waiting on 1 subagent")
-    assert _covers(ui_shell, request_id) == []
-    # No value follows a refusal, so the button comes back after its wait and the note
-    # stays until the row's value next changes.
-    expect(press).to_be_disabled()
-    # A disabled button looks it, though the theme may give its two colours one value.
-    assert press.evaluate(looks) != enabled_look
-    expect(press).to_be_enabled(timeout=PRESS_WAIT_MS)
-    assert press.evaluate(looks) == enabled_look
-    expect(row.locator(".l3")).to_have_text(DRAFT)
+    assert posts == []
+    assert _covers(ui_shell, coverable) == []
