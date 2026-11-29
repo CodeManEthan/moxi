@@ -5,7 +5,8 @@
 - Pages show times by the core's time settings. The shell's document carries
   `data-time-zone` and `data-clock` on its root, the zone and clock `moxi.times.read()`
   gives each time it is served, and the gateway's document carries them beside its own
-  attributes. `/m/ui/client.js` exports `times` (`clock`, `near`, `moment`, `day`,
+  attributes. A shell run in the foreground by `moxi ui serve` shows them by the
+  settings too, whatever `TZ` that command's environment holds. `/m/ui/client.js` exports `times` (`clock`, `near`, `moment`, `day`,
   `date`, `timeOfDay`, `parseTimeOfDay`), which reads them at each call, `timesFor({zone,
   clock})` for a model's test, and `duration`, with the `Times`, `TimeAt`,
   `TimeSettings` and `TimeSpan` types in `client.d.ts`. The forms are the core's, held to
