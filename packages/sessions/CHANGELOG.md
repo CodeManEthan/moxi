@@ -13,6 +13,11 @@
   `last_at` and `ended`; and `/api/list`, `/api/more` and `/api/folders` take a
   `project` filter, refused without projects. The count, the start hooks and the
   subagents' ends are kept per transcript and read on as it grows.
+- A transcript written again at its path, in place or as a new file that took the old
+  one's inode, has its start hooks and its subagents' ends read from its start. A
+  longer one was read on from where the old file's read stopped, so it kept the old
+  file's hooks and ends. Each read now keeps the SHA-256 of the bytes before where it
+  stopped, and reads on only while they are unchanged.
 - The list's find (the page's find field, `/api/list`, `/api/more` and `/api/folders`,
   and `find` on `sessions_list`, `sessions_more` and `session_dirs`) also matches part of
   the name typed for a session in Claude Code, without regard to case, as the row shows

@@ -8,7 +8,9 @@ are swept on the way) and any version 1 endpoint directory left behind, the kept
 asker, since turns removes none by age), when a live
 Codex host last saw the account's rate limits (`codex limits`), the hook times,
 and each harness adapter's rows (`ADAPTER_ROWS`: the Claude plugins, the placed copy,
-`endpoint.json` and the Claude Code version; Codex; the OpenCode host's binary). turns
+`endpoint.json` and the Claude Code version; Codex, with the guards hook in the user's
+Codex config; the OpenCode host's binary and the guards plugin in the user's OpenCode
+plugin folder). turns
 has no doctor command of its own.
 
 The guard rows read the list as an endpoint would, in the doctor's own process (a guard's
@@ -20,7 +22,11 @@ the core's check or a `sessions` function that reads off, listed or not, and `wa
 one on the list whose module is not installed, whose import took over `IMPORT_WARN_MS`,
 or (the removal guard) when the installed Claude Code is newer than the one its rule was
 checked against; `guard <id>: <harness>` says, as information, that a guard on covers no
-call there or that the harness has no pre-tool point. A guard's breaks are records the core shows.
+call there, that the harness has no pre-tool point, that turns' plugin for it (OpenCode's)
+isn't in place, or that the harness is not installed here. A harness that is not installed
+(`GUARD_SETUPS`) is said so in the words of its plugin, hook or runner rows, and `guards`
+names no guard running there, whatever plugin or hook of turns' is left from before. A guard's
+breaks are records the core shows.
 The doctor adds readings and denies nothing.
 """
 
@@ -51,7 +57,18 @@ HARNESS_CLASSES: dict[str, str] = {
     "opencode": "moxi_turns.opencode:OpenCodeHarness",
 }
 #: Where a guard runs on a harness with a pre-tool point.
-GUARD_PLACES = {"claude": "in the runner", "codex": "behind the hook"}
+GUARD_PLACES = {"claude": "in the runner", "codex": "behind the hook",
+                "opencode": "in the plugin"}
+#: `"package.module:function"` saying whether the plugin turns places for a harness whose
+#: adapter has no pre-tool point is in place: its guards run there when it is.
+GUARD_PLUGINS: dict[str, str] = {"opencode": "moxi_turns.opencode_plugin:is_placed"}
+#: The module that places turns' plugin or hook for a harness, by harness: its
+#: `installed` says whether the harness is installed here, the test its setup step skips
+#: by, and its `NOT_INSTALLED` is how its doctor rows say it isn't, which the guard rows
+#: say too.
+GUARD_SETUPS: dict[str, str] = {"claude": "moxi_turns.claude_setup",
+                                "codex": "moxi_turns.codex_user",
+                                "opencode": "moxi_turns.opencode_plugin"}
 #: A guard's import (its module's guards, then its judge) slower than this, in
 #: milliseconds, is a warn.
 IMPORT_WARN_MS = 10.0
@@ -179,6 +196,7 @@ def _guards(settings) -> Iterator[moxi_doctor.Row]:
     loaded = guards.load(env=os.environ)
     max_wait = guards.MAX_WAIT_MS if settings is None else settings[guards.MAX_WAIT_KEY]
     points = _tool_points()
+    absent = _absent()
     fails: dict[str, list[str]] = {}
     warns: dict[str, list[str]] = {}
     fixes: dict[str, str] = {}
@@ -210,10 +228,19 @@ def _guards(settings) -> Iterator[moxi_doctor.Row]:
                 f"its import took {ms:.0f} ms, over {IMPORT_WARN_MS:g} ms")
         where = places.setdefault(o.id, [])
         for harness in guards.HARNESSES:
-            if not points[harness].get("pre"):
+            if harness in absent:
                 info.append(moxi_doctor.Row(
                     MODULE, f"guard {o.id}: {harness}", "ok",
-                    f"on, but {harness} has no pre-tool point, so it runs nowhere there"))
+                    f"on, but {absent[harness]}, so it runs nowhere there"))
+                continue
+            if not points[harness].get("pre"):
+                if harness in GUARD_PLUGINS:
+                    why = f"turns' plugin isn't in place for {harness}"
+                else:
+                    why = f"{harness} has no pre-tool point"
+                info.append(moxi_doctor.Row(
+                    MODULE, f"guard {o.id}: {harness}", "ok",
+                    f"on, but {why}, so it runs nowhere there"))
                 continue
             try:
                 entry = run.entry_for(o, harness, max_wait)
@@ -279,7 +306,8 @@ _BY = {"list": "guards.run", "switch": "its switch", "sessions": "its sessions f
 
 def _tool_points() -> dict[str, dict[str, bool]]:
     """Each harness's `tool_points`, read off its adapter's class; an adapter that does
-    not import reads as having neither point."""
+    not import reads as having neither point. A harness in `GUARD_PLUGINS` has a pre-tool
+    point while turns' plugin for it is in place, and none otherwise."""
     out = {}
     for harness, target in HARNESS_CLASSES.items():
         module_name, _, attr = target.partition(":")
@@ -288,6 +316,28 @@ def _tool_points() -> dict[str, dict[str, bool]]:
                                         attr).tool_points())
         except Exception:  # noqa: BLE001 - a doctor reports, it does not raise
             out[harness] = {"pre": False, "after": False}
+    for harness, target in GUARD_PLUGINS.items():
+        module_name, _, attr = target.partition(":")
+        try:
+            placed = bool(getattr(importlib.import_module(module_name), attr)())
+        except Exception:  # noqa: BLE001 - a doctor reports, it does not raise
+            placed = False
+        out[harness] = {**out.get(harness, {}), "pre": placed}
+    return out
+
+
+def _absent() -> dict[str, str]:
+    """Each harness in `GUARD_SETUPS` that is not installed here, with its module's
+    `NOT_INSTALLED`. A module that does not import, or whose `installed` raises, reads as
+    installed: the harness's own rows report it."""
+    out = {}
+    for harness, module_name in GUARD_SETUPS.items():
+        try:
+            module = importlib.import_module(module_name)
+            if not module.installed():
+                out[harness] = module.NOT_INSTALLED
+        except Exception:  # noqa: BLE001 - a doctor reports, it does not raise
+            continue
     return out
 
 
