@@ -711,13 +711,15 @@ export function dangerSentences(field: FieldDescriptor, value: string): [string,
 
 /** One line under the box. `name` says which line it is, for the page to mark it; `dim`
  * is a note, `problem` what stopped the launch. `command` is a command drawn under the
- * line for the user to copy by hand. */
+ * line for the user to copy by hand. `request` is the launch the line links to in Home's
+ * Launches list. */
 export interface Line {
   name: "starting" | "started" | "failed" | "refused" | "used" | "late" | "stopped" | "copied" | "not-copied"
     | "warning" | "left-out";
   tone: "plain" | "dim" | "problem";
   text: string;
   command?: string;
+  request?: string;
 }
 
 /**
@@ -879,17 +881,17 @@ export function launched(result: ApiResult, run: Run, notes: Line[]):
 /** The launch states that mean the session started. */
 export const LAUNCHED: readonly string[] = ["started", "ready", "sending", "first-sent"];
 
-export const LATE = "Not started yet, and it should have been by now. The Launcher page lists it.";
-export const STOPPED = "Stopped watching this launch. The Launcher page lists it.";
+export const LATE = "Not started yet, and it should have been by now. Launches, below, lists it.";
+export const STOPPED = "Stopped watching this launch. Launches, below, lists it.";
 
-/** The launcher's page as those two lines name it. */
-export const LAUNCHER_PAGE = "Launcher page";
+/** Home's Launches list as those two lines name it. */
+export const LAUNCHES_LIST = "Launches";
 
-/** A line's text around the launcher's page's name, for the page to make the name a link;
- * null for a line that does not send the user there. */
-export function aroundPage(line: Line): [string, string] | null {
-  const at = line.name === "late" || line.name === "stopped" ? line.text.indexOf(LAUNCHER_PAGE) : -1;
-  return at < 0 ? null : [line.text.slice(0, at), line.text.slice(at + LAUNCHER_PAGE.length)];
+/** A line's text around the Launches list's name, for the box to make the name a link to
+ * the launch's row; null for a line that does not send the user there. */
+export function aroundLaunches(line: Line): [string, string] | null {
+  const at = (line.name === "late" || line.name === "stopped") && line.request ? line.text.indexOf(LAUNCHES_LIST) : -1;
+  return at < 0 ? null : [line.text.slice(0, at), line.text.slice(at + LAUNCHES_LIST.length)];
 }
 
 /** `Started in slot 2 · 19:06`, or `Started headless · 19:06`, from what the row records;
@@ -927,14 +929,15 @@ export function followed(flight: Flight, result: ApiResult, hour: Clock = HOUR):
     return fail(read.why || row.reason || "the launcher gave no reason");
   }
   if (row.stale === true && flight.phase === "starting") {
-    return { ...flight, phase: "late", lines: [{ name: "late", tone: "plain", text: LATE }] };
+    return { ...flight, phase: "late", lines: [{ name: "late", tone: "plain", text: LATE, request: row.request_id }] };
   }
   return flight;
 }
 
 /** The end of the follow: the row never came, or never left its first state. */
 export function stopped(flight: Flight): Flight {
-  return following(flight) ? ended([{ name: "stopped", tone: "plain", text: STOPPED }], flight.notes) : flight;
+  if (!following(flight)) return flight;
+  return ended([{ name: "stopped", tone: "plain", text: STOPPED, request: flight.status?.request }], flight.notes);
 }
 
 /** An edit of the box: the lines of a launch that has ended go, and a late launch is no

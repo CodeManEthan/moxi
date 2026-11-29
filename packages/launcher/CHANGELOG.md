@@ -65,6 +65,17 @@
 - `moxi config set` and the launch defaults writer no longer crash on a valid
   `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
   written under `[defaults]`, and the file keeps its order and comments.
+- Home has a Launches row, last of its rows and always open under its own heading with
+  today's count and `All launches`: the newest launches, each with its time, name,
+  preset, harness, model, effort and state, a failed one's reason under it, and opened,
+  where it ran, its folder, its request id and its live state.
+  `All launches` reads older pages in place, and `#launch-<request id>` on Home opens one
+  launch. The phone's Home has no such row. The row is bare (Home draws no line for it),
+  so the `ui` extra asks for moxi-ui 0.2.9 or later, the first to read `bare`.
+- Each row of `GET /api/launches` and the topic `launches` carries `name`, `model` and
+  `effort`.
+- Home's lines for a launch that is late or no longer watched link to its row in Home's
+  Launches list, in place of the launcher's page.
 - The `lead_fleet` row (`--lead-fleet`, off by default, needs turns and fleet) stamps
   `MOXI_FLEET_LEAD=1`, the variable fleet's API names, so fleet's start row makes the
   session the fleet lead. A relaunch and a resume keep it; a fork drops it. A new extra,

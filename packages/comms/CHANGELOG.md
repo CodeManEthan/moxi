@@ -7,6 +7,8 @@
   seat whose identity that name is, with its preset. Without
   launcher, and on the phone, where Home seats no box, the link is absent. `Message`
   stays.
+- The connector's message tools answer a read comms refuses with the code `refused` again,
+  not `on_refused`, which a rename of callback names had put there by mistake.
 - With the connector 0.1.1, comms gives the connector's `startup` tool its `mail`
   section: one line naming comms' name in the Claude apps, how many messages wait for
   it, how old the oldest is and who sent them, with no message text or id. It reads the
