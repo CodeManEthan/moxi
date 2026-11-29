@@ -139,7 +139,7 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex", "grok")
+HARNESSES = ("claude", "codex", "grok", "muse")
 
 
 class _FromFiles(Mapping):
@@ -187,6 +187,8 @@ TAKES_POLICY = "takes_policy_directors"
 #: for the bypass and `--not-so-yolo` for approve-for-me. Grok's approve every tool
 #: (`--always-approve`, and its hidden `--yolo`) or add an allow rule (`--allow`, and the
 #: hidden `--allowedTools` and `--allowed-tools`), each what its permission mode sets.
+#: Muse's `--yolo` turns approval and the sandbox off and trusts the folder; it stands
+#: in for `disable_approval`.
 POSTURE_FLAGS = {
     "claude": {"--dangerously-skip-permissions": "permission_mode",
                "--allow-dangerously-skip-permissions": "permission_mode"},
@@ -200,6 +202,7 @@ POSTURE_FLAGS = {
              "--allow": "permission_mode",
              "--allowedTools": "permission_mode",
              "--allowed-tools": "permission_mode"},
+    "muse": {"--yolo": "disable_approval"},
 }
 #: Flags of turns' Codex host that a launch never passes on, though the host takes them,
 #: each with what to do instead. A thread is resumed only through the launcher's own
