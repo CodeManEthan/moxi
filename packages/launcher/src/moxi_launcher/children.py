@@ -101,8 +101,6 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "name": KeySpec(_STR, ""),
     "lifetime": KeySpec(_ENUM, "with-parent", ("until-report", "with-parent")),
     "requires": KeySpec(_LIST, []),
-    "tool_limit": KeySpec(_ENUM, "none", ("none", "read-only", "listed")),
-    "tool_limit_list": KeySpec(_LIST, []),
     "run_limit_s": KeySpec(_INT, 0, low=0),
     "run_limit_calls": KeySpec(_INT, 0, low=0),
 })
@@ -410,9 +408,6 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
     if settings["start"] == "fork" and "context" in values:
         raise ChildRefused("child-key", name, "a fork takes no context: it carries the "
                            "session's own", "drop context, or set start = \"fresh\"")
-    if settings["tool_limit_list"] and settings["tool_limit"] != "listed":
-        raise ChildRefused("child-key", name, "tool_limit_list is taken only with "
-                           "tool_limit = \"listed\"", "set tool_limit = \"listed\"")
     if settings["start"] == "fork":
         for row_name in rows:
             found = catalog.row(harness, row_name)
@@ -463,7 +458,31 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
     if settings["target"][0] == "slot" and not conditions("slots-here"):
         raise ChildRefused("child-needs", name, f"child.{name} runs in a slot, and slots "
                            "don't run here", _hint_leave_out(name))
+    _check_tools(name, harness, settings)
     return Child(name, MappingProxyType(settings), origin)
+
+
+def tool_rows(settings: Mapping[str, object]) -> dict[str, object]:
+    """The tool-limit rows a child runs with: its own, with the report command added to
+    its list when it owes a report (`tool_limit.with_report`)."""
+    from . import tool_limit
+
+    rows = settings.get("rows") or {}
+    own = {k: rows[k] for k in (tool_limit.LIMIT, tool_limit.LIST) if k in rows}
+    report = settings.get("report") or {}
+    if report.get("to") in ("parent", "caller"):
+        own = tool_limit.with_report(own)
+    return own
+
+
+def _check_tools(name: str, harness: str, settings: Mapping[str, object]) -> None:
+    from . import tool_limit
+
+    try:
+        tool_limit.refuse(harness, tool_rows(settings))
+    except Refused as exc:
+        raise ChildRefused(getattr(exc, "code", "child-key"), name,
+                           f"{exc.row}: {exc.problem}", exc.hint) from exc
 
 
 def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
@@ -479,7 +498,7 @@ def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
         out.append(("turns", "turns fires it at each prompt"))
     if settings.get("hold") != "none":
         out.append(("turns", "turns holds the prompt"))
-    if settings.get("tool_limit") in ("read-only", "listed"):
+    if (settings.get("rows") or {}).get("tool_limit") in ("read-only", "listed"):
         out.append(("turns", "turns' guard enforces its tool limit"))
     if (settings.get("target") or [None])[0] == "slot":
         out.append(("slots", "it runs in a slot"))
@@ -557,4 +576,4 @@ def show(cat: Catalogue, name: str) -> dict[str, object]:
 __all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpec", "KEYS",
            "REPORT_KEYS", "FORK_ROWS", "NOT_YET", "NAME_FORM", "ChildRefused", "Saved",
            "Child", "shipped", "Catalogue", "merge", "check_child", "needs", "nested",
-           "resolve_on", "show"]
+           "resolve_on", "show", "tool_rows"]

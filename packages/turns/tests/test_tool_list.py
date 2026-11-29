@@ -209,3 +209,14 @@ def test_the_runners_copy_of_the_stand_in_refusal_is_the_guards():
     found = re.search(r'export const NO_TOOL_LIST_DENY = "([^"]*)"', source)
     assert found is not None and found.group(1) == tl.NO_GUARD
     assert f"'{tl.GUARD_ID}'" in source and f"'{tl.STAND_IN}'" in source
+
+
+def test_the_column_answers_problems_stamp_and_read_only_on_the_api():
+    import moxi_turns
+
+    col = moxi_turns.tool_map("claude")
+    assert col.problems(["read", "write"])[0][0] == tl.ENTRY
+    assert col.problems(["read", "command:git log"]) == []
+    assert moxi_turns.tool_map("codex").problems(["read"])[0][0] == tl.NOT_YET
+    assert tuple(col.read_only) == ("read", "search")
+    assert tl.read_stamp(col.stamp(["read"], "/w")) == tl.Stamp(("read",), "/w")

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Tool limits: the `tool_limit` row (`none`, `read-only`, `listed`) and `tool_limit_list`
+  (entries `read`, `search`, `edit`, `command:<words>`) limit what a session may do. On
+  Claude Code a limit composes `--permission-mode dontAsk` with the allowed tools turns'
+  map gives for the list, and stamps the list for turns' tool-list guard; it needs turns.
+  An entry outside the form (`tool-list-entry`) or one the harness can't express
+  (`tool-list-unmapped`) is refused at check, as is a limit typed beside the rows it
+  composes; both forms on Codex are refused `not-yet`. A child that owes a report always
+  has `command:moxi turns report` in its list. Library: `moxi_launcher.tool_limit`.
 - Child presets: a `[child.NAME]` table in `presets.toml` saves a session another
   session launches, and a module can ship them in the `moxi.launcher.presets` entry point
   group. A seat, project or `[defaults]` turns one on with a nested

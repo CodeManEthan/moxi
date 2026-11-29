@@ -1957,6 +1957,10 @@ def resolve(request, *, presets: Presets | None = None,
     _headless_rows(harness, target, identity, values, chosen, warnings)
     catalog.refuse_wrapper_flags(harness, identity, values.get(catalog.EXTRA) or ())
 
+    from . import tool_limit
+
+    tool_limit.refuse(harness, values,
+                      typed=frozenset(n for n, s in sources.items() if s == TYPED), env=env)
     kids = _children_on(request, found=presets, preset=preset, harness=harness,
                       available=avail, env=env)
     links = {name for name, on in (

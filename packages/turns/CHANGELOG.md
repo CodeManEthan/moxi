@@ -7,7 +7,9 @@
   `turns.tool-list` guard refuses, on Claude Code, every call the list does not admit,
   reading turns' map from each entry to the harness's calls (`moxi_turns.tool_map`,
   `tool_list`). It fails closed, and the Claude runner refuses every call of a stamped
-  session until its table holds the guard.
+  session until its table holds the guard. A map's column also answers what refuses a
+  list there (`Column.problems`), the stamp's value (`Column.stamp`) and `read-only`'s
+  list (`Column.read_only`), which the launcher composes from.
 - Every Codex run on the machine is guarded, one typed by hand and `codex exec`
   included: `moxi install turns` writes a `PreToolUse` hook running
   `moxi-turns-ping --guards-only --harness codex` into your Codex config folder

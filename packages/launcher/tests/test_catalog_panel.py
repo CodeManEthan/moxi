@@ -34,6 +34,7 @@ ASSIGNED = {
     ("model", None): {"harness", "model", "effort"},
     ("access", "Mode"): {"permission_mode", "sandbox", "approval"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
+    ("access", "Tool limit"): {"tool_limit", "tool_limit_list"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
     ("tools", "MCP"): {"mcp_config"},
     ("tools", "Web & browser"): {"search"},
@@ -57,6 +58,7 @@ ELSEWHERE = {"cwd", "project", "target", "slot", "brief", "brief_file"}
 NOT_CARRIED = {"cwd", "project", "scratch", "brief", "brief_file", "handoff", "target", "slot",
                "name"}
 LABELS = {
+    "tool_limit": "Tool limit", "tool_limit_list": "Tool list",
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
     "cwd": "Folder", "project": "Project", "scratch": "Scratch folder",
     "identity": "Comms identity", "scope": "Comms scope", "director": "Directors",

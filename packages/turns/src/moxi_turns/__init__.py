@@ -103,6 +103,11 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # edit, command:<words>) to the harness's calls; a launch
                               # stamps the list in TOOLS_ENV and turns' tool-list guard
                               # refuses every call it does not admit
+    col.problems(entries)     # [(code, text)]: tool-list-entry, tool-list-unmapped or
+                              # not-yet; empty when the list runs on that harness
+    col.allowed_tools(entries)   # the tool names the list admits a call of there
+    col.stamp(entries, start_dir)   # the TOOLS_ENV value; col.read_only is read-only's
+                              # list
     turns.command_word_index(command, *, dialect="sh")   # the index of the word naming
                               # what a command runs, past assignments (PowerShell's too),
                               # reserved words and wrappers; None when it runs nothing

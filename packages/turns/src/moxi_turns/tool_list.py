@@ -117,6 +117,34 @@ class Column:
         """The tools entry kind `kind` (or `always`) admits by name here."""
         return tuple(self.tools.get(kind, ()))
 
+    #: `read-only`, as a list.
+    read_only = READ_ONLY
+
+    def problems(self, entries: Iterable[object]) -> list[tuple[str, str]]:
+        """What refuses the list `entries` here, as `list_problems` gives it."""
+        entries = list(entries)
+        out = [(ENTRY, why) for why in map(entry_problem, entries) if why]
+        if out:
+            return out
+        if not self.live:
+            return [(NOT_YET, f"tool lists on {self.harness} are not built yet")]
+        for entry in entries:
+            kind = entry_kind(entry)
+            if kind in ("read", "search") and self.shell is None and not self.named(kind):
+                out.append((UNMAPPED, f"{entry} needs a shell turns can read, and "
+                                      f"{self.harness} has none here"))
+            elif kind == "command" and self.shell is None:
+                out.append((UNMAPPED, f"{entry} needs a shell turns can read, and "
+                                      f"{self.harness} has none here"))
+            elif kind == "edit" and not self.named("edit"):
+                out.append((UNMAPPED, f"{self.harness} has no edit call turns maps"))
+        return out
+
+    def stamp(self, entries: Iterable[str], start_dir: str | os.PathLike | None) -> str:
+        """The value of `TOOLS_ENV` for the list `entries` and the starting folder
+        `start_dir` (`stamp`)."""
+        return stamp(entries, start_dir)
+
     def allowed_tools(self, entries: Iterable[str]) -> tuple[str, ...]:
         """Every tool name the list `entries` admits a call of here, the shell's when an
         entry has a shell part: what a harness's flags allow by name. In first-seen
@@ -188,30 +216,14 @@ def list_problems(entries: Iterable[object], harness: str, *,
     """What refuses the list `entries` on `harness`, as `(code, text)` pairs: `ENTRY` for
     an entry outside the form, `UNMAPPED` for one the map can't express there, `NOT_YET`
     for a column not yet live. Empty when the list runs there."""
-    out: list[tuple[str, str]] = []
     entries = list(entries)
-    for entry in entries:
-        why = entry_problem(entry)
-        if why is not None:
-            out.append((ENTRY, why))
+    out = [(ENTRY, why) for why in map(entry_problem, entries) if why]
     if out:
         return out
     column = tool_map(harness, env=env)
     if column is None:
         return [(UNMAPPED, f"turns maps no tool list on {harness}")]
-    if not column.live:
-        return [(NOT_YET, f"tool lists on {harness} are not built yet")]
-    for entry in entries:
-        kind = entry_kind(entry)
-        if kind in ("read", "search") and column.shell is None and not column.named(kind):
-            out.append((UNMAPPED, f"{entry} needs a shell turns can read, and {harness} "
-                                  "has none here"))
-        elif kind == "command" and column.shell is None:
-            out.append((UNMAPPED, f"{entry} needs a shell turns can read, and {harness} "
-                                  "has none here"))
-        elif kind == "edit" and not column.named("edit"):
-            out.append((UNMAPPED, f"{harness} has no edit call turns maps"))
-    return out
+    return column.problems(entries)
 
 
 # -- the stamp ---------------------------------------------------------------------------

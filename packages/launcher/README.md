@@ -331,6 +331,40 @@ text never sent, with its warnings, or the refusal with every problem the check 
 `POST /api/preset-remove` takes one out, with `was` as a save sends it. Both are desk
 only: the phone's gateway reaches neither.
 
+### Tool limits
+
+Two rows limit what a session may do, a child preset's included. `tool_limit` is `none`
+(the default), `read-only`, or `listed`; with `listed`, `tool_limit_list` holds the list,
+each entry one of:
+
+- `read`: read a file's text;
+- `search`: find files by name, or lines by their text;
+- `edit`: write or change a file inside the session's starting folder;
+- `command:<words>`: run a command that starts with these words, word for word.
+
+`read-only` is the list `["read", "search"]`. Every list also allows the harness's
+bookkeeping call (Claude Code's `TodoWrite`). A list is written once and means the same
+calls on every harness: turns keeps the map from each entry to each harness's calls. A
+shell command is allowed only when it is a plain pipeline (no redirection, substitution,
+chaining or background) whose every command an entry allows: `read` allows `cat`, `head`,
+`tail`, `wc` and `cut`, `search` allows `grep` and `ls`.
+
+On Claude Code a limit composes `--permission-mode dontAsk` with `--allowedTools` naming
+the tools the list allows, over whatever the launch's rows set, and stamps the list for
+turns' tool-list guard, which refuses every call the list does not allow and fails
+closed. They are permission flags, not the tool set, so a fork keeps its parent's tool
+definitions and prompt cache. The launch records the rows as asked, so a fork or a replay
+composes the limit again. A limit needs turns. On Codex both forms are refused
+`not-yet` for now.
+
+A launch is refused at check with nothing written for an entry outside the form
+(`tool-list-entry`), an entry the map can't express on the launch's harness
+(`tool-list-unmapped`, such as a command on a Claude Code with no Bash), a
+`tool_limit_list` without `listed`, a `listed` with no list, and a limit typed beside a
+row it composes (`--permission-mode` or `--allowed-tools` on Claude Code). A child that
+owes a report always has `command:moxi turns report` added to its list, so a limit never
+stops it reporting.
+
 ### Child presets
 
 A child preset is a saved setup for a session another session launches: what it starts

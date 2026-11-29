@@ -172,7 +172,6 @@ def test_a_child_with_no_report_need_not_set_its_delivery():
     ({"brief": "a", "brief_from": "memory.recall"}, "set two ways"),
     ({"brief_from": "recall"}, "must be <module>.<name>"),
     ({"context": "none"}, "a fork takes no context"),
-    ({"tool_limit_list": ["read"]}, "only with tool_limit"),
     ({**RUNS, "report": {"to": "none"}}, "a hold until the report needs a report"),
     ({**RUNS, "name": "Sub-1"}, "can't be a comms sender's word"),
 ])
