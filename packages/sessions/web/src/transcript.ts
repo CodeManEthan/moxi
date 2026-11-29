@@ -63,8 +63,8 @@ export interface HeadView {
   /** The word that shows and hides the header's other facts. */
   details: string | null;
   refresh: string;
-  /** The link that opens Home's box on this session. Null for a subagent, and without
-   * launcher. */
+  /** The link that opens Home's box on this session. Null for a subagent, and where
+   * launcher can't resume the session. */
   box: { text: string; route: string } | null;
   /** The account's home folder, for wording a folder among the details. */
   home: string | null;
@@ -76,8 +76,8 @@ export interface HeadView {
  * The name is never the session's id and never a title its harness made up: it is the
  * name the list gives the row. The second line names the harness by its id and the
  * model, then from the start to the last change, each with its day; a part that was not
- * read is left out. `box` asks for the link into Home's box on this session; a subagent
- * has none.
+ * read is left out. `box` says launcher can resume the session, which draws the link into
+ * Home's box on it; a subagent has none.
  */
 export function headView(target: Target, feed: FeedState<SessionAnswer> | null, zone: Zone = LOCAL,
                        box = false): HeadView {

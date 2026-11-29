@@ -2,13 +2,14 @@
 // and no request so the Node tests can read it. From `/api/session`'s answer to the lines
 // drawn under the row: the newest typed message, the newest reply, the subagents, the
 // `Session` line, the `Cache` line, the harness's own command for picking the session up
-// again, and under them the link to the transcript, `Resume` into Home's box when launcher
-// is installed, and `Copy id`.
+// again, and under them the link to the transcript, `Resume` into Home's box where launcher
+// can resume the session, and `Copy id`.
 //
 // A piece whose fact the answer does not carry is null and is not drawn. The `Cache` line,
-// the link to the transcript, `Resume` and `Copy id` come from the row itself, so they are
-// there while the answer is on its way and when it does not come. `Resume` is absent
-// without launcher, and nothing stands in its place. The harness command line stays.
+// the link to the transcript and `Copy id` come from the row itself, so they are there
+// while the answer is on its way and when it does not come. `Resume` comes from launcher's
+// answer, not this one: it is absent without launcher and where launcher can't resume the
+// session, and nothing stands in its place. The harness command line stays.
 //
 // Every string here goes into the page as text.
 
@@ -96,7 +97,7 @@ export interface OpenedView {
   } | null;
   /** The link to the session's transcript; null for a harness the page has no view for. */
   transcript: { text: string; route: string } | null;
-  /** The link that opens Home's box on this session. Null without launcher. */
+  /** The link that opens Home's box on this session. Null where launcher can't resume it. */
   box: { text: string; route: string } | null;
   copyId: { text: string; id: string };
 }
