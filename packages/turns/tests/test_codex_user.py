@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 from pathlib import Path
@@ -22,7 +25,9 @@ import pytest
 
 import fake_codex
 from conftest import write_config
+from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns import codex, codex_hooks, codex_shell, codex_user, guards_ping, harness_setup
+from moxi_turns import codex_protocol, codex_ws
 from moxi_turns.codex_user import CONFIG_FILE, HOOKS_FILE
 from test_codex_shell import stand_in_ping
 
@@ -120,6 +125,66 @@ def hooks_list(program: str, cwd: Path, flags=()) -> list[dict]:
         server.stop()
         shutil.rmtree(server_dir, ignore_errors=True)
     return [h for entry in result.get("data") or [] for h in entry.get("hooks") or []]
+
+
+def hooks_list_stdio(program: str, cwd: Path, flags=()) -> list[dict]:
+    """`hooks/list` through an app-server's cross-platform standard input protocol."""
+    proc = subprocess.Popen(
+        [program, "app-server", *flags], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+    answers: queue.Queue[dict] = queue.Queue()
+
+    def read_answers():
+        for line in proc.stdout:
+            try:
+                answers.put(json.loads(line))
+            except ValueError:
+                continue
+
+    threading.Thread(target=read_answers, daemon=True).start()
+    deadline = time.monotonic() + 60
+
+    def send(frame):
+        proc.stdin.write(json.dumps(frame) + "\n")
+        proc.stdin.flush()
+
+    def answer(rid):
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                pytest.fail(f"Codex did not answer request {rid} within 60 s")
+            try:
+                item = answers.get(timeout=left)
+            except queue.Empty:
+                pytest.fail(f"Codex did not answer request {rid} within 60 s")
+            if item.get("id") != rid:
+                continue
+            if "error" in item:
+                pytest.fail(f"Codex answered request {rid} with an error: {item['error']}")
+            return item.get("result") or {}
+
+    try:
+        send(codex_protocol.request(
+            1, "initialize",
+            codex_protocol.initialize_params(codex_ws.CLIENT_NAME, codex_ws.CLIENT_VERSION),
+        ))
+        answer(1)
+        send(codex_protocol.notification("initialized"))
+        send(codex_protocol.request(2, "hooks/list", {"cwds": [str(cwd)]}))
+        result = answer(2)
+        return [hook for entry in result.get("data") or []
+                for hook in entry.get("hooks") or []]
+    finally:
+        if proc.stdin is not None:
+            proc.stdin.close()
+        proc.terminate()
+        try:
+            proc.wait(PROC_WAIT_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(PROC_WAIT_S)
 
 
 def real_trust(tmp_path) -> dict[str, str]:
@@ -862,14 +927,13 @@ def test_the_host_names_its_socket_to_the_hooks_on_its_app_server(short_runtime)
 
 
 @needs_codex
-@needs_unix_sockets
 def test_the_host_trust_key_is_the_key_codex_reports(tmp_path):
-    """The host trusts its `-c` hooks by `codex_hooks.KEY_SOURCE` keys; this Codex lists
-    them under the same keys on this system, so it trusts them."""
+    """The host trusts its hooks by `codex_hooks.key_source()` keys; this Codex lists
+    those same keys on this system as trusted."""
     config_dir().mkdir(parents=True)     # Codex starts only with its folder there
     flags, keys = codex_hooks.session_flags(["ping"], tmp_path / "h.sock",
                                             pre_matcher="Bash")
-    listed = {h["key"]: h for h in hooks_list(REAL_CODEX, tmp_path, flags)
+    listed = {h["key"]: h for h in hooks_list_stdio(REAL_CODEX, tmp_path, flags)
               if h.get("source") == "sessionFlags"}
     assert set(listed) == set(keys)
     assert {h["trustStatus"] for h in listed.values()} == {"trusted"}

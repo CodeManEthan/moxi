@@ -46,7 +46,8 @@ so parallel subagents' calls are judged together.
 
 A guard that declared ``on_error = "deny"`` holds when the host can't answer. The
 ``PreToolUse`` command carries ``--refuse-unanswered``, the cover rule (patterns, ``who``,
-``match``) of every entry the host hands ``refuse_table`` at launch, fixed for the launch
+``match``) of every entry the host hands ``refuse_table`` at launch, as base64url of its
+JSON and fixed for the launch
 like the matcher: a host with no window hands it the removal, no-nested-agents and
 ask-step entries (``on_error = "deny"`` there) and the stand-ins too. A ping
 that gets no answer (no host, a host fault, or its wait passed) refuses the call when one
@@ -65,8 +66,8 @@ itself (`host_answers`).
 
 Trust. Each hook is trusted for the launch by its hash in ``-c hooks.state={...}``: sha256
 over the canonical JSON (sorted keys, no spaces) of ``{event_name, hooks: [handler]}``,
-plus ``matcher`` for a group that has one. Its key is
-``/<session-flags>/config.toml:<event_label>:<group>:<handler>``. One ``hooks.state``
+plus ``matcher`` for a group that has one. Its key's file part is system-specific
+(``key_source``), followed by ``:<event_label>:<group>:<handler>``. One ``hooks.state``
 holds every key, since a second replaces the first.
 """
 
@@ -80,23 +81,24 @@ _STARTED = time.time()
 # The imports below come after the stamp on purpose.
 
 import argparse
+import base64
 import hashlib
 import json
 import logging
 import os
 import re
-import shlex
 import socket
 import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import hooktimes, protocol
+from . import codex_shell, hooktimes, protocol
 
 log = logging.getLogger("moxi.turns.codex.hooks")
 
-KEY_SOURCE = "/<session-flags>/config.toml"
+KEY_SOURCE_POSIX = "/<session-flags>/config.toml"
+KEY_SOURCE_WINDOWS = "C:\\<session-flags>\\config.toml"
 TRUSTED = "trusted"
 DEFAULT_TIMEOUT = 600
 INTERRUPT_TIMEOUT = 3
@@ -170,15 +172,26 @@ def hooks_socket(endpoint_dir) -> Path:
     return Path(protocol.endpoint_socket(endpoint_dir, protocol.CODEX_HOOKS_SOCK))
 
 
+def key_source(windows: bool | None = None) -> str:  # noqa: FBT001 -- mirrors Codex by system
+    """The synthetic session-flags file Codex keys on this system.
+
+    Codex resolves it against ``/`` on Linux and macOS and the literal ``C:\\`` on
+    Windows, whatever the system drive is.
+    """
+    windows = os.name == "nt" if windows is None else windows
+    return KEY_SOURCE_WINDOWS if windows else KEY_SOURCE_POSIX
+
+
 def command(ping: list[str], socket_path, event: HookEvent,
-            wait_s: float = PING_TIMEOUT, refuse: str | None = None) -> str:
+            wait_s: float = PING_TIMEOUT, refuse: str | None = None, *,
+            shell: codex_shell.HookShell | None = None) -> str:
     argv = [*ping, "--socket", str(socket_path)]
     if refuse is not None:
         argv += ["--refuse-unanswered", refuse]
     argv += ["--wait-s", f"{wait_s:g}", event.event]
     if event.source:
         argv += ["--source", event.source]
-    return shlex.join(argv)
+    return codex_shell.command_line(argv, shell or codex_shell.hook_shell())
 
 
 def handler(cmd: str, timeout: int) -> dict:
@@ -186,7 +199,7 @@ def handler(cmd: str, timeout: int) -> dict:
 
 
 def hook_key(label: str, group: int = 0, index: int = 0) -> str:
-    return f"{KEY_SOURCE}:{label}:{group}:{index}"
+    return f"{key_source()}:{label}:{group}:{index}"
 
 
 def trusted_hash(label: str, one: dict, matcher: str | None = None) -> str:
@@ -247,14 +260,25 @@ def names(match: str | None, pattern: str) -> bool:
 
 def refuse_table(entries) -> str | None:
     """The `--refuse-unanswered` value: the cover rule of each guard in `entries` (a
-    host's table) that declared `on_error = "deny"`, as compact JSON, or None when none
-    did."""
+    host's table) that declared `on_error = "deny"`, as base64url of compact JSON, or
+    None when none did. The value starts with ``W3`` and never ``-``."""
     rows = [{"calls": list(e.calls), "who": e.who,
              "match": dict(e.match) if e.match else None, "match_flags": e.match_flags}
             for e in entries if e.on_error == "deny" and e.calls]
     if not rows:
         return None
-    return json.dumps(rows, sort_keys=True, separators=(",", ":"))
+    raw = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def read_refuse_table(value: str) -> list:
+    """Read the base64url table, or the JSON form a host from before an upgrade uses."""
+    raw = value if value.startswith("[") else \
+        base64.urlsafe_b64decode(value.encode("ascii")).decode("utf-8")
+    rows = json.loads(raw)
+    if not isinstance(rows, list):
+        raise ValueError("the refuse table is not a list")
+    return rows
 
 
 def refuses(table: str, data: dict) -> bool:
@@ -271,9 +295,7 @@ def refuses(table: str, data: dict) -> bool:
         agent_id = agent_id if isinstance(agent_id, str) and agent_id else None
         given = data.get("tool_input")
         given = given if isinstance(given, dict) else {}
-        rows = json.loads(table)
-        if not isinstance(rows, list):
-            return True
+        rows = read_refuse_table(table)
         return any(Entry.of("refuse", row).covers(tool, agent_id, given) for row in rows)
     except Exception:  # noqa: BLE001 - a table it can't read fails closed
         return True
@@ -310,7 +332,8 @@ def session_flags(ping: list[str], socket_path, *, hold_wait_s: float = PING_TIM
                   prompt_wait_s: float | None = None,
                   pre_matcher: str | None = None, guard_wait_s: float = PING_TIMEOUT - 1,
                   refuse: str | None = None,
-                  after_tool: bool = False, after_wait_s: float = PING_TIMEOUT - 1) \
+                  after_tool: bool = False, after_wait_s: float = PING_TIMEOUT - 1,
+                  shell: codex_shell.HookShell | None = None) \
         -> tuple[list[str], dict[str, str]]:
     """The launch's `-c` hook flags and the trust key and hash of each hook.
 
@@ -322,7 +345,9 @@ def session_flags(ping: list[str], socket_path, *, hold_wait_s: float = PING_TIM
     `PreToolUse` is added only with a `pre_matcher` (`matcher`), its ping waiting
     `guard_wait_s` plus a margin, and carrying `refuse` (`refuse_table`) when given;
     `PostToolUse` only with `after_tool`, for every tool, its ping waiting `after_wait_s`
-    plus the margin."""
+    plus the margin. Commands use the form of the shell Codex runs hooks through; a word
+    it cannot carry stops the launch and names that word."""
+    shell = shell or codex_shell.hook_shell()
     argv: list[str] = []
     keys: dict[str, str] = {}
     for event in EVENTS:
@@ -334,7 +359,8 @@ def session_flags(ping: list[str], socket_path, *, hold_wait_s: float = PING_TIM
             event_wait_s = prompt_wait_s + 1
         else:
             event_wait_s = listen_wait_s + 1
-        one = handler(command(ping, socket_path, event, event_wait_s), event.timeout)
+        one = handler(command(ping, socket_path, event, event_wait_s, shell=shell),
+                      event.timeout)
         argv += ["-c", f"hooks.{event.event}={_toml([{'hooks': [one]}])}"]
         keys[hook_key(event.label)] = trusted_hash(event.label, one)
     tools = []
@@ -343,7 +369,8 @@ def session_flags(ping: list[str], socket_path, *, hold_wait_s: float = PING_TIM
     if after_tool:
         tools.append((POST_TOOL, EVERY_TOOL, after_wait_s, None))
     for event, match, wait_s, refusing in tools:
-        one = handler(command(ping, socket_path, event, _ping_wait(wait_s), refusing),
+        one = handler(command(ping, socket_path, event, _ping_wait(wait_s), refusing,
+                              shell=shell),
                       event.timeout)
         argv += ["-c", f"hooks.{event.event}={_toml([{'matcher': match, 'hooks': [one]}])}"]
         keys[hook_key(event.label)] = trusted_hash(event.label, one, match)
@@ -784,9 +811,11 @@ def main(argv=None) -> int:
 
 __all__ = [
     "EVENTS", "EVENT_NAMES", "EVERY_TOOL", "HookEvent", "HookServer", "HooksUntrusted",
-    "KEY_SOURCE", "PING_EVENTS", "POST_TOOL", "PRE_TOOL", "TOOL_EVENTS", "TOOL_EVENT_NAMES",
+    "KEY_SOURCE_POSIX", "KEY_SOURCE_WINDOWS", "PING_EVENTS", "POST_TOOL", "PRE_TOOL",
+    "TOOL_EVENTS", "TOOL_EVENT_NAMES",
     "CANNOT_CHECK", "HOLDS", "HOLDS_WAIT_S", "HOST_ENV", "PING_SCRIPT", "TRUSTED",
     "command", "handler", "hook_fields", "hook_key", "hooks_socket", "host_answers",
-    "main", "matcher", "names", "refuse_table", "refuses", "selects", "session_flags",
+    "key_source", "main", "matcher", "names", "read_refuse_table", "refuse_table",
+    "refuses", "selects", "session_flags",
     "trust_problem", "trusted_hash",
 ]
