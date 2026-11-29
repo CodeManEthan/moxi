@@ -78,6 +78,9 @@ export interface FrameFacts {
   today: string | null;
   hasCache: boolean;
   hasLauncher: boolean;
+  /** Home's box opens from this page: launcher is installed and the page is not on the
+   * phone, where Home seats no box. A name with mail and no session then offers `Launch`. */
+  opensBox?: boolean;
   /** Each bound address's running launch, with launcher installed; null without it. */
   launched?: ReadonlyMap<string, Launched> | null;
   /** The address the open box writes to while it holds a Send's answer: its row stays. */
@@ -261,7 +264,7 @@ export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
   const stale = !up;
   const mailValue = mail.value;
   const agents = shown === null || facts.now === null ? { rows: [], others: [] }
-    : agentsOf(shown, mailValue, { now: facts.now, when, hasCache: facts.hasCache, hasLauncher: facts.hasLauncher,
+    : agentsOf(shown, mailValue, { now: facts.now, when, hasCache: facts.hasCache, opensBox: facts.opensBox === true,
                                    launched: facts.launched ?? null, keep: facts.keep ?? null });
 
   let down: Down | null = null;

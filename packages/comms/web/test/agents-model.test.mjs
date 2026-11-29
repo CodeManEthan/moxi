@@ -97,21 +97,22 @@ test("one row per name: a scoped address with mail is a line under its name's ro
   assert.deepEqual(got.acts, [{ kind: "message", to: "builder-2" }]);
 });
 
-test("with launcher a name with mail and no session offers Launch first, on Home's name address", () => {
+test("where Home's box opens, a name with mail and no session offers Launch first, on its name address", () => {
   const got = only(roster([row("builder-2")], [waiting("builder-2", 1, "16:30")]),
-                   mail({ queued: [queued("builder-2", 1, ["planner"])] }), { hasLauncher: true });
+                   mail({ queued: [queued("builder-2", 1, ["planner"])] }), { opensBox: true });
   assert.equal(got.case, "mail");
   assert.deepEqual(got.acts, [{ kind: "launch" }, { kind: "message", to: "builder-2" }]);
   assert.equal(launchRoute(got.name), boxRoute("name", got.name));
   assert.equal(launchRoute("a/b c"), boxRoute("name", "a/b c"));
-  // A session on any address of the name, or a higher case, or no launcher: no Launch.
+  // A session on any address of the name, or a higher case, or no box to open (no launcher,
+  // or the phone): no Launch.
   const held = only(roster([bound("builder-2"), row("builder-2@kestrel")], [waiting("builder-2@kestrel", 1, "16:30")]),
-                    mail({ queued: [queued("builder-2@kestrel", 1)] }), { hasLauncher: true });
+                    mail({ queued: [queued("builder-2@kestrel", 1)] }), { opensBox: true });
   assert.equal(held.case, "mail");
   assert.equal(held.acts.some((act) => act.kind === "launch"), false);
   const owedRow = only(roster([row("builder-2")]),
                        mail({ owed: [owed("builder-2", "18:02")], queued: [queued("builder-2", 1)] }),
-                       { hasLauncher: true });
+                       { opensBox: true });
   assert.equal(owedRow.case, "owed");
   assert.equal(owedRow.acts.some((act) => act.kind === "launch"), false);
   assert.equal(only(roster([row("builder-2")], [waiting("builder-2", 1, "16:30")]),

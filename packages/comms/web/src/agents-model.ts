@@ -285,8 +285,9 @@ export interface Options {
   when?: (at: number) => string;
   /** The cache module is installed: without it, held mail reads `not read yet`. */
   hasCache: boolean;
-  /** The launcher module is installed: a name with mail and no session then offers `Launch`. */
-  hasLauncher?: boolean;
+  /** Home's box opens from the page: launcher is installed and the page is not on the phone.
+   * A name with mail and no session then offers `Launch`. */
+  opensBox?: boolean;
   /** Each address's running launch, with launcher installed; null without it. */
   launched?: ReadonlyMap<string, Launched> | null;
   /** The address the open box writes to while it holds a Send's answer: its name stays a
@@ -438,7 +439,7 @@ interface Words {
   now: number;
   when: (at: number) => string;
   hasCache: boolean;
-  hasLauncher: boolean;
+  opensBox: boolean;
 }
 
 /** A case's fact and line two, for a name whose addresses are `addresses`, whose lead is
@@ -533,11 +534,11 @@ function linesOf(addresses: readonly Address[], lead: Address, full: ReadonlySet
   return out;
 }
 
-/** The acts of a row, in the order they are drawn. `Launch` leads when launcher is installed,
- * the row's top case is mail and no address of the name is bound to a session. */
-function actsOf(kind: Case | null, addresses: readonly Address[], lead: Address, hasLauncher: boolean): Act[] {
+/** The acts of a row, in the order they are drawn. `Launch` leads when Home's box opens from
+ * the page, the row's top case is mail and no address of the name is bound to a session. */
+function actsOf(kind: Case | null, addresses: readonly Address[], lead: Address, opensBox: boolean): Act[] {
   const message: Act = { kind: "message", to: lead.qualified };
-  const launch: Act[] = hasLauncher && kind === "mail" && addresses.every((address) => !address.bound)
+  const launch: Act[] = opensBox && kind === "mail" && addresses.every((address) => !address.bound)
     ? [{ kind: "launch" }] : [];
   if (kind === "owed") {
     const oldest = addresses.flatMap((address) => address.owed).sort((a, b) => a.at - b.at)[0];
@@ -578,7 +579,7 @@ function rowOf(name: string, addresses: Address[], full: ReadonlySet<string>, as
     where: whereOf(lead),
     fact: top.fact, line: top.line,
     note: { second: note, lines },
-    acts: actsOf(first, addresses, lead, words.hasLauncher),
+    acts: actsOf(first, addresses, lead, words.opensBox),
   };
 }
 
@@ -637,7 +638,7 @@ function sentBy(row: RosterRow): string | null {
  */
 export function agentsOf(roster: PageRoster, mail: MailState | null, options: Options): Agents {
   const words: Words = { now: options.now, when: options.when ?? LOCAL.time, hasCache: options.hasCache,
-                         hasLauncher: options.hasLauncher === true };
+                         opensBox: options.opensBox === true };
   const kept = mail !== null && mail.state === "up" ? mail : null;
   const keep = options.keep ?? null;
   const names = gather(roster, kept, options.launched ?? null, keep);

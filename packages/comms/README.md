@@ -478,7 +478,8 @@ reads adds to it when installed:
   keeping it warm, and `Keep warm` on it when launcher can keep it warm. A closed row
   whose top case is mail and that no session holds also links `Launch`, which opens
   Home's box filled with that name (`/m/ui/box/name/<name>`) and applies no preset. A
-  name a session holds draws no `Launch`. Without launcher that link is absent. A press is
+  name a session holds draws no `Launch`. Without launcher, and on the phone, where Home
+  seats no box, that link is absent. A press is
   disabled until launcher answers and its next reading comes, or for 20 s; a refusal leads
   line three with `Not kept warm: <why>` until then. Without launcher, or while its read
   fails: none of these, the cache fact from comms alone, and the empty state gives the

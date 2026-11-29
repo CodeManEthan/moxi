@@ -162,7 +162,7 @@ would run in a terminal, and refuses where that command refuses, before it makes
   notes module is installed. A module's row links to that module's page. The foot holds
   `Edit` and `Remove`, and, with launcher installed, `Start a session`, which opens
   Home's box on that project (`/m/ui/box/project/<key>`) and applies no preset. Without
-  launcher the link is absent.
+  launcher, and on the phone, where Home seats no box, the link is absent.
 - **Folders that are not projects.** With a module that knows where you worked, the
   folders it says you worked in that no project holds show under the list as `Not a
   project` (`Worked in this week` when there are no projects yet), one line each, newest

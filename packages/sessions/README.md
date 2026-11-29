@@ -563,8 +563,9 @@ id>`); the harness's command line above stays, its label then `Resume command`, 
 apart. Then `Read the transcript` goes to the session's address and `Copy id` copies its id. The
 row asks launcher for its past-sessions entry of the session (`/api/sessions?session=<id>`) when it
 is opened, and again when the sessions launcher runs change. Launcher can resume only a session it
-launched, and not while it runs: a session started by hand, a live one, and every session without
-launcher draw no `Resume` link, and nothing stands in its place. An opened row is read again after
+launched, and not while it runs: a session started by hand, a live one, every session without
+launcher, and every session on the phone, where Home seats no box, draw no `Resume` link, and
+nothing stands in its place. An opened row is read again after
 a newer list only when that list shows the session changed.
 
 **The list's address.** The list keeps its state in the query of its own address,

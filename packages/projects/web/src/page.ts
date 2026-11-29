@@ -34,8 +34,8 @@
 //   An opened project's `Edit`, its `Change folder` and the `edit/<key>` address open the
 //   Edit panel over it, its folder field focused; closing it leaves the project open.
 //   With launcher installed, the opened project's foot also links `Start a session`, which
-//   opens Home's box on that project and applies no preset. Without launcher the link is
-//   absent.
+//   opens Home's box on that project and applies no preset. Without launcher, and on the
+//   phone, where Home seats no box, the link is absent.
 // - The remove step: an opened project's `Remove`, and the `remove/<key>` address, read
 //   `/api/remove-check` and draw under the foot either what goes and what stays, with
 //   `Remove from Moxi`, or each thing that refuses it now, with the button off. The step
@@ -59,7 +59,7 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 import { live } from "lit/directives/live.js";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, components, installed, navigate, place, subscribe, WaitClock } from "/m/ui/client.js";
+import { api, components, gateway, installed, navigate, place, subscribe, WaitClock } from "/m/ui/client.js";
 
 import { keyIn, listState, noSuchProject, NOTHING_OPEN, parseRoute, pathToWrite, READING_AFTER_MS } from "./address.ts";
 import type { Address, ListState } from "./address.ts";
@@ -918,8 +918,8 @@ export class ProjectsPage extends LitElement {
   }
 
   /** The opened project: its labelled rows, then the foot, `Edit` and `Remove`, and, with
-   * launcher installed, `Start a session`, and under it the remove step while it is open
-   * for its remove. */
+   * launcher installed and at the desk, `Start a session`, and under it the remove step
+   * while it is open for its remove. */
   #detail(project: Listed) {
     const listing = this.#list?.value;
     const rows = openedRows(project, { home: listing?.home ?? null, notesInstalled: listing?.notes_installed ?? false,
@@ -933,7 +933,7 @@ export class ProjectsPage extends LitElement {
         <button type="button" data-action="remove" class=${this.#openFor === "remove" ? "on" : ""}
           aria-pressed=${this.#openFor === "remove" ? "true" : "false"}
           @click=${() => this.#removeOpen(project)}>${REMOVE}</button>
-        ${installed("launcher") ? this.#startSession(project) : nothing}
+        ${installed("launcher") && !gateway() ? this.#startSession(project) : nothing}
       </div>
       ${this.#openFor === "remove" && this.#step?.key === project.key ? this.#stepPart(project, this.#step) : nothing}
     </div>`;

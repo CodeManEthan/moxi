@@ -21,8 +21,9 @@
 // Over the turns the page draws its own header, from the header's model
 // (`transcript.ts`): the link back to the list, the session's name as the list names it
 // and `Refresh` on one line; under it the harness, the model and from when to when, with
-// `Details`, which shows and hides the header's other facts. Where launcher can resume the
-// session (`running.ts`, asked when the route opens and at each `Refresh`), the same line
+// `Details`, which shows and hides the header's other facts. At the desk, where launcher
+// can resume the session (`running.ts`, asked when the route opens and at each `Refresh`),
+// the same line
 // links `Resume`, which opens Home's box on this session and sends nothing until that
 // box's button is pressed. A subagent's transcript has no such link. A session the list
 // does not hold (a subagent, a thread another one started) keeps the view's own heading,
@@ -39,7 +40,7 @@
 // read that fails each show the page server's reason, and only that.
 
 import { css, html, nothing } from "lit";
-import { api, installed, navigate } from "/m/ui/client.js";
+import { api, gateway, installed, navigate } from "/m/ui/client.js";
 
 import { Feed } from "./feed.ts";
 import { LOCAL } from "./list.ts";
@@ -143,9 +144,9 @@ export class SessionsPage extends SessionView {
   }
 
   /** Launcher's answer for the session `route` opened: whether it can resume it now; only
-   * with launcher installed. */
+   * with launcher installed, at the desk: on the phone Home seats no box. */
   async #readResumable(route: string, session: string): Promise<void> {
-    if (!installed("launcher")) return;
+    if (!installed("launcher") || gateway()) return;
     const asked = (this.#resumeAsked += 1);
     const answer = await api("launcher", pastPath(session));
     if (!this.isConnected || this.route !== route || asked !== this.#resumeAsked) return;

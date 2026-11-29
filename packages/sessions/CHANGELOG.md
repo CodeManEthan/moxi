@@ -5,8 +5,8 @@
 - An opened session's foot and a session's transcript link `Resume`, which opens Home's
   box on that session, where launcher can resume it: launcher's past-sessions entry for
   the session says so (`/api/sessions?session=<id>`). A session launcher never launched,
-  a live one and every session without launcher draw none, and a Claude Code subagent's
-  transcript draws none. The harness command line stays; on a row that links `Resume`
+  a live one, every session without launcher, and every session on the phone, where Home
+  seats no box, draw none, and a Claude Code subagent's transcript draws none. The harness command line stays; on a row that links `Resume`
   its label reads `Resume command`.
 - A new record kind, `hook`, reads what Claude Code records of its hooks: text a hook
   added, a Stop hook's block, a denied permission request, and a tool call a hook

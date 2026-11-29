@@ -18,8 +18,8 @@
 // (`opened.ts`) makes of `/api/session`: the route is read when the row is opened and not
 // before, and again after a newer list only when that list shows the session changed.
 // Several rows can be open at once. `Read the transcript` goes to the session's route,
-// and `Copy` puts the harness's resume command on the clipboard. With launcher installed
-// the row also asks launcher, when it is opened, whether it can resume the session
+// and `Copy` puts the harness's resume command on the clipboard. With launcher installed,
+// at the desk, the row also asks launcher, when it is opened, whether it can resume the session
 // (`running.ts`), and where it can, the foot links `Resume`, which opens Home's box on that
 // session. Where it can't, nothing stands in its place.
 //
@@ -558,9 +558,10 @@ export class SessionsList extends LitElement {
   }
 
   /** Asks launcher whether it can resume `session`, the session of the opened row `key`;
-   * only with launcher installed. Until the answer comes the row keeps the last one. */
+   * only with launcher installed, at the desk: on the phone Home seats no box. Until the
+   * answer comes the row keeps the last one. */
   async #readResumable(key: string, session: string): Promise<void> {
-    if (!installed("launcher")) return;
+    if (!installed("launcher") || gateway()) return;
     const asked = (this.#resumeAsked.get(key)?.asked ?? 0) + 1;
     this.#resumeAsked.set(key, { session, asked });
     const answer = await api("launcher", pastPath(session));
