@@ -2,6 +2,12 @@
 
 ## 0.1.12 (unreleased)
 
+- A timer takes `stop`, as a daemon does: with `stop = "process"` what its run starts
+  detached (`moxi.proc.spawn(detached=True)`) outlives the run. systemd writes
+  `KillMode=process` on the timer's service, launchd `AbandonProcessGroup`, and Task
+  Scheduler's gate runs with `--stop process`. The key comes with announcement schema 3
+  (`moxi.modules.ANNOUNCES`); a module that announces less and gives a timer `stop` is
+  broken with the reason.
 - A module's announcement may name `QUESTIONS_YES`: the `QUESTIONS` keys whose install
   question suggests yes. `moxi install` asks those `[Y/n]`, where an empty answer, `y` or
   `yes` turns the key on and anything else turns it off with the line that turns it on.
