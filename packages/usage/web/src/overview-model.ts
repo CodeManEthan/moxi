@@ -1,0 +1,464 @@
+// Overview's head as the view places it, worked out with no DOM: the leading window's
+// percent left and its line of times, its burn-up curve with the pace fan, the pace
+// sentence for the chosen basis, a line for each other plan window, and the cost of this
+// window so far against the windows before it. Every piece is the words or the geometry
+// the page shows, or null when no read carries its fact: the view places what it is given
+// and decides nothing.
+
+import { atWords, dayPart, LOCAL, seconds, spanShort, weekday, whenWord } from "./days.ts";
+import type { Clock } from "./days.ts";
+import type { Pace, Periods, PeriodSums, Readings, Window } from "./feed.ts";
+import { leftOf, recentWords, windowWord } from "./frame-model.ts";
+import { harnessName, percentWords } from "./limits-model.ts";
+import { fmtCost } from "./views.ts";
+
+const HOUR = 3600;
+const DAY = 86_400;
+
+const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
+// --- the bases --------------------------------------------------------------------------
+
+/** A pace's basis: the recent fit, the last 24 hours, the whole window. */
+export type Basis = "recent" | "day" | "window";
+export const BASES: readonly Basis[] = ["recent", "day", "window"];
+/** The basis Overview opens on. */
+export const DEFAULT_BASIS: Basis = "day";
+
+/** A basis as the switch names it: `Last hour` (`Last 45 minutes` when the recent fit
+ * runs over another span), `Last 24 hours`, `Whole window`. */
+export function basisLabel(basis: Basis, recentMinutes: number): string {
+  if (basis === "recent") return recentMinutes === 60 ? "Last hour" : `Last ${recentMinutes} minutes`;
+  return basis === "day" ? "Last 24 hours" : "Whole window";
+}
+
+/** A basis inside a sentence: `the last hour's pace`, `the last 24 hours' pace`, `this
+ * window's average pace`. */
+export function basisWords(basis: Basis, recentMinutes: number): string {
+  if (basis === "recent") return `${recentWords(recentMinutes)} pace`;
+  return basis === "day" ? "the last 24 hours' pace" : "this window's average pace";
+}
+
+/** One basis's pace from a readings answer, or null when it holds none. */
+export function paceOf(readings: Readings, basis: Basis): Pace | null {
+  return readings.paces.find((pace) => pace.basis === basis) ?? null;
+}
+
+/** The bases the switch offers. The day basis is offered only when a reading a day older
+ * than the newest stands at its start: with none, it starts where the window opened and
+ * says what the whole window says. */
+export function basesOffered(readings: Readings | null): Basis[] {
+  if (readings === null) return [];
+  const day = paceOf(readings, "day");
+  const dayOwn = day !== null && day.since !== null && day.since !== readings.opened;
+  return BASES.filter((basis) => paceOf(readings, basis) !== null && (basis !== "day" || dayOwn));
+}
+
+/** The basis drawn: the one picked when it is offered, else the first of the default and
+ * the whole window that is, else the first offered. */
+export function basisShown(picked: Basis, offered: Basis[]): Basis | null {
+  for (const basis of [picked, DEFAULT_BASIS, "window" as Basis]) if (offered.includes(basis)) return basis;
+  return offered[0] ?? null;
+}
+
+// --- the head ---------------------------------------------------------------------------
+
+/** The leading window's head: `38% left` `of Claude's week`, and its line of times. */
+export interface Head {
+  /** `<harness>/<limit_id>/<minutes>`, the key its opened working is drawn under. */
+  key: string;
+  left: string;
+  of: string;
+  /** `Resets today at 11:00 PM, in 16 h 51 m. Fills at 6:20 PM at the last hour's pace.
+   * Read today 6:06 AM from planner.` */
+  sub: string;
+}
+
+export interface HeadFacts {
+  lead: Window;
+  /** The minutes the recent pace is fitted over; null until the readings answer. */
+  recentMinutes: number | null;
+  /** The name of the session the newest reading came from; null when no read names it. */
+  reader: string | null;
+  now: number;
+  today: string | null;
+}
+
+export function headModel(facts: HeadFacts, clock: Clock = LOCAL): Head {
+  const { lead, now, today } = facts;
+  const used = lead.used_percent ?? 0;
+  const resets = seconds(lead.resets_at);
+  const full = seconds(lead.full_at);
+  const observed = seconds(lead.observed_at);
+  const parts: string[] = [];
+  if (resets !== null) {
+    parts.push(`Resets ${dayPart(resets, today, clock) ?? "today"} at ${clock.time(resets)}, in ${spanShort(resets - now)}.`);
+  }
+  if (full !== null && (resets === null || full < resets)) {
+    const pace = facts.recentMinutes === null ? "" : ` at ${recentWords(facts.recentMinutes)} pace`;
+    parts.push(`Fills ${atWords(full, today, clock)}${pace}.`);
+  }
+  if (observed !== null) {
+    parts.push(`Read ${whenWord(observed, today, clock, true)}${facts.reader === null ? "" : ` from ${facts.reader}`}.`);
+  }
+  return {
+    key: `${lead.harness}/${lead.limit_id}/${lead.window_minutes ?? ""}`,
+    left: `${percentWords(leftOf(used))} left`,
+    of: `of ${harnessName(lead.harness)}'s ${windowWord(lead)}`,
+    sub: parts.join(" "),
+  };
+}
+
+// --- the curve and the fan --------------------------------------------------------------
+
+/** The curve's sizes, in px: its height, and the room left of the plot for the percents,
+ * right of it for where each pace ends, above it and under it for the day names. */
+export const CURVE_SIZE = { height: 204, left: 34, right: 60, top: 18, bottom: 24, minWidth: 280 };
+
+/** A point of the curve, in px. */
+export interface Point {
+  x: number;
+  y: number;
+}
+
+/** One pace's line of the fan, from where it starts to where it ends. */
+export interface FanLine {
+  basis: Basis;
+  from: Point;
+  to: Point;
+  /** The basis drawn: its line in the text colour and heavier. */
+  chosen: boolean;
+  /** Where it ends in words, beside its end: `74%`, or `full 6:20 PM` over the 100% line. */
+  end: { x: number; y: number; text: string; anchor: "start" | "middle" };
+  /** A dot where it reaches 100% before the reset. */
+  fills: boolean;
+}
+
+export interface CurveDraw {
+  width: number;
+  height: number;
+  aria: string;
+  /** The percents up the left: 0 to 100 by 25. */
+  grid: { y: number; label: string }[];
+  /** A name for each day (each hour in a window shorter than a day), under the plot,
+   * with a tick where each starts. */
+  ticks: { x: number; label: string | null; labelX: number; tick: boolean }[];
+  /** The line from 0 at the window's start to 100 at its reset. */
+  even: { from: Point; to: Point; label: Point } | null;
+  /** The readings: solid runs, and dotted lines across the gaps between them (and from
+   * 0 at the start to the first reading). */
+  runs: Point[][];
+  gaps: [Point, Point][];
+  /** The first long gap's words: `no readings Sat to Wed`. */
+  gapLabel: { x: number; y: number; text: string } | null;
+  /** The newest reading: its dot and `62% used now`. */
+  newest: { x: number; y: number; text: string };
+  /** The line under the plot at the reset. */
+  reset: { x: number; top: number; bottom: number };
+  fan: FanLine[];
+  /** What the chosen pace leaves unused: the area over its line to 100%; null when it
+   * fills or cannot be said. */
+  unused: Point[] | null;
+}
+
+/** A gap between readings longer than this share of the window is drawn dotted and named. */
+export const GAP_SHARE = 1 / 14;
+
+/** Where a pace's line starts: at the newest reading for a pace run from it, else at its
+ * own line's value now. */
+function paceStart(pace: Pace, readings: Readings, now: number, resets: number, at: number): { t: number; p: number } | null {
+  if (pace.per_hour === null) return null;
+  if (pace.from !== "now") return { t: at, p: readings.used_percent };
+  const full = seconds(pace.full_at);
+  const p = full !== null ? 100 - pace.per_hour * (full - now) / HOUR
+    : pace.at_reset === null ? null : pace.at_reset - pace.per_hour * (resets - now) / HOUR;
+  return p === null ? null : { t: now, p: Math.min(100, Math.max(0, p)) };
+}
+
+/** The curve of the leading window's period at `width` px, its fan from `readings`' paces
+ * with `chosen` the basis drawn. Null when the window's start and length are unknown. */
+export function curveDraw(readings: Readings, chosen: Basis | null, width: number, today: string | null,
+                          clock: Clock = LOCAL): CurveDraw | null {
+  const size = CURVE_SIZE;
+  const resets = seconds(readings.resets_at) ?? NaN;
+  const length = readings.window_minutes * 60;
+  const opened = seconds(readings.opened) ?? (Number.isFinite(resets) ? resets - length : NaN);
+  const at = seconds(readings.at);
+  if (!Number.isFinite(resets) || !Number.isFinite(opened) || resets <= opened || at === null) return null;
+  const w = Math.max(size.minWidth, width);
+  const plotRight = w - size.right;
+  const bottom = size.height - size.bottom;
+  const x = (t: number): number => Math.round((size.left + (Math.min(resets, Math.max(opened, t)) - opened)
+    / (resets - opened) * (plotRight - size.left)) * 10) / 10;
+  const y = (p: number): number => Math.round((size.top + (1 - Math.min(100, Math.max(0, p)) / 100)
+    * (bottom - size.top)) * 10) / 10;
+  const point = (t: number, p: number): Point => ({ x: x(t), y: y(p) });
+
+  const grid = [0, 25, 50, 75, 100].map((p) => ({ y: y(p), label: `${p}%` }));
+  const step = length >= DAY ? DAY : HOUR;
+  const ticks: CurveDraw["ticks"] = [];
+  for (let t = opened; t < resets - step / 4; t += step) {
+    const mid = Math.min(resets, t + step / 2);
+    const label = step === DAY ? weekday(clock.day(mid)) : clock.time(t);
+    ticks.push({ x: x(t), labelX: step === DAY ? x(mid) : x(t), label, tick: t > opened });
+  }
+  const even = { from: point(opened, 0), to: point(resets, 100),
+                 label: point(opened + 0.42 * (resets - opened), 42) };
+
+  const held = readings.readings.map((one) => ({ t: seconds(one.at), p: one.used_percent }))
+    .filter((one): one is { t: number; p: number } => one.t !== null && one.p !== null)
+    .sort((a, b) => a.t - b.t);
+  const runs: Point[][] = [];
+  const gaps: [Point, Point][] = [];
+  let gapLabel: CurveDraw["gapLabel"] = null;
+  const gapLength = length * GAP_SHARE;
+  const named = (t: number): string => (step === DAY ? weekday(clock.day(t)) : clock.time(t));
+  if (held.length) {
+    gaps.push([point(opened, 0), point(held[0].t, held[0].p)]);
+    let run: Point[] = [point(held[0].t, held[0].p)];
+    for (let i = 1; i < held.length; i += 1) {
+      const before = held[i - 1];
+      const one = held[i];
+      if (one.t - before.t > gapLength) {
+        runs.push(run);
+        gaps.push([point(before.t, before.p), point(one.t, one.p)]);
+        if (gapLabel === null) {
+          const mx = (x(before.t) + x(one.t)) / 2;
+          const my = (y(before.p) + y(one.p)) / 2;
+          gapLabel = { x: Math.round(mx), y: Math.round(my + 16), text: `no readings ${named(before.t)} to ${named(one.t)}` };
+        }
+        run = [];
+      }
+      run.push(point(one.t, one.p));
+    }
+    runs.push(run);
+  }
+  const usedNow = Math.floor(readings.used_percent);
+  const fresh = readings.now - at <= readings.recent_minutes * 60;
+  const newest = { ...point(at, readings.used_percent),
+                   text: `${percentWords(usedNow)} used ${fresh ? "now" : whenWord(at, today, clock)}` };
+
+  const fan: FanLine[] = [];
+  let unused: Point[] | null = null;
+  for (const basis of BASES) {
+    const pace = paceOf(readings, basis);
+    if (pace === null) continue;
+    const start = paceStart(pace, readings, readings.now, resets, at);
+    if (start === null) continue;
+    const full = seconds(pace.full_at);
+    const fills = full !== null && full < resets;
+    const endT = fills ? full : resets;
+    const endP = fills ? 100 : pace.at_reset ?? start.p;
+    const to = point(endT, endP);
+    const end: FanLine["end"] = fills
+      ? { x: to.x, y: to.y - 6, text: `full ${clock.time(full)}`, anchor: "middle" }
+      : { x: plotRight + 6, y: to.y + 4, text: `${Math.round(endP)}%`, anchor: "start" };
+    fan.push({ basis, from: point(start.t, start.p), to, chosen: basis === chosen, end, fills });
+    if (basis === chosen && !fills && endP < 100) {
+      unused = [point(start.t, 100), point(resets, 100), to, point(start.t, start.p)];
+    }
+  }
+  // Ends beside the reset that would touch are moved apart, the lower one down.
+  const beside = fan.filter((line) => !line.fills).sort((a, b) => a.end.y - b.end.y);
+  for (let i = 1; i < beside.length; i += 1) {
+    if (beside[i].end.y - beside[i - 1].end.y < 11) beside[i].end = { ...beside[i].end, y: beside[i - 1].end.y + 11 };
+  }
+  return {
+    width: w, height: size.height,
+    aria: `This window's readings from 0 to ${percentWords(usedNow)} used, the even pace and where each pace ends`,
+    grid, ticks, even, runs, gaps, gapLabel, newest,
+    reset: { x: x(resets), top: y(100), bottom: y(0) }, fan, unused,
+  };
+}
+
+// --- the pace sentence ------------------------------------------------------------------
+
+/** What the chosen pace says, beside the curve. */
+export interface PaceWords {
+  /** `At the last 24 hours' pace you end near 74%. 26% would go unused.`, or where it
+   * fills, `At the last hour's pace it fills at 6:20 PM, 4 h 40 m before the reset.` */
+  say: string;
+  /** The pace fills the window before it resets: the sentence reads heavier. */
+  fills: boolean;
+  /** `To use it all by 11:00 PM: 2.3% an hour, 3.0× this pace.`; null when the rate
+   * needed is not known. */
+  need: string | null;
+  /** `The last hour alone would fill it at 6:20 PM.`, with `Show that pace`, while
+   * another basis is drawn and the recent pace fills before the reset. */
+  recent: { text: string; act: string } | null;
+}
+
+export const SHOW_PACE = "Show that pace";
+
+const rate = (perHour: number): string => `${perHour.toFixed(1)}%`;
+
+export function paceWords(readings: Readings, basis: Basis, today: string | null, clock: Clock = LOCAL): PaceWords | null {
+  const pace = paceOf(readings, basis);
+  if (pace === null) return null;
+  const minutes = readings.recent_minutes;
+  const words = basisWords(basis, minutes);
+  const resets = seconds(readings.resets_at);
+  if (resets === null) return null;
+  const by = whenWord(resets, today, clock);
+  const recentPace = paceOf(readings, "recent");
+  const recentFull = seconds(recentPace?.full_at ?? null);
+  const recent = basis !== "recent" && recentFull !== null && recentFull < resets
+    ? { text: `${capital(recentWords(minutes).replace(/'s?$/, ""))} alone would fill it ${atWords(recentFull, today, clock)}.`,
+        act: SHOW_PACE }
+    : null;
+  if (pace.per_hour === null) {
+    return { say: `${capital(words)} can't be worked out: ${pace.reason ?? "the readings don't say"}.`, fills: false,
+             need: null, recent };
+  }
+  const full = seconds(pace.full_at);
+  const needed = readings.needed_per_hour;
+  if (full !== null && full < resets) {
+    return {
+      say: `At ${words} it fills ${atWords(full, today, clock)}, ${spanShort(resets - full)} before the reset.`,
+      fills: true, need: needed === null ? null : `To last until ${by}, slow to ${rate(needed)} an hour.`, recent,
+    };
+  }
+  const end = Math.round(pace.at_reset ?? readings.used_percent);
+  const left = 100 - end;
+  const say = `At ${words} you end near ${end}%.${left > 0 ? ` ${left}% would go unused.` : ""}`;
+  let need: string | null = null;
+  if (needed !== null && left > 0) {
+    const times = pace.per_hour > 0 ? needed / pace.per_hour : null;
+    need = `To use it all by ${by}: ${rate(needed)} an hour${times !== null && times > 1.05 ? `, ${times.toFixed(1)}× this pace` : ""}.`;
+  }
+  return { say, fills: false, need, recent };
+}
+
+// --- the other windows ------------------------------------------------------------------
+
+/** A plan window other than the leading one, as a line under the head. */
+export interface OtherLine {
+  key: string;
+  /** The harness's name, on the first of its lines: `Codex`; null on the others. */
+  name: string | null;
+  /** A fresh window: `42% left`; null on a window whose period has ended. */
+  left: string | null;
+  /** `of the week`, `of the weekly Opus`. */
+  of: string;
+  /** `resets 10:50 PM, fills at 9:10 PM`, or for an ended period `reset 9:00 PM`. */
+  when: string | null;
+  /** `flat since Sat`: the percent has not moved for longer than the recent pace runs. */
+  flat: string | null;
+  /** The bar: the used percent, how much of the window's time has gone, and whether it
+   * fills before it resets. Null on an ended period. */
+  meter: { value: number; tick: number | null; warn: boolean; label: string } | null;
+  /** The window's address, for its working; null for one that does not open. */
+  opens: { harness: string; limit: string; minutes: number } | null;
+}
+
+/** The rows the head's lines are drawn from: the other main windows first, in the order
+ * `leading` gives them, then every other window the limits answer draws (a per-model cap,
+ * a period that has ended), in the answer's order. */
+export function otherRows(rows: Window[], lead: Window, others: Window[]): Window[] {
+  const shown = (row: Window): boolean => row.state === "reset" || (row.state === "fresh" && row.used_percent !== null);
+  const rest = rows.filter((row) => row !== lead && !others.includes(row) && shown(row));
+  return [...others, ...rest];
+}
+
+export function otherLines(rows: Window[], readings: Map<string, Readings | null>, now: number, today: string | null,
+                           clock: Clock = LOCAL): OtherLine[] {
+  let last: string | null = null;
+  return rows.map((row) => {
+    const key = `${row.harness}/${row.limit_id}/${row.window_minutes ?? ""}`;
+    const name = row.harness === last ? null : harnessName(row.harness);
+    last = row.harness;
+    const of = `of the ${windowWord(row)}`;
+    const resets = seconds(row.resets_at);
+    if (row.state !== "fresh" || row.used_percent === null) {
+      return { key, name, left: null, of, when: resets === null ? "reset" : `reset ${whenWord(resets, today, clock)}`,
+               flat: null, meter: null, opens: null };
+    }
+    const full = seconds(row.full_at);
+    const early = full !== null && (resets === null || full < resets);
+    const when = [resets === null ? null : `resets ${whenWord(resets, today, clock)}`,
+                  early ? `fills ${atWords(full, today, clock)}` : null].filter((part) => part !== null).join(", ");
+    const read = readings.get(key) ?? null;
+    const level = seconds(read?.level_since ?? null);
+    const at = seconds(read?.at ?? null);
+    const flat = read === null || level === null || at === null || at - level < read.recent_minutes * 60 ? null
+      : `flat since ${dayPart(level, today, clock) ?? clock.time(level)}`;
+    const opened = seconds(row.opened);
+    const used = Math.floor(Math.min(100, Math.max(0, row.used_percent)));
+    const tick = opened !== null && resets !== null && resets > opened
+      ? Math.floor(Math.min(100, Math.max(0, 100 * (now - opened) / (resets - opened)))) : null;
+    const left = `${percentWords(leftOf(row.used_percent))} left`;
+    return {
+      key, name, left, of, when: when === "" ? null : when, flat,
+      meter: { value: used, tick, warn: early, label: `${harnessName(row.harness)} ${left} ${of}` },
+      opens: row.window_minutes === null ? null : { harness: row.harness, limit: row.limit_id, minutes: row.window_minutes },
+    };
+  });
+}
+
+/** The path of a window's readings. */
+export function readingsPath(row: Pick<Window, "harness" | "limit_id" | "window_minutes">): string | null {
+  if (row.window_minutes === null) return null;
+  return `api/readings?${new URLSearchParams({ harness: row.harness, limit_id: row.limit_id,
+                                                minutes: String(row.window_minutes) }).toString()}`;
+}
+
+// --- the cost of this window ------------------------------------------------------------
+
+/** How many periods the cost's trend and the calendar read. */
+export const PERIODS = 13;
+
+/** The path of a window's last periods. */
+export function periodsPath(row: Pick<Window, "harness" | "limit_id" | "window_minutes">): string | null {
+  const path = readingsPath(row);
+  return path === null ? null : `${path.replace("api/readings", "api/periods")}&count=${PERIODS}`;
+}
+
+/** The cost of this window so far, under its caption, against the window before at the
+ * same point. */
+export interface CostFigure {
+  /** `This window so far, Claude`. */
+  caption: string;
+  /** `$4,178`, `at least $4,178`. */
+  figure: string;
+  /** Why the figure is not whole; null when it is. */
+  why: string | null;
+  /** `▲ 54% on last window at this point`; null with no earlier window to compare. */
+  trend: { up: boolean; words: string; title: string } | null;
+  /** The cost of each window to the same point, oldest first, for the spark. */
+  spark: { values: string; label: string; title: string | null } | null;
+}
+
+export const NOT_WHOLE_COST = "some tokens have no price, so the cost is at least this";
+
+const sumsOf = (sums: PeriodSums[] | null, harness: string): PeriodSums | null =>
+  sums === null ? null : sums.find((one) => one.harness === harness) ?? { harness, cost: 0, output: 0, requests: 0, complete: true };
+
+export function costFigure(periods: Periods | null): CostFigure | null {
+  if (periods === null || periods.reason !== null) return null;
+  const harness = periods.harness;
+  const open = periods.periods.find((period) => period.open) ?? null;
+  const now = open === null ? null : sumsOf(open.by_harness, harness);
+  if (now === null) return null;
+  const figure = `${now.complete || now.cost === null ? "" : "at least "}${fmtCost(now.cost)}`;
+  const before = periods.periods.find((period) => !period.open) ?? null;
+  const then = before === null ? null : sumsOf(before.to_elapsed, harness);
+  let trend: CostFigure["trend"] = null;
+  if (then !== null && then.cost !== null && then.cost > 0 && now.cost !== null) {
+    const change = (now.cost - then.cost) / then.cost * 100;
+    const title = `The last window to the same point: ${then.complete ? "" : "at least "}${fmtCost(then.cost)}`;
+    trend = Math.abs(change) < 0.5 ? { up: false, words: "level with last window at this point", title }
+      : { up: change > 0, words: `${change > 0 ? "▲" : "▼"} ${Math.round(Math.abs(change))}% on last window at this point`, title };
+  }
+  const oldestFirst = [...periods.periods].reverse();
+  const values = oldestFirst.map((period) => {
+    const sums = sumsOf(period.open ? period.by_harness : period.to_elapsed, harness);
+    return sums === null || sums.cost === null ? "-" : String(Math.round(sums.cost * 100) / 100);
+  });
+  const spark = values.filter((value) => value !== "-").length < 2 ? null : {
+    values: values.join(" "),
+    label: `${harnessName(harness)}'s cost by window to this point, the last ${values.length}`,
+    title: periods.projected ? "The older windows' bounds are worked back from this one's, not read." : null,
+  };
+  return { caption: `This window so far, ${harnessName(harness)}`, figure, why: now.complete ? null : NOT_WHOLE_COST,
+           trend, spark };
+}

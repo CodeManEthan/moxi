@@ -162,6 +162,13 @@ import {
 } from "./subagents.ts";
 import type { AgentLine, AgentMap } from "./subagents.ts";
 import type { OpenedLimit } from "./window-model.ts";
+import { parsePeriods } from "./feed.ts";
+import type { Periods } from "./feed.ts";
+import {
+  basesOffered, basisShown, costFigure, curveDraw, headModel, otherLines, otherRows, paceWords, periodsPath, readingsPath,
+} from "./overview-model.ts";
+import { costFigureView, fillView, headView, OVERVIEW_STYLES, overviewState } from "./overview.ts";
+import type { OverviewActs } from "./overview.ts";
 
 const TAG = "moxi-usage-page";
 const TICK_MS = 15_000;
@@ -507,7 +514,7 @@ class HeightPx extends Directive {
 const heightPx = directive(HeightPx);
 
 export class UsagePage extends LitElement {
-  static styles = STYLES;
+  static styles = [STYLES, OVERVIEW_STYLES];
 
   static properties = {
     route: { type: String },
@@ -631,6 +638,14 @@ export class UsagePage extends LitElement {
   #readings: Feed<Readings> | null = null;
   #readingsPath: string | null = null;
   #readingsKey: string | null = null;
+  /** Overview's reads: the leading window's opened answer (the session its newest
+   * reading came from), its last periods, and each other window's readings. */
+  #leadWindow: Feed<OpenedWindow> | null = null;
+  #leadWindowPath: string | null = null;
+  #periods: Feed<Periods> | null = null;
+  #periodsPath: string | null = null;
+  #overviewKey: string | null = null;
+  #otherReadings = new Map<string, Feed<Readings>>();
   /** `+ Open…`'s list, and the path it was read with. */
   #finderRead: Feed<Report<SessionRow>> | null = null;
   #finderPath: string | null = null;
@@ -748,6 +763,7 @@ export class UsagePage extends LitElement {
     this.#projectCheck = null;
     this.#closeWindow();
     this.#closeBelow();
+    this.#closeOverview();
     for (const stop of this.#stops) stop();
     this.#stops = [];
     this.#resize?.disconnect();
@@ -1043,6 +1059,7 @@ export class UsagePage extends LitElement {
       if (this.#placed !== null) openTabs = withTab(openTabs, { harness: this.#placed.harness, session: this.#placed.id });
     }
     this.#followFrame();
+    this.#followOverview();
     this.#followWindow();
     const drawnFor = JSON.stringify([this.#at, heldState()]);
     if (drawnFor !== this.#drawnFor) {
@@ -1162,6 +1179,110 @@ export class UsagePage extends LitElement {
     this.#followFinder(today);
   }
 
+  /** Overview's reads follow the leading window and the other windows the limits hold:
+   * each is asked when its window changes and again when its reading does. */
+  #followOverview(): void {
+    const update = () => this.requestUpdate();
+    const limits = this.#limits?.value ?? null;
+    const { lead, others } = leading(limits);
+    const windowPathOf = lead === null || lead.window_minutes === null ? null
+      : windowPath({ harness: lead.harness, limit: lead.limit_id, minutes: lead.window_minutes });
+    const status = this.#status;
+    const periods = lead === null || status === null || !hasBelow(status) ? null : periodsPath(lead);
+    const key = lead === null ? null : `${lead.harness}/${lead.limit_id}/${lead.observed_at ?? ""}`;
+    const again = key !== this.#overviewKey;
+    this.#overviewKey = key;
+    if (windowPathOf !== this.#leadWindowPath) {
+      this.#leadWindowPath = windowPathOf;
+      this.#leadWindow?.close();
+      this.#leadWindow = windowPathOf === null ? null
+        : new Feed<OpenedWindow>(() => api("usage", windowPathOf), parseWindow, update);
+      void this.#leadWindow?.refresh();
+    } else if (again) void this.#leadWindow?.refresh();
+    if (periods !== this.#periodsPath) {
+      this.#periodsPath = periods;
+      this.#periods?.close();
+      this.#periods = periods === null ? null : new Feed<Periods>(() => api("usage", periods), parsePeriods, update);
+      void this.#periods?.refresh();
+    } else if (again) void this.#periods?.refresh();
+    // Each other window's readings, for its `flat since`.
+    const rows = lead === null || limits === null ? [] : otherRows(limits.rows, lead, others);
+    const wanted = new Map<string, string>();
+    for (const row of rows) {
+      const path = row.state === "fresh" ? readingsPath(row) : null;
+      if (path !== null) wanted.set(path, `${path} ${row.observed_at ?? ""}`);
+    }
+    for (const [path, feed] of this.#otherReadings) {
+      if (!wanted.has(path)) {
+        feed.close();
+        this.#otherReadings.delete(path);
+      }
+    }
+    for (const [path, seen] of wanted) {
+      const held = this.#otherReadings.get(path);
+      if (held === undefined) {
+        const feed = new Feed<Readings>(() => api("usage", path), parseReadings, update);
+        this.#otherReadings.set(path, feed);
+        this.#otherSeen.set(path, seen);
+        void feed.refresh();
+      } else if (this.#otherSeen.get(path) !== seen) {
+        this.#otherSeen.set(path, seen);
+        void held.refresh();
+      }
+    }
+  }
+
+  #otherSeen = new Map<string, string>();
+
+  #closeOverview(): void {
+    this.#leadWindow?.close();
+    this.#periods?.close();
+    for (const feed of this.#otherReadings.values()) feed.close();
+    this.#otherReadings.clear();
+    this.#otherSeen.clear();
+    this.#leadWindow = this.#periods = null;
+    this.#leadWindowPath = this.#periodsPath = this.#overviewKey = null;
+  }
+
+  /** Overview's head: the leading window with its curve, pace and other windows, the fill
+   * line while the band holds something else, and this window's cost so far. Null with
+   * no leading window, when the Cost rows lead instead. */
+  #overviewHead(frame: ReturnType<typeof frameModel>, opened: { key: string; model: OpenedLimit } | null, today: string) {
+    const lead = frame.leading.lead;
+    const limits = this.#limits;
+    if (lead === null || limits === null) return null;
+    const readings = this.#readings?.value ?? null;
+    const now = limits.now();
+    const ref = this.#leadWindow?.value?.readings?.last.session ?? null;
+    const reader = ref === null ? null : sessionName(ref, today, LOCAL, launchOf(this.#running(), ref)).name;
+    const head = headModel({ lead, recentMinutes: readings?.recent_minutes ?? null, reader, now, today: frame.today });
+    const offered = basesOffered(readings);
+    const basis = basisShown(overviewState.basis, offered);
+    const byPath = new Map<string, Readings | null>();
+    const rows = otherRows(limits.value?.rows ?? [], lead, frame.leading.others);
+    for (const row of rows) {
+      const path = readingsPath(row);
+      const value = path === null ? null : this.#otherReadings.get(path)?.value ?? null;
+      byPath.set(`${row.harness}/${row.limit_id}/${row.window_minutes ?? ""}`, value);
+    }
+    const acts: OverviewActs = {
+      follow: (event, address) => this.#follow(event, address),
+      pickBasis: (picked) => { overviewState.basis = picked; this.requestUpdate(); },
+      working: (key) => (opened !== null && opened.key === key ? this.#opened(opened.model) : nothing),
+    };
+    const width = Math.max(280, (this.width > 760 ? this.width - 392 : this.width) - 4);
+    const cost = costFigure(this.#periods?.value ?? null);
+    const fill = frame.band?.kind === "fill" ? null : frame.fill;
+    return html`${headView({
+      head, lead: lead.window_minutes === null ? null : { harness: lead.harness, limit: lead.limit_id, minutes: lead.window_minutes },
+      openKey: opened?.key ?? null, curve: readings === null ? null : curveDraw(readings, basis, width, frame.today),
+      others: otherLines(rows, byPath, now, frame.today), pace: readings === null || basis === null ? null
+        : paceWords(readings, basis, frame.today), offered, basis, recentMinutes: readings?.recent_minutes ?? null,
+    }, acts)}
+      ${fill === null ? nothing : fillView(fill)}
+      ${cost === null ? nothing : costFigureView(cost, (why) => this.#notWhole(why))}`;
+  }
+
   /** The Sessions table is read while the section is open, again in a new order or
    * under new filters, and closed with the section. */
   #followBoard(state: PageState, today: string): void {
@@ -1265,6 +1386,7 @@ export class UsagePage extends LitElement {
       void this.#daily?.refresh();
       for (const feed of [...this.#belowFeeds(), this.#window, this.#mostToday, this.#board, this.#unpriced,
                           ...this.#openedFeeds()]) void feed?.refresh();
+      void this.#periods?.refresh();
     }
     this.requestUpdate();
   }
@@ -1357,6 +1479,8 @@ export class UsagePage extends LitElement {
     };
     if (this.#unpriced !== null) others.push({ what: "The unpriced models", read: this.#unpriced, report: true });
     if (this.#readings !== null) others.push({ what: "The leading window's readings", read: this.#readings, report: false });
+    if (this.#leadWindow !== null) others.push({ what: "The leading window", read: this.#leadWindow, report: false });
+    if (this.#periods !== null) others.push({ what: "The leading window's cost by window", read: this.#periods, report: false });
     const tab = tabOf(at);
     this.#nameTabs(today);
     const frame = frameModel({
@@ -1381,7 +1505,8 @@ export class UsagePage extends LitElement {
   #view(tab: string, frame: ReturnType<typeof frameModel>, opened: { key: string; model: OpenedLimit } | null,
         state: PageState, today: string, report: Report<DayRow> | null, chart: Feed<Report<DayRow>> | null) {
     const groups = frame.limits.groups;
-    const limitsTop = tab === "overview" && (groups.length || frame.cost) ? html`<div class="grps" data-part="top">
+    const head = tab === "overview" && frame.nothing === null ? this.#overviewHead(frame, opened, today) : null;
+    const limitsTop = head === null && tab === "overview" && (groups.length || frame.cost) ? html`<div class="grps" data-part="top">
         ${groups.map((group) => this.#group(group, opened))}
         ${frame.cost === null ? nothing : this.#cost(frame.cost)}
       </div>` : nothing;
@@ -1415,7 +1540,7 @@ export class UsagePage extends LitElement {
     // it shows.
     const stale = [this.#chart, this.#chartTerms, this.#heat, this.#placesSection, this.#modelsSection, this.#terms,
                    this.#prices, this.#sessionsTop].some((feed) => feed?.stale === true);
-    return html`<div class="old">
+    return html`${head ?? nothing}<div class="old">
       ${limitsTop}
       ${line === null ? nothing : this.#filters(line)}
       ${group === null && heat === null && shown.length === 0 ? nothing : html`<div class=${stale ? "grps below stale" : "grps below"} data-part="below">${
