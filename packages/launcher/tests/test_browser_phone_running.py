@@ -43,7 +43,7 @@ ANSWER = "The login form is fixed."
 HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
 #: Seconds within which the phone's first reads carry what a joiner pass read.
 PASS_MS = 30_000
-#: The press of `Keep warm`, as the desk's component posts it through the shell.
+#: Launcher's keep-warm route through the shell: a desk route, not the gateway's.
 PRESS = "/m/launcher/api/keep-warm"
 KEEP_WARM = cachetimers.KEEP_WARM
 

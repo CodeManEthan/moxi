@@ -124,6 +124,9 @@
 - `moxi config set` and the launch defaults writer no longer crash on a valid
   `presets.toml` whose `[defaults.<name>]` table comes before `[defaults]`: the value is
   written under `[defaults]`, and the file keeps its order and comments.
+- `Keep warm` is gone from Home's Sessions row: a waiting session nothing keeps warm is a
+  plain warning with `Open` alone, and keep-warm is set at launch. `POST /api/keep-warm`
+  stays; no page calls it.
 - Home has a Launches row, last of its rows and always open under its own heading with
   today's count and `All launches`: the newest launches, each with its time, name,
   preset, harness, model, effort and state, a failed one's reason under it, and opened,

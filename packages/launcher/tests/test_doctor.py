@@ -219,3 +219,15 @@ def test_a_launch_log_that_cannot_be_read_warns_and_names_the_error(log, monkeyp
     monkeypatch.setattr(store, "resolve", busy)
     row = keep_warm(cache(records=[record(SID, asks=[])]))
     assert row.state == "warn" and "disk I/O error" in row.detail
+
+
+def test_every_warning_says_what_a_launch_with_keep_warm_loses_and_names_no_button(log):
+    launched(log, request_id="r2", session_id=THIRD)
+    rows = [keep_warm(cache(asking=False, records=[record(SID, keyed=False)])),
+            keep_warm(cache(expected=None, records=[record(SID, keyed=False)])),
+            keep_warm(cache(records=[record(OTHER, keyed=False)])),
+            keep_warm(cache(records=[record(SID, asks=[]), record(THIRD, asks=[])]))]
+    for row in rows:
+        assert row.state in ("warn", "off")
+        assert "launched with keep-warm" in row.detail
+        assert "Keep warm" not in row.detail and "offered" not in row.detail

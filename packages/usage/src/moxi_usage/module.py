@@ -5,13 +5,16 @@
 #: the stop: its stamps' names, `cost_multiple` and `threshold` at a multiple `<k>x`.
 #: Interface 4 is 3 plus `session_restart_point`, a session's own restart point.
 #: Interface 5 is 4 plus the page's reads of a window and a session: `readings`,
-#: `per_percent`, `periods` and `session_resume`. A caller that needs a name asks for
-#: the interface that adds it or a later one; one written against 1 still loads.
-INTERFACES = frozenset({1, 2, 3, 4, 5})
+#: `per_percent`, `periods` and `session_resume`. Interface 6 is 5 plus the room answer:
+#: `room`, `check_rule`, `rule`, `windows`, and the types `Room`, `WindowRoom`, `Rule`,
+#: `LimitMark` and `RuleError`. A caller that needs a name asks for the interface that
+#: adds it or a later one; one written against 1 still loads.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
-SUMMARY = ("How much of each plan window is used, how full a session's context is, and "
-           "what the tokens cost, from each harness's own records.")
+SUMMARY = ("How much of each plan window is used, whether a harness has room under a "
+           "limit rule, how full a session's context is, and what the tokens cost, from "
+           "each harness's own records.")
 OPTIONAL = {
     "turns": "Claude limits, Codex limits from the app-server, the warn-at mark, the "
              "worker ceiling and the stop",
