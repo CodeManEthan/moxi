@@ -66,6 +66,15 @@ def google_client_secret(r) -> str:
     return "GOC" + "SPX-" + chars(r, 28, URLSAFE)
 
 
+def xai_key(r, n: int = 80, alphabet: str = ALNUM + "_") -> str:
+    return "".join(("x", "ai-", chars(r, n, alphabet)))
+
+
+def meta_key(r, digits: int = 16, tail: int = 27, last: str = "") -> str:
+    return "".join(("LL", "M|", chars(r, digits, string.digits), "|",
+                    chars(r, tail - len(last), URLSAFE), last))
+
+
 def discord(r) -> str:
     return r.choice("MNO") + chars(r, 23, URLSAFE) + "." + chars(r, 6) + "." + \
         chars(r, 30, URLSAFE)
@@ -202,6 +211,8 @@ CREDENTIALS = (
     (google_refresh, "google-oauth-refresh-token"),
     (google_access, "google-oauth-access-token"),
     (google_client_secret, "google-oauth-client-secret"),
+    (xai_key, "xai-api-key"),
+    (meta_key, "meta-ai-api-key"),
     (discord, "discord-bot-token"),
     (ntfy, "ntfy-access-token"),
     (sk_key, "sk-api-key"),
