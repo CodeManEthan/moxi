@@ -31,10 +31,10 @@ the `moxi` command.
 
 - Linux and Python 3.12 or later, with [uv](https://docs.astral.sh/uv/) to install.
 - `moxi`, Moxi's core, 0.1.6 or later, and `moxi-sessions` 0.2.8 or later.
-- The live parts need turns and the harness it reaches: Claude limits, the warn-at mark
-  and the worker ceiling need Claude Code (or Codex) sessions running under turns, and a
-  pulled Codex limits reading needs `codex` on PATH. The token index, the reports, the
-  prices and the stored limits need no harness running.
+- The live parts need turns 0.2.10 or later and the harness it reaches: Claude limits,
+  the warn-at mark and the worker ceiling need Claude Code (or Codex) sessions running
+  under turns, and a pulled Codex limits reading needs `codex` on PATH. The token index,
+  the reports, the prices and the stored limits need no harness running.
 - `moxi usage prices update` fetches LiteLLM's price file from GitHub; nothing else in
   usage fetches from the web unless turns pulls a Codex reading (see Commands).
 
@@ -260,33 +260,45 @@ through sessions alone, so it needs no turns.
 
 The restart point is where carrying on with a session costs more than restarting it. It
 is Wilson's economic order quantity: a restart costs one cache write of the settled
-context, and each call costs a cache read of a context that keeps growing. `moxi usage
-restart-point --measure` measures it from the token index (no transcript is read again):
-the last `restart_point.days` (21) of sessions, or the last N with `--days N` for that one
-measure, with 5 requests or more, per model and per
-population (main sessions; subagents and workflow agents). Main sessions count only when
-the harness marked a person at the keyboard: Claude Code's `cli` entrypoint, Codex's `cli`
-source or an originator in `restart_point.interactive_originators`; set
-`restart_point.interactive_only = false` to take every main session. A population needs
-20 files for a row; a model's subagents with no row of their own use its main row, and say
-so. A model named in the borrow table (`thresholds.BORROWED_ROW`: `claude-fable-5-2`
-borrows `claude-opus-5-5`'s row) uses the named model's row for a population until it has
-20 files of its own, with its own prices for `r` and `w`, and `restart-point` says which
-row it borrowed. A restart's write cost `w` is each model's own, from the model table:
-its cache-write
-price over its input price. A model priced for both 5-minute and 1-hour writes (Claude's)
-weighs the two by how much of that population's writes were for an hour; a model with one
-write price takes it, and one with none (OpenAI bills writes as input) takes 1.0. So
-Codex and OpenCode sessions get rows on their own, never Claude's `w`. A model the table
-doesn't know, or gives no input price or one of 0, has no row, and the measure names it
-with the reason. So OpenCode's free models, priced at 0, never get a row or a warn-at
-mark: restarting a free session saves nothing. The result goes to
-`STATE/usage/restart-point.json`. `moxi usage
-restart-point` prints
-the rows and each warn-at mark (1x, 1.5x, 2x) in tokens. A mark the measure or the model
-table can't support (no row, no cache-read price) is shown as unavailable with the reason,
-never guessed. Turn on `restart_point.measure_weekly` to measure once a week on a timer
-(`moxi-usage-measure`, Mondays at 04:30).
+context, and each call costs a cache read of a context that keeps growing. Each reader
+(the main session, and each of its agents) works its own out from its own calls as they
+come, so a fresh install has marks from its first session and every reader is warned at
+its own point. A reader's calls are the requests on its own chain, in file order:
+sidechain and synthetic ones are left out of the main session's. They fall into cycles: a
+cycle starts at the first call, and again at a call whose context is under 60% of the
+call before (a compaction, or a clear that keeps the session). From them:
+
+- S, the settled context, is the context of the cycle's fourth call, and before it the
+  newest call's.
+- P, the prefix a fresh start would read from cache, is the cycle's first call's cache
+  read when that call read at least a tenth of its context, else half that context; never
+  more than S.
+- g, the growth a call, blends a starting growth of 1,500 tokens, counted as 10 calls,
+  with the differences between the reader's calls (not the one that starts a cycle), so
+  the reader's own numbers take over as they come in.
+- w, the write cost, is the newest call's model's cache-write price over its input price.
+  A model priced for both 5-minute and 1-hour writes (Claude's) weighs the two by the
+  1-hour share of the first call that wrote to the cache and said which; one with a single
+  write price takes it, and one with none (OpenAI bills writes as input) takes 1.0.
+- r, the read cost, is that model's cache-read price over its input price.
+
+The starting growth, its weight and the half are fixed in `thresholds.py`, each with the
+measurement it came from; none is a setting. From these, the restart interval is
+`N* = sqrt(2W / (rg))` calls, `W = w(S - P) + rP` being what a restart costs, and the
+marks sit at `S + gN*` (1x), `S + g(1.5 + sqrt(1.25))N*` (1.5x) and
+`S + g(2 + sqrt(3))N*` (2x). A mark is unavailable, with the reason and never guessed,
+when the model table can't price the model (it doesn't know it, has no input price or one
+of 0, or no cache-read price of the row's own), when no call names a model or states its
+cache read (a harness that never says it may not cache at all), or when the numbers give
+no restart point. So OpenCode's free models, priced at 0, never get a warn-at mark:
+restarting a free session saves nothing.
+
+`moxi usage restart-point SESSION` prints a session's restart point, or with `--agent ID`
+one of its agents': its context, call and cycle, its own numbers, the restart interval and
+each mark. It finds the session as `context` does, with the same flags, refusals and exit
+codes, and `--json` gives the same as one object. Without SESSION it prints how a restart
+point is worked out and the starting growth. Nothing is measured over past sessions, and
+nothing is written.
 
 ## The warn-at mark
 
@@ -298,10 +310,15 @@ stamp gets no notice, and no config setting stands in for one. The launcher stam
 `warn_at` row, `2x` unless the launch sets another; a seat launch or a Codex launch is
 stamped only with a mark it sets, so set `warn_at` on such a launch, its preset or
 `[defaults]` to be warned. The main session and each of its agents are measured against
-their own context; an agent's line also reaches its parent at the parent's next tool
+their own context and their own restart point, worked out afresh as their calls come in
+(see "Context and the restart point"); an agent's line also reaches its parent at the parent's next tool
 call. A mark fires once per rise past it: after a compaction brings the context below it,
 the next rise past it warns again. A floor tells turns the context below which the main session's calls
-have nothing for usage to do, so they skip the listener. The mark reads Claude Code,
+have nothing for usage to do, so they skip the listener. It sits halfway from S to the
+lowest armed mark, which a run of skipped calls can't bring the mark under until it has
+nearly stopped growing; it is 0 (every call runs the listener) while the session is
+catching up on a long file, before its cycle's fourth call, and from a compaction or a
+clear until the next read after it. The mark reads Claude Code,
 Codex and OpenCode sessions alike, and a Codex or OpenCode subagent's own record; on
 OpenCode, turns hears tool calls but has no way to hand the model a line, so there the
 notice reaches only turns' log.
@@ -422,7 +439,7 @@ way. If a later Codex passes the directory, the guard holds it to the same rule.
 
     moxi usage limits [--harness claude|codex] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
-    moxi usage restart-point [--measure [--days N]] [--json]
+    moxi usage restart-point [SESSION [--agent ID] [--harness H]] [--json]
     moxi usage marks [SESSION] [--harness H] [--json]
     moxi usage prices [MODEL] [--provider P] [--json]
     moxi usage prices update [--dry-run] [--revert] [--json]
@@ -536,8 +553,8 @@ sessions module. Top to bottom:
     session first in the section, over the table, as its address does. A session opens in
     its row: its requests, its context, a chart of its requests with its turns and
     compactions, where its cost went, its subagents (a map, a row each, and one opened
-    with its own requests), its harness, model and start, the restart point when one is
-    measured, and `Open in Sessions`, `Table`, `Check against a bill` and `Copy id`.
+    with its own requests), its harness, model and start, its restart point (its 1x, 1.5x
+    and 2x marks, worked out from its own requests, and the highest it is past), and `Open in Sessions`, `Table`, `Check against a bill` and `Copy id`.
   - Projects, or Folders where the projects module is not installed, by cost. A row
     filters the page to it and opens Sessions. Files with no project are one `no
     project` row, and the sentence under the list names the dearest three of their
@@ -682,7 +699,7 @@ The page server's reads, each a `GET` under `/api`:
 | `terms` | `by` (`model`, `day`, `month`, `agent`), `session`, filters | every term of each cost, and `saving` on the total |
 | `requests` | `session`, `agent`, filters | one row per request of a session's agent |
 | `prices` | `models`, `providers`, `q` | the model table's rates, for some models or a search; it reads no index |
-| `restart-point` | `model` | `{model, tokens, reason}`: the context size past which carrying on with a main session of that model costs more than restarting it, or null with the reason |
+| `restart-point` | `harness`, `session`, `agent` | `{harness, session, model, marks, reason}`: the session's restart point (or its agent's), worked out from its own requests in the index, each of `marks` a `{mark, tokens, reason}` for `1x`, `1.5x` and `2x`, with `reason` when there is none |
 | `status` | none | the index: its lanes, held rows and last pass |
 | `cost` | none | today and the six days before it, by day and model |
 | `summary` | none | Home's row: `{now, limits, cost}`, the main windows of the harness read last (`harness`, `observed_at`, `windows` of `window`, `used_percent`, `resets_at`, `full_at`) and today's cost (`day`, `dollars`, `complete`), each null when there is none |
@@ -696,8 +713,11 @@ topics `limits` and `index`.
 
 `limits` and `summary` make no Codex pull, so neither waits on turns or starts a Codex
 app-server: the stream's poller pulls and publishes the `limits` topic. `window` and `restart-point` write nothing: `window` opens
-the readings store only when it exists, and `restart-point` reads the measure's file and
-the model table. A session's `context` is the whole prompt of the newest request of its
+the readings store only when it exists, and `restart-point` reads the index and the
+model table. It reads every request of the session's main file (or its agent's files), in
+order, whether the index counts its tokens to that file or to another one: a fork's
+requests carried over from its parent count toward the fork's restart point, as they
+do for its warn-at marks. A session's `context` is the whole prompt of the newest request of its
 main file and the window it ran against, null when that is not known. Its `turns` is how
 many distinct turns its main file's requests carry, whatever the range, 0 when none
 says its turn; its `subagent_share` is the part of its cost in the range that its
@@ -784,10 +804,12 @@ neither writes a file. The connector's `docs/security.md` covers the door itself
 usage keeps its files in Moxi's roots (see "Where its files live"), each made by its first
 write and readable only by you: the token index `STATE/usage/index.db` and the lock a pass holds on it,
 `STATE/usage/index.lock`, the limits readings `STATE/usage/readings.db`
-(kept 8 days), the restart-point measure `STATE/usage/restart-point.json` and the model
+(kept 8 days), the model
 snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
 `STATE/usage/marks/`, and the worker ceiling's markers `STATE/usage/ceiling/`.
-`moxi paths usage` lists them all.
+`moxi paths usage` lists them all. An older usage kept a measure of past sessions in
+`STATE/usage/restart-point.json`; nothing reads or writes it now, you may delete it, and
+`moxi uninstall --purge` still removes it.
 
 `moxi doctor usage` checks each store and adds usage's own rows; only `marks` deletes:
 
@@ -798,12 +820,6 @@ snapshot `DATA/usage/models-snapshot.json`, and the fired warn-at marks
   (each lane's reasons) or a last pass more than 7 days old.
 - `codex.imports`: a warning when the last pass couldn't read Codex's imports file, or
   counted rollouts whose only import mark is the desktop app's originator.
-- `restart_point`: a warning naming each model and population that measuring now would
-  give a row (20 files or more by the measure's own rules) but the measure in effect has
-  none for (so no warn-at mark), or when the measure is over 14 days old; the fix is
-  `moxi usage restart-point --measure`. Models and populations seen in the last 30 days
-  that the measure gives no row (too few files, headless or short sessions, or no usable
-  input price: unknown, missing or 0) are counted, not warned on.
 - `marks`: deletes fired-mark files older than `marks.max_age_days` (7) and the worker
   ceiling's agent markers older than `ceiling.max_age_days` (7), and counts them; a
   warning when the worker ceiling is on but a threshold is 0, so it allows every call.
@@ -834,8 +850,6 @@ report.unpriced_models, report.total["unknown_rows"]
 ctx = api.context(session_id)                  # api.context(sid, agent_id="a...")
 state = api.mark(session_id)                   # MarkState: purposes, tokens, agents
 ctx.tokens, ctx.window, ctx.percent, ctx.text()
-point = api.restart_point()                    # rows per model and population, marks
-api.threshold("claude-opus-5-5", "1.5x", "main").tokens   # None when unavailable
 status = api.report("status", fresh=False)    # the index itself, one row per lane
 
 # interface 2: modules.load("usage", interface=2)
@@ -843,11 +857,21 @@ row.opened                                     # when the window started, or Non
 api.report("daily", folder="/work/app")        # the sessions run in one folder
 api.report("projects", by="folder")            # by folder alone, whatever the project
 api.report("terms").total["saving"]            # what caching saved, or None
+
+# interface 4: modules.load("usage", interface=4)
+found = api.session_restart_point(session_id)  # agent_id="a...", harness="claude"
+found.point.marks["2x"].tokens                 # None when unavailable, with its reason
+found.as_dict()                                # what `restart-point SESSION --json` prints
 ```
 
-usage offers interfaces 1 and 2. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 4. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
-on a `terms` total. A module that needs one of them loads usage with `interface=2`.
+on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
+and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
+restart point. Interface 1's `threshold(model, mark, population)` and `restart_point()`
+answered from the measure of past sessions, which is retired: `threshold` is always
+unavailable with that reason, and `restart_point()` has no measure and no rows. A module
+that needs one of the later additions loads usage with that interface.
 
 Every result has `as_dict()` for JSON: an unknown fact is left out and named in the
 object's `"unknown"` list.

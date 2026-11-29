@@ -22,10 +22,6 @@ DEFAULTS = {
     "limits.projection_minutes": 60,
     "marks.max_age_days": 7,
     "marks.handler_wait_ms": 200,
-    "restart_point.days": 21,
-    "restart_point.interactive_only": True,
-    "restart_point.interactive_originators": ["codex-tui", "Codex Desktop"],
-    "restart_point.measure_weekly": False,
     "ceiling.enabled": False,
     "ceiling.warn_tokens": 0,
     "ceiling.hard_tokens": 0,
@@ -114,7 +110,6 @@ def test_the_default_mark_is_refused_saying_where_a_mark_is_set():
     ("[limits]\nhistory_days = 0\n", "limits.history_days", "every limits reading"),
     ("[limits]\nprojection_minutes = 0\n", "limits.projection_minutes", "projection off"),
     ("[limits]\ncodex_pull_after_s = -1\n", "limits.codex_pull_after_s", "stale"),
-    ("[restart_point]\ndays = 0\n", "restart_point.days", "empty measure"),
     ("[marks]\nmax_age_days = 0\n", "marks.max_age_days", "said again"),
     ("[marks]\nmax_age_days = -3\n", "marks.max_age_days", "said again"),
     ("[ceiling]\nmax_age_days = 0\n", "ceiling.max_age_days", "latched"),
@@ -140,9 +135,33 @@ def test_a_renamed_key_is_refused_naming_the_new_one(text, old, new):
     assert caught.value.fix == f"renamed: set {new} instead"
 
 
+RETIRED_RESTART_POINT = ("[restart_point]\ndays = 21\ninteractive_only = true\n"
+                         "interactive_originators = [\"codex-tui\"]\n"
+                         "measure_weekly = true\n[marks]\nmax_age_days = 3\n")
+
+
+def test_the_measures_retired_keys_are_read_as_left_out_and_say_so(tmp_path):
+    from moxi import config
+
+    path = tmp_path / "config.toml"
+    path.write_text(RETIRED_RESTART_POINT)
+    read = config.load("usage", settings.schema(), path=path)
+    retired = ["restart_point.days", "restart_point.interactive_only",
+               "restart_point.interactive_originators", "restart_point.measure_weekly"]
+    assert sorted(read.left_out) == sorted(retired)
+    assert read["marks.max_age_days"] == 3
+    for key in retired:
+        assert key not in read
+        assert "worked out live in each session" in read.left_out[key]
+        assert "remove it" in read.left_out[key]
+    settings.check(RETIRED_RESTART_POINT)
+    with pytest.raises(config.ConfigError, match="is retired"):
+        config.set_value("usage", "restart_point.measure_weekly", value=True, by="test")
+
+
 @pytest.mark.parametrize("text", [
     "[limits]\nhistory_days = 1\nprojection_minutes = 1\ncodex_pull_after_s = 0\n",
-    "[restart_point]\ndays = 1\n[marks]\nmax_age_days = 1\n[ceiling]\nmax_age_days = 1\n",
+    "[marks]\nmax_age_days = 1\n[ceiling]\nmax_age_days = 1\n",
     "[ceiling]\nwarn_tokens = 100\nhard_tokens = 200\n",
     "[ceiling]\nwarn_tokens = 300\nhard_tokens = 0\n",
     "[ceiling]\nwarn_tokens = 0\nhard_tokens = 200\n",
@@ -158,8 +177,8 @@ def test_a_pass_may_wait_part_of_a_second():
 # -- page fields: how the settings page shows each key --------------------------------------
 
 #: The keys the settings page shows before More, in schema order.
-COMMON = ["claude.archive_roots", "prices.max_age_days", "restart_point.measure_weekly", "ceiling.enabled", "ceiling.warn_tokens",
-          "ceiling.hard_tokens"]
+COMMON = ["claude.archive_roots", "prices.max_age_days", "ceiling.enabled",
+          "ceiling.warn_tokens", "ceiling.hard_tokens"]
 #: The sub-heads behind More, in the order they first appear, and the keys under each.
 GROUPS = {
     "Prices": ["model", "prices.url"],
@@ -167,8 +186,6 @@ GROUPS = {
     "Limits": ["limits.codex_pull_after_s", "limits.history_days",
                "limits.projection_minutes"],
     "Marks": ["marks.max_age_days", "marks.handler_wait_ms", "stop.deny_text"],
-    "Restart point": ["restart_point.days", "restart_point.interactive_only",
-                      "restart_point.interactive_originators"],
     "Worker ceiling": ["ceiling.return_tools", "ceiling.warning_text", "ceiling.deny_text",
                        "ceiling.handoff_roots", "ceiling.work_roots",
                        "ceiling.allow_commands", "ceiling.max_age_days"],
@@ -177,7 +194,7 @@ GROUPS = {
 UNITS = {"prices.max_age_days": "days", "index.wait_s": "seconds",
          "limits.codex_pull_after_s": "seconds", "limits.history_days": "days",
          "limits.projection_minutes": "minutes", "marks.max_age_days": "days",
-         "marks.handler_wait_ms": "ms", "restart_point.days": "days",
+         "marks.handler_wait_ms": "ms",
          "ceiling.warn_tokens": "tokens", "ceiling.hard_tokens": "tokens",
          "ceiling.max_age_days": "days"}
 
@@ -203,7 +220,7 @@ def test_show_json_gives_every_key_a_label(capsys):
         assert key["elsewhere"] is None
 
 
-def test_show_json_marks_seven_keys_common_and_groups_the_rest(capsys):
+def test_show_json_marks_the_common_keys_and_groups_the_rest(capsys):
     keys = show_json(capsys)
     assert [name for name, key in keys.items() if key["common"]] == COMMON
     assert all(keys[name]["group"] is None for name in COMMON)
