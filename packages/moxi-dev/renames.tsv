@@ -8037,6 +8037,23 @@ rounds	packages/rounds/tests/test_connector.py	{"project": "proj-b", "round": No
 rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	assert sorted((one["round"], one["id"]) for one in got["open"] if one["round"]) == [	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	if one["round"] is None] == [("proj-a", "P1")]	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/api.py	return {"holder": entry["round"], "id": entry["id"], "text": entry.get("text"),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	"round": {"type": "string", "minLength": 1,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	else one.get("round") or one.get("project") or "")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	round_name = args.get("round")	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	ITEM_KEYS = {"project", "round", "id", "text", "at", "kind", "blocks", "options",	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"waits": [{"round": A, "id": "B1.W1", "text": "Choose a name", "at": T2},	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"round": C, "id": "B1.W2", "text": "Approve access", "at": T3},	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"round": A, "id": "B1.M3", "text": "Fix the parser", "at": T4}],	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	"misfiled": [{"round": C, "id": "B2.W1", "text": "Fix the docs", "at": T4}],	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1,	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2,	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "B1.M1", "text": "Which way?", "at": T3}]	keep	round	round
+rounds	packages/rounds/tests/test_connector.py	{"project": "proj-a", "round": A, "id": "Q3", "text": "Which way?", "at": T1}]	keep	round	round
+rounds	packages/rounds/tests/test_connector_open_questions.py	return {"project": holder.partition("/")[0], "round": holder if "/" in holder else None,	keep	round	round
+rounds	packages/rounds/tests/test_connector_open_questions.py	return {"project": holder.partition("/")[0], "round": holder, "id": key,	keep	round	round
+rounds	packages/rounds/tests/test_connector_open_questions.py	({"round": B}, ["Q2", "B1.M1", "B1.W1"]),	keep	round	round
+rounds	packages/rounds/tests/test_connector_open_questions.py	"on": A, "folder": None})["plan"]	keep	folder	folder
 connector	packages/connector/src/moxi_connector/provider.py	or any(not ch.isprintable() for ch in note)):	keep	any	any
 connector	packages/connector/src/moxi_connector/startup.py	unscanned=counts["unscanned"], chars=len(text), notes=len(notes),	keep	notes	notes
 connector	packages/connector/src/moxi_connector/startup.py	SESSION_STATES = ("recorded", "refused", "not-taken")	keep	refused	refused
