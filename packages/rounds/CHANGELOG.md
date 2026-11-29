@@ -146,9 +146,6 @@
 
 ## 0.1.5 (unreleased)
 
-- The page's popover is moxi-ui's `<moxi-ui-popover>`: it hangs from its marker or card as
-  before, under its line, else over it, else beside it, and Escape closes it. Needs the
-  moxi-ui that defines it.
 - The read API gains `operator_items()`: what waits on the operator's answer, read with
   no git and no other process. It gives the open questions and the unruled major
   decisions as items, each with its project, round, id, text and time, and the open
@@ -160,6 +157,9 @@
   be read, and the newest items, in at most six lines. Every line passes secrets' chat
   redaction with each local path cut to its last segment; while either can't run the
   section is off and its status row says why. rounds serves no tool there.
+- The page's popover is moxi-ui's `<moxi-ui-popover>`: it hangs from its marker or card as
+  before, under its line, else over it, else beside it, and Escape closes it. Needs the
+  moxi-ui that defines it.
 - The page acts, at a desk. An item's popover and the walk take the operator's answer:
   an option picked, an answer in the operator's own words, a request to explain, a park,
   an unpark, a ruling read back or corrected, a decision accepted or rejected, a job
