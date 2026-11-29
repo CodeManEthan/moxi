@@ -265,10 +265,12 @@ def send_under(name: str, to, text: str, *, expires=None, interrupt: bool = Fals
 
 
 def _send_only(verb: str, module, name, to, text, *, expires, interrupt: bool,
-               timeout_s: float) -> SendResult:
+               timeout_s: float, check: bool = False) -> SendResult:
     """`send_as` (with `module`) and `send_under` (without): one send under a send-only
-    name, with no reply."""
+    name, with no reply. With `check`, every check and no post (`moxi comms send
+    --check`), as the teller's dry run runs it."""
     args, tags = _no_reply(verb, to, text, expires=expires, interrupt=interrupt)
+    args.check = bool(check)
     ctx = _sending.Context(env=dict(os.environ), deadline=timeout_s)
     try:
         return _sending.run_reserved(ctx, args, module=module, name=str(name), tags=tags)

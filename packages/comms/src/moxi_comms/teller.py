@@ -189,6 +189,11 @@ class Told:
     reached: tuple[str, ...] = ()
     already_told: bool = False
 
+    def lines(self) -> tuple[str, ...]:
+        """The record in words: a dry run's sends one per line, or one line for a key
+        told (`already told` when a `tell` found it kept)."""
+        return _told_lines(self)
+
 
 # --------------------------------------------------------------------------- lines
 
@@ -841,7 +846,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          to_directors: bool = False, split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
-         why_nobody: str = "") -> Told:
+         why_nobody: str = "", dry_run: bool = False) -> Told:
     """Send `text` under `module`'s reserved `name`, once per `key` (`api.tell`)."""
     head = _key_fields(module, name, key, to, text, to_live_agents=to_live_agents,
                        to_directors=to_directors, split=split, expires=expires,
@@ -849,6 +854,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
                        retry_reserved=retry_reserved, keep_days=keep_days,
                        fields=fields, why_nobody=why_nobody)
     key = as_key(key)
+    if dry_run:
+        return _dry_run(module, key, head)
     first = _new_line("key", key, **head)
     with _held(module) as rec:
         gen = rec.generation(key, _clock())
@@ -953,3 +960,110 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
     now = _clock()
     gens = _generations(_read(module))
     return tuple(_told(module, gens[key], now) for key in gens if key in touched)
+
+
+# --------------------------------------------------------------------------- the dry run
+
+def _check_as(module: str, name: str, to: list, text: str, *, expires, interrupt: bool):
+    """comms' own check of one send under `module`'s reserved `name`, stopping before the
+    post (the path `moxi comms send --check` runs)."""
+    from . import api
+
+    return api._send_only("tell", module, name, to, text, expires=expires,
+                          interrupt=interrupt, timeout_s=30.0, check=True)
+
+
+def _dry_run(module: str, key: tuple, head: dict) -> Told:
+    """What `tell` would do, with no lock and nothing written to the record: a kept key's
+    record, or the recipients and comms' check of each send, in state `would-send`."""
+    from .client import DaemonOffline
+
+    now = _clock()
+    try:
+        gen = _generations(_read(module)).get(key)
+    except OSError:
+        gen = None
+    if gen and _kept(gen, now):
+        return _told(module, gen, now, already_told=True)
+    why, sends = "", []
+    try:
+        names = _recipients(head)
+    except DaemonOffline as exc:
+        names, why = None, f"unread (offline: {_words(exc)})"
+    except Exception as exc:  # noqa: BLE001  (a read that fails is said)
+        names, why = None, f"unread (error: {_words(exc)})"
+    if names is not None:
+        groups = [[name] for name in names] if head["split"] else ([names] if names else [])
+        if not groups:
+            why = head["why_nobody"] or "no recipient resolved"
+        for group in groups:
+            sends.append(_checked(module, head, group))
+    return Told(key=key, module=module, name=head["name"], text=head["text"],
+                first_at=datetime.fromtimestamp(now, UTC), bound_s=head["bound_s"],
+                keep_days=head["keep_days"], fields=dict(head["fields"]),
+                sends=tuple(sends), state="would-send", why=why)
+
+
+def _checked(module: str, head: dict, group: list) -> Send:
+    """One send as comms' check of it says."""
+    try:
+        result = _check_as(module, head["name"], group, head["text"],
+                           expires=head["expires"], interrupt=head["interrupt"])
+    except Exception as exc:  # noqa: BLE001  (a check that raises is said)
+        return Send(to=tuple(group), state="error", why=_words(exc))
+    refusal = getattr(result, "refusal", None)
+    word = str(result.outcome)
+    if word == "would-send":
+        state = "would-send"
+    elif word in RETRIED:
+        state = "trying"
+    elif word in _REFUSED_OUTCOMES:
+        state = "refused"
+    else:
+        state = "error"
+    return Send(to=tuple(group), state=state, code=getattr(refusal, "code", None),
+                why=str(getattr(refusal, "text", "") or ""))
+
+
+# --------------------------------------------------------------------------- words
+
+def _when(at: datetime) -> str:
+    return at.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _told_lines(told: Told) -> tuple[str, ...]:
+    words = key_words(told.key)
+    if told.state == "would-send" and not told.already_told:
+        out = [f"would tell {words} under {told.name} (dry run: nothing sent or recorded)"]
+        if not told.sends:
+            out.append(f"  to: {told.why or 'nobody'}")
+        for one in told.sends:
+            names = ", ".join(one.to)
+            if one.state == "would-send":
+                out.append(f"  to {names}: would send")
+            elif one.state == "refused":
+                out.append(f"  to {names}: refused {one.code}: {one.why}")
+            else:
+                said = one.code or one.state
+                out.append(f"  to {names}: {said}: {one.why}" if one.why
+                           else f"  to {names}: {said}")
+        out.append(f"  text: {told.text}")
+        return tuple(out)
+    lead = "already told" if told.already_told else "told"
+    parts = []
+    until = _when(datetime.fromtimestamp(told.first_at.timestamp() + told.bound_s, UTC))
+    if not told.sends:
+        parts.append(f"{told.state}: {told.why}" if told.why else told.state)
+    for one in told.sends:
+        names = ", ".join(one.to)
+        if one.state == "sent":
+            parts.append(f"sent to {names}")
+        elif one.state == "trying":
+            reason = one.code or one.why or "not yet tried"
+            parts.append(f"trying {names} ({reason}, until {until})")
+        elif one.state == "refused":
+            parts.append(f"refused for {names} ({one.code}: {one.why})")
+        else:
+            parts.append(f"{one.state} for {names} ({one.why})" if one.why
+                         else f"{one.state} for {names}")
+    return (f"{lead} {words} at {_when(told.first_at)}: {'; '.join(parts)}",)
