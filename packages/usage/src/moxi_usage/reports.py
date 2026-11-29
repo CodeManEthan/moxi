@@ -25,7 +25,9 @@ tz)` that returns a `Report`:
   version. It counts no tokens, so the sections below are about the others.
 
 Beside the reports, `session_context` and `session_contexts` read how full a session's
-context was at its newest request, one session at a time.
+context was at its newest request, one session at a time, `session_resume` what a cold
+resume would pay to write that context again, and `harness_sums` sums each harness's
+requests over several spans of time in one connection.
 
 **What a report reads.** Only the requests that hold their key's claim (`won = 1`), joined
 to their files, through the `requests_won_ts` index for a time range (the `session`
@@ -807,19 +809,90 @@ def _window(reported: Any, facts: Any) -> Any:
 #: The newest claimed request of a session's main file. It goes by the session's files
 #: and their requests' primary key; the `+` keeps SQLite off the won-and-time index.
 _NEWEST_SQL = (
-    f"SELECT r.input, {MODEL_SQL}, r.provider, r.ts, r.context_window"
+    f"SELECT r.input, {MODEL_SQL}, r.provider, r.ts, r.context_window, r.speed,"
+    " r.service_tier"
     " FROM files f JOIN requests r ON r.file_id = f.id"
     " WHERE f.session_id = ? AND f.harness = ? AND f.kind = 'main'"
     " AND f.parent_session IS NULL AND +r.won = 1"
     " ORDER BY r.ts IS NULL, r.ts DESC, f.id DESC, r.seq DESC LIMIT 1")
+#: The cache writes of a session's main file, and their 1-hour part, by the same files.
+_WRITES_SQL = (
+    "SELECT SUM(r.cache_write), SUM(r.cache_write_1h)"
+    " FROM files f JOIN requests r ON r.file_id = f.id"
+    " WHERE f.session_id = ? AND f.harness = ? AND f.kind = 'main'"
+    " AND f.parent_session IS NULL AND +r.won = 1")
+#: The words for a resume's write: `1h` is the 1-hour write, `5m` the 5-minute one.
+_WRITE_WORDS = {"1h": "1-hour", "5m": "5-minute"}
+
+
+@dataclass(frozen=True, slots=True)
+class Resume:
+    """What a cold resume of a session would pay to write its context to the cache again:
+    the context's tokens at the cache-write price of the model of the session's newest
+    request, at that request's time and in the tier it was priced in. `write` is `1h`
+    when the 1-hour part of the main file's cache writes is more than half of them, else
+    `5m`, and names the price used. `model` is the newest request's model, None when it
+    named none. `dollars` is None when that price is unknown, and `reason` then says why;
+    otherwise `reason` is None."""
+
+    dollars: float | None
+    write: str
+    model: str | None
+    reason: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"dollars": self.dollars, "write": self.write, "model": self.model,
+                "reason": self.reason}
+
+
+def _size(tokens: int, tiers: Any) -> int:
+    """The prompt-size bound a prompt of `tokens` falls in: the highest `above_tokens` of
+    `tiers` it is above, else 0, as the reports bound a request's prompt."""
+    found = [0]
+    if isinstance(tiers, Mapping):
+        for tier in tiers.values():
+            above = tier.get("above_tokens") if isinstance(tier, Mapping) else None
+            if isinstance(above, (int, float)) and not isinstance(above, bool) \
+                    and tokens > above:
+                found.append(int(above))
+    return max(found)
+
+
+def _resume(conn: sqlite3.Connection, harness: str, session_id: str, tokens: int,
+            name: str | None, provider: str | None, ts: float | None, speed: str | None,
+            service_tier: str | None, table: Table) -> Resume:
+    """The `Resume` of a session whose newest main-file request is the one given."""
+    cursor = conn.cursor()
+    cursor.row_factory = None
+    written, one_hour = cursor.execute(_WRITES_SQL, (session_id, harness)).fetchone()
+    write = "1h" if 2 * (one_hour or 0) > (written or 0) else "5m"
+    if name is None:
+        return Resume(None, write, None, "the newest request names no model")
+    facts = table.lookup(name, provider=provider, at=ts)
+    if not facts.known:
+        return Resume(None, write, name, f"the model table does not know {name}")
+    defaults = table.defaults.get(facts.provider) if isinstance(facts.provider, str) else None
+    one = 1 if write == "1h" else 0
+    sums = Sums(requests=1, input=tokens, cache_write=tokens, write_5m=tokens * (1 - one),
+                cache_write_1h=tokens * one)
+    priced = cost.price(sums, facts, defaults, size=_size(tokens, facts.tiers),
+                        service_tier=service_tier, speed=speed)
+    if not priced.priced:
+        return Resume(None, write, name,
+                      f"the model table has no {_WRITE_WORDS[write]} cache-write price "
+                      f"for {name}")
+    return Resume(priced.cost, write, name)
 
 
 def session_context(conn: sqlite3.Connection, harness: str | None, session_id: str, *,
-                    table: Table | None = None) -> dict[str, Any] | None:
+                    table: Table | None = None, resume: bool = False,
+                    ) -> dict[str, Any] | None:
     """How full one session's context was at its newest request: `{tokens, window}`,
     where `tokens` is the whole prompt of the newest claimed request of the session's
     main file, whenever it was made, and `window` the one it ran against (the `requests`
-    report's rule: the harness's own, else the model table's, else None).
+    report's rule: the harness's own, else the model table's, else None). With `resume`
+    it also holds `resume`, the `Resume` of that context, which reads the main file's
+    cache writes too.
 
     None when the session has no main file in the index, its main file holds no claimed
     request, or that request's prompt size is unknown. `harness` None finds the one
@@ -839,9 +912,14 @@ def session_context(conn: sqlite3.Connection, harness: str | None, session_id: s
     row = cursor.execute(_NEWEST_SQL, (session_id, harness)).fetchone()
     if row is None or row[0] is None:
         return None
-    tokens, name, provider, ts, reported = row
-    window = _window(reported, _table(table).lookup(name, provider=provider, at=ts))
-    return {"tokens": tokens, "window": None if window is UNKNOWN else int(window)}
+    tokens, name, provider, ts, reported, speed, service_tier = row
+    current = _table(table)
+    window = _window(reported, current.lookup(name, provider=provider, at=ts))
+    out = {"tokens": tokens, "window": None if window is UNKNOWN else int(window)}
+    if resume:
+        out["resume"] = _resume(conn, harness, session_id, tokens, name, provider, ts,
+                                speed, service_tier, current)
+    return out
 
 
 def readable(env: Mapping[str, str] | None = None) -> bool:
@@ -867,10 +945,12 @@ def readable(env: Mapping[str, str] | None = None) -> bool:
 
 def session_contexts(keys: Iterable[tuple[str | None, str]], *,
                      env: Mapping[str, str] | None = None, table: Table | None = None,
+                     resume: bool = False,
                      ) -> dict[tuple[str | None, str], dict[str, Any] | None]:
     """`session_context` for each `(harness, session id)` of `keys`, from the index as
     it is: one read per key, no pass, and nothing written. Every key is None when there
-    is no index or it is at another version, as a report over it would be empty."""
+    is no index or it is at another version, as a report over it would be empty. With
+    `resume` each context holds its `Resume`."""
     from . import store
 
     wanted = list(dict.fromkeys(keys))
@@ -884,7 +964,50 @@ def session_contexts(keys: Iterable[tuple[str | None, str]], *,
         current = _table(table)
         for harness, session_id in wanted:
             out[harness, session_id] = session_context(conn, harness, session_id,
-                                                       table=current)
+                                                       table=current, resume=resume)
+    finally:
+        conn.close()
+    return out
+
+
+def session_resume(session: str, *, harness: str | None = None,
+                   env: Mapping[str, str] | None = None) -> Resume | None:
+    """What a cold resume of `session` would pay to write its context again (`Resume`),
+    from the index as it is, as `session_contexts` reads it. `harness` None finds the one
+    harness that holds a main file of that id. None when the index holds no context for
+    the session: no index or one at another version, no main file, or a newest request
+    whose prompt size is unknown."""
+    found = session_contexts([(harness, session)], env=env, resume=True)[harness, session]
+    return None if found is None else found["resume"]
+
+
+def harness_sums(spans: Iterable[tuple[float, float]], *,
+                 env: Mapping[str, str] | None = None, table: Table | None = None,
+                 ) -> list[dict[str, dict[str, Any]]] | None:
+    """Each harness's claimed requests in each span `(since, until)` of epoch seconds,
+    `since` included and `until` excluded, from the index as it is, in one connection:
+    one dict per span, by harness (every one of `HARNESSES`, with nothing in it summed to
+    0), each a report row's sums with `cost` and `complete` (`as_dict()` form: an unknown
+    cost is left out and named in `unknown`). None when there is no index at this
+    usage's version; raises `moxi.store.StoreTooNew` for one a newer usage wrote."""
+    from . import store
+
+    wanted = list(spans)
+    if not readable(env):
+        return None
+    current = _table(table)
+    conn = store.connect(env=env, create=False)
+    try:
+        out = []
+        for since, until in wanted:
+            rows: dict[tuple, _Row] = {}
+            if until > since:
+                query = _query(since, until, None, None, None, None)
+                rows, _ = _fold(grouped(conn, query, {"harness": "f.harness"}, current),
+                                lambda k, e: (k["harness"],),
+                                lambda k, e: {"harness": k["harness"]})
+            out.append({name: _json((rows.get((name,)) or _Row({"harness": name})).done())
+                        for name in HARNESSES})
     finally:
         conn.close()
     return out
@@ -949,6 +1072,57 @@ def session_origins(keys: Iterable[tuple[str | None, str]], *,
 #: agent id (a child session's is its own session id).
 _AGENT_SQL = ("CASE WHEN f.kind = 'main' AND f.parent_session IS NULL THEN 'main'"
              " ELSE COALESCE(f.agent_id, f.session_id, 'file:' || f.id) END")
+
+
+def reader_calls(harness: str, session_id: str, *, agent: str = "main",
+                 env: Mapping[str, str] | None = None) -> list | None:
+    """One reader's calls as the index holds them, for the live restart point
+    (`moxi_usage.thresholds.fold`): a `thresholds.Call` for each request row of the
+    reader's files with a whole prompt above 0, claimed or not, synthetic ones left out
+    and, for `main`, sidechain ones too. The files are the ones the `requests` report
+    reads for that agent (`main` is the session's main file), in their first request's
+    order, and each file's rows in `seq` order; a request that two of them hold is read
+    from the first. A row's 5-minute write is its whole write less its 1-hour one where
+    both are known.
+
+    None when there is no index, it is at an older version, or it holds no file of that
+    reader. Raises `moxi.store.StoreTooNew` for an index a newer usage wrote. One read,
+    nothing written."""
+    from . import store
+    from .thresholds import Call
+
+    if not session_id or not readable(env):
+        return None
+    conn = store.connect(env=env, create=False)
+    try:
+        cursor = conn.cursor()
+        cursor.row_factory = None
+        files = cursor.execute(
+            f"SELECT f.id FROM files f WHERE {_SESSION_SQL} = ? AND {_AGENT_SQL} = ?"
+            " AND f.harness = ? ORDER BY f.first_ts IS NULL, f.first_ts, f.id",
+            (session_id, agent, harness)).fetchall()
+        if not files:
+            return None
+        calls = []
+        seen: set[int] = set()
+        for (file_id,) in files:
+            for key, context, read, written, one_hour, model, sidechain in cursor.execute(
+                    "SELECT r.key, r.input, r.cache_read, r.cache_write, r.cache_write_1h,"
+                    " COALESCE(NULLIF(r.model, ''), r.response_model), r.sidechain"
+                    " FROM requests r"
+                    " WHERE r.file_id = ? AND r.synthetic = 0 ORDER BY r.seq, r.key",
+                    (file_id,)).fetchall():
+                if key in seen or agent == "main" and sidechain:
+                    continue
+                seen.add(key)
+                if not context or context < 0:
+                    continue
+                five_minutes = (written - one_hour
+                                if written is not None and one_hour is not None else None)
+                calls.append(Call(context, read, five_minutes, one_hour, model or None))
+        return calls
+    finally:
+        conn.close()
 
 
 def session(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,

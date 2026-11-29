@@ -404,16 +404,26 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "moxi_notes"
 
 def test_no_type_name_is_spelled_in_the_package():
     """The vocabulary is the user's file. No string in notes' code names a type, neither
-    the ones these tests declare nor the ones notes are commonly typed with."""
+    the ones these tests declare nor the ones notes are commonly typed with. The one string
+    let through is the connector tool's name, `handoff`, which names a tool, not a type:
+    the type of what it files is the `handoff.type` setting."""
     import tomllib
 
     names = {row["name"] for row in tomllib.loads(TYPES)["type"]}
     names |= {"brief", "journal", "minutes", "ledger", "agent-file", "design", "handoff",
               "proposal", "meeting-note", "status-report", "decision-record",
               "research-note", "archive", "state", "memo", "spec"}
+    tool_name = SRC / "connector" / "handoff.py"
     found = []
     for path in SRC.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Constant) and node.value in names:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        let_through = set()
+        if path == tool_name:
+            let_through = {id(node.value) for node in tree.body
+                           if isinstance(node, ast.Assign)
+                           and [getattr(t, "id", None) for t in node.targets] == ["NAME"]}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and node.value in names \
+                    and id(node) not in let_through:
                 found.append(f"{path.name}:{node.lineno} {node.value!r}")
     assert found == []

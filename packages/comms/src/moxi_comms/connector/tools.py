@@ -604,7 +604,7 @@ class Tools:
         if isinstance(e, DaemonOffline):
             return self.on_refused("offline", OFFLINE_TEXT)
         reason = (getattr(e, "data", None) or {}).get("reason") or str(e)
-        return self.on_refused("on_refused", f"comms on_refused the read: {reason}")
+        return self.on_refused("refused", f"comms refused the read: {reason}")
 
 
 _ASKS = {machine_line.POSTURE_ONCE: "asks for one reply",

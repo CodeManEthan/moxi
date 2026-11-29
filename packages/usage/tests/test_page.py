@@ -32,15 +32,16 @@ import moxi.store
 from moxi import modules
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_sessions import api as sessions
-from moxi_usage import index, limits, models, page, pagehandlers, readings, reports, store
+from moxi_usage import (index, limits, models, page, pagehandlers, readings, reports, store,
+                        thresholds)
+from moxi_usage import api as usage_api
 from moxi_usage.readings import Reading
 
 from conftest import doc, write_config
 from test_reports import (at, one_session_index, request, requests_index, source,
                           table)
-from test_thresholds import EXACT as MARKS_EXACT
-from test_thresholds import table as marks_table
-from test_thresholds import write_params
+from test_restart_point import MODEL as POINT_MODEL
+from test_restart_point import table as point_table
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "T" * 43
@@ -256,8 +257,11 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
     assert {path: (r["kind"], set(r["query"]), r["stream"]) for path, r in routes.items()} == {
         "/api/limits": ("read", set(), False),
         "/api/window": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/readings": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/per-percent": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/periods": ("read", {"harness", "limit_id", "minutes", "count"}, False),
         "/api/daily": ("read", {"by", *FILTERS}, False),
-        "/api/sessions": ("read", {"top", "skip", "sort", "order", *FILTERS}, False),
+        "/api/sessions": ("read", {"top", "skip", "sort", "order", "q", *FILTERS}, False),
         "/api/session": ("read", {"session", *FILTERS}, False),
         "/api/projects": ("read", {"by", *FILTERS}, False),
         "/api/models": ("read", FILTERS, False),
@@ -265,7 +269,7 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
         "/api/requests": ("read", {"session", "agent", *FILTERS}, False),
         "/api/prices": ("read", {"models", "providers", "q"}, False),
         "/api/status": ("read", set(), False),
-        "/api/restart-point": ("read", {"model"}, False),
+        "/api/restart-point": ("read", {"harness", "session", "agent"}, False),
         "/api/cost": ("read", set(), False),
         "/api/summary": ("read", set(), False),
         "/api/pass": ("act", set(), False),
@@ -275,8 +279,12 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
     assert not any(route["confirmed"] for route in routes.values())
     assert routes["/api/session"]["query"]["session"]["required"]
     assert all(key["required"] for key in routes["/api/window"]["query"].values())
+    for path in ("/api/readings", "/api/per-percent"):
+        assert all(key["required"] for key in routes[path]["query"].values())
     assert routes["/api/requests"]["query"]["session"]["required"]
-    assert routes["/api/restart-point"]["query"]["model"]["required"]
+    assert routes["/api/restart-point"]["query"]["harness"]["required"]
+    assert routes["/api/restart-point"]["query"]["session"]["required"]
+    assert not routes["/api/restart-point"]["query"]["agent"]["required"]
     assert not routes["/api/terms"]["query"]["session"]["required"]
     assert list(routes["/api/events"]["topics"]) == ["limits", "index"]
     assert routes["/api/pass"]["body"] == {}
@@ -320,7 +328,8 @@ def test_every_path_carries_the_path_mark_and_every_title_the_redact_mark():
                  "/api/terms", "/api/requests", "/api/prices", "/api/restart-point",
                  "/api/pass", "/api/events"):
         assert marked(path, "path") == set(), path
-    assert marked("/api/restart-point", "redact") == {"reason"}
+    assert marked("/api/restart-point", "redact") == {
+        "reason", "marks[].reason"}
     assert marked("/api/sessions", "redact") == {"filters[].value", "index.note",
                                                  "rows[].name"}
     assert {"rows[].title", "ref.name"} <= marked("/api/session", "redact")
@@ -354,15 +363,20 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_3_and_no_other():
+def test_usage_offers_interfaces_1_to_5_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3}
-    for interface in (1, 2, 3):
+    assert module.INTERFACES == {1, 2, 3, 4, 5}
+    for interface in (1, 2, 3, 4, 5):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=4).ok
+    assert not modules.load("usage", interface=6).ok
+    # what interface 5 adds is there to call: the page's reads of a window and a session
+    assert callable(api.readings) and callable(api.per_percent) and callable(api.periods)
+    assert callable(api.session_resume) and "dollars" in api.Resume.__dataclass_fields__
+    # what interface 4 adds is there to call: a session's own restart point
+    assert callable(api.session_restart_point)
     # what interface 3 adds is there to call: the stop's stamps and the multiple form
     assert (api.STOP_AT_ENV, api.STOP_HANDOFFS_ENV) == ("MOXI_USAGE_STOP_AT",
                                                         "MOXI_USAGE_STOP_HANDOFFS")
@@ -655,9 +669,14 @@ def windows(monkeypatch):
         conn.close()
 
 
+def bare(context):
+    """A context without its resume cost, which the resume tests check."""
+    return None if context is None else {k: v for k, v in context.items() if k != "resume"}
+
+
 def test_a_sessions_context_is_its_main_files_newest_request_against_its_window(windows):
     body = get("/api/sessions", utc="true")
-    found = {row["session_id"]: row["context"] for row in body["rows"]}
+    found = {row["session_id"]: bare(row["context"]) for row in body["rows"]}
     assert found == {
         "th1": {"tokens": 51_680, "window": 258_400},     # the window the harness reported
         "s1": {"tokens": 40_000, "window": 200_000},      # the model table's; not the agent's
@@ -687,13 +706,14 @@ def test_one_context_read_is_made_per_row_sent(windows, monkeypatch):
 
 
 def test_one_session_carries_its_context_whatever_the_range(windows):
-    assert get("/api/session", session="s1", harness="claude")["context"] == {
+    assert bare(get("/api/session", session="s1", harness="claude")["context"]) == {
         "tokens": 40_000, "window": 200_000}
-    assert get("/api/session", session="th1")["context"] == {
+    assert bare(get("/api/session", session="th1")["context"]) == {
         "tokens": 51_680, "window": 258_400}
     before = get("/api/session", session="s1", until="2026-09-30")
-    assert before["rows"] == [] and before["context"] == {"tokens": 40_000,
-                                                          "window": 200_000}
+    assert before["rows"] == [] and bare(before["context"]) == {"tokens": 40_000,
+                                                                "window": 200_000}
+    assert before["context"] == get("/api/session", session="s1")["context"]
     assert get("/api/session", session="s1", harness="codex")["context"] is None
     assert get("/api/session", session="nobody")["context"] is None
     assert get("/api/session", session="s3")["context"] is None
@@ -1154,69 +1174,145 @@ def test_an_index_from_a_newer_usage_is_a_422_with_its_text():
 
 # --- the restart point ------------------------------------------------------------------------
 
+PARENT = "0190d000-0000-7000-8000-00000000f0a1"
+FORK = "0190d000-0000-7000-8000-00000000f0a2"
+HELPER = "a0190d00000000f0"
+
+
 @pytest.fixture
-def priced_marks(monkeypatch):
-    """The model table the thresholds' tests price their measured rows with."""
-    monkeypatch.setattr(models, "table", lambda *a, **k: marks_table())
+def priced_point(monkeypatch):
+    """The model table the live restart point's tests price their calls with."""
+    monkeypatch.setattr(models, "table", lambda *a, **k: point_table())
 
 
-def test_the_restart_point_is_the_first_mark_of_the_models_main_sessions(priced_marks):
-    path = write_params()
-    before = path.read_bytes(), path.stat().st_mtime_ns, sorted(path.parent.iterdir())
-    for model in MARKS_EXACT:
-        assert get("/api/restart-point", model=model) == {
-            "model": model, "tokens": MARKS_EXACT[model]["1x"], "borrowed_from": None,
-            "reason": None}
-    # a bracket or date suffix reads the base model's row, and the answer names that row
-    assert get("/api/restart-point", model="claude-opus-5-5[1m]") == {
-        "model": "claude-opus-5-5", "tokens": MARKS_EXACT["claude-opus-5-5"]["1x"],
-        "borrowed_from": None, "reason": None}
-    assert (path.read_bytes(), path.stat().st_mtime_ns,
-            sorted(path.parent.iterdir())) == before
+def call(t, tokens, *, read, request_id, write=0, write_1h=0):
+    """One prompt and the request answering it, `tokens` its whole prompt."""
+    t.user("go")
+    t.assistant("ok", usage=usage(input_tokens=tokens - read - write, cache_read=read,
+                                  cache_write=write, cache_write_1h=write_1h),
+                model=POINT_MODEL, request_id=request_id)
 
 
-def test_the_restart_point_is_null_with_its_reason_when_there_is_no_measure(priced_marks):
-    from moxi_usage import thresholds
-
-    body = get("/api/restart-point", model="claude-opus-5-5")
-    assert body["model"] == "claude-opus-5-5" and body["tokens"] is None
-    assert "has not been measured" in body["reason"]
-    # asking wrote nothing: no measure's file, and no folder for one
-    assert not thresholds.params_path().exists()
-    assert not thresholds.params_path().parent.exists()
+#: The parent's calls, as (context, read): a warm start, then steady growth.
+PARENT_CALLS = [(30_000, 12_000), (34_000, 29_000), (37_000, 33_000), (40_000, 36_000)] + [
+    (40_000 + 2_000 * n, 38_000 + 2_000 * n) for n in range(1, 11)]
 
 
-def test_the_restart_point_is_null_with_its_reason_for_a_model_the_measure_lacks(
-        priced_marks):
-    write_params()
-    body = get("/api/restart-point", model="gpt-x")
-    assert body == {"model": "gpt-x", "tokens": None, "borrowed_from": None,
-                    "reason": "the restart-point measure has no main row for gpt-x"}
-    # a measure's file that does not read is a reason too, not a refusal
-    body = get("/api/restart-point", model="claude-opus-5")
-    assert body["tokens"] == MARKS_EXACT["claude-opus-5"]["1x"]
-    write_params("not json")
-    body = get("/api/restart-point", model="claude-opus-5")
-    assert body["tokens"] is None and "is not JSON" in body["reason"]
+def parent_and_fork():
+    """A parent session and a fork of it that carries the parent's first six requests,
+    then a synthetic line, a sidechain request and three calls of its own. The parent is
+    the larger file, so the requests the two share are counted (`won`) under it."""
+    root = Path(sessions.root("claude"))
+    parent = ClaudeTranscript(root, session_id=PARENT)
+    fork = ClaudeTranscript(root, session_id=FORK)
+    for n, (tokens, read) in enumerate(PARENT_CALLS):
+        write = 1_000 if n == 0 else 0
+        call(parent, tokens, read=read, request_id=f"req_p{n}", write=write,
+             write_1h=write)
+        if n < 6:
+            call(fork, tokens, read=read, request_id=f"req_p{n}", write=write,
+                 write_1h=write)
+    fork.synthetic()
+    aside = fork.request(request_id="req_aside", model=POINT_MODEL,
+                         usage_block=usage(input_tokens=5_000, cache_read=0))
+    aside.text("aside", isSidechain=True)
+    for n, tokens in enumerate((60_000, 70_000, 75_000)):
+        call(fork, tokens, read=tokens - 4_000, request_id=f"req_f{n}")
+    helper = parent.subagent(HELPER)
+    for n, tokens in enumerate((20_000, 22_000, 23_000, 24_000, 30_000)):
+        call(helper, tokens, read=tokens - 1_000, request_id=f"req_h{n}")
+    parent.write()
+    fork.write()
+    index.pass_(projects=None, workers=1)
 
 
-def test_the_restart_point_needs_a_model():
-    status, _ = asyncio.run(ask(served(), "/api/restart-point", {}))
-    assert status == 400
-    body = get("/api/restart-point", model="")
-    assert body == {"model": "", "tokens": None, "borrowed_from": None,
-                    "reason": "no model is known for the session"}
+def answer_of(found):
+    """What `/api/restart-point` answers for a `SessionPoint` the transcript gives."""
+    point = found.point
+    return {"harness": found.harness, "session": found.session_id, "model": point.model,
+            "marks": [{"mark": name, "tokens": mark.tokens, "reason": mark.reason}
+                      for name, mark in point.marks.items()],
+            "reason": point.reason}
 
 
-def test_the_restart_point_of_a_model_that_borrows_a_row_names_the_lender(monkeypatch):
-    from test_thresholds import borrow_table, with_opus
+def test_a_forks_restart_point_from_the_index_is_the_one_its_transcript_gives(
+        priced_point):
+    parent_and_fork()
+    conn = store.connect(create=False)
+    try:
+        won = dict(conn.execute(
+            "SELECT r.won, COUNT(*) FROM requests r JOIN files f ON f.id = r.file_id"
+            " WHERE f.session_id = ? AND r.synthetic = 0 GROUP BY 1", (FORK,)).fetchall())
+    finally:
+        conn.close()
+    assert won == {0: 6, 1: 4}, "the fork's carried requests are counted under the parent"
+    body = get("/api/restart-point", harness="claude", session=FORK)
+    found = usage_api.session_restart_point(FORK, harness="claude")
+    assert found.point.calls == 9 and found.point.available
+    assert body == answer_of(found)
+    assert body["model"] == POINT_MODEL and body["reason"] is None
+    one, half, two = (mark["tokens"] for mark in body["marks"])
+    assert 0 < one < half < two
+    # the parent and its agent read the same way
+    assert (get("/api/restart-point", harness="claude", session=PARENT)
+            == answer_of(usage_api.session_restart_point(PARENT, harness="claude")))
+    agent = get("/api/restart-point", harness="claude", session=PARENT, agent=HELPER)
+    assert agent == answer_of(usage_api.session_restart_point(
+        PARENT, agent_id=HELPER, harness="claude"))
+    assert agent != get("/api/restart-point", harness="claude", session=PARENT,
+                        agent="main")
 
-    monkeypatch.setattr(models, "table", lambda *a, **k: borrow_table())
-    write_params(with_opus())
-    assert get("/api/restart-point", model="claude-fable-5-2[1m]") == {
-        "model": "claude-fable-5-2", "tokens": 140_380,
-        "borrowed_from": "claude-opus-5-5", "reason": None}
-    assert get("/api/restart-point", model="claude-opus-5-5")["borrowed_from"] is None
+
+def test_the_index_read_folds_a_shared_request_once_and_keeps_the_write_split():
+    conn = store.open_index()
+    t = at("2026-10-01T12:00")
+    copy = [request("r1", t, model="m-a", input_tokens=30_000, cache_read=10_000,
+                    cache_write=3_000, cache_write_1h=1_000),
+            request("r2", t + 60, input_tokens=32_000, cache_read=sessions.UNKNOWN,
+                    cache_write=sessions.UNKNOWN, cache_write_1h=sessions.UNKNOWN)]
+    source(conn, "/a/s9.jsonl", copy, lane="archive:a", rank=3, session_id="s9")
+    source(conn, "/p/s9.jsonl", [*copy, request("r3", t + 120, input_tokens=0),
+                                 request("r4", t + 180, input_tokens=33_000,
+                                         sidechain=True)],
+           session_id="s9")
+    conn.close()
+    calls = reports.reader_calls("claude", "s9")
+    assert calls == [thresholds.Call(30_000, 10_000, 2_000, 1_000, "m-a"),
+                     thresholds.Call(32_000, None, None, None, "m-a")]
+    assert reports.reader_calls("codex", "s9") is None
+    assert reports.reader_calls("claude", "s9", agent="nobody") is None
+
+
+def test_the_restart_point_says_why_there_is_none(priced_point):
+    no_index = get("/api/restart-point", harness="claude", session=PARENT)
+    assert no_index == {
+        "harness": "claude", "session": PARENT, "model": None,
+        "marks": [{"mark": name, "tokens": None, "reason": pagehandlers.NO_READER}
+                  for name in ("1x", "1.5x", "2x")],
+        "reason": pagehandlers.NO_READER}
+    parent_and_fork()
+    assert get("/api/restart-point", harness="codex",
+               session=PARENT)["reason"] == pagehandlers.NO_READER
+    assert get("/api/restart-point", harness="claude", session=PARENT,
+               agent="nobody")["reason"] == pagehandlers.NO_READER
+    # a model the table cannot price: every mark says why
+    unpriced = ClaudeTranscript(Path(sessions.root("claude")), session_id=FORK[:-2] + "ff")
+    unpriced.user("go")
+    unpriced.assistant("ok", usage=usage(input_tokens=1_000, cache_read=20_000),
+                       model="claude-unpriced-1")
+    unpriced.write()
+    index.pass_(projects=None, workers=1)
+    body = get("/api/restart-point", harness="claude", session=unpriced.session_id)
+    assert body["model"] == "claude-unpriced-1" and body["reason"]
+    assert {mark["reason"] for mark in body["marks"]} == {body["reason"]}
+    assert all(mark["tokens"] is None for mark in body["marks"])
+
+
+def test_the_restart_point_needs_a_harness_and_a_session():
+    for query in ({}, {"harness": "claude"}, {"session": PARENT},
+                  {"harness": "nobody", "session": PARENT}):
+        status, _ = asyncio.run(ask(served(), "/api/restart-point", query))
+        assert status == 400, query
 
 
 # --- limits ---------------------------------------------------------------------------------
