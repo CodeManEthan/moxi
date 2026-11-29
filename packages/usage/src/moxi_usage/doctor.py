@@ -29,6 +29,9 @@ at what usage's answers rest on:
 * `turns`: `off` when turns is not installed, saying what needs it; else `ok`, naming
   the events usage registers with turns and what each is for, and its two guards, the
   worker ceiling's and the stop's.
+* `windows`: each main window a reader gives, and whether the readings store has read
+  it within `limits.history_days`. `warn` when any has not, when there is no store
+  yet, or when the store cannot be read. It does not create the store.
 
 Every other check only reads: the index is opened as it is, and no pass runs.
 """
@@ -82,6 +85,7 @@ def rows(*, now: float | None = None,
         found.close()
     yield marks_row(now=when, env=env)
     yield turns_row()
+    yield windows_row(now=when, env=env)
 
 
 # --- the model table --------------------------------------------------------------------
@@ -569,6 +573,99 @@ def turns_row() -> Row:
                "launch set a stop mark)")
 
 
+# --- windows ----------------------------------------------------------------------------
+
+def windows_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
+    """Each main window a reader gives, and whether the store has read it.
+
+    A window counts as read when the store holds a reading of that harness's main
+    limit and that duration inside `limits.history_days`. A missing store is named
+    and not created. A store newer than this usage is not guessed at. An older store
+    is read as it is when it still has the columns a reading needs.
+    """
+    from . import readings
+
+    try:
+        days = readings.history_days(env)
+    except ConfigError as exc:
+        return Row(MODULE, "windows", "warn",
+                   "usage's config cannot be read, so the windows cannot be "
+                   f"checked: {exc}", _CONFIG)
+    path = readings.path(env)
+    if not path.exists():
+        detail = _windows_said(set(), days)[1]
+        return Row(MODULE, "windows", "warn", f"no readings store yet. {detail}")
+    found, problem = _windows_found(path, now=now, days=days)
+    if problem is not None:
+        return problem
+    state, detail = _windows_said(found, days)
+    return Row(MODULE, "windows", state, detail)
+
+
+def _windows_found(path: Any, *, now: float,
+                   days: float) -> tuple[set[tuple[str, str, int]], Row | None]:
+    """Readings of main windows inside the history cap, or a warn row."""
+    import sqlite3
+
+    import moxi.store
+
+    from . import readings
+
+    try:
+        conn = moxi.store.connect(path, create=False)
+    except (moxi.store.StoreError, sqlite3.Error, OSError) as exc:
+        return set(), Row(MODULE, "windows", "warn",
+                          f"the readings store {path} cannot be opened: {exc}")
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > len(readings.STEPS):
+            return set(), Row(
+                MODULE, "windows", "warn",
+                f"the readings store {path} is at schema version {version}, newer "
+                f"than this usage's {len(readings.STEPS)}, so which windows have "
+                "been read cannot be said", "upgrade moxi-usage")
+        names = {item[1] for item in conn.execute("PRAGMA table_info(readings)")}
+        needed = {"harness", "limit_id", "window_minutes", "observed_at"}
+        if not needed <= names:
+            return set(), Row(
+                MODULE, "windows", "warn",
+                f"the readings store {path} is missing the columns a window reading "
+                "needs, so which windows have been read cannot be said")
+        rows = conn.execute(
+            "SELECT harness, limit_id, window_minutes FROM readings "
+            "WHERE observed_at >= ?",
+            (readings.cutoff(now, float(days)),)).fetchall()
+    except sqlite3.Error as exc:
+        return set(), Row(MODULE, "windows", "warn",
+                          f"the readings store {path} cannot be read: {exc}")
+    finally:
+        conn.close()
+    read: set[tuple[str, str, int]] = set()
+    for harness, limit_id, minutes in rows:
+        if minutes is None:
+            continue
+        read.add((harness, limit_id, int(minutes)))
+    return read, None
+
+
+def _windows_said(read: set[tuple[str, str, int]], days: float) -> tuple[str, str]:
+    """`(state, detail)` naming every main window and whether `read` holds it."""
+    from .windows import FIVE_HOUR, MAIN_LIMIT, READERS, SEVEN_DAY
+
+    minutes_of = {"5h": FIVE_HOUR, "7d": SEVEN_DAY}
+    parts: list[str] = []
+    unread = False
+    for harness, keys in READERS.items():
+        limit_id = MAIN_LIMIT[harness]
+        for key in keys:
+            if (harness, limit_id, minutes_of[key]) in read:
+                parts.append(f"{harness} {key}: read")
+            else:
+                unread = True
+                parts.append(f"{harness} {key}: not read in the last {days:g} days")
+    return ("warn" if unread else "ok"), "; ".join(parts)
+
+
 # --- text -------------------------------------------------------------------------------
 
 def _date_epoch(date: Any) -> float | None:
@@ -604,4 +701,5 @@ def _utc(epoch: float) -> str:
 
 __all__ = ["rows", "model_rows", "snapshot_row", "unpriced_row", "index_row",
            "imports_row", "restart_point_row", "seen_populations", "measurable", "marks_row", "ceiling_unset",
-           "ceiling_on_in_turns", "turns_row", "open_index", "IndexOpen", "MODULE"]
+           "ceiling_on_in_turns", "turns_row", "windows_row", "open_index", "IndexOpen",
+           "MODULE"]

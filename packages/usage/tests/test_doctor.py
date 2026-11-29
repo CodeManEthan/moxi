@@ -1,5 +1,6 @@
 """usage's doctor rows: the model table's age and gaps, the token index, Codex's import
-marks, the restart-point measure and turns. Every root is in the test's tmp; `now` is an argument."""
+marks, the restart-point measure, turns, and which main windows the readings store has
+read. Every root is in the test's tmp; `now` is an argument."""
 
 import calendar
 import datetime as dt
@@ -13,7 +14,7 @@ import pytest
 import moxi.store
 from moxi import modules
 from moxi_sessions import api as sessions
-from moxi_usage import doctor, index, models, store
+from moxi_usage import doctor, index, models, readings, store
 
 from conftest import doc, write_config
 
@@ -66,7 +67,8 @@ def rollout(thread, **kw):
 def test_the_rows_come_in_order_and_each_is_usages():
     found = list(doctor.rows(now=NOW))
     assert [r.name for r in found] == ["models.snapshot", "models.unpriced", "index",
-                                       "codex.imports", "restart_point", "marks", "turns"]
+                                       "codex.imports", "restart_point", "marks", "turns",
+                                       "windows"]
     assert {r.module for r in found} == {"usage"}
 
 
@@ -74,6 +76,162 @@ def test_the_rows_write_nothing():
     list(doctor.rows(now=NOW))
     assert not store.index_path().exists()
     assert not models.snapshot_path().exists()
+    assert not readings.path().exists()
+
+
+# --- windows -----------------------------------------------------------------------------
+
+_UNREAD = ("no readings store yet. "
+           "claude 5h: not read in the last 8 days; "
+           "claude 7d: not read in the last 8 days; "
+           "codex 5h: not read in the last 8 days; "
+           "codex 7d: not read in the last 8 days")
+
+
+def _keep(*found):
+    conn = readings.open_store()
+    try:
+        readings.store(conn, found, now=NOW, days=8)
+    finally:
+        conn.close()
+
+
+def _reading(harness, limit_id, minutes, observed):
+    slot = {300: "five_hour", 10080: "seven_day"}.get(minutes, "slot")
+    return readings.Reading(harness, limit_id, minutes, slot, 10.0, NOW + 3600, observed,
+                            "session-usage", "s1")
+
+
+def test_no_readings_store_names_every_main_window_and_creates_nothing():
+    found = row("windows")
+    assert found.state == "warn" and found.detail == _UNREAD
+    assert found.fix is None
+    assert not readings.path().exists()
+
+
+def test_the_history_cap_comes_from_limits_history_days():
+    write_config("[limits]\nhistory_days = 3\n")
+    found = row("windows")
+    assert found.state == "warn"
+    assert found.detail.startswith("no readings store yet. ")
+    assert "not read in the last 3 days" in found.detail
+    assert "8 days" not in found.detail
+
+
+def test_a_config_that_cannot_be_read_warns_and_creates_no_store():
+    write_config("[limits\n")
+    found = row("windows")
+    assert found.state == "warn" and found.fix == "moxi config usage"
+    assert "cannot be read" in found.detail
+    assert not readings.path().exists()
+
+
+def test_one_main_window_read_leaves_the_others_named():
+    _keep(_reading("claude", "plan", 300, NOW - 60))
+    found = row("windows")
+    assert found.state == "warn"
+    assert found.detail == (
+        "claude 5h: read; "
+        "claude 7d: not read in the last 8 days; "
+        "codex 5h: not read in the last 8 days; "
+        "codex 7d: not read in the last 8 days")
+
+
+def test_every_main_window_read_is_ok():
+    _keep(_reading("claude", "plan", 300, NOW - 60),
+          _reading("claude", "plan", 10080, NOW - 60),
+          _reading("codex", "codex", 300, NOW - 60),
+          _reading("codex", "codex", 10080, NOW - 60))
+    found = row("windows")
+    assert found.state == "ok"
+    assert found.detail == ("claude 5h: read; claude 7d: read; "
+                            "codex 5h: read; codex 7d: read")
+
+
+def test_a_scoped_reading_does_not_count_as_the_main_window():
+    _keep(_reading("claude", "opus", 10080, NOW - 60))
+    found = row("windows")
+    assert "claude 7d: not read in the last 8 days" in found.detail
+    assert "claude 5h: not read in the last 8 days" in found.detail
+
+
+def test_a_reading_older_than_the_history_is_not_read():
+    import moxi.store
+
+    _keep(_reading("claude", "plan", 10080, NOW - 60))
+    conn = moxi.store.connect(readings.path(), create=False)
+    try:
+        with moxi.store.transaction(conn):
+            conn.execute(
+                "INSERT INTO readings (harness, limit_id, window_minutes, slot, "
+                "used_percent, resets_at, observed_at, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ("claude", "plan", 300, "five_hour", 10.0, NOW, NOW - 9 * DAY,
+                 "session-usage"))
+    finally:
+        conn.close()
+    found = row("windows")
+    assert "claude 5h: not read in the last 8 days" in found.detail
+    assert "claude 7d: read" in found.detail
+    conn = moxi.store.connect(readings.path(), create=False)
+    try:
+        count = conn.execute("SELECT count(*) FROM readings").fetchone()[0]
+    finally:
+        conn.close()
+    assert count == 2
+
+
+def test_a_readings_store_newer_than_this_usage_does_not_guess():
+    import moxi.store
+
+    _keep(_reading("claude", "plan", 300, NOW - 60))
+    conn = moxi.store.connect(readings.path(), create=False)
+    try:
+        conn.execute("PRAGMA user_version = 99")
+        conn.commit()
+    finally:
+        conn.close()
+    found = row("windows")
+    assert found.state == "warn" and found.fix == "upgrade moxi-usage"
+    assert "newer" in found.detail
+    assert "claude" not in found.detail
+
+
+def test_an_older_readings_store_still_says_which_windows_were_read():
+    import moxi.store
+
+    path = readings.path()
+    conn = moxi.store.connect(path)
+    try:
+        moxi.store.migrate(conn, readings.STEPS[:1])
+        with moxi.store.transaction(conn):
+            conn.execute(
+                "INSERT INTO readings (harness, limit_id, window_minutes, slot, "
+                "used_percent, resets_at, observed_at, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ("claude", "plan", 300, "five_hour", 10.0, NOW + 3600, NOW - 60,
+                 "session-usage"))
+    finally:
+        conn.close()
+    found = row("windows")
+    assert found.state == "warn" and "claude 5h: read" in found.detail
+    assert "claude 7d: not read in the last 8 days" in found.detail
+    conn = moxi.store.connect(path, create=False)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        names = [item[1] for item in conn.execute("PRAGMA table_info(readings)")]
+    finally:
+        conn.close()
+    assert "seen_at" not in names
+
+
+def test_a_readings_file_that_cannot_be_opened_warns():
+    path = readings.path()
+    path.parent.mkdir(parents=True)
+    path.write_text("not a database")
+    found = row("windows")
+    assert found.state == "warn"
+    assert "cannot be opened" in found.detail or "cannot be read" in found.detail
 
 
 # --- models.snapshot ---------------------------------------------------------------------
