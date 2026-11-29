@@ -1072,11 +1072,13 @@ def test_a_row_of_yours_names_its_program_and_its_mark(monkeypatch):
     assert found(ME, SHELL, p(["copilot"]), *PERSON[1:]) == Evidence(
         "E2", RUN + 2, "copilot", "copilot")
     monkeypatch.setattr(_mark, "start_names", frozenset({"COPILOT_RUN"}))
+    monkeypatch.delenv(_mark.TEST_RUN_PID_ENV, raising=False)
     view = Table(chain(ME, *PERSON))
-    assert _walk.agent(view, Run.here()) == "copilot" and view.reads == []
+    here = Run.here()
+    assert _walk.agent(view, here) == "copilot" and view.reads == [here.pid]
     import dataclasses
 
-    assert walk(view, dataclasses.replace(Run.here(), started_by=None)).detail == (
+    assert walk(view, dataclasses.replace(here, started_by=None)).detail == (
         "COPILOT_RUN")
 
 
@@ -1086,7 +1088,18 @@ def test_a_program_and_mark_a_row_adds_to_a_shipped_harness_name_it(monkeypatch)
     assert agent_found(ME, SHELL, p(["cx"]), *PERSON[1:]) == "codex"
     assert agent_found(ME, SHELL, p(["codex"]), *PERSON[1:]) == "codex"
     monkeypatch.setattr(_mark, "start_names", frozenset({"CX_RUN"}))
+    monkeypatch.delenv(_mark.TEST_RUN_PID_ENV, raising=False)
     assert _walk.agent(Table(chain(ME, *PERSON)), Run.here()) == "codex"
+
+
+def test_a_persons_tool_mark_does_not_relabel_a_shipped_harness():
+    moxi.config.add_item("moxi", "harnesses", {
+        "name": "copilot", "programs": ["copilot"], "tool_marks": ["CODEX_RUN"]},
+        by="test")
+    marked = run(tool_marks=("CODEX_RUN",))
+    assert _walk.agent(Table(chain(ME, SHELL, p(["codex"]), *PERSON[1:])), marked) == (
+        "codex")
+    assert _walk.agent(Table(chain(ME, *PERSON)), marked) == "copilot"
 
 
 def test_a_row_can_t_take_another_harness_s_program():

@@ -245,7 +245,10 @@ class _Walk:
         self.seen: set[int] = set()
         facts = {} if facts is None else facts
         self.programs = owners(facts, "programs")
-        self.marks = owners(facts, "tool_marks")
+        self.shipped_marks = owners(
+            {name: row for name, row in facts.items() if row.built_in}, "tool_marks")
+        self.personal_marks = owners(
+            {name: row for name, row in facts.items() if not row.built_in}, "tool_marks")
 
     def harness_above(self) -> str | None:
         """The agent test: E2's signs alone, from the run's own start environment up,
@@ -253,13 +256,12 @@ class _Walk:
         own = self.run.orig_argv or (self.run.executable, self.run.argv0)
         if _pid(self.run.test_run_pid_now) == self.run.pid and self.pytest_run(own):
             return None
-        for mark in self.run.tool_marks:
-            if (harness := self.marks.get(mark)) is not None:
-                return harness
+        if (harness := self.marked(self.shipped_marks)) is not None:
+            return harness
         try:
             above = self.view.read(self.run.pid)
         except (Gone, Unread):
-            return None
+            return self.marked(self.personal_marks)
         named = _pid(self.run.test_run_pid)
         self.seen.add(above.pid)
         above = self.up(above)
@@ -271,7 +273,11 @@ class _Walk:
             top, above = above, self.up(above)
             if above is None and self.fd_top(top) is not None:
                 return FD_HARNESS
-        return None
+        return self.marked(self.personal_marks)
+
+    def marked(self, marks: Mapping[str, str]) -> str | None:
+        """The first tool mark this run holds that `marks` gives to a harness."""
+        return next((marks[mark] for mark in self.run.tool_marks if mark in marks), None)
 
     def go(self) -> Found:
         if (found := self.own_env()) is not None:

@@ -217,7 +217,8 @@ def linux(**extra):
 
 
 @pytest.mark.parametrize("value", [None, ""])
-def test_own_dir_unset_or_empty_is_the_default_under_the_env_s_home(value):
+def test_own_dir_unset_or_empty_is_the_default_under_the_env_s_home(value, monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", False)
     given = linux() if value is None else linux(CODEX_HOME=value, GROK_HOME=value)
     assert harnesses.own_dir("codex", given) == Path(HOME, ".codex")
     assert harnesses.own_dir("grok", given) == Path(HOME, ".grok")
@@ -230,7 +231,8 @@ def test_own_dir_takes_the_variable_s_value():
 
 
 @pytest.mark.parametrize("value, under", [("~", ""), ("~/cx", "cx")])
-def test_own_dir_places_a_tilde_by_the_env_s_home(value, under):
+def test_own_dir_places_a_tilde_by_the_env_s_home(value, under, monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", False)
     assert str(paths.home()) != HOME  # the process's own home is the fence's
     assert harnesses.own_dir("codex", linux(CODEX_HOME=value)) == Path(HOME, under)
 
@@ -267,7 +269,7 @@ def test_own_dir_raises_when_nothing_places_the_home(monkeypatch):
 
 def test_a_home_that_ends_in_a_separator_makes_no_double_separator(monkeypatch):
     monkeypatch.setattr(paths, "_WINDOWS", False)
-    assert str(harnesses.own_dir("codex", dict(HOME="/"))) == "/.codex"
+    assert harnesses.own_dir("codex", dict(HOME="/")) == Path("/", ".codex")
 
 
 def test_own_dir_of_a_configured_row_reads_the_setting():
@@ -285,4 +287,5 @@ def test_a_shipped_name_s_own_dir_reads_no_config(monkeypatch):
 
     monkeypatch.setattr(harnesses, "known", refuse)
     monkeypatch.setattr(harnesses, "table", refuse)
+    monkeypatch.setattr(paths, "_WINDOWS", False)
     assert harnesses.own_dir("codex", linux()) == Path(HOME, ".codex")
