@@ -186,6 +186,21 @@ def test_the_project_palette_names_each_presets_next_name(page, ui_width_check, 
     ui_width_check(page, width=size["width"], height=size["height"])
 
 
+def test_the_next_name_head_lines_up_with_the_names_under_it(page, size):
+    piece = kit.open_home(page)
+    menu = open_palette(piece, "project")
+    names = [menu.locator(f'.pr[data-preset="project:{key}"] .nx').bounding_box() for key in ("atlas", "kestrel")]
+    if size["width"] >= 720:
+        head = menu.locator(".colh span", has_text="Next name").bounding_box()
+        for name in names:
+            assert abs(name["x"] - head["x"]) <= 1, (head, names)
+    else:
+        # On a phone there are no heads, and the names end together at each row's right.
+        expect(menu.locator(".colh")).to_be_hidden()
+        ends = [name["x"] + name["width"] for name in names]
+        assert abs(ends[0] - ends[1]) <= 1, names
+
+
 def test_a_picked_project_preset_names_its_names_under_the_box(page, ui_width_check, size):
     piece = kit.open_home(page)
     expect(piece.locator('[data-line="names"]')).to_have_count(0)

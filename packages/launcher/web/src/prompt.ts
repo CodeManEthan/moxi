@@ -293,8 +293,10 @@ const STYLES = css`
   .pal .find { flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 0; font-size: 15px; }
   .pal .count { color: var(--moxi-text-dim); font-size: 13px; white-space: nowrap; }
   .pal .list { max-height: 374px; overflow: auto; padding: 4px 0; }
-  .pr, .colh { display: grid; grid-template-columns: 18px 140px 120px minmax(0, 1fr) auto 64px; align-items: baseline;
-               column-gap: 0; padding: 0 14px; }
+  .pr, .colh { display: grid; grid-template-columns: 18px 140px 120px minmax(0, 1fr) var(--next-col, auto) 64px;
+               align-items: baseline; column-gap: 0; padding: 0 14px; }
+  .pal.names { --next-col: 160px; }
+  .pal.names .pr .r { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .pr { min-height: 34px; line-height: 34px; cursor: pointer; }
   .pr.act { background: var(--moxi-bg-hover); }
   .pr.nopre { grid-template-columns: 18px 1fr; }
@@ -1421,8 +1423,8 @@ export class LauncherPrompt extends LitElement {
     const active = Math.min(this.active, items.length - 1);
     const shown = items.filter((row) => row !== null).length;
     const heads = paletteHeads(kind, this.agentNames);
-    return html`<div class=${`menu pal ${kind}`} data-menu=${kind === "project" ? "projects" : "seats"} role="dialog"
-        aria-label=${words.title}>
+    return html`<div class=${`menu pal ${kind}${heads.length > 3 ? " names" : ""}`}
+        data-menu=${kind === "project" ? "projects" : "seats"} role="dialog" aria-label=${words.title}>
       <div class="phd"><b>${words.title}</b><span class="psub">${paletteSub(kind, this.agentNames)}</span><button type="button" class="close"
         @click=${this.#closePalette}>${CLOSE}</button></div>
       <div class="findrow"><input class="find" type="text" role="combobox" aria-expanded="true" aria-controls="pal-list"

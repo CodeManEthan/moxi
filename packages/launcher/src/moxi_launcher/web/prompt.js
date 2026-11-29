@@ -90,8 +90,10 @@ var Te=globalThis,Oe=Te.ShadowRoot&&(Te.ShadyCSS===void 0||Te.ShadyCSS.nativeSha
   .pal .find { flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 0; font-size: 15px; }
   .pal .count { color: var(--moxi-text-dim); font-size: 13px; white-space: nowrap; }
   .pal .list { max-height: 374px; overflow: auto; padding: 4px 0; }
-  .pr, .colh { display: grid; grid-template-columns: 18px 140px 120px minmax(0, 1fr) auto 64px; align-items: baseline;
-               column-gap: 0; padding: 0 14px; }
+  .pr, .colh { display: grid; grid-template-columns: 18px 140px 120px minmax(0, 1fr) var(--next-col, auto) 64px;
+               align-items: baseline; column-gap: 0; padding: 0 14px; }
+  .pal.names { --next-col: 160px; }
+  .pal.names .pr .r { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .pr { min-height: 34px; line-height: 34px; cursor: pointer; }
   .pr.act { background: var(--moxi-bg-hover); }
   .pr.nopre { grid-template-columns: 18px 1fr; }
@@ -377,8 +379,8 @@ var Te=globalThis,Oe=Te.ShadowRoot&&(Te.ShadyCSS===void 0||Te.ShadyCSS.nativeSha
       class=${i?"anchor open":"anchor"}><button type="button" class="pre" aria-haspopup="dialog"
         aria-expanded=${i?"true":"false"} aria-label=${`${r.trigger} ${s.name}`}
         @click=${()=>this.#pt(t)}>${s.dim?l`<span class="p">${s.name}</span>`:s.name}<span
-        class="v" aria-hidden="true">▾</span></button>${i?this.#yt(t):d}</span></span>`}#Ce(t){let r=s=>Re(this.#n,s??this.harness);return Zs(t,{presets:this.presets,problems:this.problems,running:this.running,names:this.agentNames,applied:this.preset,projects:this.#g,home:this.#a,fieldsOf:r})}#xt(t){let r=ei(t,this.finding);return this.finding.trim()===""?[null,...r]:r}#yt(t){let r=he[t],s=this.#Ce(t),i=this.#xt(s),o=Math.min(this.active,i.length-1),a=i.filter(c=>c!==null).length,u=ni(t,this.agentNames);return l`<div class=${`menu pal ${t}`} data-menu=${t==="project"?"projects":"seats"} role="dialog"
-        aria-label=${r.title}>
+        class="v" aria-hidden="true">▾</span></button>${i?this.#yt(t):d}</span></span>`}#Ce(t){let r=s=>Re(this.#n,s??this.harness);return Zs(t,{presets:this.presets,problems:this.problems,running:this.running,names:this.agentNames,applied:this.preset,projects:this.#g,home:this.#a,fieldsOf:r})}#xt(t){let r=ei(t,this.finding);return this.finding.trim()===""?[null,...r]:r}#yt(t){let r=he[t],s=this.#Ce(t),i=this.#xt(s),o=Math.min(this.active,i.length-1),a=i.filter(c=>c!==null).length,u=ni(t,this.agentNames);return l`<div class=${`menu pal ${t}${u.length>3?" names":""}`}
+        data-menu=${t==="project"?"projects":"seats"} role="dialog" aria-label=${r.title}>
       <div class="phd"><b>${r.title}</b><span class="psub">${ri(t,this.agentNames)}</span><button type="button" class="close"
         @click=${this.#vt}>${Gs}</button></div>
       <div class="findrow"><input class="find" type="text" role="combobox" aria-expanded="true" aria-controls="pal-list"
