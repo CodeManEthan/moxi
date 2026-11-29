@@ -556,6 +556,9 @@ const STYLES = css`
     .capl, .note { display: block; }
     .capl span, .note span { display: block; }
     .quietline { padding-top: 56px; white-space: normal; }
+    .shead { flex-direction: column; gap: 8px; }
+    .shead .right { text-align: left; }
+    .sacts { justify-content: flex-start; }
   }
 `;
 

@@ -443,4 +443,11 @@ export const SESSIONS_TAB_STYLES = css`
   .stab tbody tr.on:focus-visible { outline: 1px solid var(--moxi-border-strong); outline-offset: -1px; }
   .stab .chk { margin: 0 8px 0 0; vertical-align: middle; }
   .stab .bar { display: inline-flex; align-items: center; gap: 6px; --moxi-meter-width: 56px; }
+  /* On a phone the table drops Started, Active, Requests and Output, and the session's
+     name and its project wrap, so a row shows the session and its cost without scrolling. */
+  @media (max-width: 720px) {
+    .stab [data-col=started], .stab [data-col=active], .stab [data-col=requests], .stab [data-col=output] { display: none; }
+    .stab tbody td[data-col=session], .stab tbody td[data-col=project] { white-space: normal; overflow-wrap: anywhere; }
+    .stab .bar { --moxi-meter-width: 32px; }
+  }
 `;
