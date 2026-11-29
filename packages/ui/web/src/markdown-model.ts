@@ -60,16 +60,16 @@ function isBlank(line: string): boolean {
   return line.trim() === "";
 }
 
-function isTableStart(lines: readonly string[], at: number): boolean {
-  return lines[at].includes("|") && at + 1 < lines.length && lines[at + 1].includes("-")
-    && DELIMITER_ROW.test(lines[at + 1]);
+function isTableStart(lines: readonly string[], position: number): boolean {
+  return lines[position].includes("|") && position + 1 < lines.length && lines[position + 1].includes("-")
+    && DELIMITER_ROW.test(lines[position + 1]);
 }
 
 /** Whether `line` starts a block other than a paragraph, so a paragraph ends before it. */
-function startsBlock(lines: readonly string[], at: number): boolean {
-  const line = lines[at];
+function startsBlock(lines: readonly string[], position: number): boolean {
+  const line = lines[position];
   return FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line)
-    || (ITEM.exec(line)?.[3] ?? "").trim() !== "" || isTableStart(lines, at);
+    || (ITEM.exec(line)?.[3] ?? "").trim() !== "" || isTableStart(lines, position);
 }
 
 /** The table row's cells, its outer pipes left off; `\|` stays a pipe inside a cell. */
@@ -103,8 +103,8 @@ function alignOf(cell: string): Align {
 /** The text without its front matter: a block between `---` lines at the very top. */
 export function withoutFrontMatter(lines: readonly string[]): readonly string[] {
   if (lines[0]?.trim() !== "---") return lines;
-  for (let at = 1; at < lines.length; at += 1) {
-    if (lines[at].trim() === "---" || lines[at].trim() === "...") return lines.slice(at + 1);
+  for (let position = 1; position < lines.length; position += 1) {
+    if (lines[position].trim() === "---" || lines[position].trim() === "...") return lines.slice(position + 1);
   }
   return lines;
 }
@@ -128,26 +128,26 @@ const MAX_DEPTH = 12;
 
 function parseBlocks(lines: readonly string[], headings: Headings, depth: number): Block[] {
   const blocks: Block[] = [];
-  let at = 0;
-  while (at < lines.length) {
-    const line = lines[at];
+  let position = 0;
+  while (position < lines.length) {
+    const line = lines[position];
     if (isBlank(line)) {
-      at += 1;
+      position += 1;
       continue;
     }
     const fence = FENCE.exec(line);
     if (fence !== null) {
       const mark = fence[2];
       const body: string[] = [];
-      at += 1;
-      while (at < lines.length) {
-        const close = lines[at].trim();
+      position += 1;
+      while (position < lines.length) {
+        const close = lines[position].trim();
         if (close.startsWith(mark[0].repeat(mark.length)) && /^(`+|~+)$/.test(close) && close[0] === mark[0]) {
-          at += 1;
+          position += 1;
           break;
         }
-        body.push(lines[at].slice(Math.min(fence[1].length, indentOf(lines[at]))));
-        at += 1;
+        body.push(lines[position].slice(Math.min(fence[1].length, indentOf(lines[position]))));
+        position += 1;
       }
       blocks.push({ kind: "code", lang: fence[3], text: body.join("\n") });
       continue;
@@ -160,23 +160,23 @@ function parseBlocks(lines: readonly string[], headings: Headings, depth: number
       const level = heading[1].length;
       blocks.push({ kind: "heading", level, id, children });
       if (level <= CONTENTS_DEPTH && text !== "") headings.contents.push({ id, level, text });
-      at += 1;
+      position += 1;
       continue;
     }
     if (RULE.test(line)) {
       blocks.push({ kind: "rule" });
-      at += 1;
+      position += 1;
       continue;
     }
-    if (isTableStart(lines, at)) {
+    if (isTableStart(lines, position)) {
       const head = cells(line);
-      const align = cells(lines[at + 1]).map(alignOf);
-      at += 2;
+      const align = cells(lines[position + 1]).map(alignOf);
+      position += 2;
       const rows: Inline[][][] = [];
-      while (at < lines.length && !isBlank(lines[at]) && lines[at].includes("|")) {
-        const row = cells(lines[at]);
+      while (position < lines.length && !isBlank(lines[position]) && lines[position].includes("|")) {
+        const row = cells(lines[position]);
         rows.push(head.map((_, column) => parseInline(row[column] ?? "")));
-        at += 1;
+        position += 1;
       }
       blocks.push({ kind: "table", align: head.map((_, column) => align[column] ?? null),
                     head: head.map((cell) => parseInline(cell)), rows });
@@ -184,27 +184,27 @@ function parseBlocks(lines: readonly string[], headings: Headings, depth: number
     }
     if (QUOTE.test(line) && depth < MAX_DEPTH) {
       const inner: string[] = [];
-      while (at < lines.length) {
-        const quoted = QUOTE.exec(lines[at]);
+      while (position < lines.length) {
+        const quoted = QUOTE.exec(lines[position]);
         if (quoted !== null) inner.push(quoted[1]);
-        else if (!isBlank(lines[at]) && inner.length > 0 && !isBlank(inner[inner.length - 1])
-                 && !startsBlock(lines, at)) inner.push(lines[at]);
+        else if (!isBlank(lines[position]) && inner.length > 0 && !isBlank(inner[inner.length - 1])
+                 && !startsBlock(lines, position)) inner.push(lines[position]);
         else break;
-        at += 1;
+        position += 1;
       }
       blocks.push({ kind: "quote", children: parseBlocks(inner, headings, depth + 1) });
       continue;
     }
     const item = ITEM.exec(line);
     if (item !== null && depth < MAX_DEPTH) {
-      at = parseList(lines, at, blocks, headings, depth);
+      position = parseList(lines, position, blocks, headings, depth);
       continue;
     }
     const para: string[] = [line.trim()];
-    at += 1;
-    while (at < lines.length && !isBlank(lines[at]) && !startsBlock(lines, at)) {
-      para.push(lines[at].trim());
-      at += 1;
+    position += 1;
+    while (position < lines.length && !isBlank(lines[position]) && !startsBlock(lines, position)) {
+      para.push(lines[position].trim());
+      position += 1;
     }
     blocks.push({ kind: "paragraph", children: parseInline(para.join(" ")) });
   }
@@ -218,22 +218,22 @@ function parseList(lines: readonly string[], start: number, blocks: Block[], hea
   const base = first[1].length;
   const ordered = /\d/.test(first[2]);
   const items: Block[][] = [];
-  let at = start;
-  while (at < lines.length) {
-    const item = ITEM.exec(lines[at]);
+  let position = start;
+  while (position < lines.length) {
+    const item = ITEM.exec(lines[position]);
     if (item === null || item[1].length !== base || /\d/.test(item[2]) !== ordered) break;
     const content = base + item[2].length + 1;
     const nested = Math.min(content, base + 2);
     const body: string[] = [item[3] ?? ""];
-    at += 1;
-    while (at < lines.length) {
-      const line = lines[at];
+    position += 1;
+    while (position < lines.length) {
+      const line = lines[position];
       if (isBlank(line)) {
-        let next = at + 1;
+        let next = position + 1;
         while (next < lines.length && isBlank(lines[next])) next += 1;
         if (next < lines.length && indentOf(lines[next]) >= nested) {
           body.push("");
-          at += 1;
+          position += 1;
           continue;
         }
         break;
@@ -241,24 +241,24 @@ function parseList(lines: readonly string[], start: number, blocks: Block[], hea
       const indent = indentOf(line);
       if (indent >= nested) {
         body.push(line.slice(Math.min(indent, content)));
-        at += 1;
+        position += 1;
         continue;
       }
-      if (ITEM.test(line) || startsBlock(lines, at) || isBlank(body[body.length - 1])) break;
+      if (ITEM.test(line) || startsBlock(lines, position) || isBlank(body[body.length - 1])) break;
       // A line that carries on the item's paragraph without its indent.
       body.push(line.trim());
-      at += 1;
+      position += 1;
     }
     items.push(parseBlocks(body, headings, depth + 1));
     // Blank lines between two items of the list.
-    let next = at;
+    let next = position;
     while (next < lines.length && isBlank(lines[next])) next += 1;
     const again = next < lines.length ? ITEM.exec(lines[next]) : null;
     if (again === null || again[1].length !== base || /\d/.test(again[2]) !== ordered) break;
-    at = next;
+    position = next;
   }
   blocks.push({ kind: "list", ordered, start: ordered ? Number.parseInt(first[2], 10) : 1, items });
-  return at;
+  return position;
 }
 
 /** A heading's id from its words: lower case letters and digits joined by hyphens. */
@@ -294,19 +294,19 @@ export function parseInline(source: string, depth = 0): Inline[] {
     if (text !== "") out.push({ kind: "text", text });
     text = "";
   };
-  let at = 0;
-  while (at < source.length) {
-    const ch = source[at];
-    if (ch === "\\" && at + 1 < source.length && PUNCTUATION.test(source[at + 1])) {
-      text += source[at + 1];
-      at += 2;
+  let position = 0;
+  while (position < source.length) {
+    const ch = source[position];
+    if (ch === "\\" && position + 1 < source.length && PUNCTUATION.test(source[position + 1])) {
+      text += source[position + 1];
+      position += 2;
       continue;
     }
     if (ch === "`") {
       let run = 1;
-      while (source[at + run] === "`") run += 1;
+      while (source[position + run] === "`") run += 1;
       const fence = "`".repeat(run);
-      let close = source.indexOf(fence, at + run);
+      let close = source.indexOf(fence, position + run);
       while (close !== -1 && source[close + run] === "`") {
         let end = close;
         while (source[end] === "`") end += 1;
@@ -314,28 +314,28 @@ export function parseInline(source: string, depth = 0): Inline[] {
       }
       if (close === -1) {
         text += fence;
-        at += run;
+        position += run;
         continue;
       }
       flush();
-      let code = source.slice(at + run, close);
+      let code = source.slice(position + run, close);
       if (code.length > 1 && code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "") code = code.slice(1, -1);
       out.push({ kind: "code", text: code });
-      at = close + run;
+      position = close + run;
       continue;
     }
     if (ch === "<") {
-      const auto = /^<((?:https?:|mailto:)[^\s<>]+)>/i.exec(source.slice(at));
+      const auto = /^<((?:https?:|mailto:)[^\s<>]+)>/i.exec(source.slice(position));
       if (auto !== null) {
         flush();
         out.push({ kind: "link", href: auto[1], children: [{ kind: "text", text: auto[1].replace(/^mailto:/i, "") }] });
-        at += auto[0].length;
+        position += auto[0].length;
         continue;
       }
     }
-    if ((ch === "[" || (ch === "!" && source[at + 1] === "[")) && depth < 8) {
+    if ((ch === "[" || (ch === "!" && source[position + 1] === "[")) && depth < 8) {
       const image = ch === "!";
-      const link = linkAt(scan, image ? at + 1 : at);
+      const link = linkAt(scan, image ? position + 1 : position);
       if (link !== null) {
         flush();
         const children = parseInline(link.label, depth + 1);
@@ -344,27 +344,27 @@ export function parseInline(source: string, depth = 0): Inline[] {
         } else {
           out.push({ kind: "link", href: SAFE_LINK.test(link.href) ? link.href : null, children });
         }
-        at = link.end;
+        position = link.end;
         continue;
       }
     }
     if ((ch === "*" || ch === "_") && depth < 8) {
-      const double = source[at + 1] === ch;
+      const double = source[position + 1] === ch;
       const mark = double ? ch + ch : ch;
-      const close = closingMark(scan, at, mark);
+      const close = closingMark(scan, position, mark);
       if (close !== -1) {
         flush();
-        const children = parseInline(source.slice(at + mark.length, close), depth + 1);
+        const children = parseInline(source.slice(position + mark.length, close), depth + 1);
         out.push(double ? { kind: "strong", children } : { kind: "em", children });
-        at = close + mark.length;
+        position = close + mark.length;
         continue;
       }
       text += mark;
-      at += mark.length;
+      position += mark.length;
       continue;
     }
     text += ch;
-    at += 1;
+    position += 1;
   }
   flush();
   return out;

@@ -89,8 +89,8 @@ export function showToast(text: string, action: ToastAction | null): ToastHandle
     timer: undefined,
     close: () => {
       clearTimeout(entry.timer);
-      const at = shown.indexOf(entry);
-      if (at >= 0) shown.splice(at, 1);
+      const position = shown.indexOf(entry);
+      if (position >= 0) shown.splice(position, 1);
       node.remove();
     },
   };

@@ -364,7 +364,7 @@ def test_a_pop_out_opens_the_window_form_and_goes_back_into_the_page(ui_contexts
 
 def _expect_window_form(popup, item: str) -> None:
     frame = _frame(popup)
-    expect(frame).to_have_attribute("window", "")
+    expect(frame).to_have_attribute("windowed", "")
     expect(frame).to_have_attribute("open", "")
     expect(popup.locator("#moxi-window-name")).to_have_text(f"Fixture › {item}")
     expect(popup).to_have_title(f"{item} - Fixture - Moxi")
@@ -388,6 +388,6 @@ def test_the_window_form_with_no_opener_goes_back_in_place(ui_contexts):
     expect(page).to_have_url(re.compile(r"/w/fixture/kit/item/compass$"))
     page.locator("#moxi-back-into").click()
     expect(page).to_have_url(re.compile(r"/m/fixture/kit/item/compass$"))
-    expect(_frame(page)).not_to_have_attribute("window", "")
+    expect(_frame(page)).not_to_have_attribute("windowed", "")
     expect(page.locator("#moxi-settings")).to_be_visible()
     expect(page.locator("#moxi-back-into")).to_be_hidden()

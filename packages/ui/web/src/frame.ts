@@ -21,7 +21,7 @@
 // it without asking. When the pane closes, the focus goes back to the control that opened
 // it, if it is still in the page. `label` names the pane for a screen reader.
 //
-// In the shell's window form (a pop-out) the host carries `window`: the open pane is the
+// In the shell's window form (a pop-out) the host carries `windowed`: the open pane is the
 // page alone, at the full width, with no back link, and its `label` is the item the
 // window form's line names.
 
@@ -60,12 +60,12 @@ const CSS = `
   }
   :host([open]) .back { display: inline-block; }
 }
-:host([window][open]) .frame { display: block; }
-:host([window][open]) .list { display: none; }
-:host([window][open]) .pane {
+:host([windowed][open]) .frame { display: block; }
+:host([windowed][open]) .list { display: none; }
+:host([windowed][open]) .pane {
   position: static; max-height: none; overflow: visible; padding: 0; border: 0; background: none;
 }
-:host([window][open]) .back { display: none; }
+:host([windowed][open]) .back { display: none; }
 `;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string): HTMLElementTagNameMap[K] {
@@ -115,12 +115,12 @@ export function defineFrame(): void {
       root.append(frame);
       this.#back = back;
       this.#pane = pane;
-      this.toggleAttribute("window", where(location.pathname)?.window === true);
+      this.toggleAttribute("windowed", where(location.pathname)?.windowed === true);
       this.#draw();
     }
 
     disconnectedCallback(): void {
-      if (this.hasAttribute("window") && this.hasAttribute("open")) setWindowItem(null);
+      if (this.hasAttribute("windowed") && this.hasAttribute("open")) setWindowItem(null);
     }
 
     attributeChangedCallback(): void {
@@ -133,7 +133,7 @@ export function defineFrame(): void {
       const label = this.getAttribute("label");
       if (label) this.#pane.setAttribute("aria-label", label);
       else this.#pane.removeAttribute("aria-label");
-      if (this.hasAttribute("window")) setWindowItem(this.hasAttribute("open") ? label : null);
+      if (this.hasAttribute("windowed")) setWindowItem(this.hasAttribute("open") ? label : null);
     }
 
     show(from: Element | null = null): void {
@@ -141,7 +141,7 @@ export function defineFrame(): void {
       if (this.hasAttribute("open")) return;
       // On a narrow screen the pane takes the list's place, read from the top of the
       // page; the list's scroll comes back when it closes.
-      this.#listScroll = narrow() && !this.hasAttribute("window") ? scrollY : null;
+      this.#listScroll = narrow() && !this.hasAttribute("windowed") ? scrollY : null;
       this.toggleAttribute("open", true);
       this.#draw();
       if (this.#listScroll !== null) scrollTo(scrollX, 0);

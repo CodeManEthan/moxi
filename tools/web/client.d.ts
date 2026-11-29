@@ -293,9 +293,10 @@ export interface Heading {
  * - A link opens only a web or mail address, in a new tab; any other target is drawn as
  *   its words alone. An image is drawn as its alt text, so a document fetches nothing.
  * - Each heading carries an id from its words, unique within the document.
- * - `contents`: a margin at the right lists the headings of levels 1 to 3, each a button
- *   that brings its heading into view, above what the page puts in the `margin` slot. At
- *   720 px and under the margin moves above the document and the list is not drawn.
+ * - With the `show-contents` attribute, a margin at the right lists the headings of
+ *   levels 1 to 3, each a button that brings its heading into view, above what the page
+ *   puts in the `margin` slot. At 720 px and under the margin moves above the document
+ *   and the list is not drawn.
  */
 export interface MarkdownElement extends HTMLElement {
     text: string;

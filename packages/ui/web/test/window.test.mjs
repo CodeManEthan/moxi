@@ -6,9 +6,9 @@ import {
 } from "../src/window-model.ts";
 
 test("a path names its module, route and form", () => {
-  assert.deepEqual(where("/m/atlas/item/a/b"), { module: "atlas", route: "item/a/b", window: false });
-  assert.deepEqual(where("/w/atlas/item/a/b"), { module: "atlas", route: "item/a/b", window: true });
-  assert.deepEqual(where("/w/atlas/"), { module: "atlas", route: "", window: true });
+  assert.deepEqual(where("/m/atlas/item/a/b"), { module: "atlas", route: "item/a/b", windowed: false });
+  assert.deepEqual(where("/w/atlas/item/a/b"), { module: "atlas", route: "item/a/b", windowed: true });
+  assert.deepEqual(where("/w/atlas/"), { module: "atlas", route: "", windowed: true });
   assert.equal(where("/x/atlas/"), null);
   assert.equal(where("/w/Atlas/"), null);
   assert.equal(where("/w/atlas"), null);

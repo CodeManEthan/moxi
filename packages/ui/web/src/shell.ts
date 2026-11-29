@@ -49,7 +49,7 @@ export interface ShellDeps {
 
 /** The module and route the URL path names, and whether it is the window form
  * (`/w/<module>/<route>`); null for a path outside `/m/<module>/` and `/w/<module>/`. */
-export function where(pathname: string): { module: string; route: string; window: boolean } | null {
+export function where(pathname: string): { module: string; route: string; windowed: boolean } | null {
   return whereIn(pathname);
 }
 
@@ -244,7 +244,7 @@ export function boot(deps: ShellDeps): void {
   };
 
   /** Whether the URL names the window form. */
-  const windowed = (): boolean => where(location.pathname)?.window === true;
+  const inWindowForm = (): boolean => where(location.pathname)?.windowed === true;
 
   /** The top line's name for the page, with its caret; `Pages` when none is shown. In the
    * window form, the line naming the page and the item. */
@@ -254,7 +254,7 @@ export function boot(deps: ShellDeps): void {
     caret.className = "moxi-caret";
     caret.setAttribute("aria-hidden", "true");
     button.replaceChildren(title ?? "Pages", caret);
-    const inWindow = windowed();
+    const inWindow = inWindowForm();
     root.toggleAttribute("data-window", inWindow);
     button.hidden = inWindow;
     windowName.hidden = back.hidden = !inWindow;
@@ -333,7 +333,7 @@ export function boot(deps: ShellDeps): void {
     band.replaceChildren(...groups);
     // On the Settings page and in the window form the top line's `Settings` is hidden,
     // and Tab skips it.
-    settings.hidden = !settingsShown(deps.gateway, at) || at?.window === true;
+    settings.hidden = !settingsShown(deps.gateway, at) || at?.windowed === true;
   };
 
   const isOpen = (): boolean => !band.hidden;
@@ -369,7 +369,7 @@ export function boot(deps: ShellDeps): void {
   back.textContent = BACK_INTO;
   back.addEventListener("click", () => {
     const at = where(location.pathname);
-    if (at === null || !at.window) return;
+    if (at === null || !at.windowed) return;
     gate.move(() => {
       const opener = window.opener as Window | null;
       if (opener !== null && !opener.closed) {

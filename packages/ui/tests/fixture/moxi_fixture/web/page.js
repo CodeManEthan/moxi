@@ -197,7 +197,7 @@ class FixturePage extends HTMLElement {
       for (const act of head.querySelectorAll("button")) act.className = "act";
     }
     const reader = document.createElement("moxi-ui-markdown");
-    reader.setAttribute("contents", "");
+    reader.setAttribute("show-contents", "");
     reader.text = kitText(name);
     const margin = document.createElement("section");
     margin.slot = "margin";

@@ -4,7 +4,7 @@
 // stays text, a link opens only a web or mail address, in a new tab, and an image is its
 // alt text.
 //
-// Each heading carries its id. With `contents` set, a margin at the right lists the
+// Each heading carries its id. With `show-contents` set, a margin at the right lists the
 // document's contents, each a button that brings its heading into view, above whatever
 // the page puts in the `margin` slot. At 720 px and under the margin moves above the
 // document and the contents list is not drawn. `contents` (the property) gives the
@@ -21,9 +21,9 @@ const STYLE = `
 :host([hidden]) { display: none; }
 *, *::before, *::after { box-sizing: border-box; }
 .body { min-width: 0; }
-:host([contents]) .body { display: grid; grid-template-columns: minmax(0, 1fr) 196px; gap: 32px; }
+:host([show-contents]) .body { display: grid; grid-template-columns: minmax(0, 1fr) 196px; gap: 32px; }
 .margin { display: none; }
-:host([contents]) .margin {
+:host([show-contents]) .margin {
   display: block; position: sticky; top: 12px; align-self: start; padding-top: 4px; font-size: 13px; min-width: 0;
 }
 .toc h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--moxi-text-dim); }
@@ -58,8 +58,8 @@ a { color: var(--moxi-text); text-decoration: underline; }
 a:focus-visible, button:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
 .ref { text-decoration: underline dotted; }
 @media (max-width: 720px) {
-  :host([contents]) .body { display: flex; flex-direction: column; gap: 10px; }
-  :host([contents]) .margin { position: static; order: -1; padding-top: 0; }
+  :host([show-contents]) .body { display: flex; flex-direction: column; gap: 10px; }
+  :host([show-contents]) .margin { position: static; order: -1; padding-top: 0; }
   .toc { display: none; }
 }
 `;

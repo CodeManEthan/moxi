@@ -191,7 +191,7 @@ a handle whose `close()` takes the toast away.
 `<moxi-ui-markdown>` reads a skill's or an agent's Markdown: set its `text`. It draws with
 DOM calls only, so raw HTML in the text stays text, a link opens only a web or mail
 address (in a new tab; any other target is its words alone), and an image is its alt text.
-Front matter is left out. Each heading gets an id from its words. With the `contents`
+Front matter is left out. Each heading gets an id from its words. With the `show-contents`
 attribute, a margin at the right lists the headings of levels 1 to 3, above what the page
 puts in the `margin` slot; at 720 px and under the margin moves above the document without
 the list. `reader.contents` gives those headings.

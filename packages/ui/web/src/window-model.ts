@@ -22,10 +22,10 @@ export interface BackInto {
 
 /** The module, route and form the URL path names: `/m/<module>/<route>` is the page,
  * `/w/<module>/<route>` the page in the window form. Null for any other path. */
-export function where(pathname: string): { module: string; route: string; window: boolean } | null {
+export function where(pathname: string): { module: string; route: string; windowed: boolean } | null {
   const match = /^\/([mw])\/([^/]+)\/(.*)$/.exec(pathname);
   if (match === null || !NAME.test(match[2])) return null;
-  return { module: match[2], route: match[3], window: match[1] === "w" };
+  return { module: match[2], route: match[3], windowed: match[1] === "w" };
 }
 
 /** The window form's path for a page path `/m/<module>/<rest>`; any other path as given. */
