@@ -176,7 +176,7 @@ function table(model: Table) {
 function bars(model: WindowBars, acts: WindowsActs) {
   const draw = barsDraw(model);
   const size = BARS_SIZE;
-  return html`<div class="scroll"><svg class="ch wbars" data-part="bars" role="group" aria-label="Each window's ${
+  return html`<div class="scroll from-end"><svg class="ch wbars" data-part="bars" role="group" aria-label="Each window's ${
     model.measure === "cost" ? "cost" : "output tokens"}, oldest first" width=${draw.width} height=${draw.height}
     viewBox="0 0 ${draw.width} ${draw.height}">${svg`
     ${draw.bars.map((bar) => svg`<g class=${bar.picked ? "wb picked" : "wb"} data-opened=${bar.opened} tabindex="0"

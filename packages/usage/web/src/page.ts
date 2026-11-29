@@ -1651,6 +1651,15 @@ export class UsagePage extends LitElement {
     }
   }
 
+  /** A chart drawn oldest first in a box narrower than it (`.scroll.from-end`) opens
+   * scrolled to its right end, the newest, once for each box drawn. */
+  protected updated(): void {
+    for (const box of this.renderRoot.querySelectorAll<HTMLElement>(".scroll.from-end:not([data-ended])")) {
+      box.dataset.ended = "";
+      box.scrollLeft = box.scrollWidth;
+    }
+  }
+
   render() {
     const limits = this.#limits;
     const status = this.#status;
@@ -2097,7 +2106,7 @@ export class UsagePage extends LitElement {
         <div class="chartl"><span data-part="sentence">${model.sentence}</span>
           <button type="button" class="act" data-part="table-toggle"
             @click=${() => { this.heatTable = !this.heatTable; }}>${this.heatTable ? CHART : TABLE}</button></div>
-        ${this.heatTable ? this.#table(model.table) : keyed(report, html`<div class="scroll heat">
+        ${this.heatTable ? this.#table(model.table) : keyed(report, html`<div class="scroll heat from-end">
           <svg class="ch hm" data-part="heat" role="group" aria-label=${model.aria} width=${draw.width}
             height=${draw.height} viewBox="0 0 ${draw.width} ${draw.height}">${svg`
             ${draw.months.map((month) => svg`<text x=${month.x} y=${HEAT_SIZE.months - 3}>${month.text}</text>`)}
