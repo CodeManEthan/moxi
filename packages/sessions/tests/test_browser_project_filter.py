@@ -179,7 +179,7 @@ def test_a_named_sessions_page_names_where_it_ran_by_its_project(installs, ui_co
 
 
 @pytest.mark.parametrize("width", [1280, 390])
-def test_the_small_install_names_a_sessions_page_by_its_folder(installs, ui_contexts, width):
+def test_without_projects_a_sessions_page_says_where_it_ran_by_its_path(installs, ui_contexts, width):
     page = ui_contexts(installs["small"]).pages[0]
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(f"/m/sessions/claude/{sid(1)}")
