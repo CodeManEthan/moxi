@@ -744,7 +744,7 @@ ${h.get(D.key)??D.key} ${r.partWords(D.value)}`).join(""),j=l==="month"?Fn(x):x=
   .cmpt th:first-child, .cmpt td:first-child { padding-left: 0; text-align: left; }
   .cmpt thead th { border-top: 0; font-weight: 600; overflow-wrap: anywhere; }
   .cmpt tbody th { color: var(--moxi-text-dim); white-space: nowrap; }
-  .cmpt td.more { font-weight: 600; }
+  .cmpt td.larger { font-weight: 600; }
   .pick { display: block; padding: 12px 14px; font-size: 14px; line-height: 20px; }
   .pick h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
   .pick ul { margin: 0; padding: 0; list-style: none; }
@@ -1031,7 +1031,7 @@ ${h.get(D.key)??D.key} ${r.partWords(D.value)}`).join(""),j=l==="month"?Fn(x):x=
         <p>${nd}</p>
         <table class="cmpt">
           <thead><tr><th></th>${h.map(w=>p`<th scope="col">${w.name}</th>`)}</tr></thead>
-          <tbody>${m.map(w=>p`<tr data-row=${w.key}><th scope="row">${w.label}</th>${w.cells.map((g,b)=>p`<td class=${w.larger===b?"more":""}>${g}</td>`)}</tr>`)}</tbody>
+          <tbody>${m.map(w=>p`<tr data-row=${w.key}><th scope="row">${w.label}</th>${w.cells.map((g,b)=>p`<td class=${w.larger===b?"larger":""}>${g}</td>`)}</tr>`)}</tbody>
         </table>
       </aside>
     </div>`}#Nt(t=!1){let r=!window.matchMedia("(max-width: 720px)").matches?96+76*(t?2:1):76;return Math.max(200,this.width-r)}#Dt(t,s,r){return t.kind==="reading"?p`<p class="d" data-part="reading" data-reading=${t.key}>${pe}</p>`:t.kind==="chart"?s===f?f:p`<div class="r" data-line="chart"><span class="k"></span>
