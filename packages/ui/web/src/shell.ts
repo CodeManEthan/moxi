@@ -328,12 +328,29 @@ export function boot(deps: ShellDeps): void {
   // The open band closes on Escape, which hands the focus back to its button, and on a
   // click or a focus that lands outside the top line and the band. Tab walks it in the
   // order it is seen (`bandTab`).
+  //
+  // A focus closes it only when a person's key or press moved it: the browser moves the
+  // focus for a Tab or a press in the same task as the keydown or the press, and `byPerson`
+  // holds from that input to the first focus after it or the next task, whichever comes
+  // first. A focus a page moves by itself, such as Home's launch box taking the caret as it
+  // arrives, leaves the band the person opened open.
+  let byPerson = false;
+  const input = (event: Event): void => {
+    if (!event.isTrusted || byPerson) return;
+    byPerson = true;
+    setTimeout(() => { byPerson = false; });
+  };
+  for (const kind of ["keydown", "pointerdown", "mousedown"]) document.addEventListener(kind, input, true);
   const outside = (event: Event): void => {
     const target = event.target as Node | null;
     if (isOpen() && target !== null && !top.contains(target) && !band.contains(target)) setOpen(false);
   };
   document.addEventListener("click", outside);
-  document.addEventListener("focusin", outside);
+  document.addEventListener("focusin", (event) => {
+    if (!byPerson) return;
+    byPerson = false;
+    outside(event);
+  });
   document.addEventListener("keydown", (event) => {
     if (!isOpen()) return;
     if (event.key === "Escape") {
