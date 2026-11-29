@@ -3,10 +3,10 @@
 // and places what the model returns:
 //
 //   div[data-part=projects]
-//     section[data-part=charts]   the dearest places' cost each day for 30 days, one
-//                                 small chart each on one scale, the leading window's
-//                                 days shaded; `Table` puts the charts' figures in their
-//                                 place. A chart opens Sessions filtered to its place.
+//     section[data-part=charts]   the range's dearest places, one small chart each on one
+//                                 scale, by day or by month, the leading window's periods
+//                                 shaded; `Table` puts the charts' figures in their place.
+//                                 A chart opens Sessions filtered to its place.
 //     section[data-part=places]   the places of the tab's range, dearest first, with the
 //                                 range menu; a row opens Sessions filtered to it;
 //                                 `Table` opens every figure of those places under them
@@ -52,8 +52,8 @@ export interface ProjectsActs {
   table(table: Table): unknown;
 }
 
-/** The tab's reads, each once by its path: the places of the charts' 30 days, of the
- * window, of the range, and each charted place's days. */
+/** The tab's reads, each once by its path: the places of the range and window, and each
+ * charted place's periods. */
 export class ProjectsTab {
   #read: (path: string) => Promise<ApiResult>;
   #onChange: () => void;
@@ -80,7 +80,7 @@ export class ProjectsTab {
     const month = this.#readOf<Report<ProjectRow>>(paths.month)?.value ?? null;
     const charts = chartedPlaces(month, folders).map((row) => ({
       key: placeKey(row, folders) as string, name: placeName(row, folders, month?.home),
-      path: chartPath(row, folders, today) as string,
+      path: chartPath(row, folders, held.range, opened, today) as string,
     }));
     const wanted = new Set([paths.month, paths.table, ...(paths.window === null ? [] : [paths.window]),
                             ...charts.map((chart) => chart.path)]);
@@ -113,7 +113,7 @@ export class ProjectsTab {
     if (paths === null) return [];
     const noun = this.#folders ? "folders" : "projects";
     const named: [string, string | null][] = [
-      [`The ${noun} of the last 30 days`, paths.month], [`The ${noun} of this window`, paths.window],
+      [`The charted ${noun} of the range`, paths.month], [`The ${noun} of this window`, paths.window],
       [`The ${noun} of the range`, paths.table],
       ...this.#charts.map((chart): [string, string] => [`The chart of ${chart.name}`, chart.path])];
     const seen = new Set<string>();

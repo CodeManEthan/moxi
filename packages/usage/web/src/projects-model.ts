@@ -1,18 +1,17 @@
 // The Projects tab (Folders where projects is not installed) with no DOM: the small charts
-// of the dearest places' cost each day over the last 30 days, all on one scale with the
-// leading window's days shaded, and the table of the places of the tab's range, dearest
-// first. A place is a project key, or the folder of files that carry none; in Folders it
-// is a folder alone. A folder is written under the home folder the answer gives. Every
-// figure is one a report gives: a cost that is not whole reads `at least`, one nothing in
-// which could be priced `no price`, never a zero.
+// of the range's dearest places, by day or by month on one scale, and the table of those
+// places, dearest first. A place is a project key, or the folder of files that carry none;
+// in Folders it is a folder alone. A folder is written under the home folder the answer
+// gives. Every figure is one a report gives: a cost that is not whole reads `at least`,
+// one nothing in which could be priced `no price`, never a zero.
 //
 // The tab's range is the tab's own, held for the document's life: `This window` (since
 // the leading window opened), a preset, all time, or two days of one's own.
 
 import type { Table } from "./chart-model.ts";
-import { costWords, rangeDays, rangeLabel, sumRows, whyNotWhole } from "./cost-model.ts";
+import { costWords, DAYS_MAX, rangeBy, rangeDays, rangeLabel, sumRows, whyNotWhole } from "./cost-model.ts";
 import type { Range, Sum } from "./cost-model.ts";
-import { addDays, daysOf, isDay, LOCAL, seconds } from "./days.ts";
+import { addDays, daysFrom, daysOf, isDay, LOCAL, seconds } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { DayRow, ProjectRow, Report, RowSums } from "./feed.ts";
 import { tilde } from "./filter-model.ts";
@@ -82,18 +81,12 @@ export function customDays(range: TabRange, opened: string | null, today: string
 
 // --- the reads -----------------------------------------------------------------------------
 
-/** How many places the tab charts, and the days each chart covers. */
+/** How many places the tab charts. */
 export const CHARTS = 9;
-export const CHART_DAYS = 30;
 
 function withQuery(path: string, keys: [string, string][]): string {
   const query = new URLSearchParams(keys).toString();
   return query ? `${path}?${query}` : path;
-}
-
-/** The first and last day the charts cover. */
-export function chartDays(today: string): { since: string; until: string } {
-  return { since: addDays(today, 1 - CHART_DAYS) ?? today, until: today };
 }
 
 /** The places over some query keys: by project key, or by folder. */
@@ -101,16 +94,15 @@ export function placesAt(keys: [string, string][], folders: boolean): string {
   return withQuery("api/projects", [...(folders ? [["by", "folder"] as [string, string]] : []), ...keys]);
 }
 
-/** What the tab reads: the places of the charts' 30 days, those since the leading window
- * opened (none while no window is open), and those of the tab's range. Two the same are
- * one read. */
+/** What the tab reads: the places of the range, and those since the leading window opened
+ * (none while no window is open). Two the same are one read. */
 export function projectsPaths(range: TabRange, opened: string | null, today: string, folders: boolean):
   { month: string; window: string | null; table: string } {
-  const days = chartDays(today);
+  const rangePath = placesAt(rangeKeys(range, opened, today), folders);
   return {
-    month: placesAt([["since", days.since], ["until", days.until]], folders),
+    month: rangePath,
     window: seconds(opened) === null ? null : placesAt([["since", opened as string]], folders),
-    table: placesAt(rangeKeys(range, opened, today), folders),
+    table: rangePath,
   };
 }
 
@@ -121,12 +113,23 @@ export function placeKey(row: Pick<ProjectRow, "project" | "cwd">, folders: bool
   return folders ? row.cwd : row.project ?? row.cwd;
 }
 
-/** A place's chart read: its cost each day of the charts' 30 days. */
-export function chartPath(row: Pick<ProjectRow, "project" | "cwd">, folders: boolean, today: string): string | null {
+/** Whether a range's place charts read a period by day or by month. */
+export function chartBy(range: TabRange, opened: string | null, today: string): "day" | "month" {
+  const shown = rangeInForce(range, opened);
+  if (shown.kind !== "window") return rangeBy(shown, today);
+  const at = seconds(opened);
+  if (at === null) return "day";
+  const since = new Date(at * 1000).toISOString().slice(0, 10);
+  return daysFrom(since, today) + 1 > DAYS_MAX ? "month" : "day";
+}
+
+/** A place's chart read: its cost in each period of the tab's range. */
+export function chartPath(row: Pick<ProjectRow, "project" | "cwd">, folders: boolean, range: TabRange,
+                          opened: string | null, today: string): string | null {
   const key = placeKey(row, folders);
   if (key === null) return null;
-  const days = chartDays(today);
-  return withQuery("api/daily", [["since", days.since], ["until", days.until], [folders ? "folder" : "project", key]]);
+  return withQuery("api/daily", [["by", chartBy(range, opened, today)], ...rangeKeys(range, opened, today),
+                                 [folders ? "folder" : "project", key]]);
 }
 
 /** The filter a press on a place sets before Sessions opens: its project key, the folder
@@ -157,7 +160,7 @@ export function dearestFirst<R extends Pick<RowSums, "cost" | "tokens">>(rows: R
   });
 }
 
-/** The places the tab charts: the dearest `CHARTS` of the 30 days that a filter can ask for. */
+/** The places the tab charts: the dearest `CHARTS` of the range that a filter can ask for. */
 export function chartedPlaces(month: Report<ProjectRow> | null, folders: boolean): ProjectRow[] {
   if (month === null) return [];
   const named = (row: ProjectRow): string => placeName(row, folders, month.home);
@@ -170,12 +173,12 @@ export function chartedPlaces(month: Report<ProjectRow> | null, folders: boolean
 export interface PlaceChart {
   key: string;
   name: string;
-  /** `$3,603 in 30 days · $423 this window`; the window's part is absent while no window
+  /** `$3,603 in the last 30 days · $423 this window`; the window's part is absent while no window
    * is open or its read has not answered. */
   figure: string;
-  /** Why the 30 days' cost is not whole; null for a whole one. */
+  /** Why the range's cost is not whole; null for a whole one. */
   why: string | null;
-  /** The cost of each of the 30 days, oldest first; null until the chart's read answers. */
+  /** The cost of each period of the range, oldest first; null until the chart's read answers. */
   values: number[] | null;
   /** The chart's accessible name. */
   label: string;
@@ -195,20 +198,20 @@ export interface PlaceRow {
 }
 
 export interface ProjectsModel {
-  /** `Projects, each day for 30 days`. */
+  /** `Projects, each day, Last 30 days`. */
   chartsHeading: string;
   /** `shaded: this window. One scale for all.`, without the shade's words while no window
-   * is open. */
+   * is open or the charts themselves show This window. */
   chartsNote: string;
   charts: PlaceChart[];
-  /** The 30 days, oldest first. */
+  /** The range's periods, oldest first. */
   days: string[];
-  /** The one scale: the dearest day of any chart that answered. */
+  /** The one scale: the dearest period of any chart that answered. */
   top: number;
-  /** Where the shade starts, from 0 (the first day) to 1 (the last); null with no window
-   * open. */
+  /** Where the shade starts, from 0 (the first period) to 1 (the last); null with no
+   * window open or while This window is the range. */
   shadeFrom: number | null;
-  /** The charts' figures as a table: a row a day, newest first, a column a place. */
+  /** The charts' figures as a table: a row a period, newest first, a column a place. */
   chartsTable: Table;
   /** `This window, dearest first`. */
   tableHeading: string;
@@ -237,8 +240,8 @@ export interface ProjectsFacts {
   daily: Map<string, Report<DayRow> | null>;
 }
 
-/** Each day's dollars in a daily report, its rows by day and model summed, a day with no
- * priced row 0. */
+/** Each period's dollars in a daily report, its rows by period and model summed, a period
+ * with no priced row 0. */
 export function dayCosts(report: Report<DayRow>, days: string[]): number[] {
   const by = new Map<string, number>();
   for (const row of report.rows) {
@@ -248,13 +251,52 @@ export function dayCosts(report: Report<DayRow>, days: string[]): number[] {
   return days.map((day) => by.get(day) ?? 0);
 }
 
-/** Where the shade over the window's days starts on a chart of `days`: the day the window
- * opened, from 0 to 1; 0 when it opened before the first day; null when it is unknown or
- * opened after the last. */
+/** The first and last day a chart range covers; null for all time. */
+export function chartSpan(range: TabRange, opened: string | null, today: string,
+                          clock: Clock = LOCAL): { since: string; until: string } | null {
+  const shown = rangeInForce(range, opened);
+  if (shown.kind !== "window") return rangeDays(shown, today);
+  const at = seconds(opened);
+  return at === null || !isDay(today) ? null : { since: clock.day(at), until: today };
+}
+
+/** A month after `month` (`YYYY-MM`). */
+function nextMonth(month: string): string {
+  const [year, at] = month.split("-").map(Number);
+  return at === 12 ? `${year + 1}-01` : `${year}-${String(at + 1).padStart(2, "0")}`;
+}
+
+/** Every day or month the range's charts hold, oldest first. */
+function chartPeriods(facts: ProjectsFacts, by: "day" | "month", clock: Clock): string[] {
+  const span = chartSpan(facts.range, facts.opened, facts.today, clock);
+  if (by === "day") return span === null ? [] : daysOf(span.since, span.until);
+  const used = [...facts.daily.values()].flatMap((report) => report?.rows ?? [])
+    .map((row) => row.period).filter((period): period is string => period !== null).sort();
+  const first = span === null ? used[0] : span.since.slice(0, 7);
+  const last = span === null ? used[used.length - 1] : span.until.slice(0, 7);
+  const periods: string[] = [];
+  for (let month = first; month !== undefined && month <= last && periods.length < 1200; month = nextMonth(month)) {
+    periods.push(month);
+  }
+  return periods;
+}
+
+/** The range as a chart figure names it. */
+function chartRangeWords(range: TabRange, opened: string | null, today: string): string {
+  const shown = rangeInForce(range, opened);
+  if (shown.kind === "window") return "this window";
+  const words = rangeLabel(shown, today);
+  if (shown.kind === "today" || shown.kind === "all") return words;
+  return shown.kind === "custom" ? `from ${words}` : `in the ${words}`;
+}
+
+/** Where the shade over the window's periods starts on a chart of `days`: the day or month
+ * the window opened, from 0 to 1; 0 when it opened before the first period; null when it
+ * is unknown or opened after the last. */
 export function shadeStart(opened: string | null, days: string[], clock: Clock = LOCAL): number | null {
   const at = seconds(opened);
   if (at === null || days.length === 0) return null;
-  const day = clock.day(at);
+  const day = days[0]?.length === 7 ? clock.day(at).slice(0, 7) : clock.day(at);
   if (day <= days[0]) return 0;
   const i = days.indexOf(day);
   if (i < 0) return null;
@@ -265,9 +307,11 @@ export function shadeStart(opened: string | null, days: string[], clock: Clock =
 export function projectsModel(facts: ProjectsFacts, clock: Clock = LOCAL): ProjectsModel {
   const { folders, month, window, table, today } = facts;
   const noun = folders ? "Folders" : "Projects";
-  const span = isDay(today) ? chartDays(today) : null;
-  const days = span === null ? [] : daysOf(span.since, span.until);
-  const shadeFrom = shadeStart(facts.opened, days, clock);
+  const by = chartBy(facts.range, facts.opened, today);
+  const days = chartPeriods(facts, by, clock);
+  const inWindow = rangeInForce(facts.range, facts.opened).kind === "window";
+  const shadeFrom = inWindow ? null : shadeStart(facts.opened, days, clock);
+  const rangeWords = chartRangeWords(facts.range, facts.opened, today);
   const windowRows = window === null ? null
     : new Map(window.rows.map((row) => [placeKey(row, folders), row] as const));
   const charts = chartedPlaces(month, folders).map((row): PlaceChart => {
@@ -275,16 +319,17 @@ export function projectsModel(facts: ProjectsFacts, clock: Clock = LOCAL): Proje
     const name = placeName(row, folders, month?.home);
     const sum = sumOf(row);
     const mine = windowRows?.get(key) ?? null;
-    const now = windowRows === null || shadeFrom === null ? ""
+    const now = inWindow || windowRows === null || shadeFrom === null ? ""
       : ` · ${mine === null ? fmtCost(0) : costWords(sumOf(mine))} this window`;
     const report = facts.daily.get(key) ?? null;
-    return { key, name, figure: `${costWords(sum)} in ${CHART_DAYS} days${now}`, why: whyNotWhole(sum),
+    return { key, name, figure: `${costWords(sum)} ${rangeWords}${now}`, why: whyNotWhole(sum),
              values: report === null ? null : dayCosts(report, days),
-             label: `${name}: cost each day for ${CHART_DAYS} days`, patch: placePatch(row, folders) };
+             label: `${name}: cost each ${by}, ${rangeWords}`, patch: placePatch(row, folders) };
   });
   const top = Math.max(0, ...charts.flatMap((chart) => chart.values ?? []));
   const chartsTable: Table = {
-    columns: [{ label: "Day", num: false }, ...charts.map((chart) => ({ label: chart.name, num: true }))],
+    columns: [{ label: by === "day" ? "Day" : "Month", num: false },
+              ...charts.map((chart) => ({ label: chart.name, num: true }))],
     rows: days.map((day, i) => ({
       key: day, cells: [day, ...charts.map((chart) => (chart.values === null ? "" : fmtCost(chart.values[i])))],
     })).reverse(),
@@ -306,7 +351,7 @@ export function projectsModel(facts: ProjectsFacts, clock: Clock = LOCAL): Proje
     figures = rows.length === 0 ? null : placesTable(table, folders);
   }
   return {
-    chartsHeading: `${noun}, each day for ${CHART_DAYS} days`,
+    chartsHeading: `${noun}, each ${by}, ${rangeTitle(facts.range, facts.opened, today)}`,
     chartsNote: shadeFrom === null ? "One scale for all." : "shaded: this window. One scale for all.",
     charts, days, top, shadeFrom, chartsTable,
     tableHeading: `${rangeTitle(facts.range, facts.opened, today)}, dearest first`,

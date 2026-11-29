@@ -48,9 +48,9 @@ test("the range menu offers This window only while a window is open", () => {
   assert.deepEqual(customDays({ kind: "window" }, OPENED, TODAY), { since: "2026-10-22", until: TODAY });
 });
 
-test("the reads: the charts' 30 days, the window, the range; by folder without projects", () => {
+test("the reads: the charts and table share the range, beside the window; by folder without projects", () => {
   assert.deepEqual(projectsPaths({ kind: "window" }, OPENED, TODAY, false), {
-    month: "api/projects?since=2026-10-22&until=2026-11-20",
+    month: `api/projects?since=${encodeURIComponent(OPENED)}`,
     window: `api/projects?since=${encodeURIComponent(OPENED)}`,
     table: `api/projects?since=${encodeURIComponent(OPENED)}`,
   });
@@ -65,11 +65,14 @@ test("a place is asked for by its key, a keyless one by its folder, none without
   assert.equal(placeKey({ project: null, cwd: "/w/loose" }, false), "/w/loose");
   assert.equal(placeKey({ project: "atlas", cwd: "/w/atlas" }, true), "/w/atlas");
   assert.equal(placeKey({ project: null, cwd: null }, false), null);
-  assert.equal(chartPath({ project: "atlas", cwd: null }, false, TODAY),
-               "api/daily?since=2026-10-22&until=2026-11-20&project=atlas");
-  assert.equal(chartPath({ project: null, cwd: "/w/loose" }, true, TODAY),
-               "api/daily?since=2026-10-22&until=2026-11-20&folder=%2Fw%2Floose");
-  assert.equal(chartPath({ project: null, cwd: null }, false, TODAY), null);
+  assert.equal(chartPath({ project: "atlas", cwd: null }, false, { kind: "7d" }, OPENED, TODAY),
+               "api/daily?by=day&since=2026-11-14&until=2026-11-20&project=atlas");
+  assert.equal(chartPath({ project: null, cwd: "/w/loose" }, true, { kind: "all" }, OPENED, TODAY),
+               "api/daily?by=month&folder=%2Fw%2Floose");
+  assert.equal(chartPath({ project: "atlas", cwd: null }, false,
+                         { kind: "custom", since: "2026-08-20", until: TODAY }, OPENED, TODAY),
+               "api/daily?by=month&since=2026-08-20&until=2026-11-20&project=atlas");
+  assert.equal(chartPath({ project: null, cwd: null }, false, { kind: "30d" }, OPENED, TODAY), null);
   assert.deepEqual(placePatch({ project: null, cwd: "/w/loose" }, false), { projects: ["/w/loose"], paths: [] });
   assert.deepEqual(placePatch({ project: null, cwd: "/w/loose" }, true), { paths: ["/w/loose"], projects: [] });
   assert.equal(placePatch({ project: null, cwd: null }, true), null);
@@ -114,17 +117,17 @@ const MONTH = answer([place("atlas", `${HOME}/atlas`, 3603, { output: 4e6 }), pl
                       place("kestrel", `${HOME}/kestrel`, 409, { complete: false, unpriced_tokens: 2e6, unpriced_models: ["m-x"] })]);
 const WINDOW = answer([place("atlas", `${HOME}/atlas`, 423, { output: 38.5e6 }), place(null, `${HOME}/scratch`, 0.27, { output: 720 })]);
 
-test("the model: charts with their 30 days and this window, the table of the range", () => {
+test("the model: charts follow the 30-day range beside this window, with the range's table", () => {
   const daily = new Map([["atlas", answer([day("2026-11-19", 300), day("2026-11-20", 40)])], ["/home/you/scratch", null]]);
-  const model = projectsModel({ range: { kind: "window" }, opened: OPENED, today: TODAY, folders: false,
+  const model = projectsModel({ range: { kind: "30d" }, opened: OPENED, today: TODAY, folders: false,
                                 month: MONTH, window: WINDOW, table: WINDOW, daily }, UTC);
-  assert.equal(model.chartsHeading, "Projects, each day for 30 days");
+  assert.equal(model.chartsHeading, "Projects, each day, Last 30 days");
   assert.equal(model.chartsNote, "shaded: this window. One scale for all.");
   assert.equal(model.days.length, 30);
   assert.deepEqual(model.charts.map((chart) => [chart.name, chart.figure]), [
-    ["atlas", "$3,603 in 30 days · $423.00 this window"],
-    ["kestrel", "at least $409.00 in 30 days · $0.00 this window"],
-    ["~/scratch", "$12.50 in 30 days · $0.27 this window"],
+    ["atlas", "$3,603 in the last 30 days · $423.00 this window"],
+    ["kestrel", "at least $409.00 in the last 30 days · $0.00 this window"],
+    ["~/scratch", "$12.50 in the last 30 days · $0.27 this window"],
   ]);
   assert.match(model.charts[1].why, /2\.00M tokens have no price \(m-x\)/);
   assert.equal(model.charts[0].values.at(-1), 40);
@@ -132,7 +135,7 @@ test("the model: charts with their 30 days and this window, the table of the ran
   assert.equal(model.top, 300);
   assert.equal(model.shadeFrom, 23 / 29);
   assert.deepEqual(model.charts[2].patch, { projects: [`${HOME}/scratch`], paths: [] });
-  assert.equal(model.tableHeading, "This window, dearest first");
+  assert.equal(model.tableHeading, "Last 30 days, dearest first");
   assert.equal(model.column, "Project");
   assert.deepEqual(model.rows.map((row) => [row.name, row.cost, row.output, row.title]), [
     ["atlas", "$423.00", "38.5M", null], ["~/scratch", "$0.27", "720", `${HOME}/scratch`],
@@ -147,15 +150,24 @@ test("the model: charts with their 30 days and this window, the table of the ran
 test("with no window open: no shade, no window's figure, the table over the last 30 days", () => {
   const model = projectsModel({ range: { kind: "window" }, opened: null, today: TODAY, folders: true,
                                 month: MONTH, window: null, table: null, daily: new Map() }, UTC);
-  assert.equal(model.chartsHeading, "Folders, each day for 30 days");
+  assert.equal(model.chartsHeading, "Folders, each day, Last 30 days");
   assert.equal(model.chartsNote, "One scale for all.");
   assert.equal(model.shadeFrom, null);
-  assert.equal(model.charts[0].figure, "$3,603 in 30 days");
+  assert.equal(model.charts[0].figure, "$3,603 in the last 30 days");
   assert.equal(model.charts[0].name, "~/atlas");
   assert.equal(model.tableHeading, "Last 30 days, dearest first");
   assert.equal(model.column, "Folder");
   assert.equal(model.rows, null);
   assert.equal(model.count, null);
+});
+
+test("the window range charts only the window and does not repeat it as a comparison", () => {
+  const model = projectsModel({ range: { kind: "window" }, opened: OPENED, today: TODAY, folders: false,
+                                month: WINDOW, window: WINDOW, table: WINDOW, daily: new Map() }, UTC);
+  assert.equal(model.chartsHeading, "Projects, each day, This window");
+  assert.equal(model.days.length, 7);
+  assert.equal(model.charts[0].figure, "$423.00 this window");
+  assert.equal(model.shadeFrom, null);
 });
 
 test("a range with nothing in it says so", () => {
