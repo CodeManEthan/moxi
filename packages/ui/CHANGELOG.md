@@ -2,6 +2,10 @@
 
 ## 0.2.9 (unreleased)
 
+- Every page's existing borders are now visible: `border` and `border-strong` hold
+  3:1 against all four page backgrounds. The plain theme now distinguishes raised
+  surfaces from the page, and the new quiet `track` token keeps meter and chart grounds
+  at their former colour.
 - The list keys are quiet while a `<moxi-ui-popover>` shows, wherever the page placed it:
   Escape then sends the popover's `moxi-popover-close` alone and leaves the pane open,
   and `j` and `k` no longer walk the list behind it. A `hidden` popover takes no key.
