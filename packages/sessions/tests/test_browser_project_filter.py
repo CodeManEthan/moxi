@@ -51,9 +51,9 @@ def _seed(shell) -> None:
     (home / "code" / "loose").mkdir(exist_ok=True)
     claude_root = Path(shell.env["CLAUDE_CONFIG_DIR"]) / "projects"
     now = time.time()
-    for n, folder, ago, name in ((1, "atlas/ui", 600, "fix-tooltips"), (2, "atlas", 3600, None),
+    for n, work_dir, ago, name in ((1, "atlas/ui", 600, "fix-tooltips"), (2, "atlas", 3600, None),
                                  (3, "kestrel", 7200, None), (4, "loose", 9000, None)):
-        cwd = str(home / "code" / folder)
+        cwd = str(home / "code" / work_dir)
         t = ClaudeTranscript(claude_root, session_id=sid(n), cwd=cwd, project=cwd.replace("/", "-"),
                              entrypoint="cli", start=now - ago - 600)
         if name is not None:
@@ -126,7 +126,7 @@ def test_the_full_install_filters_by_project_and_names_each_row_by_its_project(i
     expect(page).to_have_url(re.compile(r"/m/sessions/$"))
 
 
-def test_with_projects_an_address_folder_is_dropped_and_named(installs, ui_contexts):
+def test_with_projects_an_address_work_dir_is_dropped_and_named(installs, ui_contexts):
     _, view = _open(ui_contexts, installs["full"], "?folder=/work/atlas&project=kestrel")
     expect(count_line(view)).to_have_text(f"1 of {ALL} sessions")
     expect(view.locator('[data-line="address"]')).to_have_text(
@@ -146,8 +146,8 @@ def test_the_projects_page_sessions_link_opens_the_list_narrowed_to_its_project(
 
 
 @pytest.mark.parametrize("width", [1280, 390])
-def test_the_small_install_keeps_the_folder_filter_and_drops_a_project(installs, ui_contexts, ui_width_check,
-                                                                       width):
+def test_the_small_install_keeps_the_work_dir_filter_and_drops_a_project(installs, ui_contexts, ui_width_check,
+                                                                         width):
     page, view = _open(ui_contexts, installs["small"], "?project=atlas", width=width)
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
     expect(view.locator('[data-line="address"]')).to_have_text(

@@ -1,8 +1,9 @@
 // What sessions' `project-facts` component reports to the Projects page, as plain data:
 // each project's newest activity and its sessions active recently, for the opened project
 // its `Sessions` row (whose link opens the list narrowed to that project) and Remove's
-// `Stays` line, and the folders worked in this week that no project holds. No DOM and no Lit here, so the Node tests check it directly. projects'
-// README, "Facts on the Projects page", is the contract it fills.
+// `Stays` line, and the folders worked in this week that no project holds. No DOM and no
+// Lit here, so the Node tests check it directly. projects' README, "Facts on the Projects
+// page", is the contract it fills.
 //
 // Every fact comes from `/api/projects`, which folds the sessions into projects in the
 // page server, through projects' own read API. That answer's `state` is sessions' only

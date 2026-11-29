@@ -527,7 +527,7 @@ def _rows(answer: dict) -> dict[str, str | None]:
             for group in answer["groups"] for row in group.get("rows", [])}
 
 
-def test_each_row_names_the_project_that_holds_its_folder_from_one_call(roots, stand_in):
+def test_each_row_names_the_project_that_holds_its_work_dir_from_one_call(roots, stand_in):
     now = _seed_projects(roots)
     claude(roots, 5, now - 5 * DAY, cwd="/work/moxi/")      # a slash at its end
     projects = stand_in(Projects({"/work/moxi": "moxi", "/work/moxi/packages/ui": "moxi",
@@ -577,7 +577,7 @@ def test_a_row_has_no_project_when_projects_fails_and_the_list_still_answers(
                for r in caplog.records) == 1
 
 
-def test_the_folders_answer_names_the_projects_under_the_filters(roots, stand_in):
+def test_the_work_dirs_answer_names_the_projects_under_the_filters(roots, stand_in):
     now = _seed_projects(roots)
     rollout = CodexRollout(roots["codex"], thread_id=tid(1), cwd="/work/notes")
     rollout.turn()
@@ -607,7 +607,7 @@ def test_the_folders_answer_names_the_projects_under_the_filters(roots, stand_in
     assert [p["key"] for p in week] == ["moxi"]
 
 
-def test_the_folders_answer_says_why_it_names_no_projects(roots, stand_in):
+def test_the_work_dirs_answer_says_why_it_names_no_projects(roots, stand_in):
     _seed_projects(roots)
     stand_in(None)
     answer = read("/api/folders")
@@ -624,10 +624,10 @@ def test_the_folders_answer_says_why_it_names_no_projects(roots, stand_in):
 
 def test_the_new_fields_carry_no_mark_and_none_is_the_gateways():
     routes = {r["path"]: r for r in LB.export(ROUTES)["routes"]}
-    folders = routes["/api/folders"]
-    assert not folders["gateway"]
+    route = routes["/api/folders"]
+    assert not route["gateway"]
     leaves = {}
-    for key, shape in folders["returns"].items():
+    for key, shape in route["returns"].items():
         leaves.update(dict(_leaves(shape, key)))
     assert leaves["projects[].key"] is None and leaves["projects_detail"] is None
     for path in ("/api/list", "/api/more", "/api/session"):

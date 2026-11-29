@@ -328,10 +328,10 @@ def test_a_machine_with_no_harness_answers_the_empty_list(tmp_path, monkeypatch)
     assert (answer["all"], answer["total"]) == (0, 0)
     assert answer["roots"] == [] and answer["harnesses"] == []
     assert [(g["key"], g["count"]) for g in answer["groups"]] == [("recent", 0)]
-    folders = read("/api/folders")
-    assert (folders["shape"], folders["folders"], folders["more"]) == (answer["shape"], [], 0)
+    work_dirs = read("/api/folders")
+    assert (work_dirs["shape"], work_dirs["folders"], work_dirs["more"]) == (answer["shape"], [], 0)
     # No folder is in a project, whether or not projects is installed here.
-    assert not folders["projects"]
+    assert not work_dirs["projects"]
 
 
 def test_a_default_root_that_exists_and_cannot_be_read_is_named(roots):

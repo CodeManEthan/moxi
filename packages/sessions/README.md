@@ -483,7 +483,9 @@ are not in those rows: a day that has any ends with `N started by a program · S
 shows them under the line and hides them again.
 
 A row is named by the name typed for the session in its harness, with its folder beside
-it; without one, by the folder and when it started. Its second line is the newest message
+it; without one, by the folder and when it started. With the `projects` extra, where a
+project holds the session's folder, the project's key stands in the folder's place, on
+the list and on the session's page alike. Its second line is the newest message
 a person typed in the session, with its time and `You:`, and `2 subagents` before it when
 there are any. A session with no such message, and every Codex and OpenCode session, is
 one line. One-line rows are expected: on the machine this was built on, 50 of the 133
@@ -496,7 +498,12 @@ not look through what was said in a session. Under it are
 three filters: Folder (the folders the sessions ran in, which you can narrow by typing),
 Harness (the harnesses that have sessions) and When (today, the last 7 or 30 days, or a
 range of days), and the count: `62 sessions`, or `15 of 62 sessions` once something
-narrows the list. The list is read when the page opens, when its tab is shown again, and
+narrows the list. With the `projects` extra, Project stands in Folder's place: the
+projects that hold a folder the sessions under the other filters ran in, each with when
+its newest session changed, which you can narrow by typing. When none is listed the menu
+says why: `No project matches.`, `No project holds a folder these sessions ran in.`, or
+projects' own sentence when it could not be read. A folder no project holds can't be
+picked there; its rows still name the folder. The list is read when the page opens, when its tab is shown again, and
 every 30 seconds while the tab is visible; groups you showed more of stay as they were.
 
 **Running now.** With launcher installed, the sessions it runs now come first, under `N
@@ -567,7 +574,8 @@ the session's page and `Copy id` copies its id. An opened row is
 read again after a newer list only when that list shows the session changed.
 
 **The list's address.** The list keeps its state in the query of its own address,
-`/m/sessions/`: `folder` (an absolute path), `harness`, `when` (`today`, `7d`, `30d`, or a
+`/m/sessions/`: `folder` (an absolute path) or, with the `projects` extra, `project` (a
+project's key) in its place, `harness`, `when` (`today`, `7d`, `30d`, or a
 range of days such as `2026-11-01..2026-11-05`, either end left open), `find` (the text as
 it was sent), `more` (how many times each group's `Show` read more, such as
 `recent:1,2026-11-09:2`) and `program` (each day whose program line is open, and how far it
@@ -583,8 +591,9 @@ opened from the list carries the list's query in its own address, on through its
 and its parent, and its `Sessions` link goes back to the list with it.
 
 An address is a request. A value the list's own controls could have set is taken. Anything
-else (a harness the list does not know, a folder that is not absolute, a `when`, `more` or
-`program` value of another form, a count of 0, a group or a key given twice, a key the list
+else (a harness the list does not know, a folder that is not absolute, a `folder` with
+projects installed, a `project` without it or longer than 256 characters, a `when`,
+`more` or `program` value of another form, a count of 0, a group or a key given twice, a key the list
 does not use) is dropped before the list is read, and one dim line above the list names
 it: `This address held harness=foo, which the list does not take; the list is shown
 without it.` A value that matches nothing narrows the list to nothing, as the filter would.
@@ -618,8 +627,9 @@ the one comms bound to the session's id, while bound or since (comms' `/api/name
 newest, where it held names in more than one span of time); without comms, or for a
 session comms never bound or no longer keeps, it is the list's name for it (a name typed
 for it, else its folder and when it started), and nothing that hangs on a comms name is
-drawn. Where it runs is a running launch's where (`slot 2 · atlas`), else the folder's
-last part. For a session a running launch holds, launcher's own `state` component stands
+drawn. Where it runs is a running launch's where (`slot 2 · atlas`), else the key of the
+project that holds the session's folder, else the folder's last part, as the list names
+it. For a session a running launch holds, launcher's own `state` component stands
 beside the name. Under that line, one fact a line, each only where its module is
 installed and its read worked:
 
@@ -723,7 +733,7 @@ when it was last active (the newest change of any of its sessions) and `N active
 recently`, its sessions that changed within `list.recent_s`. sessions reads every session,
 and draws none of these facts when one can't be read, so `not used yet` means the project
 has no session. An opened project gets a `Sessions` row, `N sessions this week` with a
-link to this page, left out when none changed in the last 7 days; and Remove lists `its N
+link to the list narrowed to that project (`/m/sessions/?project=<key>`), left out when none changed in the last 7 days; and Remove lists `its N
 sessions and their transcripts` among what stays. Under the projects, `Not a project`
 lists up to 20 folders no project holds where a session changed in the last 7 days, each
 with `N sessions this week`, and says how many more there are. A session a program started
@@ -796,6 +806,13 @@ sends.
 - `/api/list`, `/api/more` and `/api/folders` take `project`, a project's key, and keep
   the sessions in that project, as projects' `for_paths` places their folders. Without
   projects the filter is refused.
+- Each row of `/api/list`, `/api/more` and `/api/session` carries `project`, the key of
+  the project that holds its folder, from one `for_paths` call per answer: null where the
+  folder was not read or no project holds it, and on every row without projects or when
+  projects can't answer. `/api/folders` also answers `projects` (`{key, count, changed}`
+  for each project that holds one of its folders, newest change first) and
+  `projects_detail`, projects' own sentence when `projects` is null. Neither refuses the
+  read.
 
 The page only reads. It sends no tool call's input and no tool's output, and sends at most
 64 KiB of any one message, saying when it cut one. It reads a session when it is shown and
@@ -817,9 +834,6 @@ zero and no greyed control stands in for it. What is left out, and what each nee
   what it launched than `/api/running` gives.
 - A session that waits for an answer: it needs turns to say when a session asks you
   something.
-- A Project filter in place of Folder, and the project beside a row's name: the
-  `projects` extra answers many folders' projects in one read, and the list doesn't use
-  it yet.
 - Whether the cache of a session launcher doesn't run is warm or cold and until when,
   with a way to keep it warm: it needs the cache module's state by session.
 - Cost, the number of prompts and the context's size, on a row or on a transcript: they

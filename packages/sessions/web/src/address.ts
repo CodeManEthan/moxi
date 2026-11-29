@@ -188,11 +188,11 @@ function readItems(key: "more" | "program", text: string, allowed: (group: strin
  * A value the list's own controls could have set is taken: a folder as an absolute path
  * without projects, a project's key of up to 256 characters with it, one of the three
  * harnesses, a `when` of its forms (`..` is any time), find as given, since the field
- * shows it as typed and sends what it sends. Everything else is dropped and named as written: a key the list does
- * not know, a key given twice, a value of none of those forms, a `folder` with projects
- * and a `project` without it, and a `more` or `program` item that does not parse, names a
- * group not allowed there or a group given twice (the good items beside it are kept). No
- * count is refused for its size.
+ * shows it as typed and sends what it sends. Everything else is dropped and named as
+ * written: a key the list does not know, a key given twice, a value of none of those
+ * forms, a `folder` with projects and a `project` without it, and a `more` or `program`
+ * item that does not parse, names a group not allowed there or a group given twice (the
+ * good items beside it are kept). No count is refused for its size.
  */
 export function readAddress(search: string, { projects = false }: { projects?: boolean } = {}): ReadAddress {
   const params = [...new URLSearchParams(search)];

@@ -21,6 +21,12 @@
   page. The list's running rows show launcher's state too, a row whose session comms
   binds shows the mail held for the name, and an opened row's `Read the transcript` is now
   `Open`, to the session's page.
+- With the `projects` extra, the list's `Project` filter stands in `Folder`'s place, its
+  menu the projects that hold the listed sessions' folders, and the address keeps it as
+  `project`. A row, and a session's page, name where the session ran by the project that
+  holds its folder, else by the folder. The Projects page's `Sessions` link opens the
+  list narrowed to that project. Rows of `/api/list`, `/api/more` and `/api/session`
+  carry `project`, and `/api/folders` answers `projects` and `projects_detail`.
 - `Keep warm` is gone from the running group: a waiting session nothing keeps warm is a
   plain warning with `Open` alone, and keep-warm is set at launch. The page no longer
   posts to launcher's `/api/keep-warm`.

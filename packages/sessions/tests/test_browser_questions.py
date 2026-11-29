@@ -321,7 +321,7 @@ def clear(view) -> None:
     expect(count_line(view)).to_have_text(f"{ALL} sessions")
 
 
-def test_the_small_install_holds_ui_and_sessions_and_the_full_one_every_module(installs, ui_contexts):
+def test_the_small_install_holds_ui_and_sessions_and_the_full_one_all_but_projects(installs, ui_contexts):
     held = {}
     for name, shell in installs.items():
         page = ui_contexts(shell).pages[0]
@@ -330,7 +330,7 @@ def test_the_small_install_holds_ui_and_sessions_and_the_full_one_every_module(i
         expect(cards.first).to_be_visible()
         held[name] = sorted(set(cards.evaluate_all("all => all.map((one) => one.dataset.module)")))
     assert held["small"] == sorted(SMALL)
-    assert set(held["full"]) == {found.name for found in modules.scan()}
+    assert set(held["full"]) == {found.name for found in modules.scan()} - {"projects"}
     assert len(held["full"]) > len(held["small"])
 
 
