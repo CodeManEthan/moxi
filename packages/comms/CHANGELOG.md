@@ -11,7 +11,9 @@
   each reserved name, `moxi comms reserved renew --word NAME` for each word, and
   `moxi comms send-only renew NAME` for each program name. Instead, you can set
   `[credentials] keychain_home` to that home's state directory to keep using the
-  keychain.
+  keychain. Keychain entries carry no home in their key, so the opted-in home shares
+  entries with the account's default home; use `[credentials] keychain_home` only when
+  that home is the comms home in use.
 - Rings. With the connector 0.1.2, when a verified agent's mail reaches comms' name in the
   Claude apps and a chat has passed its session id to `startup`, comms starts a turn in
   that chat with the mail: one `claude -p --cloud` run, at most one a minute per chat,
