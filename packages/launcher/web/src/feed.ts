@@ -99,6 +99,11 @@ export interface LaunchRow {
   session_id: string | null;
   resume_of: string | null;
   relaunch_of: string | null;
+  /** What the launch is called wherever it is listed. */
+  name: string;
+  /** The model and effort it was launched with; null where it set none. */
+  model: string | null;
+  effort: string | null;
 }
 
 /** The value of `/api/launches` and of the topic `launches`. */

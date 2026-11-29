@@ -418,7 +418,7 @@ export function meter(row: Window, now: number): Meter {
   const fresh = row.state === "fresh" && used !== null;
   const tone: Tone = !fresh ? "muted" : used >= ERROR_AT ? "error" : used >= WARN_AT ? "warn" : "ok";
   const resets = isoSeconds(row.resets_at);
-  const observed = isoSeconds(row.observed_at);
+  const reported = isoSeconds(row.seen_at) ?? isoSeconds(row.observed_at);
   const full = isoSeconds(row.full_at);
   const reason = [row.reason, row.note].filter((line): line is string => !!line).join("; ");
   return {
@@ -430,7 +430,7 @@ export function meter(row: Window, now: number): Meter {
     tone,
     reset: resets === null ? null
       : resets > now ? `resets in ${fmtSpan(resets - now)} (${fmtMoment(resets)})` : `reset ${fmtAgo(resets, now)}`,
-    age: observed === null ? null : `read ${fmtAgo(observed, now)}`,
+    age: reported === null ? null : `read ${fmtAgo(reported, now)}`,
     full: full !== null ? `full in ${fmtSpan(full - now)} (${fmtMoment(full)})`
       : fresh && row.projection ? `no fill time: ${row.projection}` : null,
     reason: reason || null,
