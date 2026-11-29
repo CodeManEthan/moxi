@@ -12,7 +12,8 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
   core lock that its parent handed it.
 - `update` reads a file, changes it and writes it back under that file's lock.
 - `edit_toml` does the same for a TOML file, keeping its comments and order (it imports
-  the core's vendored tomlkit inside the call).
+  the core's vendored tomlkit inside the call). `toml_item` makes a value to set in the
+  document it gives, a table inside a list written inline.
 - `append_record` and `read_records` keep a log of JSON lines that rolls to one older
   generation at a size cap (or never, with no cap); a durable append is on disk when it
   returns. Its options refuse records that hold given field names, and collapse a busy
@@ -507,6 +508,28 @@ def edit_toml(path: str | os.PathLike, *, timeout_s: float | None = 10.0,
         atomic_write(target, tomlkit.dumps(document), mode=mode)
 
 
+def toml_item(value: object, *, inline: bool = False):
+    """A value as an item to set in `edit_toml`'s document: a list as an array whose
+    tables are written inline (one per line when it holds any, unless the array is itself
+    inside an inline table, which TOML keeps on one line), and with `inline` a table as an
+    inline table; anything else as tomlkit makes it."""
+    from ._vendor import tomlkit
+
+    if isinstance(value, list):
+        array = tomlkit.array()
+        for v in value:
+            array.append(toml_item(v, inline=True))
+        if not inline and any(isinstance(v, dict) for v in value):
+            array.multiline(multiline=True)
+        return array
+    if isinstance(value, dict) and inline:
+        table = tomlkit.inline_table()
+        for k, v in value.items():
+            table[k] = toml_item(v, inline=True)
+        return table
+    return tomlkit.item(value)
+
+
 # -- records -----------------------------------------------------------------------------
 
 def append_record(path: str | os.PathLike, record: dict, *,
@@ -904,4 +927,4 @@ def _owner(uid: int) -> str:
 
 
 __all__ = ["LockTimeout", "atomic_write", "lock", "adopt_core_claim", "update", "edit_toml",
-           "append_record", "Collapse", "read_records", "private_dir"]
+           "toml_item", "append_record", "Collapse", "read_records", "private_dir"]

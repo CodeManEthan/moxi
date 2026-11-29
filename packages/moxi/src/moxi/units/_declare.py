@@ -10,8 +10,8 @@ that raises, overruns or returns anything but a table of `daemons` and `timers` 
 `DeclarationError`; a thread that overran is left to finish on its own (a daemon thread,
 its result dropped). Each entry it returns is checked as an announcement's entry is, with
 four forms allowed only here: `argv` in place of `command`, `cwd`, `enabled` and a timer
-with no `switch`; a daemon's switch-form socket `start` needs the module's `ANNOUNCES` to
-read it, as in the announcement. An entry that fails, or whose name is also in `DAEMONS`
+with no `switch`; a daemon's switch-form socket `start` and a timer's `stop` need the
+module's `ANNOUNCES` to read them, as in the announcement. An entry that fails, or whose name is also in `DAEMONS`
 or `TIMERS`, is kept out of the merged tables and listed in `Declarations.rejected` with
 the reason. So is a run-time entry that would share a systemd file name with another
 unit (a daemon's socket unit for its k-th address is named for `<daemon>-<k>`): the
@@ -84,7 +84,10 @@ def merge(found) -> Declarations:
                     continue
                 problem = modules.start_schema_problem(f"{key}[{name!r}]", entry,
                                                        found.announces)
-                if kind == "daemon" and problem:
+                if kind == "timer":
+                    problem = modules.timer_stop_schema_problem(f"{key}[{name!r}]", entry,
+                                                                found.announces)
+                if problem:
                     rejected[(kind, name)] = f"UNITS_FROM ({found.units_from}) {problem}"
                     continue
                 (daemons if kind == "daemon" else timers)[name] = modules._freeze(entry)
