@@ -177,7 +177,7 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
-                                           catalog.load("codex"))
+                                           catalog.load("codex"), catalog.load("grok"))
                 for row in rows if row.settable}
     assert set(page.VALUES) == set(settable)
     assert {"resume", "session_id", "skip_git_check", "update_check"}.isdisjoint(page.VALUES)
@@ -198,7 +198,7 @@ def catalog_answer() -> dict[str, list[dict]]:
 
 def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     answer = catalog_answer()
-    assert list(answer) == ["claude", "codex"]
+    assert list(answer) == ["claude", "codex", "grok"]
     want = [row.name for row in (*catalog.launcher(), *catalog.load("claude")) if row.settable]
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
@@ -209,7 +209,7 @@ def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     claude = catalog_answer()["claude"]
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
     assert claude["harness"]["default"] == "claude"
-    assert claude["harness"]["values"] == ["claude", "codex"]
+    assert claude["harness"]["values"] == ["claude", "codex", "grok"]
     assert claude["cwd"]["default"] is None and claude["cwd"]["type"] == "path"
     assert claude["add_dir"]["default"] is None and claude["add_dir"]["value_items"] is None
     assert claude["add_dir"]["repeatable"] is True
@@ -1104,8 +1104,10 @@ def test_each_components_script_is_a_built_asset_that_defines_its_element():
         assert decl["script"] in assets
         text = (WEB / decl["script"]).read_text(encoding="utf-8")
         # Each imports only the shared client, by its absolute URL, and defines its
-        # element once.
-        assert re.findall(r'from"([^"]+)"', text) == ["/m/ui/client.js"]
+        # element once. Only an import's or an export's `from` is read: page text that
+        # ends in "from" is not one.
+        assert re.findall(r'\b(?:import|export)\b[^"`;]*?\bfrom\s*"([^"]+)"', text) == ["/m/ui/client.js"]
+        assert re.search(r'\bimport\s*"', text) is None
         assert re.search(r"\bimport\s*\(", text) is None
         assert f'"moxi-launcher-{name}"' in text and "customElements.get(" in text
         # Its own Lit, with Lit's licence kept at the end, in each that draws.

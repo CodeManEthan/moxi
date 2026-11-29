@@ -133,3 +133,22 @@ export function startWord(at: number, today: string | null, clock: Clock = LOCAL
   const date = dateWord(day);
   return `${day.slice(0, 4) === today.slice(0, 4) ? date : `${date}, ${day.slice(0, 4)}`} ${time}`;
 }
+
+/** A span of time, short and never more than it is: `16 h 51 m`, `40 m`, `2 d 3 h`,
+ * `under a minute` below one. */
+export function spanShort(secs: number): string {
+  const minutes = Math.floor(Math.max(0, secs) / 60);
+  if (minutes < 1) return "under a minute";
+  if (minutes < 60) return `${minutes} m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return minutes % 60 ? `${hours} h ${minutes % 60} m` : `${hours} h`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 ? `${days} d ${hours % 24} h` : `${days} d`;
+}
+
+/** A moment with its day as a sentence says it: `at 6:20 PM` on `today`'s date, else
+ * `tomorrow at 6:20 PM`, `Wed at 6:20 PM`. */
+export function atWords(at: number, today: string | null, clock: Clock = LOCAL): string {
+  const day = dayPart(at, today, clock);
+  return `${day === null ? "" : `${day} `}at ${clock.time(at)}`;
+}

@@ -285,6 +285,9 @@ def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: An
     row = target.resolve(conn, session_id, turns=turns)
     if row is None:
         return Verdict(None, "not-launched", f"no launch holds session {session_id}")
+    if catalog.plain(row.harness):
+        plain = catalog.PlainHarness(row.harness, "recycle")
+        return Verdict(None, plain.code, plain.problem)
     command = row.values.get("recycle_on_expiry")
     if command not in EXPIRY:
         return Verdict(None, "off", f"launch {row.request_id} does not recycle on expiry")
@@ -613,7 +616,10 @@ def cache_read(cache: Any, row: store.LaunchRow, session_id: str,
                env: Mapping[str, str], *, now: float | None = None) -> Any | None:
     """Cache's read of the session, through cache's public API; None without cache. `now`
     (epoch seconds) is the time cache reads the clock at, passed on as cache's own `now`;
-    None leaves it to cache."""
+    None leaves it to cache. None for a plain harness's launch (`catalog.plain`), whose
+    session cache does not read."""
+    if catalog.plain(row.harness):
+        return None
     if cache is LOOK:
         cache = None
         if modules.available("cache"):

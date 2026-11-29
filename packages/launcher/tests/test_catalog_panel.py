@@ -31,10 +31,11 @@ SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
 
 #: Where each settable row is drawn: group, then subgroup, then the rows in it.
 ASSIGNED = {
-    ("model", None): {"harness", "model", "effort"},
-    ("access", "Mode"): {"permission_mode", "sandbox", "approval"},
+    ("model", None): {"harness", "model", "effort", "max_budget_usd"},
+    ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
+    ("tools", None): {"subagents"},
     ("tools", "MCP"): {"mcp_config"},
     ("tools", "Web & browser"): {"search"},
     ("seat", "Role"): {"agent", "lead_fleet"},
@@ -42,7 +43,9 @@ ASSIGNED = {
     ("seat", "Instructions"): {"instructions", "instructions_file"},
     ("seat", "Name & notes"): {"name", "native_name", "notes_dir"},
     ("seat", None): {"handoff"},
+    ("runs-in", None): {"output_format"},
     ("runs-in", "Remote"): {"remote_control"},
+    ("lifecycle", None): {"max_turns"},
     ("lifecycle", "Context"): {"warn_at", "recycle_at_limit", "stop_at"},
     ("lifecycle", "Cache"): {"keep_warm", "recycle_on_expiry"},
     ("lifecycle", "Headless"): {"headless_exit"},
@@ -58,6 +61,7 @@ NOT_CARRIED = {"cwd", "project", "scratch", "brief", "brief_file", "handoff", "t
                "name"}
 LABELS = {
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
+    "max_budget_usd": "Budget (USD)",
     "cwd": "Folder", "project": "Project", "scratch": "Scratch folder",
     "identity": "Comms identity", "scope": "Comms scope", "director": "Directors",
     "takes_policy_directors": "Takes policy directors",
@@ -76,7 +80,8 @@ LABELS = {
     "native_name": "Native name", "mcp_config": "MCP servers for this launch",
     "sandbox": "Sandbox", "approval": "Approval", "profile": "Config profile",
     "search": "Web search", "config": "Config overrides key=value",
-    "trust_cwd": "Trust the launch folder",
+    "trust_cwd": "Trust the launch folder", "sandbox_profile": "Sandbox profile",
+    "subagents": "Subagents", "max_turns": "Max turns", "output_format": "Output format",
 }
 
 
@@ -188,14 +193,15 @@ def test_a_row_the_launcher_sets_itself_takes_none_of_the_fields():
 def test_every_settable_row_has_its_label():
     labels = {row.name: row.label for row in every_row() if row.settable}
     assert labels == LABELS
-    # A row both harnesses have is called the same by both.
+    # A row more than one harness has is called the same by each.
     for row in every_row():
         assert not row.settable or row.label == LABELS[row.name], (row.harness, row.name)
 
 
-def test_only_the_two_widest_grants_are_values_that_can_hurt():
+def test_only_the_widest_grants_are_values_that_can_hurt():
     assert {(row.harness, row.name): row.danger for row in every_row() if row.danger} == {
         ("claude", "permission_mode"): ("bypassPermissions",),
+        ("grok", "permission_mode"): ("bypassPermissions",),
         ("codex", "sandbox"): ("danger-full-access",)}
 
 
