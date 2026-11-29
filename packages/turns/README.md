@@ -222,7 +222,11 @@ doctor turns` reads the row `off`, "not installed", and names no guard running o
 Run `moxi install turns` again once Codex is installed. A hook left from before while
 Codex is gone also reads `off`, and `moxi uninstall turns` takes it out either way. It writes one `PreToolUse` group into
 `CODEX_HOME` (else `~/.codex`): into `hooks.json`, or into `config.toml`'s `[hooks]`
-table when your hooks are there, after your own groups. Codex
+table when your hooks are there, after your own groups. The hook's command is written
+for the shell Codex runs hooks through: PowerShell on Windows, and your account's login
+shell on Linux and macOS (bash, zsh or sh, or PowerShell). A word that shell can't carry
+intact, such as a `%` under cmd or a `"` under PowerShell, makes `moxi install turns`
+refuse to write the hook and name the word. Codex
 runs a user hook only while `config.toml` holds its trust entry, so turns writes that
 too, and leaves the rest of the file as it is. Its matcher names the Codex patterns of
 every available guard, on or off: each shell command and subagent spawn, and each tool a
@@ -233,13 +237,24 @@ through install, rewrite and `moxi uninstall turns`, which takes the hook and it
 out. In a session under turns' Codex host, the host judges the tools its launch routes to
 it and this hook the rest, so each call is judged once. Codex skips a hook it doesn't
 trust without a word, so `moxi doctor turns` asks Codex on every run whether it trusts
-turns' hook; when Codex can't be asked it reads the files and warns. On Windows the doctor
+turns' hook; when Codex can't be asked it reads the files and warns. A Codex hook that
+can't start lets the call run: Codex decides that, and turns can't change it. So `moxi
+doctor turns` runs the hook's command through that shell on every run (the "Codex hook
+runs" row), and `moxi install turns` runs it after writing the hook and exits 1 when the
+ping doesn't answer; the hook stays written. On Windows the doctor
 can't ask Codex yet (it reaches Codex's app-server by a Unix socket), so there the row
-reads the files and warns at best. The row also fails when the ping the hook names is
+reads the files and warns at best; the "Codex hook runs" row still runs the hook's
+command there. The row also fails when the ping the hook names is
 gone, as after the environment that wrote it moved. If you turn turns' hook off in Codex's
 hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
 they are. Two Codex calls
 reach no hook: input typed into a shell already running, and code mode's `wait`.
+
+What the run check can't see. turns finds Codex's hook shell by Codex 0.170's own rule;
+a later Codex that picks the shell another way gets a command the check runs under the
+shell turns names, not the one Codex then uses. The check runs the hook in your Codex
+config only. The commands turns' Codex host passes for its own session are written by
+the same code, and its tests run that code's form for every shell kind.
 
 turns ships an OpenCode plugin, `opencode-plugin/moxi-turns-guards.js` in the package,
 that runs that ping on each OpenCode tool call before it runs and throws its refusal, so
