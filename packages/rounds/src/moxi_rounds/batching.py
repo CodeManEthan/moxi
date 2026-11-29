@@ -327,7 +327,7 @@ class _Pass:
         if not self.ready_place(branch, main):
             return
         there = QueueGit(self.place)
-        generated = own.generated_files(self.settings, self.repo)
+        generated_files = own.generated_files(self.settings, self.repo)
         merged: list[tuple[queue_file.Member, builds.Build]] = []
         rebuilt: dict[str, tuple[str, ...]] = {}
         for member, build in ready:
@@ -338,8 +338,8 @@ class _Pass:
                 continue
             conflicts = there.conflict_paths()
             failed = None
-            if conflicts and generated is not None and there.merging():
-                done = rebuilding.rebuild(self.place, generated, message)
+            if conflicts and generated_files is not None and there.merging():
+                done = rebuilding.rebuild(self.place, generated_files, message)
                 if done.ok:
                     merged.append((member, build))
                     if done.staged:
@@ -409,9 +409,9 @@ class _Pass:
 
     def merge_line(self, target: str) -> str:
         """How a builder is told to merge `target` into the branch."""
-        generated = own.generated_files(self.settings, self.repo) is not None
-        way = rebuilding.merge_way(target, generated=generated)
-        return (f"merge {target} into the branch ({way})" if generated
+        has_generated_files = own.generated_files(self.settings, self.repo) is not None
+        way = rebuilding.merge_way(target, has_generated_files=has_generated_files)
+        return (f"merge {target} into the branch ({way})" if has_generated_files
                 else f"merge {target} into the branch")
 
     def blocker(self, conflicts: frozenset[str], merged, main: str, target: str) -> str:

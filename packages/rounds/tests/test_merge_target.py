@@ -36,11 +36,11 @@ def repo(git_repo, tmp_path, monkeypatch):
 
 @pytest.fixture
 def configure(write_config):
-    def write(*modes: str, generated: bool = True) -> None:
-        table = kit.generated(*modes)
+    def write(*modes: str, has_generated_files: bool = True) -> None:
+        table = kit.generated_files(*modes)
         write_config("[projects.proj-a]\n" + (
             f"generated_files = {{ paths = {json.dumps(table['paths'])}, "
-            f"commands = {json.dumps(table['commands'])} }}\n" if generated else ""))
+            f"commands = {json.dumps(table['commands'])} }}\n" if has_generated_files else ""))
 
     write()
     return write
@@ -106,7 +106,7 @@ def test_a_source_conflict_is_left_for_the_builder_and_continued_after(repo, tre
     done = merging.merge_target(ROUND, "B1")
     assert done.outcome == merging.CONFLICT and not done.holds_target
     assert done.sources == ("src/a.txt",)
-    assert set(done.generated) == {kit.STAMP, "out/a.gen"}
+    assert set(done.generated_paths) == {kit.STAMP, "out/a.gen"}
     assert merging_head(tree) and set(unmerged(tree)) == {"src/a.txt", kit.STAMP,
                                                           "out/a.gen"}
     (tree.root / "src" / "a.txt").write_text("both a's\n", encoding="utf-8")
@@ -196,7 +196,7 @@ def refused() -> list[str]:
 
 def test_a_repo_with_no_generated_files_is_refused_with_the_hand_merge(repo, tree,
                                                                        configure):
-    configure(generated=False)
+    configure(has_generated_files=False)
     with pytest.raises(Refused) as caught:
         merging.merge_target(ROUND, "B1")
     (unmet,) = caught.value.unmet

@@ -457,7 +457,7 @@ def seen_of(state: states.State, name: str, *, settings,
             target_before=before, holds_target=holds, tree=tree,
             check_on=own.build_setting(settings, build.repo, "check_on"),
             land=own.build_setting(settings, build.repo, "land"),
-            generated=own.generated_files(settings, build.repo) is not None,
+            has_generated_files=own.generated_files(settings, build.repo) is not None,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private)
     return found

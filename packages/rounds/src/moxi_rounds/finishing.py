@@ -821,16 +821,16 @@ def _merge(root: Path, build: builds.Build, tip: str, target_head: str, *, setti
     place = git.checkout_of(build.target)
     # A checkout of the target at finish's own place is finish's own, though a stopped
     # finish left it: it is merged in and removed after, as one added now would be.
-    generated = own.generated_files(settings, build.repo) is not None
+    has_generated_files = own.generated_files(settings, build.repo) is not None
     if place is not None and not _is_own(place, build, settings):
         return _merge_at(place, build, tip, target_head, action_id=action_id,
-                         rerun=rerun, generated=generated)
+                         rerun=rerun, has_generated_files=has_generated_files)
     if place is None:
         place = _own_checkout(build, settings)
         git.add_checkout(place, build.target)
     try:
         made = _merge_at(place, build, tip, target_head, action_id=action_id,
-                         rerun=rerun, generated=generated)
+                         rerun=rerun, has_generated_files=has_generated_files)
     finally:
         # The checkout made for the merge goes only when it holds nothing a removal
         # would lose; the merge it made stands either way.
@@ -839,7 +839,7 @@ def _merge(root: Path, build: builds.Build, tip: str, target_head: str, *, setti
 
 
 def _merge_at(place: Path, build: builds.Build, tip: str, target_head: str, *,
-              action_id: str, rerun: str, generated: bool) -> Action:
+              action_id: str, rerun: str, has_generated_files: bool) -> Action:
     there = MergeGit(place)
     unmet = []
     if there.has_changes():
@@ -861,11 +861,11 @@ def _merge_at(place: Path, build: builds.Build, tip: str, target_head: str, *,
         # target's checkout is as it was.
         there.abort()
     if conflicts:
+        way = rebuilding.merge_way(build.target, has_generated_files=has_generated_files)
         raise Refused([Unmet(
             f"merging {build.branch} at {tip[:12]} into {build.target} conflicts; "
             "the merge was aborted",
-            f"{rebuilding.merge_way(build.target, generated=generated)}, run moxi "
-            f"rounds check, then {rerun}")])
+            f"{way}, run moxi rounds check, then {rerun}")])
     if code != 0:
         return Action(action_id, own.MERGE, FAILED, output=output)
     landing = there.head()

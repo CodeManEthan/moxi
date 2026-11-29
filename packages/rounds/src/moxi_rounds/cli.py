@@ -1564,7 +1564,7 @@ def _merge_target(args, out) -> int:
         print(f"merging {at} conflicts on sources; the merge is left under way in "
               f"{done.worktree}", file=out)
         print(f"unmerged sources: {', '.join(done.sources)}", file=out)
-        print(f"unmerged generated files: {', '.join(done.generated) or 'none'}", file=out)
+        print(f"unmerged generated files: {', '.join(done.generated_paths) or 'none'}", file=out)
         print("next: resolve the sources and git add them, then run moxi rounds "
               "merge-target again", file=out)
     elif done.outcome == merging.FAILED:

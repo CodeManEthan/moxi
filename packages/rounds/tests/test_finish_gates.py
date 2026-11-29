@@ -201,13 +201,13 @@ def test_each_gate_unmet_alone_is_named_with_the_command_that_meets_it(
 def test_in_a_repo_with_generated_files_the_gates_send_the_builder_to_merge_target(
         ready, repo, configure, act, number):
     path, tree = ready
-    generated = 'generated_files = { paths = ["out/*"], commands = ["make out"] }'
+    table_line = 'generated_files = { paths = ["out/*"], commands = ["make out"] }'
 
-    def with_generated(extra: str = "", flows: str = "") -> None:
-        configure(f"{extra}\n{generated}", flows)
+    def with_generated_files(extra: str = "", flows: str = "") -> None:
+        configure(f"{extra}\n{table_line}", flows)
 
-    with_generated()
-    act(path, tree, repo, with_generated)
+    with_generated_files()
+    act(path, tree, repo, with_generated_files)
 
     (found,) = [one for one in gates(path) if one.number == number]
     assert found.unmet.fix.startswith(

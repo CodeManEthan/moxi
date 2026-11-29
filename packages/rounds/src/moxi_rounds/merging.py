@@ -73,7 +73,7 @@ class Merged:
     `target` and its head `head`; `merged_commit`, the target's commit this run merged or
     tried to (`head`, or an older one a continuing run found under way); `commit`, the
     branch's head after it; `rebuilt`, the
-    paths a rebuild staged; `sources` and `generated`, the unmerged paths a conflict
+    paths a rebuild staged; `sources` and `generated_paths`, the unmerged paths a conflict
     left; `failure` and `output`, why a rebuild or a merge failed and the failing step's
     output; `no_line`, why a rebuilt merge carries no `Commit-Check:` line."""
 
@@ -84,7 +84,7 @@ class Merged:
     commit: str | None = None
     rebuilt: tuple[str, ...] = ()
     sources: tuple[str, ...] = ()
-    generated: tuple[str, ...] = ()
+    generated_paths: tuple[str, ...] = ()
     failure: str | None = None
     output: str = ""
     no_line: str | None = None
@@ -169,8 +169,8 @@ def merge_target(name: str, stage: str, *, settings=None) -> Merged:
     project, slug = folders.split(name)
     name = f"{folders.home(project, settings).project}/{slug}"
     build, commissioned = _build(name, stage, settings)
-    generated = own.generated_files(settings, build.repo)
-    if generated is None:
+    generated_files = own.generated_files(settings, build.repo)
+    if generated_files is None:
         raise Refused([Unmet(
             f"the repo {build.repo} names no generated_files, so there is nothing for "
             "rounds to rebuild in a merge",
@@ -196,7 +196,7 @@ def merge_target(name: str, stage: str, *, settings=None) -> Merged:
             f"a merge of {merging[:12]} is under way in {worktree}, and that is not "
             f"{build.target}'s head {head[:12]} or a commit under it",
             f"git merge --abort in {worktree}, then {again}")])
-    globs = generated["paths"]
+    globs = generated_files["paths"]
     if merging is None and git.has_changes():
         raise Refused([Unmet(f"the worktree {worktree} holds a change not committed: a "
                              "tracked change or an untracked path",
@@ -246,16 +246,17 @@ def merge_target(name: str, stage: str, *, settings=None) -> Merged:
         sources = tuple(one for one in stopped if not rebuilding.is_generated(one, globs))
         if sources:
             return Merged(CONFLICT, worktree, build.target, head, sources=sources,
-                          generated=tuple(one for one in stopped if one not in sources),
+                          generated_paths=tuple(one for one in stopped
+                                                if one not in sources),
                           merged_commit=head)
     took = head if merging is None else merging
     saved = rebuilding.snapshot(worktree)
-    done = rebuilding.rebuild(worktree, generated, message)
+    done = rebuilding.rebuild(worktree, generated_files, message)
     if done.ok:
         return Merged(REBUILT, worktree, build.target, head, commit=done.commit,
                       rebuilt=done.staged, no_line=done.no_line, merged_commit=took)
     rebuilding.restore(worktree, saved)
-    return Merged(FAILED, worktree, build.target, head, generated=done.generated,
+    return Merged(FAILED, worktree, build.target, head, generated_paths=done.generated_paths,
                   failure=done.failure, output=done.output, no_line=done.no_line,
                   merged_commit=took)
 

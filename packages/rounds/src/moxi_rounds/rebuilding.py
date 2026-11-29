@@ -7,7 +7,7 @@ that remake them; and `timeout_s`, how long the commands may run in all. Two mer
 the rebuild here: the lander's candidate build (`batching`) and `moxi rounds merge-target`
 in a build's worktree (`merging`). No other merge rounds makes rebuilds.
 
-`rebuild(place, generated, message)` runs in a checkout where a merge is under way
+`rebuild(place, generated_files, message)` runs in a checkout where a merge is under way
 (`MERGE_HEAD` set), in this order:
 
 1. Read the unmerged paths (`git diff --name-only -z --diff-filter=U`). When one of them
@@ -97,7 +97,7 @@ _WINDOWS = sys.platform == "win32"
 @dataclass(frozen=True)
 class Rebuilt:
     """What `rebuild` did: `state` (`COMMITTED`, `SOURCE` or `FAILED`); `commit`, the
-    merge commit made; `staged`, every path it staged; `sources` and `generated`, the
+    merge commit made; `staged`, every path it staged; `sources` and `generated_paths`, the
     unmerged paths outside and inside `paths`; `failure`, one line saying why it failed;
     `output`, the failing step's whole output; and `no_line`, why the commit carries no
     `Commit-Check:` line, when it doesn't."""
@@ -106,7 +106,7 @@ class Rebuilt:
     commit: str | None = None
     staged: tuple[str, ...] = ()
     sources: tuple[str, ...] = ()
-    generated: tuple[str, ...] = ()
+    generated_paths: tuple[str, ...] = ()
     failure: str | None = None
     output: str = ""
     no_line: str | None = None
@@ -135,10 +135,10 @@ def is_generated(path: str, globs: Sequence[str]) -> bool:
     return drift.is_shared(path, globs)
 
 
-def merge_way(target: str, *, generated: bool) -> str:
+def merge_way(target: str, *, has_generated_files: bool) -> str:
     """How a builder is told to merge `target` into the build's branch: by
     `moxi rounds merge-target` in a project with generated files, else by hand."""
-    if generated:
+    if has_generated_files:
         return f"{MERGE_TARGET} in the build's worktree"
     return f"git merge --no-ff {target} in the build's worktree"
 
@@ -332,8 +332,8 @@ def _failed(failure: str, output: str = "", **fields) -> Rebuilt:
     return Rebuilt(FAILED, failure=failure, output=output, **fields)
 
 
-def run_commands(place: Path, generated: Mapping) -> tuple[str | None, str]:
-    """Run the commands of `generated` in order in the checkout at `place`, tagged,
+def run_commands(place: Path, generated_files: Mapping) -> tuple[str | None, str]:
+    """Run the commands of `generated_files` in order in the checkout at `place`, tagged,
     within its `timeout_s` in all. Gives why they failed (None when every one exited 0)
     and the failing command's output."""
     left = end_leftovers(place)
@@ -342,16 +342,16 @@ def run_commands(place: Path, generated: Mapping) -> tuple[str | None, str]:
     tag_file = git_dir(place) / TAG_FILE
     tag = f"rounds-rebuild-{uuid.uuid4().hex}"
     files.atomic_write(tag_file, tag + "\n", mode=0o644)
-    deadline = time.monotonic() + float(generated["timeout_s"])
+    deadline = time.monotonic() + float(generated_files["timeout_s"])
     try:
-        for command in generated["commands"]:
+        for command in generated_files["commands"]:
             argv = _words(command)
             if argv is None:
                 return (f"{command!r} can't start: {shlex.split(command)[0]} is not "
                         "found on PATH"), ""
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return (f"the commands ran past their {generated['timeout_s']} s "
+                return (f"the commands ran past their {generated_files['timeout_s']} s "
                         f"before {command!r}"), ""
             try:
                 done = proc.run(argv, timeout_s=remaining, cwd=place, env=git_env(),
@@ -359,7 +359,7 @@ def run_commands(place: Path, generated: Mapping) -> tuple[str | None, str]:
             except subprocess.TimeoutExpired as exc:
                 out = "\n".join(part for part in (exc.output, exc.stderr)
                                 if isinstance(part, str) and part.strip())
-                return (f"{command!r} ran past the commands' {generated['timeout_s']} s"
+                return (f"{command!r} ran past the commands' {generated_files['timeout_s']} s"
                         ), out
             except OSError as exc:
                 return f"{command!r} can't start: {exc}", ""
@@ -373,66 +373,68 @@ def run_commands(place: Path, generated: Mapping) -> tuple[str | None, str]:
     return None, ""
 
 
-def rebuild(place: str | os.PathLike, generated: Mapping, message: str) -> Rebuilt:
+def rebuild(place: str | os.PathLike, generated_files: Mapping,
+            message: str) -> Rebuilt:
     """Rebuild the generated files of the merge under way in the checkout at `place`
-    and commit it with `message`, by the steps of this module's docstring. `generated`
-    is the project's `settings.generated_files`. A failure leaves the checkout as it
+    and commit it with `message`, by the steps of this module's docstring.
+    `generated_files` is the project's `settings.generated_files`. A failure leaves the checkout as it
     found it after the step that failed."""
     import psutil
 
     place = Path(place)
     git = Git(place)
-    globs = list(generated["paths"])
-    ours: tuple[str, ...] = ()
+    globs = list(generated_files["paths"])
+    conflicted: tuple[str, ...] = ()
     try:
         stopped = unmerged(git)
         sources = tuple(one for one in stopped if not is_generated(one, globs))
-        ours = tuple(one for one in stopped if is_generated(one, globs))
+        conflicted = tuple(one for one in stopped if is_generated(one, globs))
         if sources:
-            return Rebuilt(SOURCE, sources=sources, generated=ours)
-        restore_conflicts(git, ours)
-        before = {one: _read(place, one) for one in ours}
-        why, output = run_commands(place, generated)
+            return Rebuilt(SOURCE, sources=sources, generated_paths=conflicted)
+        restore_conflicts(git, conflicted)
+        before = {one: _read(place, one) for one in conflicted}
+        why, output = run_commands(place, generated_files)
         if why is not None:
-            return _failed(why, output, generated=ours)
+            return _failed(why, output, generated_paths=conflicted)
         now = changed(git)
         wrote = [one for one in now if not is_generated(one, globs)]
         if wrote:
             return _failed("a command wrote a path outside generated_files.paths: "
-                           + ", ".join(wrote), generated=ours)
-        after = {one: _read(place, one) for one in ours}
-        same = [one for one in ours if after[one] == before[one]]
+                           + ", ".join(wrote), generated_paths=conflicted)
+        after = {one: _read(place, one) for one in conflicted}
+        same = [one for one in conflicted if after[one] == before[one]]
         if same:
             return _failed("the commands left a conflicted path as git's merge left it: "
-                           + ", ".join(same), generated=ours)
-        marked = [one for one in ours
+                           + ", ".join(same), generated_paths=conflicted)
+        marked = [one for one in conflicted
                   if after[one] is not None and has_conflict_markers(after[one])]
         if marked:
             return _failed("the commands left conflict markers in a conflicted path: "
-                           + ", ".join(marked), generated=ours)
+                           + ", ".join(marked), generated_paths=conflicted)
         stage(git, now)
         left = unmerged(git)
         if left:
             return _failed("a path is still unmerged after the rebuild: "
-                           + ", ".join(left), generated=ours)
+                           + ", ".join(left), generated_paths=conflicted)
         line, no_line = commit_line(place)
         code, said = _commit(place, with_line(message, line))
     except GitError as exc:
-        return _failed(exc.reason, generated=ours)
+        return _failed(exc.reason, generated_paths=conflicted)
     except OSError as exc:
         return _failed(f"the rebuild could not read or write a file: {exc}",
-                       generated=ours)
+                       generated_paths=conflicted)
     except psutil.Error as exc:
         return _failed(f"the processes of an earlier rebuild could not be read or ended: "
-                       f"{exc}", generated=ours)
+                       f"{exc}", generated_paths=conflicted)
     if code != 0:
         first = _first(said)
         why = "the commit was refused" + (f": {first}" if first else "")
         if no_line is not None:
             why += f" ({no_line})"
-        return _failed(why, said, generated=ours, staged=tuple(now), no_line=no_line)
+        return _failed(why, said, generated_paths=conflicted, staged=tuple(now),
+                       no_line=no_line)
     head = git._run("rev-parse", "--verify", "HEAD")[1].strip()
-    return Rebuilt(COMMITTED, commit=head, staged=tuple(now), generated=ours,
+    return Rebuilt(COMMITTED, commit=head, staged=tuple(now), generated_paths=conflicted,
                    no_line=no_line)
 
 

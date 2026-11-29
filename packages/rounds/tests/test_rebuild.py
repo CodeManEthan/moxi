@@ -51,9 +51,9 @@ def test_a_conflict_on_generated_files_alone_is_rebuilt_into_the_merge_commit(gi
     main = git_repo.rev()
     assert kit.merge(git_repo, side) != 0
     assert rebuilding.unmerged(rebuilding.Git(git_repo.root)) == [kit.STAMP]
-    done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files(), kit.MESSAGE)
     assert done.ok, done
-    assert done.generated == (kit.STAMP,) and kit.STAMP in done.staged
+    assert done.generated_paths == (kit.STAMP,) and kit.STAMP in done.staged
     assert done.no_line == "the repo module is not installed"
     assert parents(git_repo, done.commit) == [main, side]
     assert git_repo.git("log", "-1", "--format=%B", done.commit) == kit.MESSAGE
@@ -68,7 +68,7 @@ def test_two_commands_run_in_order_and_a_rebuilt_path_named_with_no_ascii_is_sta
         git_repo, no_repo):
     side = kit.diverge(git_repo)
     assert kit.merge(git_repo, side) != 0
-    done = rebuilding.rebuild(git_repo.root, kit.generated("nothing", "build"),
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files("nothing", "build"),
                               kit.MESSAGE)
     assert done.ok and done.staged == (kit.STAMP,)
     assert git_repo.git("show", "--format=", "--name-only", "-c", done.commit,
@@ -79,10 +79,10 @@ def test_a_source_conflict_runs_nothing_and_leaves_the_generated_paths(git_repo,
     side = kit.diverge(git_repo, same_source=True)
     assert kit.merge(git_repo, side) != 0
     stamp = (git_repo.root / kit.STAMP).read_bytes()
-    done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files(), kit.MESSAGE)
     assert done.state == rebuilding.SOURCE
     assert done.sources == ("src/a.txt",)
-    assert set(done.generated) == {kit.STAMP, "out/a.gen"}
+    assert set(done.generated_paths) == {kit.STAMP, "out/a.gen"}
     assert (git_repo.root / kit.STAMP).read_bytes() == stamp
     assert b"<<<<<<<" in stamp
 
@@ -92,7 +92,7 @@ def test_a_source_conflict_runs_nothing_and_leaves_the_generated_paths(git_repo,
 def test_a_command_that_writes_a_source_fails_the_rebuild(git_repo, no_repo):
     side = kit.diverge(git_repo)
     assert kit.merge(git_repo, side) != 0
-    done = rebuilding.rebuild(git_repo.root, kit.generated("source"), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files("source"), kit.MESSAGE)
     assert done.state == rebuilding.FAILED
     assert done.failure == ("a command wrote a path outside generated_files.paths: "
                             "src/extra.txt")
@@ -103,7 +103,7 @@ def test_commands_that_leave_a_conflicted_path_as_it_was_fail_the_rebuild(git_re
                                                                          no_repo):
     side = kit.diverge(git_repo)
     assert kit.merge(git_repo, side) != 0
-    done = rebuilding.rebuild(git_repo.root, kit.generated("nothing"), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files("nothing"), kit.MESSAGE)
     assert done.state == rebuilding.FAILED
     assert done.failure == ("the commands left a conflicted path as git's merge left it: "
                             f"{kit.STAMP}")
@@ -117,7 +117,7 @@ def test_a_conflicted_path_already_holding_the_rebuilt_bytes_is_rebuilt(git_repo
     kit.build(git_repo)  # a hand build, or a rebuild killed before its commit
     rebuilt = (git_repo.root / kit.STAMP).read_bytes()
     assert rebuilding.unmerged(rebuilding.Git(git_repo.root)) == [kit.STAMP]
-    done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files(), kit.MESSAGE)
     assert done.ok, done
     assert parents(git_repo, done.commit) == [main, side]
     assert git_repo.git("show", f"{done.commit}:{kit.STAMP}").encode() + b"\n" == rebuilt
@@ -129,7 +129,7 @@ def test_bytes_left_in_a_conflicted_path_before_the_rebuild_count_for_nothing(gi
     side = kit.diverge(git_repo)
     assert kit.merge(git_repo, side) != 0
     kit.build(git_repo)
-    done = rebuilding.rebuild(git_repo.root, kit.generated("nothing"), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files("nothing"), kit.MESSAGE)
     assert done.failure == ("the commands left a conflicted path as git's merge left it: "
                             f"{kit.STAMP}")
     assert rebuilding.has_conflict_markers((git_repo.root / kit.STAMP).read_bytes())
@@ -138,7 +138,7 @@ def test_bytes_left_in_a_conflicted_path_before_the_rebuild_count_for_nothing(gi
 def test_commands_that_leave_conflict_markers_fail_the_rebuild(git_repo, no_repo):
     side = kit.diverge(git_repo)
     assert kit.merge(git_repo, side) != 0
-    done = rebuilding.rebuild(git_repo.root, kit.generated("append"), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files("append"), kit.MESSAGE)
     assert done.state == rebuilding.FAILED
     assert done.failure == ("the commands left conflict markers in a conflicted path: "
                             f"{kit.STAMP}")
@@ -160,7 +160,7 @@ def test_a_command_that_fails_names_its_first_line_and_keeps_its_output(git_repo
                                                                         no_repo):
     side = kit.diverge(git_repo)
     assert kit.merge(git_repo, side) != 0
-    done = rebuilding.rebuild(git_repo.root, kit.generated("fail"), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files("fail"), kit.MESSAGE)
     assert done.state == rebuilding.FAILED
     assert done.failure == (f"{kit.command('fail')!r} exited 3: broken build: src/a.txt "
                             "does not parse")
@@ -171,11 +171,11 @@ def test_a_command_not_on_path_or_past_the_time_limit_fails_the_rebuild(git_repo
                                                                         no_repo):
     side = kit.diverge(git_repo)
     assert kit.merge(git_repo, side) != 0
-    missing = dict(kit.generated(), commands=["no-such-tool-for-rounds build"])
+    missing = dict(kit.generated_files(), commands=["no-such-tool-for-rounds build"])
     done = rebuilding.rebuild(git_repo.root, missing, kit.MESSAGE)
     assert done.failure == ("'no-such-tool-for-rounds build' can't start: "
                             "no-such-tool-for-rounds is not found on PATH")
-    done = rebuilding.rebuild(git_repo.root, kit.generated("sleep", timeout_s=1),
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files("sleep", timeout_s=1),
                               kit.MESSAGE)
     assert done.failure == f"{kit.command('sleep')!r} ran past the commands' 1 s"
     assert not (rebuilding.git_dir(git_repo.root) / rebuilding.TAG_FILE).exists()
@@ -188,7 +188,7 @@ def test_a_hook_that_refuses_the_commit_fails_the_rebuild_with_its_output(git_re
     assert kit.merge(git_repo, side) != 0
     kit.hook(git_repo, "pre-commit", 'import sys\nprint("scan refused: a secret")\n'
                                      "sys.exit(1)")
-    done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files(), kit.MESSAGE)
     assert done.state == rebuilding.FAILED
     assert done.failure == ("the commit was refused: scan refused: a secret (the repo "
                             "module is not installed)")
@@ -208,17 +208,17 @@ def test_a_file_error_or_a_process_error_fails_the_rebuild_with_the_merge_under_
 
     with monkeypatch.context() as patch:
         patch.setattr(rebuilding.files, "atomic_write", no_tag)
-        done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+        done = rebuilding.rebuild(git_repo.root, kit.generated_files(), kit.MESSAGE)
     assert done.state == rebuilding.FAILED
     assert done.failure.startswith("the rebuild could not read or write a file: "
                                    "[Errno 13] Permission denied")
-    assert done.generated == (kit.STAMP,)
+    assert done.generated_paths == (kit.STAMP,)
 
     def unreadable(place):
         raise psutil.AccessDenied(4321)
 
     monkeypatch.setattr(rebuilding, "end_leftovers", unreadable)
-    done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files(), kit.MESSAGE)
     assert done.state == rebuilding.FAILED
     assert done.failure.startswith("the processes of an earlier rebuild could not be read "
                                    "or ended: ")
@@ -247,7 +247,7 @@ def test_a_repo_with_the_proof_gets_its_line_in_the_rebuilt_merge(git_repo, monk
     side = kit.diverge(git_repo)
     assert kit.merge(git_repo, side) != 0
     kit.hook(git_repo, "commit-msg", REFUSE_NO_LINE)
-    done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files(), kit.MESSAGE)
     assert done.ok, done
     assert asked == [str(git_repo.root)]
     assert git_repo.git("log", "-1", "--format=%B", done.commit) == (
@@ -258,7 +258,7 @@ def test_a_repo_without_the_proof_piece_commits_with_no_line(git_repo, monkeypat
     fake_repo(monkeypatch, lambda path: [f"no commit rules for {path}"])
     side = kit.diverge(git_repo)
     assert kit.merge(git_repo, side) != 0
-    done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files(), kit.MESSAGE)
     assert done.ok
     assert done.no_line == "moxi repo rules gives no Commit-Check line in this repo"
     assert git_repo.git("log", "-1", "--format=%B", done.commit) == kit.MESSAGE
@@ -274,7 +274,7 @@ def test_rules_that_raise_give_no_line_and_name_why_when_a_hook_refuses(git_repo
     side = kit.diverge(git_repo)
     assert kit.merge(git_repo, side) != 0
     kit.hook(git_repo, "commit-msg", REFUSE_NO_LINE)
-    done = rebuilding.rebuild(git_repo.root, kit.generated(), kit.MESSAGE)
+    done = rebuilding.rebuild(git_repo.root, kit.generated_files(), kit.MESSAGE)
     assert done.state == rebuilding.FAILED
     assert done.failure == (
         "the commit was refused: commit-proof: no Commit-Check line (moxi repo rules gave "
@@ -312,7 +312,7 @@ def test_with_no_tag_file_there_is_nothing_to_end(git_repo):
 
 
 def test_the_way_to_merge_the_target_names_merge_target_only_with_generated_files():
-    assert rebuilding.merge_way("main", generated=True) == (
+    assert rebuilding.merge_way("main", has_generated_files=True) == (
         "moxi rounds merge-target in the build's worktree")
-    assert rebuilding.merge_way("main", generated=False) == (
+    assert rebuilding.merge_way("main", has_generated_files=False) == (
         "git merge --no-ff main in the build's worktree")

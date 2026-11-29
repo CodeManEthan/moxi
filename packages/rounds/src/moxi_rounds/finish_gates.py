@@ -159,7 +159,7 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
         add(DRIFT, f"the target moved under {stage} since the newest report of {step}: "
             f"{moved.why or 'a re-check is owed'}",
             f"merge the target into the branch "
-            f"({rebuilding.merge_way(build.target, generated=seen.generated)}), then a re-check with pass = \"{pass_}\""
+            f"({rebuilding.merge_way(build.target, has_generated_files=seen.has_generated_files)}), then a re-check with pass = \"{pass_}\""
             + (f", reading {reads}" if reads else "")
             + f": moxi rounds verdict {name} <your report>; or {_skip(name, step, stage)}")
 
@@ -178,7 +178,7 @@ def unmet(state: states.State, stage: str, *, seen, tip: str | None = None,
         add(TARGET, f"{stage}'s tip {_short(at)} does not hold the target "
             f"{build.target} {held}; {why}",
             f"merge the target into the branch "
-            f"({rebuilding.merge_way(build.target, generated=seen.generated)}), then moxi rounds check {name} {stage}")
+            f"({rebuilding.merge_way(build.target, has_generated_files=seen.has_generated_files)}), then moxi rounds check {name} {stage}")
 
     if seen.tree == CHANGED:
         add(WORKTREE, f"the worktree of {stage} holds a change not committed: a tracked "

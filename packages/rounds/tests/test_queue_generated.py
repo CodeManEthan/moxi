@@ -16,8 +16,8 @@ THIRD = "proj-a/c-round"
 CI = 'ci = { workflows = ["ci.yml"], local = "none" }'
 
 
-def with_generated(configure, *modes: str) -> None:
-    table = kit.generated(*modes)
+def with_generated_files(configure, *modes: str) -> None:
+    table = kit.generated_files(*modes)
     configure(f"{CI}\ngenerated_files = {{ paths = {json.dumps(table['paths'])}, "
               f"commands = {json.dumps(table['commands'])} }}")
 
@@ -37,7 +37,7 @@ def branches(repo, *names: str) -> list[str]:
 
 def test_a_member_conflicting_on_generated_files_alone_is_rebuilt_and_lands(
         repo, ready, configure, fake, lander_pass, tmp_path):
-    with_generated(configure)
+    with_generated_files(configure)
     first, second = branches(repo, "a", "b")
     ready(base=first, file=None)
     ready(OTHER, branch="other", base=second, file=None)
@@ -57,7 +57,7 @@ def test_a_member_conflicting_on_generated_files_alone_is_rebuilt_and_lands(
 
 def test_a_failed_rebuild_ejects_for_the_conflict_and_leaves_nothing_for_the_next(
         repo, ready, configure, fake, lander_pass, tmp_path):
-    with_generated(configure, "fail-on-b")
+    with_generated_files(configure, "fail-on-b")
     first, second, third = branches(repo, "a", "b", "c")
     ready(base=first, file=None)
     ready(OTHER, branch="other", base=second, file=None)
@@ -82,12 +82,12 @@ def test_a_failed_rebuild_ejects_for_the_conflict_and_leaves_nothing_for_the_nex
 
 def test_a_rebuild_that_raises_ejects_the_member_in_the_same_pass(
         repo, ready, configure, fake, lander_pass, tmp_path, monkeypatch):
-    with_generated(configure)
+    with_generated_files(configure)
     first, second = branches(repo, "a", "b")
     ready(base=first, file=None)
     ready(OTHER, branch="other", base=second, file=None)
 
-    def unwritable(place, generated):
+    def unwritable(place, generated_files):
         raise PermissionError(13, "Permission denied", "the tag file")
 
     monkeypatch.setattr(rebuilding, "run_commands", unwritable)
@@ -104,7 +104,7 @@ def test_a_rebuild_that_raises_ejects_the_member_in_the_same_pass(
 
 def test_a_source_conflict_is_ejected_as_today_naming_merge_target(
         repo, ready, configure, fake, lander_pass, tmp_path):
-    with_generated(configure)
+    with_generated_files(configure)
     kit.start(repo)
     ready(file="src/a.txt", text="the first")
     ready(OTHER, branch="other", file="src/a.txt", text="the second")
@@ -119,7 +119,7 @@ def test_a_source_conflict_is_ejected_as_today_naming_merge_target(
 
 def test_a_leftover_that_cant_be_ended_holds_the_build_and_is_said(
         repo, ready, configure, fake, lander_pass, monkeypatch):
-    with_generated(configure)
+    with_generated_files(configure)
     ready()
     monkeypatch.setattr(rebuilding, "end_leftovers", lambda place: [4321])
     said = lander_pass()

@@ -55,7 +55,7 @@ def command(mode: str = "build") -> str:
     return f"{shlex.quote(sys.executable)} build.py {mode}"
 
 
-def generated(*modes: str, timeout_s: int = 60) -> dict:
+def generated_files(*modes: str, timeout_s: int = 60) -> dict:
     """A `generated_files` table, as `settings.generated_files` gives one."""
     return {"paths": ["out/*"], "commands": [command(one) for one in modes or ("build",)],
             "timeout_s": timeout_s}

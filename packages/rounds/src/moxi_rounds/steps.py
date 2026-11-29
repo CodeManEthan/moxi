@@ -190,7 +190,7 @@ class Seen:
     when that could not be read; `tree`, the worktree as `finish` reads it: None where
     it no longer exists, else `clean`, `changed` (a tracked change or an untracked path)
     or `elsewhere` (made on another machine); `check_on` and `land`, the repo's settings
-    of those names; `generated`, whether the repo names `generated_files`; `actions`, the repo's finish actions, each with its `id`; `shares`, a
+    of those names; `has_generated_files`, whether the repo names `generated_files`; `actions`, the repo's finish actions, each with its `id`; `shares`, a
     `builds.Share` for each build it shares commits with; `ratify`, the project's
     setting of that name; `design`, what `commission` refuses on while `design.md`
     holds other bytes than its current version was frozen from (`versions.unchanged`),
@@ -217,7 +217,7 @@ class Seen:
     tree: str | None = None
     check_on: str = "merged"
     land: str = "finish"
-    generated: bool = False
+    has_generated_files: bool = False
     actions: tuple[Mapping, ...] = ()
     shares: tuple[builds.Share, ...] = ()
     ratify: str = "majors"

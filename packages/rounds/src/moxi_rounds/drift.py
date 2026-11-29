@@ -133,9 +133,9 @@ def shared_globs(settings, repo: str) -> tuple[str, ...]:
 def ignore_globs(settings, repo: str) -> tuple[str, ...]:
     """The globs of paths the drift of builds in `repo` leaves out: the repo's own
     `drift_ignore`, then its `generated_files.paths`."""
-    generated = own.generated_files(settings, repo)
+    generated_files = own.generated_files(settings, repo)
     return tuple(dict.fromkeys((*own.build_setting(settings, repo, "drift_ignore"),
-                                *(() if generated is None else generated["paths"]))))
+                                *(() if generated_files is None else generated_files["paths"]))))
 
 
 def is_shared(path: str, globs: Iterable[str]) -> bool:
