@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 
 import moxi.paths
-from moxi import units
-from moxi.units import _backend, _systemd
+from moxi import terminal, units
+from moxi.units import _backend, _path, _systemd
 from moxi.units._backend import (
     Backend, ReadError, RenderError, Schedule, Socket, Spec, UnitRef)
 from moxi.units._fence import Fence
@@ -429,6 +429,105 @@ def w(site, tmp_path, unit_root, bin_dir, monkeypatch):
 DAEMON = "{'relay': {'command': 'moxi-demo-relay', 'doc': 'the relay'}}"
 TIMER = ("{'snap': {'command': 'moxi-demo-snap', 'every': '5m', 'doc': 'take a snapshot', "
          "'switch': 'snapshot.enabled'}}")
+
+
+@pytest.fixture
+def path_dirs(monkeypatch):
+    existing: set[str] = set()
+    monkeypatch.setattr(_path, "_is_dir", existing.__contains__)
+    monkeypatch.setattr(_path, "_is_venv_scripts", lambda entry: False)
+    return existing
+
+
+@pytest.fixture
+def path_anchor(fence, monkeypatch):
+    monkeypatch.setenv(moxi.paths.ANCHOR_HOME_ENV, str(fence.anchor_home))
+
+
+def test_each_service_carries_the_recorded_path_after_moxi_home(
+        w, path_dirs, path_anchor, monkeypatch):
+    monkeypatch.setenv("MOXI_HOME", str(w.tmp / "tagged"))
+    value = "/opt/a b/bin:/opt/50%/bin"
+    path_dirs.update(value.split(":"))
+    terminal.write({"PATH": value})
+    for name in ("moxi-demo-relay", "moxi-demo-snap"):
+        w.script(name)
+    w.module(DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'socket': {'setting': "
+                            "'port', 'addresses': ['127.0.0.1']}}}", TIMERS=TIMER)
+    changes = units.plan("demo")
+    services = [text for change in changes for path, text in zip(change.paths, change.texts)
+                if path.suffix == ".service"]
+    assert len(services) == 2
+    for text in services:
+        assert text.index('Environment="MOXI_HOME=') < text.index(
+            'Environment="PATH=/opt/a b/bin:/opt/50%%/bin"')
+    for change in changes:
+        for path, text in zip(change.paths, change.texts):
+            if path.suffix in (".timer", ".socket"):
+                assert "Environment=" not in text
+
+
+def test_a_service_is_byte_identical_with_no_record_when_environment_d_sets_path(  # noqa: MX3 -- pinned test name
+        w, path_dirs, path_anchor):
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    without = units.plan("demo")[0].text
+    value = "/opt/a b/bin:/opt/50%/bin"
+    path_dirs.update(value.split(":"))
+    terminal.write({"PATH": value})
+    env_d_dir = w.tmp / "cfg" / "environment.d"
+    env_d_dir.mkdir()
+    (env_d_dir / "50-path.conf").write_text("PATH=/usr/bin\n")
+    assert units.plan("demo")[0].text == without
+
+
+def test_environment_d_gaining_and_losing_path_changes_the_service(  # noqa: MX3 -- pinned test name
+        w, path_dirs, path_anchor):
+    value = "/opt/a b/bin:/opt/50%/bin"
+    path_dirs.update(value.split(":"))
+    terminal.write({"PATH": value})
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    w.apply(units.plan("demo"))
+    env_d_dir = w.tmp / "cfg" / "environment.d"
+    env_d_dir.mkdir()
+    path = env_d_dir / "50-path.conf"
+    path.write_text("PATH=/x\n")
+    [change] = units.plan("demo")
+    assert change.action == "change" and 'Environment="PATH=' not in change.text
+    w.apply([change])
+    path.unlink()
+    [change] = units.plan("demo")
+    assert change.action == "change" and 'Environment="PATH=' in change.text
+
+
+def test_a_transient_environment_d_read_error_leaves_a_written_line_unchanged(  # noqa: MX3 -- pinned test name
+        w, path_dirs, path_anchor, monkeypatch):
+    first = "/opt/a b/bin:/opt/50%/bin"
+    path_dirs.update(first.split(":"))
+    terminal.write({"PATH": first})
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    w.apply(units.plan("demo"))
+    env_d_dir = w.tmp / "cfg" / "environment.d"
+    env_d_dir.mkdir()
+    (env_d_dir / "50-a.conf").write_text("FOO=1\n")
+    monkeypatch.setattr(_systemd, "_read_conf",
+                        lambda path: (_ for _ in ()).throw(OSError(5, "Input/output error")))
+    second = first + ":/opt/new"
+    path_dirs.add("/opt/new")
+    terminal.write({"PATH": second})
+    [change] = units.plan("demo")
+    assert change.action == "keep"
+    before = list(w.sup.calls)
+    w.apply([change])
+    assert w.sup.calls == before
+    w.script("moxi-demo-new")
+    w.module(DAEMONS=("{'relay': {'command': 'moxi-demo-relay'}, "
+                      "'new': {'command': 'moxi-demo-new'}}"))
+    changes = {change.name: change for change in units.plan("demo")}
+    assert changes["new"].action == "add"
+    assert 'Environment="PATH=' not in changes["new"].text
 
 
 def test_a_new_daemon_is_written_reloaded_and_enabled_now(w):

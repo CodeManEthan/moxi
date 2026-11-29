@@ -20,7 +20,8 @@ and `wrap` with no supervisor and no file outside its tmp:
 
 The texts are not the systemd backend's: they carry the mark, the command, the schedule
 and a tagged home's `env = MOXI_HOME=<path>` in a form this module reads back, and nothing
-else. Names follow the home as systemd's do: `moxi-<tag>-<module>-<name>` and
+else. The PATH source is the test's `path_source` parameter. Names follow the home as
+systemd's do: `moxi-<tag>-<module>-<name>` and
 `50-moxi-<tag>-<module>.conf` for a home given by `MOXI_HOME`.
 
 It lives beside the core's tests, not in the installed package, so a test imports it by
@@ -38,7 +39,7 @@ from moxi.units._backend import (
 from moxi.units._fence import Fence, Ran
 from moxi.units._home import unit_env, home_tag
 from moxi.units._systemd import SocketStarts, dropin_name
-from moxi.units._types import Acted, UnitChange, UnitState, Wrapped
+from moxi.units._types import Acted, PathSource, UnitChange, UnitState, Wrapped
 
 MARK = "# moxi unit: "
 DISABLED = "# moxi: enabled = false"
@@ -206,13 +207,28 @@ class FakeBackend:
     sockets = "units"
 
     def __init__(self, root: Path, *, gate: str = "/opt/moxi/bin/moxi",
-                 runner: FakeSupervisor | None = None):
+                 runner: FakeSupervisor | None = None,
+                 path_source: PathSource | None = None):
         self.root = Path(root)
         self.gate = gate
         #: The runner the core's fence uses when a call passes none.
         self.runner = runner if runner is not None else FakeSupervisor(self.root)
+        self._path_source = path_source
 
     # -- writing -----------------------------------------------------------------------------
+
+    def path_source(self) -> PathSource | None:
+        return self._path_source
+
+    def split_path(self, text: str) -> tuple[str | None, str]:
+        value = None
+        rest = []
+        for line in text.splitlines(keepends=True):
+            if line.startswith("env = PATH="):
+                value = line.rstrip("\r\n")[len("env = PATH="):]
+            else:
+                rest.append(line)
+        return value, "".join(rest)
 
     def _stem(self, module: str, name: str) -> str:
         tag = home_tag()

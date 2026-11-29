@@ -12,8 +12,9 @@ A daemon:
     Label, ProgramArguments (the absolute command), WorkingDirectory (a run-time `cwd`),
     RunAtLoad, KeepAlive {SuccessfulExit: false}, ThrottleInterval 2,
     ProcessType Background, StandardOutPath and StandardErrorPath (the unit's log file,
-    `STATE/<module>/logs/<name>.log`), EnvironmentVariables {MOXI_LOG_FILE: that file, and
-    MOXI_HOME for a tagged home},
+    `STATE/<module>/logs/<name>.log`), EnvironmentVariables {MOXI_LOG_FILE: that file,
+    MOXI_HOME for a tagged home, and PATH, the PATH taken from the person's terminal record
+    (`moxi.units.recorded_path`) when there is one},
     and AbandonProcessGroup (only with `stop = "process"`).
 
 A daemon with a `socket` adds Sockets, one key per address written: `Listeners` for the
@@ -40,8 +41,9 @@ A timer has no RunAtLoad and no KeepAlive. Its ProgramArguments is the gate's ar
 `<scripts>/moxi run [--if <module>.<switch>] --record <module>/<name> -- <command>`;
 `every` is StartInterval in seconds; `at` is a StartCalendarInterval array of {Hour,
 Minute} dicts, crossed with Weekday (0 is Sunday) when `days` is not all seven. It keeps
-the daemon's log file, ProcessType and MOXI_LOG_FILE, and AbandonProcessGroup with `stop =
-"process"`, so what a run starts detached outlives the run.
+the daemon's log file, ProcessType, MOXI_LOG_FILE, MOXI_HOME for a tagged home and PATH
+from the terminal record, and AbandonProcessGroup with `stop = "process"`, so what a run
+starts detached outlives the run.
 
 Every supervisor call goes through the fence's launchd verbs: `bootstrap gui/<uid> <plist>`,
 `bootout`, `enable`, `disable`, `kickstart -k` and `kill SIGTERM` of `gui/<uid>/<label>`,
@@ -145,6 +147,30 @@ class LaunchdBackend:
         return paths.Layout(module).state_dir() / "logs" / f"{name}.log"
 
     # -- writing -----------------------------------------------------------------------------
+
+    def path_source(self) -> None:
+        """None: launchd has no user-level source for a unit's PATH."""
+        return None
+
+    def split_path(self, text: str) -> tuple[str | None, str]:
+        """The plist's PATH and normalized plist text without it."""
+        import plistlib
+
+        try:
+            body = plistlib.loads(text.encode("utf-8"))
+        except Exception as exc:  # noqa: BLE001 -- plistlib's parse failures vary by format
+            raise ValueError(f"the plist cannot be read: {exc}") from exc
+        if not isinstance(body, dict):
+            raise ValueError("the plist's top level is not a dict")
+        body = dict(body)
+        value = None
+        variables = body.get("EnvironmentVariables")
+        if isinstance(variables, dict):
+            variables = dict(variables)
+            value = variables.pop("PATH", None)
+            body["EnvironmentVariables"] = variables
+        rest = _prologue(text) + plistlib.dumps(body, sort_keys=True).decode("utf-8")
+        return value, rest
 
     def render(self, spec: Spec) -> tuple[Rendered, ...]:
         label = self.label(spec.module, spec.name)

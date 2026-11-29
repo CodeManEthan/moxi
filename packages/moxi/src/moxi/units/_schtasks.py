@@ -12,6 +12,8 @@ The action is the gate under a window-less interpreter, so no console window ope
 logon: `pythonw.exe -m moxi run --record <module>/<name> --log <log> ... -- <command>`.
 A task has no environment of its own, so a tagged home's gate is given `--home <path>`, the
 home's real path, and sets `MOXI_HOME` for itself and the command.
+A task's PATH is the user's stored environment: the system PATH then the user PATH from
+the registry, read at each start, so Moxi writes none.
 A daemon's task starts at logon and its gate runs with `--restart` and `--runtime`; a
 timer's task fires on a time or calendar trigger and its gate runs with `--if` when the
 timer has a switch. A daemon's `socket` is skipped here, with one line, and the daemon runs
@@ -52,7 +54,7 @@ from ..paths import HOME_ENV
 from ._backend import ApplyIO, ReadError, Rendered, RenderError, Spec, UnitRef
 from ._fence import Fence, Ran, task_refs_env
 from ._home import home_tag
-from ._types import TASK_STATUS_CODES, Acted, UnitChange, UnitState, Wrapped
+from ._types import TASK_STATUS_CODES, Acted, PathSource, UnitChange, UnitState, Wrapped
 
 #: The task folder that is moxi's namespace on this backend.
 TASK_DIR = "\\Moxi\\"
@@ -96,6 +98,14 @@ class SchtasksBackend:
         self._sleep = sleep or time.sleep
 
     # -- where things are ------------------------------------------------------------------
+
+    def path_source(self) -> PathSource:
+        """The registry PATH Task Scheduler reads at each start."""
+        return PathSource("the registry: your system then user PATH, read at each start")
+
+    def split_path(self, text: str) -> tuple[None, str]:
+        """Task XML carries no PATH of its own."""
+        return None, text
 
     def task(self, module: str, name: str) -> str:
         """The task's path, `\\Moxi\\<module>-<name>`, or `\\Moxi\\<tag>\\<module>-<name>`

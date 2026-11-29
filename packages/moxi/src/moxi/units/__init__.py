@@ -9,6 +9,8 @@ file it did not mark unless told to move it aside (`replace=True`).
     home_tag()                     the tag in this home's unit names (None: the default home)
     unit_env(module)               the variables the module's units are written with
     recorded_path()                the PATH units are written with, from the terminal record
+    path_source()                  who gives this home's units their PATH (None: Moxi writes it,
+                                   from recorded_path)
     ids(module, name, kind="daemon")
                                    the supervisor's ids for one unit, with this home's tag
     declarations(module)           the module's merged declarations (`Declarations`)
@@ -102,6 +104,18 @@ def ids(module: str, name: str, kind: str = "daemon") -> tuple[str, ...]:
     if impl is None:
         return ()
     return tuple(impl.ids(module, name, kind))
+
+
+def path_source() -> PathSource | None:
+    """Who gives this home's units their PATH; None where Moxi writes the recorded PATH.
+
+    None also means there is no backend, or this moxi has no writer for it.
+    """
+    try:
+        impl = _backend.implementation()
+    except NotImplementedError:
+        return None
+    return None if impl is None else impl.path_source()
 
 
 def switched_daemons(module: str, key: str) -> list[str] | DeclarationError:
@@ -245,7 +259,7 @@ __all__ = [
     "SearchPath", "Stopped", "TakenPath",
     "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped",
     "apply", "apply_switch", "backend", "core_lock", "declarations", "digest", "disable",
-    "enable", "unit_env", "home_tag", "ids", "last_runs", "plan", "recorded_path",
+    "enable", "unit_env", "home_tag", "ids", "last_runs", "path_source", "plan", "recorded_path",
     "remove", "restart",
     "resume", "start", "starts", "status", "stop", "switch_problem", "switched_daemons",
     "switched_timers", "timer_turned_on", "unwrap", "wrap", "wraps"]

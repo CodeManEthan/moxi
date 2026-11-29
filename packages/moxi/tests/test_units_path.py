@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import os
+import sys
+import textwrap
+import types
 from pathlib import Path
 
 import pytest
 
+import moxi.modules
 from moxi import files, paths, terminal, units
 from moxi.units import _backend, _path, _systemd
 from moxi.units._systemd import SystemdBackend, environment_line, unquote_env_line
+from moxi_dev.testing import console_script
+
+from fake_backend import FakeBackend, FakeSupervisor
 
 
 @pytest.fixture
@@ -302,3 +309,134 @@ def test_systemd_split_path_takes_the_line_out(tmp_path):
     with_path = plain.replace("Type=simple\n", "Type=simple\n" + environment_line("PATH", "/a") + "\n")
     assert backend.split_path(with_path) == ("/a", plain)
     assert backend.split_path(plain) == (None, plain)
+
+
+@pytest.fixture
+def path_plan(site, tmp_path, monkeypatch):
+    scripts = tmp_path / "bin"
+    scripts.mkdir()
+    monkeypatch.setattr(paths, "_scripts", lambda: scripts)
+    for name in ("moxi", "moxi-demo-run", "moxi-demo-new", "moxi-demo-tick"):
+        console_script(scripts, name)
+    root = tmp_path / "units"
+    root.mkdir()
+    supervisor = FakeSupervisor(root)
+    backend = FakeBackend(root, runner=supervisor)
+    monkeypatch.setattr(units._plan, "answers", lambda address, port, timeout=0.5: False)
+
+    settings = textwrap.dedent("""
+        [port]
+        type = "int"
+        default = 8470
+        doc = "The port."
+        read = "start"
+
+        [tick.enabled]
+        type = "bool"
+        default = false
+        doc = "Run the tick."
+        read = "use"
+        """)
+
+    def module(*, include_new: bool = False):
+        site.write("moxi_demo/settings.toml", settings)
+        daemons = {
+            "run": {"command": "moxi-demo-run", "doc": "run", "socket": {
+                "setting": "port", "addresses": ["127.0.0.1"]}},
+        }
+        if include_new:
+            daemons["new"] = {"command": "moxi-demo-new", "doc": "new"}
+        timers = {"tick": {"command": "moxi-demo-tick", "doc": "tick", "every": "1m",
+                           "switch": "tick.enabled"}}
+        site.module("demo", SETTINGS="'settings.toml'", DAEMONS=repr(daemons),
+                    TIMERS=repr(timers))
+        for name in [key for key in sys.modules if key.split(".")[0] == "moxi_demo"]:
+            del sys.modules[name]
+        moxi.modules.reset()
+
+    def plan():
+        return {(change.name, change.kind): change for change in units.plan("demo")}
+
+    def apply(changes):
+        return units.apply(changes, say=lambda line: None)
+
+    with _backend.use(backend):
+        yield types.SimpleNamespace(root=root, backend=backend, module=module, plan=plan,
+                                    apply=apply)
+
+
+def _record_path(value: str, dirs) -> None:
+    existing, _ = dirs
+    existing.update(value.split(":"))
+    terminal.write({"PATH": value})
+
+
+def test_plan_writes_the_taken_path_beside_moxi_home(path_plan, dirs):
+    value = "/opt/a b/bin:/opt/50%/bin"
+    _record_path(value, dirs)
+    path_plan.module()
+    changes = path_plan.plan()
+    daemon = changes[("run", "daemon")].text
+    timer_change = changes[("tick", "timer")]
+    assert timer_change.texts, timer_change
+    timer = timer_change.texts[0]
+    assert daemon.index("env = MOXI_HOME=") < daemon.index(f"env = PATH={value}")
+    assert timer.index("env = MOXI_HOME=") < timer.index(f"env = PATH={value}")
+    assert "env = PATH=" not in changes[("run", "socket")].text
+    assert "env = PATH=" not in changes[("tick", "timer")].texts[1]
+
+
+def test_a_unit_written_under_a_record_keeps_until_the_record_changes(path_plan, dirs):
+    first = "/opt/a b/bin:/opt/50%/bin"
+    second = first + ":/opt/new"
+    path_plan.module()
+    _record_path(first, dirs)
+    path_plan.apply(path_plan.plan().values())
+    assert path_plan.plan()[("run", "daemon")].action == "keep"
+    _record_path(second, dirs)
+    assert path_plan.plan()[("run", "daemon")].action == "change"
+    paths.terminal_record().unlink()
+    change = path_plan.plan()[("run", "daemon")]
+    assert change.action == "change" and "env = PATH=" not in change.text
+
+    for path in path_plan.backend.files("demo", "run", "daemon"):
+        path.unlink(missing_ok=True)
+    path_plan.apply(path_plan.plan().values())
+    _record_path(first, dirs)
+    assert path_plan.plan()[("run", "daemon")].action == "change"
+
+
+def test_plan_writes_no_path_where_the_backend_names_a_source(path_plan, dirs):
+    path_plan.backend._path_source = units.PathSource("your environment.d (50-a.conf)")
+    path_plan.module()
+    first = "/opt/a b/bin:/opt/50%/bin"
+    _record_path(first, dirs)
+    path_plan.apply(path_plan.plan().values())
+    assert "env = PATH=" not in path_plan.plan()[("run", "daemon")].text
+    _record_path(first + ":/opt/new", dirs)
+    assert path_plan.plan()[("run", "daemon")].action == "keep"
+
+
+def test_an_unreadable_source_keeps_each_written_line_and_writes_none_new(path_plan, dirs):
+    first = "/opt/a b/bin:/opt/50%/bin"
+    _record_path(first, dirs)
+    path_plan.module()
+    path_plan.apply(path_plan.plan().values())
+    path_plan.backend._path_source = units.PathSource(
+        "the user manager", "x could not be read: Input/output error")
+    _record_path(first + ":/opt/new", dirs)
+    path_plan.module(include_new=True)
+    changes = path_plan.plan()
+    assert changes[("run", "daemon")].action == "keep"
+    assert f"env = PATH={first}" in changes[("run", "daemon")].text
+    assert changes[("new", "daemon")].action == "add"
+    assert "env = PATH=" not in changes[("new", "daemon")].text
+
+
+def test_launchd_has_no_path_source_and_task_scheduler_names_the_registry():
+    from moxi.units._launchd import LaunchdBackend
+    from moxi.units._schtasks import SchtasksBackend
+
+    assert LaunchdBackend().path_source() is None
+    assert SchtasksBackend().path_source() == units.PathSource(
+        "the registry: your system then user PATH, read at each start")
