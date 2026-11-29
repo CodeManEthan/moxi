@@ -44,6 +44,12 @@ MODULE = "connector"
 INTERFACE = 2
 FALLBACK_INTERFACE = 1
 
+#: Each schema-bearing tool's text render.
+RENDERS = {"list_notes": tools_mod.render_list_notes,
+           "read_note": tools_mod.render_read_note,
+           "search_notes": tools_mod.render_search_notes,
+           handoff.NAME: handoff.render_handoff}
+
 
 def _interface():
     """The host's provider interface, `moxi.modules.load("connector", interface=2).api`,
@@ -210,4 +216,4 @@ def build(api=None):
 NOTES, PROVIDER = build()
 
 __all__ = ["FALLBACK_INTERFACE", "INTERFACE", "MODULE", "NOTES", "Notes", "PROVIDER",
-           "build", "redaction_problem"]
+           "RENDERS", "build", "redaction_problem"]

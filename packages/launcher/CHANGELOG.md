@@ -26,6 +26,16 @@
   with projects), `inbox`, notes' inbox one-offs as `{slug, path, modified}` (present
   with notes), and `unread`, null or why either list could not be read, that list then
   empty. `root` and `path` are marked paths.
+- Home draws a project preset's names with comms installed: the Project palette's new
+  `Next name` column says `next <name>` on each row, and while a project preset is applied
+  and the button names its name, a Names line under the box lists the preset's names in
+  order (`kestrel-lead running · kestrel-helper next · then kestrel-worker-1`). A seat whose
+  identity comms says a live session holds, with no launch of the launcher holding it, now
+  reads `running` in the Seat palette and on its seat line, saying a session this launcher
+  did not start holds it, with no `Launch`, and counts among the running seats. With
+  sessions installed too, its `Open` goes to that session on the Sessions page, read from
+  comms' roster as comms' own page reads it; otherwise it has no `Open`.
+  Without comms none of this is drawn.
 - A fresh launch of a project preset that sets no `identity` now picks its comms name from
   the project's name sequence (`agent_names`): the project's first name (an `agent`
   project's own key, else its `lead`, else `<project key>-lead`), then its associated
@@ -108,6 +118,9 @@
   projects knows.
   Opening the sheet
   closes Options, and the reverse. On a narrow page the sheet fills the screen.
+- The side sheet takes the focus as it opens, and again at `Reopen`, until its name
+  field takes it once the preset's form is read. An Escape pressed while the form is
+  still on its way closes the sheet; before, it was lost and the sheet stayed open.
 - The lines under Home's box separate a label from the text after it with a space, so
   the two are not read as one word.
 - A launched session's identity lines are reordered so its system prompt caches across

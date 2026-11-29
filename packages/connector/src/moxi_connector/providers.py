@@ -22,7 +22,9 @@ name it. Its name wins: while it is served, a provider's tool named `startup` is
 and a `warn` row says so. A section whose kind or title is out of bounds
 (`moxi_connector.provider.section_problem`) is refused: a `warn` row says why, and the
 provider's tools still serve. The `startup` row says which kinds are served, or why the
-tool isn't.
+tool isn't. The same holds for interface 3's two fields: a note out of bounds
+(`moxi_connector.provider.note_problem`) and an `on_chat_session` that can't be called are
+each refused with a `warn` row, and the rest of the provider serves.
 """
 
 from __future__ import annotations
@@ -31,13 +33,14 @@ import asyncio
 import importlib
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from moxi import modules, names
 
 from . import startup as startup_mod
-from .provider import GROUP, LEVELS, Provider, Section, StatusRow, Tool, section_problem
+from .provider import (GROUP, LEVELS, Provider, Section, StatusRow, Tool, note_problem,
+                       section_problem)
 
 log = logging.getLogger("moxi.connector.providers")
 
@@ -115,7 +118,8 @@ class Registry:
     startup: startup_mod.Startup = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self.startup = startup_mod.Startup(self.sections)
+        self.startup = startup_mod.Startup(self.sections, notes=self.notes,
+                                           takers=self.takers)
 
     @classmethod
     def from_group(cls, *, withheld: Iterable[str] = ()) -> Registry:
@@ -178,6 +182,20 @@ class Registry:
             if getattr(e.provider, "section", None) is not None
             and section_problem(e.provider.section) is None])
 
+    def notes(self) -> list[tuple[str, str]]:
+        """Each started provider's note the connector takes, with its module, in
+        module-name order."""
+        return sorted((e.module, e.provider.note) for e in self._started()
+                      if getattr(e.provider, "note", None) is not None
+                      and note_problem(e.provider.note) is None)
+
+    def takers(self) -> list[tuple[str, Callable[[str], None]]]:
+        """Each started provider's `on_chat_session` that can be called, with its module,
+        in module-name order."""
+        return sorted(((e.module, e.provider.on_chat_session) for e in self._started()
+                       if callable(getattr(e.provider, "on_chat_session", None))),
+                      key=lambda pair: pair[0])
+
     def serves_startup(self) -> bool:
         """Whether the door serves `startup`: a section to show, and not withheld."""
         return startup_mod.TOOL_NAME not in self.withheld and bool(self.sections())
@@ -230,8 +248,8 @@ class Registry:
         return rows
 
     def _startup_rows(self) -> list[StatusRow]:
-        """A row per refused section, one per provider tool `startup` leaves out, and the
-        `startup` row."""
+        """A row per refused section, note and `on_chat_session`, one per provider tool
+        `startup` leaves out, and the `startup` row."""
         rows: list[StatusRow] = []
         served = self.serves_startup()
         for entry in self._started():
@@ -240,6 +258,16 @@ class Registry:
             if problem is not None:
                 rows.append(StatusRow(f"{entry.module} section", "warn",
                                       f"its section isn't shown: {problem}"))
+            note = getattr(entry.provider, "note", None)
+            problem = note_problem(note) if note is not None else None
+            if problem is not None:
+                rows.append(StatusRow(f"{entry.module} note", "warn",
+                                      f"its note isn't shown: {problem}"))
+            take = getattr(entry.provider, "on_chat_session", None)
+            if take is not None and not callable(take):
+                rows.append(StatusRow(f"{entry.module} session", "warn",
+                                      "its on_chat_session can't be called, so it is "
+                                      "handed no session id"))
             if served and any(t.name == startup_mod.TOOL_NAME for t in entry.provider.tools):
                 rows.append(StatusRow(f"{entry.module} tool {startup_mod.TOOL_NAME}", "warn",
                                       "left out: the connector serves its own startup"))
