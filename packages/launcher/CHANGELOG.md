@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `subconscious_route`'s `slot` value is retired, pointing to the subconscious child
+  preset (`--child subconscious`), which runs a fork in a slot; a stored launch with it
+  replays with the row unset and a warning. The catalog's `when` tables no longer take
+  `applies_with`, whose one use was that value.
 - A fired child launches: the firing forks the parent's session into a slot, its brief
   as the first turn, its child preset's rows over the copied ones and its session name
   `<name>-<parent's session name>`. A child that reports to its parent is first granted
