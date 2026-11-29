@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressRoute, ageWord, arrange, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
+  addressRoute, ageWord, arrange, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
   recordQuery, revealing, rulingQuery, sessionAt, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
@@ -426,6 +426,39 @@ test("a strip card says the step its build is on, never its last act", () => {
   assert.equal(onWords({ step: "dropped", state: "done" }), "dropped");
   assert.equal(onWords({ step: "staging", state: "ready" }), "staging owed");
   assert.equal(onWords(undefined), "");
+});
+
+test("a strip card says a failed or sent-back step in place of the step its build is on", () => {
+  const steps = ["commission", "build", "check", "verify-build", "finish"];
+  const entry = (cells, on) => ({ round: "kestrel/a", project: "kestrel", stage: "B2", build: 7, closed: false,
+                                  act_at: "2026-11-21T09:00:00Z", act: "check failed", builder: null, branch: "b2",
+                                  steps, cells, on });
+  const failed = entry([cell("done"), cell("done"), cell("failed", { word: "failed" }), cell("waiting"), cell("waiting")],
+                       { step: "check", state: "ready" });
+  assert.equal(failedWords(failed), "check failed");
+  assert.deepEqual(stripCard(failed, NOW), { slug: "a", stage: "B2", age: "3h", on: "check failed",
+                                             label: "a B2, check failed, 3h ago" });
+  const red = entry([cell("done"), cell("done"), cell("failed", { word: "red" }), cell("waiting"), cell("waiting")],
+                    { step: "check", state: "ready" });
+  assert.equal(stripCard(red, NOW).on, "CI red");
+  const back = entry([cell("done"), cell("owed"), cell("waiting"), cell("failed", { word: "back" }), cell("waiting")],
+                     { step: "build", state: "ready" });
+  assert.equal(stripCard(back, NOW).on, "sent back");
+  // The first failed step in the stage's order is the one said.
+  const both = entry([cell("done"), cell("done"), cell("failed", { word: "red" }), cell("failed", { word: "back" }),
+                      cell("waiting")], { step: "check", state: "ready" });
+  assert.equal(failedWords(both), "CI red");
+  // A step of the user's flow that failed reads as its own name.
+  const own = { ...entry([cell("done"), cell("failed", { word: "failed" })], { step: "lint", state: "ready" }),
+                steps: ["build", "lint"] };
+  assert.equal(failedWords(own), "lint failed");
+  // Nothing failed, or the build has ended: the card reads the step as before.
+  const owed = entry([cell("done"), cell("done"), cell("owed"), cell("waiting"), cell("waiting")],
+                     { step: "check", state: "ready" });
+  assert.equal(failedWords(owed), null);
+  assert.equal(stripCard(owed, NOW).on, "check owed");
+  const landed = { ...red, on: { step: "landed", state: "done" } };
+  assert.equal(stripCard(landed, NOW).on, "landed");
 });
 
 test("a strip card is known by its build, not by where it sits in the strip", () => {

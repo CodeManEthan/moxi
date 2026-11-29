@@ -1192,12 +1192,26 @@ export function onWords(on: Recent["on"]): string {
   return state ? `${step} ${state}` : step;
 }
 
-/** A strip card's words: the slug and stage, its age, and the step its build is on. */
+/** What a strip card says of its build's first step that failed, in its stage's order:
+ * `CI red`, `sent back`, or the step and `failed`, such as `check failed`; null while no
+ * step of an open build has failed. */
+export function failedWords(entry: Recent): string | null {
+  if (entry.on?.state === "done") return null;
+  const at = entry.cells.findIndex((cell) => cell?.state === "failed");
+  if (at < 0) return null;
+  const word = entry.cells[at]!.word;
+  if (word === "red") return "CI red";
+  if (word === "back") return "sent back";
+  return `${entry.steps[at]} failed`;
+}
+
+/** A strip card's words: the slug and stage, its age, and the step its build is on, or
+ * the step that failed in its place. */
 export function stripCard(entry: Recent, now: number | null): { slug: string; stage: string; age: string; on: string;
                                                                    label: string } {
   const slug = slugOf(entry.round);
   const age = ageWord(entry.act_at, now);
-  const on = onWords(entry.on);
+  const on = failedWords(entry) ?? onWords(entry.on);
   return { slug, stage: entry.stage, age, on,
            label: `${slug} ${entry.stage}${on ? `, ${on}` : ""}${age ? `, ${age} ago` : ""}` };
 }
