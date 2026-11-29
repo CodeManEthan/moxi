@@ -54,6 +54,8 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from moxi import times
+
 from .. import frontmatter as _fm
 from .. import settings as _settings
 from . import chathandoffs, pathrules
@@ -114,8 +116,8 @@ TEXTS = {
                 "connector says why."),
     "too-many": (f"Not filed: {HANDOFFS_PER_HOUR} handoffs were filed in the last "
                  f"hour, the most handoff files in an hour, so a chat may be calling it "
-                 f"in a loop; the call log lists each. The next can be filed at {{at}} "
-                 f"UTC. Nothing is lost by waiting: the next handoff restates "
+                 f"in a loop; the call log lists each. The next can be filed at {{at}}. "
+                 f"Nothing is lost by waiting: the next handoff restates "
                  f"everything."),
     "long-path": ("Not filed: under the notes folder's prefix setting, a handoff's path "
                   "would be too long for the start of a chat to show it whole, or would "
@@ -572,7 +574,7 @@ class Handoffs:
             return self._answer(newest.rel, counts, spans, already_filed=True)
         if len(filed_lately) >= HANDOFFS_PER_HOUR:
             at = frees_at([w.filed for w in filed_lately])
-            return self.refused("too-many", TEXTS["too-many"].format(at=f"{at:%H:%M}"))
+            return self.refused("too-many", TEXTS["too-many"].format(at=times.near(at.timestamp())))
         try:
             name = _put(where, name_stem, text, deadline)
         except _TooLate:
