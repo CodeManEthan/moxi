@@ -131,8 +131,13 @@ export const OVERVIEW_STYLES = css`
   .ov-dear { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
   .ov-dear .n { text-align: right; font-variant-numeric: tabular-nums; }
   .ov-dear .foot { grid-column: 1 / -1; color: var(--moxi-text-dim); }
+  /* On a phone the head is one column, in the order the page reads: the figure, the
+     curve and its pace, then the other windows' lines. */
   @media (max-width: 720px) {
-    .ov-head { grid-template-columns: minmax(0, 1fr); }
+    .ov-head { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .ov-main { display: contents; }
+    .ov-pace { order: 1; }
+    .ov-others { order: 2; padding-top: 12px; }
     .ov-big { font-size: 32px; line-height: 38px; }
   }
 `;
