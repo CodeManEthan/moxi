@@ -21,7 +21,7 @@ reads the endpoint's own copy of the session's environment and answers at once.
 `usage.codex_limits` and `mcp.reload` (a Codex host's) run on a thread of their own: the
 first waits on one app-server request, the second on the host's MCP settle, which its
 deadline bounds. `usage.codex_limits` with `cached` answers from the host's record at once.
-`report.accepted`, `report.ended` and `launched` read and write the endpoint's record of
+`report`, `report.accepted`, `report.ended` and `launched` read and write the endpoint's record of
 its invocations and answer at once. `facts`, `agents` and `watch` await the endpoint's
 bounded live read, which runs on its reader threads, so they answer within the harness's
 live bound. A `wait` with
@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 
 from moxi import ipc
 
-from . import invocations
+from . import invocations, report
 from .kept import RefKept
 from .results import (CAPABILITIES, COMMAND_WAIT_S, COMMANDS, ENV_MAX_NAMES,
                       ERROR_CAPABILITY, ERROR_GONE, ERROR_STOP_HANDLER_TAKEN, REFUSED_GONE,
@@ -102,6 +102,7 @@ class Rpc:
             "report.accepted": self._report_accepted,
             "report.ended": self._report_ended,
             "launched": self._launched,
+            "report": self._report,
         }
 
     async def __call__(self, conn: ipc.Connection, method: str, params: object) -> Any:
@@ -316,6 +317,21 @@ class Rpc:
         invocation = _invocation(params)
         return self.ep.invocations.launched(invocation, _opt_str(params, "launch"),
                                             session_id=_opt_str(params, "session_id"))
+
+    async def _report(self, conn, params: dict) -> dict:
+        text = params.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text) > report.TEXT_MAX:
+            raise invalid(f"text is a non-empty report of at most {report.TEXT_MAX} "
+                          "characters")
+        reporter = self.ep.reporter
+        if reporter is None:
+            return {"held": False, "reason": report.NO_REPORT_OWED, "invocation": None}
+        try:
+            answer = reporter.hold(text)
+        except report.NoReportOwed:
+            return {"held": False, "reason": report.NO_REPORT_OWED,
+                    "invocation": reporter.duty.invocation}
+        return {"held": True, "reason": answer, "invocation": reporter.duty.invocation}
 
     async def _env(self, conn, params: dict) -> dict:
         """The named variables in the endpoint's copy of the session's environment, null

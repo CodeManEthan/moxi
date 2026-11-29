@@ -416,12 +416,13 @@ Params are an object; a missing optional param takes its default. In short:
 | `report.accepted` | `{invocation}` | `{state, end}` |
 | `report.ended` | `{invocation, end, reason?, by?}` | `{taken, state, end}` |
 | `launched` | `{invocation, launch?, session_id?}` | `{taken, state, end}` |
+| `report` | `{text}` | `{held, reason, invocation}` |
 
 `text` is a non-empty string. `ref` is a string of at most 256 bytes as UTF-8, or absent
 or null.
 
 **No answer waits on the harness.** `session`, `deliver`, `steer`, `fork`, `fork.continue`, `environ`,
-`report.accepted`, `report.ended`, `launched` and a `wait`
+`report.accepted`, `report.ended`, `launched`, `report` and a `wait`
 with `timeout_ms` 0 answer from the endpoint's own record, at once, and `ack` from its
 record and turns' state folder. `facts` and `agents` answer
 within the harness's live bound (above) whatever the harness is doing. Only `wait` with a
@@ -803,6 +804,16 @@ bound its firing named. `superseded` comes when a newer firing of the same child
 lives until its report is registered while the earlier one is `open`. Each end is logged
 for the session and told to its listeners as an `invocation` event. When the endpoint
 ends, every invocation still open or in flight is logged `parent-gone`.
+
+### `report`
+
+`report {text}` hands a child session's report to its own endpoint, which keeps it as the
+candidate of the invocation it owes a report for, replacing an earlier one, for the check
+at the session's next Stop. It answers `{held: true, reason: "held for check",
+invocation}`, or `{held: false, reason: "no-report-owed", invocation}` when the session
+owes no report now (no `MOXI_TURNS_REPORT` stamp, or its report was already accepted or
+ended). Nothing is sent anywhere by this call. `text` is non-empty and at most 200000
+characters. `moxi turns report` calls it.
 
 ## Notifications
 

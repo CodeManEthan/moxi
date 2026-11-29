@@ -2,6 +2,19 @@
 
 ## 0.2.10 (unreleased)
 
+- A child session's report, checked at its Stop. A launcher stamps a reporting child with
+  `MOXI_TURNS_REPORT` (`report.Duty`); the agent is told its duty at its start and sends
+  the report with the new `moxi turns report TEXT` (or `--file`), which the endpoint
+  holds for the check (the new `report` call). At each Stop of the main loop, before the
+  stop handler, the endpoint checks it (fields, references of the `path` kind and of
+  kinds registered in `moxi.turns.reference_kinds`, the nothing-found text), refusing the
+  stop up to `tries` times and then failing loudly. A passing report is announced to the
+  parent's endpoint and, on `in-flight`, posted through the report route registered in
+  `moxi.turns.report_routes`; a refused post is told `undeliverable`; every end is
+  answered before the stop passes. The stop handler then waits what is left of its
+  bound. A child's endpoint that ends while it still owes its report tells the parent
+  `child-gone`. Outcomes go to the new `reports` store, and `moxi turns reports` lists a
+  session's children's. turns now has a command line (`moxi turns`).
 - A session's endpoint keeps the invocations of the children fired for it: one id per
   firing, `open`, then `in-flight` from its answer to `report.accepted`, then ended with
   exactly one end. The first end that reaches an open invocation is its end; one in

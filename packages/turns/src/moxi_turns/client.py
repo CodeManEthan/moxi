@@ -494,6 +494,16 @@ class Session:
         return self._invocation_call("launched", {
             "invocation": invocation, "launch": launch, "session_id": session_id})
 
+    def report(self, text: str) -> dict[str, Any]:
+        """Hand this session's report to its endpoint, which keeps it for the check at
+        the session's Stop. Answers `{held, reason, invocation}`: `held` true with
+        `reason` `held for check`, or false with `no-report-owed`. Raises `TurnsError`."""
+        raw = self._read(self._short, "report", READ_S, {"text": text})
+        if not isinstance(raw, dict) or not isinstance(raw.get("held"), bool):
+            raise TurnsError(f"the endpoint at {self.address} answered report with "
+                             f"{raw!r}", why="unreadable")
+        return raw
+
     def _invocation_call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         raw = self._read(self._short, method, READ_S, params)
         if not isinstance(raw, dict) or not isinstance(raw.get("state"), str):

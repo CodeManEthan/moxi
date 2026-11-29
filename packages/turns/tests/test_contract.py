@@ -152,6 +152,7 @@ METHODS = {
     "report.accepted": (None, {"state", "end"}),
     "report.ended": (None, {"taken", "state", "end"}),
     "launched": (None, {"taken", "state", "end"}),
+    "report": (None, {"held", "reason", "invocation"}),
 }
 
 #: The fields of the `session` answer that may be absent.

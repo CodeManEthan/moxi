@@ -1,0 +1,371 @@
+"""A child session's report: the duty stamp, the check, the steps at the child's Stop, the
+endpoint's `report` call, the start line, the log and `moxi turns report`/`reports`."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+
+import pytest
+
+from moxi_turns import cli as turns_cli
+from moxi_turns import report as rp
+from moxi_turns.client import Session
+from moxi_turns.endpoint import Endpoint
+from moxi_turns.invocations import ENDED, IN_FLIGHT
+from moxi_turns.listeners import Registry
+from moxi_turns.results import StopFacts
+
+from fake_harness import FakeHarness
+
+_POSIX = pytest.mark.skipif(sys.platform == "win32",
+                            reason="moxi.ipc's named pipe client comes later")
+
+
+def duty(**kw) -> rp.Duty:
+    base = {"child": "sub", "parent": "p-1", "invocation": "i1", "grant": "g1"}
+    return rp.Duty(**{**base, **kw})
+
+
+class Route:
+    """A report route standing in for comms'."""
+
+    def __init__(self, refuse=None):
+        self.refuse = refuse
+        self.claims = []
+        self.posts = []
+
+    def claim(self, grant):
+        self.claims.append(grant)
+        return f"cred-{grant}"
+
+    def deliver(self, claim, invocation, text):
+        self.posts.append((claim, invocation, text))
+        return self.refuse
+
+
+class Parent:
+    """The parent's endpoint as a client sees it."""
+
+    def __init__(self, accepted=None):
+        self.accepted_answer = accepted or {"state": IN_FLIGHT, "end": None}
+        self.calls = []
+
+    def report_accepted(self, invocation):
+        self.calls.append(("accepted", invocation))
+        return self.accepted_answer
+
+    def report_ended(self, invocation, end, reason=None, *, by=None):
+        self.calls.append(("ended", invocation, end, reason, by))
+        return {"taken": True, "state": ENDED, "end": end}
+
+    def close(self):
+        pass
+
+
+def reporter(tmp_path, d=None, *, parent=None, route=None):
+    parent = parent if parent is not None else Parent()
+    route = route if route is not None else Route()
+    r = rp.Reporter(d or duty(), cwd=str(tmp_path), session=lambda: "c-1",
+                    parent=lambda: parent, route_obj=route, known=rp.kinds(entries=[]))
+    return r, parent, route
+
+
+# -- the stamp --------------------------------------------------------------------------
+
+
+def test_the_stamp_reads_back():
+    d = duty(fields=("Found",), references=("path",), tries=2, nothing_found="nothing")
+    assert rp.read_duty({rp.REPORT_ENV: d.stamp()}) == d
+    assert rp.read_duty({}) is None
+
+
+@pytest.mark.parametrize("raw", ["{", "[]", '{"target": "caller", "child": "a", '
+                                 '"parent": "p", "invocation": "i"}',
+                                 '{"target": "parent", "child": "a", "parent": "p", '
+                                 '"invocation": "a b"}',
+                                 '{"target": "parent", "child": "a", "parent": "p", '
+                                 '"invocation": "i", "tries": 0}',
+                                 '{"target": "parent", "child": "", "parent": "p", '
+                                 '"invocation": "i"}'])
+def test_a_stamp_turns_cannot_read_is_refused(raw):
+    with pytest.raises(rp.DutyError):
+        rp.read_duty({rp.REPORT_ENV: raw})
+
+
+def test_the_start_line_names_the_command_fields_kinds_and_nothing_found():
+    line = rp.duty_line(duty(fields=("Found",), references=("path",),
+                             nothing_found="nothing relevant"))
+    assert "moxi turns report" in line and "`Found:`" in line and "path" in line
+    assert "'nothing relevant'" in line
+
+
+# -- the check --------------------------------------------------------------------------
+
+
+def test_the_check(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("")
+    known = rp.kinds(entries=[])
+    d = duty(fields=("Found",), references=("path",), nothing_found="nothing")
+    assert rp.check(None, d, str(tmp_path), known) == rp.Verdict("refused", rp.NOT_SENT)
+    assert rp.check("x", d, str(tmp_path), known).reason == "missing field: Found"
+    assert rp.check("Found: `src/b.py`", d, str(tmp_path), known).reason == \
+        "path reference not found: src/b.py"
+    assert rp.check("Found: `src/a.py`", d, str(tmp_path), known).verdict == "passed"
+    assert rp.check("  nothing \n", d, str(tmp_path), known).verdict == "nothing-found"
+    assert rp.check("anything", duty(), str(tmp_path), known).verdict == "passed"
+    unknown = rp.check("x", duty(references=("session",)), str(tmp_path), known)
+    assert unknown.reason == "session reference kind is not installed"
+
+
+class Entry:
+    def __init__(self, name, obj):
+        self.name, self._obj = name, obj
+
+    def load(self):
+        if isinstance(self._obj, Exception):
+            raise self._obj
+        return self._obj
+
+
+class SessionKind:
+    pattern = r"\bsess-(\w+)"
+
+    @staticmethod
+    def resolve(ref, cwd):
+        return ref == "known"
+
+
+def test_a_module_registers_a_reference_kind(tmp_path):
+    known = rp.kinds(entries=[Entry("session", SessionKind),
+                              Entry("broken", RuntimeError("no"))])
+    assert set(known) == {"path", "session"}
+    d = duty(references=("session",))
+    assert rp.check("see sess-known", d, str(tmp_path), known).verdict == "passed"
+    assert rp.check("see sess-gone", d, str(tmp_path), known).reason == \
+        "session reference not found: gone"
+
+
+def test_the_route_is_read_from_its_group():
+    route = Route()
+    assert rp.route("session", entries=[Entry("session", route)]) is route
+    assert rp.route("session", entries=[]) is None
+    assert rp.route("session", entries=[Entry("session", RuntimeError("x"))]) is None
+
+
+# -- the steps at the child's stop ------------------------------------------------------
+
+
+def test_a_passing_report_is_announced_then_posted_then_let_through(tmp_path):
+    r, parent, route = reporter(tmp_path)
+    assert r.hold("Found: it") == rp.HELD
+    assert r.at_stop() is None
+    assert parent.calls == [("accepted", "i1")]
+    assert route.claims == ["g1"] and route.posts == [("cred-g1", "i1", "Found: it")]
+    assert rp.outcomes("p-1")[-1]["outcome"] == "passed"
+    with pytest.raises(rp.NoReportOwed):
+        r.hold("again")
+    assert r.at_stop() is None and len(parent.calls) == 1
+
+
+def test_a_failing_report_refuses_tries_stops_then_fails_loudly(tmp_path, caplog):
+    r, parent, route = reporter(tmp_path, duty(fields=("Found",), tries=2))
+    assert r.at_stop() == rp.NOT_SENT
+    r.hold("no field here")
+    assert r.at_stop() == "missing field: Found"
+    with caplog.at_level("WARNING", logger="moxi.turns.report"):
+        assert r.at_stop() is None
+    assert parent.calls == [("ended", "i1", "failed", "missing field: Found", "child")]
+    assert route.posts == []
+    assert any("report.failed" in m.getMessage() for m in caplog.records)
+    last = rp.outcomes("p-1")[-1]
+    assert (last["outcome"], last["tries"]) == ("failed", 3)
+
+
+def test_nothing_found_with_delivery_off_ends_it_and_posts_nothing(tmp_path):
+    r, parent, route = reporter(tmp_path, duty(nothing_found="nothing"))
+    r.hold("nothing")
+    assert r.at_stop() is None
+    assert parent.calls == [("ended", "i1", "nothing-found", None, "child")]
+    assert route.posts == []
+
+
+def test_nothing_found_with_delivery_on_travels_like_a_report(tmp_path):
+    r, parent, route = reporter(tmp_path, duty(nothing_found="nothing",
+                                               deliver_nothing_found=True))
+    r.hold("nothing")
+    r.at_stop()
+    assert parent.calls == [("accepted", "i1")] and len(route.posts) == 1
+
+
+def test_a_post_the_route_refuses_is_told_undeliverable(tmp_path):
+    r, parent, route = reporter(tmp_path, route=Route(refuse="grant-refused: revoked"))
+    r.hold("x")
+    assert r.at_stop() is None
+    assert parent.calls[-1] == ("ended", "i1", "undeliverable", "grant-refused: revoked",
+                                "child")
+    assert rp.outcomes("p-1")[-1]["outcome"] == "undeliverable"
+
+
+def test_no_route_or_no_grant_is_undeliverable(tmp_path):
+    r = rp.Reporter(duty(grant=None), cwd=str(tmp_path), session=lambda: "c-1",
+                    parent=lambda: (parent := Parent()), route_obj=Route(), known={})
+    r.hold("x")
+    r.at_stop()
+    assert rp.outcomes("p-1")[-1]["reason"] == "no granted sender was claimed"
+    r2, parent2, _ = reporter(tmp_path)
+    r2._route = None
+    r2.hold("x")
+    r2.at_stop()
+    assert parent2.calls[-1][2] == "undeliverable"
+
+
+def test_a_report_for_an_ended_invocation_is_late_and_goes_nowhere(tmp_path):
+    r, parent, route = reporter(tmp_path, parent=Parent({"state": ENDED,
+                                                         "end": "superseded"}))
+    r.hold("x")
+    assert r.at_stop() is None
+    assert route.posts == [] and rp.outcomes("p-1")[-1]["outcome"] == "late"
+
+
+def test_a_parent_with_no_endpoint_lets_the_stop_through(tmp_path):
+    r = rp.Reporter(duty(), cwd=str(tmp_path), session=lambda: "c-1",
+                    parent=lambda: None, route_obj=Route(), known={})
+    r.hold("x")
+    assert r.at_stop() is None
+    assert rp.outcomes("p-1")[-1]["outcome"] == "parent-gone"
+
+
+def test_the_childs_end_tells_child_gone_only_while_owed(tmp_path):
+    r, parent, _ = reporter(tmp_path)
+    r.gone("the session ended")
+    assert parent.calls == [("ended", "i1", "child-gone", "the session ended", "child")]
+    r2, parent2, _ = reporter(tmp_path)
+    r2.hold("x")
+    r2.at_stop()
+    r2.gone("the session ended")
+    assert parent2.calls == [("accepted", "i1")]
+
+
+# -- through two real endpoints ---------------------------------------------------------
+
+
+@pytest.fixture
+def pair(make_endpoint, monkeypatch):
+    """A parent endpoint holding invocation i1, and its child's endpoint stamped to
+    report for it through a stand-in route."""
+    route = Route()
+    monkeypatch.setattr(rp, "route", lambda name="session", entries=None: route)
+    parent, _ = make_endpoint(session_id="p-real")
+    parent.invocations.register("i1", "sub", launch_s=30)
+    import os
+    env = {**os.environ, rp.REPORT_ENV: duty(parent="p-real").stamp()}
+    child, harness = make_endpoint(session_id="c-real", env=env)
+    yield parent, child, route
+
+
+@_POSIX
+def test_the_steps_through_real_endpoints_stay_inside_the_stop_bound(pair):
+    parent, child, route = pair
+    session = Session(child.address, child.session(), endpoint_dir=child.dir)
+    assert session.report("Found: it") == {"held": True, "reason": rp.HELD,
+                                           "invocation": "i1"}
+    session.close()
+    started = time.monotonic()
+    assert child.on_stop(StopFacts()) is None
+    took = time.monotonic() - started
+    assert parent.invocations.state("i1") == {"state": IN_FLIGHT, "end": None}
+    assert route.posts == [("cred-g1", "i1", "Found: it")]
+    # The harness bounds a Stop by stop_handler.wait_ms plus 1 s on both harnesses.
+    assert took < child.stop_wait_s + 1.0, took
+
+
+@_POSIX
+def test_a_refused_stop_and_the_report_call_with_nothing_owed(pair, make_endpoint):
+    parent, child, route = pair
+    assert child.on_stop(StopFacts()) == rp.NOT_SENT
+    plain, _ = make_endpoint(session_id="plain")
+    session = Session(plain.address, plain.session(), endpoint_dir=plain.dir)
+    assert session.report("x")["held"] is False
+    assert session.report("x")["reason"] == rp.NO_REPORT_OWED
+    session.close()
+
+
+@_POSIX
+def test_the_start_line_goes_into_the_childs_start_context(pair):
+    _, child, _ = pair
+    context = child.ready("startup", "c-real")
+    assert context is not None and "moxi turns report" in context
+
+
+@_POSIX
+def test_the_childs_end_ends_its_invocation_child_gone(pair):
+    from conftest import end_endpoint
+    parent, child, _ = pair
+    end_endpoint(child)
+    assert parent.invocations.state("i1") == {"state": ENDED, "end": "child-gone"}
+
+
+def test_a_stamp_turns_cannot_read_owes_nothing(turns_env, caplog):
+    import os
+    env = {**os.environ, rp.REPORT_ENV: "{"}
+    with caplog.at_level("ERROR", logger="moxi.turns.endpoint"):
+        ep = Endpoint(FakeHarness(), registry=Registry(), env=env)
+    assert ep.reporter is None
+    assert any("report duty" in r.getMessage() for r in caplog.records)
+
+
+# -- the commands -----------------------------------------------------------------------
+
+
+class OwnSession:
+    session_id = "p-cli"
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.sent = []
+
+    def report(self, text):
+        self.sent.append(text)
+        return self.answer
+
+    def close(self):
+        pass
+
+
+def test_report_hands_the_text_to_its_own_session(monkeypatch, capsys, tmp_path):
+    own = OwnSession({"held": True, "reason": rp.HELD, "invocation": "i1"})
+    monkeypatch.setattr(turns_cli, "_own_session", lambda: own)
+    assert turns_cli.main(["report", "Found: it"]) == 0
+    assert capsys.readouterr().out.strip() == rp.HELD
+    note = tmp_path / "r.md"
+    note.write_text("from a file")
+    assert turns_cli.main(["report", "--file", str(note)]) == 0
+    assert own.sent == ["Found: it", "from a file"]
+    assert turns_cli.main(["report"]) == 2
+    assert turns_cli.main(["report", "x", "--file", str(note)]) == 2
+
+
+def test_report_refused_or_with_no_session(monkeypatch, capsys):
+    own = OwnSession({"held": False, "reason": rp.NO_REPORT_OWED, "invocation": None})
+    monkeypatch.setattr(turns_cli, "_own_session", lambda: own)
+    assert turns_cli.main(["report", "x"]) == 3
+    assert rp.NO_REPORT_OWED in capsys.readouterr().err
+    monkeypatch.setattr(turns_cli, "_own_session", lambda: None)
+    assert turns_cli.main(["report", "x"]) == 1
+
+
+def test_reports_lists_a_sessions_children(monkeypatch, capsys):
+    rp.record({"at": 1.0, "parent": "p-cli", "child": "sub", "session": "c",
+               "invocation": "i9", "outcome": "passed", "tries": 1, "reason": None})
+    rp.record({"at": 2.0, "parent": "other", "child": "x", "session": "c2",
+               "invocation": "i8", "outcome": "failed", "tries": 4, "reason": "r"})
+    monkeypatch.setattr(turns_cli, "_own_session", lambda: OwnSession(None))
+    assert turns_cli.main(["reports"]) == 0
+    out = capsys.readouterr().out
+    assert "sub  passed  tries 1  i9" in out and "i8" not in out
+    assert turns_cli.main(["reports", "other", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [r["invocation"] for r in rows] == ["i8"]

@@ -288,6 +288,33 @@ its config folder (`package.json`, `node_modules` and the rest). Where OpenCode 
 installed, `moxi doctor turns` names a plugin that is missing, or whose settings name a
 ping that isn't there.
 
+## A child's report
+
+A launcher can start a session as a child of another, owing it one report, and stamps the
+child with `MOXI_TURNS_REPORT`: the parent's session id, the firing's invocation id, the
+grant of its sending name, the report's format, how many refusals its stop may take
+(`tries`) and its nothing-found text. The child's agent is told its duty at its start,
+and sends the report itself:
+
+    moxi turns report "Found: ..."
+    moxi turns report --file report.md
+
+The command hands the text to the session's own endpoint, which holds it for the check
+(`held for check`); nothing is sent yet. At each Stop the endpoint checks it: the fields
+it must hold (lines starting `<field>:`) and the references that must point to something
+real (`path`: a backticked path, relative to the child's folder; a module can register
+more kinds in `moxi.turns.reference_kinds`). A failing report refuses the stop with the
+reason, up to `tries` times; after that the stop goes through and the report fails,
+loudly. A passing one is announced to the parent's endpoint and, once it answers, posted
+through the report route a module registers in `moxi.turns.report_routes` (comms, for a
+session child), all before the stop goes through. A report that is exactly the
+nothing-found text is accepted and only logged.
+
+    moxi turns reports [SESSION] [--json]
+
+lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
+`undeliverable`, `late`, `parent-gone`), with the stops each took.
+
 ## Settings
 
 `moxi config turns` shows every key and its value; `moxi config set turns <key> <value>`

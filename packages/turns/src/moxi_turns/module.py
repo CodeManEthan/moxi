@@ -9,7 +9,7 @@ read-only.
 
 INTERFACES = frozenset({2})
 API = "moxi_turns"
-CLI = None
+CLI = "moxi_turns.cli:main"
 SUMMARY = ("Drive a coding-agent session's turns: deliver, steer, compact and read a turn "
            "on any harness.")
 OPTIONAL = {
@@ -28,6 +28,8 @@ INTERNAL_ENV = {
                               "launch names for turns' runner plugin to read",
     "MOXI_TURNS_TOOLS": "a launcher's tool list for one launch, which turns' tool-list "
                         "guard enforces in that session",
+    "MOXI_TURNS_REPORT": "a launcher's report duty for one child launch, which the "
+                         "child's endpoint checks at its Stop",
     "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
                              "turns' user-level Codex guards hook asks whether the host "
                              "judges a call",
@@ -42,6 +44,8 @@ SESSION_ENV = {
     "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude launch "
                               "names, stamped per launch",
     "MOXI_TURNS_TOOLS": "the tool list one launch is limited to, stamped per launch",
+    "MOXI_TURNS_REPORT": "the report one child launch owes the session that fired it, "
+                         "stamped per launch",
 }
 SETTINGS = "settings.toml"
 #: The install questions: one per shipped guard, keyed by its switch, each a noun phrase
@@ -91,6 +95,8 @@ BUDGETS = {"hook_ms": 2.0}
 STORES = {
     "hook-times": {"root": "state", "path": "hook-times.jsonl", "kind": "jsonl",
                    "retention": "7d", "rebuildable": True, "lazy": True},
+    "reports": {"root": "state", "path": "reports.jsonl", "kind": "jsonl",
+                "retention": "30d", "rebuildable": False, "lazy": True},
     "guards-seen": {"root": "state", "path": "guards-seen.json", "kind": "file",
                     "retention": "keep", "rebuildable": True, "lazy": True},
 }

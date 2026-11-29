@@ -89,6 +89,7 @@ from moxi.paths import Layout
 from . import config as turns_config
 from . import invocations as turns_invocations
 from . import kept as turns_kept
+from . import report as turns_report
 from . import listeners as turns_listeners
 from . import protocol
 from .harness import SHELL_STOP_S, CommandRequest, Delivery, Harness, Live
@@ -418,6 +419,19 @@ class Endpoint:
         self.invocations = turns_invocations.Invocations(
             flight_s=self.flight_s, on_end=self._invocation_ended,
             session=lambda: self.ledger.session_id)
+        #: The report this session owes as a child, or None (`report`). A stamp turns
+        #: cannot read is logged and owes nothing, so a broken launch is told loudly
+        #: and never stops the session.
+        self.reporter: turns_report.Reporter | None = None
+        try:
+            duty = turns_report.read_duty(self.env)
+        except turns_report.DutyError as exc:
+            log.error("this session's report duty cannot be read: %s", exc)
+            duty = None
+        if duty is not None:
+            self.reporter = turns_report.Reporter(
+                duty, cwd=getattr(harness, "cwd", None) or os.getcwd(),
+                session=lambda: self.ledger.session_id, env=self.env)
         #: A test's hook: when set, `await answer_hook(method, handed)` runs after a
         #: `deliver` or `steer` is recorded and before its answer is written, so a test
         #: can hold the answer past a caller's read bound. Never set outside tests.
@@ -576,6 +590,8 @@ class Endpoint:
                 for slot in holder.asks.values():
                     slot[0].set()
             self._cond.notify_all()
+        if self.reporter is not None:
+            self.reporter.gone(reason)
         self.invocations.close(reason)
         self._ask(self._event("gone", reason=reason), wait=True)
         self._after_tool.close()
@@ -694,6 +710,12 @@ class Endpoint:
         context = self._ask(event)
         if refresh is not None:
             refresh.join(self.after_tool_wait_s + 1.0)
+        if self.reporter is not None and self.reporter.owes:
+            # The grant is claimed at the session's start, before its first turn.
+            threading.Thread(target=self.reporter.claim, daemon=True,
+                             name="turns-report-claim").start()
+            line = turns_report.duty_line(self.reporter.duty)
+            context = line if not context else f"{line}{turns_listeners.JOIN}{context}"
         return context
 
     def prompt(self, text: str | None = None, origin: str | None = None, *,
@@ -1100,8 +1122,15 @@ class Endpoint:
         return True
 
     def on_stop(self, facts: StopFacts) -> str | None:
-        """A Stop of the main loop: ask the stop handler. A string holds the turn open
-        with that text as the reason; None (no handler, no answer in time) lets it end."""
+        """A Stop of the main loop: a reporting child's check first (`report`), then the
+        stop handler. A string holds the turn open with that text as the reason; None
+        (no handler, no answer in time) lets it end. The handler waits what is left of
+        `stop_handler.wait_ms` after the check, so both stay inside the harness's bound."""
+        started = time.monotonic()
+        if self.reporter is not None and self._gone is None:
+            refused = self.reporter.at_stop()
+            if refused:
+                return refused
         with self._lock:
             holder = self._holder
             if holder is None or self._gone is not None:
@@ -1111,7 +1140,7 @@ class Endpoint:
             holder.asks[ask_id] = slot
             holder.conn.notify_threadsafe(protocol.STOP_ASKED,
                                           {"ask": ask_id, "facts": facts.to_wire()})
-        slot[0].wait(self.stop_wait_s)
+        slot[0].wait(max(0.0, self.stop_wait_s - (time.monotonic() - started)))
         with self._lock:
             # An answer counts only while its ask is open: once it is taken off here,
             # `stop_answer` reads the ask as unknown and answers `taken: false`.
