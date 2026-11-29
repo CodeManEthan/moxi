@@ -72,7 +72,7 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         if one.get("kind") == "gave up" and one.get("ref"):
             said.append(f"main's full run at {str(one.get('head'))[:12]} never started: "
                         f"{one.get('ref')} was pushed twice")
-        elif one.get("kind") == "gave up":
+        elif one.get("kind") == "gave up" and one.get("why") == "no ref":
             said.append(f"main's full run at {str(one.get('head'))[:12]} never showed, "
                         "and the ci setting names no ref to push it to")
     return said + told_lines(queue)

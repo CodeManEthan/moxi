@@ -148,13 +148,16 @@ SPLIT_WHY = "split"
 PUSHED, LOCAL, READ, RERUN = "pushed", "local", queue_file.READ_KIND, "rerun"
 PUSH_FAILED, READ_FAILED = "push failed", "read failed"
 FAILURES, EXCUSED = "failures", "excused"
-#: A target's head whose pushes showed no run, no longer waited for.
+#: A target's head given up: no longer pushed, nor owed a read.
 GAVE_UP = "gave up"
 #: What a local run's event, and the `check.ran` written from it, say of the place of
 #: the machine's check lock the run held (`checking.lock_fields`).
 LOCK_FIELDS = ("check_lock", "available_mib", "need_mib")
 #: Why a head is given up with no push: the `ci` setting names no ref to push it to.
 NO_REF_WHY = "no ref"
+#: Why a pushed head is given up quietly: its push showed no run and nothing still
+#: wants its run (`_Pass.needed`). A red batch that needs it later pushes it again.
+UNNEEDED_WHY = "no batch needs it"
 #: How many reads of a candidate's CI may fail in a row before the queue pauses.
 READ_FAILS_MAX = 5
 #: The identity state comms reads for a name a running session holds.
@@ -539,7 +542,11 @@ class _Pass:
     def red(self, batch: queue_file.Batch, read: queue_ci.Read, *, target: str,
             local_red: bool) -> None:
         """The next step for a red candidate: rerun it once, list its failures, compare
-        them with the target's at `M`, and land it, eject its member, or split it."""
+        them with the target's at `M`, and land it, eject its member, or split it. `M`
+        is pushed for a full run only once the rerun stays red and only while the
+        target is still at `M`; a target that moved before `M`'s run is read ends the
+        batch, to be rebuilt on it, with nothing pushed. A batch whose `M` has its full
+        run read compares with it whether or not the target moved since."""
         ci_red = read.word == ci.RED
         rerun = _newest(batch.runs, RERUN, why=RED_WHY)
         if rerun is None:
@@ -562,12 +569,13 @@ class _Pass:
             self.run_event(batch, FAILURES, failures=failures, runs=list(read.runs))
         else:
             failures = list(found.get("failures") or [])
-        own = self.target_failures(batch, local=local_red)
+        moved = QueueGit(self.root).branch(target) not in (None, batch.main)
+        own = self.target_failures(batch, local=local_red, push=not moved)
         if own is None:
-            if QueueGit(self.root).branch(target) not in (None, batch.main):
+            if moved:
                 self.end_batch(batch, MOVED_WHY, regroups=self.regroups_of(batch))
             else:
-                self.wait(f"the full run of {target} at {batch.main[:12]}", batch)
+                self.wait(self.waits_for(target, batch.main), batch)
             return
         new = failing.new(failures, own)
         if not new:
@@ -605,12 +613,13 @@ class _Pass:
             return True
         return self.clock() - float(rerun.get("at_s") or 0) >= ABSENT_S
 
-    def target_failures(self, batch: queue_file.Batch, *, local: bool) -> list[dict] | None:
+    def target_failures(self, batch: queue_file.Batch, *, local: bool,
+                        push: bool) -> list[dict] | None:
         """The target's failures at the batch's `M`: those of its full run there
-        (`read_head`), and, with `local`, `local` when `ci.local` fails at `M`. None until
-        all are known."""
+        (`read_head`, which, with `push`, pushes `M` when it has no run), and, with
+        `local`, `local` when `ci.local` fails at `M`. None until all are known."""
         head = batch.main
-        known = self.read_head(head)
+        known = self.read_head(head, push=push)
         if known is None:
             return None
         own = list(known.get("failures") or [])
@@ -623,6 +632,17 @@ class _Pass:
                 own.append({"job": LOCAL_JOB, "test": None})
         return own
 
+    def waits_for(self, target: str, head: str) -> str:
+        """What a red batch whose `M` is `head` waits on, naming `M` as given up when
+        the lander pushes it no more."""
+        said = f"the full run of {target} at {head[:12]}"
+        runs = [one for one in queue_file.read(self.repo, self.env).head_runs
+                if one.get("head") == head]
+        if _given_up(runs):
+            said += (", which the lander gave up on: a run there pushed by hand is "
+                     "read, and the batch goes on")
+        return said
+
     # -- the target's full runs ---------------------------------------------------------
 
     def read_head(self, head: str, *, push: bool = False) -> dict | None:
@@ -630,18 +650,21 @@ class _Pass:
         green, or once the run has ended and, when red, after one rerun of its failed
         jobs. None until then. Only the full run's workflows are read (`read_full`), so
         a candidate's scoped run at the same commit never stands in for it, while a
-        candidate's run of the full workflows there is that run. With `push`, a head
-        with no run is pushed to the target's `ci` ref, again once when no run shows
-        `ABSENT_S` after the push; then it is given up on (`GAVE_UP`) and the director
-        is told. With no `ref` to push to, it is given up once it has read absent for
-        `ABSENT_S`."""
+        candidate's run of the full workflows there is that run. A head given up is
+        still read, with no push, so a run pushed there by hand is read like any other.
+        A head that shows no run, or a cancelled one, is pushed for one only by
+        `no_run`'s rules: with `push` when it was never pushed, and as an owed head."""
+        return self.head_state(head, push=push)[0]
+
+    def head_state(self, head: str, *, push: bool = False) -> tuple[dict | None, bool]:
+        """`read_head`'s reading of `head`, and whether its full run still goes: read
+        pending, or red and not yet read past its one rerun, which a push to the same
+        ref would cancel."""
         queue = queue_file.read(self.repo, self.env)
         known = queue.main_at(head)
         if known is not None:
-            return known
+            return known, False
         runs = [one for one in queue.head_runs if one.get("head") == head]
-        if _newest(runs, GAVE_UP) is not None:
-            return None
         read = self.ci.read_full(self.place, head)
         last = _newest(runs, READ)
         if _read_differs(last, read):
@@ -652,7 +675,7 @@ class _Pass:
             self.say_running(f"{self.target_name() or 'the target'}'s full run at "
                              f"{head[:12]}", last, read)
         if read.word == ci.GREEN:
-            return self.main_read(queue_file.GREEN, head, read, [])
+            return self.main_read(queue_file.GREEN, head, read, []), False
         if read.word == ci.RED:
             rerun = _newest(runs, RERUN)
             if rerun is None:
@@ -661,38 +684,87 @@ class _Pass:
                     "event": queue_file.RUN, "head": head, "kind": RERUN,
                     "runs": list(read.runs), "at_s": self.clock(), "code": said.code,
                     "said": said.said}, self.env)
-                return None
+                return None, True
             if not self.rerun_over(runs, rerun):
-                return None
+                return None, True
             return self.main_read(queue_file.RED, head, read,
-                                  self.ci.failures(self.place, head, read))
-        if push and read.word in (ci.ABSENT, queue_ci.CANCELLED):
-            self.push_head(head, runs)
-        return None
+                                  self.ci.failures(self.place, head, read)), False
+        if read.word in (ci.ABSENT, queue_ci.CANCELLED):
+            self.no_run(head, runs, push=push)
+        return None, read.word == ci.PENDING
 
-    def push_head(self, head: str, runs: list[dict]) -> None:
-        """Push `head` to the target's `ci` ref, forced, when it has no run: once, again
-        once `ABSENT_S` after the push, then give it up. With no ref to push to, give it
-        up once it has read absent for `ABSENT_S`."""
+    def no_run(self, head: str, runs: list[dict], *, push: bool) -> None:
+        """What a head whose full run shows none, or a cancelled one, gets. A head given
+        up after its pushes (or with no ref) is not pushed again. One never pushed, or
+        given up quietly, is pushed only with `push`, by a red batch that needs it. An
+        owed head (`owed_heads`) waits `ABSENT_S` after its push; then it is pushed
+        again once while its run is still wanted (`needed`), else given up quietly
+        (`UNNEEDED_WHY`, no notice); after a second push it is given up and the
+        director told."""
+        given_up = _newest(runs, GAVE_UP)
+        if _given_up(runs):
+            return
+        since = runs[runs.index(given_up) + 1:] if given_up is not None else runs
+        pushes = [one for one in since if one.get("kind") == PUSHED]
+        if not pushes:
+            if push:
+                self.push_head(head, runs)
+            return
+        if self.clock() - float(pushes[-1].get("pushed_s") or 0) < ABSENT_S:
+            return
         target = self.target_name()
         if target is None:
             return
-        if self.ref_template is None:
-            self.give_up_unpushed(head, target, runs)
-            return
-        pushes = [one for one in runs if one.get("kind") == PUSHED]
-        if pushes and self.clock() - float(pushes[-1].get("pushed_s") or 0) < ABSENT_S:
-            return
-        ref = ci.ref_for(self.ref_template, target)
         if len(pushes) >= 2:
+            ref = pushes[-1].get("ref")
             queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
                                           "kind": GAVE_UP, "ref": ref}, self.env)
             self.tell_director(
                 "main run", f"gave up:{head}",
                 f"{target}'s full run at {head[:12]} never started: {ref} was pushed "
                 f"twice and no run showed {int(ABSENT_S)} s after either push. The "
-                f"lander stopped waiting for it. Push {ref} by hand to run it.")
+                f"lander pushes it no more but still reads that commit: push "
+                f"{head[:12]} to {ref} by hand and the lander reads that run, and a red "
+                "batch waiting on it goes on.")
             return
+        if push or self.needed(head):
+            self.push_head(head, runs)
+            return
+        queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
+                                      "kind": GAVE_UP, "why": UNNEEDED_WHY}, self.env)
+        self.say(f"lander of {self.repo}: {head[:12]}'s push showed no run and no batch "
+                 "needs it: no longer waited for")
+
+    def needed(self, head: str) -> bool:
+        """Whether the target's full run at `head` is still wanted, the target still at
+        `head`: a running red batch's `M` is `head` and its failures are listed (it
+        stayed red after its rerun), or main is known red, so the run may end the
+        spell."""
+        queue = queue_file.read(self.repo, self.env)
+        if not _main_red(queue) and not any(
+                one.main == head and _newest(one.runs, FAILURES) is not None
+                for one in queue.running_batches()):
+            return False
+        target = self.target_name()
+        return target is not None and QueueGit(self.root).branch(target) == head
+
+    def push_head(self, head: str, runs: list[dict]) -> None:
+        """Push `head` to the target's `ci` ref, forced: the one way any caller pushes
+        a head. Nothing is pushed while an older owed head's run still goes
+        (`head_state`), since a newer push to the ref would cancel it; one with no run
+        going does not hold it up. With no ref to push to, give `head` up once it has
+        read absent for `ABSENT_S`."""
+        target = self.target_name()
+        if target is None:
+            return
+        if self.ref_template is None:
+            self.give_up_unpushed(head, target, runs)
+            return
+        owed = owed_heads(queue_file.read(self.repo, self.env))
+        older = owed[:owed.index(head)] if head in owed else owed
+        if any(self.head_state(one)[1] for one in older):
+            return
+        ref = ci.ref_for(self.ref_template, target)
         pushed = self.ci.push(self.place, head, ref)
         queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
                                       "kind": PUSHED, "ref": ref, "pushed_s": self.clock(),
@@ -701,7 +773,7 @@ class _Pass:
                  + ("" if pushed.code == 0 else f", refused: {pushed.said}"))
 
     def give_up_unpushed(self, head: str, target: str, runs: list[dict]) -> None:
-        """Give up `head`, which the `ci` setting names no ref to push to, once its read
+        """Give up `head`, which the `ci` setting names no ref to push it to, once its read
         has said `absent` for `ABSENT_S`, and tell the director once."""
         last = _newest(runs, READ)
         if last is None or last.get("reading") != ci.ABSENT \
@@ -714,8 +786,9 @@ class _Pass:
             f"{target}'s full run at {head[:12]} never showed: no run of its full "
             f"workflows was there {int(ABSENT_S)} s after it was first read, and "
             f"{self.repo}'s ci setting names no ref the lander could push it to. The "
-            "lander stopped waiting for it. Run the full workflows at that commit by "
-            "hand to read it.")
+            "lander stopped waiting for it but still reads that commit: run the full "
+            "workflows there by hand and the lander reads that run, and a red batch "
+            "waiting on it goes on.")
 
     def target_name(self) -> str | None:
         """The target the queue lands on: the newest batch's."""
@@ -726,24 +799,49 @@ class _Pass:
         return None
 
     def main_afterwards(self) -> None:
-        """The target's head always gets a full run, and none is cancelled: each pushed
-        head not yet read is read, oldest first, and while one has not ended nothing is
-        pushed; then the head, when it has no run read, is read or pushed."""
+        """Read the target's full runs at the pass's end: each owed head
+        (`owed_heads`), oldest first, by the rules every read of a head follows
+        (`head_state`), then the target's head, so a full run that exists there
+        (pushed by hand, or a candidate's run of the full workflows) is read and starts
+        or ends a red spell. The head is pushed for a run only while main is known red
+        and it is a landing never pushed (`after_landing`), so the fix's landing gets a
+        run whose green read ends the spell; otherwise a head with no run is neither
+        pushed nor given up here."""
         if self.ci is None:
             return
         target = self.target_name()
-        head = None if target is None else QueueGit(self.root).branch(target)
-        if head is None:
+        if target is None:
             return
-        queue = queue_file.read(self.repo, self.env)
-        for older in owed_heads(queue):
-            if older != head and self.read_head(older) is None:
-                return
+        head = QueueGit(self.root).branch(target)
+        for one in owed_heads(queue_file.read(self.repo, self.env)):
+            self.read_said(target, one)
+        if head is not None:
+            self.read_said(target, head, push=self.after_landing(head))
+
+    def read_said(self, target: str, head: str, *, push: bool = False) -> None:
+        """Read the target's full run at `head` (`read_head`); a read that fails is
+        said, and tried again at the next pass."""
         try:
-            self.read_head(head, push=True)
+            self.read_head(head, push=push)
         except ci.ReadFailed as exc:
             self.say(f"lander of {self.repo}: {target}'s run at {head[:12]} can't be "
                      f"read: {exc}")
+
+    def after_landing(self, head: str) -> bool:
+        """Whether the target's head `head` is pushed for a full run at the pass's end:
+        main is known red (the newest `green` or `red` event is `red`), `head` is a
+        landing of the queue, the `ci` setting names a ref, and `head` has no full run
+        read and was never pushed nor given up. While a run the lander pushed still
+        goes, the push helper waits; a newer landing meanwhile is pushed in its place."""
+        queue = queue_file.read(self.repo, self.env)
+        if self.ref_template is None or not _main_red(queue) \
+                or queue.main_at(head) is not None:
+            return False
+        if any(one.get("head") == head and one.get("kind") in (PUSHED, GAVE_UP)
+               for one in queue.head_runs):
+            return False
+        return any(one.get("event") == queue_file.LANDED and one.get("landing") == head
+                   for one in queue.events)
 
     def main_read(self, kind: str, head: str, read: queue_ci.Read,
                   failures: list[dict]) -> dict:
@@ -1346,34 +1444,36 @@ def _runs(event: dict) -> str:
 
 
 def owed_heads(queue: queue_file.Queue) -> list[str]:
-    """The target's heads pushed for a full run and not read yet nor given up, oldest
-    first."""
-    found: list[str] = []
-    for one in queue.head_runs:
+    """The target's heads the lander pushed for a full run and has neither read nor
+    given up since, oldest push first."""
+    first: dict[str, int] = {}
+    for index, one in enumerate(queue.head_runs):
         head = str(one.get("head"))
-        if one.get("kind") == PUSHED and head not in found:
-            found.append(head)
-    given_up = {str(one.get("head")) for one in queue.head_runs
-                if one.get("kind") == GAVE_UP}
-    return [head for head in found
-            if queue.main_at(head) is None and head not in given_up]
+        if one.get("kind") == GAVE_UP:
+            first.pop(head, None)
+        elif one.get("kind") == PUSHED and head not in first:
+            first[head] = index
+    return [head for head in sorted(first, key=first.__getitem__)
+            if queue.main_at(head) is None]
 
 
-def main_owed(repo: str, queue: queue_file.Queue) -> bool:
-    """Whether the target's head has no full run read yet, nor given up on, so the
-    lander stays; False before any batch was built, since no target is known."""
-    target = next((one.target for one in reversed(queue.batches) if one.target), None)
-    if target is None:
-        return False
-    try:
-        _key, root = folders.root(repo)
-        head = QueueGit(root).branch(target)
-    except (RoundsError, GitError):
-        return False
-    if head is None or queue.main_at(head) is not None:
-        return False
-    return not any(one.get("kind") == GAVE_UP and one.get("head") == head
-                   for one in queue.head_runs)
+def main_owed(queue: queue_file.Queue) -> bool:
+    """Whether a head the lander pushed is still owed a read (`owed_heads`), so the
+    lander stays. Each one is read or given up within one full run, or two
+    `ABSENT_S` windows after its pushes."""
+    return bool(owed_heads(queue))
+
+
+def _main_red(queue: queue_file.Queue) -> bool:
+    """Whether main is known red: the newest full run read on the target is `red`."""
+    return bool(queue.mains) and queue.mains[-1].get("event") == queue_file.RED
+
+
+def _given_up(runs: list[dict]) -> bool:
+    """Whether a head's `runs` give it up for good: its newest give-up is after two
+    pushes, or for want of a ref, not a quiet one (`UNNEEDED_WHY`)."""
+    given_up = _newest(runs, GAVE_UP)
+    return given_up is not None and given_up.get("why") != UNNEEDED_WHY
 
 
 def _where(name: str, settings) -> write.Where:
@@ -1395,5 +1495,5 @@ class QueueGit(finishing.MergeGit):
 
 
 __all__ = ["LANDER", "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",
-           "READ_FAILS_MAX", "GAVE_UP", "NO_REF_WHY", "place_of", "take", "step",
-           "owed_heads", "main_owed", "QueueGit"]
+           "READ_FAILS_MAX", "GAVE_UP", "NO_REF_WHY", "UNNEEDED_WHY", "place_of", "take",
+           "step", "owed_heads", "main_owed", "QueueGit"]
