@@ -6,13 +6,53 @@ The run checks exercise every supported shell installed on this machine.
 from __future__ import annotations
 
 import os
+import json
 import shlex
+import shutil
 import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from moxi_turns import codex_shell
+from moxi_turns import codex_hooks, codex_shell, codex_user, guards_ping
+
+
+def stand_in_ping(root: Path) -> list[str]:
+    """A real guards-only ping at a path with spaces and non-ASCII text."""
+    from moxi import paths
+
+    program_dir = root / "dir with space" / "it's ü"
+    program_dir.mkdir(parents=True)
+    if os.name == "nt":
+        program = program_dir / "moxi-turns-ping.exe"
+        shutil.copy2(paths.script("moxi-turns-ping"), program)
+    else:
+        program = program_dir / "moxi-turns-ping"
+        call = [sys.executable, "-c",
+                "import sys; from moxi_turns.guards_ping import main; sys.exit(main())"]
+        program.write_text("#!/bin/sh\nexec " + shlex.join(call) + ' "$@"\n')
+        program.chmod(0o755)
+    return [str(program), "--guards-only", "--harness", "codex"]
+
+
+def answered(ran: codex_shell.Ran) -> bool:
+    """Whether a run returned the guards-only ping's cannot-check refusal."""
+    lines = [line.strip() for line in ran.stdout.splitlines() if line.strip()]
+    if ran.error is not None or ran.returncode != 0 or not lines:
+        return False
+    try:
+        answer = json.loads(lines[-1])
+    except ValueError:
+        return False
+    return answer == json.loads(guards_ping.codex_deny(guards_ping.CANNOT_CHECK))
+
+
+def run_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop(codex_hooks.HOST_ENV, None)
+    return env
 
 
 def test_the_posix_form_reads_back_to_the_same_words():
@@ -170,3 +210,67 @@ def test_a_user_with_no_login_shell_gets_bin_sh(monkeypatch):
         system="linux", which=lambda name, path=None: None,
         isfile={"/bin/sh"}.__contains__,
     ) == codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-c",))
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["pwsh", "powershell", "cmd"] if os.name == "nt" else ["sh", "bash", "zsh", "pwsh"],
+)
+def test_a_ping_at_a_spaced_path_runs_under_each_hook_shell_here(name, tmp_path):
+    program = shutil.which(name)
+    if program is None:
+        pytest.skip(f"no {name} on this machine")
+    kind = codex_shell.CMD if name == "cmd" else \
+        codex_shell.POWERSHELL if name in {"pwsh", "powershell"} else codex_shell.POSIX
+    shell = codex_shell.HookShell(kind, program, codex_shell.ARGS[kind])
+    command = codex_shell.command_line(stand_in_ping(tmp_path), shell)
+    ran = codex_shell.run_command(command, shell, stdin="{}",
+                                  timeout_s=codex_shell.RUN_CHECK_S, env=run_env())
+    assert answered(ran), ran
+
+
+def test_a_ping_at_a_spaced_path_runs_under_the_shell_codex_picks_here(tmp_path):
+    shell = codex_shell.hook_shell()
+    command = codex_shell.command_line(stand_in_ping(tmp_path), shell)
+    ran = codex_shell.run_command(command, shell, stdin="{}",
+                                  timeout_s=codex_shell.RUN_CHECK_S, env=run_env())
+    assert answered(ran), ran
+
+
+def test_a_command_naming_a_missing_program_fails_the_check(tmp_path):
+    name = "moxi-turns-ping.exe" if os.name == "nt" else "moxi-turns-ping"
+    argv = [str(tmp_path / "dir with space" / name), "--guards-only", "--harness", "codex"]
+    codex_user.place(ping=argv)
+    ok, said = codex_user.run_check()
+    assert not ok
+    assert codex_shell.hook_shell().program in said
+    assert "exit" in said
+
+
+@pytest.mark.skipif(
+    os.name != "nt" or codex_shell.hook_shell().kind != codex_shell.POWERSHELL,
+    reason="needs Windows, where Codex runs hooks through PowerShell",
+)
+def test_b3s_form_fails_under_powershell(tmp_path):
+    argv = stand_in_ping(tmp_path)
+    codex_user.place(ping=argv)
+    path = codex_user.codex_dir() / codex_user.HOOKS_FILE
+    data = json.loads(path.read_text())
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = subprocess.list2cmdline(argv)
+    path.write_text(json.dumps(data))
+    assert not codex_user.run_check()[0]
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or codex_shell.hook_shell().kind != codex_shell.POSIX,
+    reason=f"needs a POSIX hook shell here; found {codex_shell.hook_shell().kind}",
+)
+def test_the_powershell_form_fails_under_sh(tmp_path):
+    argv = stand_in_ping(tmp_path)
+    codex_user.place(ping=argv)
+    path = codex_user.codex_dir() / codex_user.HOOKS_FILE
+    data = json.loads(path.read_text())
+    data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] = \
+        codex_shell.command_line(argv, codex_shell.POWERSHELL)
+    path.write_text(json.dumps(data))
+    assert not codex_user.run_check()[0]

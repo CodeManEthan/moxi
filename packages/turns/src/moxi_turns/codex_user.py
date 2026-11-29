@@ -44,6 +44,10 @@ Removal takes turns' hook out whether or not Codex is still installed.
 
 Every write holds turns' lock on the Codex config (`lock_path`) and goes through the
 core's TOML editor, which keeps the file's comments and order.
+
+The run check starts the written command through Codex's hook shell. Setup runs it after
+each write, and the doctor's "Codex hook runs" row runs it on every doctor pass, because
+a trusted command can still fail to start and Codex then runs the call.
 """
 
 from __future__ import annotations
@@ -651,6 +655,85 @@ SKIPPED = ("Codex is not installed; skipped its guards hook. Run moxi install tu
            "again once Codex is installed to place it.")
 #: How each doctor row that speaks of Codex's hook says Codex isn't here (`installed`).
 NOT_INSTALLED = "Codex is not installed here"
+RUN_ROW = "Codex hook runs"
+
+
+def run_check(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
+    """Run the placed command as Codex runs a hook and check the ping's answer.
+
+    A guards-only ping given ``{}`` has no tool name, so it prints Codex's refusal with
+    `guards_ping.CANNOT_CHECK` and exits 0, loading no guards and writing nothing. This
+    proves the shell parses the command, the program starts, its interpreter imports
+    turns, and the ping answers as Codex's hook. This function never raises.
+    """
+    from . import guards_ping
+
+    try:
+        placed = find(env)
+    except (CodexConfigError, LookupError) as exc:
+        return False, f"the Codex config can't be read: {exc}"
+    if placed is None:
+        try:
+            config_dir = codex_dir(env)
+        except LookupError as exc:
+            return False, f"the Codex config can't be read: {exc}"
+        return False, f"turns' guards hook is not in {config_dir}"
+    shell = codex_shell.hook_shell(env)
+    command = placed.group["hooks"][0]["command"]
+    run_env = dict(os.environ if env is None else env)
+    run_env.pop(codex_hooks.HOST_ENV, None)
+    try:
+        ran = codex_shell.run_command(command, shell, stdin="{}",
+                                      timeout_s=codex_shell.RUN_CHECK_S, env=run_env)
+        lines = [line.strip() for line in ran.stdout.splitlines() if line.strip()]
+        last = lines[-1] if lines else ""
+        expected = json.loads(guards_ping.codex_deny(guards_ping.CANNOT_CHECK))
+        try:
+            answer = json.loads(last) if last else None
+        except ValueError:
+            answer = None
+    except Exception as exc:  # noqa: BLE001 - a doctor check reports every failure
+        ran = None
+        last = ""
+        why = str(exc).strip() or type(exc).__name__
+    else:
+        if ran.error is None and ran.returncode == 0 and answer == expected:
+            return True, (f"Codex runs hooks through {shell.program}, and turns' hook "
+                          "command starts the ping there")
+        if ran.error is not None:
+            why = ran.error
+        elif ran.returncode != 0:
+            stderr = next((line.strip() for line in ran.stderr.splitlines() if line.strip()), "")
+            why = f"exit {ran.returncode}: {stderr}" if stderr else \
+                f"exit {ran.returncode} with nothing on standard error"
+        else:
+            why = f"exit 0 with other output: {last[:200] or 'nothing'}"
+    return False, (f"Codex runs hooks through {shell.program}, and turns' hook command in "
+                   f"{placed.path} doesn't start the ping there: {why}")
+
+
+def run_row(env: Mapping[str, str] | None = None):
+    """The doctor's row that sees a command the shell cannot parse.
+
+    The trust rows cannot see that fault because such a command is still trusted.
+    """
+    from moxi.doctor import Row
+
+    from .config import MODULE
+
+    if not installed(env):
+        return Row(MODULE, RUN_ROW, "off", f"{NOT_INSTALLED}, so no hook of turns' runs here")
+    try:
+        placed = find(env)
+    except (CodexConfigError, LookupError):
+        placed = None
+    if placed is None:
+        return Row(MODULE, RUN_ROW, "off", f'no hook of turns\' to run; the "{ROW}" row says why')
+    ok, said = run_check(env)
+    if ok:
+        return Row(MODULE, RUN_ROW, "ok", said)
+    return Row(MODULE, RUN_ROW, "fail",
+               f"{said}. Codex reads a hook that fails as no answer and runs the call", _FIX)
 
 
 def row(env: Mapping[str, str] | None = None, *, cwd=None,
@@ -742,9 +825,10 @@ def _not_installed_row(row_type, module, env: Mapping[str, str] | None):
 
 
 __all__ = ["ASK_TIMEOUT_S", "CODEX_HOME_ENV", "CONFIG_FILE", "CodexConfigError",
-           "CodexUnasked", "HOOKS_FILE", "Placed", "ROW", "TIMEOUT_S", "ask", "codex_dir",
+           "CodexUnasked", "HOOKS_FILE", "Placed", "ROW", "RUN_ROW", "TIMEOUT_S", "ask", "codex_dir",
            "NOT_INSTALLED", "NO_UNIX_SOCKETS", "command_line", "command_words",
            "files_status", "find",
            "find_program", "group_hash", "installed", "is_ours", "patterns", "ping_argv",
-           "ping_present", "place", "remove", "row", "SKIPPED", "trust_entry", "trust_key",
+           "ping_present", "place", "remove", "row", "run_check", "run_row", "SKIPPED",
+           "trust_entry", "trust_key",
            "unix_sockets", "wanted"]

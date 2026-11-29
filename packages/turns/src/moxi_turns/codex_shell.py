@@ -37,6 +37,7 @@ POSIX_FALLBACKS = {
     "sh": ("/bin/sh",),
     "pwsh": ("/usr/local/bin/pwsh",),
 }
+RUN_CHECK_S = 10.0
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,16 @@ class HookShell:
 
 class CommandFormError(ValueError):
     """A command word cannot be carried intact by a shell."""
+
+
+@dataclass(frozen=True)
+class Ran:
+    """The result of starting a hook command through its shell."""
+
+    returncode: int | None
+    stdout: str
+    stderr: str
+    error: str | None
 
 
 def _shell_name(path: str) -> str | None:
@@ -262,8 +273,34 @@ def split_command(command: str, *, windows: bool | None = None) -> list[str]:
     return words
 
 
+def run_command(command: str, shell: HookShell, *, stdin: str, timeout_s: float,
+                env: Mapping[str, str]) -> Ran:
+    """Run ``command`` through ``shell`` as Codex starts one hook."""
+    args: list[str] | str = [shell.program, *shell.args, command]
+    if os.name == "nt" and any(arg.lower() == "/c" for arg in shell.args):
+        args = subprocess.list2cmdline([shell.program, *shell.args]) + f' "{command}"'
+    try:
+        proc = subprocess.Popen(
+            args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=dict(env), creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+    except OSError as exc:
+        return Ran(None, "", "", f"{shell.program} did not start: {exc}")
+    try:
+        out, err = proc.communicate(stdin.encode("utf-8"), timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        return Ran(None, "", "", f"no answer within {timeout_s:g} s")
+    return Ran(proc.returncode, out.decode("utf-8", "replace"),
+               err.decode("utf-8", "replace"), None)
+
+
 __all__ = [
-    "ARGS", "CMD", "POSIX", "POSIX_FALLBACKS", "POWERSHELL", "PS_QUOTES",
-    "WINDOWS_FALLBACKS", "CommandFormError", "HookShell", "command_line", "hook_shell",
-    "split_command",
+    "ARGS", "CMD", "POSIX", "POSIX_FALLBACKS", "POWERSHELL", "PS_QUOTES", "RUN_CHECK_S",
+    "WINDOWS_FALLBACKS", "CommandFormError", "HookShell", "Ran", "command_line",
+    "hook_shell", "run_command", "split_command",
 ]

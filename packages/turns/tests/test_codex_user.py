@@ -22,8 +22,9 @@ import pytest
 
 import fake_codex
 from conftest import write_config
-from moxi_turns import codex_hooks, codex_shell, codex_user, guards_ping, harness_setup
+from moxi_turns import codex, codex_hooks, codex_shell, codex_user, guards_ping, harness_setup
 from moxi_turns.codex_user import CONFIG_FILE, HOOKS_FILE
+from test_codex_shell import stand_in_ping
 
 PING = ["/opt/moxi/bin/moxi-turns-ping", "--guards-only", "--harness", "codex"]
 MOVED = ["/srv/other/bin/moxi-turns-ping", "--guards-only", "--harness", "codex"]
@@ -417,7 +418,8 @@ def no_opencode(monkeypatch):
 
 
 def test_setup_and_teardown_place_and_remove_the_hook(some_codex, capsys):
-    assert harness_setup.setup() == 0, capsys.readouterr()
+    assert harness_setup.setup() == 0
+    assert "starts the ping there" in capsys.readouterr().out
     placed = codex_user.find()
     assert placed is not None and placed.path == config_dir() / HOOKS_FILE
     assert harness_setup.teardown() == 0, capsys.readouterr()
@@ -515,6 +517,63 @@ def here_ping(tmp_path) -> list[str]:
 
 def doctor_row(**kwargs):
     return codex_user.row(cwd=config_dir().parent, **kwargs)
+
+
+def test_the_run_row_passes_with_the_ping_at_a_spaced_path(some_codex, tmp_path):
+    codex_user.place(ping=stand_in_ping(tmp_path))
+    row = codex_user.run_row()
+    assert row.state == "ok", row
+    assert codex_shell.hook_shell().program in row.detail
+
+
+def test_the_run_row_fails_when_the_hook_names_a_missing_program(some_codex, tmp_path):
+    name = "moxi-turns-ping.exe" if os.name == "nt" else "moxi-turns-ping"
+    argv = [str(tmp_path / "dir with space" / name), "--guards-only", "--harness", "codex"]
+    codex_user.place(ping=argv)
+    row = codex_user.run_row()
+    assert row.state == "fail", row
+    assert row.fix == "moxi install turns"
+    assert codex_shell.hook_shell().program in row.detail
+    assert "runs the call" in row.detail
+
+
+def test_the_run_row_is_off_without_codex_or_without_a_group(monkeypatch):
+    row = codex_user.run_row()
+    assert row.state == "off"
+    assert row.detail.startswith(codex_user.NOT_INSTALLED)
+
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: "/x/codex")
+    row = codex_user.run_row()
+    assert row.state == "off"
+    assert codex_user.ROW in row.detail
+
+    config_dir().mkdir(parents=True)
+    (config_dir() / CONFIG_FILE).write_text("[broken\n")
+    row = codex_user.run_row()
+    assert row.state == "off"
+
+
+def test_the_run_row_follows_the_hook_row(monkeypatch):
+    names = [row.name for row in codex.rows()]
+    assert names.index(codex_user.RUN_ROW) == names.index(codex_user.ROW) + 1
+
+
+def test_setup_fails_when_the_written_hook_doesnt_run(monkeypatch, some_codex, tmp_path,
+                                                       capsys):
+    name = "moxi-turns-ping.exe" if os.name == "nt" else "moxi-turns-ping"
+    argv = [str(tmp_path / "dir with space" / name), "--guards-only", "--harness", "codex"]
+    monkeypatch.setattr(codex_user, "ping_argv", lambda: argv)
+    assert harness_setup.setup() == 1
+    err = capsys.readouterr().err
+    assert "is written but doesn't run" in err
+    assert codex_shell.hook_shell().program in err
+    assert codex_user.find() is not None
+
+
+def test_setup_passes_when_the_written_hook_runs(monkeypatch, some_codex, tmp_path, capsys):
+    monkeypatch.setattr(codex_user, "ping_argv", lambda: stand_in_ping(tmp_path))
+    assert harness_setup.setup() == 0
+    assert "starts the ping there" in capsys.readouterr().out
 
 
 @needs_unix_sockets

@@ -1862,8 +1862,9 @@ def rows() -> list[moxi_doctor.Row]:
     missing hook command in an installed turns is a fault, and so is a `codex.program`
     that names no program here. With Codex not installed (`codex_user.installed`) the hook
     command row reads `off` in the words of the hook's row. Last, the guards hook in the
-    user's Codex config (`codex_user.row`), which asks Codex whether it trusts the
-    hook."""
+    user's Codex config (`codex_user.row`), which asks Codex whether it trusts the hook,
+    then the run of the hook's command through Codex's hook shell
+    (`codex_user.run_row`)."""
     from .codex_host import EXTRA_IMPORT, codex_host_available
 
     installed = codex_host_available()
@@ -1895,6 +1896,7 @@ def rows() -> list[moxi_doctor.Row]:
         else:
             output.append(moxi_doctor.Row(MODULE, "Codex hook command", "ok", str(ping)))
     output.append(codex_user.row())
+    output.append(codex_user.run_row())
     return output
 
 
