@@ -57,17 +57,17 @@ it there, before any step runs. Then, in order:
    `queue.yml` `moxi-dev` (`READ_BY`); the other workflows (`.github/`), `docs/` and
    `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root `pyproject.toml` touches
    `moxi` and `moxi-dev`, the license, the git files and the static steps' allow files
-   `moxi-dev`, and the lock and `SECURITY.md` nothing (`ROOT_READERS`). A page's
-   generated `build-stamp.txt` picks nothing. Any other root path, the web toolchain's
-   files and a root file added later among them, picks every package. No dependent is
-   added.
+   `moxi-dev`, `tools/web/client.d.ts` `ui` and `moxi-dev`, and the lock and
+   `SECURITY.md` nothing (`ROOT_READERS`). A page's generated `build-stamp.txt` picks
+   nothing. Any other root path, the web toolchain's other files and a root file added
+   later among them, picks every package. No dependent is added.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
    `packages/moxi-dev/` picks every package, but its rename table, which the renames
    step above reads whatever the pick, picks only `moxi-dev`; a path under `packages/`
    outside every member, and every root path but those `READ_BY` and `PICKS_NOTHING`
-   name, the lock and the root `pyproject.toml` among them, picks every package. A page's
-   generated `build-stamp.txt` picks its package. Then every
+   name, the lock, root `pyproject.toml` and `tools/web/client.d.ts` among them, picks
+   every package. A page's generated `build-stamp.txt` picks its package. Then every
    package that depends on a picked one, by its declared dependencies, optional
    dependencies or dependency groups, is picked too, and so on until nothing is added: a
    plain path filter would skip a dependent's tests and its contract check. An edge to
@@ -402,6 +402,8 @@ READ_BY = {"README.md": "memory",
 # them, and the lock's reach is the dependents' pick's. Under `--with-dependents` each of
 # these picks every package, as any root path outside `READ_BY` and `PICKS_NOTHING` does.
 ROOT_READERS = {"pyproject.toml": ("moxi", "moxi-dev"),
+                # ui's tests/test_web.py and moxi-dev's tests/test_stamp.py read this.
+                "tools/web/client.d.ts": ("ui", "moxi-dev"),
                 "LICENSE": ("moxi-dev",),
                 ".gitignore": ("moxi-dev",),
                 ".gitattributes": ("moxi-dev",),
@@ -1258,8 +1260,9 @@ def _parser() -> argparse.ArgumentParser:
                     "then the import rules and the tests "
                     "of every package the change touches, in an environment of the "
                     "check's own. In the touched pick, a page's build stamp picks "
-                    "nothing; with --with-dependents, it picks its package. Run it "
-                    "from the repository's root.")
+                    "nothing and tools/web/client.d.ts picks ui and moxi-dev; with "
+                    "--with-dependents, each keeps its wider pick. Run it from the "
+                    "repository's root.")
     parser.add_argument("--full", action="store_true",
                         help="check every package, whatever changed, and run every "
                              "test tier but live")

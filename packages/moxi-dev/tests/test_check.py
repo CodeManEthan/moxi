@@ -479,6 +479,7 @@ PICK_TABLE = [
     ([".residue-allow"], ["moxi-dev"], EVERY),
     (["SECURITY.md"], [], EVERY),
     (["package.json"], EVERY, EVERY),
+    (["tools/web/client.d.ts"], ["ui", "moxi-dev"], EVERY),
     (["tools/web/build.mjs"], EVERY, EVERY),
     (["a-root-file-no-table-lists.txt"], EVERY, EVERY),
     (["packages/moxi/src/moxi/x.py"], ["moxi"], closure_of(["moxi"])),
@@ -522,6 +523,20 @@ def test_the_real_workspace_picks_by_both_rules(paths, touched, wide):
 def test_the_table_has_a_row_for_every_root_reader():
     rows = {paths[0] for paths, _, _ in PICK_TABLE if len(paths) == 1}
     assert set(check.ROOT_READERS) <= rows
+
+
+def test_a_ui_change_with_generated_declarations_and_stamps_picks_ui_and_the_check():
+    packages = _real_workspace()
+    stamps = sorted(
+        path.relative_to(REPO).as_posix()
+        for path in REPO.glob("packages/*/src/*/web/build-stamp.txt")
+    )
+    assert len(stamps) == 13
+    paths = [f"packages/ui/web/src/changed-{number}.ts" for number in range(10)]
+    paths += ["tools/web/client.d.ts", *stamps]
+    assert [package.dir for package in check.pick(
+        packages, paths, with_dependents=False
+    )] == ["moxi-dev", "ui"]
 
 
 # --- the steps -------------------------------------------------------------------------
