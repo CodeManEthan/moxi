@@ -113,6 +113,11 @@ def test_a_resume_address_opens_the_box_on_that_session_and_resumes_on_the_butto
     expect(piece.locator(".where")).to_have_attribute("data-word", "Folder")
     expect(piece.locator(".where .face")).to_contain_text("picked-up")
     expect(piece.locator(".where .face")).not_to_contain_text(work_dir.name)
+    # The box names the session it is on, and what the press ignores is shown off.
+    expect(piece.locator('.box [data-line="past"]')).to_have_text(
+        re.compile(r"^Session\s*claude · slot 3 · .*picked-up · ran \S"))
+    for control in (".where .face", ".chip", ".opt"):
+        expect(piece.locator(control)).to_be_disabled()
     go = piece.locator(".go")
     expect(go).to_be_enabled()
     expect(go).to_have_text("Resume in slot 3")
@@ -137,6 +142,7 @@ def test_an_unknown_session_opens_the_box_with_the_button_off(page):
     sent = posts(page)
     piece = opened(page, "/m/ui/box/resume/not-a-session")
     expect(piece.locator("[data-line=resume]")).to_have_text("Nothing to resume")
+    expect(piece.locator('.box [data-line="past"]')).to_have_text(re.compile(r"^Session\s*not-a-session$"))
     expect(piece.locator(".go")).to_be_disabled()
     expect(piece.locator(".go")).to_have_text("Resume")
     expect(piece.locator(".more")).to_have_count(0)
@@ -210,6 +216,9 @@ def test_a_project_address_opens_the_box_on_that_project_with_no_preset(page, sh
     expect(piece.locator(".where")).to_have_attribute("data-word", "Project")
     expect(piece.locator(".where .face")).to_contain_text("billing-export")
     expect(piece.locator("[data-line=seat]")).to_have_count(0)
+    expect(piece.locator('[data-line="past"]')).to_have_count(0)
+    for control in (".where .face", ".chip", ".opt"):
+        expect(piece.locator(control)).to_be_enabled()
     expect(page.locator("#moxi-pages-button")).to_contain_text("Home")
     with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as posted:
         piece.locator(".go").click()

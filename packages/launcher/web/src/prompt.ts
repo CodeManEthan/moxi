@@ -56,7 +56,9 @@
 // resumes it where it ran, with no caret and nothing sent until the press; `name` fills
 // the comms name and launches; `project` puts the line on that project. The piece brings
 // itself into view. A resume address reads that one session and skips the fill from the
-// last launch, so the box stays the brief.
+// last launch, so the box stays the brief. A line at the top of the box names the session
+// (`pastLine`), and the place, the harness and model chip and Options are shown off, since
+// the press sends only the session and the box's text.
 //
 // A press sends the whole form to `/api/preview` and, with its ticket, to `/api/launch`,
 // as the launcher's panel does, then reads the 202's status path until the launch's row
@@ -170,7 +172,9 @@
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
 import { api, components, installed, navigate, place, subscribe } from "/m/ui/client.js";
-import { boxAddress, NOTHING_TO_RESUME, resumePlace, resumeWords, sessionRead } from "./address-model.ts";
+import {
+  boxAddress, NOTHING_TO_RESUME, PAST_LABEL, pastLine, resumePlace, resumeWords, sessionRead,
+} from "./address-model.ts";
 import type { BoxAddress } from "./address-model.ts";
 import type { ApiResult, FieldDescriptor, FormChange, FormValue } from "/m/ui/client.js";
 
@@ -342,6 +346,10 @@ const STYLES = css`
   .go { padding: 9px 16px; border: 0; border-radius: 7px; background: var(--moxi-accent);
         color: var(--moxi-on-accent); font: 600 14px/1 var(--moxi-font-sans); }
   .go:disabled, .more:disabled { cursor: default; opacity: 0.6; }
+  .face:disabled, .pre:disabled, .chip:disabled, .opt:disabled { cursor: default; opacity: 0.5; }
+  .past { display: flex; flex: none; gap: 10px; margin: 0 0 8px; color: var(--moxi-text-dim); font-size: 13px;
+          line-height: 18px; }
+  .past .f { min-width: 0; color: var(--moxi-text); overflow-wrap: anywhere; }
   .split { position: relative; display: inline-flex; flex: none; }
   .split .anchor { position: static; display: inline-flex; margin-left: 1px; }
   .split .go { border-radius: 7px 0 0 7px; white-space: nowrap; }
@@ -1339,6 +1347,7 @@ export class LauncherPrompt extends LitElement {
     return html`<div class="piece" data-box=${this.#address === null ? nothing : this.#address.state} @keydown=${this.#keys}>
       ${this.pick === null ? nothing : this.#where(this.pick)}
       <div class="box">
+        ${this.#pastLine()}
         <textarea aria-label="What should the agent do?" placeholder="What should the agent do?"
           .value=${this.brief} ?disabled=${this.briefFile !== ""}
           @input=${(event: Event) => this.#edit((event.target as HTMLTextAreaElement).value)}></textarea>
@@ -1363,7 +1372,7 @@ export class LauncherPrompt extends LitElement {
     const open = this.menu === "where";
     return html`<div class="where" data-word=${face.word}><span class="k">${face.word}</span><span
       class=${open ? "anchor open" : "anchor"}><button type="button" class="face" aria-haspopup="true"
-        aria-expanded=${open ? "true" : "false"} @click=${this.#toggleWhere}>${this.#folder(face.dim, face.name)}<span
+        aria-expanded=${open ? "true" : "false"} ?disabled=${this.#onPast} @click=${this.#toggleWhere}>${this.#folder(face.dim, face.name)}<span
         class="v" aria-hidden="true">▾</span></button>${open ? this.#whereMenu(pick) : nothing}</span>${
         this.#trigger("project")}${this.#fillItem()}<span class="grow"></span>${this.#trigger("seat")}</div>`;
   }
@@ -1421,7 +1430,7 @@ export class LauncherPrompt extends LitElement {
     return html`${kind === "project" ? html`<span class="sep" aria-hidden="true">·</span>` : nothing}<span
       class=${kind === "seat" ? "trig seat" : "trig"} data-item=${`${kind}-preset`}><span class="k">${words.trigger}</span><span
       class=${open ? "anchor open" : "anchor"}><button type="button" class="pre" aria-haspopup="dialog"
-        aria-expanded=${open ? "true" : "false"} aria-label=${`${words.trigger} ${face.name}`}
+        aria-expanded=${open ? "true" : "false"} aria-label=${`${words.trigger} ${face.name}`} ?disabled=${this.#onPast}
         @click=${() => this.#togglePalette(kind)}>${face.dim ? html`<span class="p">${face.name}</span>` : face.name}<span
         class="v" aria-hidden="true">▾</span></button>${open ? this.#palette(kind) : nothing}</span></span>`;
   }
@@ -1610,7 +1619,7 @@ export class LauncherPrompt extends LitElement {
     const open = this.menu === "chip";
     return html`<span class=${open ? "anchor open" : "anchor"}><button type="button" class="chip"
       aria-haspopup="true" aria-expanded=${open ? "true" : "false"} aria-label="Harness and model"
-      @click=${this.#toggleChip}>${chipFace(this.harness, model, effort)}<span class="v"
+      ?disabled=${this.#onPast} @click=${this.#toggleChip}>${chipFace(this.harness, model, effort)}<span class="v"
       aria-hidden="true">▾</span></button>${open ? this.#chipMenu(model, effort ?? "") : nothing}</span>`;
   }
 
@@ -1859,7 +1868,7 @@ export class LauncherPrompt extends LitElement {
     if (this.fields.length === 0) return nothing;
     const count = this.#changes.length;
     return html`<button type="button" class=${count > 0 ? "opt on" : "opt"} aria-expanded=${this.panel ? "true" : "false"}
-      @click=${this.#togglePanel}>${optionsWord(count)}</button>`;
+      ?disabled=${this.#onPast} @click=${this.#togglePanel}>${optionsWord(count)}</button>`;
   }
 
   /** The line under the box that names each changed row, with `Reset`; absent with none. */
@@ -2500,6 +2509,20 @@ export class LauncherPrompt extends LitElement {
       this.#stopFollow();
       this.#pressed += 1;
     }
+  }
+
+  /** Whether a resume address opened the box. Its press sends only the session and the
+   * box's text, so the place, the chip and Options are shown off. */
+  get #onPast(): boolean {
+    return this.#address?.state === "resume";
+  }
+
+  /** The line in the box that names the session a resume address is on: what launcher's
+   * entry says of it once read, its id until then or without one. */
+  #pastLine() {
+    if (this.#address?.state !== "resume") return nothing;
+    const text = pastLine(this.#address.id, this.#resume, { projects: this.#withProjects, home: this.#home, now: new Date() });
+    return html`<p class="past" data-line="past"><span class="k">${PAST_LABEL}</span><span class="f">${text}</span></p>`;
   }
 
   /** The line under the box while a resume address has nothing it can resume. */

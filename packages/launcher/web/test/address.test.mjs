@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  boxAddress, boxPath, boxRoute, NOTHING_TO_RESUME, resumePlace, resumeWords, sessionRead,
+  boxAddress, boxPath, boxRoute, NOTHING_TO_RESUME, PAST_LABEL, pastLine, resumePlace, resumeWords, sessionRead,
 } from "../src/address-model.ts";
 
 test("an address is a path under Home, one encoded segment after the state", () => {
@@ -37,4 +37,21 @@ test("a resume address puts the line on the session's project, or its folder, an
   assert.deepEqual(resumePlace({ project_key: null, cwd: "/work/notes" }, true),
                    { kind: "folder", path: "/work/notes" });
   assert.deepEqual(resumePlace({ project_key: null, cwd: "" }, false), { kind: "folder", path: "~" });
+});
+
+test("the box on a resume address names its session: harness, where, name, place and when it last ran", () => {
+  const clock = (at) => at.toISOString().slice(11, 16);
+  const day = (at) => at.toISOString().slice(0, 10);
+  const now = new Date("2026-11-08T12:00:00Z");
+  const entry = { harness: "claude", target: "slot", slot: "3", identity: "planner", project_key: "billing-export",
+                  cwd: "/home/you/work/billing-export", created_at: "2026-11-08T07:40:00Z" };
+  const words = (past, projects = true) => pastLine("sess-1", past, { projects, home: "/home/you", now, hour: clock, day });
+  assert.equal(PAST_LABEL, "Session");
+  assert.equal(words(entry), "claude · slot 3 · planner · billing-export · ran 07:40");
+  assert.equal(words(entry, false), "claude · slot 3 · planner · ~/work/billing-export · ran 07:40");
+  assert.equal(words({ ...entry, target: "terminal", slot: null, identity: null, project_key: null,
+                       created_at: "2026-11-01T07:40:00Z" }),
+               "claude · terminal · ~/work/billing-export · ran 2026-11-01");
+  assert.equal(words({ ...entry, cwd: "", project_key: null, created_at: "" }), "claude · slot 3 · planner");
+  assert.equal(words(null), "sess-1");
 });

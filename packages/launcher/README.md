@@ -1133,8 +1133,11 @@ command is copied for you to paste.
 
 An address opens the same box on one thing and applies no preset.
 `/m/ui/box/resume/<session id>` names one past session: the text in the box is the brief
-a press sends, and the button resumes that session. Nothing goes to `/api/resume` until
-the button. A session the launcher never launched leaves the button off and says
+a press sends, and the button resumes that session. A line at the top of the box names
+the session: its harness, where it ran, its comms name, its place and when it last ran,
+or its id until the launcher has answered or when no launch holds it. The press sends
+only the session and the brief, so the place, the harness and model chip and Options
+are shown off there. Nothing goes to `/api/resume` until the button. A session the launcher never launched leaves the button off and says
 `Nothing to resume`. `/m/ui/box/name/<name>` fills the identity with that comms name,
 ready to launch. `/m/ui/box/project/<key>` puts the line on that project. The id is one
 path segment, encoded. The shell shows the address as Home.

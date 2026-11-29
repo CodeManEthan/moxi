@@ -8,8 +8,15 @@
 // a comms name. `project` puts the box on a project. None of the three applies a preset.
 // The address opens the box. A resume waits for the button: nothing is sent to
 // `/api/resume` until then.
+//
+// On a resume address the box names the session it is on in one line (`pastLine`): its
+// harness, where it ran, its comms name, its place and when it last ran, as launcher's
+// past-sessions entry gives them; until that entry is read, or when there is none, the
+// session's id. The press sends only the session and the box's text, so the place, the
+// harness and model chip and Options are shown off there.
 
-import type { Pick } from "./prompt-model.ts";
+import { DAY, HOUR, placeTime, tilde } from "./prompt-model.ts";
+import type { Clock, Pick } from "./prompt-model.ts";
 
 /** The box's addressed states. `resume` is the box on one past session. */
 export type BoxState = "resume" | "name" | "project";
@@ -57,6 +64,37 @@ export function boxRoute(state: BoxState, id: string): string {
 /** The read of the one past session a resume address names. `session` is asked alone. */
 export function sessionRead(id: string): string {
   return `api/sessions?session=${encodeURIComponent(id)}`;
+}
+
+/** The label of the line in the box that names the session a resume address is on. */
+export const PAST_LABEL = "Session";
+
+/** What `pastLine` reads of a past-sessions entry. */
+export interface PastFacts {
+  harness: string;
+  target: string;
+  slot: string | null;
+  identity: string | null;
+  project_key: string | null;
+  cwd: string;
+  created_at: string;
+}
+
+/**
+ * The words of the line that names the session a resume address is on:
+ * `claude · slot 3 · planner · billing-export · ran 07:40`. Each part the entry doesn't
+ * give is left out. The place is the session's project when projects is there and it ran
+ * in one, else its folder, the home folder written `~`. Without an entry, the id.
+ */
+export function pastLine(id: string, past: PastFacts | null,
+                         { projects, home, now, hour = HOUR, day = DAY }:
+                         { projects: boolean; home: string; now: Date; hour?: Clock; day?: Clock }): string {
+  if (past === null) return id;
+  const where = past.target === "slot" && past.slot ? `slot ${past.slot}` : past.target;
+  const place = projects && past.project_key ? past.project_key : past.cwd === "" ? "" : tilde(past.cwd, home);
+  const time = placeTime(past.created_at, now, hour, day);
+  return [past.harness, where, past.identity ?? "", place, time === "" ? "" : `ran ${time}`]
+    .filter((part) => part !== "").join(" · ");
 }
 
 /** The line under the box when a resume address names no session. */
