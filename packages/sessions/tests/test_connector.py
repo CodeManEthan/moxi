@@ -259,7 +259,7 @@ def test_a_name_secrets_cannot_scan_is_dropped_and_counted():
     assert fields["unscanned"] == 1
 
 
-def test_the_list_render_ignores_changed_settings_and_wall_clocks(monkeypatch):
+def test_the_list_render_ignores_changed_settings_and_wall_clocks():
     first_zone, first_clock = far_zone(), far_clock()
     time_settings(first_zone, first_clock)
     newest, _ = fake_newest([ROW])
@@ -276,21 +276,6 @@ def test_the_list_render_ignores_changed_settings_and_wall_clocks(monkeypatch):
     other_clock = "12-hour" if first_clock == "24-hour" else "24-hour"
     time_settings(other_zone, other_clock)
     check(tool, result)
-
-    def moved(*args, **kwargs):
-        raise AssertionError("a render read the wall clock")
-
-    class MovedDateTime:
-        fromtimestamp = fromisoformat = now = utcnow = classmethod(moved)
-
-    with monkeypatch.context() as clock:
-        clock.setattr(moxi_times, "moment", moved)
-        clock.setattr(moxi_times, "zone", moved)
-        clock.setattr(moxi_times, "read_local", moved)
-        clock.setattr(tools, "datetime", MovedDateTime)
-        for name in ("time", "time_ns", "localtime", "gmtime", "strftime"):
-            clock.setattr(tools.time, name, moved)
-        check(tool, result)
 
 
 def test_a_work_dir_the_scrub_leaves_empty_is_none():

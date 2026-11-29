@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 
 import jsonschema
 import pytest
@@ -17,23 +18,30 @@ SUCCESS_SCHEMA = {
     "required": ["items"],
     "additionalProperties": False,
 }
+_setting_suffix = ""
+_clock_suffix = ""
 
 
 def render(value):
     return ", ".join(value["items"])
 
 
-def test_a_success_validates_and_renders_twice_from_json_copies():
+def check_success(result, *, render=render, settings=contextlib.nullcontext,
+                  clock=contextlib.nullcontext):
+    check_answer(result, output_schema=SUCCESS_SCHEMA, render=render,
+                 settings=settings, clock=clock)
+
+
+def test_a_success_validates_and_renders_under_both_contexts_from_json_copies():
     seen = []
 
     def recording(value):
         seen.append(value)
         return render(value)
 
-    check_answer(Result("one, two", {"items": ("one", "two")}),
-                 output_schema=SUCCESS_SCHEMA, render=recording)
-    assert seen == [{"items": ["one", "two"]}, {"items": ["one", "two"]}]
-    assert seen[0] is not seen[1]
+    check_success(Result("one, two", {"items": ("one", "two")}), render=recording)
+    assert seen == [{"items": ["one", "two"]}] * 3
+    assert len({id(value) for value in seen}) == 3
 
 
 @pytest.mark.parametrize("result, match", [
@@ -42,16 +50,62 @@ def test_a_success_validates_and_renders_twice_from_json_copies():
 ])
 def test_a_schema_success_must_carry_the_value_its_render_repeats(result, match):
     with pytest.raises(AssertionError, match=match):
-        check_answer(result, output_schema=SUCCESS_SCHEMA, render=render)
+        check_success(result)
 
 
 def test_a_schema_success_requires_a_render_and_a_valid_value():
     with pytest.raises(AssertionError, match="no render"):
         check_answer(Result("one", {"items": ["one"]}), output_schema=SUCCESS_SCHEMA,
-                     render=None)
+                     render=None, settings=contextlib.nullcontext,
+                     clock=contextlib.nullcontext)
     with pytest.raises(jsonschema.ValidationError, match="not of type 'array'"):
-        check_answer(Result("one", {"items": "one"}), output_schema=SUCCESS_SCHEMA,
-                     render=render)
+        check_success(Result("one", {"items": "one"}))
+
+
+@pytest.mark.parametrize(("settings", "clock", "match"), [
+    (None, contextlib.nullcontext, "settings context"),
+    (contextlib.nullcontext, None, "clock context"),
+])
+def test_a_schema_success_requires_both_contexts(settings, clock, match):
+    with pytest.raises(AssertionError, match=match):
+        check_answer(Result("one", {"items": ["one"]}), output_schema=SUCCESS_SCHEMA,
+                     render=render, settings=settings, clock=clock)
+
+
+def test_a_render_that_reads_a_setting_fails():
+    @contextlib.contextmanager
+    def change_settings():
+        global _setting_suffix
+        _setting_suffix = " changed"
+        try:
+            yield
+        finally:
+            _setting_suffix = ""
+
+    def reads_setting(value):
+        return render(value) + _setting_suffix
+
+    with pytest.raises(AssertionError, match="different settings"):
+        check_success(Result("one", {"items": ["one"]}), render=reads_setting,
+                      settings=change_settings)
+
+
+def test_a_render_that_reads_the_wall_clock_fails():
+    @contextlib.contextmanager
+    def move_clock():
+        global _clock_suffix
+        _clock_suffix = " later"
+        try:
+            yield
+        finally:
+            _clock_suffix = ""
+
+    def reads_clock(value):
+        return render(value) + _clock_suffix
+
+    with pytest.raises(AssertionError, match="moved wall clock"):
+        check_success(Result("one", {"items": ["one"]}), render=reads_clock,
+                      clock=move_clock)
 
 
 def test_a_success_without_a_schema_carries_no_structured_value():
@@ -78,6 +132,12 @@ def test_every_kind_of_host_error_carries_its_code_and_sentence(code, text):
 def test_an_error_without_a_code_uses_tool_error_and_overwrites_message():
     check_answer(Result("The real sentence.", {"refusal": "wrong", "message": "wrong"},
                         is_error=True), output_schema=SUCCESS_SCHEMA, render=render)
+
+
+def test_an_error_with_a_schema_still_requires_a_render():
+    with pytest.raises(AssertionError, match="no render"):
+        check_answer(Result("No.", is_error=True), output_schema=SUCCESS_SCHEMA,
+                     render=None)
 
 
 def test_the_refusal_schema_allows_a_tools_other_error_fields():

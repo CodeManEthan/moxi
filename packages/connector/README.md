@@ -207,9 +207,10 @@ not see the fields. A tool with no output schema carries no structured value on 
 as `startup` does.
 
 Provider tests call `moxi_connector.testing.check_answer` on every answer. It checks the
-schema, the refusal pair and that a JSON copy of the value renders to the text. Tests
-call it again after changing the time settings and wall clock. A monotonic clock, the
-environment, configuration files and other files remain review checks.
+schema and refusal pair. For a success with a schema, the calling test passes settings
+and wall-clock contexts; the check renders a fresh JSON copy plainly and under each
+context and requires every render to equal the text. A monotonic clock, the environment,
+configuration files and other files remain review checks.
 
 Each call gets a `Ctx`: the grant's id and label, the request id, `log(**fields)` to add
 fields to the call's log row (names that could carry a secret or a message body are
