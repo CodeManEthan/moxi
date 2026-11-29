@@ -5,7 +5,7 @@ import { GONE, rowView } from "../src/list.ts";
 import { boxRoute } from "../../../launcher/web/src/address-model.ts";
 import {
   boxResumeRoute, COPY, COPY_ID, OPENED_MAX, OPENED_WAITING, openedStatus, openedView, READ_TRANSCRIPT, readAgain,
-  RESUME, saidText, sessionLine, spanWords, subagentView,
+  RESUME, RESUME_COMMAND, saidText, sessionLine, spanWords, subagentView,
 } from "../src/opened.ts";
 
 // -- fixtures -----------------------------------------------------------------------------------
@@ -74,6 +74,10 @@ test("with launcher an opened row links Home's box to this session, and the comm
   assert.equal(view.box.route, boxRoute("resume", ID));
   assert.equal(view.box.route, boxResumeRoute(ID));
   assert.equal(view.resume.command, `claude --resume ${ID}`);
+  // The command line's label reads apart from the link where both are drawn.
+  assert.equal(view.resume.label, RESUME_COMMAND);
+  assert.equal(RESUME_COMMAND, "Resume command");
+  assert.equal(draw(answer()).resume.label, RESUME);
   const slash = "a/b c";
   const encoded = openedView(row({ session: slash }), read(answer({ session: slash })),
                              { today: TODAY, zone: UTC, box: true });

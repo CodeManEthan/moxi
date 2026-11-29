@@ -559,12 +559,13 @@ run it in where the harness needs one, and `Copy`, which puts the command on the
 clipboard. A folder under your home folder is written with `~`, here and in the Folder
 menu; any other folder is written whole. A piece the record does not give is not drawn. Under them,
 where launcher can resume the session, `Resume` opens Home's box on it (`/m/ui/box/resume/<session
-id>`); the harness's `Resume` line above stays. Then `Read the transcript` goes to the session's address
-and `Copy id` copies its id. The row asks launcher for its past-sessions entry of the session
-(`/api/sessions?session=<id>`) when it is opened, and again when the sessions launcher runs change.
-Launcher can resume only a session it launched, and not while it runs: a session started by hand, a
-live one, and every session without launcher draw no `Resume` link, and nothing stands in its place.
-An opened row is read again after a newer list only when that list shows the session changed.
+id>`); the harness's command line above stays, its label then `Resume command`, so the two read
+apart. Then `Read the transcript` goes to the session's address and `Copy id` copies its id. The
+row asks launcher for its past-sessions entry of the session (`/api/sessions?session=<id>`) when it
+is opened, and again when the sessions launcher runs change. Launcher can resume only a session it
+launched, and not while it runs: a session started by hand, a live one, and every session without
+launcher draw no `Resume` link, and nothing stands in its place. An opened row is read again after
+a newer list only when that list shows the session changed.
 
 **The list's address.** The list keeps its state in the query of its own address,
 `/m/sessions/`: `folder` (an absolute path), `harness`, `when` (`today`, `7d`, `30d`, or a

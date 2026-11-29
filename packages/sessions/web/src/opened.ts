@@ -9,7 +9,8 @@
 // the link to the transcript and `Copy id` come from the row itself, so they are there
 // while the answer is on its way and when it does not come. `Resume` comes from launcher's
 // answer, not this one: it is absent without launcher and where launcher can't resume the
-// session, and nothing stands in its place. The harness command line stays.
+// session, and nothing stands in its place. The harness command line stays; on a row that
+// links `Resume` its label reads `Resume command`, so the two read apart.
 //
 // Every string here goes into the page as text.
 
@@ -30,6 +31,9 @@ export const REPLY = "Reply";
 export const SUBAGENTS = "Subagents";
 export const SESSION = "Session";
 export const RESUME = "Resume";
+/** The command line's label on a row that also links `Resume` into Home's box, so the two
+ * read apart: one copies the harness's command, the other resumes through Moxi. */
+export const RESUME_COMMAND = "Resume command";
 export const COPY = "Copy";
 export const COPIED = "Copied";
 export const COPY_ID = "Copy id";
@@ -232,7 +236,7 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
   if (answer.resume !== null && answer.resume.command !== "") {
     const folder = label(answer.resume.folder);
     view.resume = {
-      label: RESUME,
+      label: view.box !== null ? RESUME_COMMAND : RESUME,
       command: answer.resume.command,
       where: folder !== null ? `run it in ${folderWords(folder, answer.home)}` : null,
       copy: COPY,

@@ -153,6 +153,8 @@ def test_a_session_launcher_can_resume_links_the_box_from_the_row_and_the_transc
     view = open_list(ui_page)
     _, detail = open_row(view, "claude", SID)
     expect(detail.locator('[data-line="resume"] code')).to_have_text(f"claude --resume {SID}")
+    # The command line reads apart from the link beside it.
+    expect(detail.locator('[data-line="resume"] .k')).to_have_text("Resume command")
     link = detail.get_by_role("link", name="Resume", exact=True)
     expect(link).to_have_attribute("href", f"/m/ui/box/resume/{SID}")
     expect(detail.locator(".foot > *")).to_have_text(["Resume", "Read the transcript", "Copy id"])
