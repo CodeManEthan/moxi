@@ -396,10 +396,9 @@ ${p.get(N.key)??N.key} ${r.partWords(N.value)}`).join(""),W=l==="month"?Gn(f):f=
   .pcustom input { font: inherit; color: var(--moxi-text); background: var(--moxi-bg);
                    border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
   .pcustom .act { color: var(--moxi-accent); }
+  /* The figures take the width they need; the name takes what is left and alone is cut. */
   .ptable { min-width: 0; }
-  .ptable .tbl { table-layout: fixed; }
-  .ptable .tbl .n { width: 72px; }
-  .tbl td.pn { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  .ptable .tbl td.pn { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .tbl.stale { opacity: 0.6; }
   .pcount { padding: 8px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; }
   @media (max-width: 720px) {

@@ -113,17 +113,49 @@ def test_the_places_of_this_window_are_listed_dearest_first_and_the_range_widens
     expect(places.locator("table").nth(1)).to_be_visible()
 
 
-def test_the_places_table_fits_its_box_at_1440_pixels(shell, ui_contexts):
-    page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
+LONG_NAME = "a-place-with-a-name-far-too-long-for-its-column-to-hold"
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_the_places_table_fits_its_box_and_cuts_only_a_long_name(shell, ui_contexts, width):
+    """The dearest place given a long name and a cost in the thousands that is not whole:
+    each figure's words stay inside their cell, the name alone is cut, and the table needs
+    no sideways scroll in its box."""
+    page = ui_contexts(shell, viewport={"width": width, "height": 900}).pages[0]
+
+    def long_place(route):
+        answer = route.fetch()
+        body = answer.json()
+        body["rows"][0].update(project=LONG_NAME, cost=6130.42, complete=False, output=7.5e6)
+        route.fulfill(response=answer, json=body)
+
+    page.route(re.compile(r"/m/usage/api/projects\?"), long_place)
     _panel, tab = projects(page)
     box = tab.locator("[data-part=place-scroll]")
     table = box.locator("[data-part=place-rows]")
-    expect(table).to_be_visible()
-    box_rect = box.bounding_box()
-    cell_rights = table.locator("th, td").evaluate_all(
-        "cells => cells.map((cell) => cell.getBoundingClientRect().right)")
-    assert cell_rights and max(cell_rights) <= box_rect["x"] + box_rect["width"] + 0.5, (
-        box_rect, cell_rights)
+    expect(table.locator("tbody tr").first.locator("td.n").first).to_have_text("at least $6,130")
+    cells = table.locator("th, td").evaluate_all("""(cells) => cells.map((cell) => {
+      const words = document.createRange();
+      words.selectNodeContents(cell);
+      const text = words.getBoundingClientRect();
+      const own = cell.getBoundingClientRect();
+      const style = getComputedStyle(cell);
+      return {text: cell.textContent.trim(), name: cell.matches("td.pn"),
+              left: text.left, right: text.right, cellLeft: own.left, cellRight: own.right,
+              cut: cell.scrollWidth > cell.clientWidth,
+              clipped: style.overflowX === "hidden" && style.textOverflow === "ellipsis"};
+    })""")
+    scroll = box.evaluate("(node) => ({scroll: node.scrollWidth, client: node.clientWidth,"
+                          " right: node.getBoundingClientRect().right})")
+    assert scroll["scroll"] <= scroll["client"], scroll
+    assert all(cell["cellRight"] <= scroll["right"] + 0.5 for cell in cells), (scroll, cells)
+    for cell in cells:
+        if cell["name"]:
+            assert cell["clipped"], cell
+        else:
+            assert cell["cellLeft"] - 0.5 <= cell["left"] and cell["right"] <= cell["cellRight"] + 0.5, cell
+    long = next(cell for cell in cells if cell["text"] == LONG_NAME)
+    assert long["cut"], long
 
 
 def test_a_place_row_opens_sessions_filtered_to_it(page):
