@@ -7895,3 +7895,5 @@ launcher	packages/launcher/tests/test_browser_home_launches.py	assert any(url.en
 launcher	packages/launcher/tests/test_page.py	assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "sessions",	keep	set	set
 launcher	packages/launcher/tests/test_page.py	assert found.ok and set(found.components) == {"page", "prompt", "running", "launches",	keep	set	set
 launcher	packages/launcher/tests/test_browser_home_launches.py	running = seed(ui_shell, "opened", live=True, identity="kestrel-lead")	keep	opened	opened
+comms	packages/comms/src/moxi_comms/connector/tools.py	return self.on_refused("refused", f"comms refused the read: {reason}")	keep	refused	refused
+comms	packages/comms/tests/test_connector_tools.py	assert got.is_error and got.refusal == "refused"	keep	refused	refused
