@@ -5001,6 +5001,9 @@ rounds	packages/rounds/tests/test_queue_batch.py	queue_file.append("proj-a", {"e
 rounds	packages/rounds/tests/test_queue_batch.py	for event in ({"event": queue_file.LEFT, "round": ROUND, "stage": "B1", "tip": old,	keep	round	round
 rounds	packages/rounds/tests/test_queue_batch.py	{"event": queue_file.JOIN, "round": ROUND, "stage": "B1", "tip": new,	keep	round	round
 rounds	packages/rounds/tests/test_queue_batch.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	"members": [{"round": ROUND, "stage": "B1", "tip": "t" * 40}]}	keep	round	round
+rounds	packages/rounds/tests/test_queue_carry.py	landed = {"event": queue_file.LANDED, "round": ROUND, "stage": "B1", "tip": "t" * 40,	keep	round	round
 rounds	packages/rounds/tests/test_queue_join.py	"members": [{"round": ROUND, "stage": "B1", "tip": tree.rev()}]})	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]	keep	round	round
 rounds	packages/rounds/tests/test_queue_main.py	assert [one["round"] for one in red["covers"]] == [ROUND]	keep	round	round
