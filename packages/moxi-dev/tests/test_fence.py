@@ -703,6 +703,34 @@ def test_the_clear_takes_the_session_and_keeps_what_the_run_needs(monkeypatch):
     assert sorted(found) == sorted(set(SESSION_SOURCE) - {"MOXI_X_INPUT"})
 
 
+def test_the_clear_keeps_generic_names_without_a_harness_marker():
+    env = {name: "from-person" for name in ("NO_COLOR", "FORCE_COLOR", "PAGER",
+                                              "TRACEPARENT")}
+    assert testing.cleared_names(env) == []
+
+
+@pytest.mark.parametrize("marker", testing.HARNESS_MARKER_ENV)
+def test_the_clear_takes_generic_names_with_each_harness_marker(marker):
+    generic = ("NO_COLOR", "FORCE_COLOR", "PAGER", "TRACEPARENT")
+    env = {marker: "set", **dict.fromkeys(generic, "from-harness")}
+    assert sorted(testing.cleared_names(env)) == sorted((marker, *generic))
+
+
+@pytest.mark.parametrize("marker", testing.HARNESS_MARKER_ENV)
+def test_an_empty_harness_marker_does_not_clear_generic_names(marker):
+    generic = ("NO_COLOR", "FORCE_COLOR", "PAGER", "TRACEPARENT")
+    env = {marker: "", **dict.fromkeys(generic, "from-person")}
+    assert testing.cleared_names(env) == [marker]
+
+
+@pytest.mark.parametrize("marker", (None, *testing.HARNESS_MARKER_ENV))
+def test_the_clear_always_takes_claude_code_s_names(marker):
+    env = dict.fromkeys(testing.AGENT_ENV_NAMES, "from-claude")
+    if marker is not None:
+        env[marker] = "set"
+    assert set(testing.AGENT_ENV_NAMES) <= set(testing.cleared_names(env))
+
+
 def test_on_windows_the_clear_matches_names_without_case(monkeypatch):
     monkeypatch.setattr(testing, "WINDOWS", True)
     env = {"claudecode": "1", "GIT_editor": "true", "Codex_Home": "c",

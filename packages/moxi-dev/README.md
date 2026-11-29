@@ -342,10 +342,13 @@ A test run started in an agent's session sees what a run in CI sees, in two part
 wider scope, collection and the processes they start see the run's own. So when a run
 starts, before collection, any fixture or any xdist worker, the test kit removes from its
 own environment what a harness or a Moxi module stamps into an agent's session: every
-name starting `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_` or `MUSE_`, the names a harness
-sets outside those prefixes, and every `MOXI_` name but the kit's own
-`MOXI_TEST_` names, the start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a
-`MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`) and the run's inputs. A run's input is a
+name starting `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_` or `MUSE_`, Claude Code's names
+outside those prefixes, and every `MOXI_` name but the kit's own `MOXI_TEST_` names, the
+start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a `MOXI_<NAME>_HOME` or
+`MOXI_<NAME>_RUNTIME_DIR`) and the run's inputs. If the environment has a non-empty
+`GROK_AGENT`, `GROK_SESSION_ID`, `MUSE_SESSION_ID` or `MUSE_THREAD_ID`, the clear also
+removes the generic names Grok and Muse set outside their prefixes. Without one of those
+markers, it leaves the generic names alone. A run's input is a
 name the command starting the run sets for a pytest plugin of the run: the plugin lists
 it in a module-level tuple, `RUN_INPUT_ENV`, and the kit keeps every name a plugin loaded
 by then lists. The contract check refuses a `MOXI_` read in a module's plugin file
@@ -353,13 +356,13 @@ by then lists. The contract check refuses a `MOXI_` read in a module's plugin fi
 doesn't name. On Windows names match without case. A variable a test or fixture sets
 later is left alone.
 
-The names outside the prefixes (`AGENT_ENV_NAMES`):
+The names outside the prefixes:
 
-| harness | sets |
-|---|---|
-| Claude Code | `AI_AGENT`; on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN`, `NoDefaultCurrentDirectoryInExePath` |
-| Grok | on its shell commands `PAGER`, `GIT_PAGER`, `GH_PAGER`, `MANPAGER`, `SYSTEMD_PAGER`, `AWS_PAGER`, `GIT_EDITOR`, `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `GIT_TERMINAL_PROMPT`, `GIT_SEQUENCE_EDITOR`, `CARGO_TERM_PROGRESS_WHEN`, `CARGO_TERM_PROGRESS_WIDTH`, `NPM_CONFIG_PROGRESS`, `PIP_PROGRESS_BAR` |
-| Muse | on its shell commands `TRACEPARENT`, `TRACESTATE` |
+| harness | sets | clear rule |
+|---|---|---|
+| Claude Code | `AI_AGENT`; on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN`, `NoDefaultCurrentDirectoryInExePath` | every run (`AGENT_ENV_NAMES`) |
+| Grok | on its shell commands `PAGER`, `GIT_PAGER`, `GH_PAGER`, `MANPAGER`, `SYSTEMD_PAGER`, `AWS_PAGER`, `GIT_EDITOR`, `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `GIT_TERMINAL_PROMPT`, `GIT_SEQUENCE_EDITOR`, `CARGO_TERM_PROGRESS_WHEN`, `CARGO_TERM_PROGRESS_WIDTH`, `NPM_CONFIG_PROGRESS`, `PIP_PROGRESS_BAR` | `GIT_EDITOR` on every run; the rest when a Grok or Muse marker is non-empty (`MARKED_HARNESS_ENV`) |
+| Muse | on its shell commands `TRACEPARENT`, `TRACESTATE` | when a Grok or Muse marker is non-empty (`MARKED_HARNESS_ENV`) |
 
 Grok also sets `TERM`, `GPG_TTY`, `GRADLE_OPTS` and `MAVEN_OPTS` on its shell commands.
 The clear leaves those four alone: the first two describe the terminal, and the build
