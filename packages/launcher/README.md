@@ -1160,7 +1160,9 @@ Every queued run gets its own hand-off destination under the launcher's state di
 `queue/<job>/<run>.md`. The first turn names it through the general `handoff_to` launch
 row and says its first line is `state: left`, `state: blocked: <why>`, or `state: done`.
 `blocked` fails and is told before any exit-status outcome; `left` continues, and three
-unasked hand-offs in a row fail `hand-off-loop`.
+unasked hand-offs in a row fail `hand-off-loop`. A continuation is a fresh launch with
+the original brief, the last run's hand-off when it wrote one, a new destination, and no
+declaration.
 
 **The wall-clock bound.** Every queued run, on every harness and either target, has one:
 the job's `--wall-clock-s`, else its rotation entry's `wall_clock_s` (seconds, 60 to
@@ -1173,7 +1175,8 @@ entry whose own preset sets a run limit, `run_limit_s`, at or over its `wall_clo
 the warning `wall-clock-under-run-limit`. The run is settled by its hand-off file's first
 line like any end: `state: blocked: <why>` fails `blocked`, `state: done` makes the job
 `done`; otherwise it is a cut-off,
-`continuing`, told, and runs again fresh at a later tick. The setting
+`continuing`, told, and runs again fresh from its last written hand-off at a later tick.
+The setting
 `queue.wall_clock_cutoffs` (1 to 20, default 3) caps the cut-offs in a row: the one that
 reaches it ends the job `failed`, `wall-clock-loop`, told. `queue show` prints each run's
 bound, where it came from (`job` or `entry`) and when it ends by.

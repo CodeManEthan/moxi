@@ -6,6 +6,9 @@
   write a hand-off and that the first line is `state: left`, `state: blocked: <why>`, or
   `state: done`. Every queued run gets a distinct file. `blocked` fails and is told;
   `left` continues, with three unasked hand-offs in a row ending `hand-off-loop`.
+- A continuation is a fresh launch with the job's original brief, the last run's written
+  hand-off, a new hand-off destination and no declaration. A continuation with no file
+  carries no hand-off.
 
 - Every queued run has a wall-clock bound: a rotation entry's `wall_clock_s` (seconds, 60
   to 86400, default 14400) or the job's `queue add --wall-clock-s`, copied by `--again`.

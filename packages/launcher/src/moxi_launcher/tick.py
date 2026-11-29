@@ -567,6 +567,10 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         "handoff_to": str(handoff_path(job, run)),
         "target": found.get("target") or item.target,
     }
+    if not first and job.last_run is not None:
+        last_handoff = handoff_path(job, job.last_run)
+        if last_handoff.is_file():
+            typed["handoff"] = str(last_handoff)
     if not catalog.plain(item.harness) or plain.not_carried(item.harness, "posture") is None:
         typed["posture"] = "go"
     for row in queue.TYPED_ROWS:

@@ -474,6 +474,34 @@ def test_each_run_gets_its_own_hand_off_destination(usage, brief, tmp_path):
     assert second_request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/2.md")
 
 
+def test_a_continuation_starts_fresh_with_the_last_written_hand_off(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    first_handoff = tick.handoff_path(job, job.last_run)
+    first_handoff.write_text("state: left\n\nContinue with the tests.\n")
+    end_row(job.request_id, 0)
+    launcher = Launcher()
+    run_tick(usage, launcher=launcher)
+    job = find("j")
+    [request] = launcher.requests
+    assert request.typed["brief"] == "Do the work.\n"
+    assert request.typed["handoff"] == str(first_handoff)
+    assert request.typed["handoff_to"] == str(tick.state_dir() / "queue/j/2.md")
+    assert request.declaration is None
+    assert len(job.runs) == 2 and job.request_id == request.request_id
+
+
+def test_a_continuation_with_no_written_hand_off_carries_none(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, lost=True)
+    launcher = Launcher()
+    run_tick(usage, launcher=launcher)
+    [request] = launcher.requests
+    assert "handoff" not in request.typed
+    assert request.typed["brief"] == "Do the work.\n"
+
+
 def test_a_refused_launch_ends_the_job_failed_and_told(usage, brief, tmp_path):
     from moxi_launcher import catalog
 
