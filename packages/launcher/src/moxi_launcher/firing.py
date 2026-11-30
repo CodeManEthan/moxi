@@ -254,10 +254,10 @@ def revoke_grant(row: store.LaunchRow, *, turns: Any = None,
 
 
 def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
-              exit_session: Callable[[str], Any] | None = None) -> str:
+              exit_session: Callable[..., Any] | None = None) -> str:
     """End the child launch `row`: revoke its granted sender, then exit its session once
-    it is quiet. Returns the exit's outcome, or why nothing was exited (`not-launched`,
-    `not-live`, ...). Never raises."""
+    without waiting for its turn to become quiet. Returns the exit's outcome, or why
+    nothing was exited (`not-launched`, `not-live`, ...). Never raises."""
     from . import exits, target
     from .catalog import Refused
 
@@ -271,7 +271,7 @@ def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
     if not sid:
         return "no-session-id"
     try:
-        result = (exit_session or exits.exit_session)(sid)
+        result = (exit_session or exits.exit_session)(sid, mode="child")
     except target.NotLaunched:
         return "not-launched"
     except Refused as exc:

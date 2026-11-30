@@ -204,6 +204,17 @@ def test_a_child_sessions_exit_revokes_its_granted_sender(conn, monkeypatch):
     assert result.data["outcome"] == "exited" and revoked == ["r1"]
 
 
+def test_a_child_exit_ends_a_session_while_its_turn_runs(conn):
+    conn.execute("UPDATE launches SET child_of = 'parent-sid', child = 'sub' "
+                 "WHERE request_id = 'r1'")
+    conn.commit()
+    session = FakeSession(facts_seq=[facts(turn_open=True)])
+    result = go(conn, session=session, mode="child")
+    assert result.data["outcome"] == "exited"
+    assert session.commands == [("exit", None)]
+    assert session.facts_seq == [facts(turn_open=True)]
+
+
 def test_a_plain_sessions_exit_revokes_nothing(conn, monkeypatch):
     from moxi_launcher import firing
 

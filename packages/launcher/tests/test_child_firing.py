@@ -226,6 +226,44 @@ def test_a_parents_end_ends_each_child_still_running(conn, started, monkeypatch)
     assert started["ends"] == ["c1"]
 
 
+def _run_ends_in_place(monkeypatch):
+    ended = []
+
+    class Comms:
+        def revoke_grant(self, grant):
+            pass
+
+    def exit_session(sid, *, mode):
+        ended.append((sid, mode))
+        return type("R", (), {"data": {"outcome": "exited"}})()
+
+    monkeypatch.setattr(
+        firing, "start_end",
+        lambda row, env=None: firing.end_child(row, turns=FakeTurns(), comms=Comms(),
+                                                exit_session=exit_session))
+    return ended
+
+
+def test_a_cap_ends_its_mid_turn_child_without_waiting_for_quiet(conn, monkeypatch, alive):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1")
+    ended = _run_ends_in_place(monkeypatch)
+    listen_children.invocation(Event("invocation", "claude", PARENT_SID,
+                                     {listeners.REQUEST_ENV: "p1"}, invocation="inv-1",
+                                     child="sub", end="capped"))
+    assert ended == [(CHILD_SID, "child")]
+
+
+def test_a_parents_end_ends_its_mid_turn_child_without_waiting_for_quiet(
+        conn, monkeypatch, alive):
+    parent(conn)
+    child_launch(conn, "c1")
+    ended = _run_ends_in_place(monkeypatch)
+    listen_children.gone(Event("gone", "claude", PARENT_SID,
+                               {listeners.REQUEST_ENV: "p1"}, reason="exit"))
+    assert ended == [(CHILD_SID, "child")]
+
+
 # -- the firing process -------------------------------------------------------------------
 
 
@@ -490,13 +528,13 @@ def test_ending_a_child_revokes_its_grant_then_exits_it(conn):
         def revoke_grant(self, grant):
             order.append(("revoke", grant))
 
-    def exit_session(sid):
-        order.append(("exit", sid))
+    def exit_session(sid, *, mode):
+        order.append(("exit", sid, mode))
         return type("R", (), {"data": {"outcome": "exited"}})()
 
     assert firing.end_child(row, turns=FakeTurns(), comms=Comms(),
                             exit_session=exit_session) == "exited"
-    assert order == [("revoke", "g-7"), ("exit", CHILD_SID)]
+    assert order == [("revoke", "g-7"), ("exit", CHILD_SID, "child")]
 
 
 def test_a_comms_with_no_revoke_leaves_the_grant_to_its_sweep(conn):
@@ -563,4 +601,3 @@ def test_the_hook_bounds_come_from_turns():
 
     bounds = children.codex_hook_bounds()
     assert bounds is not None and bounds[1] == float(moxi_turns.CODEX_HOOK_LIMIT_S)
-

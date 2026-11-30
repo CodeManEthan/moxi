@@ -26,6 +26,8 @@ The steps, in this process (no job: the exit is over before the verb returns):
    owner. Each says once not to wake the session. A recall's slot fork and a child
    session's launch (`fork.child_launch`) are the system's own sessions, so recent client
    activity does not count as a person for them; every other hold still does.
+   An exit started because a child invocation or its parent ended skips this read and
+   exits the child even while its turn runs.
 4. The background shells. A background shell or Monitor the session runs (`claude`'s
    child shell, `background_shells`) holds the exit, word `shells`, unless the session
    has been idle an hour or more: cache's age of its last request, as a clear on expiry
@@ -115,8 +117,9 @@ def exit_session(session_id: str, *, dry_run: bool = False,
     """Exit the launched session `session_id`. Raises a refusal (logged as `exc` once
     the launch is found); returns the verdict otherwise. A dry run takes the checks and
     the quiet read and writes nothing. `mode` is the run's (`verb`, or `park` for park's
-    exit, which waits for quiet until `deadline` on `clock`). `cache` stands in for
-    cache's API and `read_shells` for `background_shells`."""
+    exit, which waits for quiet until `deadline` on `clock`, or `child`, which exits a
+    child without waiting for quiet). `cache` stands in for cache's API and `read_shells`
+    for `background_shells`."""
     env = dict(os.environ if caller_env is None else caller_env)
     current = settings if settings is not None else relaunch._settings()
     with relaunch._store(conn) as c:
@@ -316,11 +319,12 @@ class ExitRun(job.RelaunchJob):
         self.shells = shells
         #: Park's exit waits for quiet until this time on `clock`; the verb's reads once.
         self.parking = run.mode == "park"
+        self.child = run.mode == "child"
         self.deadline = deadline
-        self.count_activity = not self.parking
+        self.count_activity = not self.parking and not self.child
         if fork.recall_fork(self.row) or fork.child_launch(self.row):
             self.count_activity = False
-        self.count_shells = not self.parking
+        self.count_shells = not self.parking and not self.child
         # The exit starts at once: there is no wait for a stop to end.
         self.acting = True
         self.verdict = "not-exited"
@@ -405,6 +409,8 @@ class ExitRun(job.RelaunchJob):
         """The quiet read and the background shells, once for the verb; for park, the
         quiet read alone, again every `PARK_POLL_S` until nothing holds or the deadline.
         Ends the run `held` with what still holds."""
+        if self.child:
+            return None
         session, row = self.target.session, self.row
         said: str | None = None
         while True:
