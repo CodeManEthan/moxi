@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Module interface 7 publishes `STATE_HOME_ENV` (`MOXI_USAGE_STATE_HOME`), the locator
+  that moves the index, readings, marks, worker-ceiling markers, stop latches and restart
+  point together while leaving usage's data and config roots shared.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A reset limits window that newer readings of the same harness and limit no longer name
   now reads `not reported` with its last-report time. It no longer ages the harness's
