@@ -1079,6 +1079,29 @@ def test_a_failing_local_run_is_rerun_then_compared_with_local_at_m(
     assert events(tmp_path, ROUND, "queue.ejected")[-1]["failures"] == [LOCAL_FAILED]
 
 
+def test_a_stalled_local_comparison_keeps_a_moved_target_batch_for_retry(
+        repo, ready, fake, lander_pass, configure):
+    configure('ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')
+    main_head = repo.rev("main")
+    ready()
+    fake.local_code = 1
+    lander_pass()
+    batch = queue().running()
+    lander_pass()
+
+    repo.commit("hand.txt", "a hand commit on main")
+    fake.local_refusal = "check line stalled while waiting for its holder"
+    lander_pass()
+
+    found = queue()
+    kept = found.batch(batch.id)
+    assert found.running().id == batch.id
+    assert kept.why is None and len(found.batches) == 1
+    assert found.member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert kept.runs[-1]["kind"] == batching.LOCAL_WAIT
+    assert kept.runs[-1]["commit"] == main_head
+
+
 def test_a_local_failure_main_has_too_lands_and_the_gate_accepts_it(
         repo, ready, fake, lander_pass, tmp_path, configure):
     configure('ci = { workflows = ["ci.yml"], local = { command = "ci-local" } }')

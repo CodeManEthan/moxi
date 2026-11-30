@@ -700,7 +700,9 @@ class _Pass:
         else:
             failures = list(found.get("failures") or [])
         moved = QueueGit(self.root).branch(target) not in (None, batch.main)
-        own = self.target_failures(batch, local=local_red, push=not moved)
+        own, stalled = self.target_failures(batch, local=local_red, push=not moved)
+        if stalled:
+            return
         if own is None:
             if moved:
                 self.end_batch(batch, MOVED_WHY, regroups=self.regroups_of(batch))
@@ -744,14 +746,16 @@ class _Pass:
         return self.clock() - float(rerun.get("at_s") or 0) >= ABSENT_S
 
     def target_failures(self, batch: queue_file.Batch, *, local: bool,
-                        push: bool) -> list[dict] | None:
+                        push: bool) -> tuple[list[dict] | None, bool]:
         """The target's failures at the batch's `M`: those of its full run there
         (`read_head`, which, with `push`, pushes `M` when it has no run), and, with
-        `local`, `local` when `ci.local` fails at `M`. None until all are known."""
+        `local`, `local` when `ci.local` fails at `M`. The failures (None until the
+        full run is known), and whether the local check stalled waiting for the check
+        line and recorded `local wait` for the next pass."""
         head = batch.main
         known = self.read_head(head, push=push)
         if known is None:
-            return None
+            return None, False
         own = list(known.get("failures") or [])
         if local:
             ran = _newest([one for one in queue_file.read(self.repo, self.env).head_runs
@@ -759,10 +763,10 @@ class _Pass:
             if ran is None:
                 ran = self.run_local(batch, head, head=True)
             if ran is None:
-                return None
+                return None, True
             if ran.get("exit_code") != 0:
                 own.append({"job": LOCAL_JOB, "test": None})
-        return own
+        return own, False
 
     def waits_for(self, target: str, head: str) -> str:
         """What a red batch whose `M` is `head` waits on, naming `M` as given up when
