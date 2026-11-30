@@ -2,11 +2,11 @@
 // and no request so the Node tests can read it. From `/api/session`'s answer to the lines
 // drawn under the row: the newest typed message, the newest reply, the subagents, the
 // `Session` line, the `Cache` line, the harness's own command for picking the session up
-// again, and under them the link to the transcript, `Resume` into Home's box where launcher
-// can resume the session, and `Copy id`.
+// again, and under them `Open`, the link to the session's page, `Resume` into Home's box
+// where launcher can resume the session, and `Copy id`.
 //
 // A piece whose fact the answer does not carry is null and is not drawn. The `Cache` line,
-// the link to the transcript and `Copy id` come from the row itself, so they are there
+// `Open` and `Copy id` come from the row itself, so they are there
 // while the answer is on its way and when it does not come. `Resume` comes from launcher's
 // answer, not this one: it is absent without launcher and where launcher can't resume the
 // session, and nothing stands in its place. The harness command line stays; on a row that
@@ -37,7 +37,7 @@ export const RESUME_COMMAND = "Resume command";
 export const COPY = "Copy";
 export const COPIED = "Copied";
 export const COPY_ID = "Copy id";
-export const READ_TRANSCRIPT = "Read the transcript";
+export const OPEN_PAGE = "Open";
 /** What an opened row says before its answer. */
 export const OPENED_WAITING = "Reading the session…";
 
@@ -99,7 +99,7 @@ export interface OpenedView {
     where: string | null;
     copy: string;
   } | null;
-  /** The link to the session's transcript; null for a harness the page has no view for. */
+  /** The link to the session's page, `Open`; null for a harness the page has no view for. */
   transcript: { text: string; route: string } | null;
   /** The link that opens Home's box on this session. Null where launcher can't resume it. */
   box: { text: string; route: string } | null;
@@ -216,7 +216,7 @@ export function openedView(row: RowView, feed: FeedState<SessionAnswer> | null,
     cache: row.cache === null ? null
       : { label: CACHE_LABEL, value: row.cache.value, tail: row.cache.tail, link: cacheLink ? CACHE_LINK : null },
     resume: null,
-    transcript: row.route !== null ? { text: READ_TRANSCRIPT, route: row.route } : null,
+    transcript: row.route !== null ? { text: OPEN_PAGE, route: row.route } : null,
     box: resumable ? { text: RESUME, route: boxResumeRoute(row.session) } : null,
     copyId: { text: COPY_ID, id: row.session },
   };

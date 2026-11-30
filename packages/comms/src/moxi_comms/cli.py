@@ -15,6 +15,7 @@
     moxi comms help [<term>]
     moxi comms whois <name>
     moxi comms explain <identity> [<message-id>]
+    moxi comms notices [--json | --resolve MESSAGE-ID RECIPIENT --as NAME]
     moxi comms cache [<name> | <session-id>] ...   (the policy's cache callers only)
     moxi comms doctor
     moxi comms migrate [--dry-run]
@@ -155,7 +156,7 @@ import time
 
 from moxi import exit as moxi_exit
 
-from . import (api, archive, attribution, cache, cards, claimfile, claimhold, config,
+from . import (api, archive, attribution, cache, cards, checks, claimfile, claimhold, config,
                directory, glossary, machine_line, policy, sending)
 from .client import DaemonClient, DaemonError, DaemonOffline, DaemonTimeout, VersionMismatch
 from .constants import BACKEND_ENV
@@ -796,6 +797,8 @@ def cmd_doctor(args, ctx: Context) -> int:
             + ("" if tuple(cfg.credentials.chain) != tuple(secrets.default_chain())
                else " (the default)"))
         required = cfg.cache.required
+        owner_row = checks.queue_owner_rows(ctx.env)[0]
+        row("queue owner", owner_row.detail)
         for label, line in policy_rows(cfg.policy.directors, env=ctx.env):
             row(label, line)
     except (config.ConfigError, RecordError) as exc:
@@ -871,6 +874,49 @@ def cmd_migrate(args, ctx: Context) -> int:
         return getattr(exc, "exit_code", moxi_exit.ERROR)
     for line in lines:
         ctx.say(line)
+    return moxi_exit.OK
+
+
+def cmd_notices(args, ctx: Context) -> int:
+    """List unresolved expiry obligations, or explicitly resolve one without deleting it."""
+    from moxi.files import LockTimeout
+    from moxi.store import StoreError
+
+    from . import expiry_notices, pagereads
+    from .store import StoreRefused
+
+    resolving = args.resolve is not None
+    if resolving != (args.as_name is not None):
+        ctx.say("--resolve and --as go together")
+        return moxi_exit.USAGE
+    try:
+        if resolving:
+            message_id, recipient = args.resolve
+            if not pagereads.is_message_id(message_id) or not recipient or not args.as_name:
+                ctx.say("--resolve needs a numeric MESSAGE-ID, a RECIPIENT and --as NAME")
+                return moxi_exit.USAGE
+            if not expiry_notices.resolve(message_id, recipient, by=args.as_name,
+                                          env=ctx.env):
+                ctx.say(f"no unresolved expiry notice for message {message_id} to {recipient}")
+                return moxi_exit.REFUSED
+            ctx.say(f"resolved expiry notice for message {message_id} to {recipient} "
+                    f"as {args.as_name}")
+            return moxi_exit.OK
+        notices = expiry_notices.rows(env=ctx.env)
+    except (sqlite3.Error, LockTimeout, StoreError, StoreRefused) as exc:
+        ctx.say(f"expiry notices can't be read: {exc}")
+        return moxi_exit.ERROR
+    if args.json:
+        ctx.say(json.dumps({"notices": notices}, sort_keys=True))
+    elif not notices:
+        ctx.say("No unresolved expiry notices.")
+    else:
+        for notice in notices:
+            owner = notice["owner"] or "no queue owner"
+            detail = f"; {notice['reason']}" if notice["reason"] else ""
+            ctx.say(f"{notice['expired_at']}  {notice['state']:<9}  message "
+                    f"{notice['message_id']} to {notice['expired_recipient']}  "
+                    f"owner {owner}{detail}")
     return moxi_exit.OK
 
 
@@ -1336,6 +1382,19 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     m.add_argument("--dry-run", dest="dry_run", action="store_true",
                    help="say what would move, and write nothing")
     m.set_defaults(func=cmd_migrate)
+
+    n = sub.add_parser("notices", help="expired message copies that still need handling")
+    notice_action = n.add_mutually_exclusive_group()
+    notice_action.add_argument(
+        "--json", action="store_true",
+        help="print one JSON object with the unresolved notices newest first")
+    notice_action.add_argument(
+        "--resolve", nargs=2, metavar=("MESSAGE-ID", "RECIPIENT"),
+        help="mark one obligation resolved without deleting its history")
+    n.add_argument("--as", dest="as_name", metavar="NAME",
+                   help="the person or agent resolving the obligation (required with "
+                        "--resolve)")
+    n.set_defaults(func=cmd_notices)
 
     rs = sub.add_parser("reserved", help="the send-only names modules reserve")
     rs_sub = rs.add_subparsers(dest="action", required=True)

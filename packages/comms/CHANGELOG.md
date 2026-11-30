@@ -42,6 +42,19 @@
   holder serves one by its lock, takes one stamped in `MOXI_COMMS_CLAIM_SOCKET` when it
   is named for this comms' runtime folder, refuses any other pipe stamped there by its
   name without opening it, and removes its lock file from that folder.
+- Queue notices can name one generic owner with `[policy] queue_owner`, whose shipped
+  default is empty. Comms API interface 5 adds `api.queue_owner` and the teller's
+  `to_queue_owner`: the configured standing identity is always included, named copies
+  remain, duplicates collapse, and the owner's copy never expires. `moxi comms doctor`
+  reports an empty, invalid, unprovisioned or ready owner without naming one in Moxi's
+  defaults.
+- Every recipient copy dropped as expired now creates one durable, owner-only obligation
+  in the same store transaction. The recoverable consumer sends it under
+  `comms-notices` without expiry and records `pending`, `queued`, `delivered` or
+  `refused`; `moxi comms notices` and the page list unresolved rows newest first, and
+  `notices --resolve MESSAGE-ID RECIPIENT --as NAME` timestamps a resolution without
+  deleting history. `comms.db` moves to schema step 8 at its next write; an older comms
+  cannot open it afterwards, so a downgrade needs the store's backup.
 - The group `moxi.turns.report_routes` has comms' entry `session`, the object
   `moxi_comms.grants:ROUTE`, the route a granted sender's report is posted through.
   Its `claim(grant)` answers one string carrying the grant id and the credential, and

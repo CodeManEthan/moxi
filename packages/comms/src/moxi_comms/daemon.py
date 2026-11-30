@@ -158,6 +158,8 @@ TRIM_TICK = 5.0
 #: when the main thread runs Python code, and a wait with no timeout never returns to it
 #: there, so a started daemon took Ctrl+Break and never stopped.
 STOP_TICK = 0.5
+#: How long durable pending expiry notices wait between owner-send attempts.
+EXPIRY_NOTICE_RETRY_S = 60.0
 
 # `moxi comms explain`'s four cases, classified on demand
 CASE_HANDLED = "handled"
@@ -552,6 +554,9 @@ class Daemon:
         self.expires: dict[str, int] = {}
         self._swept_at = 0.0
         self._expiry_cond = threading.Condition()
+        self._expiry_notice_dispatch = threading.Lock()
+        self._expiry_notice_requested = threading.Event()
+        self._expiry_notices_ready = False
         #: The LAST DIGEST TEXT each live identity was shown.
         #: Carried on the `injected` ping and readable back out with
         #: `query kind="injected"`, so the explainer can show the input and not only
@@ -708,6 +713,8 @@ class Daemon:
         # it, and `mcp_endpoint` never answers from a half-started one.
         self._settle_endpoint()
         self.host.open()
+        self._expiry_notices_ready = True
+        self._request_expiry_notice_dispatch()
 
         self._sub = self.record.subscribe()
         self._spawn(self._event_loop)
@@ -1030,6 +1037,8 @@ class Daemon:
                 if not rows:
                     self.queue.pop(b.qualified, None)
         self._window_take(b, lambda mid: mid in asked)
+        if any(gone["reason"] == books_mod.EXPIRED for gone in opened.dropped):
+            self._request_expiry_notice_dispatch()
         return {"digest": opened.digest, "ids": opened.ids, "dropped": opened.dropped}
 
     def _injected(self, conn, params: dict) -> None:
@@ -2939,6 +2948,7 @@ class Daemon:
         if gone:
             log.info("expiry sweep: dropped %d row(s) past their expiry: %s", len(gone),
                      ", ".join(f"{mid} for {q}" for q, mid in gone[:10]))
+            self._request_expiry_notice_dispatch()
         return len(gone)
 
     def _drop_reserved(self, name: str | None = None) -> int:
@@ -2970,18 +2980,29 @@ class Daemon:
         return len(gone)
 
     def _expiry_loop(self) -> None:
-        """One timer, set for the soonest expiry this daemon knows of, never a poll:
-        it sleeps until then (or until a sooner one is noted) and sweeps."""
+        """Wait for the soonest message expiry or a pending notice's retry."""
         while not self._stop.is_set():
+            retry_notice = False
             with self._expiry_cond:
                 soonest = self._next_expiry()
                 wait = None if soonest is None else soonest - self.clock()
+                pending_notice = self.books.has_pending_expiry_notice()
+                if pending_notice:
+                    wait = (EXPIRY_NOTICE_RETRY_S if wait is None
+                            else min(wait, EXPIRY_NOTICE_RETRY_S))
                 if wait is None or wait > 0:
                     # A clock that moves by hand (a test's) is re-read at least once a
-                    # minute; the real clock wakes at the expiry.
-                    self._expiry_cond.wait(None if wait is None else min(wait, 60.0))
-                    continue
-            self.sweep_expired()
+                    # minute; the real clock wakes at the expiry. A timeout while a
+                    # notice is pending is its next durable retry pass.
+                    notified = self._expiry_cond.wait(
+                        None if wait is None else min(wait, 60.0))
+                    retry_notice = pending_notice and not notified
+                    if not retry_notice:
+                        continue
+            if retry_notice:
+                self._request_expiry_notice_dispatch()
+            else:
+                self.sweep_expired()
 
     # ------------------------------------------------------------------ the queue
     def _book(self, what: str, qualified: str, write) -> None:
@@ -2994,6 +3015,39 @@ class Daemon:
         except Exception:                                          # noqa: BLE001
             log.exception("could not %s %s in the delivery books; this daemon keeps "
                           "going on what it holds in memory", what, qualified)
+        else:
+            if what.startswith("drop"):
+                self._request_expiry_notice_dispatch()
+
+    def _request_expiry_notice_dispatch(self) -> None:
+        """Schedule a pass and preserve a trigger that overlaps the active pass."""
+        self._expiry_notice_requested.set()
+        with self._expiry_cond:
+            self._expiry_cond.notify_all()
+        if self._expiry_notices_ready:
+            self._spawn(self._dispatch_expiry_notices)
+
+    def _dispatch_expiry_notices(self) -> None:
+        """Try requested expiry-obligation passes without overlapping them."""
+        if not self._expiry_notices_ready or not self._expiry_notice_dispatch.acquire(
+                blocking=False):
+            return
+        try:
+            from . import expiry_notices
+
+            while self._expiry_notice_requested.is_set():
+                self._expiry_notice_requested.clear()
+                try:
+                    expiry_notices.dispatch(self.books)
+                except Exception:                                  # noqa: BLE001
+                    log.exception("sending expiry notices failed; the next pass tries "
+                                  "again")
+        finally:
+            self._expiry_notice_dispatch.release()
+            with self._expiry_cond:
+                self._expiry_cond.notify_all()
+        if self._expiry_notice_requested.is_set():
+            self._spawn(self._dispatch_expiry_notices)
 
     def _queue_add(self, qualified: str, message_id: str, epoch: float | None) -> None:
         """One row: `message_id` waits for `qualified`. A row that exists is left as it

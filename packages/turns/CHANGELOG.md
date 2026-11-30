@@ -93,9 +93,27 @@
   Windows. A run started with `--pure` loads no plugin and is unguarded.
   `moxi uninstall turns` takes the two files out and leaves OpenCode's own files
   (`opencode_plugin.place`, `opencode_plugin.remove`).
+- turns' OpenCode plugin loads on OpenCode 2 as well as OpenCode 1: it is one default
+  export with the id `moxi.turns.guards`, which OpenCode 1 loads through `server` and
+  OpenCode 2 through `setup`. OpenCode 2 refused the named export it was, with one
+  warning, and ran every tool call unguarded.
+- turns' guards know OpenCode 2's tool names beside OpenCode 1's: the removal guard
+  covers `shell` as well as `bash`, no-nested-agents `subagent` as well as `task`, and
+  `touched_files` reads OpenCode 2's `write` and `edit` by their `path` field.
 - The doctor's "OpenCode plugin" row names a plugin that is missing, or whose settings
-  name a ping that isn't there. A guard on reads as running "opencode in the plugin"
-  while the plugin is in place and OpenCode is installed.
+  name a ping that isn't there, and passes only when OpenCode reports the guard plugin
+  active by its id `moxi.turns.guards`, asked by a short dry run whose log names loaded
+  and failed plugins. It fails a placed plugin OpenCode reports failed (its setup
+  throws, a named-export-only plugin OpenCode 2 refuses, or one that isn't valid
+  JavaScript), naming OpenCode's reason. When OpenCode can't be asked, the Node module
+  parse is only a fallback: it can fail such a module, but at best the row warns that
+  activation is unconfirmed, and never passes. A guard on reads as running "opencode
+  in the plugin" while the plugin is in place and OpenCode is installed.
+- `moxi doctor turns` reads the installed OpenCode's version (`opencode --version`): its
+  OpenCode row is ok on 1.x, fails on 2 or later, where turns' host doesn't run on
+  OpenCode 2 yet (turns' guards still hold there through its plugin), and warns when
+  the version can't be read; each names how to install a 1.x. The README states the
+  versions turns is measured on, OpenCode 1.18 to 1.19.
 - `moxi install turns` places the Codex hook only where Codex is installed (`codex` on
   PATH, or the program `codex.program` names), and the OpenCode plugin only where
   OpenCode is (`opencode` on PATH, else in OpenCode's installer folder), as it already
@@ -113,12 +131,6 @@
   or warn on `endpoint.json` with a fix that would skip. Each guard on says it runs
   nowhere on Claude Code, and the `guards` row no longer says it runs there
   (`claude_setup.installed`).
-- `moxi doctor turns` reads the installed OpenCode's version (`opencode --version`): its
-  OpenCode row is ok on 1.x, fails on 2 or later, where OpenCode doesn't load turns'
-  plugin and its tool calls run unguarded, and warns when the version can't be read;
-  each names how to install a 1.x. The README states the versions turns is measured on,
-  OpenCode 1.18 to 1.19.
-
 - `moxi install turns` suggests the removal guard on: it asks it `[Y/n]`, so an empty
   answer turns it on (`QUESTIONS_YES`). The no-nested-agents guard and question mode are
   still asked `[y/N]`. The removal question says it covers Claude Code, Codex and

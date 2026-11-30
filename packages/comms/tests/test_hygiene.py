@@ -94,7 +94,9 @@ def test_the_verbs_that_act_stay_four():
     the token's hash. It posts nothing and reaches no credential an agent holds.
     `send-only add|renew|remove` is the third: it registers, renews or frees a send-only
     name a program holds, writing comms.db and this process's credential chain. It posts
-    nothing either: a send under the name goes through `send --as`, one of the four."""
+    nothing either: a send under the name goes through `send --as`, one of the four.
+    `notices` reads the durable expiry list and can explicitly timestamp one row as
+    resolved; it posts nothing and reaches no credential."""
     from moxi_comms import cli
 
     sub = [a for a in cli.build_parser()._actions if hasattr(a, "choices") and a.dest
@@ -103,12 +105,12 @@ def test_the_verbs_that_act_stay_four():
                                 "explain", "cache", "doctor", "owner", "whoami",
                                 "claude", "codex", "opencode", "migrate", "remove",
                                 "reserved",
-                                "send-only", "exit-session", "status"}
+                                "send-only", "exit-session", "status", "notices"}
     acting = {"send", "reply", "agents", "history"}
     reading = {"help", "whois", "explain", "cache", "doctor", "owner"}
     claim = {"whoami", "exit-session", "status"}
     wrapper = {"claude", "codex", "opencode"}
-    store_verb = {"migrate", "reserved", "send-only"}
+    store_verb = {"migrate", "reserved", "send-only", "notices"}
     # `remove` acts only on the sender's own message, taking back what it sent.
     withdraw = {"remove"}
     assert (acting | reading | claim | wrapper | store_verb | withdraw

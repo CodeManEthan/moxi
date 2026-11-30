@@ -48,6 +48,9 @@ COLUMNS = {
                "credential_hash", "claim_pid", "claim_started", "granted_at", "claimed_at",
                "revoked_at", "unclaimed_s"],
     "grant_posts": ["message_id", "grant_id", "invocation"],
+    "expiry_notices": ["message_id", "expired_recipient", "source_author",
+                       "source_sent_at", "expired_at", "state", "owner", "attempted_at",
+                       "delivery", "reason", "resolved_at", "resolved_by"],
 }
 
 
@@ -82,7 +85,7 @@ def test_a_new_store_has_every_table_at_the_current_version():
         assert tables == set(COLUMNS) == set(schema.TABLES)
         for table, columns in COLUMNS.items():
             assert [r[1] for r in conn.execute(f"PRAGMA table_info({table})")] == columns
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(schema.STEPS) == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(schema.STEPS) == 8
         assert conn.execute("SELECT value FROM meta WHERE key = 'next_id'"
                             ).fetchone()[0] == str(2 ** 62)
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
@@ -112,7 +115,7 @@ def test_a_version_one_store_renames_the_operators_kind_at_its_next_open():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
         assert conn.execute("SELECT id, author_kind FROM messages ORDER BY id").fetchall() \
             == [(1, "operator"), (2, "identity"), (3, "webhook")]
     finally:
@@ -136,7 +139,7 @@ def test_a_version_two_store_gains_the_tool_tokens_table_at_its_next_open():
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
         assert [r[1] for r in conn.execute("PRAGMA table_info(mcp_tokens)")] \
             == COLUMNS["mcp_tokens"]
         assert conn.execute("SELECT COUNT(*) FROM mcp_tokens").fetchone()[0] == 0
@@ -166,12 +169,43 @@ def test_a_version_three_store_says_who_holds_each_reserved_name_at_its_next_ope
         conn.close()
     conn = store.open_write()
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
         assert conn.execute("SELECT name, module, state, holder FROM reserved "
                             "ORDER BY name").fetchall() == [
             ("console", "launcher", "active", "module"),
             ("herald", None, "unowned", None),
             ("pager", None, "conflict", "module")]
+    finally:
+        conn.close()
+
+
+def test_a_version_seven_store_gains_pending_notices_for_existing_expiries():
+    target = store.path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(target)
+    try:
+        for step in schema.STEPS[:7]:
+            conn.executescript(step)
+        conn.execute("INSERT INTO messages(id, room_id, author_id, author_kind, "
+                     "author_display, content, timestamp) VALUES "
+                     "(7, 'r', 'sender', 'identity', 'sender', 'text', 'sent-at')")
+        conn.executemany("INSERT INTO dropped(message_id, name, reason, at) "
+                         "VALUES (7, ?, ?, ?)",
+                         [("planner", "expired", "expired-at"),
+                          ("reviewer", "withdrawn", "withdrawn-at")])
+        conn.execute("PRAGMA user_version = 7")
+        conn.commit()
+    finally:
+        conn.close()
+    conn = store.open_write()
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert [r[1] for r in conn.execute("PRAGMA table_info(expiry_notices)")] \
+            == COLUMNS["expiry_notices"]
+        assert conn.execute(
+            "SELECT message_id, expired_recipient, source_author, source_sent_at, "
+            "expired_at, state FROM expiry_notices").fetchall() == [
+                (7, "planner", "sender", "sent-at", "expired-at", "pending")]
     finally:
         conn.close()
 
@@ -186,6 +220,8 @@ def test_a_version_three_store_says_who_holds_each_reserved_name_at_its_next_ope
                  "VALUES ('ticker', 'active', 'service')"),
     ("dropped", "INSERT INTO dropped(message_id, name, reason, at) "
                 "VALUES (1, 'a', 'lost', 't')"),
+    ("expiry_notices", "INSERT INTO expiry_notices(message_id, expired_recipient, "
+                       "expired_at, state) VALUES (1, 'a', 't', 'lost')"),
     ("mcp_tokens", "INSERT INTO mcp_tokens(token_hash, claim_key, identity, adapter, "
                    "created_at, revoked_at, revoked_why) "
                    "VALUES ('h', 'k', 'a', 'codex', 't', 't', 'expired')"),

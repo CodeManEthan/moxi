@@ -1072,8 +1072,9 @@ def _binary_row(binary: str, *, text=_UNREAD, major=_UNREAD) -> moxi_doctor.Row:
         version = version_number(text) or text
         return moxi_doctor.Row(
             MODULE, name, "fail",
-            f"{binary} is OpenCode {version}: OpenCode 2 doesn't load turns' plugin, so "
-            f"its tool calls run unguarded; turns is measured on OpenCode {MEASURED}",
+            f"{binary} is OpenCode {version}: turns' host doesn't run on OpenCode 2 "
+            f"yet; turns' guards still hold there through its plugin; turns is "
+            f"measured on OpenCode {MEASURED}",
             fix)
     if major is not None:
         said = f"{binary} is OpenCode {text}, older than the 1.x turns is measured on"
@@ -1088,9 +1089,9 @@ def _binary_row(binary: str, *, text=_UNREAD, major=_UNREAD) -> moxi_doctor.Row:
 def rows() -> list[moxi_doctor.Row]:
     """OpenCode's doctor rows: the host's binary, experimental and optional, so no binary
     is `off`; when installed, its version (`version_text`) is ok on 1.x, fails on 2 or
-    later because OpenCode 2 doesn't load turns' plugin, and warns when it can't be read;
-    and turns' guards plugin in the user's plugin folder (`opencode_plugin.row`)."""
-    from .opencode_plugin import is_placed, row
+    later because turns' host doesn't run on OpenCode 2 yet, and warns when it can't be
+    read; and turns' guards plugin in the user's plugin folder (`opencode_plugin.row`)."""
+    from .opencode_plugin import row
 
     binary = resolve_binary()
     if not binary:
@@ -1099,13 +1100,7 @@ def rows() -> list[moxi_doctor.Row]:
             "opencode is not on PATH or in the installer's directory"), row()]
     text = version_text(binary)
     major = major_version(text)
-    plugin = row()
-    if major is not None and major >= 2 and is_placed():
-        plugin = moxi_doctor.Row(
-            MODULE, plugin.name, "fail",
-            f"placed, but OpenCode {text} doesn't load it, so its tool calls run unguarded",
-            f"install an OpenCode 1.x: {INSTALL_1X}")
-    return [_binary_row(binary, text=text, major=major), plugin]
+    return [_binary_row(binary, text=text, major=major), row()]
 
 
 def _close_hosts() -> None:
