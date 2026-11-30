@@ -326,8 +326,10 @@ the catalogue line is the one thing left to add by hand.
 
 A module with a web page commits the files `npm run build` makes beside its sources, with
 `build-stamp.txt`, a hash of the build's inputs. `moxi-dev stamp` recomputes that hash in
-Python, with no Node, and fails a page whose sources changed without a rebuild; `moxi-dev
-check` runs it on the packages a change picks, then, where Node and the root's
+Python, with no Node, and fails a page whose sources changed without a rebuild. A page's
+`build-stamp.txt` picks no package in the touched pick; with `--with-dependents` it picks
+that page's package, and `--full` picks every package. `moxi-dev check` checks every page's
+stamp, whatever the pick, then, where Node and the root's
 `node_modules` are present, `npm run check`, which compares the built files byte for byte
 with a fresh build, so a hand-edited built file fails too. As a pre-commit hook it reads the index and
 checks only the pages the commit touches, so a commit that touches no page is never

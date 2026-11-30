@@ -35,11 +35,17 @@ def rounds(tmp_path, add_project, capsys):
     return found
 
 
-def printed(ruling_id, said, holder="proj-a/a-round", *, question=None):
-    """What `rule` prints for one ruling: the sentence as recorded, the question it
-    answers, and how whoever recorded it says the operator was shown it."""
-    answers = "" if question is None else f"in answer to {question[0]}: {question[1]}\n"
-    return (f"Recorded as {ruling_id}: {said}\n{answers}"
+def printed(ruling_id, said, holder="proj-a/a-round", *, words="the operator's words",
+            question=None, chose=None):
+    """What `rule` prints for one ruling: the sentence as recorded, the operator's
+    `words` kept with it (None for none), the question it answers with the option
+    `chose`, `(key, line)`, it chose, and how whoever recorded it says the operator was
+    shown it."""
+    kept = "" if words is None else f"said: {words}\n"
+    answers = "" if question is None else f"answers {question[0]}: {question[1]}\n"
+    if chose is not None:
+        answers += f"chose {chose[0]}: {chose[1]}\n"
+    return (f"Recorded as {ruling_id}: {said}\n{kept}{answers}"
             'show the operator this under "Recorded as" in your next message, then:\n'
             f"  moxi rounds mark {holder} {ruling_id} --shown --record "
             "<pointer to that message>\n")
@@ -55,6 +61,8 @@ def ask(target=ROUND, blocks=None, **more):
 
 
 def rule(item=None, target=ROUND, record="comms:12", **more):
+    if more.get("text") is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule(target, item=item, record=record, by="planner", **more)
 
 
@@ -106,11 +114,11 @@ NO_STAGE = {"B1": [], "B2": [], "B3": []}
 
 def test_a_second_answer_that_names_the_first_replaces_it(rounds):
     ask(options=("a=Prose only.", "b=Everything."))
-    rule("Q1", text=ANSWER, chose="a")
+    rule("Q1", text=ANSWER, said="the operator's words", chose="a")
 
-    ruled = rule("Q1", text=OTHER, chose="b", supersedes="C1")
+    ruled = rule("Q1", text=OTHER, said="the operator's words", chose="b", supersedes="C1")
 
-    assert last(rounds) == {
+    assert last(rounds) == {"said": "the operator's words"} | {
         "actor": "planner", "type": "ruling.recorded", "id": "C2", "text": OTHER,
         "chose": "b", "question": "Q1", "state": "ruled", "stages": "all",
         "record": "comms:12", "kind": "substance", "rules": "Q1", "supersedes": "C1"}
@@ -125,7 +133,7 @@ def test_a_replacing_answer_that_names_no_key_leaves_none_chosen(rounds):
     ask(options=("a=Prose only.", "b=Everything."))
     rule("Q1", chose="a")
 
-    rule("Q1", text=OTHER, supersedes="C1")
+    rule("Q1", text=OTHER, said="the operator's words", supersedes="C1")
 
     assert question(rounds).chose is None
 
@@ -143,7 +151,7 @@ def test_an_answer_taken_back_leaves_the_question_open_and_holding_its_stages(
         "actor": "planner", "type": "ruling.recorded", "id": "C2", "question": "Q1",
         "state": "open", "revokes": "C1", "record": "comms:13", "kind": "process",
         "rules": "revoke:C1"}
-    assert capsys.readouterr().out == printed("C2", "revoke:C1")
+    assert capsys.readouterr().out == printed("C2", "revoke:C1", words=None)
     assert marks(rounds) == [("C1", None, "C2"), ("C2", None, None)]
     found = question(rounds)
     assert (found.state, found.chose, found.ruling) == ("open", None, "C2")
@@ -154,10 +162,10 @@ def test_an_answer_taken_back_leaves_the_question_open_and_holding_its_stages(
 
 def test_a_question_whose_answer_was_taken_back_is_answered_again_as_if_new(rounds):
     ask()
-    rule("Q1", text=ANSWER)
+    rule("Q1", text=ANSWER, said="the operator's words")
     revoke("C1")
 
-    ruled = rule("Q1", text=OTHER)
+    ruled = rule("Q1", text=OTHER, said="the operator's words")
 
     assert ruled.id == "C3" and "supersedes" not in ruled.event
     assert (question(rounds).state, question(rounds).ruling) == ("ruled", "C3")
@@ -166,7 +174,7 @@ def test_a_question_whose_answer_was_taken_back_is_answered_again_as_if_new(roun
 def test_an_answer_to_a_parked_question_taken_back_leaves_it_open(rounds):
     ask()
     rule("park:Q1", until="B3")
-    rule("Q1", text=ANSWER)
+    rule("Q1", text=ANSWER, said="the operator's words")
 
     revoke("C2")
 
@@ -177,8 +185,8 @@ def test_an_answer_to_a_parked_question_taken_back_leaves_it_open(rounds):
 def test_the_answer_that_replaced_another_is_taken_back_and_the_first_stays_replaced(
         rounds):
     ask()
-    rule("Q1", text=ANSWER)
-    rule("Q1", text=OTHER, supersedes="C1")
+    rule("Q1", text=ANSWER, said="the operator's words")
+    rule("Q1", text=OTHER, said="the operator's words", supersedes="C1")
 
     revoke("C2")
 
@@ -189,10 +197,10 @@ def test_the_answer_that_replaced_another_is_taken_back_and_the_first_stays_repl
 # -- a ruling that stands on its own -----------------------------------------------------
 
 def test_a_plain_ruling_is_replaced_by_another_that_names_it(rounds):
-    rule(text=SAID)
-    rule(text="Another thing.")
+    rule(text=SAID, said="the operator's words")
+    rule(text="Another thing.", said="the operator's words")
 
-    rule(text="Usage is shown in the status line.", stages="B2", supersedes="C1")
+    rule(text="Usage is shown in the status line.", said="the operator's words", stages="B2", supersedes="C1")
 
     assert last(rounds)["supersedes"] == "C1" and last(rounds)["stages"] == ["B2"]
     assert marks(rounds) == [("C1", "C3", None), ("C2", None, None), ("C3", None, None)]
@@ -200,12 +208,12 @@ def test_a_plain_ruling_is_replaced_by_another_that_names_it(rounds):
 
 
 def test_the_newest_ruling_that_replaces_one_follows_each_replacement_in_turn(rounds):
-    rule(text=SAID)
-    rule(text="Another thing.")
+    rule(text=SAID, said="the operator's words")
+    rule(text="Another thing.", said="the operator's words")
     assert corrections.newest_replacing(held(rounds), "C1") is None
 
-    rule(text="Usage is shown in the status line.", supersedes="C1")
-    rule(text="Usage is shown nowhere.", supersedes="C3")
+    rule(text="Usage is shown in the status line.", said="the operator's words", supersedes="C1")
+    rule(text="Usage is shown nowhere.", said="the operator's words", supersedes="C3")
     revoke("C4", text="The operator took it back.")
 
     assert corrections.newest_replacing(held(rounds), "C1").id == "C4"
@@ -215,23 +223,23 @@ def test_the_newest_ruling_that_replaces_one_follows_each_replacement_in_turn(ro
 
 
 def test_a_plain_ruling_is_taken_back(rounds):
-    rule(text=SAID)
+    rule(text=SAID, said="the operator's words")
 
     revoke("C1", text="The operator took it back.")
 
     assert last(rounds) == {
         "actor": "planner", "type": "ruling.recorded", "id": "C2",
         "text": "The operator took it back.", "revokes": "C1", "record": "comms:13",
-        "kind": "process", "rules": "revoke:C1"}
+        "kind": "process", "rules": "revoke:C1"} | {"said": "the operator's words"}
     assert marks(rounds) == [("C1", None, "C2"), ("C2", None, None)]
     assert [one.id for one in corrections.live(held(rounds).rulings)] == ["C2"]
 
 
 def test_a_register_entry_is_replaced_and_then_reads_as_replaced(rounds):
-    rule(text=SAID, target="proj-a")
+    rule(text=SAID, said="the operator's words", target="proj-a")
 
-    rule(text="Shown, never calculated.", standing=True, supersedes="S1")
-    rule(text="Shown there.", target="proj-a", scope="proj-a", supersedes="S2")
+    rule(text="Shown, never calculated.", said="the operator's words", standing=True, supersedes="S1")
+    rule(text="Shown there.", said="the operator's words", target="proj-a", scope="proj-a", supersedes="S2")
 
     assert marks(rounds, "proj-a") == [("S1", "S2", None), ("S2", "S3", None),
                                        ("S3", None, None)]
@@ -239,7 +247,7 @@ def test_a_register_entry_is_replaced_and_then_reads_as_replaced(rounds):
 
 
 def test_a_register_entry_is_taken_back_on_the_project(rounds):
-    rule(text=SAID, target="proj-a")
+    rule(text=SAID, said="the operator's words", target="proj-a")
 
     assert main(["rule", "proj-a", "revoke:S1", "--record", "comms:13"]) == 0
 
@@ -416,7 +424,7 @@ def test_a_narrowing_of_a_question_since_answered_is_taken_back_under_the_answer
         rounds):
     ask()
     rule("narrow:Q1=B1")
-    rule("Q1", text=ANSWER)
+    rule("Q1", text=ANSWER, said="the operator's words")
 
     revoke("C1")
 
@@ -424,7 +432,7 @@ def test_a_narrowing_of_a_question_since_answered_is_taken_back_under_the_answer
     assert (found.state, found.blocks) == ("ruled", "all")
     assert holding(rounds) == (NO_STAGE, [])
     with pytest.raises(Refused, match="Q1 is already ruled, by C2"):
-        rule("Q1", text=OTHER)
+        rule("Q1", text=OTHER, said="the operator's words")
 
 
 # -- a withdrawal ------------------------------------------------------------------------
@@ -442,7 +450,7 @@ def test_a_second_withdrawal_names_the_first_and_replaces_it(rounds, capsys):
             "--supersedes C1") in err
     assert logs(rounds) == before
 
-    rule("withdraw:Q1", text="It was never the operator's question.", supersedes="C1")
+    rule("withdraw:Q1", text="It was never the operator's question.", said="the operator's words", supersedes="C1")
 
     assert marks(rounds) == [("C1", "C2", None), ("C2", None, None)]
     assert (question(rounds).state, question(rounds).ruling) == ("withdrawn", "C2")
@@ -513,15 +521,15 @@ def test_a_parking_and_a_withdrawal_of_a_projects_question_are_taken_back(
 
 def test_a_ruling_that_names_one_the_log_does_not_hold_is_refused(rounds):
     ask()
-    rule("Q1", text=ANSWER)
+    rule("Q1", text=ANSWER, said="the operator's words")
     before = logs(rounds)
 
     with pytest.raises(Refused, match="proj-a/a-round has no ruling C9 to replace"):
-        rule(text=SAID, supersedes="C9")
+        rule(text=SAID, said="the operator's words", supersedes="C9")
     with pytest.raises(Refused, match="proj-a/a-round has no ruling C9 to replace"):
-        rule("Q1", text=OTHER, supersedes="C9")
+        rule("Q1", text=OTHER, said="the operator's words", supersedes="C9")
     with pytest.raises(Refused, match="proj-a has no ruling S4 to replace"):
-        rule(text=SAID, target="proj-a", supersedes="S4")
+        rule(text=SAID, said="the operator's words", target="proj-a", supersedes="S4")
     with pytest.raises(Refused, match="proj-a/a-round has no ruling C9"):
         revoke("C9")
     assert logs(rounds) == before
@@ -538,8 +546,8 @@ def test_a_ruling_replaces_only_an_earlier_ruling_of_the_same_thing(
         rounds, given, names, said):
     for _ in range(3):
         ask()
-    rule("Q1", text=ANSWER)
-    rule(text=SAID)
+    rule("Q1", text=ANSWER, said="the operator's words")
+    rule(text=SAID, said="the operator's words")
     rule("park:Q3")
     rule("narrow:Q3=B1,B2")
     before = logs(rounds)
@@ -553,9 +561,9 @@ def test_a_ruling_replaces_only_an_earlier_ruling_of_the_same_thing(
 def test_a_ruling_that_was_replaced_or_taken_back_is_corrected_no_further(rounds):
     for _ in range(2):
         ask()
-    rule("Q1", text=ANSWER)
-    rule("Q1", text=OTHER, supersedes="C1")
-    rule("Q2", text=ANSWER)
+    rule("Q1", text=ANSWER, said="the operator's words")
+    rule("Q1", text=OTHER, said="the operator's words", supersedes="C1")
+    rule("Q2", text=ANSWER, said="the operator's words")
     revoke("C3")
     before = logs(rounds)
 
@@ -566,17 +574,17 @@ def test_a_ruling_that_was_replaced_or_taken_back_is_corrected_no_further(rounds
     assert "run: moxi rounds rule proj-a/a-round revoke:C2 --record PTR" in str(
         replaced.value)
     with pytest.raises(Refused, match="C1 was replaced already, by C2"):
-        rule("Q1", text=ANSWER, supersedes="C1")
+        rule("Q1", text=ANSWER, said="the operator's words", supersedes="C1")
     with pytest.raises(Refused, match="C3 was taken back already, by C4"):
         revoke("C3")
     with pytest.raises(Refused, match="C3 was taken back by C4, so nothing stands"):
-        rule("Q2", text=OTHER, supersedes="C3")
+        rule("Q2", text=OTHER, said="the operator's words", supersedes="C3")
     assert logs(rounds) == before
 
 
 def test_a_taking_back_is_not_itself_taken_back_or_replaced(rounds):
     ask()
-    rule("Q1", text=ANSWER)
+    rule("Q1", text=ANSWER, said="the operator's words")
     revoke("C1")
     before = logs(rounds)
 
@@ -585,10 +593,10 @@ def test_a_taking_back_is_not_itself_taken_back_or_replaced(rounds):
 
     assert "C2 took C1 back, and a taking back is not itself taken back" in str(
         refused.value)
-    assert "run: moxi rounds rule proj-a/a-round Q1 --text TEXT --record PTR" in str(
+    assert "run: moxi rounds rule proj-a/a-round Q1 --text TEXT --said SAID --record PTR" in str(
         refused.value)
     with pytest.raises(Refused, match="a ruling of revoke:C1 is not ruled a second"):
-        rule(text=SAID, supersedes="C2")
+        rule(text=SAID, said="the operator's words", supersedes="C2")
     assert logs(rounds) == before
 
 
@@ -641,34 +649,34 @@ def test_a_ruling_of_a_kind_nothing_here_knows_is_neither_taken_back_nor_replace
         revoke("C1")
     with pytest.raises(Refused, match="a ruling of hold:B2 is not ruled a "
                                       "second time"):
-        rule(text=SAID, supersedes="C1")
+        rule(text=SAID, said="the operator's words", supersedes="C1")
     assert logs(rounds) == before
 
 
 def test_a_correction_needs_the_operators_pointer(rounds, capsys):
-    rule(text=SAID)
+    rule(text=SAID, said="the operator's words")
     before = logs(rounds)
 
     assert main(["rule", ROUND, "revoke:C1"]) == 3
     assert ("run: moxi rounds rule proj-a/a-round revoke:C1 --record PTR"
             in capsys.readouterr().err)
-    assert main(["rule", ROUND, "--text", SAID, "--supersedes", "C1"]) == 3
-    assert ("run: moxi rounds rule proj-a/a-round --text TEXT --record PTR"
+    assert main(["rule", ROUND, "--text", SAID, "--said", "the operator's words", "--supersedes", "C1"]) == 3
+    assert ("run: moxi rounds rule proj-a/a-round --text TEXT --said SAID --record PTR"
             in capsys.readouterr().err)
     assert logs(rounds) == before
 
 
 @pytest.mark.parametrize("target, argv", [
-    (ROUND, ["--text", SAID, "--supersedes", "Q1"]),
-    (ROUND, ["--text", SAID, "--supersedes", "C01"]),
+    (ROUND, ["--text", SAID, "--said", "the operator's words", "--supersedes", "Q1"]),
+    (ROUND, ["--text", SAID, "--said", "the operator's words", "--supersedes", "C01"]),
     (ROUND, ["revoke:C1", "--stages", "B1"]), (ROUND, ["revoke:C1", "--standing"]),
-    (ROUND, ["revoke:C1", "--supersedes", "C1"]), (ROUND, ["revoke:C1", "--text", " "]),
+    (ROUND, ["revoke:C1", "--supersedes", "C1"]), (ROUND, ["revoke:C1", "--text", " ", "--said", "the operator's words"]),
     ("proj-a", ["revoke:S1", "--scope", "proj-a"]),
     (ROUND, ["revoke:C1", "--chose", "a"]), (ROUND, ["revoke:C1", "--until", "B1"]),
     (ROUND, ["revoke:Q1"]), (ROUND, ["revoke:"]), (ROUND, ["revoke:C0"])])
 def test_a_correction_that_cant_be_read_is_a_usage_error(rounds, capsys, target, argv):
-    rule(text=SAID)
-    rule(text=SAID, target="proj-a")
+    rule(text=SAID, said="the operator's words")
+    rule(text=SAID, said="the operator's words", target="proj-a")
     before = logs(rounds)
 
     assert main(["rule", target, *argv, "--record", "comms:13"]) == 2
@@ -677,18 +685,18 @@ def test_a_correction_that_cant_be_read_is_a_usage_error(rounds, capsys, target,
 
 
 @pytest.mark.parametrize("target, argv, fix", [
-    (ROUND, ["--text", SAID, "--supersedes", "S1"],
-     "moxi rounds rule proj-a --text TEXT --supersedes S1 --record PTR"),
-    (ROUND, ["--text", SAID, "--standing", "--supersedes", "C1"],
-     "moxi rounds rule proj-a/a-round --text TEXT --supersedes C1 --record PTR"),
-    ("proj-a", ["--text", SAID, "--supersedes", "C1"],
-     "moxi rounds rule proj-a/<slug> --text TEXT --supersedes C1 --record PTR"),
+    (ROUND, ["--text", SAID, "--said", "the operator's words", "--supersedes", "S1"],
+     "moxi rounds rule proj-a --text TEXT --said SAID --supersedes S1 --record PTR"),
+    (ROUND, ["--text", SAID, "--said", "the operator's words", "--standing", "--supersedes", "C1"],
+     "moxi rounds rule proj-a/a-round --text TEXT --said SAID --supersedes C1 --record PTR"),
+    ("proj-a", ["--text", SAID, "--said", "the operator's words", "--supersedes", "C1"],
+     "moxi rounds rule proj-a/<slug> --text TEXT --said SAID --supersedes C1 --record PTR"),
     (ROUND, ["revoke:S1"], "moxi rounds rule proj-a revoke:S1 --record PTR"),
     ("proj-a", ["revoke:C1"], "moxi rounds rule proj-a/<slug> revoke:C1 --record PTR")])
 def test_a_correction_naming_a_ruling_of_the_other_log_is_refused(rounds, capsys,
                                                                   target, argv, fix):
-    rule(text=SAID)
-    rule(text=SAID, target="proj-a")
+    rule(text=SAID, said="the operator's words")
+    rule(text=SAID, said="the operator's words", target="proj-a")
     before = logs(rounds)
 
     assert main(["rule", target, *argv, "--record", "comms:13"]) == 3
@@ -699,7 +707,7 @@ def test_a_correction_naming_a_ruling_of_the_other_log_is_refused(rounds, capsys
 
 def test_a_ruling_named_by_something_that_is_no_id_is_a_bad_argument():
     with pytest.raises(BadArgument, match="is not a ruling's id"):
-        ruling.rule(ROUND, text=SAID, record="comms:12", by="planner",
+        ruling.rule(ROUND, text=SAID, said="the operator's words", record="comms:12", by="planner",
                     supersedes="first")
 
 
@@ -712,7 +720,7 @@ def test_a_ruling_named_by_something_that_is_no_id_is_a_bad_argument():
 def test_a_correction_stopped_after_its_append_is_whole_and_refused_when_run_again(
         rounds, monkeypatch, given, again):
     ask()
-    rule("Q1", text=ANSWER)
+    rule("Q1", text=ANSWER, said="the operator's words")
     events_before = len(log.read(round_log(rounds)))
 
     def stop(written):
@@ -735,16 +743,16 @@ def test_a_correction_stopped_after_its_append_is_whole_and_refused_when_run_aga
 def test_a_correction_on_a_round_that_has_ended_is_recorded_and_reopens_nothing(
         rounds, capsys, how):
     ask()
-    rule("Q1", text=ANSWER)
-    rule(text=SAID)
+    rule("Q1", text=ANSWER, said="the operator's words")
+    rule(text=SAID, said="the operator's words")
     log.append(round_log(rounds), f"round.{how}", {}, by="planner")
 
     assert main(["rule", ROUND, "revoke:C1", "--record", "comms:13"]) == 0
     out, err = capsys.readouterr()
-    assert out == printed("C3", "revoke:C1")
+    assert out == printed("C3", "revoke:C1", words=None)
     assert (f"note: proj-a/a-round was {how} and stays as it ended; C3 is recorded, "
             "and what follows from it is new work, in a new round") in err
-    assert main(["rule", ROUND, "--text", "Shown there.", "--record", "comms:13",
+    assert main(["rule", ROUND, "--text", "Shown there.", "--said", "the operator's words", "--record", "comms:13",
                  "--supersedes", "C2"]) == 0
     assert "new work, in a new round" in capsys.readouterr().err
 
@@ -761,7 +769,7 @@ def test_a_ruling_that_corrects_nothing_is_refused_on_a_round_that_has_ended(
     log.append(round_log(rounds), f"round.{how}", {}, by="planner")
     before = round_log(rounds).read_bytes()
 
-    assert main(["rule", ROUND, "--text", SAID, "--record", "comms:13"]) == 3
+    assert main(["rule", ROUND, "--text", SAID, "--said", "the operator's words", "--record", "comms:13"]) == 3
 
     err = capsys.readouterr().err
     assert f"proj-a/a-round was {how} and stays as it ended" in err
