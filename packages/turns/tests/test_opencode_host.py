@@ -708,12 +708,16 @@ def test_the_doctors_opencode_row_reads_the_installed_version(monkeypatch, text,
         assert row.fix is None
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="a shell-script stand-in for opencode is not portable on Windows")
 def test_the_plugin_row_is_ok_on_opencode_2(turns_env, monkeypatch, tmp_path):
     binary = tmp_path / "opencode"
     binary.write_text("#!/bin/sh\necho 2.4.3\n")
     binary.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
+    monkeypatch.setattr(opencode_plugin, "_opencode_loadability",
+                        lambda binary, target, env: (True, ""))
     opencode_plugin.place()
     plugin = opencode.rows()[1]
     assert plugin.state == "ok", plugin
