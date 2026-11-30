@@ -1246,3 +1246,29 @@ def test_a_guards_only_endpoint_whose_config_doesnt_read_stands_in_by_the_record
     assert runner.first["stand_in"] == ["removal"]
     # Nothing is written over the record a config that reads left.
     assert seen.read_record()["at"] == 5.0
+
+
+def test_closing_a_guards_only_endpoint_uses_the_socket_path_resolved_at_start(
+        tmp_path, monkeypatch):
+    from moxi_turns.claude_endpoint import GuardsOnly
+
+    endpoint_dir = tmp_path / "endpoint"
+    endpoint_dir.mkdir()
+    socket_path = tmp_path / "short.sock"
+    socket_path.write_bytes(b"")
+    closed = []
+    harness = GuardsOnly.__new__(GuardsOnly)
+    harness.guards = SimpleNamespace(close=lambda: closed.append("guards"))
+    harness.server = SimpleNamespace(close=lambda: closed.append("server"),
+                                     path=str(socket_path))
+    harness.endpoint_dir = endpoint_dir
+
+    def resolve_again(_endpoint_dir):
+        raise AssertionError("close resolved internal socket paths again")
+
+    monkeypatch.setattr(protocol, "remove_moved_sockets", resolve_again)
+    harness.close()
+
+    assert closed == ["guards", "server"]
+    assert not socket_path.exists()
+    assert not endpoint_dir.exists()
