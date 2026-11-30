@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -168,113 +169,95 @@ def systemd(tmp_path) -> SystemdBackend:
     return SystemdBackend(root=tmp_path / "unit", env_d_dir=tmp_path / "environment.d")
 
 
-_ENV_D_CASES = [
+_ENV_D_CASES = {
+    "apostrophe": ("FOO=don't\nPATH=/wanted\n",
+                   {"FOO": "don't", "PATH": "/wanted"}),
+    "interior-double": ('FOO=a"b\nPATH=/wanted\n',
+                        {"FOO": 'a"b', "PATH": "/wanted"}),
+    "end-double": ('PATH=/wanted"\n', {"PATH": '/wanted"'}),
+    "eof-open-double": ('PATH="/wanted', {"PATH": "/wanted"}),
+    "escaped-space": ("PATH=\\ \n", {"PATH": " "}),
+    "quoted-multiline": ('FOO="hi\nPATH=/fake\nend"\n',
+                         {"FOO": "hi\nPATH=/fake\nend"}),
+    "continued-foo": ("FOO=hi\\\nPATH=/fake\n", {"FOO": "hiPATH=/fake"}),
+    "empty-quoted": ('PATH=""\n', {}),
+    "empty-plain": ("PATH=\n", {}),
+    "empty-override": ('PATH=/one\nPATH=""\n', {"PATH": "/one"}),
+    "empty-prefix": ('PATH=""/wanted\n', {"PATH": "/wanted"}),
+    "open-single": ("PATH='\n", {"PATH": "\n"}),
+    "quotes": ('A="/a b"\nB=\'/b c\'\nPATH="$A:$B"\n',
+               {"A": "/a b", "B": "/b c", "PATH": "/a b:/b c"}),
+    "escapes": ('A=a\\ b\\#c\\;d\\e\nB="a\\q\\$ROOT\\`\\"\\\\"\nPATH=$A:$B\n',
+                {"A": "a b#c;de", "B": 'a\\q/inherited`"\\',
+                 "PATH": 'a b#c;de:a\\q/inherited`"\\'}),
+    "continuation": ('A=/a\\\n/b\nPATH="$A\\\n:/c"\n',
+                     {"A": "/a/b", "PATH": "/a/b:/c"}),
+    "leading-continuation": ("PATH=\\\n/wanted\n", {"PATH": "/wanted"}),
+    "empty-continuation": ("PATH=\\\n\n", {}),
+    "continued-spaces": ("PATH=\\\n  /wanted\n", {"PATH": "  /wanted"}),
+    "comments": ("# comment\n ; comment\nA=/a # literal\nB=/b; literal\nPATH=$A:$B\n",
+                 {"A": "/a # literal", "B": "/b; literal",
+                  "PATH": "/a # literal:/b; literal"}),
+    "comment-backslash": ("# comment\\\nPATH=/wanted\n", {"PATH": "/wanted"}),
+    "defaults": (
+        "A=$ROOT\nB=${ROOT}\nC=${MISSING:-/fallback}\nD=${ROOT:+/present}\n"
+        "E=${EMPTY:-/empty}\nF=${EMPTY:+/nonempty}\nPATH=$A:$B:$C:$D:$E:$F\n",
+        {"A": "/inherited", "B": "/inherited", "C": "/fallback",
+         "D": "/present", "E": "", "F": "/nonempty",
+         "PATH": "/inherited:/inherited:/fallback:/present::/nonempty"}),
+    "nested-defaults": (
+        "PATH=${MISSING:-${ROOT}/bin}:${ROOT:+${MISSING:-/other}}\n",
+        {"PATH": "/inherited/bin:/other"}),
+    "quoted-concat": ('A="/a"/b\nB=\'/b\'/c\nPATH=$A:$B\n',
+                      {"A": "/a/b", "B": "/b/c", "PATH": "/a/b:/b/c"}),
+    "eof-plain": ("PATH=/wanted", {"PATH": "/wanted"}),
+    "eof-escape": ("PATH=/wanted\\", {"PATH": "/wanted"}),
+    "crlf-continuation": ("PATH=/a\\\r\n/b\r\n", {"PATH": "/a"}),
+    "lexical-order": (
+        {"90-end.conf": "PATH=$PATH:/end\n",
+         "2-middle.conf": "PATH=$PATH:/middle\n",
+         "10-start.conf": "PATH=/start:$PATH\n"},
+        {"PATH": "/start:/base:/middle:/end"}),
+    "path-two-files": (
+        {"20-last.conf": "PATH=$PATH:/two",
+         "10-first.conf": "PATH=/one:$PATH\n"},
+        {"PATH": "/one:/base:/two"}),
+    "expanded-empty": ("PATH=$MISSING\n", {"PATH": ""}),
+    "bad-name": ("A-B=bad\n1A=bad\nPATH=/wanted\n", {"PATH": "/wanted"}),
+    "leading-foo-continuation": (
+        "FOO=\\\ntext\nPATH=/wanted\n", {"FOO": "text", "PATH": "/wanted"}),
+    "continuation-after-existing-path": (
+        "PATH=/wanted\nFOO=\\\ntext\n", {"PATH": "/wanted", "FOO": "text"}),
+    "quoted-path-prefix": ('PATH="/opt"/bin\n', {"PATH": "/opt/bin"}),
+    "single-quoted-path-prefix": ("PATH='/opt'/bin\n", {"PATH": "/opt/bin"}),
+    "quoted-prefix-expansion": (
+        'ROOT="/opt"/tree\nPATH=$ROOT/bin\n',
+        {"ROOT": "/opt/tree", "PATH": "/opt/tree/bin"}),
+    "quoted-prefix-escape": ('PATH="/opt"\\/bin\n', {"PATH": "/opt/bin"}),
+    "multiple-quotes": ('PATH="/opt" \'/tree\' /bin\n', {"PATH": "/opt/tree/bin"}),
+    "space-trimming": ("  ROOT  =  /opt  \t\n  PATH = $ROOT/bin  \t\n",
+                       {"ROOT": "/opt", "PATH": "/opt/bin"}),
+    "quoted-tabs": ('PATH="/opt\t/bin"\n', {"PATH": "/opt\t/bin"}),
+    "eof-single-quote": ("PATH='/wanted", {"PATH": "/wanted"}),
+    "eof-double-escape": ('PATH="/wanted\\', {"PATH": "/wanted"}),
+    "dollar-forms": (
+        "A=$$ROOT\nB=$ROOT/suffix\nC=${ROOT}\nD=$MISSING\nE=$\n"
+        "PATH=$A:$B:$C:$D:$E\n",
+        {"A": "$ROOT", "B": "/inherited/suffix", "C": "/inherited",
+         "D": "", "E": "$", "PATH": "$ROOT:/inherited/suffix:/inherited::$"}),
+}
+
+
+_ENV_D_PARAMS = [
     pytest.param(
-        {"10-case.conf": "FOO=don't\nBAR=a\"b\nPATH=/wanted\"\n"},
-        {"FOO": "don't", "BAR": 'a"b', "PATH": '/wanted"'},
-        id="quotes-inside-unquoted-values",
-    ),
-    pytest.param(
-        {"10-case.conf": 'PATH="/wanted'},
-        {"PATH": "/wanted"},
-        id="accepted-value-at-end-of-file",
-    ),
-    pytest.param(
-        {"10-case.conf": "PATH=\\ \n"},
-        {"PATH": " "},
-        id="escaped-edge-space",
-    ),
-    pytest.param(
-        {"10-case.conf": "FOO=hello\\\nworld\nPATH=/one\\\n:/two\n"},
-        {"FOO": "helloworld", "PATH": "/one:/two"},
-        id="line-continuation",
-    ),
-    pytest.param(
-        {"10-case.conf": (
-            "ROOT=/opt\n"
-            "BIN=$ROOT/bin\n"
-            "DEFAULT=${MISSING:-/default}\n"
-            "ALTERNATE=${ROOT:+yes}\n"
-            "LITERAL=$$ROOT\n"
-            "BRACED=${BIN}\n"
-        )},
-        {"ROOT": "/opt", "BIN": "/opt/bin", "DEFAULT": "/default",
-         "ALTERNATE": "yes", "LITERAL": "$ROOT", "BRACED": "/opt/bin"},
-        id="expansion-from-earlier-assignments-and-defaults",
-    ),
-    pytest.param(
-        {"10-case.conf": (
-            "# first comment\n ; second comment\nFOO=one # value\nBAR=two; value\n"
-        )},
-        {"FOO": "one # value", "BAR": "two; value"},
-        id="whole-line-comments-only",
-    ),
-    pytest.param(
-        {"10-first.conf": "FOO=first\nPATH=/first\n",
-         "20-last.conf": "FOO=last\nPATH=/last\n"},
-        {"FOO": "last", "PATH": "/last"},
-        id="later-file-overrides",
-    ),
-    pytest.param(
-        {"10-first.conf": "PATH=/one:$PATH\n",
-         "20-last.conf": "PATH=$PATH:/two\n"},
-        {"PATH": "/one:/base:/two"},
-        id="path-built-across-two-files",
-    ),
-    pytest.param(
-        {"10-case.conf": "FOO=don't\nPATH=/wanted\n"},
-        {"FOO": "don't", "PATH": "/wanted"},
-        id="apostrophe-does-not-open-a-quote",
-    ),
-    pytest.param(
-        {"10-case.conf": 'FOO=a"b\nPATH=/wanted\n'},
-        {"FOO": 'a"b', "PATH": "/wanted"},
-        id="double-quote-does-not-open-inside-an-unquoted-value",
-    ),
-    pytest.param(
-        {"10-case.conf": 'PATH=/wanted"\n'},
-        {"PATH": '/wanted"'},
-        id="quote-at-end-of-unquoted-path",
-    ),
-    pytest.param(
-        {"10-case.conf": "PATH='\n"},
-        {"PATH": "\n"},
-        id="unclosed-single-quote-keeps-newline",
-    ),
-    pytest.param(
-        {"10-case.conf": 'PATH=""/wanted\n'},
-        {"PATH": "/wanted"},
-        id="empty-quoted-prefix",
-    ),
-    pytest.param(
-        {"10-case.conf": 'PATH=/one\nPATH=""\n'},
-        {"PATH": "/one"},
-        id="empty-quoted-override-is-invalid",
-    ),
-    pytest.param(
-        {"10-case.conf": "PATH=\n"},
-        {},
-        id="empty-unquoted-value-is-invalid",
-    ),
-    pytest.param(
-        {"10-case.conf": 'PATH=""\n'},
-        {},
-        id="empty-quoted-value-is-invalid",
-    ),
-    pytest.param(
-        {"10-case.conf": 'FOO="hello\nPATH=/not-a-path\nend"\n'},
-        {"FOO": "hello\nPATH=/not-a-path\nend"},
-        id="path-text-inside-quoted-value",
-    ),
-    pytest.param(
-        {"10-case.conf": "FOO=hello\\\nPATH=/not-a-path\n"},
-        {"FOO": "helloPATH=/not-a-path"},
-        id="path-text-inside-continued-value",
-    ),
+        files if isinstance(files, dict) else {"50-case.conf": files}, expected,
+        id=case,
+    )
+    for case, (files, expected) in _ENV_D_CASES.items()
 ]
 
 
-@pytest.mark.parametrize(("files", "expected"), _ENV_D_CASES)
+@pytest.mark.parametrize(("files", "expected"), _ENV_D_PARAMS)
 def test_env_d_parser_matches_pinned_generator_outputs(tmp_path, files, expected):  # noqa: MX3 -- the name states what the table proves
     """The literals came from the installed systemd user environment generator.
 
@@ -288,25 +271,52 @@ def test_env_d_parser_matches_pinned_generator_outputs(tmp_path, files, expected
         paths_by_name[name].write_text(text)
 
     parsed = _systemd._parse_env_d(
-        {paths_by_name[name]: text for name, text in files.items()}, {"PATH": "/base"})
+        {paths_by_name[name]: text for name, text in files.items()},
+        {"PATH": "/base", "ROOT": "/inherited", "EMPTY": ""})
     assert parsed == expected
     source = systemd(tmp_path).path_source()
     assert (source is not None) == ("PATH" in expected)
 
 
-def test_env_d_parser_matches_the_installed_generator(tmp_path):  # noqa: MX3 -- the name states the comparison
-    generator = next((path for path in (
+def _installed_env_generator() -> Path | None:
+    return next((path for path in (
         Path("/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator"),
         Path("/lib/systemd/user-environment-generators/30-systemd-environment-d-generator"),
     ) if path.is_file()), None)
+
+
+def _decode_generator_output(output: str) -> dict[str, str]:
+    escapes = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r",
+               "t": "\t", "v": "\v"}
+
+    def unescape(found: re.Match[str]) -> str:
+        token = found.group()[1:]
+        if token.startswith("x"):
+            return chr(int(token[1:], 16))
+        if token.isdigit():
+            return chr(int(token, 8))
+        return escapes.get(token, token)
+
+    values: dict[str, str] = {}
+    for line in output.splitlines():
+        name, value = line.split("=", 1)
+        if value.startswith('"') and value.endswith('"'):
+            value = re.sub(r"\\(?:x[0-9a-fA-F]{2}|[0-7]{3}|.)", unescape, value[1:-1])
+        values[name] = value
+    return values
+
+
+def _generator_probe(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
+    generator = _installed_env_generator()
     if generator is None:
         pytest.skip("the systemd user environment generator is not installed")
 
     probe_root = tmp_path / "generator"
-    probe_env = {"PATH": "/base",
+    probe_env = {"PATH": "/base", "ROOT": "/inherited", "EMPTY": "",
                  "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring"}
-    for name in ("HOME", "MOXI_HOME", "MOXI_ANCHOR_HOME", "XDG_CONFIG_HOME",
-                 "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+    for name in ("HOME", "USERPROFILE", "MOXI_HOME", "MOXI_ANCHOR_HOME",
+                 "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_DATA_HOME",
+                 "XDG_DATA_DIRS", "XDG_STATE_HOME", "XDG_CACHE_HOME",
                  "XDG_RUNTIME_DIR"):
         path = probe_root / name
         path.mkdir(parents=True)
@@ -321,19 +331,54 @@ def test_env_d_parser_matches_the_installed_generator(tmp_path):  # noqa: MX3 --
             mask = env_d_dir / path.name
             if not mask.exists():
                 mask.symlink_to("/dev/null")
-    files = {
-        env_d_dir / "zz-10-moxi.conf": "ONE=alpha\nPATH=/one:$PATH\n",
-        env_d_dir / "zz-20-moxi.conf": "PATH=$PATH:/two\nDEFAULT=${MISSING:-fallback}\n",
-    }
+    return generator, probe_env, env_d_dir
+
+
+def _compare_with_generator(generator: Path, probe_env: dict[str, str],
+                            files: dict[Path, str]) -> None:
     for path, text in files.items():
         path.write_text(text)
-
     generated = subprocess.run([generator], env=probe_env, check=True, text=True,
                                capture_output=True)
-    generated_values = dict(line.split("=", 1) for line in generated.stdout.splitlines())
-    expected = {"ONE": "alpha", "PATH": "/one:/base:/two", "DEFAULT": "fallback"}
-    assert generated_values == expected
+    generated_values = _decode_generator_output(generated.stdout)
     assert _systemd._parse_env_d(files, probe_env) == generated_values
+    for path in files:
+        path.unlink()
+
+
+def test_env_d_table_matches_the_installed_generator(tmp_path):  # noqa: MX3 -- the name states the comparison
+    generator, probe_env, env_d_dir = _generator_probe(tmp_path)
+    for number, (case, (given, expected)) in enumerate(_ENV_D_CASES.items()):
+        by_name = given if isinstance(given, dict) else {"50-case.conf": given}
+        files = {
+            env_d_dir / f"zz-moxi-{number:02d}-{name}": text
+            for name, text in by_name.items()
+        }
+        for path, text in files.items():
+            path.write_text(text)
+        generated = subprocess.run([generator], env=probe_env, check=True, text=True,
+                                   capture_output=True)
+        generated_values = _decode_generator_output(generated.stdout)
+        assert generated_values == expected, case
+        assert _systemd._parse_env_d(files, probe_env) == generated_values, case
+        for path in files:
+            path.unlink()
+
+
+def test_env_d_generated_values_match_the_installed_generator(tmp_path):  # noqa: MX3 -- the name states the property
+    generator, probe_env, env_d_dir = _generator_probe(tmp_path)
+    prefixes = ("", '""', '"alpha"', "'beta'", "\\\n", "\\\n  ")
+    values = ("plain", "/tail", "\\ value", "$ROOT", "${MISSING:-fallback}",
+              '"quoted"', "'quoted'")
+    combinations = (
+        (prefix, value) for prefix in prefixes for value in values
+    )
+    records = [
+        f"VALUE_{number}={prefix}{value}\n"
+        for number, (prefix, value) in enumerate(combinations)
+    ]
+    files = {env_d_dir / "zz-moxi-generated.conf": "".join(records)}
+    _compare_with_generator(generator, probe_env, files)
 
 
 def test_env_d_with_no_folder_gives_none(tmp_path):  # noqa: MX3 -- pinned test name

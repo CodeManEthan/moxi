@@ -275,7 +275,9 @@ def _env_d_records(text: str) -> Iterator[tuple[str, str | None]]:
                 state = value_escape
             elif character not in _ENV_WHITESPACE:
                 state = value_state
-                value = [character]
+                if value is None:
+                    value = []
+                value.append(character)
         elif state == value_state:
             if character in _ENV_NEWLINE:
                 yield assignment()
@@ -285,7 +287,8 @@ def _env_d_records(text: str) -> Iterator[tuple[str, str | None]]:
                 state = value_escape
                 last_value_whitespace = None
             else:
-                assert value is not None
+                if value is None:
+                    value = []
                 if character not in _ENV_WHITESPACE:
                     last_value_whitespace = None
                 elif last_value_whitespace is None:

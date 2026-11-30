@@ -8038,7 +8038,7 @@ launcher	packages/launcher/tests/test_browser_home_launches.py	running = seed(ui
 comms	packages/comms/src/moxi_comms/connector/tools.py	return self.on_refused("refused", f"comms refused the read: {reason}")	keep	refused	refused
 comms	packages/comms/tests/test_connector_tools.py	assert got.is_error and got.refusal == "refused"	keep	refused	refused
 moxi-dev	packages/moxi-dev/tests/test_shown_times.py	@pytest.mark.parametrize("prior", [None, ("UTC", "12-hour")], ids=["unset", "set"])	keep	set	set
-moxi	packages/moxi/tests/test_units_path.py	for name in ("HOME", "MOXI_HOME", "MOXI_ANCHOR_HOME", "XDG_CONFIG_HOME",	keep	HOME	HOME
+moxi	packages/moxi/tests/test_units_path.py	for name in ("HOME", "USERPROFILE", "MOXI_HOME", "MOXI_ANCHOR_HOME",	keep	HOME	HOME
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	"required": ["session", "harness", "agent", "kind", "title", "folder", "heading",	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	if value["folder"]:	keep	folder	folder
 sessions	packages/sessions/src/moxi_sessions/connector/reading.py	lines.append(f"folder: {value['folder']}")	keep	folder	folder
