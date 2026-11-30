@@ -1,0 +1,666 @@
+"""Background shells from Claude Code transcripts and Codex rollouts.
+
+`ShellCatalog.read_session` reads a session's own file and the files of its subagents or
+spawned threads. Each file is read forward once, then only from its kept byte offset when
+the harness appends complete lines. Claude Code keeps output in a separate temporary file,
+so the catalog copies an ended shell's tail into `shell-tails.jsonl` on the first read that
+can see it. Codex writes an ended shell's output into the rollout and needs no copy.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+import re
+import stat
+import threading
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+from moxi import files
+from moxi.paths import Layout
+
+from . import claude, find as finding
+from .shape import CLAUDE, CODEX, OPENCODE
+from .source import Source
+
+TAIL_MAX_BYTES = 4096
+COMMAND_MAX_CHARS = 1000
+DESCRIPTION_MAX_CHARS = 200
+SHELLS_MAX = 200
+STORE_MAX_BYTES = 4_000_000
+STORE_NAME = "shell-tails.jsonl"
+_WINDOW = 65_536
+
+_NOTIFICATION = re.compile(r"<task-notification>.*?(?:</task-notification>|\Z)", re.S)
+_TAG = re.compile(r"<(task-id|tool-use-id|output-file|status|summary)>(.*?)</\1>", re.S)
+_EXIT = re.compile(
+    r'(?:completed \(exit code|failed with exit code)\s+(-?\d+)(?=[^\d]|\Z)')
+_SCRIPT_PROCESS = re.compile(r"\bScript running with cell ID ([A-Za-z0-9_-]+)\b")
+_TEXT_PROCESS = re.compile(
+    r"\b(?:process|command) (?:is )?(?:still )?running (?:with |as )?"
+    r"(?:session|process) ID[: ]+([A-Za-z0-9_-]+)\b", re.I)
+
+
+def cut_tail(data: bytes) -> tuple[str, bool]:
+    """The last output bytes, beginning at a line, decoded as UTF-8 with replacement."""
+    if len(data) <= TAIL_MAX_BYTES:
+        return data.decode("utf-8", "replace"), False
+    held = data[-TAIL_MAX_BYTES:]
+    line = held.find(b"\n")
+    held = b"" if line < 0 else held[line + 1:]
+    return held.decode("utf-8", "replace"), True
+
+
+def _tail_path(env: Mapping[str, str] | None = None) -> Path:
+    return Layout("sessions").state_dir(env) / STORE_NAME
+
+
+def _store_key(harness: Any, session: Any, agent: Any, shell_id: Any,
+               ended_at: Any) -> tuple[Any, ...]:
+    return harness, session, agent, str(shell_id), ended_at
+
+
+class ShellTailStore:
+    """The bounded kept tails, indexed from the current and one older generation."""
+
+    def __init__(self, path: str | os.PathLike | None = None, *,
+                 max_bytes: int = STORE_MAX_BYTES):
+        self.path = Path(path) if path is not None else _tail_path()
+        self.max_bytes = max_bytes
+        self._stamp: tuple[Any, ...] | None = None
+        self._records: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self._lock = threading.RLock()
+
+    def _file_stamp(self) -> tuple[Any, ...]:
+        out: list[Any] = []
+        for path in (self.path.with_name(self.path.name + ".1"), self.path):
+            try:
+                st = os.stat(path)
+                out.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
+            except FileNotFoundError:
+                out.append(None)
+            except OSError as exc:
+                out.append((type(exc).__name__, str(exc)))
+        return tuple(out)
+
+    def _load(self) -> None:
+        stamp = self._file_stamp()
+        if stamp == self._stamp:
+            return
+        records: dict[tuple[Any, ...], dict[str, Any]] = {}
+        for record in files.read_records(self.path):
+            if not all(name in record for name in
+                       ("harness", "session", "agent", "id", "ended_at", "tail",
+                        "tail_cut", "tail_at")):
+                continue
+            records[_store_key(record["harness"], record["session"], record["agent"],
+                               record["id"], record["ended_at"])] = record
+        self._records = records
+        self._stamp = stamp
+
+    def find(self, harness: str, session: str, agent: str | None, shell_id: str,
+             ended_at: float | None) -> dict[str, Any] | None:
+        with self._lock:
+            self._load()
+            record = self._records.get(_store_key(harness, session, agent, shell_id,
+                                                  ended_at))
+            return None if record is None else dict(record)
+
+    def keep(self, record: dict[str, Any]) -> None:
+        with self._lock:
+            files.private_dir(self.path.parent)
+            files.append_record(self.path, record, max_bytes=self.max_bytes)
+            self._stamp = None
+            self._load()
+
+
+@dataclass
+class _Call:
+    name: str | None
+    command: str | None
+    cwd: str | None
+    at: float | None
+
+
+@dataclass
+class _End:
+    at: float | None
+    status: str | None
+    summary: str | None
+    output_path: str | None
+    position: int
+
+
+@dataclass
+class _ClaudeShell:
+    shell_id: str
+    command: str | None
+    description: str | None
+    started_at: float | None
+    output_path: str | None
+    queued: _End | None = None
+    delivered: _End | None = None
+
+
+@dataclass
+class _CodexShell:
+    shell_id: str
+    command: str | None
+    cwd: str | None
+    started_at: float | None
+    answer_tail: str | None
+    answer_at: float | None
+    status: str = "open"
+    ended_at: float | None = None
+    exit_code: int | None = None
+    end_tail: str | None = None
+
+
+def _content_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(filter(None, (_content_text(item) for item in value)))
+    if isinstance(value, Mapping):
+        for key in ("text", "output", "content"):
+            if key in value:
+                text = _content_text(value[key])
+                if text:
+                    return text
+    return ""
+
+
+def _output_path(text: str, shell_id: str) -> str | None:
+    escaped = re.escape(f"{shell_id}.output")
+    match = re.search(
+        rf"(?:^|[\s\"'=<>])((?:[A-Za-z]:[\\/]|/)[^\r\n<>\"']*?{escaped})"
+        rf"(?=$|[\s<>\"'])", text)
+    return match.group(1).strip() if match else None
+
+
+def _notices(text: Any) -> list[dict[str, str]]:
+    if not isinstance(text, str):
+        return []
+    out = []
+    for found in _NOTIFICATION.finditer(text):
+        tags: dict[str, str] = {}
+        for name, value in _TAG.findall(found.group()):
+            tags.setdefault(name, value.strip())
+        out.append(tags)
+    return out
+
+
+class _ClaudeScan:
+    def __init__(self) -> None:
+        self.calls: dict[str, tuple[str | None, str | None, float | None]] = {}
+        self.shells: list[_ClaudeShell] = []
+        self.by_id: dict[str, _ClaudeShell] = {}
+        self.position = 0
+
+    def feed(self, entry: dict[str, Any]) -> None:
+        self.position += 1
+        kind = entry.get("type")
+        at = claude.parse_timestamp(entry.get("timestamp"))
+        if kind == "assistant":
+            message = entry.get("message")
+            content = message.get("content") if isinstance(message, Mapping) else None
+            for block in content if isinstance(content, list) else ():
+                if (isinstance(block, Mapping) and block.get("type") == "tool_use"
+                        and block.get("name") == "Bash" and isinstance(block.get("id"), str)):
+                    tool_input = block.get("input")
+                    tool_input = tool_input if isinstance(tool_input, Mapping) else {}
+                    command = tool_input.get("command")
+                    description = tool_input.get("description")
+                    self.calls[block["id"]] = (
+                        command if isinstance(command, str) else None,
+                        description if isinstance(description, str) else None, at)
+            return
+        if kind == "user":
+            self._result(entry)
+            origin = entry.get("origin")
+            if isinstance(origin, Mapping) and origin.get("kind") == "task-notification":
+                message = entry.get("message")
+                text = _content_text(message.get("content")) if isinstance(
+                    message, Mapping) else ""
+                self._ends(_notices(text), at, queued=False)
+            return
+        if kind == "queue-operation" and entry.get("operation") == "enqueue":
+            self._ends(_notices(entry.get("content")), at, queued=True)
+
+    def _result(self, entry: dict[str, Any]) -> None:
+        result = entry.get("toolUseResult")
+        if not isinstance(result, Mapping):
+            return
+        task = result.get("backgroundTaskId")
+        if not isinstance(task, (str, int)) or isinstance(task, bool):
+            return
+        call_id = entry.get("sourceToolUseID")
+        if not isinstance(call_id, str):
+            message = entry.get("message")
+            content = message.get("content") if isinstance(message, Mapping) else None
+            call_id = next((block.get("tool_use_id") for block in content or ()
+                            if isinstance(block, Mapping)
+                            and isinstance(block.get("tool_use_id"), str)), None)
+        call = self.calls.get(call_id, (None, None, None))
+        shell_id = str(task)
+        text = _content_text(entry.get("message"))
+        shell = _ClaudeShell(shell_id, call[0], call[1], call[2],
+                             _output_path(text, shell_id))
+        self.shells.append(shell)
+        self.by_id[shell_id] = shell
+
+    def _ends(self, notices: list[dict[str, str]], at: float | None, *, queued: bool) -> None:
+        for tags in notices:
+            shell_id = tags.get("task-id")
+            shell = self.by_id.get(shell_id or "")
+            if shell is None:
+                continue
+            ended = _End(at, tags.get("status"), tags.get("summary"),
+                         tags.get("output-file"), self.position)
+            if ended.output_path:
+                shell.output_path = ended.output_path
+            if queued:
+                shell.queued = ended
+            elif shell.queued is None:
+                shell.delivered = ended
+
+
+def _decode_tool_input(value: Any) -> Mapping[str, Any]:
+    if isinstance(value, Mapping):
+        return value
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            return {}
+        return decoded if isinstance(decoded, Mapping) else {}
+    return {}
+
+
+def _answer_objects(value: Any) -> list[Mapping[str, Any]]:
+    out: list[Mapping[str, Any]] = []
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, Mapping):
+            out.append(item)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, str):
+            try:
+                decoded = json.loads(item)
+            except ValueError:
+                continue
+            if decoded != item:
+                stack.append(decoded)
+    return out
+
+
+def _background_answer(value: Any) -> tuple[str | None, bool, str | None]:
+    text = _content_text(value)
+    for obj in _answer_objects(value):
+        process = obj.get("session_id")
+        if isinstance(process, (str, int)) and not isinstance(process, bool):
+            output = obj.get("output")
+            return str(process), "exit_code" in obj, output if isinstance(output, str) else None
+    match = _SCRIPT_PROCESS.search(text) or _TEXT_PROCESS.search(text)
+    return (match.group(1), False, None) if match else (None, False, None)
+
+
+def _file_uri(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    parsed = urlparse(value)
+    if parsed.scheme != "file":
+        return value
+    path = unquote(parsed.path)
+    if os.name == "nt" and re.match(r"^/[A-Za-z]:", path):
+        path = path[1:]
+    if parsed.netloc:
+        path = f"//{parsed.netloc}{path}"
+    return str(Path(path))
+
+
+def _duration_s(value: Any) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, Mapping):
+        seconds = value.get("secs", value.get("seconds"))
+        nanos = value.get("nanos", value.get("nanoseconds", 0))
+        if isinstance(seconds, (int, float)) and isinstance(nanos, (int, float)):
+            return float(seconds) + float(nanos) / 1_000_000_000
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?s", value):
+        return float(value[:-1])
+    return None
+
+
+class _CodexScan:
+    def __init__(self) -> None:
+        self.calls: dict[str, _Call] = {}
+        self.shells: list[_CodexShell] = []
+        self.open: dict[str, _CodexShell] = {}
+
+    def feed(self, entry: dict[str, Any]) -> None:
+        payload = entry.get("payload")
+        if not isinstance(payload, Mapping):
+            return
+        kind = entry.get("type")
+        sub = payload.get("type")
+        at = claude.parse_timestamp(entry.get("timestamp"))
+        if kind == "response_item" and sub in ("function_call", "custom_tool_call"):
+            self._call(payload, at)
+        elif kind == "response_item" and sub in (
+                "function_call_output", "custom_tool_call_output"):
+            self._output(payload, at)
+        elif kind == "event_msg" and sub == "item_completed":
+            self._end(payload.get("item"), at)
+
+    def _call(self, payload: Mapping[str, Any], at: float | None) -> None:
+        call_id = payload.get("call_id")
+        if not isinstance(call_id, str):
+            return
+        name = payload.get("name") if isinstance(payload.get("name"), str) else None
+        tool_input = _decode_tool_input(payload.get("arguments", payload.get("input")))
+        direct = name is not None and name.rsplit(".", 1)[-1] == "exec_command"
+        command = tool_input.get("cmd") if direct else None
+        cwd = tool_input.get("workdir") if direct else None
+        self.calls[call_id] = _Call(name,
+                                    command if isinstance(command, str) else None,
+                                    cwd if isinstance(cwd, str) else None, at)
+
+    def _output(self, payload: Mapping[str, Any], at: float | None) -> None:
+        call_id = payload.get("call_id")
+        call = self.calls.get(call_id) if isinstance(call_id, str) else None
+        process, exited, output = _background_answer(payload.get("output"))
+        if process is None or exited:
+            return
+        active = self.open.get(process)
+        write = call is not None and call.name is not None \
+            and call.name.rsplit(".", 1)[-1] in ("write_stdin", "wait")
+        if active is None and not write:
+            active = _CodexShell(process, call.command if call else None,
+                                 call.cwd if call else None, call.at if call else None,
+                                 output, at)
+            self.shells.append(active)
+            self.open[process] = active
+        elif active is not None:
+            active.answer_tail = output
+            active.answer_at = at
+
+    def _end(self, value: Any, at: float | None) -> None:
+        if not isinstance(value, Mapping) or value.get("type") != "CommandExecution":
+            return
+        process = value.get("process_id")
+        if not isinstance(process, (str, int)) or isinstance(process, bool):
+            return
+        shell = self.open.pop(str(process), None)
+        if shell is None:
+            return
+        status = value.get("status")
+        shell.status = status if status in ("completed", "failed") else "ended"
+        shell.ended_at = at
+        exit_code = value.get("exit_code")
+        shell.exit_code = (exit_code if isinstance(exit_code, int)
+                           and not isinstance(exit_code, bool) else None)
+        command = value.get("command")
+        if isinstance(command, list):
+            words = [word for word in command if isinstance(word, str)]
+            shell.command = " ".join(words) if words else shell.command
+        shell.cwd = _file_uri(value.get("cwd")) or shell.cwd
+        output = value.get("aggregated_output")
+        shell.end_tail = output if isinstance(output, str) else None
+        if shell.started_at is None and at is not None:
+            duration_s = _duration_s(value.get("duration"))
+            if duration_s is not None:
+                shell.started_at = at - duration_s
+
+
+@dataclass
+class _Kept:
+    dev: int
+    ino: int
+    size: int
+    mtime_ns: int
+    offset: int
+    digest: bytes
+    scan: Any
+
+    @property
+    def stamp(self) -> tuple[int, int, int, int]:
+        return self.dev, self.ino, self.size, self.mtime_ns
+
+
+@dataclass(frozen=True)
+class ShellRead:
+    entries: tuple[dict[str, Any], ...]
+    complete: bool
+
+
+def _before(fh: Any, offset: int) -> bytes:
+    size = min(offset, _WINDOW)
+    fh.seek(offset - size)
+    return fh.read(size)
+
+
+def _digest(data: bytes) -> bytes:
+    return hashlib.sha256(data).digest()
+
+
+def _command(value: str | None) -> str | None:
+    return value[:COMMAND_MAX_CHARS] if value is not None else None
+
+
+def _description(value: str | None) -> str | None:
+    return value[:DESCRIPTION_MAX_CHARS] if value is not None else None
+
+
+def _read_output(path_text: str | None, shell_id: str) -> tuple[str, bool, float] | None:
+    if not path_text:
+        return None
+    path = Path(path_text)
+    if not path.is_absolute() or path.name != f"{shell_id}.output":
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        if not nofollow and stat.S_ISLNK(os.lstat(path).st_mode):
+            return None
+        fd = os.open(path, flags | nofollow)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            start = max(st.st_size - TAIL_MAX_BYTES, 0)
+            os.lseek(fd, start, os.SEEK_SET)
+            data = b""
+            while len(data) < st.st_size - start:
+                part = os.read(fd, st.st_size - start - len(data))
+                if not part:
+                    break
+                data += part
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+    text, cut = cut_tail(data if start == 0 else b"x\n" + data)
+    return text, cut or start > 0, st.st_mtime_ns / 1_000_000_000
+
+
+class ShellCatalog:
+    """Incremental shell reads and the kept Claude Code tails for one page process."""
+
+    def __init__(self, *, store: ShellTailStore | None = None):
+        self.store = store or ShellTailStore()
+        self._kept: dict[str, _Kept] = {}
+        self._lock = threading.RLock()
+        self.source_reads = 0
+        self.source_bytes = 0
+
+    def _scan(self, source: Source) -> Any:
+        if source.harness == CODEX and source.path.endswith(".zst"):
+            raise ValueError("compressed rollout")
+        path = source.path
+        with open(path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            end = st.st_size
+            stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
+            kept = self._kept.get(path)
+            if kept is not None and kept.stamp == stamp:
+                return kept.scan
+            scan = None
+            offset = 0
+            if (kept is not None and (kept.dev, kept.ino) == (st.st_dev, st.st_ino)
+                    and kept.offset <= end):
+                held = _before(fh, kept.offset)
+                if len(held) == min(kept.offset, _WINDOW) and _digest(held) == kept.digest:
+                    scan = copy.deepcopy(kept.scan)
+                    offset = kept.offset
+            if scan is None:
+                scan = _ClaudeScan() if source.harness == CLAUDE else _CodexScan()
+            fh.seek(offset)
+            start = offset
+            while offset < end:
+                line = fh.readline(end - offset)
+                if not line.endswith(b"\n"):
+                    break
+                offset += len(line)
+                entry = claude.parse_line(line)
+                if entry is not None:
+                    scan.feed(entry)
+            digest = _digest(_before(fh, offset))
+        self.source_reads += 1
+        self.source_bytes += offset - start
+        self._kept[path] = _Kept(st.st_dev, st.st_ino, end, st.st_mtime_ns, offset,
+                                 digest, scan)
+        return scan
+
+    def _claude_entries(self, scan: _ClaudeScan, source: Source) -> list[dict[str, Any]]:
+        out = []
+        for shell in scan.shells:
+            ended = shell.queued or shell.delivered
+            ended_at = ended.at if ended is not None else None
+            status = ended.status if ended is not None else None
+            read_status = ({"completed": "completed", "failed": "failed",
+                            "killed": "stopped"}.get(status, "ended")
+                           if ended is not None else "open")
+            exit_code = None
+            if ended is not None and ended.summary:
+                matches = _EXIT.findall(ended.summary)
+                exit_code = int(matches[-1]) if matches else None
+            tail = None
+            if ended is not None:
+                tail = self.store.find(CLAUDE, source.session_id or "", source.agent_id,
+                                       shell.shell_id, ended_at)
+            if tail is None:
+                read = _read_output(shell.output_path, shell.shell_id)
+                if read is not None:
+                    tail = {"tail": read[0], "tail_cut": read[1], "tail_at": read[2]}
+                    if ended is not None:
+                        record = {"harness": CLAUDE, "session": source.session_id or "",
+                                  "agent": source.agent_id, "id": shell.shell_id,
+                                  "ended_at": ended_at, **tail}
+                        self.store.keep(record)
+            out.append({
+                "id": shell.shell_id, "agent": source.agent_id,
+                "command": _command(shell.command),
+                "description": _description(shell.description), "cwd": None,
+                "started_at": shell.started_at,
+                "noted_at": shell.started_at if shell.started_at is not None else ended_at,
+                "status": read_status, "ended_at": ended_at, "exit_code": exit_code,
+                "tail": tail.get("tail") if tail is not None else None,
+                "tail_cut": tail.get("tail_cut", False) if tail is not None else False,
+                "tail_at": tail.get("tail_at") if tail is not None else None,
+            })
+        return out
+
+    @staticmethod
+    def _codex_entries(scan: _CodexScan, source: Source) -> list[dict[str, Any]]:
+        out = []
+        for shell in scan.shells:
+            text = shell.end_tail if shell.ended_at is not None else shell.answer_tail
+            if text is None:
+                tail, tail_cut = None, False
+            else:
+                tail, tail_cut = cut_tail(text.encode("utf-8", "surrogatepass"))
+                if shell.ended_at is None:
+                    tail_cut = True
+            out.append({
+                "id": shell.shell_id, "agent": source.agent_id,
+                "command": _command(shell.command), "description": None,
+                "cwd": shell.cwd, "started_at": shell.started_at,
+                "noted_at": (shell.started_at if shell.started_at is not None
+                               else shell.ended_at),
+                "status": shell.status, "ended_at": shell.ended_at,
+                "exit_code": shell.exit_code, "tail": tail, "tail_cut": tail_cut,
+                "tail_at": shell.ended_at if shell.ended_at is not None else shell.answer_at,
+            })
+        return out
+
+    def read_session(self, source: Source) -> ShellRead:
+        """The shells in `source` and every subagent or spawned thread below it."""
+        if source.harness == OPENCODE:
+            return ShellRead((), complete=True)
+        with self._lock:
+            entries: list[dict[str, Any]] = []
+            complete = True
+            queue = [source]
+            seen: set[str] = set()
+            while queue:
+                item = queue.pop(0)
+                if item.path in seen:
+                    continue
+                seen.add(item.path)
+                try:
+                    scan = self._scan(item)
+                except (OSError, ValueError):
+                    complete = False
+                    continue
+                if item.harness == CLAUDE:
+                    entries.extend(self._claude_entries(scan, item))
+                else:
+                    entries.extend(self._codex_entries(scan, item))
+                listing = finding.subagents(item)
+                if listing.state in (finding.UNREADABLE, finding.UNSUPPORTED) \
+                        or listing.unreadable_parts:
+                    complete = False
+                queue.extend(entry.source for entry in listing.entries)
+                if item.harness == CLAUDE:
+                    # Claude Code's root listing already holds every nested agent.
+                    queue = [queued for queued in queue if queued.path not in seen]
+            return ShellRead(tuple(entries), complete=complete)
+
+
+_shared: ShellCatalog | None = None
+_shared_path: Path | None = None
+_shared_lock = threading.Lock()
+
+
+def shared() -> ShellCatalog:
+    """The page process's shell catalog, remade if its state root changed."""
+    global _shared, _shared_path
+    path = _tail_path()
+    with _shared_lock:
+        if _shared is None or _shared_path != path:
+            _shared = ShellCatalog(store=ShellTailStore(path))
+            _shared_path = path
+        return _shared
+
+
+def reset() -> None:
+    """Forget the process's shell reads and kept-tail index."""
+    global _shared, _shared_path
+    with _shared_lock:
+        _shared = None
+        _shared_path = None
+
+
+__all__ = ["COMMAND_MAX_CHARS", "DESCRIPTION_MAX_CHARS", "SHELLS_MAX",
+           "STORE_MAX_BYTES", "STORE_NAME", "TAIL_MAX_BYTES", "ShellCatalog",
+           "ShellRead", "ShellTailStore", "cut_tail", "reset", "shared"]
