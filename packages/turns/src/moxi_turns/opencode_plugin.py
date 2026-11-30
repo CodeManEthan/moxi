@@ -79,12 +79,12 @@ def ping_argv() -> list[str]:
     return [str(paths.script(PING_SCRIPT)), "--guards-only", "--harness", "opencode"]
 
 
-def write_settings(plugin_dir, *, ping: list[str] | None = None, hook_results=None,
+def write_settings(plugin_dir, *, ping: list[str] | None = None,
                    env: Mapping[str, str] | None = None) -> Path:
     """Write `SETTINGS_FILE` in `plugin_dir`, the directory the plugin sits in: the
     ping's command (`ping`, default `ping_argv()`), the guard-table record's path and the
-    OpenCode hook-results directory for `env`. `hook_results` overrides that directory for
-    a test. Returns its path; raises `OSError` when it can't be written."""
+    OpenCode hook-results directory for `env`. Returns its path; raises `OSError` when it
+    can't be written."""
     from moxi import files
 
     from . import hookresults
@@ -93,8 +93,7 @@ def write_settings(plugin_dir, *, ping: list[str] | None = None, hook_results=No
     path = Path(plugin_dir) / SETTINGS_FILE
     data = {"ping": list(ping) if ping is not None else ping_argv(),
             "guards_seen": str(seen.record_path(env)),
-            "hook_results": str(hookresults.harness_dir("opencode", env)
-                                if hook_results is None else hook_results)}
+            "hook_results": str(hookresults.harness_dir("opencode", env))}
     files.atomic_write(path, json.dumps(data, indent=1) + "\n", mode=0o644)
     return path
 
@@ -193,7 +192,6 @@ def row(env: Mapping[str, str] | None = None):
     warn."""
     from moxi.doctor import Row
 
-    from . import hookresults
     from .config import MODULE
     from .guards import seen
 
@@ -233,8 +231,6 @@ def row(env: Mapping[str, str] | None = None):
         warns.append(f"its settings name another environment's ping ({ping[0]})")
     if settings.get("guards_seen") != str(seen.record_path(env)):
         warns.append("its settings name another record of the last guard table")
-    if settings.get("hook_results") != str(hookresults.harness_dir("opencode", env)):
-        warns.append("its settings name another hook-results directory")
     if warns:
         return Row(MODULE, ROW, "warn", "; ".join(warns), _FIX)
     return Row(MODULE, ROW, "ok", f"in {plugins_dir}; every OpenCode run loads it but one "

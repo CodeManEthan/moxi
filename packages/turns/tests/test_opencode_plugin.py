@@ -90,7 +90,14 @@ def run_plugin(tmp_path, cases, *, ping, record=None, hook_results=None, setting
     if settings is not None:
         (plugin_dir / opencode_plugin.SETTINGS_FILE).write_text(json.dumps(settings))
     elif ping is not False:
-        opencode_plugin.write_settings(plugin_dir, ping=ping, hook_results=hook_results)
+        if hook_results is None:
+            opencode_plugin.write_settings(plugin_dir, ping=ping)
+        else:
+            (plugin_dir / opencode_plugin.SETTINGS_FILE).write_text(json.dumps({
+                "ping": ping,
+                "guards_seen": str(seen.record_path()),
+                "hook_results": str(hook_results),
+            }))
     if record is not None:
         seen.write_record(record)
     driver = tmp_path / "driver.mjs"
