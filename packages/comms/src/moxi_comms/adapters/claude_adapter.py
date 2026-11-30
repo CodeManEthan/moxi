@@ -12,7 +12,7 @@ events and hands each digest to it, named by the digest's id as its `ref`.
     the binding        ClaudeShim.start(): registered before `claude` starts
     the tool token     its hash registered after every bind, the first before `claude`
     the claim socket   ClaudeShim's ClaimHolder, rooted at the `claude` process
-    finding            turns.find(pid=<claude>), once a second until an endpoint answers
+    finding            turns.find(harness_pid=<claude>), once a second until an endpoint answers
     the stop handler   Session.handle_stops(on_stop): the decision is ClaudeShim.on_stop
     release points     each TurnEnded, and an idle session (no turn open, mail queued)
     a digest           Session.deliver(text, ref=<digest>, by="comms", senders=<its
@@ -201,7 +201,7 @@ class ClaudeAdapter:
     """One Claude Code session's comms: the shim's binding, queue and ledger, delivered
     through turns.
 
-    `harness_pid` is the session's `claude` process, which `find(pid=…)` walks to.
+    `harness_pid` is the session's `claude` process, which `find(harness_pid=…)` matches.
     `turns` is the `moxi_turns` API (injectable for a test)."""
 
     def __init__(self, shim: ClaudeShim, harness_pid: int, *, turns=None,
@@ -290,7 +290,7 @@ class ClaudeAdapter:
         """One look for the session's endpoint. True when one was found, its stops
         handled and its watch begun."""
         t = self.turns
-        s = t.find(pid=self.harness_pid)
+        s = t.find(harness_pid=self.harness_pid)
         if s is None:
             return False
         try:

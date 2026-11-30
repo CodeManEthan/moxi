@@ -1273,31 +1273,57 @@ def sessions() -> list[Session]:
     return out
 
 
+def _distance_below(ancestor_pid: int, pid: int, proc: ProcView) -> int | None:
+    """The positive number of parent steps from `pid` to `ancestor_pid`, or None."""
+    for distance, ancestor in enumerate(proc.ancestry(pid)):
+        if ancestor == ancestor_pid:
+            return distance or None
+    return None
+
+
 def find(*, session_id: str | None = None, pid: int | None = None,
+         harness_pid: int | None = None, descendant_of_pid: int | None = None,
          proc: ProcView | None = None) -> Session | None:
     """The live endpoint of a session, or None.
 
     `session_id` matches an endpoint's current session id, or else an earlier id of the
     same launch. `pid` matches the harness process or any process under it: the walk goes
-    up from `pid`, and the nearest harness process met wins. The match counts only when
-    the endpoint answers and its answer still names it. A live version 1 endpoint that is
-    the best match raises `VersionError`.
+    up from `pid`, and the nearest harness process met wins. `harness_pid` matches only
+    the endpoint whose harness process is that pid, without walking its ancestors.
+    `descendant_of_pid` matches a harness below that process, at any depth, nearest
+    first; it never matches the process itself, an ancestor or a sibling. Give exactly
+    one lookup. The match counts only when the endpoint answers and its answer still
+    names it. A live version 1 endpoint that is the best match raises `VersionError`.
     """
-    if (session_id is None) == (pid is None):
-        raise TypeError("find() takes exactly one of session_id= or pid=")
+    if sum(value is not None for value in (
+            session_id, pid, harness_pid, descendant_of_pid)) != 1:
+        raise TypeError("find() takes exactly one of session_id=, pid=, harness_pid= or "
+                        "descendant_of_pid=")
     candidates = _candidates()
+    proc_view = proc or DEFAULT_PROC
     if session_id is not None:
         current = [c for c in candidates if c[1].get("session_id") == session_id]
         earlier = [c for c in candidates
                    if session_id in (c[1].get("earlier") or ()) and c not in current]
         order = current + earlier
+    elif harness_pid is not None:
+        order = [c for c in candidates if c[1].get("pid") == harness_pid]
+    elif descendant_of_pid is not None:
+        below = []
+        for position, candidate in enumerate(candidates):
+            candidate_pid = candidate[1].get("pid")
+            distance = (_distance_below(descendant_of_pid, candidate_pid, proc_view)
+                        if isinstance(candidate_pid, int) else None)
+            if distance is not None:
+                below.append((distance, position, candidate))
+        order = [candidate for _, _, candidate in sorted(below)]
     else:
         by_pid: dict[int, list] = {}
         for c in candidates:
             if isinstance(c[1].get("pid"), int):
                 by_pid.setdefault(c[1]["pid"], []).append(c)
         order = []
-        for ancestor in (proc or DEFAULT_PROC).ancestry(pid):
+        for ancestor in proc_view.ancestry(pid):
             order.extend(by_pid.get(ancestor, ()))
     for endpoint_dir, hello, version in order:
         if version == 1:
@@ -1306,6 +1332,14 @@ def find(*, session_id: str | None = None, pid: int | None = None,
                 continue
             if session_id is not None and not _names(answer, session_id):
                 continue
+            if harness_pid is not None and answer.get("pid") != harness_pid:
+                continue
+            answer_pid = answer.get("pid")
+            if (descendant_of_pid is not None
+                    and (not isinstance(answer_pid, int)
+                         or _distance_below(descendant_of_pid, answer_pid,
+                                            proc_view) is None)):
+                continue
             raise _v1_error(endpoint_dir)
         session = _probe(endpoint_dir, hello)
         if session is None:
@@ -1313,23 +1347,36 @@ def find(*, session_id: str | None = None, pid: int | None = None,
         if session_id is not None and not _names(session._info, session_id):
             session.close()
             continue
+        if harness_pid is not None and session.pid != harness_pid:
+            session.close()
+            continue
+        if (descendant_of_pid is not None
+                and _distance_below(descendant_of_pid, session.pid, proc_view) is None):
+            session.close()
+            continue
         return session
     return None
 
 
 def wait_ready(*, session_id: str | None = None, pid: int | None = None,
-               timeout_s: float, proc: ProcView | None = None) -> Session:
+               harness_pid: int | None = None, descendant_of_pid: int | None = None,
+               timeout_s: float,
+               proc: ProcView | None = None) -> Session:
     """The `Session` once an endpoint names the session and its `facts().ready` is set:
     the session started, resumed, was cleared or compacted. Polls `find` every 100 ms,
     backing off to 1 s, and reads `ready` from the facts, so a Ready raised before this
     looked is not missed. Raises `TimeoutError` when `timeout_s` passes first, and
-    `VersionError` as `find` does."""
-    if (session_id is None) == (pid is None):
-        raise TypeError("wait_ready() takes exactly one of session_id= or pid=")
+    `VersionError` as `find` does. The lookup arguments have the same meaning and
+    exactly-one rule as `find`."""
+    if sum(value is not None for value in (
+            session_id, pid, harness_pid, descendant_of_pid)) != 1:
+        raise TypeError("wait_ready() takes exactly one of session_id=, pid=, "
+                        "harness_pid= or descendant_of_pid=")
     deadline = time.monotonic() + timeout_s
     delay = 0.1
     while True:
-        session = find(session_id=session_id, pid=pid, proc=proc)
+        session = find(session_id=session_id, pid=pid, harness_pid=harness_pid,
+                       descendant_of_pid=descendant_of_pid, proc=proc)
         if session is not None:
             try:
                 if session.facts().ready is not None:
@@ -1339,7 +1386,14 @@ def wait_ready(*, session_id: str | None = None, pid: int | None = None,
             session.close()
         left = deadline - time.monotonic()
         if left <= 0:
-            who = f"session {session_id}" if session_id is not None else f"pid {pid}"
+            if session_id is not None:
+                who = f"session {session_id}"
+            elif harness_pid is not None:
+                who = f"harness pid {harness_pid}"
+            elif descendant_of_pid is not None:
+                who = f"a harness below pid {descendant_of_pid}"
+            else:
+                who = f"pid {pid}"
             raise TimeoutError(f"no ready endpoint for {who} in {timeout_s} s")
         time.sleep(min(delay, left))
         delay = min(delay * 2, 1.0)

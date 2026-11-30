@@ -94,6 +94,10 @@
   git check waits for the pick. A merge past 15 minutes is stopped and aborted; one an
   earlier try of the job left in progress is aborted and made again.
 
+- On Windows, a terminal launch runs its composed command unchanged and finds turns'
+  Codex host at any depth below the child process it started. This preserves the
+  installed environment and a comms identity wrapper while excluding ancestor and
+  sibling endpoints.
 - `moxi doctor launcher` gains `queue.path`: it warns when a harness in rotation is on your
   terminal's PATH but not on the PATH the queue's timer runs with, and names that system's fix.
 - `moxi launcher queue add --command -- ARGV` queues a no-shell command in its working

@@ -52,6 +52,9 @@
   session until its table holds the guard. A map's column also answers what refuses a
   list there (`Column.problems`), the stamp's value (`Column.stamp`) and `read-only`'s
   list (`Column.read_only`), which the launcher composes from.
+- `moxi_turns.find` and `wait_ready` accept `harness_pid` for an exact harness-process
+  match, without the ancestor walk used by `pid`, and `descendant_of_pid` for the nearest
+  harness strictly below a launcher process.
 - Every Codex run on the machine is guarded, one typed by hand and `codex exec`
   included: `moxi install turns` writes a `PreToolUse` hook running
   `moxi-turns-ping --guards-only --harness codex` into your Codex config folder
