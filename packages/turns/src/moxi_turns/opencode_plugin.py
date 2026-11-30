@@ -27,13 +27,17 @@ it isn't. Removal takes the files out whether or not OpenCode is still installed
 Removal (`remove`) takes the two files out and leaves the folder and every other file in
 it, and the `package.json`, `package-lock.json`, `node_modules` and `.gitignore` OpenCode
 writes into its config folder, which are OpenCode's. The doctor's row (`row`) names a
-plugin that is missing where OpenCode is installed.
+plugin that is missing where OpenCode is installed, and fails a placed plugin OpenCode
+can't load.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -167,6 +171,37 @@ def _read_bytes(path: Path) -> bytes | None:
         return None
 
 
+def _unloadable_detail(target: Path, placed: bytes) -> str | None:
+    """Why OpenCode can't load the placed plugin at `target`, or None when it can: a
+    plugin with no default export is refused by OpenCode 2, and one that isn't valid
+    JavaScript is refused by every OpenCode. The JavaScript check runs `node`'s module
+    syntax check when `node` is here and never runs the plugin; without `node` a text
+    with a default export is taken as loadable."""
+    try:
+        text = placed.decode("utf-8")
+    except UnicodeDecodeError:
+        return (f"{target} can't be loaded by OpenCode: it isn't valid JavaScript "
+                f"(not UTF-8 text), so OpenCode runs every call unguarded")
+    node = shutil.which("node")
+    if node is not None:
+        try:
+            done = subprocess.run([node, "--input-type=module", "--check"],
+                                  input=placed, capture_output=True, check=False,
+                                  timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            done = None
+        if done is not None and done.returncode != 0:
+            said = done.stderr.decode("utf-8", "replace")
+            reason = next((line.strip() for line in said.splitlines()
+                           if "SyntaxError" in line), "a syntax error")
+            return (f"{target} can't be loaded by OpenCode: it isn't valid "
+                    f"JavaScript ({reason}), so OpenCode runs every call unguarded")
+    if not re.search(r"\bexport\s+default\b", text):
+        return (f"{target} can't be loaded by OpenCode 2: it has no default export "
+                f"holding `id` and `setup`, so OpenCode runs every call unguarded")
+    return None
+
+
 def _read_json(path: Path):
     try:
         return json.loads(path.read_text("utf-8"))
@@ -181,10 +216,12 @@ def row(env: Mapping[str, str] | None = None):
     names a ping that exists. With OpenCode not installed here (`installed`) the row
     reads `off`, saying so, whether or not the plugin is left in the folder from before:
     nothing loads it until OpenCode is installed, and then the row checks it. A missing
-    plugin fails. Settings that don't read, name no ping or name one that
+    plugin fails. A placed plugin OpenCode can't load fails, naming why: one with no
+    default export, which OpenCode 2 refuses, or one that isn't valid JavaScript.
+    Settings that don't read, name no ping or name one that
     isn't there fail: the plugin then judges every call by the record alone. A plugin
-    other than this package's, or settings naming another environment's ping or record,
-    warn."""
+    other than this package's that OpenCode can load, or settings naming another
+    environment's ping or record, warn."""
     from moxi.doctor import Row
 
     from .config import MODULE
@@ -206,6 +243,9 @@ def row(env: Mapping[str, str] | None = None):
     if placed is None:
         return Row(MODULE, ROW, "fail", f"turns' guards plugin is missing from "
                    f"{plugins_dir}: OpenCode runs every call unguarded", _FIX)
+    unloadable = _unloadable_detail(target, placed)
+    if unloadable is not None:
+        return Row(MODULE, ROW, "fail", unloadable, _FIX)
     settings = _read_json(plugins_dir / SETTINGS_FILE)
     ping = settings.get("ping") if isinstance(settings, dict) else None
     if not (isinstance(ping, list) and ping and all(isinstance(a, str) for a in ping)):

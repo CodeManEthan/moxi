@@ -694,6 +694,25 @@ def test_the_row_warns_on_a_plugin_other_than_this_turns_ships(some_opencode):
     assert row.state == "warn" and "differs" in row.detail
 
 
+def test_the_row_fails_on_a_named_export_only_plugin_opencode_2_refuses(some_opencode):
+    opencode_plugin.place()
+    (plugins_dir() / opencode_plugin.PLUGIN_FILE).write_text(
+        "export const MoxiTurnsGuards = async ({ client, directory }) => ({})\n")
+    row = opencode_plugin.row()
+    assert row.state == "fail" and "can't be loaded" in row.detail
+    assert "no default export" in row.detail and "unguarded" in row.detail
+    assert row.fix == "moxi install turns"
+
+
+def test_the_row_fails_on_a_plugin_that_isnt_valid_javascript(some_opencode):
+    opencode_plugin.place()
+    (plugins_dir() / opencode_plugin.PLUGIN_FILE).write_text("this is {{{ not javascript\n")
+    row = opencode_plugin.row()
+    assert row.state == "fail" and "can't be loaded" in row.detail
+    assert "valid JavaScript" in row.detail and "unguarded" in row.detail
+    assert row.fix == "moxi install turns"
+
+
 def test_a_guard_on_runs_in_the_plugin_once_it_is_placed(turns_env, some_opencode):
     write_config(turns_env, "[guards]\nremoval = true\n")
 
