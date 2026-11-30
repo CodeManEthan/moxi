@@ -59,6 +59,8 @@ from .catalog import Refused
 GROUP = "moxi.launcher.presets"
 #: The entry point group a module registers its brief builders in.
 BRIEFS_GROUP = "moxi.launcher.briefs"
+#: The entry point group a module registers report reference kinds in.
+REFERENCE_KINDS_GROUP = "moxi.turns.reference_kinds"
 #: The table every child lives under, in a presets file and nested in a preset.
 TABLE = "child"
 #: Where a child preset came from when the user saved it.
@@ -389,13 +391,16 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
                 available: Callable[[str], bool], conditions: Callable[[str], bool],
                 parent: bool = True, caller: bool = False,
                 origin: str = USER, briefs: Callable[[str], bool] | None = None,
+                has_reference_kind: Callable[[str], bool] | None = None,
                 hook_bounds: Callable[[], tuple[float, float] | None] | None = None) -> Child:
     """One child's resolved values checked for a launch on `harness`. `available(module)`
     says whether a module is installed, `conditions(name)` whether a catalog condition
     holds here; `parent` whether the launch has a parent session, `caller` whether a
     caller launched it; `briefs(name)` whether a brief builder is registered under `name`
-    (`registered`, when None); `hook_bounds()` turns' flight bound and Codex's hook limit,
-    in seconds (`codex_hook_bounds`, when None). Raises `ChildRefused`."""
+    (`registered`, when None); `has_reference_kind(name)` whether turns or an installed
+    module provides a report reference kind (`registered_reference_kinds`, when None);
+    `hook_bounds()` turns' flight bound and Codex's hook limit, in seconds
+    (`codex_hook_bounds`, when None). Raises `ChildRefused`."""
     from . import catalog
 
     settings = _check_keys(name, values, harness)
@@ -458,6 +463,16 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
         if not available(module):
             raise ChildRefused("child-needs", name, f"child.{name} needs {module}: {why}",
                                f"install moxi-{module}, " + _hint_leave_out(name))
+    kinds = registered_reference_kinds() if has_reference_kind is None else None
+    for kind in report["references"]:
+        known = kind in kinds if kinds is not None else bool(
+            has_reference_kind and has_reference_kind(str(kind)))
+        if known:
+            continue
+        raise ChildRefused("child-key", name, f"report.references names {kind!r}, but no "
+                           "installed module provides that reference kind",
+                           "install the module that provides it, or remove it from "
+                           "report.references")
     if settings["target"][0] == "slot" and not conditions("slots-here"):
         raise ChildRefused("child-needs", name, f"child.{name} runs in a slot, and slots "
                            "don't run here", _hint_leave_out(name))
@@ -470,6 +485,15 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
     if harness == "codex":
         _check_hook_limit(name, settings, hook_bounds or codex_hook_bounds)
     return Child(name, MappingProxyType(settings), origin)
+
+
+def registered_reference_kinds(entries: Iterable | None = None) -> frozenset[str]:
+    """Report reference kinds turns and installed modules provide."""
+    if entries is None:
+        from moxi import modules
+
+        entries = modules.extensions(REFERENCE_KINDS_GROUP)
+    return frozenset({"path", *(str(entry.name) for entry in entries)})
 
 
 def codex_hook_bounds() -> tuple[float, float] | None:

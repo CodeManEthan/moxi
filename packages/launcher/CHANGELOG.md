@@ -8,6 +8,8 @@
   warns about such a child and gives its `moxi launcher end-child` repair command.
 - A child blocked at its prompt trigger now adds one not-started line, repeats it only
   when the reason changes, and starts no detached firing while that reason holds.
+- A child preset is refused at check when `report.references` names a kind that neither
+  turns nor an installed module provides.
 - `subconscious_route`'s `slot` value is retired, pointing to the subconscious child
   preset (`--child subconscious`), which runs a fork in a slot once tool limits run on
   that harness; a stored launch with it replays with the row unset and a warning. If the

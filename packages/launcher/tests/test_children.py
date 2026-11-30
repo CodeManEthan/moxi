@@ -232,6 +232,20 @@ def test_a_caller_report_outside_a_callers_launch_is_refused():
     assert got.code == "child-no-caller"
 
 
+def test_an_uninstalled_report_reference_kind_is_refused_at_check():
+    got = refused({**RUNS, "report": {"to": "parent", "references": ["missing"]}},
+                  has_reference_kind=lambda name: name == "path")
+    assert got.code == "child-key"
+    assert "no installed module provides that reference kind" in got.problem
+    assert "remove it from report.references" in got.hint
+
+
+def test_an_installed_report_reference_kind_passes_the_check():
+    got = check({**RUNS, "report": {"to": "parent", "references": ["session"]}},
+                has_reference_kind=lambda name: name in {"path", "session"})
+    assert got.settings["report"]["references"] == ["session"]
+
+
 def test_needs_derived_from_the_keys_and_declared():
     settings = check({**RUNS, "tool_limit": "read-only", "brief_from": "memory.recall",
                       "requires": ["notes"]}).settings
