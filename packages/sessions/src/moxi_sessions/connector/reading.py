@@ -153,6 +153,7 @@ READ_OUTPUT = {
     "properties": {
         "session": {"type": "string"},
         "harness": {"type": "string"},
+        "harness_label": {"type": "string"},
         "agent": _NULLABLE_STR,
         "kind": {"type": "string", "enum": ["main", "program"]},
         "title": _NULLABLE_STR,
@@ -183,9 +184,9 @@ READ_OUTPUT = {
             "required": ["turn", "at", "at_shown", "kind"],
         }},
     },
-    "required": ["session", "harness", "agent", "kind", "title", "folder", "heading",
-                 "source", "around", "around_shown", "turns", "unscanned", "earlier",
-                 "later", "cut", "rows"],
+    "required": ["session", "harness", "agent", "kind", "title", "folder", "earlier",
+                 "later", "harness_label", "heading", "source", "around",
+                 "around_shown", "turns", "unscanned", "cut", "rows"],
 }
 
 
@@ -212,8 +213,8 @@ def _render_row(row: Mapping[str, Any]) -> str:
 
 def render_read_session(value: Mapping[str, Any]) -> str:
     """`read_session` text rendered only from its structured value."""
-    label = harness_label(value["harness"])
-    lines = [f"From a {label} session's transcript on this machine. {value['source']}"]
+    lines = [f"From a {value['harness_label']} session's transcript on this machine. "
+             f"{value['source']}"]
     if value["heading"] is not None:
         lines.append(value["heading"])
     if value["folder"]:
@@ -621,12 +622,13 @@ class Reader:
         log.update(turns=len(capped.turns), rows=len(out_rows), cut=capped.cut,
                    redactions=redact.redactions, unscanned=redact.unscanned)
         value = {
-            "session": session, "harness": harness, "agent": agent, "kind": kind,
-            "title": title, "folder": work_dir, "heading": heading,
+            "session": session, "harness": harness, "harness_label": label,
+            "agent": agent, "kind": kind,
+            "title": title, "folder": work_dir, "earlier": earlier, "later": later,
+            "heading": heading,
             "source": READ_SOURCE, "around": iso_time(at),
             "around_shown": shown_time(at), "turns": len(groups),
-            "unscanned": redact.unscanned, "earlier": earlier, "later": later,
-            "cut": capped.cut, "rows": out_rows,
+            "unscanned": redact.unscanned, "cut": capped.cut, "rows": out_rows,
         }
         return self.result(text=render_read_session(value), structured=value)
 
