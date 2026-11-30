@@ -123,8 +123,9 @@ def test_a_repo_with_generated_files_gives_the_builder_merge_target_and_when(
 
     said = commission(capsys).splitlines()
 
-    at = said.index("you run four commands, from the worktree: moxi rounds next, "
-                    "moxi rounds check, moxi rounds merge-target, moxi rounds finish")
+    at = said.index("you run 5 commands, from the worktree: moxi rounds claim (first), "
+                    "moxi rounds next, moxi rounds check, moxi rounds merge-target, "
+                    "moxi rounds finish")
     assert said[at + 1] == ("moxi rounds merge-target: to bring main into the branch; it "
                             "rebuilds the generated files a merge leaves conflicted")
 
