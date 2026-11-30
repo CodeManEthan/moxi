@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Limit notices run every five minutes when `notices.enabled` is true. Each `[[notice]]`
+  row announces a current window mark once per period or a used window's reset, through
+  comms' teller under the reserved name `usage`; recipients may be named directly, be
+  every live agent or be the policy directors, with an optional non-interrupting copy
+  that says who was reached. Firings and delivery outcomes are kept for eight days in
+  `STATE/usage/notices.json`, written before delivery; comms retries offline and
+  cache-unread sends for an hour. Without the optional `comms` extra, firings are still
+  recorded and sent to no one. `moxi-usage-notice --dry-run` prints the delivery check
+  and records and sends nothing. `moxi doctor usage` reports every notice delivery state.
 - The page is rebuilt as tabs: Overview, Windows, Sessions, Projects (Folders without
   projects) and Prices, a tab for each session you open (`+ Open…` or `/`), and Compare
   for two of them. The one-column page, its filter line, its chart and its sections that
