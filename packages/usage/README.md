@@ -652,8 +652,10 @@ whose start is known. Its heading names the cut, `Weekly windows, Saturday to
 Friday, cut at the 11:00 PM reset`. Under it a bar a window, Claude and Codex stacked,
 with `Bars show` (Cost or Output tokens), the usual window dashed, `62% so far` over the
 open one, and `Table`; a line says how far back the plan percent goes (`Plan percent only
-for this window: readings are kept 8 days.`). Then the 13-window calendar. A bar or a
-column picks its window for the inspector beside them, which opens on the current one:
+for this window: readings are kept 8 days.`). The bars are in the palette's full series
+colours, and the picked window's bar is outlined in the accent. Then the 13-window
+calendar. A bar or a column picks its window for the inspector beside them, a framed
+panel that opens on the current one:
 `Nov 14 to Nov 20`, `Open now. Claude at 62%.` (or when it closed and at what), each
 harness's cost against the usual and against the window before, output and requests,
 today's, the 7 days' and the 30 days' cost, the models used, and the dearest sessions,
@@ -674,8 +676,8 @@ sessions whose name, folder or project holds what you type (2 to 200 characters)
 every session of the range. A sentence says what is listed (`54 sessions since Claude's
 week opened Mon 11:00 PM, dearest first.`; `The 2 sessions running now.`).
 
-Its columns: Session (its name, with a `codex` badge on a Codex session), Project or
-Folder, Started, Active, Requests, Output, Context (a bar, with how full it is on hover)
+Its columns: Session (its name, with a `codex` badge on a Codex session, set in from the
+box's edge so its check box and the row cursor sit inside it), Project or Folder, Started, Active, Requests, Output, Context (a bar, with how full it is on hover)
 and Cost (a bar); Running now leaves out Active and Output. Where the cache module is
 installed, two more: Cache (`warm for 56 m more`, `cold 9 h`) and To resume, what a cold
 resume would pay to write the context to the cache again (`$3.25`, `warm, no cost` while
@@ -685,11 +687,15 @@ a box of their own that draws only those in view. They are read 500 at a time: t
 session as a tab; check two rows and `Compare` opens them side by side. `j` and `k`, or the
 arrow keys on a row, move a row cursor, `x` checks its row and Enter opens it.
 
-**Projects** (Folders without the projects module): `Projects, each day for 30 days`, a
-small chart for each, all on one scale, this window shaded, with what they cost in 30 days
-and this window; then `This window, dearest first`, a table of each project (or folder),
-its cost and output, with a range select (This window, Today, Last 7 days, Last 30 days,
-Last 90 days, All time, From … to). A chart or a row opens Sessions filtered to it. A
+**Projects** (Folders without the projects module) follows its range select (This window,
+the tab opens on it, Today, Last 7 days, Last 30 days, Last 90 days, All time, From … to).
+First a small chart for each of the range's dearest projects (or folders), all on one
+scale, by day, or by month past 92 days and for All time. The heading names the range
+(`Projects, each day, Last 7 days`), and each chart's figure gives its cost over it and
+this window (`$3,603 in the last 30 days · $423 this window`), this window's days shaded;
+on This window a chart shows the window alone. Then `This window, dearest first`, named
+for the range, a table of each project (or folder), its cost and output; a name too long
+for its column is cut, never a figure. A chart or a row opens Sessions filtered to it. A
 folder is written under your home folder, as `~/…`, as the answer's `home` gives it.
 
 **Prices** covers a range of its own, the last 30 days until you pick another from its
@@ -990,10 +996,14 @@ A Claude window is read from Claude Code sessions, so use since its last reading
 chat's own included, isn't counted. The structured answer gives every time in UTC and
 names the time zone at its top level: `zone`, the IANA name of the zone every Moxi time
 is shown in (the core's `time.zone`, this machine's own by default), such as
-`America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. Where the machine
-names no zone, `zone` is the name the system gives its own (such as `CST`). The text
-gives the times in that zone, each at its own offset, 24-hour, and names it. The day is
-that zone's day.
+`America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. `own_zone`
+says whether the caller used that default, and `history_days` carries the configured
+limits history. Where the machine names no zone, `zone` is the name the system gives its
+own (such as `CST`). The text is rendered from this structured answer alone: it reads no
+clock, setting or machine zone. It gives each time in the answer's zone at its own
+offset, in 24-hour form. The day is that zone's day. Where `zone` has no IANA name,
+or names one whose offset at `now` is not the value's `utc_offset`, every time uses the
+value's `utc_offset`; no daylight-saving rules are inferred.
 
 What a call writes: like the Home row and `moxi usage limits --no-pull`, it opens the
 limits readings store (creating it on first use), copies in the readings the newest Codex

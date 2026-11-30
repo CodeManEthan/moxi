@@ -3,6 +3,9 @@
 ## 0.2.9 (unreleased)
 
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
+- The shell treats `/m/ui/box/<state>/<id>` as Home. `resume`, `name` and `project` are
+  the states, and the id is one encoded segment. The band shows Home current and the
+  page is Home's. A state the box has no name for, or an id missing, is not Home.
 - The list keys are quiet while a `<moxi-ui-popover>` shows, wherever the page placed it:
   Escape then sends the popover's `moxi-popover-close` alone and leaves the pane open,
   and `j` and `k` no longer walk the list behind it. A `hidden` popover takes no key.

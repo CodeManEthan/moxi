@@ -73,13 +73,18 @@ second ruling of it replaces the first and names it, and one taken back leaves t
 decision open. A ruling of a decision the lead settled replaces the settlement and
 names its line (`settlement`).
 
-**Shown.** A ruling is recorded by someone else than the operator, so what is returned
-holds the sentence as the appended event has it, and the sentence of the question it
-answers, for whoever recorded it to put in front of the operator; `shown` has the mark
-that says the operator saw it. `readback=TIME`, on a project, is the operator's word of
-having read the project's list of rulings not yet shown through `TIME`. Each read-back
-is a ruling of its own, an act on the process: any number is recorded, the same time
-included, none names an earlier one, and none is taken back.
+**The operator's words.** `said` holds what the operator said, and the ask it answered,
+as whoever heard the operator wrote them down, copied unchanged: rounds never writes it
+itself. Any ruling takes it, up to `SAID_MAX_CHARS` characters, and it is stored in the
+event as given. A ruling given with a sentence (`text`) is worded by whoever records it,
+so it is refused without `said`. A pick (an answer by `chose` alone, or a decision's
+`accept` or `reject`) keeps its ask and answer in its record: the question's or the
+decision's sentence and the option. An act on the process given as an item takes `said`
+when the one recording has the words, and is never refused for lacking it.
+
+The returned ruling holds the sentence as the appended event has it, the operator's
+words kept with it, and the sentence of the question or decision it answers with the
+option it chose.
 """
 
 from __future__ import annotations
@@ -88,8 +93,8 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
-from . import (builds, corrections, decisions, ending, folders, log, open_builds,
-               pointers, questions, shown, skips, stages, stepping, write)
+from . import (answering, builds, corrections, decisions, ending, folders, open_builds,
+               pointers, questions, skips, stages, stepping, write)
 from . import options as choices
 from . import settings as own
 from . import state as states
@@ -106,6 +111,14 @@ EVERY_STAGE = "all"
 
 #: The length, in characters, past which a ruling gets a note that it is long.
 LONG = 400
+
+#: The most characters `said` holds: the ask and what the operator said to it, a quote
+#: and not a transcript.
+SAID_MAX_CHARS = 2000
+
+#: How a command line asks for a sentence: with the operator's words beside it, which
+#: a ruling given with a sentence needs.
+TEXT_AND_SAID = " --text TEXT --said SAID"
 
 #: A stage's id.
 STAGE = questions.STAGE
@@ -164,8 +177,8 @@ class Ruled:
     `event` itself. `long` says the text is past `LONG` characters. `ended` is how the
     round had ended, `closed` or `dropped`, when the ruling corrects one of its own:
     the correction is recorded and the round stays as it ended. `answers` is the
-    question an answer is to, as `(id, sentence)`, None for a ruling that answers
-    none. `failed` pairs each after-append callback that raised with what it raised."""
+    question or decision it answers and the option it chose, as `answering.of_item`
+    gives them, None for a ruling that answers none. `failed` pairs each after-append callback that raised with what it raised."""
 
     id: str
     name: str
@@ -174,7 +187,7 @@ class Ruled:
     event: dict
     long: bool = False
     ended: str | None = None
-    answers: tuple[str, str | None] | None = None
+    answers: dict | None = None
     failed: tuple[tuple[Callable, Exception], ...] = ()
 
     @property
@@ -184,19 +197,16 @@ class Ruled:
         return self.name.partition("/")[0] if self.standing else self.name
 
     @property
-    def read_back(self) -> str | None:
-        """The time a read-back says the list was read through; None for any other
-        ruling. A read-back is the operator's own word and is never itself shown to the
-        operator."""
-        rules = self.event.get("rules") or ""
-        return rules[len(shown.READBACK):] if rules.startswith(shown.READBACK) else None
-
+    def said(self) -> str | None:
+        """The operator's words kept with the ruling, as the event holds them; None
+        when none were given."""
+        return self.event.get("said")
 
 def rule(target: str, *, by: str, record: str | None = None, text: str | None = None,
          reason: str | None = None, standing: bool = False, scope: str | None = None,
          stages: str | None = None, item: str | None = None,
          until: str | None = None, chose: str | None = None,
-         supersedes: str | None = None, settings=None,
+         supersedes: str | None = None, said: str | None = None, settings=None,
          wait_s: float = write.WAIT_S, at: str | None = None) -> Ruled:
     """Record one ruling on `target`, a round `<project>/<slug>` or a project's key, and
     return it as recorded.
@@ -216,9 +226,7 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
       the id of a ruling, to take that ruling back; `skip:` and a step, with `:` and
       a stage for a step of one stage; `flow:` and a flow's name, to move the round
       to that flow; `unstage:` and a stage, to take it out of the plan; `unafter:`,
-      a stage, `=` and a stage it waits for, to take that wait off; on a project,
-      `readback=` and a time, the operator's word of having read the list of rulings
-      not yet shown through then.
+      a stage, `=` and a stage it waits for, to take that wait off.
     - `until`: with `park:`, what the question waits for: a stage of the round, `B2`,
       or another round, `round:<project>/<slug>`.
     - `chose`: with a question's id, the key of the option the operator chose. With no
@@ -226,11 +234,15 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
       the option's line is the sentence recorded.
     - `supersedes`: the id of the earlier ruling of the same thing that this one
       replaces, `C<n>` for a round's own and `S<n>` for one in the register.
+    - `said`: the operator's words, and the ask they answered where no question on
+      record holds it, as whoever heard them wrote them; up to `SAID_MAX_CHARS`
+      characters. A ruling given with `text` needs it.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
     - `wait_s`: how long to wait for each lock; `at`: the event's time.
 
-    Raises `BadName` or `BadArgument` for a value that can't be used, `UnknownProject` or
+    Raises `BadName` or `BadArgument` for a value that can't be used, a ruling given with
+    `text` and no `said` among them, `UnknownProject` or
     `NoFolder` for a project with no rounds folder, `NoRound` for a round that was never
     opened, and `Refused` when a gate does not hold, the pointer's among them: a stage named that
     the round does not have, an item
@@ -242,8 +254,8 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
     key the
     question does not offer, a second ruling of a thing that does not name the first,
     a correction of a ruling that is of the other log, that the log does not hold,
-    that no longer stands, or that rules another thing, or a read-back through a time
-    that is no ruling's or is not yet past. A refusal leaves both logs as they were.
+    that no longer stands, or that rules another thing. A refusal leaves both logs as
+    they were.
     """
     if not isinstance(target, str) or not target.strip():
         raise BadArgument("nothing says what the ruling is on",
@@ -260,6 +272,15 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         raise BadArgument("--stages names stages of a round, and a standing ruling is "
                           "the project's", "leave --stages out, or record the ruling on "
                                            "the round without --standing")
+    if said is not None and not said.strip():
+        raise BadArgument("--said says nothing",
+                          "give the operator's words as whoever heard them wrote them, "
+                          "or leave --said out")
+    if said is not None and len(said) > SAID_MAX_CHARS:
+        raise BadArgument(f"--said is {len(said)} characters, past the "
+                          f"{SAID_MAX_CHARS} a ruling keeps",
+                          "quote only the ask and what the operator said to it: it is "
+                          "a quote, not a transcript")
     if until is not None and not (item or "").startswith(_PARK):
         raise BadArgument("--until says what a parked question waits for",
                           f"give it with {_PARK}Q<n>, or leave --until out")
@@ -281,15 +302,10 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
                 f"{supersedes} is {_whose(supersedes)}, and this ruling is "
                 f"{_whose('S' if standing else 'C')}: a ruling replaces one in its "
                 "own log",
-                f"moxi rounds rule {where} --text TEXT --supersedes {supersedes} --record "
-                "PTR")])
+                f"moxi rounds rule {where}{TEXT_AND_SAID} --supersedes {supersedes} "
+                "--record PTR")])
     scoped = None if scope is None else parse_scope(scope)
     staged = None if stages is None else parse_stages(stages)
-    if at is None and (item or "").startswith(shown.READBACK):
-        # A read-back is held to a time before the second it is recorded in, so that
-        # second is fixed here, where the gate and the event both read it.
-        at = log.stamp()
-
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
     name = home.project if slug is None else f"{home.project}/{slug}"
@@ -297,10 +313,19 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
                              slug=slug, record=record, until=until,
                              scoped=scope is not None, chose=chose,
                              supersedes=supersedes, at=at, settings=settings))
+    if text is not None and said is None:
+        # The sentence is the recorder's wording, so the operator's own words go with it.
+        raise BadArgument(
+            "a ruling given with --text is worded by whoever records it, and needs the "
+            "operator's words with it",
+            "add --said SAID: what the operator said, and the ask it answered where no "
+            "question on record holds it, copied as whoever heard the operator wrote "
+            "them; an answer that is one of the question's options is --chose K with "
+            "no --text")
     # The command that records it, with the sentence only where the form has one.
     again = (f"moxi rounds rule {name}{'' if item is None else ' ' + item}"
              f"{'' if chose is None else ' --chose ' + chose}"
-             f"{' --text TEXT' if 'text' in form.fields else ''} "
+             f"{TEXT_AND_SAID if 'text' in form.fields else ''} "
              f"--record PTR{' --standing' if standing and slug is not None else ''}")
     corrects = supersedes is not None or (item or "").startswith(corrections.REVOKE)
     gates = [*form.gates]
@@ -313,7 +338,7 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
             supersedes, form.rules, name=name, again=again,
             held=lambda view: view.project_state if standing else view.state))
     ended: list[str | None] = [None]
-    answers: list[tuple[str, str | None] | None] = [None]
+    answers: list[dict | None] = [None]
 
     def has_a_pointer(view):
         if record is None:
@@ -336,15 +361,11 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
             fields["scope"] = scoped
         if supersedes is not None:
             fields["supersedes"] = supersedes
-        if _QUESTION.fullmatch(form.rules or ""):
-            # The question as the operator was asked it goes with its answer to
-            # whoever shows the operator the sentence recorded.
-            asked_as = questions.find(held, form.rules)
-            answers[0] = None if asked_as is None else (asked_as.id, asked_as.text)
-        elif decisions.item(form.rules) is not None:
-            # So does a decision, with what the operator chose of it.
-            decided = decisions.find(held, decisions.item(form.rules))
-            answers[0] = None if decided is None else (decided.key, decided.text)
+        if said is not None:
+            fields["said"] = said
+        # The question or decision as the operator was asked it, and the option
+        # chosen, go with the ruling to whoever recorded it.
+        answers[0] = answering.of_item(form.rules, fields.get("chose"), held)
         if corrects and not standing:
             # Recorded all the same: it changes what is read, and reopens nothing.
             ended[0] = corrections.ended(view.state)
@@ -360,9 +381,9 @@ def rule(target: str, *, by: str, record: str | None = None, text: str | None = 
         # Only a round's log can be missing here: a project's reads as empty.
         raise NoRound(name) from None
     event = written.events[0]
-    said = event.get("text")
-    return Ruled(id=event["id"], name=name, standing=standing, text=said, event=event,
-                 long=said is not None and len(said) > LONG, ended=ended[0],
+    sentence = event.get("text")
+    return Ruled(id=event["id"], name=name, standing=standing, text=sentence, event=event,
+                 long=sentence is not None and len(sentence) > LONG, ended=ended[0],
                  answers=answers[0], failed=written.failed)
 
 
@@ -376,7 +397,7 @@ def _plain(asked: Asked) -> Form:
     """A plain ruling: a sentence of substance that rules no item."""
     if asked.text is None or not asked.text.strip():
         raise BadArgument("a ruling needs its sentence",
-                          "say what was ruled with --text TEXT")
+                          f"say what was ruled with{TEXT_AND_SAID}")
     fields: dict[str, object] = {"text": asked.text}
     if not asked.standing:
         fields["stages"] = EVERY_STAGE if asked.stages is None else list(asked.stages)
@@ -387,7 +408,7 @@ def _plain(asked: Asked) -> Form:
             return None
         return Unmet(f"{', '.join(missing)} is not a stage of {asked.name}: "
                      f"{questions.stages_said(view.state)}",
-                     f"moxi rounds rule {asked.name} --text TEXT --record PTR "
+                     f"moxi rounds rule {asked.name}{TEXT_AND_SAID} --record PTR "
                      "[--stages LIST]")
 
     return Form(kind=SUBSTANCE, fields=fields, gates=(names_stages_of_the_round,))
@@ -454,7 +475,7 @@ def _can_be_ruled(question_id: str, asked: Asked, *, item: str | None = None,
                 f"{question_id} is already {question.state}, by {by}; a second "
                 f"{'answer' if answer else 'withdrawal'} replaces the first and names "
                 "it",
-                f"moxi rounds rule {asked.name} {item}{' --text TEXT' if answer else ''}"
+                f"moxi rounds rule {asked.name} {item}{TEXT_AND_SAID if answer else ''}"
                 f" --record PTR --supersedes {by}")
         return Unmet(f"{question_id} is already {question.state}, by {by}; it takes "
                      f"another ruling only once {by} is taken back, which makes it "
@@ -469,7 +490,7 @@ def _becomes(question_id: str, **change: object) -> dict[str, object]:
     return {"question": question_id, **change}
 
 
-def _said(asked: Asked) -> dict[str, object]:
+def _sentence(asked: Asked) -> dict[str, object]:
     return {} if asked.text is None else {"text": asked.text}
 
 
@@ -482,7 +503,7 @@ def _answer(item: str, asked: Asked) -> Form | None:
     chose = asked.chose
     if asked.text is None and chose is None:
         raise BadArgument("an answer needs its sentence",
-                          "say what the operator answered with --text TEXT, or name "
+                          f"say what the operator answered with{TEXT_AND_SAID}, or name "
                           "the option the operator chose with --chose K")
     if asked.text is not None and not asked.text.strip():
         raise BadArgument("--text says nothing",
@@ -496,7 +517,7 @@ def _answer(item: str, asked: Asked) -> Form | None:
         answer = f"moxi rounds rule {asked.name} {item}"
         if not question.options:
             return Unmet(f"{item} has no options, so there is no {chose!r} to choose",
-                         f"{answer} --text TEXT --record PTR")
+                         f"{answer}{TEXT_AND_SAID} --record PTR")
         gone = ("was retired and is offered no longer" if chose in question.retired
                 else "is not one of its options")
         return Unmet(f"{chose!r} {gone}; {item}: {choices.said(question)}",
@@ -513,7 +534,7 @@ def _answer(item: str, asked: Asked) -> Form | None:
             fields["stages"] = questions.stored(question.blocks)
         return fields
 
-    fields = _said(asked)
+    fields = _sentence(asked)
     gates = [_can_be_ruled(item, asked, item=item, puts=questions.RULED)]
     if chose is not None:
         fields["chose"] = chose
@@ -567,7 +588,7 @@ def _park(item: str, asked: Asked) -> Form | None:
                              "[--until B<n>|round:<project>/<slug>]")
             gates.append(waits_for_a_stage_of_the_round)
     return Form(kind=PROCESS, rules=item,
-                fields={**_said(asked), **_becomes(question_id, **change)},
+                fields={**_sentence(asked), **_becomes(question_id, **change)},
                 gates=tuple(gates))
 
 
@@ -619,7 +640,7 @@ def _narrow(item: str, asked: Asked) -> Form | None:
             f"{questions.said(wanted)}")
 
     return Form(kind=PROCESS, rules=item,
-                fields={**_said(asked),
+                fields={**_sentence(asked),
                         **_becomes(question_id, blocks=questions.stored(wanted))},
                 gates=(_can_be_ruled(question_id, asked), is_not_narrowed_already,
                        names_stages_of_the_round, narrows))
@@ -632,7 +653,7 @@ def _withdraw(item: str, asked: Asked) -> Form | None:
         return None
     _of_a_question(asked, act=True)
     return Form(kind=PROCESS, rules=item,
-                fields={**_said(asked),
+                fields={**_sentence(asked),
                         **_becomes(question_id, state=questions.WITHDRAWN)},
                 gates=(_can_be_ruled(question_id, asked, item=item,
                                      puts=questions.WITHDRAWN),))
@@ -666,7 +687,7 @@ def _revoke(item: str, asked: Asked) -> Form | None:
             f"{'a project' if asked.standing else 'a round'}: a ruling is taken back "
             "in the log that holds it",
             f"moxi rounds rule {where} {corrections.REVOKE}{ruling_id} --record PTR")])
-    return Form(kind=PROCESS, rules=item, fields=_said(asked),
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
                 gates=(corrections.can_be_taken_back(
                     ruling_id, name=asked.name, held=lambda view: _held(view, asked)),),
                 found=lambda view: corrections.taking_back(_held(view, asked),
@@ -718,7 +739,7 @@ def _decide(item: str, asked: Asked) -> Form | None:
         return {"settlement": held.ruled}
 
     return Form(kind=SUBSTANCE, rules=item,
-                fields={**_said(asked), "chose": chose, "stages": decisions.BLOCKS},
+                fields={**_sentence(asked), "chose": chose, "stages": decisions.BLOCKS},
                 gates=(is_on_record,), found=replaced)
 
 
@@ -748,7 +769,7 @@ def _skip(item: str, asked: Asked) -> Form | None:
         return None
     step, stage = parsed
     _of_the_round(asked, "a skip")
-    return Form(kind=PROCESS, rules=item, fields=_said(asked),
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
                 gates=tuple(skips.gates(step, stage, name=asked.name,
                                         supersedes=asked.supersedes)),
                 found=lambda view: skips.fields(step, stage, view, asked.supersedes))
@@ -763,7 +784,7 @@ def _skip_action(item: str, asked: Asked) -> Form | None:
     stage, action = parsed
     _of_the_round(asked, "a skip of a finish action")
     settings = own.load() if asked.settings is None else asked.settings
-    return Form(kind=PROCESS, rules=item, fields=_said(asked),
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
                 gates=tuple(skips.action_gates(stage, action, name=asked.name,
                                                settings=settings,
                                                supersedes=asked.supersedes)))
@@ -783,7 +804,7 @@ def _flow(item: str, asked: Asked) -> Form | None:
         raise BadArgument("a change of flow replaces none before it: the round "
                           "follows the flow it was moved to last",
                           "leave --supersedes out")
-    return Form(kind=PROCESS, rules=item, fields=_said(asked),
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
                 gates=tuple(stepping.gates(
                     flow, name=asked.name, settings=asked.settings,
                     again=f"moxi rounds rule {asked.name} {stepping.FLOW}NAME "
@@ -826,7 +847,7 @@ def _credit(item: str, asked: Asked) -> Form | None:
         build, status = look(view)
         return {"build": build.n, "head": status.head}
 
-    return Form(kind=PROCESS, rules=item, fields=_said(asked),
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
                 gates=(credits_a_fast_forward,), found=fields)
 
 
@@ -865,7 +886,7 @@ def _unstage(item: str, asked: Asked) -> Form | None:
     if asked.supersedes is not None:
         raise BadArgument("a stage leaves the plan once, and no ruling replaces the "
                           "one that took it out", "leave --supersedes out")
-    return Form(kind=PROCESS, rules=item, fields=_said(asked),
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
                 gates=tuple(stages.unstage_gates(stage_id, name=asked.name)))
 
 
@@ -880,47 +901,13 @@ def _unafter(item: str, asked: Asked) -> Form | None:
         raise BadArgument("a wait is taken off once, and no ruling replaces the one "
                           "that took it off; anyone adds it again with mark --after",
                           "leave --supersedes out")
-    return Form(kind=PROCESS, rules=item, fields=_said(asked),
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
                 gates=tuple(stages.unafter_gates(*parsed, name=asked.name)))
-
-
-# -- the operator's word of having read the list ------------------------------------------
-
-def _readback(item: str, asked: Asked) -> Form | None:
-    """A read-back: the operator's word of having read the project's list of rulings
-    not yet shown through a time. An act on the process, and a ruling of its own each
-    time: it names no earlier one."""
-    if not item.startswith(shown.READBACK):
-        return None
-    time = item[len(shown.READBACK):]
-    project = asked.name.partition("/")[0]
-    if asked.slug is not None:
-        raise BadArgument("a read-back is of a project's whole list, its rounds' "
-                          "rulings and its register's together",
-                          f"record it on the project: moxi rounds rule {project} "
-                          f"{shown.READBACK}TIME --record PTR")
-    if not shown.TIME.fullmatch(time):
-        raise BadArgument(f"{time!r} is not a time a list is shown through",
-                          "give the time the list the operator read was headed with, as "
-                          f"{shown.READBACK}2026-01-02T03:04:05Z")
-    if asked.supersedes is not None:
-        raise BadArgument("a read-back replaces none before it: each is a ruling of "
-                          "its own, and the newest covers every earlier one",
-                          "leave --supersedes out")
-    if asked.scoped:
-        raise BadArgument("--scope is for a ruling that says what is built",
-                          "leave --scope out")
-    if asked.text is not None and not asked.text.strip():
-        raise BadArgument("--text says nothing", "give the sentence, or leave --text "
-                                                 "out")
-    return Form(kind=PROCESS, rules=item, fields=_said(asked),
-                gates=(shown.ends_a_list(time, name=asked.name, at=asked.at),))
-
 
 #: The builders of the forms that rule an item, each `fn(item, asked) -> Form | None`,
 #: None when the item is not its own. The first that knows the item builds the form.
 _ITEM_FORMS: tuple[Callable[[str, Asked], Form | None], ...] = (
-    _answer, _park, _narrow, _withdraw, _revoke, _readback, _skip, _skip_action, _flow,
+    _answer, _park, _narrow, _withdraw, _revoke, _skip, _skip_action, _flow,
     _credit, _unstage, _unafter, _decide)
 
 
@@ -932,7 +919,7 @@ def _form(item: str | None, asked: Asked) -> Form:
         if form is not None:
             return form
     raise BadArgument(f"{item!r} is nothing a ruling can be on",
-                      "leave it out for a plain ruling: --text TEXT --record PTR")
+                      f"leave it out for a plain ruling:{TEXT_AND_SAID} --record PTR")
 
 
 def next_id(letter: str, rulings: Iterable) -> str:
@@ -983,5 +970,6 @@ def parse_scope(text: str) -> list[dict]:
     return entries
 
 
-__all__ = ["SUBSTANCE", "PROCESS", "EVERY_STAGE", "LONG", "STAGE", "Asked", "Form",
+__all__ = ["SUBSTANCE", "PROCESS", "EVERY_STAGE", "LONG", "SAID_MAX_CHARS",
+           "TEXT_AND_SAID", "STAGE", "Asked", "Form",
            "Ruled", "rule", "next_id", "parse_stages", "parse_scope"]

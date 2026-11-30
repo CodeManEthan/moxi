@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 from moxi import proc
 
-from moxi_dev import check, temp, testing
+from moxi_dev import check, stamp, temp, testing
 from moxi_dev.testing import wait_for
 from test_release import METADATA, release_files
 
@@ -479,11 +479,13 @@ PICK_TABLE = [
     ([".residue-allow"], ["moxi-dev"], EVERY),
     (["SECURITY.md"], [], EVERY),
     (["package.json"], EVERY, EVERY),
+    (["tools/web/client.d.ts"], ["ui", "moxi-dev"], EVERY),
     (["tools/web/build.mjs"], EVERY, EVERY),
     (["a-root-file-no-table-lists.txt"], EVERY, EVERY),
     (["packages/moxi/src/moxi/x.py"], ["moxi"], closure_of(["moxi"])),
     (["packages/moxi-dev/src/moxi_dev/x.py"], ["moxi-dev"], EVERY),
     (["packages/moxi-dev/renames.tsv"], ["moxi-dev"], ["moxi-dev"]),
+    (["packages/ui/src/moxi_ui/web/build-stamp.txt"], [], closure_of(["ui"])),
     (["README.md"], ["memory"], closure_of(["memory"])),
     ([".github/workflows/queue.yml"], ["moxi-dev"], ["moxi-dev"]),
     (["packages/memory/src/moxi_memory/x.py", "packages/launcher/src/moxi_launcher/x.py",
@@ -521,6 +523,21 @@ def test_the_real_workspace_picks_by_both_rules(paths, touched, wide):
 def test_the_table_has_a_row_for_every_root_reader():
     rows = {paths[0] for paths, _, _ in PICK_TABLE if len(paths) == 1}
     assert set(check.ROOT_READERS) <= rows
+
+
+def test_a_ui_change_with_generated_declarations_and_stamps_picks_ui_and_the_check():
+    packages = _real_workspace()
+    stamps = sorted(
+        path.relative_to(REPO).as_posix()
+        for path in REPO.glob("packages/*/src/*/web/build-stamp.txt")
+    )
+    pages = stamp.web_packages(stamp._WorkTree(REPO).paths)
+    assert stamps == sorted(stamp.stamp_path(name) for name in pages)
+    paths = [f"packages/ui/web/src/changed-{number}.ts" for number in range(10)]
+    paths += ["tools/web/client.d.ts", *stamps]
+    assert [package.dir for package in check.pick(
+        packages, paths, with_dependents=False
+    )] == ["moxi-dev", "ui"]
 
 
 # --- the steps -------------------------------------------------------------------------
@@ -998,7 +1015,7 @@ def test_nothing_picked_checks_the_lock_and_passes(repo):
     assert [cmd for cmd, _, _ in runs.calls] == [["uv", "lock", "--check"]]
     assert ("packages: none | lock pass | tags pass | refs pass | names pass | ruff pass | "
             "renames none | release pass | pronouns pass | machine pass "
-            "| stamps skipped | web skipped | sync skipped | lint not run | no suites run") \
+            "| stamps none | web skipped | sync skipped | lint not run | no suites run") \
         in result.line()
 
 
