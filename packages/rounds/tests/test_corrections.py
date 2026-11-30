@@ -38,17 +38,13 @@ def rounds(tmp_path, add_project, capsys):
 def printed(ruling_id, said, holder="proj-a/a-round", *, words="the operator's words",
             question=None, chose=None):
     """What `rule` prints for one ruling: the sentence as recorded, the operator's
-    `words` kept with it (None for none), the question it answers with the option
-    `chose`, `(key, line)`, it chose, and how whoever recorded it says the operator was
-    shown it."""
+     `words` kept with it (None for none), the question it answers with the option
+    `chose`, `(key, line)`, it chose."""
     kept = "" if words is None else f"said: {words}\n"
     answers = "" if question is None else f"answers {question[0]}: {question[1]}\n"
     if chose is not None:
         answers += f"chose {chose[0]}: {chose[1]}\n"
-    return (f"Recorded as {ruling_id}: {said}\n{kept}{answers}"
-            'show the operator this under "Recorded as" in your next message, then:\n'
-            f"  moxi rounds mark {holder} {ruling_id} --shown --record "
-            "<pointer to that message>\n")
+    return f"Recorded as {ruling_id}: {said}\n{kept}{answers}"
 
 
 def round_log(rounds):

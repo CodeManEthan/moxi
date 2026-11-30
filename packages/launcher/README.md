@@ -1276,8 +1276,8 @@ session's next start, or name `launcher.declare` on turns' `guards.run`.
 
 ## The run queue
 
-The run queue holds launches waiting their turn. A queued job is a brief plus the launch
-settings passed beside it, never as headers inside it:
+The run queue holds agent launches and commands waiting their turn. An agent job is a
+brief plus the launch settings passed beside it, never as headers inside it:
 
     moxi launcher queue add --brief-file fix-typo.md --cwd ~/work/site --notify site-lead
     queued fix-typo-1 (work build, any harness); 2 ahead of it
@@ -1305,6 +1305,38 @@ settings, each a flag of `queue add`:
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list |
 | `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
+
+### Command jobs
+
+`--command -- ARGV` queues a command instead of an agent launch. Its program is resolved
+at run time as the child sees it in `--cwd`: a relative program path and every relative
+PATH entry start there, while a bare name still searches PATH. Its argv then runs with no
+shell in `--cwd` (the folder where `queue add` runs by default). It needs no
+brief, harness, model, effort, preset, target, add-dir, budget or declaration; giving one
+is refused. Its work defaults to `command`. At most `queue.commands_max` command jobs run
+at once (1 to 32, default 4); they take no room from rotation entries, and agent jobs take
+no command room. With no `--wall-clock-s`, `queue.command_wall_clock_s` supplies the
+bound (60 to 86400 seconds, default 14400). A program resolved as a Windows `.cmd` or
+`.bat` file may take plain spaces in an argument, but a word containing `cmd.exe` syntax
+is refused (`batch-argv`) because a batch file cannot preserve that argv safely; use an
+`.exe`, or pass those words another way.
+
+A merge, check and finish are three jobs joined by `--after`:
+
+    moxi launcher queue add --command --id mrg-x --cwd <worktree> --notify <lead> -- \
+        moxi rounds merge-target moxi/x B1
+    moxi launcher queue add --command --id chk-x --cwd <worktree> --after mrg-x --notify <lead> -- \
+        moxi rounds check moxi/x B1
+    moxi launcher queue add --command --id fin-x --cwd <worktree> --after chk-x --notify <lead> -- \
+        moxi rounds finish moxi/x B1
+
+`rounds merge-target` exits non-zero when a conflict or failed rebuild is left, so a
+conflicting merge fails `mrg-x`, tells the lead and holds the check. `rounds check` exits
+non-zero when the check fails, so `fin-x` waits with the failed dependency until someone
+removes it and `chk-x` tells the lead. A clean chain needs no lead turn. The argv has no
+shell interpretation for native executables, so a pipe or `&&` is passed as an ordinary
+argument, not run as syntax. Batch files are refused when an argument contains such
+syntax, as described above.
 
 A job's settings hold on every harness it may run on: each harness of its list, or, for
 `any`, each harness with a rotation entry in rotation that takes its work. A row one of
@@ -1397,7 +1429,9 @@ without waiting, so a slow tick never runs twice, then:
    on, launches again, with the same request id, a job whose launch never got its row;
 2. sweeps ended jobs past `queue.keep_days` and sends the notices not yet sent;
 3. with the switch on, picks: `continuing` jobs first, then waiting ones. Within each
-   group, ranked jobs come first by rank, then unranked jobs in added order. A job waits,
+   group, ranked jobs come first by rank, then unranked jobs in added order. A command
+   job goes through its own lane without a rotation entry, up to `queue.commands_max`,
+   and waits `commands-full` when that lane is full. A job waits,
    before the walk, on `after <id>`, `after-failed <id>`,
    `after-unknown <id>`, `folder-busy <id>` (one unfinished job per repository, or per
    folder with `--one-per folder`; a job with no `--cwd` is checked once the walk gives it
@@ -1441,6 +1475,12 @@ kept as a `notice-refused` event and the notice counts as told. Without comms, o
 comms that offers no teller, nothing is sent and the queue's events keep the text. The
 teller's held sends are tried at every tick, the switch on or off.
 
+Command jobs use the same headless waiter for their process: stdout and stderr append to
+the run log, the process and waiter are recorded, the wall clock or `queue remove --end`
+ends the process tree, and its exit event settles the job. Exit 0 is `done`; non-zero, a
+signal, a start failure, wall clock or lost waiter is `failed` and is never retried on its
+own.
+
 `queue tick` runs one tick now (with the switch off it settles and tells, and launches
 nothing). `queue list` shows each rotation entry (running `n of max`, its last room
 answer), then the jobs running, waiting (with their walk positions and reasons, ranked
@@ -1448,8 +1488,9 @@ jobs marked `first`, and held jobs with no position) and the last ended.
 
 `queue show JOB` shows a job's settings, state, why it waits, its walk position and
 whether it was moved first, its runs (each with its hand-off file and that file's first
-line, or `none written`) and its events; `--json` gives them as `handoffs`. Launching, running and ended jobs
-have no position.
+line, or `none written`) and its events; `--json` gives them as `handoffs`. A command has
+no hand-off and instead shows its whole quoted argv, folder, exit status and run log.
+Launching, running and ended jobs have no position.
 `queue hold JOB [--reason TEXT]` holds a waiting job by hand, and `queue release JOB` lets
 it go. `queue remove JOB` takes out a job with no run going; a running one is refused
 (`running`) unless `--end` is given, which ends its run first (the launcher's exit for a
