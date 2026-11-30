@@ -357,6 +357,33 @@ def test_dry_run_uses_tellers_preview_and_writes_nothing(monkeypatch, capsys):
     assert not notices.path().exists()
 
 
+def test_fractional_marks_that_round_alike_both_fire():
+    configured(GOOD.replace("percent = 95", "percent = 95.1") + '''
+[[notice]]
+harness = "claude"
+window = "7d"
+kind = "mark"
+percent = 95.2
+to = ["one"]
+''')
+    put(reading(99, 10_080, NOW + DAY, NOW - 10))
+    notices.run(now=NOW)
+    firings = notices.read_record()["firings"]
+    assert [item["percent"] for item in firings] == [95.1, 95.2]
+    assert [item["key"][3] for item in firings] == ["95.1", "95.2"]
+    assert all("99%" in item["text"] for item in firings)
+
+
+def test_firing_key_keeps_the_configured_percent_exactly():
+    def key(percent):
+        row = settings.Notice(harness="claude", window="7d", kind="mark", percent=percent)
+        return notices._firing_key(row, NOW)
+
+    assert key(95) == key(95.0)
+    assert key(95.1) != key(95.2)
+    assert key(0)[3] == "0" and key(0.0) == key(0)
+
+
 def test_dry_run_previews_the_first_message_and_its_copy(monkeypatch, capsys):
     configured(GOOD + 'copy_to = ["copy"]\n')
     put(reading(99, 10_080, NOW + DAY, NOW - 10))

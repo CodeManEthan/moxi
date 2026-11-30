@@ -259,8 +259,15 @@ def _identity(row: Notice) -> list[Any]:
     return [row.harness, row.window, row.kind, row.percent]
 
 
+def _percent_segment(value: float | None) -> str:
+    number = float(value)
+    if number == int(number):
+        return str(int(number))
+    return repr(number)
+
+
 def _firing_key(row: Notice, reset_at: float) -> tuple[str, ...]:
-    percent = _whole(row.percent) if row.kind == "mark" else "reset"
+    percent = _percent_segment(row.percent) if row.kind == "mark" else "reset"
     return row.harness, row.window, row.kind, percent, limits.iso(reset_at)
 
 
