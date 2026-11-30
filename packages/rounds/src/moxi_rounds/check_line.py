@@ -648,9 +648,9 @@ def _timeout_words(lock_path: Path, decision: Decision | None, waiting: int,
     """Why a wait ended at its time limit, naming the lock or memory it waited for."""
     if decision is None or decision.reason == "held":
         words = _held_words(lock_path, at_once, waiting)
-    else:
-        words = _why_words(decision, at_once=at_once)
-    return f"timed out after {stall_s:g} s waiting for {words}"
+        return f"check line stalled for {stall_s:g} s while {words}"
+    words = _why_words(decision, at_once=at_once)
+    return f"check line stalled for {stall_s:g} s: {words}"
 
 
 def _holder_progress(lock_path: Path, decision: Decision | None) -> tuple:
