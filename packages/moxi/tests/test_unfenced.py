@@ -509,9 +509,7 @@ def directory_fd(path):
 fd = directory_fd(cfg)
 try:
     for name, action in (
-            ("open", lambda: os.close(os.open("opened", os.O_WRONLY | os.O_CREAT,
-                                               dir_fd=fd))),
-            ("unlink", lambda: os.unlink("removed", dir_fd=fd))):
+            ("unlink", lambda: os.unlink("removed", dir_fd=fd)),):
         try:
             action()
         except paths.UnfencedTest as exc:
@@ -524,21 +522,53 @@ print(json.dumps(results))
 """
 
 
-@pytest.mark.skipif(os.open not in os.supports_dir_fd or os.unlink not in os.supports_dir_fd,
-                    reason="this platform exposes no directory-relative open or unlink")
-def test_dir_relative_open_and_unlink_are_refused_from_the_descriptors_path(root):
+@pytest.mark.skipif(os.unlink not in os.supports_dir_fd,
+                    reason="this platform exposes no directory-relative unlink")
+def test_a_dir_fd_relative_unlink_is_refused_at_the_descriptors_path(root):
     env = stand_in(root)
     cfg = paths.Layout("launcher").config_dir(env)
     cfg.mkdir(parents=True)
     (cfg / "removed").write_text("sentinel\n")
     found = child(DIR_FD_REFUSAL,
                   built(**env, **UNDER_A_TEST, MOXI_REAL_PLACES=handed(env)), str(cfg))
-    assert found == {
-        "open": ["refused", os.path.realpath(cfg / "opened")],
-        "unlink": ["refused", os.path.realpath(cfg / "removed")],
-    }
-    assert not (cfg / "opened").exists()
+    assert found == {"unlink": ["refused", os.path.realpath(cfg / "removed")]}
     assert (cfg / "removed").read_text() == "sentinel\n"
+
+
+CWD_EDGE = """\
+import json, os, sys
+from pathlib import Path
+from moxi import paths
+cfg = Path(sys.argv[1]).resolve()
+os.chdir(cfg)
+results = {}
+def attempt(name, action):
+    try:
+        action()
+    except paths.UnfencedTest as exc:
+        results[name] = ["refused", exc.path]
+    except Exception as exc:
+        results[name] = ["error", repr(exc)]
+    else:
+        results[name] = ["passed"]
+attempt("absolute", lambda: os.close(os.open(os.fspath(cfg / "by-absolute"),
+                                              os.O_WRONLY | os.O_CREAT, 0o600)))
+attempt("relative", lambda: os.close(os.open("by-relative", os.O_WRONLY | os.O_CREAT,
+                                              0o600)))
+print(json.dumps(results))
+"""
+
+
+def test_an_absolute_or_cwd_relative_write_into_a_real_place_is_still_refused(root):
+    env = stand_in(root)
+    cfg = paths.Layout("launcher").config_dir(env)
+    cfg.mkdir(parents=True)
+    found = child(CWD_EDGE, built(**env, **UNDER_A_TEST, MOXI_REAL_PLACES=handed(env)),
+                  str(cfg))
+    assert found["absolute"] == ["refused", os.path.realpath(cfg / "by-absolute")]
+    assert found["relative"] == ["refused", os.path.realpath(cfg / "by-relative")]
+    assert not (cfg / "by-absolute").exists()
+    assert not (cfg / "by-relative").exists()
 
 
 SYMLINK_DOT_DOT = """\

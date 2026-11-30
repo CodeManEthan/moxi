@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -961,6 +961,8 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "moxi-launcher" },
+    { name = "moxi-memory" },
     { name = "pytest" },
 ]
 
@@ -980,7 +982,11 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest" }]
+dev = [
+    { name = "moxi-launcher", editable = "packages/launcher" },
+    { name = "moxi-memory", editable = "packages/memory" },
+    { name = "pytest" },
+]
 
 [[package]]
 name = "moxi-fleet"
@@ -1440,7 +1446,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["notes", "turns", "comms", "ui", "repo", "connector", "secrets", "sessions"]
+provides-extras = ["notes", "turns", "comms", "repo", "ui", "connector", "secrets", "sessions"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -370,7 +370,6 @@ def install() -> None:
             STATE.short_dir = None
     if STATE.clean:
         os.environ[paths.REAL_PLACES_ENV] = json.dumps([p.as_dict() for p in places])
-    writes.install_open_wrapper()
     sys.addaudithook(_audit)
 
 

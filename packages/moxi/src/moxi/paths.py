@@ -117,6 +117,14 @@ What the guard can't see:
 - Writes no audit event reports: SQLite's `ATTACH DATABASE` and `VACUUM INTO`, a write
   through a descriptor opened earlier or inherited, `os.mkfifo`, `os.mknod`, and a C
   extension's own writes.
+- A write relative to a directory descriptor: `open` or `os.open` given `dir_fd`,
+  which `os.*at` calls and `shutil.rmtree`'s walk use. The audit event reports the
+  relative path and not the folder the descriptor stands for, so the guard judges it
+  against the working directory. A real file whose relative path doesn't resolve to a
+  real place from there is changed unseen. Covering it would take a wrapper around
+  `os.open` in every Moxi process; the build's wrapper added a frame to ordinary
+  writes and misjudged nested calls, and that wrapper is taken out. Every other write
+  stays judged as before.
 - The operator's own placements where no set was handed down: a test's process that was
   handed no `MOXI_REAL_PLACES` guards the account's places only.
 - A placement made before the core's first import without moxi-dev (a conftest that sets

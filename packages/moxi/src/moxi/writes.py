@@ -29,11 +29,10 @@ The paths each event writes:
   last part not followed.
 
 A name relative to a `dir_fd` is resolved from the descriptor on Linux, macOS and
-Windows, and a name relative to the working directory against it; a `dir_fd` that can't
-be read names no path. `os.open` is wrapped when the guard installs because its audit
-event omits the descriptor; the wrapper makes it visible to every audit hook while the
-call runs. On Windows a long-form path (`\\\\?\\C:\\...`) is given as the plain path
-it names (`plain`).
+Windows when the event carries one, and a name relative to the working directory
+against it; a `dir_fd` that can't be read names no path. `open`'s event carries no
+descriptor, so a relative open is judged against the working directory. On Windows a
+long-form path (`\\\\?\\C:\\...`) is given as the plain path it names (`plain`).
 
 Standard library only, and nothing heavy imported at module level, since a hook reads
 every event through it.
@@ -44,7 +43,6 @@ from __future__ import annotations
 import ntpath
 import os
 import sys
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -53,9 +51,6 @@ from dataclasses import dataclass
 WINDOWS = os.name == "nt"
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
-_OPEN_CONTEXT = threading.local()
-_ORIGINAL_OS_OPEN = os.open
-_OS_OPEN_WRAPPED = False
 
 
 @dataclass(frozen=True)
@@ -94,34 +89,6 @@ def from_event(event: str, args: tuple) -> Write | None:
         return None
     found = reader(tuple(args))
     return Write(event, found) if found else None
-
-
-def install_open_wrapper() -> None:
-    """Make `os.open`'s `dir_fd` visible while its otherwise incomplete audit event
-    runs. Idempotent; the core guard calls this before adding its hook."""
-    global _OS_OPEN_WRAPPED
-    if _OS_OPEN_WRAPPED:
-        return
-
-    def guarded_open(path, flags, mode=0o777, *, dir_fd=None):
-        stack = getattr(_OPEN_CONTEXT, "dir_fds", None)
-        if stack is None:
-            stack = []
-            _OPEN_CONTEXT.dir_fds = stack
-        stack.append(dir_fd)
-        try:
-            if dir_fd is None:
-                return _ORIGINAL_OS_OPEN(path, flags, mode)
-            return _ORIGINAL_OS_OPEN(path, flags, mode, dir_fd=dir_fd)
-        finally:
-            stack.pop()
-
-    os.open = guarded_open
-    for supported in (os.supports_dir_fd, os.supports_effective_ids, os.supports_fd,
-                      os.supports_follow_symlinks):
-        if _ORIGINAL_OS_OPEN in supported:
-            supported.add(guarded_open)
-    _OS_OPEN_WRAPPED = True
 
 
 # -- resolving a path ------------------------------------------------------------------
@@ -201,13 +168,12 @@ def _one(path: str | None) -> tuple[str, ...]:
 
 
 def _on_open(args: tuple) -> tuple[str, ...]:
-    path, mode, flags, dir_fd = (args + (None, None, None, None))[:4]
-    stack = getattr(_OPEN_CONTEXT, "dir_fds", ())
-    if len(args) < 4 and stack:
-        dir_fd = stack[-1]
+    """`open` carries no directory descriptor, so a relative path is the working
+    directory's."""
+    path, mode, flags = (args + (None, None, None))[:3]
     writes = ((isinstance(mode, str) and any(c in mode for c in "wax+"))
               or (isinstance(flags, int) and bool(flags & _WRITE_FLAGS)))
-    return _one(_resolve(path, dir_fd)) if writes else ()
+    return _one(_resolve(path)) if writes else ()
 
 
 def _sqlite_uri_path(database: str) -> str | None:

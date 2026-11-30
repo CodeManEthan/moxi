@@ -2,6 +2,10 @@
 
 ## 0.1.13 (unreleased)
 
+- A write relative to a directory descriptor is not seen. `open` and `os.open` given
+  `dir_fd` report the relative path and not the folder the descriptor stands for, so the
+  guard judges that path against the working directory. A write by an absolute path, or
+  one relative to the working directory, into a real place is still refused.
 - One harness table (`moxi.harnesses`): each harness's name, display name, programs, home
   variable (`own_dir_env`), own folder (`own_dir`) and tool marks. The core ships rows for
   Claude Code, Codex, OpenCode, Grok Build, Muse Code and Antigravity (the agy CLI) in

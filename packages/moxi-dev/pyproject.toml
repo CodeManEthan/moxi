@@ -39,7 +39,8 @@ Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 [dependency-groups]
-dev = ["pytest"]
+# The copied fence fixture imports the launcher and memory packages.
+dev = ["pytest", "moxi-launcher", "moxi-memory"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

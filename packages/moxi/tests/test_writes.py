@@ -119,7 +119,6 @@ def test_every_dir_relative_event_resolves_from_its_descriptor(tmp_path):
     fd = dir_fd(tmp_path)
     try:
         rows = {
-            "open": ("made", None, os.O_WRONLY | os.O_CREAT, fd),
             "os.mkdir": ("made", 0o700, fd),
             "os.rename": ("old", "made", fd, fd),
             "os.remove": ("made", fd),
@@ -159,11 +158,16 @@ def test_every_event_with_a_reader_is_in_events():
         assert writes.from_event(event, ("x",)) is None
 
 
-def test_the_open_wrapper_keeps_the_platforms_capability_sets():
-    assert writes._OS_OPEN_WRAPPED
-    for supported in (os.supports_dir_fd, os.supports_effective_ids, os.supports_fd,
-                      os.supports_follow_symlinks):
-        assert (os.open in supported) is (writes._ORIGINAL_OS_OPEN in supported)
+def test_an_open_event_is_judged_against_the_cwd(tmp_path, monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(tmp_path)
+    fd = dir_fd(elsewhere)
+    try:
+        found = writes.from_event("open", ("made", None, os.O_WRONLY | os.O_CREAT, fd))
+        assert found.paths == (real(tmp_path / "made"),)
+    finally:
+        os.close(fd)
 
 
 # --- SQLite and sockets ------------------------------------------------------------------
