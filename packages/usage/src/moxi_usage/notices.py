@@ -90,6 +90,7 @@ def run(*, dry_run: bool = False, now: float | None = None,
     comms = _comms()
     if comms is not None and not dry_run:
         _sync_told(comms.retry_told(MODULE), env=env)
+        _sync_told(comms.told_records(MODULE), env=env)
     for row in rows:
         candidate = _candidate(row, now=now, env=env,
                                max_age_s=(default_age if row.max_age_s is None
@@ -107,14 +108,14 @@ def run(*, dry_run: bool = False, now: float | None = None,
         if dry_run:
             for line in told.lines():
                 say(line)
+            if row.copy_to and _first_tries_finished(told):
+                copy = _tell_copy(comms, row, firing, told, dry_run=True)
+                for line in copy.lines():
+                    say(line)
             continue
         _sync_told((told,), env=env)
         if row.copy_to and _first_tries_finished(told):
-            copy = comms.tell(MODULE, MODULE, key=tuple(firing["key"]) + ("copy",),
-                              to=row.copy_to,
-                              text=firing["copy_text"].format(told=_told_words(told)),
-                              split=True, expires=row.expires, interrupt=False,
-                              keep_days=KEEP_DAYS)
+            copy = _tell_copy(comms, row, firing, told, dry_run=False)
             _sync_told((copy,), env=env)
     return 0
 
@@ -136,6 +137,14 @@ def _tell(comms, row: Notice, firing: dict[str, Any], *, dry_run: bool):
                       text=firing["text"], to_live_agents=row.tell_live_agents,
                       to_directors=row.tell_directors, split=True, expires=row.expires,
                       interrupt=row.interrupt, keep_days=KEEP_DAYS, dry_run=dry_run)
+
+
+def _tell_copy(comms, row: Notice, firing: dict[str, Any], told, *, dry_run: bool):
+    return comms.tell(MODULE, MODULE, key=tuple(firing["key"]) + ("copy",),
+                      to=row.copy_to,
+                      text=firing["copy_text"].format(told=_told_words(told)),
+                      split=True, expires=row.expires, interrupt=False,
+                      keep_days=KEEP_DAYS, dry_run=dry_run)
 
 
 def _first_tries_finished(told) -> bool:

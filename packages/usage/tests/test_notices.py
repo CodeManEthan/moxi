@@ -252,6 +252,8 @@ class Teller:
     def __init__(self):
         self.calls = []
         self.retries = 0
+        self.reads = 0
+        self.records = ()
 
     def retry_told(self, module):
         assert module == "usage"
@@ -259,7 +261,9 @@ class Teller:
         return ()
 
     def told_records(self, module):
-        return ()
+        assert module == "usage"
+        self.reads += 1
+        return self.records
 
     def tell(self, module, name, **kw):
         self.calls.append((module, name, kw))
@@ -275,7 +279,7 @@ def test_retry_runs_first_and_tell_uses_one_send_per_recipient(monkeypatch):
     api = Teller()
     monkeypatch.setattr(notices, "_comms", lambda: api)
     notices.run(now=NOW)
-    assert api.retries == 1 and len(api.calls) == 1
+    assert api.retries == 1 and api.reads == 1 and len(api.calls) == 1
     module, name, call = api.calls[0]
     assert (module, name) == ("usage", "usage") and call["split"] is True
     assert call["to"] == ("one", "two") and call["keep_days"] == 8
@@ -351,6 +355,35 @@ def test_dry_run_uses_tellers_preview_and_writes_nothing(monkeypatch, capsys):
     assert api.retries == 0 and api.calls[0][2]["dry_run"] is True
     assert capsys.readouterr().out == "preview\n"
     assert not notices.path().exists()
+
+
+def test_dry_run_previews_the_first_message_and_its_copy(monkeypatch, capsys):
+    configured(GOOD + 'copy_to = ["copy"]\n')
+    put(reading(99, 10_080, NOW + DAY, NOW - 10))
+    api = Teller()
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    notices.run(now=NOW, dry_run=True)
+    assert len(api.calls) == 2
+    assert all(call[2]["dry_run"] is True for call in api.calls)
+    assert api.calls[1][2]["key"][-1] == "copy"
+    assert capsys.readouterr().out == "preview\npreview\n"
+    assert not notices.path().exists()
+
+
+def test_a_later_run_recovers_an_outcome_the_teller_already_has(monkeypatch):
+    configured(GOOD)
+    reset = NOW + DAY
+    put(reading(99, 10_080, reset, NOW - 10))
+    api = Teller()
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+
+    firing = notices._record(parsed()[0], notices.Candidate(reset, 99), now=NOW,
+                             env=None, dry_run=False, comms_absent=False)
+    api.records = (told(firing["key"], [send(("one",))], reached=("one",)),)
+    notices.run(now=NOW + 10)
+    record = notices.read_record()
+    assert record["firings"][0]["delivery"]["reached"] == ["one"]
+    assert api.calls == []
 
 
 def test_time_words_follow_the_cores_non_utc_setting():
