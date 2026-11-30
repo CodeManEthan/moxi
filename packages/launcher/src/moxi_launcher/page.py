@@ -43,8 +43,6 @@
                         refused when the table changed on disk since the page read it
     POST /api/preset-remove
                         one seat or project preset taken out of the presets file
-    POST /api/keep-warm keep-warm cover for a running launch's session, set when a press
-                        would make keep-warm's next ask nudge it; nothing is sent to it
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
     GET  /api/events    the stream; topics `sessions`, `launches` and `running`
@@ -347,23 +345,19 @@ WAITS = _table(nullable=True, kind=_text(), count=Out("int"))
 #: or null) and its first line, which the gateway cuts.
 ACTIVITY = _table(nullable=True, at=_text(), by=_text(nullable=True),
                   text=_text(nullable=True, mark="redact"))
-#: Whether a press of `Keep warm` would cover a running launch that waits and is not
-#: covered: `cap`, the most nudges in a row it would send for the case it would nudge for.
-#: Null where it would not.
-COVERABLE = _table(nullable=True, cap=Out("int"))
 #: One launch running now. `started_at` is when its row was written; `model` and `effort`
 #: are the values it was launched with, null where it set none; `seat` is the name of the
 #: seat preset it was made from, null for none. `next_keep_alive_at` is
 #: when keep-warm's next nudge is due, set only while `covered` is true: `cache.until`
 #: less `keepwarm.OPEN_S` (900 s), a UTC time in whole seconds with `Z`, the moment its
 #: window opens; a time already past means the next ask nudges. `cache`, `waits`,
-#: `coverable`, `activity` and `next_keep_alive_at` are null and `covered` false while
+#: `activity` and `next_keep_alive_at` are null and `covered` false while
 #: nothing was read of them.
 RUNNING_LAUNCH = _table(
     request_id=_text(), harness=_text(), session_id=_text(nullable=True), name=_text(),
     identity=_text(nullable=True), seat=_text(nullable=True), where=WHERE, started_at=_text(),
     model=_text(nullable=True), effort=_text(nullable=True), cache=CACHE,
-    waits=WAITS, covered=Out("bool"), coverable=COVERABLE, activity=ACTIVITY,
+    waits=WAITS, covered=Out("bool"), activity=ACTIVITY,
     next_keep_alive_at=_text(nullable=True),
 )
 #: The launches running now, newest first: `count` of them, every one in `sessions`.
@@ -506,9 +500,8 @@ PREVIEW = {
     "expires_at": _text(nullable=True),
 }
 
-#: A refusal a page launch, resume or keep-warm press meets before anything runs; null when
-#: it went ahead (202 for a launch or resume), for a terminal resume with the command to
-#: copy, or for a press when the session is covered.
+#: A refusal a page launch or resume meets before anything runs; null when it went ahead
+#: (202 for a launch or resume), or for a terminal resume with the command to copy.
 ACTED = {"refused": Out("table", items=REFUSAL.items, nullable=True)}
 #: A page launch's refusal; for a launch in a terminal, which the page never runs, the
 #: `moxi launcher run` command to copy too.
@@ -600,8 +593,6 @@ PAGE = lb.Page(
                  returns=PRESET_SAVED),
         lb.Route("/api/preset-remove", "act", _target("remove_preset"), body=PRESET_REMOVE,
                  returns=PRESET_REMOVED),
-        lb.Route("/api/keep-warm", "act", _target("keep_warm"),
-                 body={"request_id": Field("string", max=QUERY_MAX)}, returns=ACTED),
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
                  gateway=True),
         lb.Route("/api/events", "read", _target("events"), stream=True,
@@ -614,7 +605,7 @@ PAGE = lb.Page(
     assets="web",
 )
 
-__all__ = ["ACTED", "ACTIVITY", "AGENT_NAME", "AGENT_NAMES", "CACHE", "CATALOG", "COVERABLE",
+__all__ = ["ACTED", "ACTIVITY", "AGENT_NAME", "AGENT_NAMES", "CACHE", "CATALOG",
            "FIELD", "FORM", "FORM_MODE", "FORM_ROW", "HANDED", "INBOX", "LAST", "LAUNCH",
            "LAUNCHED", "LAUNCHES", "LIMIT", "LIMIT_MAX", "LISTED",
            "NAME", "PAGE", "PAST", "PATH_MAX", "PLACE", "PLACES", "PRESET", "PRESETS",

@@ -2,6 +2,10 @@
 
 ## 0.1.6 (unreleased)
 
+- With the optional `repo` extra installed, `moxi rounds check` reads commit proof for
+  the build's commits before any check suite starts. A repo with the commit-proof piece
+  refuses an unproved commit and names each repair; a missing repo module or a repo
+  without the piece keeps the existing check behaviour.
 - A ruling keeps the operator's words. `rule --said SAID` stores, with any ruling, what
   the operator said, and the ask it answered where no question on record holds it, as
   whoever heard the operator wrote them down; rounds writes none itself. Up to 2,000

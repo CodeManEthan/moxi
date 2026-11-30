@@ -8,7 +8,7 @@ import { RUNNING_PATH as SESSIONS_RUNNING_PATH, RUNNING_TOPIC as SESSIONS_RUNNIN
 const entry = (extra = {}) => ({ request_id: "r-1", harness: "claude", session_id: "s-1", name: "builder-1",
   identity: null, where: { target: "slot", slot: "4", project_key: "atlas-api", folder: "atlas-api" },
   started_at: "2026-11-08T11:00:00Z", model: "opus", effort: "high", cache: null, waits: null, covered: false,
-  coverable: null, activity: null, ...extra });
+  activity: null, ...extra });
 const running = (sessions, extra = {}) => ({ state: "up", detail: null, count: sessions.length, sessions, ...extra });
 
 test("the page reads launcher's running launches where the Sessions page does", () => {
