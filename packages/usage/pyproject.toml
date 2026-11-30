@@ -46,6 +46,9 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 usage = "moxi_usage.module"
 
+[project.scripts]
+moxi-usage-notice = "moxi_usage.notices:main"
+
 # usage's tool on the connector, which only the host loads.
 [project.entry-points."moxi.connector.providers"]
 usage = "moxi_usage.connector:PROVIDER"

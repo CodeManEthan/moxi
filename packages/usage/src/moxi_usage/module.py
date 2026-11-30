@@ -49,6 +49,11 @@ SESSION_ENV = {
                                 "still write in",
 }
 SETTINGS = "settings.toml"
+#: The timer the core writes once its switch is on: one read-only check of the limits
+#: readings store outside agent sessions.
+TIMERS = {"notice": {"command": "moxi-usage-notice", "args": [], "every": "5m",
+                     "switch": "notices.enabled",
+                     "doc": "announce configured limit marks and resets"}}
 #: The install question: the worker ceiling's switch, asked as "usage: <text>? [y/N]".
 QUESTIONS = {
     "ceiling.enabled": "the worker ceiling (warn a subagent, then refuse its tools except to "
@@ -90,8 +95,8 @@ CONFIG_CHECK = "moxi_usage.settings:check"
 #: What usage keeps, for `moxi paths usage`, the doctor's checks and `moxi uninstall
 #: --purge`. Each is made by its first write. The index and the model snapshot can be
 #: made again (a rebuild, `moxi usage prices update`). Limits readings, fired marks, the
-#: ceiling's markers and the stop's latches are history no harness file holds whole, so
-#: nothing rebuilds them. The index's lock is declared beside it so `--purge` takes it
+#: ceiling's markers, stop's latches and notice firings are history no harness file holds
+#: whole, so nothing rebuilds them. The index's lock is declared beside it so `--purge` takes it
 #: with the index. `restart_point` is the file the measure of past sessions wrote; nothing
 #: writes it now, and it stays declared so `--purge` removes one an earlier usage left.
 STORES = {
@@ -101,6 +106,8 @@ STORES = {
                    "retention": "keep", "rebuildable": True, "lazy": True},
     "readings": {"root": "state", "path": "readings.db", "kind": "sqlite", "private": True,
                  "retention": "8d", "rebuildable": False, "lazy": True},
+    "notices": {"root": "state", "path": "notices.json", "kind": "file", "private": True,
+                "retention": "8d", "rebuildable": False, "lazy": True},
     "marks": {"root": "state", "path": "marks", "kind": "dir", "private": True,
               "retention": "7d", "rebuildable": False, "lazy": True},
     "ceiling": {"root": "state", "path": "ceiling", "kind": "dir", "private": True,
