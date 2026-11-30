@@ -336,6 +336,8 @@ class _Tick:
                                                    "words": words}),
                     *notices(self.conn, job, text, f"failed:{job.seq}",
                              behind=True)])
+        if new is not None:
+            _chain_done(self.conn, new)
         self._settled(new)
 
     # -- pick ----------------------------------------------------------------------------
@@ -983,6 +985,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 f"exit {status}" if status is not None else "exit unknown")
         state, reason, outcome = "failed", word, word
         tell, behind = f"failed ({word}).", True
+    if state == "done":
+        tell = "ended done."
     if run:
         run["end"] = {"outcome": outcome, "status": status, "signal": signal,
                       "at": end.get("at") or store.now(),
@@ -1008,7 +1012,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                                if k != "waits_since"}
     new = queue_store.update(conn, job.seq, expect=("launching", "running"),
                              events=events, **changes)
-    if new is not None and state == "done":
+    if new is not None and new.ended:
         _chain_done(conn, new)
     return new
 
@@ -1161,31 +1165,19 @@ def _add_notices(conn, job: queue_store.Job, text: str, key: str) -> None:
 
 
 def _chain_done(conn, job: queue_store.Job) -> None:
-    """Every job ever added under a chain, by any id and however it was re-added,
-    belongs to that chain until it ends; a chain is announced done only when every one
-    of its jobs has ended; every job's end and failure is told to its notify name,
-    whatever later job reused its id.
-
-    Reusing an ended id starts a fresh notice window, but not a fresh membership window.
-    """
+    """Every job ever added under a chain belongs to it until it ends, whatever later
+    job reuses its id; every job's end, success or failure, is told to that job's notify
+    name, and no other job's outcome gates or suppresses it; the chain's own done
+    announcement is sent exactly once, when its last member ends, whatever the mix of
+    outcomes, naming each member's result."""
     jobs = queue_store.jobs(conn)
     chain = [candidate for candidate in jobs if candidate.chain == job.chain]
     if any(not candidate.ended for candidate in chain):
         return
 
-    seen_ids: set[str] = set()
-    reuse_event_id = 0
-    for candidate in jobs:
-        job_id = candidate.job_id.casefold()
-        if candidate.chain == job.chain and job_id in seen_ids:
-            added = queue_store.last_event(conn, candidate.seq, "added")
-            reuse_event_id = added.id if added is not None else reuse_event_id
-        seen_ids.add(job_id)
-
     last = queue_store.last_once(conn, f"chain-done:{job.chain}:")
-    last_notice_event_id = last.id if last is not None else 0
-    boundary_event_id = max(reuse_event_id, last_notice_event_id)
-    ended: list[queue_store.Job] = []
+    boundary_event_id = last.id if last is not None else 0
+    members: list[queue_store.Job] = []
     end_event_ids: dict[int, int] = {}
     for candidate in chain:
         end_events = [event for event in queue_store.events(conn, candidate.seq)
@@ -1193,20 +1185,19 @@ def _chain_done(conn, job: queue_store.Job) -> None:
         if not end_events:
             continue
         end_event_id = end_events[-1].id
-        if candidate.state != "done" and end_event_id > boundary_event_id:
-            return
-        if candidate.state == "done" and end_event_id > last_notice_event_id:
-            ended.append(candidate)
+        if end_event_id > boundary_event_id:
+            members.append(candidate)
             end_event_ids[candidate.seq] = end_event_id
-    if not ended:
+    if not members:
         return
-    newest = max(ended, key=lambda candidate: end_event_ids[candidate.seq])
-    text = (f"queue: {job.chain} done: {len(ended)} job(s), the last {newest.job_id} at "
-            f"{(newest.ended_at or '')[:16].replace('T', ' ')}Z.")
-    names = list(dict.fromkeys(candidate.notify for candidate in ended
+    newest = max(members, key=lambda candidate: end_event_ids[candidate.seq])
+    results = "; ".join(f"{candidate.job_id} {candidate.state}"
+                        for candidate in members)
+    text = f"queue: {job.chain} done: {len(members)} job(s): {results}."
+    names = list(dict.fromkeys(candidate.notify for candidate in members
                                if candidate.notify))
     queue_store.add_event(conn, newest, "notice", {"to": names, "text": text},
-                          once_key=f"chain-done:{job.chain}:{newest.seq}")
+                          once_key=f"chain-done:{job.chain}:{end_event_ids[newest.seq]}")
 
 
 def teller_api() -> Any | None:
