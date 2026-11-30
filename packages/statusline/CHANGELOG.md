@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+- Status-line detection takes Claude Code's home-variable name from the core harness
+  table when it sanitizes the test script's environment. The sandboxed environment is
+  unchanged.
+
 ## 0.1.0 (unreleased)
 
 - The `effort` field falls back to the `CLAUDE_EFFORT` environment variable, trimmed,
